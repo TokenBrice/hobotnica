@@ -517,7 +517,14 @@ export function CouncilCompare({
     }
     const defaultTarget = containerWidth >= 1536 ? 3 : 2;
     const defaultCount = Math.min(defaultTarget, maxColumns, seats.length);
-    return seats.slice(0, defaultCount).map((seat) => seat.entry.key);
+    // Use the projected verdict so a late fetch cannot replace a column being read.
+    const blocking = ({ entry }: ResolvedCouncilSeat) =>
+      entry.structuredVerdict?.verdict === "block" ||
+      (entry.structuredVerdict?.blockersCount ?? 0) > 0;
+    return seats
+      .toSorted((a, b) => Number(blocking(b)) - Number(blocking(a)))
+      .slice(0, defaultCount)
+      .map((seat) => seat.entry.key);
   }, [columnSelection.openKeys, containerWidth, maxColumns, seats]);
 
   const openKeySet = useMemo(() => new Set(effectiveOpenKeys), [effectiveOpenKeys]);
@@ -796,22 +803,28 @@ export function CouncilCompare({
               type="button"
               disabled={roundSeatCount === 0}
               onClick={handleCopyDigest}
+              title="Copy digest"
               aria-label={`Copy digest for all ${roundSeatLabel} in this round`}
               className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
             >
               {copiedDigest ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{copiedDigest ? "Copied" : `Copy Digest (${roundSeatLabel})`}</span>
+              <span className={containerWidth < 670 ? "sr-only" : undefined}>
+                {copiedDigest ? "Copied" : `Copy Digest (${roundSeatLabel})`}
+              </span>
             </button>
 
             <button
               type="button"
               disabled={roundSeatCount === 0}
               onClick={handleInsertDigest}
+              title="Insert digest into composer"
               aria-label={`Insert digest for all ${roundSeatLabel} into Composer`}
               className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
             >
               <ArrowDownToLine className="h-3.5 w-3.5" />
-              <span>Insert Digest ({roundSeatLabel})</span>
+              <span className={containerWidth < 670 ? "sr-only" : undefined}>
+                Insert Digest ({roundSeatLabel})
+              </span>
             </button>
 
             <button

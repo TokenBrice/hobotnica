@@ -271,7 +271,7 @@ describe("CouncilCompare whole-round digest", () => {
     },
   );
 
-  it("loads accepted findings only for opened columns and keeps their evidence in the round digest", async () => {
+  it("opens a late blocking seat first and keeps its evidence after switching columns", async () => {
     Object.defineProperty(window, "innerWidth", { value: 700, configurable: true, writable: true });
     const ids = SEAT_IDS.slice(0, 3);
     const subagents = ids.map((id, index) =>
@@ -328,7 +328,7 @@ describe("CouncilCompare whole-round digest", () => {
       getTurnItem,
       activeThreadId: THREAD_ID,
       compareOpen: true,
-      compareSeatKeysByThreadId: { [THREAD_ID]: ids },
+      compareSeatKeysByThreadId: { [THREAD_ID]: ids.toReversed() },
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId: THREAD_ID,

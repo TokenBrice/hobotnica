@@ -47,9 +47,9 @@ Cockpit provides dedicated spatial panels for steering parallel agent waves:
 
 ### Comparing reviews
 
-Open a seat to load its full review. Findings appear in severity order, with blockers first, followed by major and minor issues. Each row includes the file, line and proposed fix when supplied. **Split verdicts** flags an approval alongside a block or a request for changes. The original reports stay available in their columns.
+Compare opens blocking reviews first when choosing its initial columns. Open any seat to load its full review. Findings appear in severity order, with blockers first, followed by major and minor issues. Each row includes the file, line and proposed fix when supplied. **Split verdicts** flags an approval alongside a block or a request for changes. The original reports stay available in their columns.
 
-**Copy Digest** and **Insert Digest** cover the selected round, including seats outside the visible columns. The digest names the seat and verdict on each finding, even when two reviewers disagree about the same line. Open a seat before copying or inserting to include its detailed findings. The digest labels summary-only, unavailable and truncated reports. **Insert Digest** adds Markdown to the composer without sending it.
+**Copy Digest** and **Insert Digest** cover the selected round, including seats outside the visible columns. The digest names the seat and verdict on each finding, even when two reviewers disagree about the same line. Open a seat before copying or inserting to include its detailed findings. The digest labels summary-only, unavailable and truncated reports. When a large review table would crowd out the evidence, the digest switches to verdict totals and priority excerpts. **Insert Digest** adds Markdown to the composer without sending it.
 
 Review tasks request structured results by default. With `outputSchema: false`, Compare uses the report's Markdown headings or a short excerpt.
 

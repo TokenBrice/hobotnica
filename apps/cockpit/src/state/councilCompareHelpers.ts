@@ -884,6 +884,7 @@ export function buildCouncilCompareDigest(
   const reviewMode = seats.some(
     (seat) =>
       seat.review !== undefined ||
+      seat.verdict.kind === "block" ||
       seat.verdict.blockersCount + seat.verdict.majorsCount + seat.verdict.minorsCount > 0,
   );
 
@@ -933,13 +934,57 @@ export function buildCouncilCompareDigest(
     .map((seat) => {
       const parts = buildDigestParts(seat, reviewMode);
       const length = parts.reduce((sum, part) => sum + part.text.length, 0);
-      return { title: seat.entry.title, parts, length };
+      return { seat, title: seat.entry.title, parts, length };
     })
     .filter(({ length }) => length > 0);
   const digestHeading = "## Council Compare Digest";
   // Reserve the worst-case coverage header (every section truncated) so the real one always fits.
   const worstCaseCoverage = coverageFor(rawSections.map((item) => item.title));
   const fixedLength = digestHeading.length + 2 + worstCaseCoverage.length + 2 + table.length;
+  // A large round can exhaust the entire digest on metadata before the first finding.
+  if (reviewMode && fixedLength + rawSections.length * 120 > DIGEST_MAX_CHARS) {
+    const tallies = new Map<string, number>();
+    for (const { verdict, entry } of seats) {
+      const label =
+        verdict.kind === "neutral"
+          ? resolveCompareSeatStatusLabel(entry, verdict).toLowerCase()
+          : verdict.kind;
+      tallies.set(label, (tallies.get(label) ?? 0) + 1);
+    }
+    const totals = Array.from(tallies, ([kind, count]) => `${count} ${kind}`).join(" · ");
+    const priority = ({ seat }: (typeof rawSections)[number]) =>
+      seat.verdict.kind === "block" || seat.verdict.blockersCount > 0
+        ? 0
+        : seat.entry.isFailed || seat.verdict.kind === "changes"
+          ? 1
+          : 2;
+    const blockingSeats = seats.flatMap(({ entry, verdict }) =>
+      (verdict.kind === "block" || verdict.blockersCount > 0) && entry.seatIndex !== undefined
+        ? [entry.seatIndex]
+        : [],
+    );
+    const header = [
+      digestHeading,
+      coverageFor([]).split("\n")[0],
+      hasSplitVerdicts(seats) ? "**Split verdicts**" : "",
+      totals,
+      blockingSeats.length > 0 ? `Blocking seat indexes: ${blockingSeats.join(", ")}` : "",
+      "Seat table omitted. Excerpts follow in priority order.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const remaining = DIGEST_MAX_CHARS - header.length - 64;
+    let body = "";
+    let omitted = rawSections.length;
+    for (const { parts } of rawSections.toSorted((a, b) => priority(a) - priority(b))) {
+      const text = parts.map((part) => part.text).join("");
+      const excerpt = truncatePreview(text, 500);
+      if (!excerpt || body.length + excerpt.length + 2 > remaining) break;
+      body += "\n\n" + excerpt;
+      omitted--;
+    }
+    return header + body + (omitted > 0 ? `\n\n${omitted} additional reports omitted.` : "");
+  }
   const allocations = allocateSectionBudgets(
     rawSections.map((item) => item.length),
     DIGEST_MAX_CHARS - fixedLength,
