@@ -108,6 +108,7 @@ export function deriveWaveDisplayLabel(
     const record = parseToolInputRecord(tool.input);
     if (record === null) continue;
     const title = nonEmptyString(typeof record.title === "string" ? record.title : null);
+    if (title && /delegate_wave$/iu.test(tool.toolName.trim())) return title.replace(/\s+/gu, " ");
     if (title !== null) toolTitles.push(title);
     const role = nonEmptyString(typeof record.role === "string" ? record.role : null);
     if (role !== null) toolRoles.push(role);

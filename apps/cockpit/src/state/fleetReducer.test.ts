@@ -1204,6 +1204,44 @@ describe("fleetReducer", () => {
     });
     expect(matchDelegationToolToWave(exactWave2, multiLookups)?.waveId).toBe("run-shared:wave-2");
 
+    const launch = makeDynamicTool({
+      id: "batch",
+      runId: "run-shared",
+      toolName: "mcp__hobotnica__delegate_wave",
+      input: { title: "Quota audit" },
+      output: { waveId: "run-shared:wave-2" },
+    });
+    expect(isDelegationLaunchToolItem(launch)).toBe(true);
+    expect(matchDelegationToolToWave(launch, multiLookups)?.waveId).toBe("run-shared:wave-2");
+    expect(
+      matchDelegationToolToWave({ ...launch, output: { waveId: "unknown" } }, lookups),
+    ).toBeNull();
+    expect(matchDelegationToolToWave({ ...launch, output: undefined }, lookups)).toBeNull();
+    expect(matchDelegationToolToWave({ ...launch, status: "failed" }, multiLookups)).toBeNull();
+    expect(
+      matchDelegationToolToWave(
+        { ...launch, output: { waveId: "run-shared:wave-1", isError: true } },
+        multiLookups,
+      ),
+    ).toBeNull();
+    const followup = {
+      ...launch,
+      toolName: "task_status",
+      input: { waveId: "run-shared:wave-1" },
+      output: undefined,
+    };
+    expect(matchDelegationToolToWave(followup, multiLookups)?.waveId).toBe("run-shared:wave-1");
+    expect(
+      matchDelegationToolToWave(
+        { ...followup, input: { taskIds: ["sub-w1", "sub-w2"] } },
+        multiLookups,
+      ),
+    ).toBeNull();
+    expect(
+      matchDelegationToolToWave({ ...followup, input: { taskIds: ["sub-w1"] } }, multiLookups)
+        ?.waveId,
+    ).toBe("run-shared:wave-1");
+
     const ambiguousIds = makeDynamicTool({
       id: "tool-ambig-ids",
       runId: "run-shared",

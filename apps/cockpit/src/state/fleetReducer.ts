@@ -1161,7 +1161,7 @@ export function groupFleetAgentsByWave(
   return numberedWaves.toReversed();
 }
 
-const DELEGATION_LAUNCH_TOOL_REGEX = /(?:^|[._:/-])delegate_task$/i;
+const DELEGATION_LAUNCH_TOOL_REGEX = /(?:^|[._:/-])delegate_(task|wave)$/i;
 const DELEGATION_FOLLOWUP_TOOL_REGEX =
   /(?:^|[.:/-]|__|mcp_[a-z0-9-]+_)(?:task_status|task_cancel|hobotnica_thread_wait)$/i;
 const CAPABILITIES_LOOKUP_TOOL_REGEX = /(?:^|[._:/-])orchestrator_capabilities$/i;
@@ -1176,6 +1176,7 @@ const DELEGATED_TASK_ID_KEYS = [
 const MAX_DELEGATION_OUTPUT_DEPTH = 6;
 
 export interface DelegationWaveLookups {
+  readonly waveById: ReadonlyMap<string, FleetWaveGroup>;
   readonly waveBySubagentId: ReadonlyMap<string, FleetWaveGroup>;
   readonly waveByChildThreadId?: ReadonlyMap<string, FleetWaveGroup>;
   readonly waveByRunId?: ReadonlyMap<string, FleetWaveGroup | null>;
@@ -1263,12 +1264,14 @@ export function extractDelegatedTaskIds(output: unknown): ReadonlyArray<string> 
 export function buildDelegationWaveLookups(
   waves: ReadonlyArray<FleetWaveGroup>,
 ): DelegationWaveLookups {
+  const waveById = new Map<string, FleetWaveGroup>();
   const waveBySubagentId = new Map<string, FleetWaveGroup>();
   const waveByChildThreadId = new Map<string, FleetWaveGroup>();
   const waveByRunId = new Map<string, FleetWaveGroup | null>();
   const ambiguousRunIds = new Set<string>();
 
   for (const wave of waves) {
+    waveById.set(wave.waveId, wave);
     for (const agent of wave.agents) {
       waveBySubagentId.set(agent.subagentId, wave);
       if (agent.childThreadId !== null) {
@@ -1288,6 +1291,7 @@ export function buildDelegationWaveLookups(
   }
 
   return {
+    waveById,
     waveBySubagentId,
     waveByChildThreadId,
     waveByRunId,
@@ -1326,8 +1330,28 @@ export function matchDelegationToolToWave(
   }
 
   const normalizedToolName = item.toolName.trim();
-  if (DELEGATION_LAUNCH_TOOL_REGEX.test(normalizedToolName)) {
+  const launch = DELEGATION_LAUNCH_TOOL_REGEX.exec(normalizedToolName);
+  const output = item.output;
+  if (
+    typeof output === "object" &&
+    output !== null &&
+    "isError" in output &&
+    output.isError === true
+  )
+    return null;
+  const waveId =
+    typeof output === "object" &&
+    output !== null &&
+    "waveId" in output &&
+    typeof output.waveId === "string"
+      ? output.waveId
+      : null;
+  if (launch) {
     if (!FOLDABLE_LAUNCH_STATUSES.has(item.status)) return null;
+    // Several waves may start in one run. Only a confirmed wave ID identifies a batch launch.
+    if (launch[1]?.toLowerCase() === "wave") {
+      return waveId === null ? null : (lookups.waveById.get(waveId) ?? null);
+    }
 
     const outputIds = extractDelegatedTaskIds(item.output);
     if (outputIds.length > 0) {
@@ -1349,6 +1373,22 @@ export function matchDelegationToolToWave(
 
   if (DELEGATION_FOLLOWUP_TOOL_REGEX.test(normalizedToolName)) {
     if (item.status !== "completed") return null;
+    if (waveId !== null) return lookups.waveById.get(waveId) ?? null;
+    const input = item.input;
+    if (typeof input === "object" && input !== null) {
+      if ("waveId" in input && typeof input.waveId === "string")
+        return lookups.waveById.get(input.waveId) ?? null;
+      if ("taskIds" in input && Array.isArray(input.taskIds)) {
+        const [first] = input.taskIds;
+        const wave = typeof first === "string" ? lookups.waveBySubagentId.get(first) : undefined;
+        return wave &&
+          input.taskIds.every(
+            (id: unknown) => typeof id === "string" && lookups.waveBySubagentId.get(id) === wave,
+          )
+          ? wave
+          : null;
+      }
+    }
     const targetIds = [
       ...new Set([...extractDelegatedTaskIds(item.input), ...extractDelegatedTaskIds(item.output)]),
     ];

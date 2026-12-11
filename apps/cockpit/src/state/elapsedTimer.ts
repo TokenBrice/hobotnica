@@ -6,13 +6,7 @@ const QUIET_DURATION_THRESHOLD_MS = 90_000;
 
 export type ElapsedTimerFormat = "detailed" | "compact" | "quiet";
 
-interface RegisteredElapsedEntry {
-  readonly startedAtMs: number;
-  readonly format: ElapsedTimerFormat;
-  lastText: string;
-}
-
-const activeElements = new Map<HTMLElement, RegisteredElapsedEntry>();
+const activeElements = new Map<HTMLElement, (nowMs: number) => void>();
 let sharedIntervalId: ReturnType<typeof setInterval> | null = null;
 
 export function formatCompactDuration(ms: number): string {
@@ -89,16 +83,12 @@ function stopSharedIntervalIfIdle(): void {
 
 function tickActiveElements(): void {
   const nowMs = Date.now();
-  for (const [element, entry] of activeElements) {
+  for (const [element, update] of activeElements) {
     if (!element.isConnected) {
       activeElements.delete(element);
       continue;
     }
-    const nextText = formatElapsedDuration(entry.startedAtMs, null, nowMs, entry.format);
-    if (nextText !== entry.lastText) {
-      entry.lastText = nextText;
-      element.textContent = nextText;
-    }
+    update(nowMs);
   }
   stopSharedIntervalIfIdle();
 }
@@ -108,35 +98,44 @@ function ensureSharedIntervalRunning(): void {
   sharedIntervalId = setInterval(tickActiveElements, TICK_INTERVAL_MS);
 }
 
+function subscribeClock(element: HTMLElement, live: boolean, update: (nowMs: number) => void) {
+  update(Date.now());
+  if (!live) {
+    activeElements.delete(element);
+    stopSharedIntervalIfIdle();
+    return () => undefined;
+  }
+  activeElements.set(element, update);
+  ensureSharedIntervalRunning();
+  return () => {
+    if (activeElements.get(element) === update) {
+      activeElements.delete(element);
+      stopSharedIntervalIfIdle();
+    }
+  };
+}
+
 export function registerElapsedElement(
   element: HTMLElement,
   startedAtMs: number,
   completedAtMs: number | null,
   format: ElapsedTimerFormat = "detailed",
 ): () => void {
-  const initialText = formatElapsedDuration(startedAtMs, completedAtMs, Date.now(), format);
-  element.textContent = initialText;
+  let lastText: string | undefined;
+  const live = completedAtMs === null && Number.isFinite(startedAtMs) && startedAtMs > 0;
+  return subscribeClock(element, live, (nowMs) => {
+    const text = formatElapsedDuration(startedAtMs, completedAtMs, nowMs, format);
+    if (text === lastText) return;
+    element.textContent = text;
+    lastText = text;
+  });
+}
 
-  if (completedAtMs !== null || !Number.isFinite(startedAtMs) || startedAtMs <= 0) {
-    activeElements.delete(element);
-    stopSharedIntervalIfIdle();
-    return () => undefined;
-  }
-
-  const entry: RegisteredElapsedEntry = {
-    startedAtMs,
-    format,
-    lastText: initialText,
-  };
-  activeElements.set(element, entry);
-  ensureSharedIntervalRunning();
-
-  return () => {
-    if (activeElements.get(element) === entry) {
-      activeElements.delete(element);
-      stopSharedIntervalIfIdle();
-    }
-  };
+// One shared time scale moves every lane in a wave without rendering any React rows per tick.
+export function registerWaveScale(element: HTMLElement, start: number, end: number | null) {
+  return subscribeClock(element, end === null && start > 0, (now) => {
+    element.style.setProperty("--wave-duration", String(Math.max(1, (end ?? now) - start)));
+  });
 }
 
 export function getActiveElapsedTimerCount(): number {

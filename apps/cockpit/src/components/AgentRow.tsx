@@ -16,14 +16,12 @@ type AgentRowVariant = "fleet" | "wave";
 const VARIANT_STYLES = {
   fleet: {
     frame: "group/row relative",
-    bar: "my-1",
     portraitIcon: 15,
     portraitRing: "ring-[var(--surface-rail)]",
     planBar: "w-14",
   },
   wave: {
-    frame: "",
-    bar: "my-0.5",
+    frame: "wave-agent",
     portraitIcon: 13,
     portraitRing: "ring-[var(--surface-panel)]",
     planBar: "w-12",
@@ -68,12 +66,14 @@ export function AgentRow({
         isInspected ? "bg-[var(--surface-active)]" : "hover:bg-[var(--surface-hover)]"
       }`}
     >
-      <span
-        aria-hidden="true"
-        data-provider-bar={providerMeta.key}
-        className={`${styles.bar} w-[2px] shrink-0 rounded-full`}
-        style={{ backgroundColor: providerMeta.colorVar }}
-      />
+      {variant === "fleet" ? (
+        <span
+          aria-hidden="true"
+          data-provider-bar={providerMeta.key}
+          className="my-1 w-[2px] shrink-0 rounded-full"
+          style={{ backgroundColor: providerMeta.colorVar }}
+        />
+      ) : null}
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         {children}
         {agent.planProgress ? (
@@ -142,7 +142,7 @@ function AgentPlanProgress({
       : 0;
 
   return (
-    <div className="space-y-1 pl-8">
+    <div className="space-y-1 pl-1">
       <div className="flex min-w-0 items-center gap-2 text-2xs">
         <div
           className={`h-[2px] ${barWidthClass} shrink-0 overflow-hidden rounded-full bg-[var(--surface-active)]`}
@@ -177,7 +177,7 @@ function AgentPlanProgress({
           </span>
         )}
         {planProgress.currentStep ? (
-          <span className="min-w-0 truncate text-[var(--ink-muted)]">
+          <span className="line-clamp-2 min-w-0 wrap-anywhere text-[var(--ink-muted)]">
             · {planProgress.currentStep}
           </span>
         ) : null}

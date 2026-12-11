@@ -10,6 +10,7 @@ import {
   formatQuietDuration,
   getActiveElapsedTimerCount,
   registerElapsedElement,
+  registerWaveScale,
 } from "./elapsedTimer.ts";
 
 const FIXED_NOW_MS = Date.parse("2026-11-27T12:00:00.000Z");
@@ -138,6 +139,27 @@ describe("elapsedTimer", () => {
     cleanupB();
     expect(getActiveElapsedTimerCount()).toBe(0);
     expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves the wave scale alongside elapsed text and freezes it on completion", () => {
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    const text = makeConnectedSpan();
+    const lanes = makeConnectedSpan();
+    const start = FIXED_NOW_MS - 4_000;
+    const stopText = registerElapsedElement(text, start, null);
+    const stopScale = registerWaveScale(lanes, start, null);
+    const duration = () => lanes.style.getPropertyValue("--wave-duration");
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(duration()).toBe("4000");
+    vi.advanceTimersByTime(2_000);
+    expect(duration()).toBe("6000");
+    expect(text.textContent).toBe("6s");
+    registerWaveScale(lanes, start, start + 5_900);
+    vi.advanceTimersByTime(3_000);
+    expect(duration()).toBe("5900");
+    stopScale();
+    stopText();
+    expect(getActiveElapsedTimerCount()).toBe(0);
   });
 
   it("prunes disconnected elements on tick and stops the shared interval when empty", () => {

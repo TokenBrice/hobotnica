@@ -3,7 +3,7 @@ import type {
   WireSubagentTelemetryEntry,
   WireRunLedgerRollup,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { act } from "react";
+import { act, Profiler } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { getActiveElapsedTimerCount } from "../state/elapsedTimer.ts";
@@ -96,6 +96,8 @@ describe("DelegationWaveCard anchors and tool details", () => {
     expect(container.querySelector('[data-wave-expanded="false"]')).not.toBeNull();
     expect(container.textContent).toContain("Wave 1");
     expect(container.textContent).toContain("2 agents");
+    expect(container.textContent).toContain("1 running");
+    expect(container.textContent).toContain("1 needs you");
     expect(container.textContent).not.toContain("Seat Alpha");
     expect(useCockpitStore.getState().waveExpandedOverrideByKey["run-1:wave-0"]).toBeUndefined();
 
@@ -138,6 +140,16 @@ describe("DelegationWaveCard anchors and tool details", () => {
     expect(container.textContent).toContain("Seat Alpha");
     const alphaChipButton = findButtonByText(container, "Seat Alpha");
     expect(alphaChipButton).toBeDefined();
+    const rows = container.querySelectorAll<HTMLButtonElement>("[data-wave-inspect]");
+    act(() => {
+      rows[0]!.focus();
+      rows[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(rows[1]);
+    act(() => {
+      rows[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(rows[0]);
     act(() => {
       alphaChipButton!.click();
     });
@@ -148,6 +160,56 @@ describe("DelegationWaveCard anchors and tool details", () => {
       childThreadId: "child-a",
       origin: "app_owned",
     });
+  });
+
+  it.each([true, false])("ignores unrelated updates with Fleet visible = %s", (fleetVisible) => {
+    const seat = makeSeatTelemetry("alpha", { phase: "thinking", completedAtMs: null });
+    const projection = makeParentProjection({}, { worktreePath: "/repo" });
+    useCockpitStore.setState({
+      activeThread: { ...createInitialActiveThreadState(), threadId: PARENT_THREAD_ID, projection },
+      subagentTelemetryByKey: { alpha: seat },
+    });
+    const [wave] = groupFleetAgentsByWave(
+      selectThreadFleet(useCockpitStore.getState(), PARENT_THREAD_ID),
+    );
+    const commit = vi.fn();
+    act(() => {
+      root.render(
+        <Profiler id="wave" onRender={commit}>
+          <DelegationWaveCard
+            threadId={PARENT_THREAD_ID}
+            wave={wave!}
+            fleetVisible={fleetVisible}
+          />
+        </Profiler>,
+      );
+    });
+    commit.mockClear();
+    for (let i = 0; i < 10; i++) {
+      act(() =>
+        useCockpitStore.setState((state) => ({
+          activeThread: {
+            ...state.activeThread,
+            projection: { ...projection, waveRunLedgers: {} },
+          },
+          subagentTelemetryByKey: {
+            alpha: seat,
+            other: makeSeatTelemetry("other", {
+              owningThreadId: "other",
+              latestSnippet: String(i),
+            }),
+          },
+        })),
+      );
+    }
+    expect(commit).not.toHaveBeenCalled();
+    if (!fleetVisible) {
+      act(() =>
+        useCockpitStore.setState({ subagentTelemetryByKey: { alpha: { ...seat, cwd: "/other" } } }),
+      );
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect(container.textContent).toContain("WT");
+    }
   });
 
   it("DelegationWaveCard renders Tool details (4) collapsed by default with 0 getTurnItem RPCs and fetches lazily only on expand", async () => {
@@ -326,10 +388,10 @@ describe("DelegationWaveCard anchors and tool details", () => {
       root.render(<DelegationWaveCard threadId="thread-w" wave={wave} fleetVisible={false} />);
     });
 
-    // Cleanly completed wave defaults collapsed to 1 crisp line with frozen 1m 42s timer and +2 avatar overflow.
+    // Cleanly completed wave defaults collapsed to a compact header with frozen 1m 42s timer and +2 avatar overflow.
     expect(container.querySelector('[data-wave-expanded="false"]')).not.toBeNull();
     expect(container.querySelector('[data-wave-avatar-overflow="true"]')?.textContent).toBe("+2");
-    expect(container.textContent).toContain("✓8");
+    expect(container.textContent).toContain("8 done");
     expect(container.textContent).toContain("1m 42s");
     expect(getActiveElapsedTimerCount()).toBe(0);
     expect(container.textContent).not.toContain("Reviewer 1");
@@ -455,7 +517,7 @@ describe("DelegationWaveCard anchors and tool details", () => {
         el.getAttribute("data-wave-child-key"),
       );
 
-    expect(visibleKeys()).toEqual(["needs-1", "running-1", "failed-1", "done-1"]);
+    expect(visibleKeys()).toEqual(["needs-1", "failed-1", "running-1", "done-1"]);
     const showMoreBtn = container.querySelector<HTMLButtonElement>('[data-wave-show-more="true"]');
     expect(showMoreBtn?.textContent).toBe("Show 2 more");
     expect(showMoreBtn?.getAttribute("aria-expanded")).toBe("false");
@@ -475,7 +537,7 @@ describe("DelegationWaveCard anchors and tool details", () => {
         },
       }));
     });
-    expect(visibleKeys()).toEqual(["needs-1", "running-1", "failed-1", "done-1", "done-3"]);
+    expect(visibleKeys()).toEqual(["needs-1", "failed-1", "running-1", "done-1", "done-3"]);
     expect(container.querySelector('[data-wave-show-more="true"]')?.textContent).toBe(
       "Show 1 more",
     );
@@ -493,8 +555,8 @@ describe("DelegationWaveCard anchors and tool details", () => {
     });
     expect(visibleKeys()).toEqual([
       "needs-1",
-      "running-1",
       "failed-1",
+      "running-1",
       "done-1",
       "done-2",
       "done-3",
@@ -505,7 +567,7 @@ describe("DelegationWaveCard anchors and tool details", () => {
     act(() => {
       expandBtn.click();
     });
-    expect(visibleKeys()).toEqual(["needs-1", "running-1", "failed-1", "done-1"]);
+    expect(visibleKeys()).toEqual(["needs-1", "failed-1", "running-1", "done-1"]);
     expect(expandBtn.textContent).toBe("Show 2 more");
   });
 });
