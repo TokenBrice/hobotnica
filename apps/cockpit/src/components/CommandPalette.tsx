@@ -1,6 +1,5 @@
 import type {
   WireOrchestrationProjectShell,
-  WireOrchestrationV2SearchThreadsResult,
   WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadShell,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -38,6 +37,7 @@ import {
 } from "react";
 
 import { newClientId, resolvePreferredEditor } from "../state/cockpitHelpers.ts";
+import { useThreadSearch } from "./useThreadSearch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { resolveCompareCandidateKeys, selectFleetAgentsForThread } from "../state/fleetReducer.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
@@ -51,22 +51,10 @@ import {
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 
 const SEARCH_DEBOUNCE_MS = 150;
-const MIN_REMOTE_SEARCH_LENGTH = 2;
-const MAX_REMOTE_SEARCH_LENGTH = 200;
 const EMPTY_QUERY_PRIMARY_ACTION_COUNT = 6;
 const EMPTY_SUBAGENTS: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 const EMPTY_PINNED_KEYS: ReadonlyArray<string> = [];
 const ICON_CLASS = "h-3.5 w-3.5 text-[var(--ink-secondary)]";
-
-interface ScopedRemoteSearchResult {
-  readonly query: string;
-  readonly data: WireOrchestrationV2SearchThreadsResult;
-}
-
-interface ScopedRemoteSearchError {
-  readonly query: string;
-  readonly message: string;
-}
 
 export interface CommandPaletteProps {
   readonly onStartDraft: (projectId?: string | null) => void;
@@ -149,22 +137,22 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
   const hasReturnPoint = useCockpitStore((state) => state.attentionReturnPoint !== null);
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
-  const searchThreads = useCockpitStore((state) => state.searchThreads);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const openInEditor = useCockpitStore((state) => state.openInEditor);
 
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [remoteResult, setRemoteResult] = useState<ScopedRemoteSearchResult | null>(null);
-  const [remoteError, setRemoteError] = useState<ScopedRemoteSearchError | null>(null);
-  const [searching, setSearching] = useState(false);
+  const {
+    data: activeRemoteData,
+    loading: searching,
+    error: activeRemoteError,
+    continueSearch,
+  } = useThreadSearch(query.trim(), SEARCH_DEBOUNCE_MS);
 
   const listboxId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const searchRequestIdRef = useRef(0);
-  const olderSettledBefore = shell.olderSettled?.before;
 
   useRestoreFocus(true, inputRef);
 
@@ -190,47 +178,6 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     subagentTelemetryByKey,
     threadSubagents,
   ]);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- debounces server-side thread & message search across settled threads
-  useEffect(() => {
-    const trimmed = query.trim();
-    if (trimmed.length < MIN_REMOTE_SEARCH_LENGTH) {
-      searchRequestIdRef.current += 1;
-      return;
-    }
-
-    const cappedQuery = trimmed.slice(0, MAX_REMOTE_SEARCH_LENGTH);
-    const requestId = ++searchRequestIdRef.current;
-    const timer = setTimeout(() => {
-      setSearching(true);
-      setRemoteError(null);
-      void searchThreads({
-        query: cappedQuery,
-        limit: 25,
-        ...(olderSettledBefore ? { olderSettledBefore } : {}),
-      })
-        .then((result) => {
-          if (searchRequestIdRef.current !== requestId) return;
-          setRemoteResult({ query: trimmed, data: result });
-          setRemoteError(null);
-        })
-        .catch((error: unknown) => {
-          if (searchRequestIdRef.current !== requestId) return;
-          setRemoteResult(null);
-          setRemoteError({
-            query: trimmed,
-            message: error instanceof Error ? error.message : String(error),
-          });
-        })
-        .finally(() => {
-          if (searchRequestIdRef.current === requestId) {
-            setSearching(false);
-          }
-        });
-    }, SEARCH_DEBOUNCE_MS);
-
-    return () => clearTimeout(timer);
-  }, [olderSettledBefore, query, searchThreads]);
 
   const quickActions = useMemo<ReadonlyArray<QuickActionEntry>>(() => {
     const close = () => setCommandPaletteOpen(false);
@@ -672,13 +619,6 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
       if (trimmed.length === 0 && byThreadId.size >= 8) break;
     }
 
-    const activeRemoteData =
-      trimmedQuery.length >= MIN_REMOTE_SEARCH_LENGTH &&
-      remoteResult !== null &&
-      remoteResult.query === trimmedQuery
-        ? remoteResult.data
-        : null;
-
     if (activeRemoteData !== null) {
       const remoteThreadsById = new Map<string, WireOrchestrationV2ThreadShell>();
       for (const remoteThread of activeRemoteData.threads ?? []) {
@@ -712,14 +652,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     }
 
     return [...byThreadId.values()];
-  }, [remoteResult, shell.projectsById, shell.threadsById, trimmedQuery]);
-
-  const activeRemoteError =
-    trimmedQuery.length >= MIN_REMOTE_SEARCH_LENGTH &&
-    remoteError !== null &&
-    remoteError.query === trimmedQuery
-      ? remoteError.message
-      : null;
+  }, [activeRemoteData, shell.projectsById, shell.threadsById, trimmedQuery]);
 
   const sections = useMemo<ReadonlyArray<PaletteSection>>(() => {
     const groups: ReadonlyArray<Omit<PaletteSection, "offset">> = isEmptyQuery
@@ -953,11 +886,6 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
               const nextValue = event.target.value;
               setQuery(nextValue);
               setSelectedIndex(0);
-              setRemoteError(null);
-              if (nextValue.trim().length < MIN_REMOTE_SEARCH_LENGTH) {
-                setRemoteResult(null);
-                setSearching(false);
-              }
             }}
             placeholder="Type a command or search threads..."
             aria-label="Search commands and threads"
@@ -970,7 +898,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
             }
             className="min-w-0 flex-1 bg-transparent text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
-          {searching && trimmedQuery.length >= MIN_REMOTE_SEARCH_LENGTH ? (
+          {searching ? (
             <span className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
               searching...
             </span>
@@ -990,6 +918,23 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
           </div>
         ) : null}
 
+        {continueSearch ? (
+          <button
+            type="button"
+            disabled={searching}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.stopPropagation();
+            }}
+            onClick={() => {
+              continueSearch();
+              inputRef.current?.focus();
+            }}
+            className="w-full cursor-pointer px-3 py-2 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+          >
+            {activeRemoteError ? "Retry search" : "Continue search"}
+          </button>
+        ) : null}
+
         <div
           id={listboxId}
           role="listbox"
@@ -998,7 +943,11 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         >
           {allEntries.length === 0 ? (
             <div className="px-3 py-6 text-center text-xs text-[var(--ink-muted)]">
-              No matching commands or threads.
+              {searching
+                ? "Searching threads..."
+                : continueSearch
+                  ? "Search incomplete."
+                  : "No matching commands or threads."}
             </div>
           ) : (
             <div className="space-y-2.5">

@@ -261,6 +261,80 @@ export const makeThreads = (
     const view = input.view ?? "messages";
     const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
     const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
+    const headerFor = (totalItems: number) => {
+      if (input.omitHeader) return {};
+      const thread = threadDetail(
+        scope,
+        target,
+        runCount,
+        totalItems,
+        shell,
+        input.afterPosition === undefined &&
+          input.itemId === undefined &&
+          (input.beforePosition === undefined || input.beforePosition >= totalItems),
+      );
+      const recentRuns = target.runs
+        .toSorted((left, right) => right.ordinal - left.ordinal)
+        .slice(0, runLimit)
+        .map((run) => threadRun(target, run));
+      const waveRunLedgers = Object.fromEntries(
+        Object.entries(target.waveRunLedgers ?? {})
+          .slice(0, THREAD_READ_WAVE_LEDGER_LIMIT)
+          .filter(
+            ([id, rollup]) =>
+              jsonBytes({ [id]: rollup }) <=
+              THREAD_READ_WAVE_LEDGER_MAX_BYTES / THREAD_READ_WAVE_LEDGER_LIMIT,
+          ),
+      );
+      const ledger = {
+        ...(target.runLedger === undefined ? {} : { runLedger: target.runLedger }),
+        ...(target.waveRunLedgers === undefined ? {} : { waveRunLedgers }),
+      };
+      return { thread, recentRuns, ...ledger };
+    };
+    // A search excerpt is never a delivery receipt for a child's full result.
+    if (input.query !== undefined) {
+      const { page, ...find } = yield* threadManagement
+        .searchThread({
+          threadId,
+          query: input.query,
+          includeMessageTools: true,
+          page: {
+            limit,
+            maxChars,
+            itemId: input.itemId,
+            itemTypes: input.itemTypes,
+            afterPosition: input.afterPosition,
+            beforePosition: input.beforePosition,
+          },
+        })
+        .pipe(Effect.mapError(threadManagementFailure));
+      const header = headerFor(shell.visibleItemCount);
+      const backwards = input.beforePosition !== undefined;
+      const { items, start } = timelineItemsWithinBudget(
+        { ...header, find, nextPosition: null, hasMore: false, earlierPosition: null },
+        (page?.items ?? []).map((excerpt) => ({ excerpt, maxChars })),
+        backwards,
+      );
+      const navigation = find.navigation?.slice(start, start + items.length);
+      const first = navigation?.[0];
+      return {
+        ...header,
+        find:
+          first && navigation
+            ? {
+                ...find,
+                navigation,
+                activeIndex: first.startIndex,
+                match: { entryId: first.entryId, runId: first.runId, occurrence: 0 },
+              }
+            : find,
+        items,
+        nextPosition: items.at(-1)?.position ?? null,
+        hasMore: !!page && (page.hasMore || start + items.length < page.items.length),
+        earlierPosition: page?.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,
+      };
+    }
     const newestFirst = input.beforePosition !== undefined || input.afterPosition === undefined;
     const timeline = yield* threadManagement
       .getTimelinePage(threadId, {
@@ -291,44 +365,10 @@ export const makeThreads = (
       { concurrency: 1 },
     );
     const messagesByThreadId = new Map(sourceMessages);
-    const thread = threadDetail(
-      scope,
-      target,
-      runCount,
-      timeline.totalItems,
-      shell,
-      input.afterPosition === undefined &&
-        input.itemId === undefined &&
-        (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems),
-    );
-    const recentRuns = target.runs
-      .toSorted((left, right) => right.ordinal - left.ordinal)
-      .slice(0, runLimit)
-      .map((run) => threadRun(target, run));
-    const waveRunLedgers = Object.fromEntries(
-      Object.entries(target.waveRunLedgers ?? {})
-        .slice(0, THREAD_READ_WAVE_LEDGER_LIMIT)
-        .filter(
-          ([id, rollup]) =>
-            jsonBytes({ [id]: rollup }) <=
-            THREAD_READ_WAVE_LEDGER_MAX_BYTES / THREAD_READ_WAVE_LEDGER_LIMIT,
-        ),
-    );
-    const ledger = {
-      ...(target.runLedger === undefined ? {} : { runLedger: target.runLedger }),
-      ...(target.waveRunLedgers === undefined ? {} : { waveRunLedgers }),
-    };
-    const find =
-      input.query === undefined
-        ? undefined
-        : yield* threadManagement
-            .searchThread({ threadId, query: input.query, includeMessageTools: true })
-            .pipe(Effect.mapError(threadManagementFailure));
-    const header = input.omitHeader ? {} : { thread, recentRuns, ...ledger };
+    const header = headerFor(timeline.totalItems);
     const { items, start } = timelineItemsWithinBudget(
       {
         ...header,
-        ...(find === undefined ? {} : { find }),
         nextPosition: null,
         hasMore: false,
         earlierPosition: null,
@@ -395,7 +435,6 @@ export const makeThreads = (
     }
     return {
       ...header,
-      ...(find === undefined ? {} : { find }),
       items,
       nextPosition: items.at(-1)?.position ?? null,
       hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),

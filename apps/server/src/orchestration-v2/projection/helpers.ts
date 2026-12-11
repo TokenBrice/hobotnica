@@ -3,7 +3,7 @@ import * as TaskTimeouts from "../TaskTimeouts.ts";
 import * as WakeGroups from "../WakeGroups.ts";
 import { ChildWorkspaceArtifact } from "@hobotnica/contracts";
 import * as Stream from "effect/Stream";
-import type { ThreadFindInput } from "../ThreadFind.ts";
+import type { ThreadFindInput, ThreadFindResult } from "../ThreadFind.ts";
 import type {
   OrchestrationV2SearchThreadResult,
   OrchestrationV2ThreadHistoryPage,
@@ -411,7 +411,7 @@ export interface ProjectionStoreV2Shape {
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
   readonly searchThread: (
     input: ThreadFindInput,
-  ) => Effect.Effect<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
+  ) => Effect.Effect<ThreadFindResult, ProjectionStoreV2Error>;
   /** Files thread deletion may remove; `includeShownByLiveFork` adds ones a live fork shows. */
   readonly getThreadAttachmentIds: (
     threadId: ThreadId,

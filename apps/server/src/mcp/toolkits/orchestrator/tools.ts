@@ -198,7 +198,7 @@ const ThreadListTool = Tool.make("hobotnica_thread_list", {
 
 const ThreadReadTool = Tool.make("hobotnica_thread_read", {
   description:
-    "Read a thread and cite its link verbatim. Default view: messages. Use query to find matching entries, itemTypes to filter, or omitHeader for items only. Older: beforePosition=earlierPosition. From start: afterPosition=-1, then nextPosition. More text: itemId and textOffset=nextTextOffset. Child result reads mark delivery.",
+    "Read messages. Cite link verbatim. query gives excerpts. Continue with afterPosition=nextPosition, -1 to start. Older: beforePosition=earlierPosition. Full item: itemId without query, then textOffset=nextTextOffset. Child result reads mark delivery.",
   parameters: OrchestratorMcpThreadReadInput,
   success: OrchestratorMcpThreadReadResult,
   failure: OrchestratorMcpFailure,

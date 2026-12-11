@@ -2919,6 +2919,8 @@ function buildCockpitWireGoldenFixtures() {
     turnItemResult: toPlainJson(encodeTurnItemResult({ item: turnItemCommandExecution })),
     searchThreadsResult: toPlainJson(
       encodeSearchThreads({
+        incomplete: true,
+        nextCursor: { messages: 42, offset: 0, titles: false },
         matches: [
           {
             threadId: THREAD_ID,

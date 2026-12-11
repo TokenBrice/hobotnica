@@ -1,5 +1,6 @@
 import {
   type CommandId,
+  OrchestrationThreadSearchCursor,
   type RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
@@ -7,6 +8,8 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
 } from "@hobotnica/contracts";
+import * as Base64Url from "effect/encoding/Base64Url";
+import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import { listedThreadStatus } from "../../orchestrator/resultFormat.ts";
 import * as Effect from "effect/Effect";
@@ -99,6 +102,10 @@ const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A,
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
 
+const cursorJson = Schema.fromJsonString(OrchestrationThreadSearchCursor);
+const decodeCursor = Schema.decodeUnknownEffect(cursorJson);
+const encodeCursor = Schema.encodeSync(cursorJson);
+
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   hobotnica_thread_search: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
@@ -111,8 +118,23 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           message: "Extended search requires a thread or owner credential.",
         });
       }
+      const { cursor, ...request } = input;
       const options = {
-        ...input,
+        ...request,
+        ...(cursor === undefined
+          ? {}
+          : {
+              cursor: yield* Effect.fromResult(Base64Url.decodeString(cursor)).pipe(
+                Effect.flatMap(decodeCursor),
+                Effect.mapError(
+                  () =>
+                    new OrchestratorMcpFailure({
+                      code: "invalid_request",
+                      message: "Invalid search cursor.",
+                    }),
+                ),
+              ),
+            }),
         projectId: input.projectId ?? caller?.projectId,
         includeAsyncAnswers: true,
       };
@@ -128,6 +150,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       ).pipe(Effect.mapError(unavailable));
       return {
         currentThreadId: scope.thread?.threadId ?? null,
+        ...(result.nextCursor
+          ? { incomplete: true, nextCursor: Base64Url.encode(encodeCursor(result.nextCursor)) }
+          : {}),
         ...("backfillIncomplete" in result
           ? { backfillIncomplete: result.backfillIncomplete }
           : {}),

@@ -348,7 +348,8 @@ it("readThread preserves caller access errors and prefers activity-run status ov
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
-it("readThread pages cut-off text without splitting an emoji across pages", async () => {
+it("readThread pages matching excerpts and preserves emoji across text pages", async () => {
+  let timelineReads = 0;
   const text = "a😀bc";
   const itemId = TurnItemId.make("turn-item-mcp-reasoning");
   const projection = makeThreadProjection({
@@ -444,6 +445,22 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
               occurredAt: now,
               payload: { ...projection.thread, forkedFrom: null, activeProviderThreadId: null },
             });
+            for (let i = 0; i < 23; i++) {
+              yield* store.apply({
+                id: EventId.make(`match:${i}`),
+                threadId: parentThreadId,
+                type: "turn-item.updated",
+                occurredAt: now,
+                payload: turnItemFixture({
+                  ...timelineItemFields(TurnItemId.make(`item:${i}`), i + 2),
+                  runId: null,
+                  type: "assistant_message",
+                  streaming: false,
+                  messageId: MessageId.make(`message:${i}`),
+                  text: `${"Long introduction. ".repeat(150)}Needle ${i} [notes](https://example.test/private)`,
+                }),
+              });
+            }
             for (const { sourceItemId, item } of messageTools) {
               yield* store.apply({
                 id: EventId.make(`event:${sourceItemId}`),
@@ -456,6 +473,7 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
             return Layer.mock(ThreadManagementService.ThreadManagementService)({
               searchThread: (input) => store.searchThread(input).pipe(Effect.orDie),
               getTimelinePage: (_threadId, options) => {
+                timelineReads++;
                 const remaining = (options.view === "messages" ? messageTools : rows).filter(
                   (candidate) =>
                     candidate.position > (options.afterPosition ?? -1) &&
@@ -530,6 +548,7 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
     const toolkit = yield* OrchestratorToolkit.pipe(
       Effect.provide(McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer)),
     );
+    const beforeQuery = timelineReads;
     for (const [index, query] of ["progress update", "Quarterly report"].entries()) {
       const responses = yield* toolkit
         .handle("hobotnica_thread_read", { threadId: parentThreadId, query })
@@ -540,8 +559,48 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
         );
       expect(responses.at(-1)?.result).toMatchObject({
         find: { totalMatches: 1, match: { entryId: messageTools[index]?.sourceItemId } },
+        items: [
+          { itemId: messageTools[index]?.sourceItemId, text: expect.stringContaining(query) },
+        ],
       });
     }
+    const options = {
+      threadId: parentThreadId,
+      query: "needle",
+      limit: 100,
+      omitHeader: true,
+      maxCharsPerItem: 60,
+    };
+    const matches = yield* service.readThread(scope, options);
+    expect(matches.find?.totalMatches).toBe(23);
+    expect(matches.items).toHaveLength(17);
+    expect(matches.hasMore).toBe(true);
+    const rest = yield* service.readThread(scope, {
+      ...options,
+      afterPosition: matches.nextPosition!,
+    });
+    expect(rest.hasMore).toBe(false);
+    expect(rest.find?.activeIndex).toBe(17);
+    expect(rest.find?.match?.entryId).toBe("message:17");
+    const found = [...matches.items, ...rest.items];
+    expect(found.map((item) => item.itemId)).toEqual(
+      Array.from({ length: 23 }, (_, i) => `item:${i}`),
+    );
+    for (const hit of found) {
+      expect(hit.text).toContain("Needle");
+      expect(hit.text!.length).toBeLessThanOrEqual(60);
+      expect(hit.text).not.toContain("private");
+    }
+    expect((yield* service.readThread(scope, { ...options, query: "absent" })).items).toEqual([]);
+    expect(
+      (yield* service.readThread(scope, { ...options, itemTypes: ["user_message"] })).items,
+    ).toEqual([]);
+    const previous = yield* service.readThread(scope, {
+      ...options,
+      beforePosition: rest.earlierPosition!,
+    });
+    expect(previous.items).toEqual(matches.items);
+    expect(timelineReads).toBe(beforeQuery);
     const first = yield* service.readThread(scope, {
       threadId: parentThreadId,
       view: "activity",

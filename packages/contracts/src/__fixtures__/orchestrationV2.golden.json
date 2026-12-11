@@ -6943,6 +6943,12 @@
       }
     },
     "searchThreadsResult": {
+      "incomplete": true,
+      "nextCursor": {
+        "messages": 42,
+        "offset": 0,
+        "titles": false
+      },
       "matches": [
         {
           "threadId": "thread-main-1",

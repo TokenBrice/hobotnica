@@ -13,6 +13,7 @@ import {
   ThreadId,
   TurnItemId,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2SearchThreadsInput,
   type ThreadLinkedPullRequest,
 } from "@hobotnica/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -316,7 +317,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
       for (const match of ['"needle"', null]) {
         const plan = yield* sql<{
           readonly detail: string;
-        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]", includeAsyncAnswers: false, includeArchived: false })}`;
+        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, through: 50000, after: 30000, projectIds: null, excludedThreadIds: "[]", includeAsyncAnswers: false, includeArchived: false })}`;
         assert.isFalse(
           plan.some((row) => row.detail.includes("TEMP B-TREE")),
           plan.map((row) => row.detail).join("\n"),
@@ -1024,9 +1025,9 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
       yield* createProject(project);
       yield* Effect.forEach(
         [
-          thread(old, project),
+          thread(old, project, { title: "Older" }),
           message(old, "kestrel-old", "user", "kestrel ci is red"),
-          thread(busy, project),
+          thread(busy, project, { title: "Busy" }),
         ],
         projections.apply,
         { discard: true },
@@ -1045,7 +1046,51 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
       assert.deepEqual(yield* threadIds("kestrel ci"), [old]);
       yield* sql`DELETE FROM orchestration_v2_projection_messages WHERE thread_id = ${busy}`;
       yield* insertBusy(10_000);
-      assert.deepEqual(yield* threadIds("kestrel ci"), []);
+      const query = "kestrel ci";
+      const first = yield* search.search({ query });
+      assert.deepEqual(first.matches, []);
+      assert.isTrue(first.incomplete);
+      assert.isDefined(first.nextCursor);
+      const last = yield* search.search({ query, cursor: first.nextCursor! });
+      assert.deepEqual(
+        last.matches.map((hit) => hit.threadId),
+        [old],
+      );
+      assert.isUndefined(last.nextCursor);
+      const mcp = yield* search.searchThreads({ query });
+      assert.isTrue(mcp.incomplete);
+      assert.deepEqual(
+        (yield* search.searchThreads({ query, cursor: mcp.nextCursor! })).matches.map(
+          (hit) => hit.threadId,
+        ),
+        [old],
+      );
+      const popular = yield* search.search({ query: "kestrel" });
+      assert.equal(popular.matches[0]?.hits, 2000);
+      assert.isTrue(popular.incomplete);
+      assert.equal(
+        (yield* search.search({ query: "kestrel", cursor: popular.nextCursor! })).matches[0]?.hits,
+        2000,
+      );
+      yield* sql`DELETE FROM orchestration_v2_projection_messages WHERE thread_id = ${busy}`;
+      yield* insertBusy(20_000);
+      yield* sql`UPDATE orchestration_v2_extended_search_backfill SET needs_reset = 1`;
+      yield* sql`DELETE FROM orchestration_v2_message_search`;
+      const fallback = yield* search.search({ query });
+      assert.deepEqual(fallback.matches, []);
+      assert.isTrue(fallback.incomplete);
+      assert.deepEqual(
+        (yield* search.search({ query, cursor: fallback.nextCursor! })).matches.map(
+          (hit) => hit.threadId,
+        ),
+        [old],
+      );
+      assert.deepEqual(
+        (yield* search.searchThreads({ query, cursor: fallback.nextCursor! })).matches.map(
+          (hit) => hit.threadId,
+        ),
+        [old],
+      );
     }),
   );
 });
@@ -1312,27 +1357,30 @@ it.layer(layerTest)("ThreadSearch.searchOlderSettled", (it) => {
         id("old"),
       ];
       assert.sameMembers(
-        [...(yield* search.searchOlderSettled({ query: "kestrel", before, messageThreadIds }))],
+        [
+          ...(yield* search.searchOlderSettled({ query: "kestrel", before, messageThreadIds }))
+            .threadIds,
+        ],
         [id("old"), id("elsewhere"), id("note")],
       );
       // The scope applies to titles and message hits; message hits follow the titles in order.
       assert.deepEqual(
-        yield* search.searchOlderSettled({
+        (yield* search.searchOlderSettled({
           query: "kestrel",
           before,
           projectIds: [project],
           messageThreadIds: [id("elsewhere"), ...messageThreadIds],
-        }),
+        })).threadIds,
         [id("old"), id("note")],
       );
       // A palette also matches the environment's name.
       assert.include(
-        yield* search.searchOlderSettled({
+        (yield* search.searchOlderSettled({
           query: "laptop unrelated",
           before,
           environmentLabel: "Laptop",
           messageThreadIds: [],
-        }),
+        })).threadIds,
         id("note"),
       );
     }),
@@ -1374,8 +1422,8 @@ it.layer(layerTest)("ThreadSearch.searchOlderSettled", (it) => {
           before: DateTime.formatIso(at(30)),
           messageThreadIds: [],
         });
-      assert.deepEqual(yield* find("#4101"), [branch]);
-      assert.deepEqual(yield* find("acme/heron#4202"), [linked]);
+      assert.deepEqual((yield* find("#4101")).threadIds, [branch]);
+      assert.deepEqual((yield* find("acme/heron#4202")).threadIds, [linked]);
     }),
   );
 });
@@ -1399,7 +1447,7 @@ it.layer(layerTest)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
         projections.apply,
         { discard: true },
       );
-      const run = (request: { readonly titlesOnly?: boolean }) =>
+      const run = (request: Pick<OrchestrationV2SearchThreadsInput, "titlesOnly" | "cursor">) =>
         ThreadSearch.searchThreadsWithOlderSettledRows({
           request: { query: "plover", olderSettledBefore: DateTime.formatIso(at(30)), ...request },
           search: search.search,
@@ -1425,6 +1473,19 @@ it.layer(layerTest)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
         titles.threads?.map((row) => row.id),
         [old],
       );
+      for (let i = 0; i < 16; i++) {
+        yield* projections.apply(
+          thread(ThreadId.make(`plover-${i}`), project, {
+            title: `Plover ${i}`,
+            settledAt: at(10),
+          }),
+        );
+      }
+      const first = yield* run({});
+      assert.isTrue(first.incomplete);
+      const second = yield* run({ cursor: first.nextCursor! });
+      assert.isUndefined(second.nextCursor);
+      assert.equal(new Set([...first.threads!, ...second.threads!].map((row) => row.id)).size, 17);
       // Without the cut it is the plain message search.
       assert.isUndefined(
         (yield* ThreadSearch.searchThreadsWithOlderSettledRows({
@@ -1679,6 +1740,21 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
           [messageOnly, "user"],
         ],
       );
+      const one = yield* search.searchThreads({ query: "auth", projectId: project, limit: 1 });
+      const two = yield* search.searchThreads({
+        query: "auth",
+        projectId: project,
+        limit: 1,
+        cursor: one.nextCursor!,
+      });
+      const three = yield* search.searchThreads({
+        query: "auth",
+        projectId: project,
+        limit: 1,
+        cursor: two.nextCursor!,
+      });
+      assert.deepEqual([...one.matches, ...two.matches, ...three.matches], result.matches);
+      assert.isUndefined(three.nextCursor);
       // With one slot, an exact title keeps it.
       assert.deepEqual(
         (yield* search.searchThreads({ query: "auth", projectId: project, limit: 1 })).matches.map(
@@ -1941,6 +2017,22 @@ it.layer(layerTest)("MCP extended history search", (it) => {
           all.matches.map((match) => match.source),
           ["user", "activity", "subagent"],
         );
+        const complete = yield* search.searchExtended({
+          ...args,
+          callerThreadId: parent,
+          query: "needle",
+          scope: "all",
+        });
+        assert.isTrue(all.incomplete);
+        const more = yield* search.searchExtended({
+          ...args,
+          callerThreadId: parent,
+          query: "needle",
+          scope: "all",
+          cursor: all.nextCursor!,
+        });
+        assert.deepEqual([...all.matches, ...more.matches], complete.matches);
+        assert.isUndefined(more.nextCursor);
         const shortAll = yield* search.searchExtended({
           ...args,
           callerThreadId: parent,

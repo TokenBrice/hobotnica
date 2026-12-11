@@ -196,15 +196,18 @@ const ThreadTransferTool = Tool.make("hobotnica_thread_transfer", {
 
 const ThreadSearchTool = Tool.make("hobotnica_thread_search", {
   ...commandTool,
-  description: "Search threads and messages. Extended scopes cover activity and subagent history.",
+  description: "Search threads and history. Pass nextCursor as cursor even on empty pages.",
   parameters: Schema.Struct({
     ...OrchestrationSearchThreadsInput.fields,
+    cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
     projectId: Schema.optional(ProjectId),
     includeArchived: Schema.optional(Schema.Boolean),
     scope: Schema.optional(OrchestratorMcpThreadSearchScope),
   }),
   success: Schema.Struct({
     currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+    incomplete: Schema.optionalKey(Schema.Boolean),
+    nextCursor: Schema.optionalKey(Schema.String),
     backfillIncomplete: Schema.optional(Schema.Boolean),
     matches: Schema.Array(
       Schema.Union([

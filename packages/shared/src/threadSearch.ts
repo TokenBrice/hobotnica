@@ -32,6 +32,10 @@ function scanThreadSearchOccurrences(text: string, query: string, offsets?: numb
   return count;
 }
 
+export function firstThreadSearchOffset(text: string, query: string): number {
+  return foldThreadSearchCase(text).indexOf(foldThreadSearchCase(query));
+}
+
 export function countThreadSearchOccurrences(text: string, query: string): number {
   return scanThreadSearchOccurrences(text, query);
 }

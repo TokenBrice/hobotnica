@@ -1,6 +1,5 @@
 import type {
   WireOrchestrationProjectShell,
-  WireOrchestrationV2SearchThreadsResult,
   WireOrchestrationV2ThreadShell,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -48,6 +47,7 @@ import {
   type ClaudeVillePortraitMood,
 } from "../state/claudevillePortraitCache.ts";
 import { formatRelativeAge, newClientId } from "../state/cockpitHelpers.ts";
+import { useThreadSearch } from "./useThreadSearch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
   closeContextMenu,
@@ -95,7 +95,6 @@ type NavProjectRef = Pick<WireOrchestrationProjectShell, "id" | "title" | "works
 const MINUTE_TICK_MS = 60_000;
 const NAV_SEARCH_DEBOUNCE_MS = 180;
 const MIN_REMOTE_SEARCH_LENGTH = 2;
-const MAX_REMOTE_SEARCH_LENGTH = 200;
 const DRAG_ACTIVATION_DISTANCE_PX = 5;
 const DRAG_AUTOSCROLL_EDGE_PX = 36;
 const DRAG_AUTOSCROLL_MAX_PX = 10;
@@ -176,12 +175,6 @@ export interface NavRailProps {
 interface TelemetryChildSummary {
   readonly activeCount: number;
   readonly needsApproval: boolean;
-}
-
-interface RemoteNavSearchState {
-  readonly key: string;
-  readonly status: "loading" | "ready" | "error";
-  readonly data: WireOrchestrationV2SearchThreadsResult | null;
 }
 
 interface RemoteNavSearchRow {
@@ -1177,10 +1170,8 @@ export const NavRail = memo(function NavRail({
   const setAttentionInboxOpen = useCockpitStore((state) => state.setAttentionInboxOpen);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const loadOlderSettledThreads = useCockpitStore((state) => state.loadOlderSettledThreads);
-  const searchThreads = useCockpitStore((state) => state.searchThreads);
 
   const [query, setQuery] = useState("");
-  const [remoteSearch, setRemoteSearch] = useState<RemoteNavSearchState | null>(null);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [confirmDeleteThreadId, setConfirmDeleteThreadId] = useState<string | null>(null);
   const [removeProjectTarget, setRemoveProjectTarget] = useState<NavProjectRef | null>(null);
@@ -1191,7 +1182,6 @@ export const NavRail = memo(function NavRail({
 
   const navRef = useRef<HTMLElement | null>(null);
   const overlayDialogRef = useRef<HTMLDivElement | null>(null);
-  const searchSeqRef = useRef(0);
   const orderBatchTokenRef = useRef(0);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const clickSuppressCleanupRef = useRef<(() => void) | null>(null);
@@ -1842,45 +1832,12 @@ export const NavRail = memo(function NavRail({
 
   const normalizedQuery = query.trim();
   const normalizedQueryLower = normalizedQuery.toLowerCase();
-  const olderSettledBefore = shell.olderSettled?.before;
-  const remoteSearchKey = `${effectiveSelectedProjectId ?? ""}\0${normalizedQuery}`;
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- debounces server-side search across older settled history when sidebar query has 2+ characters
-  useEffect(() => {
-    if (normalizedQuery.length < MIN_REMOTE_SEARCH_LENGTH) {
-      searchSeqRef.current += 1;
-      return;
-    }
-    const cappedQuery = normalizedQuery.slice(0, MAX_REMOTE_SEARCH_LENGTH);
-    const seq = ++searchSeqRef.current;
-    const timer = setTimeout(() => {
-      setRemoteSearch({ key: remoteSearchKey, status: "loading", data: null });
-      void searchThreads({
-        query: cappedQuery,
-        limit: 25,
-        ...(effectiveSelectedProjectId !== null
-          ? { projectIds: [effectiveSelectedProjectId] }
-          : {}),
-        ...(olderSettledBefore ? { olderSettledBefore } : {}),
-      })
-        .then((data) => {
-          if (searchSeqRef.current !== seq) return;
-          setRemoteSearch({ key: remoteSearchKey, status: "ready", data });
-        })
-        .catch(() => {
-          if (searchSeqRef.current !== seq) return;
-          setRemoteSearch({ key: remoteSearchKey, status: "error", data: null });
-        });
-    }, NAV_SEARCH_DEBOUNCE_MS);
-
-    return () => clearTimeout(timer);
-  }, [
-    effectiveSelectedProjectId,
-    normalizedQuery,
-    olderSettledBefore,
-    remoteSearchKey,
-    searchThreads,
-  ]);
+  const {
+    data: activeRemoteSearch,
+    loading: isRemoteSearching,
+    error: searchError,
+    continueSearch,
+  } = useThreadSearch(normalizedQuery, NAV_SEARCH_DEBOUNCE_MS, effectiveSelectedProjectId);
 
   const synthesizedActiveSettledSummary = useMemo<FlatNavThreadSummary | null>(() => {
     if (activeThreadId === null) return null;
@@ -1929,17 +1886,11 @@ export const NavRail = memo(function NavRail({
     [activeThreadId, settledRows],
   );
 
-  const activeRemoteSearch =
-    normalizedQuery.length >= MIN_REMOTE_SEARCH_LENGTH && remoteSearch?.key === remoteSearchKey
-      ? remoteSearch
-      : null;
-  const isRemoteSearching = activeRemoteSearch?.status === "loading";
-
   const { active: remoteActiveSearchRows, settled: remoteSettledSearchRows } = useMemo<{
     readonly active: ReadonlyArray<RemoteNavSearchRow>;
     readonly settled: ReadonlyArray<RemoteNavSearchRow>;
   }>(() => {
-    const data = activeRemoteSearch?.status === "ready" ? activeRemoteSearch.data : null;
+    const data = activeRemoteSearch;
     if (data === null) return { active: [], settled: [] };
 
     const { archivedThreadsById, projectsById, threadsById } = shell;
@@ -2342,6 +2293,19 @@ export const NavRail = memo(function NavRail({
         onContextMenu={handleNavContextMenu}
         className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-2 py-1"
       >
+        {continueSearch ? (
+          <button
+            type="button"
+            disabled={isRemoteSearching}
+            onClick={() => {
+              continueSearch();
+              searchInputRef.current?.focus();
+            }}
+            className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-2 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+          >
+            {searchError ? "Search failed. Retry" : "Search incomplete. Continue search"}
+          </button>
+        ) : null}
         {!shell.synchronized &&
         !hasVisibleActiveThreads &&
         settledRows.length === 0 &&
@@ -2353,7 +2317,8 @@ export const NavRail = memo(function NavRail({
           normalizedQuery.length > 0 ? (
             settledRows.length === 0 &&
             remoteSettledSearchRows.length === 0 &&
-            !isRemoteSearching ? (
+            !isRemoteSearching &&
+            !continueSearch ? (
               <div className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
                 {normalizedQuery.length < MIN_REMOTE_SEARCH_LENGTH &&
                 flatThreads.unloadedSettledCount > 0
