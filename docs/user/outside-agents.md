@@ -18,3 +18,8 @@ Tools that act on behalf of a running Hobotnica thread (`delegate_task`, `reques
 
 - Outside callers use `hobotnica_thread_launch`, `hobotnica_thread_send`, `hobotnica_thread_wait`, `hobotnica_thread_read`, `hobotnica_thread_list`, `hobotnica_thread_search`, and `hobotnica_project_list` to run and inspect work.
 - Pass `projectId` or `threadId` explicitly (or `allProjects: true` on `hobotnica_thread_list`).
+
+## Search history
+
+- `hobotnica_thread_search` checks a bounded part of history per call. When `incomplete` is true, repeat the same request with `cursor` set to `nextCursor`, even after an empty page. A thread may match in several parts of history. For extended scopes, `backfillIncomplete` means indexing is still pending. Repeat the search after indexing finishes.
+- `hobotnica_thread_read` with `query` returns matching excerpts oldest first. While `hasMore` is true, repeat the query with `afterPosition` set to `nextPosition`. Each page includes up to 17 entries. `find.totalMatches` counts occurrences, so several may belong to one entry. For the full text, read the same thread with `itemId` and omit `query`. Reading excerpts leaves child task delivery pending.

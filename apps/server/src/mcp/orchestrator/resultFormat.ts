@@ -27,6 +27,7 @@ import {
   visibleThreadPullRequests,
 } from "../../sourceControl/threadPullRequests.ts";
 import * as DateTime from "effect/DateTime";
+import type { ThreadFindExcerpt } from "../../orchestration-v2/ThreadFind.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { type McpInvocationScope, threadLinkFor } from "../McpInvocationContext.ts";
 import { truncateUtf8Head } from "../../orchestration-v2/storageCaps.ts";
@@ -323,13 +324,35 @@ function textPageEnd(text: string | null, offset: number, maxChars: number): num
   return end - 1 > offset ? end - 1 : end + 1;
 }
 
-function timelineItem(input: {
-  readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
-  readonly maxChars: number;
-  readonly messagesOnly: boolean;
-  readonly textOffset?: number;
-  readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
-}): OrchestratorMcpThreadTimelineItem {
+function timelineItem(
+  input:
+    | {
+        readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
+        readonly maxChars: number;
+        readonly messagesOnly: boolean;
+        readonly textOffset?: number;
+        readonly messagesByThreadId: ReadonlyMap<
+          ThreadId,
+          OrchestrationV2ThreadProjection["messages"]
+        >;
+      }
+    | { readonly excerpt: ThreadFindExcerpt; readonly maxChars: number },
+): OrchestratorMcpThreadTimelineItem {
+  if ("excerpt" in input) {
+    const { sourceItemId, updatedAt, text, truncated, ...fields } = input.excerpt;
+    const end = textPageEnd(text, 0, input.maxChars);
+    return {
+      ...fields,
+      itemId: sourceItemId,
+      updatedAt: DateTime.formatIso(updatedAt),
+      title: null,
+      createdBy: null,
+      creationSource: null,
+      text: text.slice(0, end),
+      textTruncated: truncated || text.length > end,
+      nextTextOffset: null,
+    };
+  }
   const item = input.row.item;
   const messageTool = input.messagesOnly && item.type === "dynamic_tool";
   const content = messageTool ? conversationToolContent(item) : undefined;

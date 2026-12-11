@@ -1216,18 +1216,27 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       settledAt: "2026-11-20T00:00:00.000Z",
       updatedAt: "2026-11-20T00:00:00.000Z",
     });
-    const searchThreads = vi.fn().mockResolvedValue({
-      matches: [
-        {
-          threadId: "t-remote-settled",
-          projectId: "proj-1",
-          source: "user" as const,
-          snippet: "Ancient Migration Plan details",
-          messageCreatedAt: "2026-11-20T00:00:00.000Z",
-        },
-      ],
-      threads: [remoteSettledThread],
-    });
+    const cursor = { messages: 42, offset: 0, titles: false };
+    const searchThreads = vi
+      .fn()
+      .mockResolvedValueOnce({
+        matches: [],
+        threads: [makeNavThread("t-first", "proj-1", { title: "Ancient note" })],
+        incomplete: true,
+        nextCursor: cursor,
+      })
+      .mockResolvedValue({
+        matches: [
+          {
+            threadId: "t-remote-settled",
+            projectId: "proj-1",
+            source: "user" as const,
+            snippet: "Ancient Migration Plan details",
+            messageCreatedAt: "2026-11-20T00:00:00.000Z",
+          },
+        ],
+        threads: [remoteSettledThread],
+      });
 
     useCockpitStore.setState({
       shell: {
@@ -1279,6 +1288,18 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
     expect(container.textContent).not.toContain("No matching threads.");
 
+    const more = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Continue search"),
+    );
+    await act(async () => more!.click());
+    expect(searchThreads).toHaveBeenLastCalledWith({
+      query: "Ancient",
+      limit: 25,
+      olderSettledBefore: T0,
+      cursor,
+    });
+    expect(container.textContent).toContain("Ancient note");
+    expect(container.textContent).not.toContain("Continue search");
     const remoteRow = container.querySelector<HTMLButtonElement>(
       '[data-remote-settled-row="t-remote-settled"]',
     );

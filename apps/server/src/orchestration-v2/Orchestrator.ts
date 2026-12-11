@@ -7,7 +7,7 @@ import {
 } from "./orchestrator/delegatedTaskReducer.ts";
 import * as TaskTimeouts from "./TaskTimeouts.ts";
 import { wakeGroupAdmissionError } from "./WakeGroups.ts";
-import type { ThreadFindInput } from "./ThreadFind.ts";
+import type { ThreadFindInput, ThreadFindResult } from "./ThreadFind.ts";
 import * as Cause from "effect/Cause";
 import type {
   OrchestrationV2SearchThreadResult,
@@ -221,7 +221,7 @@ export interface OrchestratorV2Shape {
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, OrchestratorV2Error>;
   readonly searchThread: (
     input: ThreadFindInput,
-  ) => Effect.Effect<OrchestrationV2SearchThreadResult, OrchestratorV2Error>;
+  ) => Effect.Effect<ThreadFindResult, OrchestratorV2Error>;
   readonly getThreadHistoryPage: (
     threadId: ThreadId,
     cursor: string,

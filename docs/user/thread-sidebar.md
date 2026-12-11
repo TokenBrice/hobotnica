@@ -44,6 +44,7 @@ Cockpit opens a recent window of the conversation and requests compact responses
 ## Search threads and messages
 
 - Use the Navigation Rail search box (`Alt+1`) or the Command Palette (`Ctrl+K`) to search threads by title, branch, project, and message contents across active and settled threads.
+- Select **Continue search** to check older history or see more matches. A search can be incomplete even when the first page has no matches. Changing the query or project starts a new search.
 - Open the active thread's workspace directory in your preferred local editor from the stream header.
 
 ## Parallel subagents and spatial layout

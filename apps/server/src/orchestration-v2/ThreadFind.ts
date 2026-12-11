@@ -1,6 +1,7 @@
 import {
   OrchestrationV2TurnItemJson,
   type OrchestrationV2ProjectedTurnItem,
+  type MessageId,
   OrchestrationV2SearchThreadInput,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2TurnItem,
@@ -11,7 +12,10 @@ import {
   searchableMessageSegments,
   searchablePlanSegments,
 } from "@hobotnica/shared/threadFindText";
-import { countThreadSearchOccurrences } from "@hobotnica/shared/threadSearch";
+import {
+  countThreadSearchOccurrences,
+  firstThreadSearchOffset,
+} from "@hobotnica/shared/threadSearch";
 import {
   conversationToolContent,
   htmlRenderFromToolItem,
@@ -34,6 +38,32 @@ import {
 
 export type ThreadFindInput = OrchestrationV2SearchThreadInput & {
   readonly includeMessageTools?: true;
+  readonly page?: {
+    readonly afterPosition?: number | undefined;
+    readonly beforePosition?: number | undefined;
+    readonly itemTypes?: readonly string[] | undefined;
+    readonly itemId?: TurnItemId | undefined;
+    readonly limit: number;
+    readonly maxChars: number;
+  };
+};
+
+export type ThreadFindExcerpt = Pick<
+  FindDocument,
+  "position" | "visibility" | "sourceThreadId" | "sourceItemId" | "runId"
+> &
+  Pick<OrchestrationV2TurnItem, "type" | "status" | "updatedAt"> & {
+    readonly messageId: MessageId | null;
+    readonly text: string;
+    readonly truncated: boolean;
+  };
+
+export type ThreadFindResult = OrchestrationV2SearchThreadResult & {
+  readonly page?: {
+    readonly items: readonly ThreadFindExcerpt[];
+    readonly hasEarlier: boolean;
+    readonly hasMore: boolean;
+  };
 };
 
 interface FindRow {
@@ -59,6 +89,10 @@ interface FindDocument extends FindRow {
 interface RenderedDocument extends Omit<FindDocument, "count"> {
   readonly segments: readonly string[];
   readonly sourceLength: number;
+  readonly type: OrchestrationV2TurnItem["type"];
+  readonly status: OrchestrationV2TurnItem["status"];
+  readonly updatedAt: OrchestrationV2TurnItem["updatedAt"];
+  readonly messageId: MessageId | null;
 }
 type CompletedScans = Map<
   string,
@@ -206,6 +240,92 @@ function resultForSelection(
             runId: selected.document.runId,
             occurrence: selected.occurrence,
           },
+  };
+}
+
+function excerpt(doc: RenderedDocument, query: string, maxChars: number): ThreadFindExcerpt {
+  for (const segment of doc.segments) {
+    const offset = firstThreadSearchOffset(segment, query);
+    if (offset < 0) continue;
+    const size = Math.min(320, maxChars);
+    let start = Math.max(0, offset - Math.min(64, Math.max(0, size - query.length)));
+    if (/[\uDC00-\uDFFF]/.test(segment.charAt(start))) start++;
+    let end = Math.min(start + size, segment.length);
+    if (/[\uD800-\uDBFF]/.test(segment.charAt(end - 1))) end += size === 1 ? 1 : -1;
+    const {
+      position,
+      visibility,
+      sourceThreadId,
+      sourceItemId,
+      runId,
+      type,
+      messageId,
+      status,
+      updatedAt,
+    } = doc;
+    return {
+      position,
+      visibility,
+      sourceThreadId,
+      sourceItemId,
+      runId,
+      type,
+      messageId,
+      status,
+      updatedAt,
+      text: segment.slice(start, end),
+      truncated: start > 0 || end < segment.length || doc.segments.length > 1,
+    };
+  }
+  throw new Error("Matched document has no matching segment");
+}
+
+function resultForPage(
+  documents: readonly (FindDocument & RenderedDocument)[],
+  query: string,
+  page: NonNullable<ThreadFindInput["page"]>,
+  snapshotSequence: number,
+): ThreadFindResult {
+  let totalMatches = 0;
+  const matches = documents.flatMap((doc) => {
+    if (
+      !doc.count ||
+      (page.itemId && doc.sourceItemId !== page.itemId) ||
+      (page.itemTypes?.length && !page.itemTypes.includes(doc.type))
+    )
+      return [];
+    const entry = {
+      entryId: doc.entryId,
+      runId: doc.runId,
+      count: doc.count,
+      startIndex: totalMatches,
+    };
+    totalMatches += doc.count;
+    return [{ doc, entry }];
+  });
+  const eligible = page.itemId
+    ? matches
+    : matches.filter(
+        ({ doc }) =>
+          doc.position > (page.afterPosition ?? -1) &&
+          doc.position < (page.beforePosition ?? Infinity),
+      );
+  // The wire permits 17 navigation entries. Keep them aligned with this page of excerpts.
+  const limit = Math.min(page.limit, 17);
+  const visible =
+    page.beforePosition === undefined ? eligible.slice(0, limit) : eligible.slice(-limit);
+  const first = visible[0];
+  return {
+    snapshotSequence,
+    totalMatches,
+    activeIndex: first?.entry.startIndex ?? 0,
+    match: first ? { entryId: first.entry.entryId, runId: first.entry.runId, occurrence: 0 } : null,
+    navigation: visible.map(({ entry }) => entry),
+    page: {
+      items: visible.map(({ doc }) => excerpt(doc, query, page.maxChars)),
+      hasEarlier: !!first && first !== matches[0],
+      hasMore: !!first && visible.at(-1) !== matches.at(-1),
+    },
   };
 }
 
@@ -362,7 +482,11 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         ...(theme === undefined ? {} : { theme }),
       });
       const cached = scans.get(cacheKey);
-      if (cached && cached.sequence === (yield* readRevision(cached.sourceThreadIds))) {
+      if (
+        !input.page &&
+        cached &&
+        cached.sequence === (yield* readRevision(cached.sourceThreadIds))
+      ) {
         const selected = selectMatch(cached.documents, input);
         scans.delete(cacheKey);
         scans.set(cacheKey, cached);
@@ -517,6 +641,10 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
                     );
             rendered = {
               ...documentFor(decoded, 0),
+              type: decoded.item.type,
+              status: decoded.item.status,
+              updatedAt: decoded.item.updatedAt,
+              messageId: "messageId" in decoded.item ? decoded.item.messageId : null,
               segments,
               sourceLength: tool?.text.length ?? key.text.length,
             };
@@ -541,6 +669,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             ) <= 2_097_152
               ? { key: documentKey, sequence, documents: ordered, sourceThreadIds }
               : undefined;
+          if (input.page) return resultForPage(ordered, input.query, input.page, sequence);
           scans.delete(cacheKey);
           scans.set(cacheKey, {
             sequence,
@@ -555,7 +684,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           }
           return resultForSelection(selectMatch(ordered, input), ordered, sequence);
         });
-        if (input.index !== undefined || (input.offset ?? 0) !== 0)
+        if (input.page || input.index !== undefined || (input.offset ?? 0) !== 0)
           return Stream.fromEffect(finish);
         const anchor = Math.max(
           0,
@@ -585,7 +714,9 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
     );
   return {
     searchThreadStream,
-    searchThread: (input: ThreadFindInput) =>
+    searchThread: (
+      input: ThreadFindInput,
+    ): Effect.Effect<ThreadFindResult, ProjectionStoreV2Error> =>
       searchThreadStream(input).pipe(
         Stream.runCollect,
         Effect.map((results) => results[results.length - 1]!),

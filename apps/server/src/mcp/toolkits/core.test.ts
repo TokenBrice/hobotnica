@@ -753,7 +753,7 @@ it.effect("search names the calling thread, so an agent can tell its own match a
     const server = yield* McpServer.McpServer;
     const search = (
       invocation: McpInvocationContext.McpInvocationScope,
-      options: { scope?: string; environmentId?: string } = {},
+      options: { scope?: string; environmentId?: string; cursor?: string } = {},
     ) =>
       server
         .callTool({
@@ -774,6 +774,15 @@ it.effect("search names the calling thread, so an agent can tell its own match a
     const fromClient = yield* search(clientScope("auto"));
     expect(fromClient.structuredContent).toMatchObject({ currentThreadId: null });
 
+    const firstPage = yield* decodeThreadSearchResult(fromThread.structuredContent);
+    expect(firstPage.incomplete).toBe(true);
+    expect(firstPage.nextCursor).toBeTruthy();
+    const lastPage = yield* search(scope, { cursor: firstPage.nextCursor! });
+    expect(lastPage.structuredContent).toMatchObject({ matches: [] });
+    expect(lastPage.structuredContent).not.toHaveProperty("nextCursor");
+    expect(declaredFailure(yield* search(scope, { cursor: "invalid" }))).toMatchObject({
+      code: "invalid_request",
+    });
     expect(fromThread.structuredContent).not.toHaveProperty("backfillIncomplete");
     expect((yield* search(scope, { scope: "messages" })).structuredContent).toEqual(
       fromThread.structuredContent,
@@ -828,18 +837,24 @@ it.effect("search names the calling thread, so an agent can tell its own match a
                   },
                 ],
               }),
-            searchThreads: () =>
-              Effect.succeed({
-                matches: [threadId, ThreadId.make("earlier-thread")].map((id) => ({
-                  threadId: id,
-                  projectId: ProjectId.make("project:mcp-test"),
-                  title: "Release notes",
-                  source: "title" as const,
-                  hits: 1,
-                  snippet: "",
-                  messageCreatedAt: null,
-                })),
-              }),
+            searchThreads: ({ cursor }) =>
+              Effect.succeed(
+                cursor?.messages === 13
+                  ? { matches: [] }
+                  : {
+                      incomplete: true,
+                      nextCursor: { messages: 13, offset: 0, titles: false },
+                      matches: [threadId, ThreadId.make("earlier-thread")].map((id) => ({
+                        threadId: id,
+                        projectId: ProjectId.make("project:mcp-test"),
+                        title: "Release notes",
+                        source: "title" as const,
+                        hits: 1,
+                        snippet: "",
+                        messageCreatedAt: null,
+                      })),
+                    },
+              ),
           }),
         ),
       ),

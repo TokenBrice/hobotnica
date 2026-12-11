@@ -295,24 +295,28 @@ describe("CommandPalette search and routing", () => {
     const selectThread = vi.fn();
     const setCommandPaletteOpen = vi.fn();
     const onStartDraft = vi.fn();
-    const searchThreads = vi.fn().mockResolvedValue({
-      matches: [
-        {
-          threadId: "thread-settled-99",
-          projectId: "proj-1",
-          source: "assistant",
-          snippet: "Migrated <script>alert(1)</script> settled auth pipeline",
-          messageCreatedAt: FIXTURE_T0,
-        },
-      ],
-      threads: [
-        makeThreadShell("thread-settled-99", {
-          title: "Auth migration archive",
-          settledAt: FIXTURE_T0,
-          updatedAt: FIXTURE_T0,
-        }),
-      ],
-    });
+    const cursor = { messages: 50, offset: 0, titles: false };
+    const searchThreads = vi
+      .fn()
+      .mockResolvedValueOnce({ matches: [], incomplete: true, nextCursor: cursor })
+      .mockResolvedValue({
+        matches: [
+          {
+            threadId: "thread-settled-99",
+            projectId: "proj-1",
+            source: "assistant",
+            snippet: "Migrated <script>alert(1)</script> settled auth pipeline",
+            messageCreatedAt: FIXTURE_T0,
+          },
+        ],
+        threads: [
+          makeThreadShell("thread-settled-99", {
+            title: "Auth migration archive",
+            settledAt: FIXTURE_T0,
+            updatedAt: FIXTURE_T0,
+          }),
+        ],
+      });
 
     const shell = {
       ...createInitialShellState(),
@@ -366,6 +370,13 @@ describe("CommandPalette search and routing", () => {
     });
 
     expect(searchThreads).toHaveBeenCalledWith({ query: "migration", limit: 25 });
+    expect(container.textContent).toContain("Search incomplete");
+    const more = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Continue search",
+    );
+    await act(async () => more!.click());
+    expect(searchThreads).toHaveBeenLastCalledWith({ query: "migration", limit: 25, cursor });
+    expect(container.textContent).not.toContain("Continue search");
     expect(container.textContent).toContain("Auth migration archive");
     expect(container.textContent).toContain("settled");
     expect(container.querySelector("script")).toBeNull();

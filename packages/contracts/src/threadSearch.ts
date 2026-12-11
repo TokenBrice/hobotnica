@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import {
   IsoDateTime,
   MessageId,
+  NonNegativeInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -15,6 +16,16 @@ export type OrchestrationThreadSearchSource = typeof OrchestrationThreadSearchSo
 /** Longer queries are cut to this before they are sent. */
 const THREAD_SEARCH_QUERY_MAX_LENGTH = 200;
 
+// Each corpus advances independently. The offset pages ranked matches within one bounded window.
+export const OrchestrationThreadSearchCursor = Schema.Struct({
+  messages: NonNegativeInt,
+  settledOffset: Schema.optionalKey(NonNegativeInt),
+  activity: Schema.optionalKey(NonNegativeInt),
+  subagents: Schema.optionalKey(NonNegativeInt),
+  offset: NonNegativeInt,
+  titles: Schema.Boolean,
+});
+
 // The server's SQLite client is synchronous and single-connection. Bound both
 // scan input and response size so a search cannot monopolize that connection.
 export const OrchestrationSearchThreadsInput = Schema.Struct({
@@ -22,6 +33,7 @@ export const OrchestrationSearchThreadsInput = Schema.Struct({
     Schema.isMinLength(2),
     Schema.isMaxLength(THREAD_SEARCH_QUERY_MAX_LENGTH),
   ),
+  cursor: Schema.optionalKey(OrchestrationThreadSearchCursor),
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
 });
 export type OrchestrationSearchThreadsInput = typeof OrchestrationSearchThreadsInput.Type;
@@ -47,6 +59,8 @@ export const OrchestrationThreadSearchMatch = Schema.Struct({
 export type OrchestrationThreadSearchMatch = typeof OrchestrationThreadSearchMatch.Type;
 
 export const OrchestrationSearchThreadsResult = Schema.Struct({
+  incomplete: Schema.optionalKey(Schema.Boolean),
+  nextCursor: Schema.optionalKey(OrchestrationThreadSearchCursor),
   matches: Schema.Array(OrchestrationThreadSearchMatch),
 });
 export type OrchestrationSearchThreadsResult = typeof OrchestrationSearchThreadsResult.Type;
