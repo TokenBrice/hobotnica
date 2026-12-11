@@ -159,6 +159,31 @@ export const gitLines = (cwd: string, args: ReadonlyArray<string>) =>
 const gitPaths = (cwd: string, args: ReadonlyArray<string>) =>
   git(cwd, args).pipe(Effect.map((stdout) => stdout.toString().split("\0").filter(Boolean)));
 
+// --no-renames lists a rename as its old and new path, as CI does.
+export const changeInventory = Effect.fnUntraced(function* (root: string, base: string) {
+  const [entries, untracked] = yield* Effect.all(
+    [
+      gitPaths(root, ["diff", "-z", "--name-status", "--no-renames", base, "--"]),
+      gitPaths(root, ["ls-files", "-z", "--others", "--exclude-standard"]),
+    ],
+    { concurrency: 2 },
+  );
+  // With renames disabled, each NUL-delimited status has exactly one path.
+  const changed: string[] = [];
+  const membershipChanges = [...untracked];
+  for (let index = 0; index < entries.length; index += 2) {
+    const file = entries[index + 1]!;
+    changed.push(file);
+    if (entries[index] !== "M") membershipChanges.push(file);
+  }
+  return {
+    changed,
+    untracked,
+    membershipChanges,
+    files: [...new Set([...changed, ...untracked])].sort(),
+  };
+});
+
 // Ignored files that checks read: generated sources, declarations, and env files.
 const checkInput = /(^|\/)\.generated\/|\.d\.ts$|(^|\/)\.env[^/]*$/;
 const inNodeModules = /(^|\/)node_modules\//;
@@ -241,7 +266,7 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
 });
 
 const CODE = /\.[cm]?[jt]sx?$/;
-const TEST = /\.test\.(?:ts|tsx|mts|mjs|js|cjs)$/;
+const TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const BROWSER_TEST = /\.browser\.test\.(?:ts|tsx|mts|mjs|js|cjs)$/;
 
 // Server browser tests skip without a browser, so a pass from before one was
@@ -349,12 +374,7 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
     ["apps/server/src/testUtils/serverCiJobs.test.ts"],
   ],
   [
-    /^(?:apps\/server\/(?:vite\.config\.ts|scripts\/update-test-shard-weights\.ts)|\.github\/workflows\/ci\.yml)$/,
-    ["apps/server/src/testUtils/serverCiJobs.test.ts"],
-  ],
-  // Adding or deleting a server test file can leave shardWeights.json stale.
-  [
-    /^apps\/server\/.+\.(?:test|spec)\.[cm]?[jt]sx?$/,
+    /^(?:vite\.config\.ts|apps\/server\/(?:vite\.config\.ts|scripts\/update-test-shard-weights\.ts)|\.github\/workflows\/ci\.yml)$/,
     ["apps/server/src/testUtils/serverCiJobs.test.ts"],
   ],
   [/^\.github\/scripts\/release-gate\.mjs$/, ["scripts/release-gate.test.mjs"]],
@@ -372,6 +392,7 @@ const RELATED_TEST_STEMS: ReadonlyArray<
     ADAPTERS_DIR,
     ["AcpAdapterV2"],
   ],
+  [/^packages\/provider-acp-registry\/src\//, ADAPTERS_DIR, ["AcpRegistryAdapterV2"]],
   [
     /^apps\/server\/src\/orchestration-v2\/Adapters\/(?:claude|ClaudeAdapterV2)[^/]*\.ts$/,
     ADAPTERS_DIR,
@@ -477,6 +498,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
   discoverSuiteFiles: (filters: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>, E>,
   // Without a local Chromium the real-browser tests would only skip, so they are left out.
   browser = true,
+  membershipChanges: ReadonlyArray<string> = files,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -519,6 +541,9 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
   const selected: Array<string> = [];
   for (const [pattern, related] of RELATED_TESTS) {
     if (files.some((file) => pattern.test(file))) selected.push(...related);
+  }
+  if (membershipChanges.some((file) => file.startsWith("apps/server/") && TEST.test(file))) {
+    selected.push("apps/server/src/testUtils/serverCiJobs.test.ts");
   }
   if (affected.includes("hobotnica")) selected.push(...SERVER_AUDITS);
   if (affected.includes("@hobotnica/cockpit")) selected.push(...COCKPIT_AUDITS);
@@ -767,17 +792,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const { ref, base } = yield* comparisonBase(root, input.ref, input.exactBase).pipe(
     bounded("finding the comparison base"),
   );
-  // --no-renames lists a rename as its old and new path, as CI does.
-  const inventory = Effect.gen(function* () {
-    const [changed, untracked] = yield* Effect.all(
-      [
-        gitPaths(root, ["diff", "-z", "--name-only", "--no-renames", base, "--"]),
-        gitPaths(root, ["ls-files", "-z", "--others", "--exclude-standard"]),
-      ],
-      { concurrency: 2 },
-    );
-    return { changed, untracked, files: [...new Set([...changed, ...untracked])].sort() };
-  });
+  const inventory = changeInventory(root, base);
   // Plan and key the run from one listing, so a file created between two listings is never
   // checked without being keyed, or keyed without being checked.
   const listed = yield* inventory.pipe(bounded("listing changes"));
@@ -980,6 +995,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     concurrency,
     discoverSuiteFiles,
     browser,
+    listed.membershipChanges,
   ).pipe(bounded("planning the checks"));
 
   // Resolve without the lockfile in a temp copy to preserve the working tree and lockfile.

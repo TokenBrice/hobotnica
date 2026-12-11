@@ -30,6 +30,7 @@ Hobotnica automatically links open GitHub PRs matching an unsettled thread's bra
 Agents running inside a thread can read, open, update, comment on, review, and merge GitHub PRs and issues in the repository using your configured GitHub sign-in (refusing merges if the head commit moved since last read, and prompting for approval before running local Git push hooks below Full access—see [Permission modes](./permission-modes.md#git-push-hooks-below-full-access)).
 
 - **Watch / babysit a PR**: When an agent calls `watch_pull_request`, the server polls GitHub and wakes the thread on failed checks, passed required checks, new comments or reviews, merge conflicts, or merge/close.
+- When a watch starts, both `watch_pull_request` and `pull_request_create` with `watch` return `checksState` when available, including for an existing PR. Follow `next` to act on passing or failing checks immediately or wait for pending checks. Checks that already passed will not trigger another wake.
 - **No private pull requests**: `pull_request_create` refuses `private: true` before pushing anything, since GitHub has no private pull requests.
 - Watched threads stay active and never auto-settle while a watch is active.
 - Watching stops automatically on merge/close, manual stop, settle/archive, or repeated read failures. Subagents cannot watch PRs—the parent thread owns watches.

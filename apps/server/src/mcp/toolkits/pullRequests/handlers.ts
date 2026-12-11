@@ -69,11 +69,33 @@ import {
   PullRequestProjectNotFoundError,
   PullRequestsToolkit,
   type ThreadPullRequestEntry,
+  type WatchPullRequestResult,
   alreadyEndedWatchNext,
   CHECKS_ALREADY_PASSED_WATCH_NEXT,
   CHILD_PULL_REQUEST_REPORT_NEXT,
   NO_WATCH_ARMED_NEXT,
 } from "./tools.ts";
+
+const watchFeedback = ({ state, checksState, watching }: WatchPullRequestResult) => {
+  if (state !== undefined) return { next: alreadyEndedWatchNext(state) };
+  if (!watching) return {};
+  switch (checksState) {
+    case "passing":
+      return { checksState, next: CHECKS_ALREADY_PASSED_WATCH_NEXT };
+    case "failing":
+      return {
+        checksState,
+        next: "Checks already failed. Inspect the failures now with pull_request_read and ci_logs.",
+      };
+    case "pending":
+      return {
+        checksState,
+        next: "Checks are pending. End your turn and wait for the watch to wake you.",
+      };
+    default:
+      return {};
+  }
+};
 
 const DiffCursor = Schema.Struct({
   sourceKind: Schema.Literals(["whole", "filesPage", "path"]),
@@ -399,13 +421,7 @@ const make = Effect.gen(function* () {
     return yield* watches
       .setWatching({ threadId, target: input, watching, until: input.until })
       .pipe(
-        Effect.map((result) =>
-          result.state !== undefined
-            ? { ...result, next: alreadyEndedWatchNext(result.state) }
-            : result.checksState === "passing"
-              ? { ...result, next: CHECKS_ALREADY_PASSED_WATCH_NEXT }
-              : result,
-        ),
+        Effect.map((result) => ({ ...result, ...watchFeedback(result) })),
         Effect.catchTags({
           PullRequestWatchThreadNotFoundError: (error) =>
             threadNotFound(engine, scope, error.threadId, error.message),
@@ -1363,9 +1379,12 @@ const make = Effect.gen(function* () {
                   until,
                 })
                 .pipe(
-                  Effect.map(({ watching }) =>
-                    watching ? { watch: until } : { watchError: "The pull request already ended." },
-                  ),
+                  Effect.map((result) => ({
+                    ...watchFeedback(result),
+                    ...(result.watching
+                      ? { watch: until }
+                      : { watchError: "The pull request already ended." }),
+                  })),
                   Effect.catch((error) => Effect.succeed({ watchError: error.message })),
                 );
         return {
