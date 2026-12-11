@@ -257,12 +257,116 @@ describe("CouncilCompare whole-round digest", () => {
       const badge = container.querySelector(`[data-verdict-seat-key="${id}"]`)?.textContent;
       expect(badge).toContain("APPROVE");
       expect(badge).not.toContain("CHANGES REQUESTED");
-      if (scenario === "no prose") expect(container.textContent).toContain("Checks passed");
+      if (scenario === "no prose") {
+        expect(container.textContent).toContain("Checks passed");
+        expect(container.textContent).toContain("Summary only");
+        act(() => findButtonByText(container, "Insert Digest")!.click());
+        const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text;
+        expect(digest).toContain("0 full reports");
+        expect(digest).toContain(`Summary only: ${seatTitle(id)}`);
+      }
       if (scenario === "hydrated") {
         expect(getTurnItem).toHaveBeenCalledExactlyOnceWith(THREAD_ID, item.id);
       }
     },
   );
+
+  it("loads accepted findings only for opened columns and keeps their evidence in the round digest", async () => {
+    Object.defineProperty(window, "innerWidth", { value: 700, configurable: true, writable: true });
+    const ids = SEAT_IDS.slice(0, 3);
+    const subagents = ids.map((id, index) =>
+      makeSubagent(id, index === 0 ? "See the retry path." : null),
+    );
+    const items = subagents.map((agent, index) => ({
+      ...makeTurnItem(agent),
+      id: `item-${index}`,
+      status: "completed" as const,
+      completedAt: T0,
+      result: agent.result,
+      structuredVerdict:
+        index === 0
+          ? {
+              verdict: "block" as const,
+              summary: "Draft at risk",
+              blockersCount: 1,
+              majorsCount: 1,
+              minorsCount: 1,
+            }
+          : {
+              verdict: "approve" as const,
+              ...(index === 2 ? { summary: "Queue is durable." } : {}),
+            },
+    }));
+    const getTurnItem = vi
+      .fn()
+      .mockResolvedValueOnce({
+        item: items[0],
+        structuredResult: {
+          status: "accepted",
+          sourceRunId: "run-review",
+          value: {
+            ...items[0]!.structuredVerdict,
+            findings: [
+              { priority: "minor", issue: "Rename flag" },
+              { priority: "major", issue: "Stale status", file: "state.ts" },
+              {
+                priority: "blocker",
+                issue: "Draft lost on retry",
+                file: "send.ts",
+                line: 42,
+                fix: "Preserve the queue.",
+              },
+            ],
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        item: items[1],
+        structuredResult: { status: "missing", sourceRunId: null },
+      });
+    useCockpitStore.setState({
+      getTurnItem,
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ids },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: { ...makeRoundProjection(subagents), turnItems: items },
+      },
+    });
+    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    expect(getTurnItem).toHaveBeenCalledExactlyOnceWith(THREAD_ID, "item-0");
+    const column = container.querySelector('[data-compare-column-key="seat-1"]')!;
+    expect(column.textContent).toContain("Full review");
+    const rows = Array.from(column.querySelectorAll("li"), (row) => row.textContent);
+    expect(rows).toEqual([
+      expect.stringContaining("Draft lost on retry"),
+      expect.stringContaining("Stale status"),
+      expect.stringContaining("Rename flag"),
+    ]);
+    expect(rows[0]).toContain("send.ts:42");
+    expect(rows[0]).toContain("Preserve the queue.");
+    expect(container.textContent).toContain("Split verdicts");
+
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-verdict-seat-key="seat-2"]')!.click(),
+    );
+    expect(container.textContent).toContain("Findings unavailable");
+    act(() => findButtonByText(container, "Insert Digest")!.click());
+    const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]!.text;
+    expect(digest).toContain("1 full report");
+    expect(digest).toContain("Round seat-2 (findings unavailable)");
+    expect(digest).toContain("Summary only: Round seat-3");
+    expect(digest).toContain("Queue is durable.");
+    expect(digest).toContain("Split verdicts");
+    expect(digest).toContain(
+      "[Blocker]** Round seat-1 (BLOCK) · Draft lost on retry (send.ts:42) · Fix: Preserve the queue.",
+    );
+    expect(digest).toContain("[Major]** Round seat-1 (BLOCK) · Stale status (state.ts)");
+    expect(digest).toContain("[Minor]** Round seat-1 (BLOCK) · Rename flag");
+    expect(getTurnItem).toHaveBeenCalledTimes(2);
+  });
 
   it("copies and inserts a digest over all 6 selected seats while only 1 pane is mounted, naming the preview-only seat", async () => {
     const getTurnItem = vi.fn();

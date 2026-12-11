@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildCouncilCompareDigest,
   parseCouncilVerdict,
+  readCouncilReview,
   type CouncilDigestSeat,
 } from "./councilCompareHelpers.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
@@ -93,6 +94,52 @@ function sectionFor(digest: string, title: string): string {
 }
 
 describe("buildCouncilCompareDigest whole-round coverage", () => {
+  it("keeps heading-free review evidence and the opposing seat's rationale", () => {
+    const handoff = makeSeat("Handoff", "A retry can lose the draft in send.ts at line 42.");
+    const digest = buildCouncilCompareDigest([
+      {
+        ...handoff,
+        verdict: { ...handoff.verdict, label: "BLOCK", kind: "block", blockersCount: 1 },
+      },
+      makeSeat("Delivery", "APPROVE. Retries preserve queued text."),
+    ]);
+
+    expect(sectionFor(digest, "Handoff")).toContain("send.ts at line 42");
+    expect(sectionFor(digest, "Delivery")).toContain("Retries preserve queued text.");
+  });
+
+  it("orders accepted findings across seats without merging conflicting advice at the same source", () => {
+    const reviewSeat = (title: string, verdict: string, priority: string, issue: string) => {
+      const review = readCouncilReview(undefined, {
+        status: "accepted",
+        sourceRunId: title,
+        value: {
+          verdict,
+          findings: [
+            null,
+            { priority: "custom", issue: "Not a review" },
+            { priority, issue, file: "draft.ts", line: 7 },
+          ],
+        },
+      })!;
+      return {
+        ...makeSeat(title, "## Majors\n- Superseded prose"),
+        verdict: review.verdict,
+        review,
+      };
+    };
+    const digest = buildCouncilCompareDigest([
+      reviewSeat("Delivery", "approve", "minor", "Retry sooner"),
+      reviewSeat("Durability", "block", "blocker", "Never retry"),
+    ]);
+
+    expect(digest).toContain("[Blocker]** Durability (BLOCK) · Never retry (draft.ts:7)");
+    expect(digest).toContain("[Minor]** Delivery (APPROVE) · Retry sooner (draft.ts:7)");
+    expect(digest.indexOf("Never retry")).toBeLessThan(digest.indexOf("Retry sooner"));
+    expect(digest).not.toContain("Not a review");
+    expect(digest).not.toContain("Superseded prose");
+  });
+
   it("covers all 6 seats with a per-seat budget, names the preview-only seat, and reports post-truncation coverage", () => {
     const fullSeats = [1, 2, 3, 4, 5].map((index) =>
       makeSeat(`Seat ${index}`, longReviewMarkdown(`S${index}`)),
