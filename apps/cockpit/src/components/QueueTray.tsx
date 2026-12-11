@@ -16,6 +16,7 @@ import {
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { newClientId } from "../state/cockpitHelpers.ts";
+import { ACTION_LABEL, activeMessageAction, stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { selectActiveRun, selectQueuedRuns } from "../state/threadSync.ts";
 
@@ -27,6 +28,8 @@ export interface QueueTrayProps {
 
 interface ResolvedQueuedMessage {
   readonly text: string;
+  readonly automatic?: boolean;
+  readonly followsThreadSelection?: boolean | undefined;
   readonly attachments: ReadonlyArray<WireChatAttachment>;
 }
 
@@ -60,6 +63,11 @@ export function QueueTray({ threadId }: QueueTrayProps) {
 
   const queuedRuns = selectQueuedRuns(projection);
   const activeRun = selectActiveRun(projection);
+  const queueOnly = useCockpitStore(
+    (state) =>
+      state.serverConfig.config?.drainState?.draining === true ||
+      stopStatus(state, projection, activeRun) !== null,
+  );
   if (queuedRuns.length === 0 || projection === null) return null;
 
   const isHeld = queuedRuns.some((run) => run.queueHeld === true && run.drainHeld !== true);
@@ -74,6 +82,8 @@ export function QueueTray({ threadId }: QueueTrayProps) {
     if (msg) {
       return {
         text: msg.text,
+        automatic: msg.notification !== undefined || msg.delegatedCompletion !== undefined,
+        followsThreadSelection: msg.followsThreadSelection,
         attachments: msg.attachments,
       };
     }
@@ -86,7 +96,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
         attachments: item.attachments,
       };
     }
-    return { text: "", attachments: [] };
+    return { text: "", attachments: [], automatic: true };
   };
 
   const handleResumeQueue = () => {
@@ -261,6 +271,17 @@ export function QueueTray({ threadId }: QueueTrayProps) {
         >
           {visibleRuns.map((run, index) => {
             const queued = resolveQueuedMessage(run);
+            const promotion =
+              queueOnly || queued.automatic
+                ? "queue"
+                : activeMessageAction(projection, activeRun, {
+                    ...queued,
+                    freshContext: run.freshContext,
+                    outputSchema: run.outputSchema,
+                    modelSelection: queued.followsThreadSelection
+                      ? projection.thread.modelSelection
+                      : run.modelSelection,
+                  });
             const attachmentCount = queued.attachments.length;
             const trimmedText = queued.text.trim();
             const isBlankText = trimmedText.length === 0;
@@ -381,16 +402,22 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                         </button>
                       </div>
                       {activeRun ? (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handlePromoteToSteer(run.id)}
-                          aria-label="Promote queued message to steer"
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] opacity-75 transition-opacity hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
-                        >
-                          <CornerDownRight className="h-2.5 w-2.5" aria-hidden="true" />
-                          Steer
-                        </button>
+                        promotion === "queue" ? null : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handlePromoteToSteer(run.id)}
+                            aria-label={
+                              promotion === "steer"
+                                ? "Promote queued message to steer"
+                                : "Interrupt & restart with queued message"
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] opacity-75 transition-opacity hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
+                          >
+                            <CornerDownRight className="h-2.5 w-2.5" aria-hidden="true" />
+                            {ACTION_LABEL[promotion]}
+                          </button>
+                        )
                       ) : (
                         <button
                           type="button"

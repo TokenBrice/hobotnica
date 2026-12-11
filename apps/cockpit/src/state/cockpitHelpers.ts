@@ -1,5 +1,8 @@
 import type {
   WireEditorId,
+  WireModelSelection,
+  WirePublicMessageDispatchCommand,
+  WireSendableChatAttachment,
   WireProviderStatus,
   WireServerProviderModel,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -231,14 +234,63 @@ export function parseBuiltinSlashCommand(text: string): {
   };
 }
 
-export type ComposerSendIntent = "send" | "queue" | "steer";
+export type ActiveMessageAction = "queue" | "steer" | "restart";
+export type ComposerSendIntent = "send" | ActiveMessageAction;
 
 export function resolveComposerSendIntent(input: {
-  readonly hasActiveRun: boolean;
+  readonly activeAction: ActiveMessageAction | null;
   readonly ctrlOrMeta: boolean;
 }): ComposerSendIntent {
-  if (!input.hasActiveRun) return "send";
-  return input.ctrlOrMeta ? "steer" : "queue";
+  if (input.activeAction === null) return "send";
+  return input.ctrlOrMeta ? input.activeAction : "queue";
+}
+
+export interface ComposerSubmitPayload {
+  readonly text: string;
+  readonly attachments: ReadonlyArray<WireSendableChatAttachment>;
+  readonly intent: ComposerSendIntent;
+  readonly modelSelection: WireModelSelection | null;
+  readonly freshContext: boolean;
+  readonly outputSchema?: WirePublicMessageDispatchCommand["outputSchema"];
+  readonly suppressedRosterIds?: ReadonlyArray<string>;
+}
+
+export function buildMessageDispatch(
+  threadId: string,
+  activeRunId: string | null,
+  payload: ComposerSubmitPayload,
+): WirePublicMessageDispatchCommand {
+  const common = {
+    type: "message.dispatch",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: newClientId("cmd"),
+    threadId,
+    messageId: newClientId("msg"),
+    text: payload.text,
+    attachments: payload.attachments,
+    ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
+    ...(payload.outputSchema === undefined ? {} : { outputSchema: payload.outputSchema }),
+    ...(payload.freshContext ? { freshContext: true } : {}),
+    ...(payload.suppressedRosterIds ? { suppressedRosterIds: payload.suppressedRosterIds } : {}),
+  } as const;
+
+  // Bind interruptions to the displayed run. deliveryIntent would retarget a newer run.
+  if (activeRunId !== null) {
+    if (payload.freshContext || payload.outputSchema !== undefined || payload.intent === "queue") {
+      return { ...common, explicitQueue: true, dispatchMode: { type: "queue_after_active" } };
+    }
+    if (payload.intent === "steer" || payload.intent === "restart") {
+      return {
+        ...common,
+        dispatchMode: {
+          type: payload.intent === "restart" ? "restart_active" : "steer_active",
+          targetRunId: activeRunId,
+        },
+      };
+    }
+  }
+  return { ...common, dispatchMode: { type: "start_immediately" } };
 }
 
 export interface HtmlRenderMetadata {

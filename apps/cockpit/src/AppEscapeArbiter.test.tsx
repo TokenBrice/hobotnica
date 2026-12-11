@@ -8,13 +8,16 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { App, buildMessageDispatch } from "./App.tsx";
+import { App } from "./App.tsx";
+import { buildMessageDispatch } from "./state/cockpitHelpers.ts";
 import { beginDraftSubmission, endDraftSubmission } from "./state/boardFeedbackRouting.ts";
 import { useCockpitStore } from "./state/cockpitStore.ts";
 import { getContextMenuState, openContextMenu } from "./state/contextMenu.ts";
 import { createInitialShellState } from "./state/shellReducer.ts";
 import { createInitialActiveThreadState } from "./state/threadSync.ts";
 import {
+  makeActiveRun,
+  makeRunningTurn,
   useCockpitTestRoot,
   makeThreadShell,
   makeProjection,
@@ -39,7 +42,7 @@ const threadShell: WireOrchestrationV2ThreadShell = makeThreadShell("thread-1", 
   branch: "main",
 });
 
-const imageRow: WireOrchestrationV2ProjectedTurnItem = {
+const imageRow = {
   position: 1,
   visibility: "local",
   sourceThreadId: "thread-1",
@@ -75,7 +78,7 @@ const imageRow: WireOrchestrationV2ProjectedTurnItem = {
       },
     ],
   },
-};
+} satisfies WireOrchestrationV2ProjectedTurnItem;
 
 const projection: WireOrchestrationV2ThreadProjection = makeProjection(
   "thread-1",
@@ -276,28 +279,163 @@ describe("App topmost-layer Escape arbiter", () => {
     expect(freshContextChip()).toBeNull();
   });
 
+  const active = {
+    ...makeActiveRun(threadShell.id, "run-live"),
+    providerInstanceId: threadShell.providerInstanceId,
+    modelSelection: threadShell.modelSelection,
+  };
+
+  function projectThread(overrides: Partial<WireOrchestrationV2ThreadProjection>) {
+    act(() =>
+      useCockpitStore.setState((state) => ({
+        activeThread: { ...state.activeThread, projection: { ...projection, ...overrides } },
+      })),
+    );
+  }
+
+  it("binds the action button and shortcut to the displayed run and reports the projected outcome", async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 3 });
+    useCockpitStore.setState({ dispatchCommand });
+    const turn = makeRunningTurn(active, {
+      supportsActiveSteering: false,
+      supportsSteeringByInterruptRestart: true,
+    });
+    projectThread(turn);
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    const submitKey = async (ctrlKey: boolean) => {
+      await act(async () => {
+        composerTextarea().dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", ctrlKey, bubbles: true }),
+        );
+      });
+    };
+    expect(composerTextarea().placeholder).toContain("Interrupt & restart");
+    act(() => enterComposerText("queue safely"));
+    await submitKey(false);
+    expect(dispatchCommand.mock.calls[0]![0]).toMatchObject({
+      explicitQueue: true,
+      dispatchMode: { type: "queue_after_active" },
+    });
+    act(() => enterComposerText("restart now"));
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label^="Interrupt & restart active run"]')!
+        .click(),
+    );
+    act(() => enterComposerText("restart again"));
+    await submitKey(true);
+    for (const [command] of dispatchCommand.mock.calls.slice(1)) {
+      expect(command.dispatchMode).toEqual({ type: "restart_active", targetRunId: active.id });
+    }
+    expect(dispatchCommand).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain("Waiting for delivery details");
+    const { messageId } = dispatchCommand.mock.calls[2]![0];
+    const message = {
+      ...imageRow.item,
+      messageId,
+      runId: active.id,
+      inputIntent: "steer" as const,
+    };
+    projectThread({ ...turn, turnItems: [message] });
+    expect(container.textContent).toContain("Interrupt & restart requested");
+    projectThread({ ...turn, turnItems: [{ ...message, providerTurnId: "live" }] });
+    expect(container.textContent).toContain("Steer requested");
+    projectThread({
+      ...turn,
+      turnItems: [{ ...message, status: "pending", providerTurnId: "live" }],
+    });
+    expect(container.textContent).toContain("Steer pending");
+    projectThread({
+      ...turn,
+      turnItems: [{ ...message, status: "cancelled", providerTurnId: "live" }],
+    });
+    expect(container.textContent).toContain("Delivery unconfirmed");
+    projectThread({
+      ...turn,
+      runs: [...turn.runs, { ...active, id: "queued", status: "queued", userMessageId: messageId }],
+    });
+    expect(container.textContent).toContain("Message queued");
+    projectThread({ ...turn, turnItems: [{ ...message, inputIntent: "turn_start" }] });
+    expect(container.textContent).toContain("Sent as a new turn");
+
+    await runSlashCommand("clear");
+    act(() => enterComposerText("fresh turn"));
+    expect(container.querySelector('[aria-label^="Interrupt & restart active run"]')).toBeNull();
+    await submitKey(true);
+    expect(dispatchCommand.mock.calls[3]![0]).toMatchObject({
+      freshContext: true,
+      explicitQueue: true,
+      dispatchMode: { type: "queue_after_active" },
+    });
+  });
+
+  it("keeps Stop pending across acknowledgement, reports unresponsive providers and isolates the next run", async () => {
+    const pending = Promise.withResolvers<{ sequence: number }>();
+    const dispatchCommand = vi.fn(() => pending.promise);
+    useCockpitStore.setState({ dispatchCommand });
+    const turn = makeRunningTurn(active);
+    projectThread(turn);
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Stop active run"]')!.click(),
+    );
+    expect(
+      container.querySelector<HTMLButtonElement>('[aria-label="Stopping active run"]')?.disabled,
+    ).toBe(true);
+    await runSlashCommand("stop");
+    expect(dispatchCommand).toHaveBeenCalledTimes(1);
+    await act(async () => pending.resolve({ sequence: 5 }));
+    expect(container.textContent).toContain("Waiting for provider");
+    act(() => enterComposerText("next"));
+    expect(container.querySelector('[aria-label^="Steer active run"]')).toBeNull();
+    const request = {
+      ...imageRow.item,
+      type: "run_interrupt_request" as const,
+      message: "Stopped by user",
+      runId: active.id,
+      unresponsiveAt: T1,
+    };
+    projectThread({
+      ...turn,
+      turnItems: [request],
+      visibleTurnItems: [{ ...imageRow, item: request }],
+    });
+    expect(container.textContent).toContain("Stop unconfirmed");
+    expect(container.textContent).not.toContain("Stopped by user");
+    projectThread({ ...turn, turnItems: [request], runs: [{ ...turn.runs[0]!, id: "next" }] });
+    expect(container.querySelector('[aria-label="Stop active run"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label^="Steer active run"]')).not.toBeNull();
+  });
+
+  it("keeps the Force stop receipt when the original Stop resolves later", async () => {
+    const pending = Promise.withResolvers<{ sequence: number }>();
+    const forceStopThread = vi
+      .fn()
+      .mockResolvedValue({ outcome: "shared", sharedWithThreadIds: ["other"] });
+    useCockpitStore.setState({ dispatchCommand: () => pending.promise, forceStopThread });
+    projectThread(makeRunningTurn(active));
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Stop active run"]')!.click(),
+    );
+    await act(async () => useCockpitStore.getState().stopRun(threadShell.id, active.id, "force"));
+    await act(async () => pending.resolve({ sequence: 9 }));
+    expect(container.textContent).toContain("provider process is shared");
+  });
+
   it("reports a rejected Stop command in the existing alert and leaves the run active", async () => {
     const dispatchCommand = vi.fn().mockRejectedValue(new Error("Server rejected interruption"));
-    const run = {
-      id: "run-live",
-      threadId: threadShell.id,
-      ordinal: 1,
-      providerInstanceId: threadShell.providerInstanceId,
-      modelSelection: threadShell.modelSelection,
-      providerThreadId: null,
-      userMessageId: "msg-live",
-      rootNodeId: "node-live",
-      activeAttemptId: "attempt-live",
-      status: "running" as const,
-      requestedAt: T0,
-      startedAt: T0,
-      completedAt: null,
-      contextHandoffId: null,
-    };
-    useCockpitStore.setState((state) => ({
-      dispatchCommand,
-      activeThread: { ...state.activeThread, projection: { ...projection, runs: [run] } },
-    }));
+    useCockpitStore.setState({ dispatchCommand });
+    projectThread(makeRunningTurn(active));
     await act(async () => {
       root.render(<App />);
       await vi.dynamicImportSettled();
@@ -305,7 +443,11 @@ describe("App topmost-layer Escape arbiter", () => {
     const stop = () => container.querySelector<HTMLButtonElement>('[aria-label="Stop active run"]');
     await act(async () => stop()!.click());
     expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ type: "run.interrupt", threadId: threadShell.id, runId: run.id }),
+      expect.objectContaining({
+        type: "run.interrupt",
+        threadId: threadShell.id,
+        runId: active.id,
+      }),
     );
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       "Could not stop run. Server rejected interruption",
@@ -785,7 +927,13 @@ describe("buildMessageDispatch", () => {
       intent: "steer",
       activeRunId: "active",
       mode: { type: "steer_active", targetRunId: "active" },
-      extras: { deliveryIntent: "steer" },
+      extras: {},
+    },
+    {
+      intent: "restart",
+      activeRunId: "active",
+      mode: { type: "restart_active", targetRunId: "active" },
+      extras: {},
     },
     { intent: "queue", activeRunId: null, mode: { type: "start_immediately" }, extras: {} },
     { intent: "steer", activeRunId: null, mode: { type: "start_immediately" }, extras: {} },
@@ -797,7 +945,7 @@ describe("buildMessageDispatch", () => {
           ? {}
           : {
               modelSelection: threadShell.modelSelection,
-              freshContext: true,
+              ...(intent === "queue" ? { freshContext: true } : {}),
               suppressedRosterIds: ["roster"],
             };
       const attachments = [

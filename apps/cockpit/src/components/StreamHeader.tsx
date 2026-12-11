@@ -143,7 +143,10 @@ export const StreamHeader = memo(function StreamHeader({
   const inspectedChildTarget = useCockpitStore((state) => state.inspectedChild.target);
   const compareOpen = useCockpitStore((state) => state.compareOpen);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
-  const forceStopThread = useCockpitStore((state) => state.forceStopThread);
+  const stopRun = useCockpitStore((state) => state.stopRun);
+  const stopping = useCockpitStore(
+    (state) => activeRun && state.pendingStops.get(activeRun.id) === "force",
+  );
   const openInEditor = useCockpitStore((state) => state.openInEditor);
   const setFleetRailOpen = useCockpitStore((state) => state.setFleetRailOpen);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
@@ -160,7 +163,6 @@ export const StreamHeader = memo(function StreamHeader({
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
-  const [stopping, setStopping] = useState(false);
   const [contextPopoverThreadId, setContextPopoverThreadId] = useState<string | null>(null);
   const [observedCheckout, setObservedCheckout] = useState<{
     readonly cwd: string;
@@ -286,16 +288,6 @@ export const StreamHeader = memo(function StreamHeader({
       threadId: thread.id,
       title: trimmed,
     }).catch(() => undefined);
-  };
-
-  const handleForceStop = async () => {
-    if (stopping) return;
-    setStopping(true);
-    try {
-      await forceStopThread(thread.id, activeRun?.id);
-    } finally {
-      setStopping(false);
-    }
   };
 
   const handleToggleSettle = () => {
@@ -734,13 +726,13 @@ export const StreamHeader = memo(function StreamHeader({
             {activeRun && stopRequested ? (
               <button
                 type="button"
-                disabled={stopping}
-                onClick={() => void handleForceStop()}
+                disabled={stopping === true}
+                onClick={() => void stopRun(thread.id, activeRun.id, "force")}
                 aria-label="Force stop thread"
                 className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-2 text-xs font-medium text-[var(--status-failed)] hover:bg-[var(--status-failed)]/20 disabled:opacity-50"
               >
                 <OctagonX className="h-3.5 w-3.5 shrink-0" />
-                <span>Force stop</span>
+                <span>{stopping ? "Stopping..." : "Force stop"}</span>
               </button>
             ) : null}
 

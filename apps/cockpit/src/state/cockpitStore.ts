@@ -152,6 +152,8 @@ function createSessionResetState() {
     freshContextByThreadId: new Map(),
     draftsByThreadId: {},
     pendingUploadsByDraftKey: {},
+    pendingStops: new Map(),
+    stopReceipt: null,
     lastError: null,
   } satisfies Partial<CockpitStoreState>;
 }
@@ -1172,6 +1174,37 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       inspectSubagent: (target) => inspectSubagentInternal(target, true),
 
       ...attention.actions,
+
+      stopRun: async (threadId, runId, mode = "stop") => {
+        const pending = get().pendingStops.get(runId);
+        if (pending === "force" || pending === mode) return;
+        const epoch = runtime.epoch;
+        set({ pendingStops: new Map(get().pendingStops).set(runId, mode) });
+        let result: Partial<CockpitStoreState>;
+        try {
+          if (mode === "force") {
+            const { outcome } = await get().forceStopThread(threadId, runId);
+            result = { stopReceipt: { threadId, runId, outcome } };
+          } else {
+            await get().dispatchCommand({
+              type: "run.interrupt",
+              commandId: newClientId("cmd"),
+              threadId,
+              runId,
+            });
+            result = { stopReceipt: { threadId, runId, outcome: "requested" } };
+          }
+        } catch (error) {
+          result = {
+            lastError: `Could not ${mode === "force" ? "force stop" : "stop"} run. ${errorMessageOf(error)}`,
+          };
+        }
+        // A force stop can supersede an outstanding interrupt.
+        if (epoch !== runtime.epoch || get().pendingStops.get(runId) !== mode) return;
+        const pendingStops = new Map(get().pendingStops);
+        pendingStops.delete(runId);
+        set({ pendingStops, ...result });
+      },
 
       dispatchCommand: async (command) => {
         const epoch = runtime.epoch;

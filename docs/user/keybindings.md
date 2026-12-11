@@ -27,7 +27,7 @@ Open **Settings → Keybindings** (`Ctrl+,`) anytime to view the shortcut refere
 | `Alt+I`       | `KeyI`         | Open the **Attention Inbox**: every pending approval, question, and secret request |
 | `Alt+R`       | `KeyR`         | Return to the thread you were in before jumping to a Needs You item                |
 | `Enter`       | `Enter`        | Send message (or queue while a run is active)                                      |
-| `Ctrl+Enter`  | `Enter`        | Steer an active run immediately (or send when idle)                                |
+| `Ctrl+Enter`  | `Enter`        | Steer, interrupt and restart, or queue as shown in the composer (send when idle)   |
 | `Shift+Enter` | `Enter`        | Insert a newline in the Composer                                                   |
 | `Esc`         | `Escape`       | Cascade close: modal → palette → nav overlay → Compare → Inspector → Fleet Rail    |
 

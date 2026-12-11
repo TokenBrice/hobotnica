@@ -20,6 +20,7 @@ import {
   makeFleetTelemetry,
   makeSubagentRecord,
   setNativeValue,
+  makeRunningTurn,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
 import type { Root } from "react-dom/client";
@@ -169,7 +170,7 @@ describe("LiveChildInspector", () => {
     };
 
     const childProjection = makeCodexProjection("child-1", {
-      runs: [makeActiveRun("child-1", "child-run-1")],
+      ...makeRunningTurn(makeActiveRun("child-1", "child-run-1")),
       turnItems: [commandItem, assistantItem],
       visibleTurnItems: [
         {
@@ -283,7 +284,6 @@ describe("LiveChildInspector", () => {
         type: "message.dispatch",
         threadId: "child-1",
         text: "Focus on the auth edge case",
-        deliveryIntent: "steer",
         dispatchMode: { type: "steer_active", targetRunId: "child-run-1" },
       }),
     );
@@ -568,7 +568,7 @@ describe("LiveChildInspector", () => {
     });
     const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 31 });
     const childProjectionA = makeCodexProjection("child-a", {
-      runs: [makeActiveRun("child-a", "run-child-a")],
+      ...makeRunningTurn(makeActiveRun("child-a", "run-child-a")),
       runtimeRequests: [
         {
           id: "req-child-a",

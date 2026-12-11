@@ -1,6 +1,5 @@
 import type {
   WireModelSelection,
-  WirePublicMessageDispatchCommand,
   WireProviderInteractionMode,
   WireRuntimeMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -19,17 +18,17 @@ import {
 
 import { AppStatusBanner } from "./components/AppStatusBanner.tsx";
 import { AuthGate } from "./components/AuthGate.tsx";
-import type { ComposerSubmitPayload } from "./components/Composer.tsx";
 import {
   PanelErrorBoundary,
   PanelErrorReloadContext,
   retryableLazy,
 } from "./components/PanelErrorBoundary.tsx";
 import {
+  buildMessageDispatch,
+  type ComposerSubmitPayload,
   isEditableElement,
   matchesLetterShortcut,
   newClientId,
-  resolveComposerSendIntent,
   resolvePreferredEditor,
   type ForwardedShortcutEvent,
   type LightboxImage,
@@ -48,38 +47,6 @@ import {
   selectVisibleStickyTodoPlan,
   selectActiveRun,
 } from "./state/threadSync.ts";
-
-export function buildMessageDispatch(
-  threadId: string,
-  activeRunId: string | null,
-  payload: ComposerSubmitPayload,
-): WirePublicMessageDispatchCommand {
-  const common = {
-    type: "message.dispatch",
-    createdBy: "user",
-    creationSource: "web",
-    commandId: newClientId("cmd"),
-    threadId,
-    messageId: newClientId("msg"),
-    text: payload.text,
-    attachments: payload.attachments,
-    ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
-    ...(payload.freshContext ? { freshContext: true } : {}),
-    ...(payload.suppressedRosterIds ? { suppressedRosterIds: payload.suppressedRosterIds } : {}),
-  } as const;
-
-  if (activeRunId !== null && payload.intent === "steer") {
-    return {
-      ...common,
-      deliveryIntent: "steer",
-      dispatchMode: { type: "steer_active", targetRunId: activeRunId },
-    };
-  }
-  if (activeRunId !== null && payload.intent === "queue") {
-    return { ...common, explicitQueue: true, dispatchMode: { type: "queue_after_active" } };
-  }
-  return { ...common, dispatchMode: { type: "start_immediately" } };
-}
 
 function reportCommandFailure(action: string, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
@@ -926,7 +893,9 @@ function CockpitWorkspace() {
   const handleActiveThreadSubmit = useCallback(
     async (payload: ComposerSubmitPayload) => {
       if (!activeThreadId) return;
-      await dispatchCommand(buildMessageDispatch(activeThreadId, activeRunId, payload));
+      const command = buildMessageDispatch(activeThreadId, activeRunId, payload);
+      await dispatchCommand(command);
+      return command.messageId;
     },
     [activeRunId, activeThreadId, dispatchCommand],
   );
@@ -957,7 +926,7 @@ function CockpitWorkspace() {
           await handleActiveThreadSubmit({
             text: markdown,
             attachments: [],
-            intent: resolveComposerSendIntent({ hasActiveRun, ctrlOrMeta: false }),
+            intent: hasActiveRun ? "queue" : "send",
             modelSelection: null,
             freshContext: false,
           });
@@ -1026,15 +995,11 @@ function CockpitWorkspace() {
     setNavOverlayOpen(true);
   }, [setNavOverlayOpen, setSidebarCollapsed]);
 
+  const stopRun = useCockpitStore((state) => state.stopRun);
   const handleStopActiveRun = useCallback(() => {
     if (!activeThreadId || activeRunId === null) return;
-    void dispatchCommand({
-      type: "run.interrupt",
-      commandId: newClientId("cmd"),
-      threadId: activeThreadId,
-      runId: activeRunId,
-    }).catch((error) => reportCommandFailure("stop run", error));
-  }, [activeRunId, activeThreadId, dispatchCommand]);
+    void stopRun(activeThreadId, activeRunId);
+  }, [activeRunId, activeThreadId, stopRun]);
 
   const handleForkThread = useCallback(() => {
     if (!activeThreadId) return;

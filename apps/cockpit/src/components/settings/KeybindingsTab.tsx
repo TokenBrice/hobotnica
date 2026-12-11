@@ -42,7 +42,10 @@ export const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = 
   { shortcut: "Alt+I", description: "Open Attention Inbox" },
   { shortcut: "Alt+R", description: "Return to Interrupted Work" },
   { shortcut: "Enter", description: "Send message (or Queue while active)" },
-  { shortcut: "Ctrl+Enter", description: "Steer active run immediately (or Send)" },
+  {
+    shortcut: "Ctrl+Enter",
+    description: "Steer, Interrupt & restart, or Queue as shown (Send when idle)",
+  },
   { shortcut: "Esc", description: "Close active modal, popover, or panel" },
 ];
 
