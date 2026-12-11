@@ -694,8 +694,13 @@ describe("AgentPortrait across fleet surfaces", () => {
     renderAllFourSurfaces();
     await fixtureFlushMicrotasks();
 
-    const preloadImages = Array.from(container.querySelectorAll<HTMLImageElement>("img.hidden"));
-    expect(preloadImages.length).toBeGreaterThanOrEqual(10);
+    const preloadImages = Array.from(container.querySelectorAll("[data-agent-portrait]")).map(
+      (portrait) => {
+        const images = portrait.querySelectorAll<HTMLImageElement>("img.hidden");
+        expect(images).toHaveLength(1);
+        return images[0]!;
+      },
+    );
     expect(
       preloadImages.every((img) =>
         (img.getAttribute("src") ?? "").includes("/api/claudeville/portrait?"),
