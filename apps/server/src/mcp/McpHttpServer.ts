@@ -385,6 +385,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const run =
       invocation.thread === undefined ? undefined : yield* runScope(invocation.thread.threadId);
     const submitOutput = run?.submitOutput;
+    const shell = run?.shell;
     const scoped = {
       ...invocation,
       ...(invocation.workspaceAccess === "read_only" || run?.workspaceAccess === "read_only"
@@ -393,6 +394,15 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     };
     return {
       ...scoped,
+      ...(shell == null
+        ? {}
+        : {
+            discoveryThread: {
+              runtimeMode: shell.runtimeMode,
+              interactionMode: shell.interactionMode,
+              ...(shell.linkOrigin === undefined ? {} : { linkOrigin: shell.linkOrigin }),
+            },
+          }),
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(issueTracker === undefined ? {} : { issueTracker }),
@@ -1318,7 +1328,13 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     path: MCP_HTTP_PATH,
     protocols: mcpProtocols,
     allowSessionTermination: true,
-    registrations,
+    registrations: registrations.pipe(
+      // Effect runs only middleware installed outside the visibility gate on list requests.
+      Layer.provide(layerToolListing),
+      Layer.provide(
+        Layer.sync(McpToolAccess.Discovery, (): McpToolAccess.Discovery["Service"] => new Map()),
+      ),
+    ),
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
 /** Every toolkit registered on Hobotnica's MCP server (used to verify KNOWN_HOBOTNICA_TOOLS stays in sync). */
@@ -1353,18 +1369,23 @@ export const layerTools = Layer.mergeAll(
 );
 
 const discoverableTool = (
+  discovery: McpToolAccess.Discovery["Service"],
   name: string,
   scope: McpInvocationContext.McpInvocationScope | undefined,
-) => scope?.issueTracker !== false || !Object.hasOwn(IssuesToolkit.tools, name);
+) =>
+  scope === undefined ||
+  ((scope.issueTracker !== false || !Object.hasOwn(IssuesToolkit.tools, name)) &&
+    discovery.get(name)?.(scope) === true);
 
 const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    const discovery = yield* McpToolAccess.Discovery;
     return McpToolExposure.make((scope, profile) =>
       server.tools
         .filter(({ annotations, tool }) => {
-          if (!discoverableTool(tool.name, scope)) return false;
+          if (!discoverableTool(discovery, tool.name, scope)) return false;
           const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
           return enabledWhen === undefined || enabledWhen(profile);
         })
@@ -1378,15 +1399,15 @@ const layerToolExposure = Layer.effect(
 );
 
 // Calls keep their own access checks. Listing also applies Effect's EnabledWhen on each request.
-const layerDeferredListing = McpServer.visibility(
+const layerToolListing = McpServer.visibility(
   // Untraced: it runs once per tool on every list request.
-  Effect.succeed(
+  Effect.map(McpToolAccess.Discovery, (discovery) =>
     Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
       const scope = Option.getOrUndefined(
         yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
       );
-      if (!discoverableTool(target, scope)) return false;
+      if (!discoverableTool(discovery, target, scope)) return false;
       const exposure = scope?.toolExposure;
       if (exposure?.revoked === true) return false;
       return scope?.deferredTools !== true || exposure === undefined
@@ -1398,9 +1419,9 @@ const layerDeferredListing = McpServer.visibility(
 );
 
 /** Outside layerTools: the clients its budget measures never list `tool_search`. */
-export const layerToolSearch = Layer.mergeAll(
-  toolkitRegistration(ToolSearchToolkit, ToolSearchHandlers.layer),
-  layerDeferredListing,
+export const layerToolSearch = toolkitRegistration(
+  ToolSearchToolkit,
+  ToolSearchHandlers.layer,
 ).pipe(Layer.provide(layerToolExposure));
 
 export const layer = layerMcpTransport(Layer.merge(layerTools, layerToolSearch));

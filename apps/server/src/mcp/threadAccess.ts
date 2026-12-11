@@ -216,8 +216,11 @@ export function assertLiveCaller({ caller, scope }: Caller) {
     : Effect.fail(callerNotActive());
 }
 
+export const hasFullAccess = (limits: CallerLimits) =>
+  limits.runtimeMode === "full-access" && limits.interactionMode === "default";
+
 export const assertFullAccess = (context: Caller, message: string) =>
-  context.limits.runtimeMode === "full-access" && context.limits.interactionMode === "default"
+  hasFullAccess(context.limits)
     ? Effect.void
     : Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message }));
 

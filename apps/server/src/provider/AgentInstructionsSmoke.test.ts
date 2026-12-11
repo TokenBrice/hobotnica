@@ -188,6 +188,51 @@ describe("AgentInstructionsSmoke", () => {
     }
   });
 
+  it("switches ACP instructions when effective workspace access changes", () => {
+    const writable = {
+      interactionMode: "default",
+      hasHobotnicaMcp: true,
+      browserToolsAvailable: true,
+    } as const;
+    const readOnly = { ...writable, readOnly: true };
+    const prompt = "Review this change.";
+    const review = hobotnicaAcpPromptWithInstructions({
+      prompt,
+      state: readOnly,
+      previousState: writable,
+    });
+    const runtime = buildRuntimeInstructions({
+      harness: "ACP",
+      subagent: true,
+      runtimePolicy: {
+        cwd: "/work",
+        workspaceAccess: "read_only",
+        workspace: {
+          folders: [{ name: "api", path: "/work/api", isGitRepository: true }],
+          extraRoots: [],
+        },
+      },
+    });
+    expect(runtime).toContain("/work/api");
+    expect(runtime).toContain("PR <full URL>");
+    expect(runtime).not.toMatch(/link_pull_request|link_issue|ci_rerun|commit each/);
+    expect(review).toContain("read-only");
+    expect(review).toContain("hobotnica_submit_output");
+    expect(review).toContain("send_to_user");
+    for (const name of [
+      "delegate_task",
+      "request_secret",
+      "preview_open",
+      "html_render",
+      "hobotnica_thread_organize",
+    ]) {
+      expect(review).not.toContain(name);
+    }
+    expect(
+      hobotnicaAcpPromptWithInstructions({ prompt, state: writable, previousState: readOnly }),
+    ).toContain("delegate_task");
+  });
+
   it("keeps legacy tokens out of the Antigravity native tool instructions", () => {
     expect(ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS.trim().length).toBeGreaterThan(0);
     for (const forbidden of FORBIDDEN_LEGACY_TOKENS) {

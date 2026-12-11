@@ -45,6 +45,7 @@ import {
 import * as ProjectService from "../../project/ProjectService.ts";
 import type * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import type * as ServerSettings from "../../serverSettings.ts";
+import { canActAsCaller, canWrite } from "../McpToolAccess.ts";
 import { refuseAgentModePick } from "../delegatedTaskModes.ts";
 import { failure } from "./access.ts";
 import type { makeAccess } from "./access.ts";
@@ -748,6 +749,14 @@ export const makeTargets = (
     "OrchestratorMcpService.capabilities",
   )(function* (scope, input = {}) {
     const { parent, limits } = yield* loadCaller(scope, []);
+    const canDelegate = canActAsCaller(scope);
+    const callerConstraints = canDelegate
+      ? []
+      : [
+          scope.thread === undefined
+            ? "Delegation requires a calling thread."
+            : "This run is read-only.",
+        ];
     const cwd = parent === undefined ? undefined : yield* parentWorkspaceCwd(parent);
     const machineProviders = yield* loadProviders;
     const unscanned =
@@ -894,8 +903,8 @@ export const makeTargets = (
           provider.supportedRuntimeModes.length === 0
             ? {}
             : { runtimeModes: [...provider.supportedRuntimeModes] }),
-          canRunChildTask: constraints.length === 0,
-          constraints: [...constraints],
+          canRunChildTask: canDelegate && constraints.length === 0,
+          constraints: [...callerConstraints, ...constraints],
         };
       }),
       ...(settings.delegationGuidance === ""
@@ -903,9 +912,9 @@ export const makeTargets = (
         : { operatorGuidance: settings.delegationGuidance }),
       ...(projectGuidance === "" ? {} : { projectGuidance }),
       features: {
-        appOwnedSubagents: true,
-        cancellation: true,
-        threadManagement: true,
+        appOwnedSubagents: canDelegate,
+        cancellation: canDelegate,
+        threadManagement: canWrite(scope),
         incrementalThreadRead: true,
       },
     };

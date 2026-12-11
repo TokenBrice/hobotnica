@@ -10,6 +10,7 @@ Hobotnica is built for parallel multi-agent orchestration—both subagents deleg
 | **Provider-native subagent**  | Spawned internally by Claude, Codex, or Antigravity                                          | Read-only—message the parent thread instead | Bubbles up to the parent's **Needs You** tray with its badge |
 
 - **Permissions ceiling**: A delegated subagent can never exceed its parent thread's [permission mode](./permission-modes.md).
+- **Read-only delegates** can inspect threads and report findings with `send_to_user` or, when requested, `hobotnica_submit_output`. Tool lists and search omit write-only tools, including delegation and cancellation. Tools with both read and write actions still allow reads. `orchestrator_capabilities` reports what the caller can do, so a read-only delegate can see the model catalog with `canRunChildTask` set to `false`.
 - **Stopping**: Stopping a parent run also stops its active delegated subagents.
 - **PR watching**: Subagents cannot watch pull requests—the parent thread owns PR watches.
 - **Failed tasks**: A failed task result carries `failure` with the provider's failure class, code and whether it is retryable, read from the run that produced the result; it does not recommend a next step.

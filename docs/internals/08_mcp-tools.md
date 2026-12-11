@@ -39,6 +39,10 @@ declaration:
   `workspaceAccess` is `"read_only"` and an outside client approved for read-only access.
   `reportsAsCaller` alone skips the workspace check, because reporting on the caller's own thread
   does not touch the checkout.
+- **Discovery follows the declarations.** Each HTTP server collects the discovery rules while
+  building its handlers. Listing and search apply them to the current request before deferred
+  activation. A mixed tool stays visible when either branch is available. Discovery can use the
+  caller's modes and link fence, but liveness, target, and argument checks belong to invocation.
 - **`writesEnvironment` rechecks after waits.** The handler receives the check effect and must run
   it again after any wait, since the caller's modes can change meanwhile.
 - **Visibility is an annotation, not a check.** `McpSchema.EnabledWhen` with `hiddenFromSubagents`,
@@ -60,7 +64,7 @@ is the reference use.
 ## Deferred listing
 
 [`McpToolExposure.ts`](../../apps/server/src/mcp/McpToolExposure.ts) serves clients that send the
-`hobotnica-tool-exposure: deferred` header (and accept event streams). They first list only
+`hobotnica-tool-exposure: deferred` header (and accept event streams). They first list only the permitted subset of
 `DIRECT_TOOLS` (`orchestrator_capabilities`, `delegate_task`, `task_status`, `delegate_wave`,
 `hobotnica_thread_wait`, `request_secret`, `send_to_user`, and `tool_search`). A successful
 `tool_search` stages up to 10 matches, which are listed from then on for that credential.

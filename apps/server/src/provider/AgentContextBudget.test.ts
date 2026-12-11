@@ -298,7 +298,14 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       source: "agent",
       linkedAt: "2026-01-01T00:00:00.000Z",
     } satisfies ThreadIssueLink;
+    const reviewer = {
+      ...threadScope("deepseek", { subagent: true, outputSchema: true }),
+      workspaceAccess: "read_only",
+    } satisfies McpThreadInvocationScope;
+    const readOnlyRun = threadScope("deepseek", { subagent: true });
     const threadScopes = [
+      reviewer,
+      readOnlyRun,
       ...Object.values(budgetScopes),
       ...BUILT_IN_DRIVERS.map((driver) => threadScope(driver.driverKind)),
       threadScope("codex", { subagent: true, issueTracker: false, outputSchema: true }),
@@ -332,6 +339,9 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
             id,
             threadId,
             ordinal: 1,
+            ...(threadId === readOnlyRun.thread.threadId
+              ? { workspaceAccess: "read_only" as const }
+              : {}),
             providerInstanceId: thread.providerInstanceId,
             modelSelection: thread.modelSelection,
             providerThreadId: null,
@@ -523,6 +533,45 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         ]);
         continue;
       }
+      const readOnly = scope === reviewer || scope === readOnlyRun;
+      if (readOnly) {
+        for (const name of [
+          "delegate_task",
+          "delegate_wave",
+          "task_status",
+          "task_cancel",
+          "task_resume",
+          "request_secret",
+          "hobotnica_thread_send",
+          "preview_open",
+          "html_render",
+          "link_pull_request",
+          "pull_request_create",
+          "create_issue",
+        ]) {
+          expect(listed.has(name), name).toBe(false);
+        }
+        for (const name of [
+          "orchestrator_capabilities",
+          "send_to_user",
+          "hobotnica_thread_read",
+          "hobotnica_pending_request",
+          "preview_snapshot",
+          "html_preview",
+        ]) {
+          expect(listed.has(name), name).toBe(true);
+        }
+        const first = yield* request(scope, true, "tools/list");
+        const page = yield* Effect.promise(() => HttpServerResponse.toWeb(first).json()).pipe(
+          Effect.flatMap(decodeList),
+        );
+        expect(page.result.tools.map(({ name }) => name).sort()).toEqual([
+          "hobotnica_thread_wait",
+          "orchestrator_capabilities",
+          "send_to_user",
+          "tool_search",
+        ]);
+      }
       expect(listed.has("watch_pull_request")).toBe(scope.thread?.subagent !== true);
       expect(listed.has("pull_request_read")).toBe(scope.forge !== false);
       expect(listed.has("preview_status")).toBe(
@@ -552,7 +601,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       );
       expect(listed.has("hobotnica_attachment_prepare_upload")).toBe(scope.thread === undefined);
       expect(listed.has("hobotnica_attachment_discard")).toBe(scope.thread === undefined);
-      expect(listed.has("hobotnica_thread_send_attachments")).toBe(true);
+      expect(listed.has("hobotnica_thread_send_attachments")).toBe(!readOnly);
       expect(listed.has("hobotnica_background_wait")).toBe(
         scope.thread !== undefined && scope.capabilities.has("background-wait"),
       );
@@ -560,7 +609,12 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       for (const name of toolNames) {
         const results = yield* exposure
           .search(name)
-          .pipe(Effect.provideService(McpInvocationContext, scope));
+          .pipe(
+            Effect.provideService(
+              McpInvocationContext,
+              readOnly ? { ...scope, workspaceAccess: "read_only" } : scope,
+            ),
+          );
         for (const tool of results) {
           expect(
             listed.has(tool.name),
@@ -586,6 +640,15 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         });
       }
     }
+    const deniedWrite = yield* request(readOnlyRun, false, "tools/call", {
+      name: "delegate_task",
+      arguments: { task: "test" },
+    });
+    expect(yield* Effect.promise(() => HttpServerResponse.toWeb(deniedWrite).json())).toMatchObject(
+      {
+        result: { isError: true },
+      },
+    );
     for (const scope of [tracked, trackerless]) {
       const response = yield* request(scope, false, "tools/call", {
         name: "tool_search",
