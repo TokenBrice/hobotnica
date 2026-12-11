@@ -933,8 +933,17 @@ export const CommandRow = memo(function CommandRow({
   let compactText = item.title || item.type;
   if (item.type === "notification") compactText = item.summary;
   else if (item.type === "handoff") compactText = `Context handoff (${item.strategy})`;
-  else if (item.type === "run_interrupt_request" || item.type === "run_interrupt_result") {
-    compactText = item.message;
+  else if (item.type === "run_interrupt_request") {
+    compactText =
+      item.status === "failed"
+        ? `Stop failed. ${item.message}`
+        : item.unresponsiveAt
+          ? "Stop requested. Provider did not respond."
+          : item.message === "Stopped by user"
+            ? "Stop requested"
+            : `Stop requested · ${item.message}`;
+  } else if (item.type === "run_interrupt_result") {
+    compactText = item.status === "failed" ? `Stop failed. ${item.message}` : item.message;
   } else if (item.type === "approval_request") {
     compactText = item.prompt || `Approval (${item.requestKind}): ${item.status}`;
   } else if (item.type === "user_input_request") {

@@ -23,6 +23,8 @@ import { QueueTray } from "./QueueTray.tsx";
 import { WorktreeSetupStrip } from "./WorktreeSetupStrip.tsx";
 import {
   makeClaudeProvider,
+  makeRunningTurn,
+  makeActiveRun,
   useCockpitTestRoot,
   makeProjection,
   makeThreadShell,
@@ -798,25 +800,16 @@ describe("cockpit core MVP components", () => {
 
   it("QueueTray renders held-queue banner and dispatches resume and promote-to-steer", async () => {
     const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 3 });
+    const active = makeRunningTurn({
+      ...makeActiveRun("thread-1", "run-active"),
+      providerInstanceId: "claudeAgent",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+    });
     const projection: WireOrchestrationV2ThreadProjection = {
       ...makeBaseProjection(),
+      ...active,
       runs: [
-        {
-          id: "run-active",
-          threadId: "thread-1",
-          ordinal: 1,
-          providerInstanceId: "claudeAgent",
-          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-          providerThreadId: null,
-          userMessageId: "msg-1",
-          rootNodeId: null,
-          activeAttemptId: null,
-          status: "running",
-          requestedAt: T0,
-          startedAt: T0,
-          completedAt: null,
-          contextHandoffId: null,
-        },
+        ...active.runs,
         {
           id: "run-queued-1",
           threadId: "thread-1",
@@ -895,6 +888,22 @@ describe("cockpit core MVP components", () => {
         targetRunId: "run-active",
       }),
     );
+
+    for (const constraints of [{ freshContext: true }, { outputSchema: { type: "object" } }]) {
+      act(() =>
+        useCockpitStore.setState((state) => ({
+          activeThread: {
+            ...state.activeThread,
+            projection: {
+              ...projection,
+              runs: [...active.runs, { ...projection.runs[1]!, ...constraints }],
+            },
+          },
+        })),
+      );
+      expect(container.querySelector('[aria-label="Promote queued message to steer"]')).toBeNull();
+      expect(container.querySelector('[aria-label="Start queued message now"]')).toBeNull();
+    }
   });
 
   it("Composer resets non-sticky ultrathink after sending, routes Enter vs Ctrl+Enter, and avoids draft clobbering during upload/send", async () => {
@@ -924,6 +933,18 @@ describe("cockpit core MVP components", () => {
     useCockpitStore.setState({
       providers: [makeClaudeProviderWithUsageLimits()],
       uploadAttachment,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: makeProjection(
+          "thread-1",
+          makeRunningTurn({
+            ...makeActiveRun("thread-1", "run-live"),
+            providerInstanceId: "claudeAgent",
+            modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          }),
+        ),
+      },
       draftsByThreadId: { "thread-1": { text: "", attachments: [], ultrathink: true } },
     });
 

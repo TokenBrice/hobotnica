@@ -297,6 +297,12 @@ export interface CockpitStoreState {
   readonly launchingThreadId: string | null;
   readonly pendingUploadsByDraftKey: Readonly<Record<string, ReadonlyArray<PendingDraftUpload>>>;
   readonly scrollByThreadId: Readonly<Record<string, ThreadScrollPosition>>;
+  readonly pendingStops: ReadonlyMap<string, "stop" | "force">;
+  readonly stopReceipt: {
+    readonly threadId: string;
+    readonly runId: string;
+    readonly outcome: "requested" | WireOrchestrationV2ForceStopThreadResult["outcome"];
+  } | null;
   readonly lastError: string | null;
   /** First buildInfo seen by this page load; a later mismatch means the loaded bundle is stale. */
   readonly bundleBuildInfo: WireServerBuildInfo | null;
@@ -403,6 +409,7 @@ export interface CockpitStoreState {
   readonly getPullRequestSummary: UnaryRpc<"pullRequests.summary">;
   readonly getPullRequestChecks: UnaryRpc<"pullRequests.checks">;
   readonly runPullRequestAction: UnaryRpc<"pullRequests.runAction">;
+  readonly stopRun: (threadId: string, runId: string, mode?: "stop" | "force") => Promise<void>;
   readonly dispatchCommand: (
     command: WirePublicOrchestrationV2Command,
   ) => Promise<WireOrchestrationV2DispatchCommandResult>;

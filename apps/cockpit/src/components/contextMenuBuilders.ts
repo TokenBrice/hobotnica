@@ -1,4 +1,5 @@
 import { newClientId, resolvePreferredEditor } from "../state/cockpitHelpers.ts";
+import { stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type {
   ContextMenuItem,
@@ -278,28 +279,23 @@ function buildThreadMenu(
   items.push(buildCopySubmenu({ id: threadId, title: thread.title, branch: thread.branch, cwd }));
 
   if (activeRun) {
+    const stopping = stopStatus(state, projection, activeRun) !== null;
     items.push(
       { kind: "separator", id: "sep-run" },
       {
         kind: "action",
         id: "stop",
-        label: "Stop",
-        onSelect: () =>
-          dispatch({
-            type: "run.interrupt",
-            commandId: newClientId("cmd"),
-            threadId,
-            runId: activeRun.id,
-          }),
+        label: stopping ? "Stopping..." : "Stop",
+        disabled: stopping,
+        onSelect: () => void state.stopRun(threadId, activeRun.id),
       },
       {
         kind: "action",
         id: "force-stop",
         label: "Force stop",
         danger: true,
-        onSelect: () => {
-          void state.forceStopThread(threadId, activeRun.id).catch(() => undefined);
-        },
+        disabled: state.pendingStops.get(activeRun.id) === "force",
+        onSelect: () => void state.stopRun(threadId, activeRun.id, "force"),
       },
     );
   }

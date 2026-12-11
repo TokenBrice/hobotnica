@@ -50,13 +50,21 @@ import {
 import {
   formatCompactTokens,
   formatRelativeAge,
-  newClientId,
+  IS_MAC,
+  type ComposerSendIntent,
+  buildMessageDispatch,
   resolveComposerSendIntent,
   resolvePreferredEditor,
   type ForwardedShortcutEvent,
   type LightboxImage,
   isEditableElement,
 } from "../state/cockpitHelpers.ts";
+import {
+  ACTION_LABEL,
+  activeMessageAction,
+  deliveryReceipt,
+  stopStatus,
+} from "../state/composerDispatch.ts";
 import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
 import { findFleetTask, selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import { resolveProviderIdentityKey } from "../state/providerOptions.ts";
@@ -120,7 +128,7 @@ const NOOP_OPEN_IMAGE = (_images: ReadonlyArray<LightboxImage>, _index: number) 
 const MENU_ITEM_CLASS =
   "flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]";
 const SEND_CTA_CLASS =
-  "inline-flex size-7 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-[var(--surface-active)] disabled:text-[var(--ink-muted)] disabled:shadow-none";
+  "inline-flex h-7 min-w-7 gap-1 px-2 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-[var(--surface-active)] disabled:text-[var(--ink-muted)] disabled:shadow-none";
 
 const TOOL_ITEM_TYPES = new Set<WireOrchestrationV2TurnItem["type"]>([
   "command_execution",
@@ -452,6 +460,12 @@ function LiveChildInspectorBody({
   const [planExpanded, setPlanExpanded] = useState(false);
   const [workingSetExpanded, setWorkingSetExpanded] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [sentMessage, setSentMessage] = useState<{ threadId: string; messageId: string } | null>(
+    null,
+  );
+  const serverDraining = useCockpitStore(
+    (state) => state.serverConfig.config?.drainState?.draining === true,
+  );
   const [sendingSteer, setSendingSteer] = useState(false);
   const [steerError, setSteerError] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
@@ -550,6 +564,10 @@ function LiveChildInspectorBody({
     structuredDetail?.itemId === resultItemId ? structuredDetail?.result : undefined;
 
   const childProjection = inspectedChild.activeThread.projection;
+  const childActiveRun = selectActiveRun(childProjection);
+  const childStopStatus = useCockpitStore((state) =>
+    stopStatus(state, childProjection, childActiveRun),
+  );
   const visibleRows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem> =
     childProjection?.visibleTurnItems ?? [];
   const nativeSteps: ReadonlyArray<WireOrchestrationV2NativeChildStep> =
@@ -630,7 +648,6 @@ function LiveChildInspectorBody({
   };
 
   const handleOpenImage = onOpenImage ?? NOOP_OPEN_IMAGE;
-  const childActiveRun = selectActiveRun(childProjection);
   const childPendingActions = selectPendingOperatorActions(childProjection);
   const childShell =
     target.childThreadId !== null ? (shell.threadsById[target.childThreadId] ?? null) : null;
@@ -903,7 +920,16 @@ function LiveChildInspectorBody({
     }
   };
 
-  const submitChildMessage = async (intent: "send" | "queue" | "steer") => {
+  const childAction =
+    stopping || serverDraining || childStopStatus
+      ? "queue"
+      : activeMessageAction(childProjection, childActiveRun, {
+          text: steerText,
+          attachments: [],
+          modelSelection: null,
+        });
+  const shortcut = IS_MAC ? "⌘↵" : "Ctrl+Enter";
+  const submitChildMessage = async (intent: ComposerSendIntent) => {
     if (target.origin !== "app_owned" || target.childThreadId === null || sendingSteer) return;
     const submittedKey = target.key;
     const submittedSubagentId = target.subagentId;
@@ -914,48 +940,16 @@ function LiveChildInspectorBody({
     setSendingSteer(true);
     setSteerError(null);
     try {
-      const commandId = newClientId("cmd");
-      const messageId = newClientId("msg");
-
-      if (intent === "steer" && childActiveRun !== null) {
-        await dispatchCommand({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId,
-          threadId: target.childThreadId,
-          messageId,
-          text: trimmed,
-          attachments: [],
-          deliveryIntent: "steer",
-          dispatchMode: { type: "steer_active", targetRunId: childActiveRun.id },
-        });
-      } else if (intent === "queue" && childActiveRun !== null) {
-        await dispatchCommand({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId,
-          threadId: target.childThreadId,
-          messageId,
-          text: trimmed,
-          attachments: [],
-          explicitQueue: true,
-          dispatchMode: { type: "queue_after_active" },
-        });
-      } else {
-        await dispatchCommand({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId,
-          threadId: target.childThreadId,
-          messageId,
-          text: trimmed,
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-        });
-      }
+      const command = buildMessageDispatch(target.childThreadId, childActiveRun?.id ?? null, {
+        text: trimmed,
+        attachments: [],
+        modelSelection: null,
+        freshContext: false,
+        intent,
+      });
+      await dispatchCommand(command);
+      if (childActiveRun)
+        setSentMessage({ threadId: target.childThreadId, messageId: command.messageId });
       const latestDrafts = useCockpitStore.getState().inspectorSteerDraftsByChildKey;
       const currentDraft =
         latestDrafts[submittedKey] ??
@@ -978,7 +972,7 @@ function LiveChildInspectorBody({
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       const intent = resolveComposerSendIntent({
-        hasActiveRun: childActiveRun !== null,
+        activeAction: childActiveRun ? childAction : null,
         ctrlOrMeta: event.ctrlKey || event.metaKey,
       });
       void submitChildMessage(intent);
@@ -1161,13 +1155,15 @@ function LiveChildInspectorBody({
             {isActive || matchedEntry?.isPaused ? (
               <button
                 type="button"
-                disabled={stopping}
-                aria-label={stopping ? "Stopping agent" : "Stop agent"}
+                disabled={stopping || childStopStatus !== null}
+                aria-label={stopping || childStopStatus ? "Stopping agent" : "Stop agent"}
                 onClick={() => void handleStop()}
                 className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
               >
                 <Square className="h-3.5 w-3.5" />
-                <span className="sr-only">{stopping ? "Stopping..." : "Stop"}</span>
+                <span className="sr-only">
+                  {stopping || childStopStatus ? "Stopping..." : "Stop"}
+                </span>
               </button>
             ) : null}
 
@@ -1840,6 +1836,16 @@ function LiveChildInspectorBody({
 
       {canDirectSteer ? (
         <footer className="shrink-0 space-y-1.5 bg-[var(--surface-canvas)] px-3 pt-1.5 pb-3">
+          {stopping || childStopStatus ? (
+            <p role="status" className="text-2xs text-[var(--ink-secondary)]">
+              {childStopStatus ?? "Stopping..."}
+            </p>
+          ) : null}
+          {sentMessage && sentMessage.threadId === target.childThreadId && !steerText ? (
+            <div role="status" className="pb-1 text-2xs text-[var(--ink-secondary)]">
+              {deliveryReceipt(childProjection, sentMessage.messageId)}
+            </div>
+          ) : null}
           {steerError ? (
             <div
               role="alert"
@@ -1861,12 +1867,17 @@ function LiveChildInspectorBody({
             <textarea
               rows={2}
               value={steerText}
-              onChange={(event) => updateSteerDraft(event.target.value)}
+              onChange={(event) => {
+                setSentMessage(null);
+                updateSteerDraft(event.target.value);
+              }}
               onKeyDown={handleSteerKeyDown}
               aria-label="Direct steer or follow-up message"
               placeholder={
                 childActiveRun !== null
-                  ? "Enter queues · Ctrl+Enter steers child"
+                  ? childAction === "queue"
+                    ? `Queue (Enter or ${shortcut})`
+                    : `Queue (Enter) · ${ACTION_LABEL[childAction]} (${shortcut})`
                   : "Send follow-up to child agent..."
               }
               className="block w-full min-w-0 resize-none overflow-x-hidden overflow-y-auto bg-transparent px-3 pt-2.5 pb-1.5 text-xs leading-relaxed break-words text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
@@ -1875,25 +1886,31 @@ function LiveChildInspectorBody({
               <div className="flex items-center gap-1.5">
                 {childActiveRun !== null ? (
                   <>
-                    <button
-                      type="button"
-                      disabled={steerText.trim().length === 0 || sendingSteer}
-                      onClick={() => void submitChildMessage("steer")}
-                      aria-label="Steer child agent (Ctrl+Enter)"
-                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[var(--surface-elevated)] px-2.5 text-2xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-active)] disabled:opacity-35"
-                    >
-                      <CornerDownRight className="h-3 w-3" />
-                      Steer
-                    </button>
+                    {childAction !== "queue" ? (
+                      <button
+                        type="button"
+                        disabled={steerText.trim().length === 0 || sendingSteer}
+                        onClick={() => void submitChildMessage(childAction)}
+                        aria-label={`${ACTION_LABEL[childAction]} child agent (${shortcut})`}
+                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[var(--surface-elevated)] px-2.5 text-2xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-active)] disabled:opacity-35"
+                      >
+                        <CornerDownRight className="h-3 w-3" />
+                        {ACTION_LABEL[childAction]}
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       disabled={steerText.trim().length === 0 || sendingSteer}
                       onClick={() => void submitChildMessage("queue")}
-                      aria-label="Queue message for child agent (Enter)"
+                      aria-label={
+                        childAction === "queue"
+                          ? `Queue message for child agent (Enter or ${shortcut})`
+                          : "Queue message for child agent (Enter)"
+                      }
                       className={SEND_CTA_CLASS}
                     >
                       <ListPlus className="h-3.5 w-3.5" />
-                      <span className="sr-only">Queue</span>
+                      <span className={childAction === "queue" ? undefined : "sr-only"}>Queue</span>
                     </button>
                   </>
                 ) : (

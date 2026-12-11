@@ -358,9 +358,9 @@ describe("cockpitHelpers", () => {
       }),
     ).toEqual({ attachmentId: "att-1", title: "Latency", height: 420 });
 
-    expect(resolveComposerSendIntent({ hasActiveRun: false, ctrlOrMeta: false })).toBe("send");
-    expect(resolveComposerSendIntent({ hasActiveRun: true, ctrlOrMeta: false })).toBe("queue");
-    expect(resolveComposerSendIntent({ hasActiveRun: true, ctrlOrMeta: true })).toBe("steer");
+    expect(resolveComposerSendIntent({ activeAction: null, ctrlOrMeta: false })).toBe("send");
+    expect(resolveComposerSendIntent({ activeAction: "steer", ctrlOrMeta: false })).toBe("queue");
+    expect(resolveComposerSendIntent({ activeAction: "steer", ctrlOrMeta: true })).toBe("steer");
 
     expect(parseBuiltinSlashCommand("/ultrathink")).toEqual({
       command: "ultrathink",

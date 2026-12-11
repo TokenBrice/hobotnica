@@ -352,7 +352,7 @@ const UserMessageRow = memo(function UserMessageRow({
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {isSteer ? (
             <span className="rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
-              steer
+              {item.providerTurnId === null ? "interrupt & restart" : "steer"}
             </span>
           ) : null}
           {item.freshContext ? (

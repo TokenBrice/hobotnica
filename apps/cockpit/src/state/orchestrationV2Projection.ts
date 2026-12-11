@@ -30,10 +30,11 @@ export type ApplyOrchestrationV2ProjectionEventOptions = {
 };
 
 // Stable across unrelated replacements, including batches with no intervening selector reads.
-const cachedTurnItemTypes = ["subagent", "secret_request"] as const;
+const cachedTurnItemTypes = ["subagent", "secret_request", "run_interrupt_request"] as const;
 const turnItemTypeKeys = {
   subagent: new WeakMap<ReadonlyArray<unknown>, object>(),
   secret_request: new WeakMap<ReadonlyArray<unknown>, object>(),
+  run_interrupt_request: new WeakMap<ReadonlyArray<unknown>, object>(),
 };
 
 export function getProjectionTurnItemTypeKey(

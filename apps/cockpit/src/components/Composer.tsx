@@ -51,8 +51,15 @@ import {
   parseBuiltinSlashCommand,
   resolveComposerSendIntent,
   type ComposerSendIntent,
+  type ComposerSubmitPayload,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type PendingDraftUpload } from "../state/cockpitStore.ts";
+import {
+  ACTION_LABEL,
+  activeMessageAction,
+  deliveryReceipt,
+  stopStatus as selectStopStatus,
+} from "../state/composerDispatch.ts";
 import { selectThreadFleet } from "../state/fleetReducer.ts";
 import type { ComposerDraft } from "../state/localPersistence.ts";
 import {
@@ -85,14 +92,7 @@ function measureFallbackTextareaHeight(el: HTMLTextAreaElement): void {
   el.style.height = `${nextHeight}px`;
 }
 
-export interface ComposerSubmitPayload {
-  readonly text: string;
-  readonly attachments: ReadonlyArray<WireSendableChatAttachment>;
-  readonly intent: ComposerSendIntent;
-  readonly modelSelection: WireModelSelection | null;
-  readonly freshContext: boolean;
-  readonly suppressedRosterIds?: ReadonlyArray<string>;
-}
+export type { ComposerSubmitPayload } from "../state/cockpitHelpers.ts";
 
 export interface ComposerProps {
   readonly draftKey: string;
@@ -113,7 +113,7 @@ export interface ComposerProps {
   readonly onChangeModelSelection: (selection: WireModelSelection) => void;
   readonly onChangeRuntimeMode?: ((mode: WireRuntimeMode) => void) | undefined;
   readonly onChangeInteractionMode?: ((mode: WireProviderInteractionMode) => void) | undefined;
-  readonly onSubmitMessage: (payload: ComposerSubmitPayload) => Promise<void>;
+  readonly onSubmitMessage: (payload: ComposerSubmitPayload) => Promise<string | void>;
   readonly clearDraftOnSubmit?: boolean;
   readonly onStopActiveRun?: (() => void) | undefined;
   readonly onForkThread?: (() => void) | undefined;
@@ -459,6 +459,16 @@ export const Composer = memo(function Composer({
   );
   const setFreshContext = useCockpitStore((state) => state.setFreshContext);
   const [submitting, setSubmitting] = useState(false);
+  const [dismissedStop, setDismissedStop] = useState<string | null>(null);
+  const stopReceipt = useCockpitStore((state) =>
+    state.stopReceipt?.threadId === threadId ? state.stopReceipt : null,
+  );
+  const [sentMessageId, setSentMessageId] = useState<string | null>(null);
+  const receipt = useCockpitStore((state) =>
+    sentMessageId !== null && state.activeThread.threadId === threadId
+      ? deliveryReceipt(state.activeThread.projection, sentMessageId)
+      : null,
+  );
   const [composerError, setComposerError] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [dismissedSlash, setDismissedSlash] = useState(false);
@@ -515,6 +525,29 @@ export const Composer = memo(function Composer({
         ? selectRunActivity(projection)
         : EMPTY_RUN_ACTIVITY;
     }),
+  );
+  const stopStatus = useCockpitStore((state) =>
+    selectStopStatus(state, state.activeThread.projection, activeRun),
+  );
+  const forceNotice =
+    stopReceipt &&
+    stopReceipt.runId !== dismissedStop &&
+    (!activeRun || activeRun.id === stopReceipt.runId)
+      ? stopReceipt.outcome === "shared"
+        ? "The provider process is shared and was left running."
+        : stopReceipt.outcome === "releasing"
+          ? "Provider shutdown was still pending when Force stop returned."
+          : null
+      : null;
+  const activeAction = useCockpitStore((state) =>
+    serverDraining || stopStatus
+      ? "queue"
+      : activeMessageAction(state.activeThread.projection, activeRun, {
+          text: storedDraft.text,
+          attachments: storedDraft.attachments,
+          modelSelection,
+          freshContext: pendingFreshContext !== undefined,
+        }),
   );
   const activeActivityLabel =
     activeRun?.status === "waiting" ? resolveWaitingActivity(fleetSummary, shellThread) : label;
@@ -723,7 +756,7 @@ export const Composer = memo(function Composer({
         updateDraft({ text: remainder });
         return true;
       case "stop":
-        onStopActiveRun?.();
+        if (!stopStatus) onStopActiveRun?.();
         updateDraft({ text: "" });
         return true;
       case "fork":
@@ -861,6 +894,7 @@ export const Composer = memo(function Composer({
 
     if (!beginDraftSubmission(draftKey)) return;
     setSubmitting(true);
+    setSentMessageId(null);
     setComposerError(null);
     try {
       const effectiveSelection =
@@ -871,7 +905,7 @@ export const Composer = memo(function Composer({
             }
           : modelSelection;
 
-      await onSubmitMessage({
+      const messageId = await onSubmitMessage({
         text: trimmed,
         attachments: submittedAttachments,
         intent,
@@ -879,6 +913,8 @@ export const Composer = memo(function Composer({
         freshContext: pendingFreshContext !== undefined,
         ...(suppressedRosterIds.length > 0 ? { suppressedRosterIds } : {}),
       });
+
+      if (messageId && hasActiveRun) setSentMessageId(messageId);
 
       const cleanedOptions = effectiveSelection?.options
         ? clearNonStickyOptionsAfterSend(effectiveSelection.options, optionDescriptors)
@@ -956,7 +992,7 @@ export const Composer = memo(function Composer({
       event.preventDefault();
       if (hasBlockingAttachments || hasBlockingDraftUploads(draftKey)) return;
       const intent = resolveComposerSendIntent({
-        hasActiveRun,
+        activeAction: hasActiveRun ? activeAction : null,
         ctrlOrMeta: event.ctrlKey || event.metaKey,
       });
       void triggerSubmit(intent);
@@ -985,6 +1021,7 @@ export const Composer = memo(function Composer({
   const showCircularStopCta =
     hasActiveRun && !hasContent && !hasBlockingAttachments && onStopActiveRun !== undefined;
 
+  const actionLabel = ACTION_LABEL[activeAction];
   const steerShortcutHint = IS_MAC ? "⌘↵" : "Ctrl+↵";
   const steerShortcutAria = IS_MAC ? "⌘↵" : "Ctrl+Enter";
 
@@ -1114,6 +1151,27 @@ export const Composer = memo(function Composer({
           </div>
         ) : null}
 
+        {forceNotice || (receipt && !hasContent) ? (
+          <div
+            role="status"
+            className="flex items-center gap-1 px-1 pb-1 text-2xs text-[var(--ink-secondary)]"
+          >
+            {forceNotice ?? receipt}
+            <button
+              type="button"
+              aria-label="Dismiss delivery details"
+              onClick={() =>
+                forceNotice && stopReceipt
+                  ? setDismissedStop(stopReceipt.runId)
+                  : setSentMessageId(null)
+              }
+              className="p-1"
+            >
+              <X className="size-3" aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
         {serverDraining ? (
           <p data-drain-hint="true" className="px-1 pb-1.5 text-2xs text-[var(--status-working)]">
             Server is draining for restart. Messages you send now are queued for after restart.
@@ -1127,7 +1185,9 @@ export const Composer = memo(function Composer({
                 className="h-3.5 w-3.5 shrink-0 text-[var(--status-working)]"
                 aria-hidden="true"
               />
-              <span className="truncate">{activeActivityLabel}</span>
+              <span className="truncate" role={stopStatus ? "status" : undefined}>
+                {stopStatus ?? activeActivityLabel}
+              </span>
               {activeRunStartedAtMs !== null ? (
                 <ElapsedTimer
                   startedAtMs={activeRunStartedAtMs}
@@ -1140,11 +1200,12 @@ export const Composer = memo(function Composer({
             {onStopActiveRun && !showCircularStopCta ? (
               <button
                 type="button"
+                disabled={stopStatus !== null}
                 onClick={onStopActiveRun}
-                aria-label="Stop active run"
+                aria-label={stopStatus ? "Stopping active run" : "Stop active run"}
                 className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--status-failed)]"
               >
-                Stop
+                {stopStatus ? "Stopping..." : "Stop"}
               </button>
             ) : null}
           </div>
@@ -1376,6 +1437,7 @@ export const Composer = memo(function Composer({
             value={storedDraft.text}
             onChange={(event) => {
               setDismissedSlash(false);
+              setSentMessageId(null);
               setSlashIndex(0);
               updateDraft(
                 event.target.value === ""
@@ -1389,7 +1451,9 @@ export const Composer = memo(function Composer({
             placeholder={
               placeholder ??
               (hasActiveRun
-                ? `Queue follow-up (↵) · Steer (${steerShortcutHint})`
+                ? activeAction === "queue"
+                  ? `Queue follow-up (↵ or ${steerShortcutHint})`
+                  : `Queue follow-up (↵) · ${actionLabel} (${steerShortcutHint})`
                 : "Ask anything · / commands · paste or drop image")
             }
             aria-label="Prompt composer"
@@ -1506,29 +1570,37 @@ export const Composer = memo(function Composer({
                 showCircularStopCta ? (
                   <button
                     type="button"
+                    disabled={stopStatus !== null}
                     onClick={onStopActiveRun}
-                    aria-label="Stop active run"
-                    className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--status-failed-solid)] text-white shadow-[var(--shadow-cta)] transition-opacity hover:opacity-90"
+                    aria-label={stopStatus ? "Stopping active run" : "Stop active run"}
+                    className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--status-failed-solid)] text-white shadow-[var(--shadow-cta)] transition-opacity hover:opacity-90 disabled:cursor-wait disabled:opacity-50"
                   >
                     <Square className="h-3 w-3 fill-current" aria-hidden="true" />
                   </button>
                 ) : (
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={submitDisabled}
-                      onClick={() => void triggerSubmit("steer")}
-                      aria-label={`Steer active run (${steerShortcutAria})`}
-                      className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <CornerDownRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Steer</span>
-                    </button>
+                    {activeAction !== "queue" ? (
+                      <button
+                        type="button"
+                        disabled={submitDisabled}
+                        onClick={() => void triggerSubmit(activeAction)}
+                        aria-label={`${actionLabel} active run (${steerShortcutAria})`}
+                        title={`${actionLabel} (${steerShortcutAria})`}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <CornerDownRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{actionLabel}</span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       disabled={submitDisabled}
                       onClick={() => void triggerSubmit("queue")}
-                      aria-label="Queue message (Enter)"
+                      aria-label={
+                        activeAction === "queue"
+                          ? `Queue message (Enter or ${steerShortcutAria})`
+                          : "Queue message (Enter)"
+                      }
                       className="inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-full bg-[var(--accent-primary)] px-3 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-[var(--surface-active)] disabled:text-[var(--ink-muted)] disabled:shadow-none"
                     >
                       <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />

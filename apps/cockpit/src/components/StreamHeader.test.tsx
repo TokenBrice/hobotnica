@@ -292,7 +292,9 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
   it("opens the unified thread menu from the overflow trigger with Rename, Settle, run controls, editor, and copy, and restores focus on Escape", async () => {
     const threadId = "thread-overflow-1";
     const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
-    const forceStopThread = vi.fn().mockResolvedValue({ stopped: true });
+    const forceStopThread = vi
+      .fn()
+      .mockResolvedValue({ outcome: "released", sharedWithThreadIds: [] });
     const openInEditor = vi.fn().mockResolvedValue(undefined);
     const selectThread = vi.fn();
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -820,7 +822,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     const threadId = "thread-hardened-1";
     const otherThreadId = "thread-needs-you-2";
     const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
-    const forceStopThread = vi.fn().mockResolvedValue({ stopped: true });
+    const forceStopThread = vi.fn().mockRejectedValue(new Error("Run superseded"));
     const inspectSubagent = vi.fn();
     const setFleetRailOpen = vi.fn();
     const returnToInterruptedWork = vi.fn();
@@ -896,6 +898,9 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       await Promise.resolve();
     });
     expect(forceStopThread).toHaveBeenCalledWith(threadId, "run-stop-1");
+    expect(useCockpitStore.getState().lastError).toContain(
+      "Could not force stop run. Run superseded",
+    );
 
     // Fleet pill shows amber needs_you dot + amber tint, and clicking closes Inspector AND opens Fleet.
     const fleetBtn = container.querySelector<HTMLButtonElement>(

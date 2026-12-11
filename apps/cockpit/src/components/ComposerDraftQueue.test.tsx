@@ -20,6 +20,8 @@ import { NewThreadDraft } from "./NewThreadDraft.tsx";
 import { QueueTray } from "./QueueTray.tsx";
 import {
   makeClaudeProvider,
+  makeRunningTurn,
+  makeActiveRun,
   useCockpitTestRoot,
   makeProjection,
   makeThreadShell,
@@ -154,7 +156,22 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
       const providers = [makeClaudeProvider()];
       const textareaRef = createRef<HTMLTextAreaElement>();
 
-      useCockpitStore.setState({ providers, uploadAttachment });
+      useCockpitStore.setState({
+        providers,
+        uploadAttachment,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "thread-upload",
+          projection: makeProjection(
+            "thread-upload",
+            makeRunningTurn({
+              ...makeActiveRun("thread-upload", "run-live"),
+              providerInstanceId: "claudeAgent",
+              modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+            }),
+          ),
+        },
+      });
 
       act(() => {
         root.render(
@@ -1397,7 +1414,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
       const readActivityItemType = vi.fn(() => "command_execution" as const);
       const projection: WireOrchestrationV2ThreadProjection = {
         ...makeBaseProjection("thread-live"),
-        runs: [runningRun],
+        ...makeRunningTurn(runningRun),
         visibleTurnItems: [
           {
             position: 0,

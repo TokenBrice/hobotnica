@@ -2,6 +2,7 @@ import type {
   WireDelegatedTaskPause,
   WireOrchestrationProjectShell,
   WireOrchestrationV2ProjectedTurnItem,
+  WireOrchestrationV2ProviderCapabilities,
   WireOrchestrationV2Run,
   WireOrchestrationV2Subagent,
   WireOrchestrationV2SubagentSummary,
@@ -209,6 +210,91 @@ export function makeActiveRun(threadId: string, runId: string): WireOrchestratio
     startedAt: T0,
     completedAt: null,
     contextHandoffId: null,
+  };
+}
+
+export function makeRunningTurn(
+  run: WireOrchestrationV2Run,
+  turns: Partial<WireOrchestrationV2ProviderCapabilities["turns"]> = {},
+): Pick<
+  WireOrchestrationV2ThreadProjection,
+  "runs" | "providerSessions" | "providerThreads" | "providerTurns"
+> {
+  const providerThreadId = "provider-thread";
+  const providerSessionId = "provider-session";
+  const provider = {
+    providerInstanceId: run.providerInstanceId,
+    driver: run.providerInstanceId,
+    createdAt: T0,
+    updatedAt: T0,
+  };
+  return {
+    runs: [{ ...run, providerThreadId }],
+    providerThreads: [
+      {
+        ...provider,
+        id: providerThreadId,
+        providerSessionId,
+        appThreadId: run.threadId,
+        ownerNodeId: null,
+        nativeThreadRef: null,
+        nativeConversationHeadRef: null,
+        status: "active",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+      },
+    ],
+    providerTurns: [
+      {
+        id: "provider-turn",
+        providerThreadId,
+        runAttemptId: run.activeAttemptId,
+        nodeId: run.rootNodeId ?? "node",
+        nativeTurnRef: null,
+        status: "running",
+        ordinal: 1,
+        startedAt: T0,
+        completedAt: null,
+      },
+    ],
+    providerSessions: [
+      {
+        ...provider,
+        id: providerSessionId,
+        cwd: "/repo",
+        status: "running",
+        lastError: null,
+        model: run.modelSelection.model,
+        capabilities: {
+          context: {
+            acceptsSyntheticUserContext: true,
+            canConsumeHandoffSummaries: true,
+            supportsDeltaHandoff: true,
+            supportsFullThreadHandoff: true,
+          },
+          threads: { canForkThread: true, canForkFromTurn: true },
+          turns: {
+            supportsInterrupt: true,
+            supportsQueuedMessages: true,
+            supportsActiveSteering: true,
+            supportsSteeringByInterruptRestart: false,
+            exposesNativeTurnId: true,
+            ...turns,
+          },
+          sessions: {
+            supportsMultipleProviderThreadsPerSession: true,
+            supportsModelSwitchInSession: true,
+            supportsRuntimeModeSwitchInSession: true,
+          },
+          tools: {},
+          checkpointing: { providerCanRollbackConversation: false },
+          identity: { nativeThreadIds: "strong" },
+          runtimePolicy: { enforcement: "native" },
+        },
+      },
+    ],
   };
 }
 
