@@ -41,7 +41,15 @@ Cockpit provides dedicated spatial panels for steering parallel agent waves:
 - **Delegation Wave Cards**: Inline timeline summaries show each wave of delegated agents, their live phase, and elapsed time. Enable **Show raw delegation tool calls in timeline** in **Settings → General** if you also want the underlying tool call rows.
 - **Fleet Rail (`Alt+3`)**: Lists every subagent in the active thread grouped by wave, showing model/effort, current tool or activity snippet, token count, and status. Stop individual waves or click any agent to inspect it.
 - **Live Child Inspector (`Alt+4`)**: Streams a selected subagent's timeline side-by-side with your main thread. On narrow/half-tile layouts (e.g. a 50% Hyprland tile), press `Alt+]` to toggle between Orchestrate and Inspect views.
-- **Council Compare (`Alt+C`)**: Opens a side-by-side comparison of 2 or more subagent outputs. Press `Alt+P` while inspecting a child to pin/unpin it for comparison, and insert a Markdown compare digest straight into your main composer when you're ready to synthesize a decision. Review seats return a structured verdict, so the verdict chips no longer depend on the report's wording; pass outputSchema: false to opt out.
+- **Council Compare (`Alt+C`)** opens subagent reports side by side. Press `Alt+P` in the Inspector to pin or unpin a seat for comparison.
+
+### Comparing reviews
+
+Open a seat to load its full review. Findings appear in severity order, with blockers first, followed by major and minor issues. Each row includes the file, line and proposed fix when supplied. **Split verdicts** flags an approval alongside a block or a request for changes. The original reports stay available in their columns.
+
+**Copy Digest** and **Insert Digest** cover the selected round, including seats outside the visible columns. The digest names the seat and verdict on each finding, even when two reviewers disagree about the same line. Open a seat before copying or inserting to include its detailed findings. The digest labels summary-only, unavailable and truncated reports. **Insert Digest** adds Markdown to the composer without sending it.
+
+Review tasks request structured results by default. With `outputSchema: false`, Compare uses the report's Markdown headings or a short excerpt.
 
 ## ClaudeVille loopback telemetry bridge
 

@@ -1,5 +1,4 @@
 import type {
-  WireDelegatedVerdict,
   WireOrchestrationV2SubagentSummary,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -31,9 +30,11 @@ import {
   buildCouncilCompareDigest,
   extractMarkdownHeadings,
   findMatchingHeadingKey,
+  hasSplitVerdicts,
   parseCouncilVerdict,
+  readCouncilReview,
+  type CouncilDigestSeat,
   type CouncilVerdictKind,
-  type CouncilVerdictSummary,
   type MarkdownHeadingAnchor,
 } from "../state/councilCompareHelpers.ts";
 import {
@@ -93,12 +94,9 @@ const PRIORITY_HEADING_KEYS: ReadonlyArray<string> = [
   "recommendations",
 ];
 
-interface ResolvedCouncilSeat {
-  readonly entry: FleetAgentEntry;
+interface ResolvedCouncilSeat extends CouncilDigestSeat {
   readonly status: AgentStatusDescription;
-  readonly markdown: string;
   readonly hasFullReport: boolean;
-  readonly verdict: CouncilVerdictSummary;
   readonly headings: ReadonlyArray<MarkdownHeadingAnchor>;
 }
 
@@ -169,6 +167,51 @@ function resolveSeatBadge(seat: ResolvedCouncilSeat): {
     label: seat.verdict.label,
     className: verdictBadgeClasses(seat.verdict.kind),
   };
+}
+
+const FINDING_TONES = { blocker: "block", major: "changes", minor: "neutral" } as const;
+
+function ReviewDetails({ seat }: { readonly seat: ResolvedCouncilSeat }) {
+  const { review, entry, markdown } = seat;
+  if (!review) {
+    if (seat.hasFullReport || !seat.status.isTerminal || entry.pause) return null;
+    return (
+      <p className="mb-2 font-mono text-2xs text-[var(--ink-muted)]">
+        {markdown ? "Preview only" : "Report unavailable"}
+      </p>
+    );
+  }
+
+  return (
+    <section aria-label={`Review from ${entry.title}`} className="mb-3 text-xs wrap-anywhere">
+      <div className="font-mono text-2xs font-medium text-[var(--ink-muted)]">
+        {review.findings ? "Full review" : review.summary ? "Summary only" : "Findings unavailable"}
+      </div>
+      {review.findings?.length ? (
+        <ul className="divide-y divide-[var(--hairline-subtle)]">
+          {review.findings.map(({ priority, issue, source, fix }) => (
+            <li key={`${priority}:${source}:${issue}`} className="space-y-1 py-2">
+              <div className="flex items-start gap-2">
+                <span
+                  className={`shrink-0 rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-2xs capitalize ${verdictBadgeClasses(FINDING_TONES[priority])}`}
+                >
+                  {priority}
+                </span>
+                <span className="font-medium text-[var(--ink-primary)]">{issue}</span>
+              </div>
+              {source ? (
+                <div className="font-mono text-2xs text-[var(--ink-muted)]">{source}</div>
+              ) : null}
+              {fix ? <p className="text-[var(--ink-secondary)]">Fix: {fix}</p> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {review.summary && review.summary !== markdown.trim() ? (
+        <p className="mt-1 text-[var(--ink-secondary)]">{review.summary}</p>
+      ) : null}
+    </section>
+  );
 }
 
 function findHeadingElementInContainer(
@@ -317,7 +360,7 @@ export function CouncilCompare({
     readonly notice: string | null;
   }>({ openKeys: [], notice: null });
   const [hydratedReports, setHydratedReports] = useState<
-    Readonly<Record<string, { text: string | null; verdict: WireDelegatedVerdict | undefined }>>
+    Readonly<Record<string, { text: string | null; review: CouncilDigestSeat["review"] }>>
   >({});
   const [activeSyncHeadingKey, setActiveSyncHeadingKey] = useState<string | null>(null);
   const [focusedHeadingBySeat, setFocusedHeadingBySeat] = useState<
@@ -383,25 +426,16 @@ export function CouncilCompare({
           entry.childThreadId !== null ? (shell.threadsById[entry.childThreadId] ?? null) : null;
         const hydrated =
           entry.turnItemId !== null ? (hydratedReports[entry.turnItemId] ?? null) : null;
-        const typed = entry.structuredVerdict ?? hydrated?.verdict;
-        const fullReport = hydrated?.text || entry.fullResult || typed?.summary || null;
-        const markdown = fullReport ?? entry.resultPreview ?? "";
+        const review = hydrated?.review ?? readCouncilReview(entry.structuredVerdict);
+        const fullReport = hydrated?.text ?? entry.fullResult;
+        const markdown = fullReport ?? review?.summary ?? entry.resultPreview ?? "";
         return {
           entry,
           status: describeAgentStatus(entry, childShell),
           markdown,
-          hasFullReport: fullReport !== null && fullReport.trim().length > 0,
-          verdict:
-            typed === undefined
-              ? parseCouncilVerdict(markdown)
-              : {
-                  label:
-                    typed.verdict === "changes" ? "CHANGES REQUESTED" : typed.verdict.toUpperCase(),
-                  kind: typed.verdict,
-                  blockersCount: typed.blockersCount ?? 0,
-                  majorsCount: typed.majorsCount ?? 0,
-                  minorsCount: typed.minorsCount ?? 0,
-                },
+          review,
+          hasFullReport: review ? review.findings !== null : fullReport !== null,
+          verdict: review?.verdict ?? parseCouncilVerdict(markdown),
           headings: extractMarkdownHeadings(markdown),
         };
       }),
@@ -519,10 +553,7 @@ export function CouncilCompare({
     const hydrate = ({ entry, status }: ResolvedCouncilSeat) => {
       const itemId = entry.turnItemId;
       if (
-        (entry.fullResult !== null &&
-          (entry.structuredVerdict !== undefined ||
-            entry.origin !== "app_owned" ||
-            !status.isTerminal)) ||
+        (entry.fullResult !== null && (entry.origin !== "app_owned" || !status.isTerminal)) ||
         itemId === null ||
         inFlightHydrationIdsRef.current.has(itemId) ||
         completedHydrationIdsRef.current.has(itemId) ||
@@ -547,8 +578,11 @@ export function CouncilCompare({
           if (!isCurrent()) return;
           const item = res.item?.type === "subagent" ? res.item : null;
           const resultText = item?.result?.trim() ? item.result : null;
-          const verdict = item?.structuredVerdict;
-          if (resultText === null && verdict === undefined) {
+          const review = readCouncilReview(
+            item?.structuredVerdict ?? entry.structuredVerdict,
+            res.structuredResult,
+          );
+          if (resultText === null && review === undefined) {
             emptyHydrationIdsRef.current.set(itemId, status.isTerminal);
             if (!status.isTerminal) {
               const terminalSeat = latestSeatsRef.current.find(
@@ -558,12 +592,12 @@ export function CouncilCompare({
             }
             return;
           }
-          if (verdict !== undefined || status.isTerminal || entry.origin !== "app_owned") {
+          if (review !== undefined || status.isTerminal || entry.origin !== "app_owned") {
             completedHydrationIdsRef.current.add(itemId);
           } else {
             emptyHydrationIdsRef.current.set(itemId, false);
           }
-          setHydratedReports((prev) => ({ ...prev, [itemId]: { text: resultText, verdict } }));
+          setHydratedReports((prev) => ({ ...prev, [itemId]: { text: resultText, review } }));
         },
         () => {
           if (isCurrent()) failedHydrationIdsRef.current.add(itemId);
@@ -749,6 +783,9 @@ export function CouncilCompare({
               Council Compare
             </h2>
             <span className="tabular-nums truncate font-mono text-2xs text-[var(--ink-muted)]">
+              {hasSplitVerdicts(seats) ? (
+                <span className="text-[var(--status-needs-you)]">Split verdicts · </span>
+              ) : null}
               Showing {visibleCount} of {seats.length}
               {seats.length > maxColumns ? ` · max ${maxColumns}` : ""}
             </span>
@@ -1175,6 +1212,7 @@ export function CouncilCompare({
                   data-compare-scroll-key={seat.entry.key}
                   className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-5 py-4"
                 >
+                  <ReviewDetails seat={seat} />
                   {seat.markdown.trim().length > 0 ? (
                     <MarkdownContent
                       markdown={seat.markdown}
@@ -1194,9 +1232,7 @@ export function CouncilCompare({
                     <p className="text-xs text-[var(--status-failed)]">
                       {seat.status.detail ?? "Failed."}
                     </p>
-                  ) : (
-                    <p className="text-xs text-[var(--ink-muted)]">No output yet.</p>
-                  )}
+                  ) : null}
                 </div>
               </article>
             );

@@ -1,3 +1,7 @@
+import type {
+  WireDelegatedStructuredResult,
+  WireDelegatedVerdict,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import { formatElapsedDuration } from "./elapsedTimer.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
 import { resolveProviderIdentityMeta } from "./providerOptions.ts";
@@ -23,7 +27,7 @@ export interface MarkdownHeadingAnchor {
 const DIGEST_MAX_CHARS = 6_000;
 const DIGEST_MAX_ITEMS_PER_SEVERITY = 5;
 const DIGEST_ITEM_MAX_CHARS = 180;
-const DIGEST_NON_REVIEW_EXCERPT_MAX_CHARS = 400;
+const DIGEST_EXCERPT_MAX_CHARS = 400;
 
 interface FenceState {
   readonly char: "`" | "~";
@@ -329,6 +333,7 @@ interface ParsedSeveritySections {
   readonly minorsCount: number;
   readonly blockerItems: ReadonlyArray<string>;
   readonly majorItems: ReadonlyArray<string>;
+  readonly minorItems: ReadonlyArray<string>;
 }
 
 function parseSeveritySections(markdown: string): ParsedSeveritySections {
@@ -353,9 +358,10 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
     majors: 0,
     minors: 0,
   };
-  const collectedItems: Record<"blockers" | "majors", string[]> = {
+  const collectedItems: Record<SeverityBucket, string[]> = {
     blockers: [],
     majors: [],
+    minors: [],
   };
 
   const finalizeActive = () => {
@@ -377,9 +383,7 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
     }
 
     totals[active.bucket] += count;
-    if (active.bucket === "blockers" || active.bucket === "majors") {
-      collectedItems[active.bucket].push(...items);
-    }
+    collectedItems[active.bucket].push(...items);
     active = null;
   };
 
@@ -481,6 +485,7 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
     minorsCount: totals.minors,
     blockerItems: collectedItems.blockers,
     majorItems: collectedItems.majors,
+    minorItems: collectedItems.minors,
   };
 }
 
@@ -667,11 +672,101 @@ function resolveCompareSeatDuration(entry: FleetAgentEntry): string {
   return formatElapsedDuration(entry.startedAtMs, endMs);
 }
 
+const PRIORITIES = ["blocker", "major", "minor"] as const;
+type Priority = (typeof PRIORITIES)[number];
+
+interface CouncilFinding {
+  readonly priority: Priority;
+  readonly issue: string;
+  readonly source: string | null;
+  readonly fix: string | null;
+}
+
+interface CouncilReview {
+  readonly verdict: CouncilVerdictSummary;
+  readonly summary: string | null;
+  readonly findings: ReadonlyArray<CouncilFinding> | null;
+}
+
+function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readFinding(value: unknown): CouncilFinding[] {
+  if (!isObject(value)) return [];
+  const { priority, issue, file, line, fix } = value;
+  if (priority !== "blocker" && priority !== "major" && priority !== "minor") return [];
+  if (typeof issue !== "string" || !issue.trim()) return [];
+  const path = typeof file === "string" ? nonEmptyString(file) : null;
+  const lineNumber =
+    typeof line === "number" && Number.isSafeInteger(line) && line > 0 ? line : null;
+  const source = lineNumber === null ? path : path ? `${path}:${lineNumber}` : `line ${lineNumber}`;
+  return [
+    {
+      priority,
+      issue: issue.trim(),
+      source,
+      fix: typeof fix === "string" ? nonEmptyString(fix) : null,
+    },
+  ];
+}
+
+// Accepted values can follow a caller-supplied schema. Only use review-shaped fields.
+export function readCouncilReview(
+  typed: WireDelegatedVerdict | undefined,
+  result?: WireDelegatedStructuredResult,
+): CouncilReview | undefined {
+  const value = result?.status === "accepted" && isObject(result.value) ? result.value : null;
+  const kind = typed?.verdict ?? value?.verdict;
+  if (
+    kind !== "block" &&
+    kind !== "changes" &&
+    kind !== "approve" &&
+    kind !== "neutral" &&
+    kind !== "warning"
+  )
+    return undefined;
+  const items: ReadonlyArray<unknown> | null = Array.isArray(value?.findings)
+    ? value.findings
+    : null;
+  const findings = items
+    ?.flatMap(readFinding)
+    .sort((a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority));
+  const count = (priority: Priority, reported: unknown) =>
+    typeof reported === "number" && Number.isSafeInteger(reported) && reported >= 0
+      ? reported
+      : (findings?.filter((item) => item.priority === priority).length ?? 0);
+  const blockersCount = count("blocker", typed?.blockersCount ?? value?.blockersCount);
+  const majorsCount = count("major", typed?.majorsCount ?? value?.majorsCount);
+  const minorsCount = count("minor", typed?.minorsCount ?? value?.minorsCount);
+  const summary = typed?.summary ?? value?.summary;
+  const emptyReview = items?.length === 0 && blockersCount + majorsCount + minorsCount === 0;
+  return {
+    verdict: {
+      label: kind === "changes" ? "CHANGES REQUESTED" : kind.toUpperCase(),
+      kind,
+      blockersCount,
+      majorsCount,
+      minorsCount,
+    },
+    summary: typeof summary === "string" ? nonEmptyString(summary) : null,
+    findings: findings && (findings.length > 0 || emptyReview) ? findings : null,
+  };
+}
+
 export interface CouncilDigestSeat {
   readonly entry: FleetAgentEntry;
   readonly verdict: CouncilVerdictSummary;
   readonly markdown: string;
   readonly hasFullReport?: boolean | undefined;
+  readonly review?: CouncilReview | undefined;
+}
+
+export function hasSplitVerdicts(seats: ReadonlyArray<CouncilDigestSeat>): boolean {
+  return (
+    seats.some(({ verdict }) => verdict.kind === "approve") &&
+    seats.some(({ verdict }) => verdict.kind === "block" || verdict.kind === "changes")
+  );
 }
 
 function formatDigestModelLabel(entry: FleetAgentEntry): string {
@@ -688,12 +783,14 @@ function pluralize(count: number, singular: string, plural: string): string {
 function resolveMissingReportReason(seat: CouncilDigestSeat): string {
   if (seat.entry.isActive) return "still running";
   if (seat.entry.isPaused) return "paused";
+  if (seat.review) return seat.review.summary ? "summary only" : "findings unavailable";
   return nonEmptyString(seat.markdown) !== null ? "preview only" : "no report";
 }
 
 function buildDigestCoverageLines(input: {
   readonly seatCount: number;
   readonly fullCount: number;
+  readonly summaries: ReadonlyArray<string>;
   readonly missing: ReadonlyArray<string>;
   readonly failed: ReadonlyArray<string>;
   readonly truncated: ReadonlyArray<string>;
@@ -702,10 +799,12 @@ function buildDigestCoverageLines(input: {
     pluralize(input.seatCount, "seat", "seats"),
     pluralize(input.fullCount, "full report", "full reports"),
   ];
+  if (input.summaries.length > 0) summary.push(`${input.summaries.length} summary only`);
   if (input.missing.length > 0) summary.push(`${input.missing.length} missing`);
   if (input.failed.length > 0) summary.push(`${input.failed.length} failed`);
   if (input.truncated.length > 0) summary.push(`${input.truncated.length} truncated`);
   const lines = [`**Coverage:** ${summary.join(" · ")}`];
+  if (input.summaries.length > 0) lines.push(`Summary only: ${input.summaries.join(", ")}`);
   if (input.missing.length > 0) lines.push(`Missing: ${input.missing.join(", ")}`);
   if (input.failed.length > 0) lines.push(`Failed: ${input.failed.join(", ")}`);
   if (input.truncated.length > 0) lines.push(`Truncated: ${input.truncated.join(", ")}`);
@@ -729,38 +828,51 @@ function allocateSectionBudgets(lengths: ReadonlyArray<number>, budget: number):
   return allocations;
 }
 
-function clipDigestSection(section: string, allocation: number): string | null {
-  if (section.length <= allocation) return section;
-  const room = allocation - DIGEST_SECTION_TRUNCATION_MARKER.length;
-  if (room <= 0) return null;
-  return `${section.slice(0, room).trimEnd()}${DIGEST_SECTION_TRUNCATION_MARKER}`;
+interface DigestPart {
+  readonly rank: number;
+  readonly text: string;
 }
 
-function buildDigestSeatSection(seat: CouncilDigestSeat, reviewMode: boolean): string | null {
-  const reportNote = seat.hasFullReport === false ? ", preview only" : "";
-  if (!reviewMode) {
-    const excerpt = truncatePreview(
-      nonEmptyString(seat.markdown) ?? seat.entry.resultPreview,
-      DIGEST_NON_REVIEW_EXCERPT_MAX_CHARS,
-    );
-    if (excerpt === null) return null;
-    const heading = reportNote ? `${seat.entry.title} (preview only)` : seat.entry.title;
-    return `\n\n### ${heading}\n${excerpt}`;
+function buildDigestParts(seat: CouncilDigestSeat, reviewMode: boolean): DigestPart[] {
+  const findings = seat.review?.findings;
+  if (findings?.length) {
+    const author = `${seat.entry.title} (${seat.verdict.label})`;
+    return findings.map(({ priority, issue, source, fix }) => {
+      const label = priority[0]!.toUpperCase() + priority.slice(1);
+      const evidence = source ? ` (${source})` : "";
+      const proposal = fix ? ` · Fix: ${fix}` : "";
+      const line = `- **[${label}]** ${author} · ${issue}${evidence}${proposal}`;
+      return { rank: PRIORITIES.indexOf(priority), text: `\n${line.replace(/\s+/gu, " ")}` };
+    });
   }
 
-  const sections = parseSeveritySections(seat.markdown);
-  const blockers = sections.blockerItems.slice(0, DIGEST_MAX_ITEMS_PER_SEVERITY);
-  const majors = sections.majorItems.slice(0, DIGEST_MAX_ITEMS_PER_SEVERITY);
-  if (blockers.length === 0 && majors.length === 0) return null;
-
-  const lines = ["", `### ${seat.entry.title} (${seat.verdict.label}${reportNote})`];
-  for (const item of blockers) {
-    lines.push(`- **[Blocker]** ${truncatePreview(item, DIGEST_ITEM_MAX_CHARS) ?? item}`);
+  const title = seat.entry.title;
+  const note = seat.hasFullReport === false ? resolveMissingReportReason(seat) : "";
+  const labels = [reviewMode ? seat.verdict.label : "", note].filter(Boolean);
+  const heading = labels.length ? `${title} (${labels.join(", ")})` : title;
+  const lines: string[] = [];
+  if (reviewMode && !findings) {
+    const { blockerItems, majorItems, minorItems } = parseSeveritySections(seat.markdown);
+    for (const [label, items] of [
+      ["Blocker", blockerItems],
+      ["Major", majorItems],
+      ["Minor", minorItems],
+    ] as const) {
+      for (const item of items.slice(0, DIGEST_MAX_ITEMS_PER_SEVERITY)) {
+        lines.push(`- **[${label}]** ${truncatePreview(item, DIGEST_ITEM_MAX_CHARS) ?? item}`);
+      }
+    }
   }
-  for (const item of majors) {
-    lines.push(`- **[Major]** ${truncatePreview(item, DIGEST_ITEM_MAX_CHARS) ?? item}`);
+  if (lines.length === 0) {
+    const prose = nonEmptyString(seat.markdown) ?? seat.entry.resultPreview;
+    const summary = seat.review?.summary;
+    const excerpt = truncatePreview(prose, DIGEST_EXCERPT_MAX_CHARS);
+    if (summary && summary !== prose)
+      lines.push(truncatePreview(summary, DIGEST_EXCERPT_MAX_CHARS)!);
+    if (excerpt) lines.push(excerpt);
   }
-  return `\n${lines.join("\n")}`;
+  if (!lines.length) return [];
+  return [{ rank: PRIORITIES.length, text: `\n\n### ${heading}\n${lines.join("\n")}` }];
 }
 
 export function buildCouncilCompareDigest(
@@ -770,7 +882,9 @@ export function buildCouncilCompareDigest(
   if (seats.length === 0 && unresolvedSeatKeys.length === 0) return "";
 
   const reviewMode = seats.some(
-    (seat) => seat.verdict.blockersCount + seat.verdict.majorsCount + seat.verdict.minorsCount > 0,
+    (seat) =>
+      seat.review !== undefined ||
+      seat.verdict.blockersCount + seat.verdict.majorsCount + seat.verdict.minorsCount > 0,
   );
 
   const tableLines: string[] = reviewMode
@@ -788,14 +902,19 @@ export function buildCouncilCompareDigest(
         : `| ${title} | ${modelLabel} | ${escapeMarkdownTableCell(resolveCompareSeatStatusLabel(seat.entry, seat.verdict))} | ${escapeMarkdownTableCell(resolveCompareSeatDuration(seat.entry))} |`,
     );
   }
-  const table = tableLines.join("\n");
+  if (seats.some((seat) => seat.review?.findings?.length)) tableLines.push("");
+  const table = (hasSplitVerdicts(seats) ? "**Split verdicts**\n\n" : "") + tableLines.join("\n");
 
   const isFullReport = (seat: CouncilDigestSeat) =>
     seat.hasFullReport ?? nonEmptyString(seat.markdown) !== null;
   const fullCount = seats.filter(isFullReport).length;
+  const incomplete = seats.filter((seat) => !isFullReport(seat));
+  const summaries = incomplete
+    .filter((seat) => seat.review?.summary)
+    .map((seat) => seat.entry.title);
   const missing = [
-    ...seats
-      .filter((seat) => !isFullReport(seat))
+    ...incomplete
+      .filter((seat) => !seat.review?.summary)
       .map((seat) => `${seat.entry.title} (${resolveMissingReportReason(seat)})`),
     ...unresolvedSeatKeys.map((key) => `${key} (not found)`),
   ];
@@ -804,33 +923,56 @@ export function buildCouncilCompareDigest(
     buildDigestCoverageLines({
       seatCount: seats.length + unresolvedSeatKeys.length,
       fullCount,
+      summaries,
       missing,
       failed,
       truncated,
     }).join("\n");
 
-  const rawSections = seats.flatMap((seat) => {
-    const section = buildDigestSeatSection(seat, reviewMode);
-    return section === null ? [] : [{ title: seat.entry.title, section }];
-  });
+  const rawSections = seats
+    .map((seat) => {
+      const parts = buildDigestParts(seat, reviewMode);
+      const length = parts.reduce((sum, part) => sum + part.text.length, 0);
+      return { title: seat.entry.title, parts, length };
+    })
+    .filter(({ length }) => length > 0);
   const digestHeading = "## Council Compare Digest";
   // Reserve the worst-case coverage header (every section truncated) so the real one always fits.
   const worstCaseCoverage = coverageFor(rawSections.map((item) => item.title));
   const fixedLength = digestHeading.length + 2 + worstCaseCoverage.length + 2 + table.length;
   const allocations = allocateSectionBudgets(
-    rawSections.map((item) => item.section.length),
+    rawSections.map((item) => item.length),
     DIGEST_MAX_CHARS - fixedLength,
   );
 
+  // Budget each seat before ordering the findings across the round.
   const truncated: string[] = [];
-  const sections: string[] = [];
+  const sections: DigestPart[] = [];
   for (const [index, item] of rawSections.entries()) {
-    const clipped = clipDigestSection(item.section, allocations[index]!);
-    if (clipped !== item.section) truncated.push(item.title);
-    if (clipped !== null) sections.push(clipped);
+    const allocation = allocations[index]!;
+    if (item.length <= allocation) {
+      sections.push(...item.parts);
+      continue;
+    }
+    truncated.push(item.title);
+    let room = allocation - DIGEST_SECTION_TRUNCATION_MARKER.length;
+    for (const part of item.parts) {
+      if (room <= 0) break;
+      if (part.text.length >= room) {
+        const text = part.text.slice(0, room).trimEnd() + DIGEST_SECTION_TRUNCATION_MARKER;
+        sections.push({ rank: part.rank, text });
+        break;
+      }
+      sections.push(part);
+      room -= part.text.length;
+    }
   }
 
-  const joined = `${digestHeading}\n\n${coverageFor(truncated)}\n\n${table}${sections.join("")}`;
+  const body = sections
+    .sort((a, b) => a.rank - b.rank)
+    .map((part) => part.text)
+    .join("");
+  const joined = `${digestHeading}\n\n${coverageFor(truncated)}\n\n${table}${body}`;
   if (joined.length <= DIGEST_MAX_CHARS) return joined;
   const boundary = joined.lastIndexOf("\n", DIGEST_MAX_CHARS);
   return joined.slice(0, boundary > 0 ? boundary : DIGEST_MAX_CHARS);
