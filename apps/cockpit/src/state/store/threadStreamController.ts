@@ -189,9 +189,10 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
     });
   };
 
-  const loadOlderHistory = async (): Promise<void> => {
+  const loadOlderHistory = async (signal?: AbortSignal): Promise<void> => {
     const thread = slot.read(get());
     if (
+      signal?.aborted ||
       thread.threadId === null ||
       !thread.hasMoreHistory ||
       thread.historyCursor === null ||
@@ -210,16 +211,19 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
     }));
 
     try {
-      const page = await ctx.fetchThreadHistory(threadId, {
-        cursor: historyCursor,
-      });
-      if (epoch !== ctx.runtime.epoch) return;
+      const page = await ctx.fetchThreadHistory(
+        threadId,
+        { cursor: historyCursor },
+        signal ? { signal } : undefined,
+      );
+      if (epoch !== ctx.runtime.epoch || signal?.aborted) return;
       patchIfCurrent(threadId, generation, (current) => {
         const next = mergeOlderHistoryPage(current, generation, page);
         if (next !== current) historyCursorRefreshAttempted = false;
         return next;
       });
     } catch (error) {
+      if (signal?.aborted) return;
       if (epoch !== ctx.runtime.epoch) throw error;
       ctx.handleHttpAuthError(error);
       const latest = slot.read(get());
@@ -249,6 +253,13 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
         return;
       }
       throw error;
+    } finally {
+      if (signal?.aborted && epoch === ctx.runtime.epoch) {
+        patchIfCurrent(threadId, generation, (current) => ({
+          ...current,
+          loadingOlderHistory: false,
+        }));
+      }
     }
   };
 

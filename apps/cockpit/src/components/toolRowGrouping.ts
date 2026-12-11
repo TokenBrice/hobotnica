@@ -1,6 +1,21 @@
 import type { WireOrchestrationV2ProjectedTurnItem } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { useCallback, useState } from "react";
+
 import { extractHtmlRenderMeta, extractSentMessage } from "../state/cockpitHelpers.ts";
+
+export function useToolExpansion() {
+  const [expandedTools, setExpandedTools] = useState<ReadonlySet<string>>(() => new Set());
+  const onToolExpansion = useCallback((key: string, expanded: boolean) => {
+    setExpandedTools((previous) => {
+      const next = new Set(previous);
+      if (expanded) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  return { expandedTools, onToolExpansion };
+}
 
 /** A finished, successful tool row that can fold into a compact tool group. */
 function isGroupableCompletedToolRow(row: WireOrchestrationV2ProjectedTurnItem): boolean {
@@ -35,6 +50,7 @@ export function groupToolRuns<Entry, Group>(
   entries: Iterable<Entry>,
   groupableRowOf: (entry: Entry) => WireOrchestrationV2ProjectedTurnItem | null,
   makeGroup: (run: ReadonlyArray<Entry>) => Group,
+  expandedTools?: ReadonlySet<string>,
 ): Array<Entry | Group> {
   const grouped: Array<Entry | Group> = [];
   let run: Entry[] = [];
@@ -49,6 +65,16 @@ export function groupToolRuns<Entry, Group>(
 
   for (const entry of entries) {
     const row = groupableRowOf(entry);
+    // Keep the focused button and its details mounted through completion and prepends.
+    if (row !== null && expandedTools?.size) {
+      const key = `${row.sourceThreadId}:${row.sourceItemId}`;
+      if (expandedTools.has(`tool-group:${key}`)) flush();
+      if (expandedTools.has(key)) {
+        flush();
+        grouped.push(entry);
+        continue;
+      }
+    }
     if (row === null || !isGroupableCompletedToolRow(row)) {
       flush();
       grouped.push(entry);

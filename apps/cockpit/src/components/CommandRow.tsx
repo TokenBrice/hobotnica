@@ -69,6 +69,7 @@ export interface CommandRowProps {
   readonly sourceThreadId?: string | null | undefined;
   readonly item: WireOrchestrationV2TurnItem;
   readonly projectRoot?: string | null | undefined;
+  readonly onExpandedChange?: (expanded: boolean) => void;
   readonly subtle?: boolean | undefined;
   readonly showRawToolName?: boolean | undefined;
   readonly planDeltaLabel?: string | undefined;
@@ -365,6 +366,7 @@ function SentMessageCard({
         <button
           type="button"
           onClick={onToggleInspect}
+          aria-expanded={inspectOpen}
           aria-pressed={inspectOpen}
           aria-label="Inspect tool call"
           className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)] ${
@@ -394,6 +396,7 @@ export const CommandRow = memo(function CommandRow({
   sourceThreadId,
   item,
   projectRoot,
+  onExpandedChange,
   subtle = false,
   showRawToolName = false,
   planDeltaLabel,
@@ -409,6 +412,10 @@ export const CommandRow = memo(function CommandRow({
       : null,
   );
   const [expanded, setExpanded] = useState(false);
+  const toggleExpanded = () => {
+    onExpandedChange?.(!expanded);
+    setExpanded(!expanded);
+  };
 
   const itemSourceThreadId =
     (item as { readonly sourceThreadId?: string | null }).sourceThreadId ?? null;
@@ -507,9 +514,7 @@ export const CommandRow = memo(function CommandRow({
                 producingThreadId={owningThreadId}
                 onOpenImage={onOpenImage}
                 onForwardedShortcut={onForwardedShortcut}
-                onInspectToolCall={
-                  hideRedundantBar ? () => setExpanded((prev) => !prev) : undefined
-                }
+                onInspectToolCall={hideRedundantBar ? toggleExpanded : undefined}
                 inspectToolCallOpen={hideRedundantBar ? expanded : undefined}
               />
             </Suspense>
@@ -521,7 +526,7 @@ export const CommandRow = memo(function CommandRow({
             markdown={sentMessage}
             projectRoot={projectRoot}
             inspectOpen={expanded}
-            onToggleInspect={() => setExpanded((prev) => !prev)}
+            onToggleInspect={toggleExpanded}
             onOpenImage={onOpenImage}
           />
         ) : null}
@@ -529,7 +534,7 @@ export const CommandRow = memo(function CommandRow({
         {!hideRedundantBar ? (
           <button
             type="button"
-            onClick={() => setExpanded((prev) => !prev)}
+            onClick={toggleExpanded}
             aria-expanded={expanded}
             className={workLogTriggerClass({ failed, running, expanded, subtle })}
           >
@@ -614,7 +619,7 @@ export const CommandRow = memo(function CommandRow({
           ) : null}
           <button
             type="button"
-            onClick={() => setExpanded((prev) => !prev)}
+            onClick={toggleExpanded}
             aria-expanded={expanded}
             aria-label={expanded ? "Collapse subagent details" : "Expand subagent details"}
             className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-active)]"
@@ -652,7 +657,7 @@ export const CommandRow = memo(function CommandRow({
       <div>
         <button
           type="button"
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={toggleExpanded}
           aria-expanded={expanded}
           className={workLogTriggerClass({ failed, running, expanded, subtle })}
         >
@@ -712,7 +717,7 @@ export const CommandRow = memo(function CommandRow({
       <div>
         <button
           type="button"
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={toggleExpanded}
           aria-expanded={expanded}
           className={workLogTriggerClass({ running, expanded, subtle: true })}
         >
@@ -768,7 +773,7 @@ export const CommandRow = memo(function CommandRow({
       <div>
         <button
           type="button"
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={toggleExpanded}
           aria-expanded={expanded}
           className={workLogTriggerClass({ failed, running, expanded, subtle })}
         >
@@ -807,7 +812,7 @@ export const CommandRow = memo(function CommandRow({
       <div>
         <button
           type="button"
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={toggleExpanded}
           aria-expanded={expanded}
           className={workLogTriggerClass({ failed, running, expanded, subtle })}
         >
@@ -851,7 +856,7 @@ export const CommandRow = memo(function CommandRow({
       <div>
         <button
           type="button"
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={toggleExpanded}
           aria-expanded={expanded}
           className={workLogTriggerClass({ failed, running, expanded, subtle })}
         >
@@ -892,7 +897,7 @@ export const CommandRow = memo(function CommandRow({
       <div>
         <button
           type="button"
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={toggleExpanded}
           aria-expanded={expanded}
           className={workLogTriggerClass({
             failed: hasFailed,

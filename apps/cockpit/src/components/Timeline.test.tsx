@@ -189,34 +189,63 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     ]);
   });
 
-  it("reconciles the live batch without building settled row elements again", () => {
-    const threadId = "thread-settled-prefix";
-    const settled = makeUserRow(threadId, "settled", 0, "Historical prompt");
-    const readSettledUpdatedAt = vi.fn(() => T0);
-    Object.defineProperty(settled.item, "updatedAt", { get: readSettledUpdatedAt });
-    const live = makeAssistantRow(threadId, "live", 64, { streaming: true });
-    const projection = makeTimelineProjection(threadId, [settled, live]);
-    const update = (rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>) => {
-      useCockpitStore.setState((state) => ({
-        activeThread: {
-          ...state.activeThread,
-          projection: {
-            ...projection,
-            visibleTurnItems: rows,
-            turnItems: rows.map((row) => row.item),
+  it.each([250, 5000])(
+    "reuses settled batches and grouping on a text replacement in %i rows",
+    (count) => {
+      const threadId = "thread-settled-prefix";
+      const settled = makeUserRow(threadId, "settled", 0, "Historical prompt");
+      const readSettledOrdinal = vi.fn(() => 0);
+      Object.defineProperty(settled.item, "ordinal", { get: readSettledOrdinal });
+      const readSettledUpdatedAt = vi.fn(() => T0);
+      Object.defineProperty(settled.item, "updatedAt", { get: readSettledUpdatedAt });
+      const history = Array.from({ length: count - 2 }, (_, index) => {
+        const row = makeUserRow(threadId, `search-${index}`, index + 1, "Search");
+        return { ...row, item: { ...row.item, type: "file_search" as const, pattern: "needle" } };
+      });
+      const readSettledStatus = vi.fn(() => "completed");
+      Object.defineProperty(history[0]!.item, "status", { get: readSettledStatus });
+      const live = makeAssistantRow(threadId, "live", count - 1, { streaming: true });
+      const projection = makeTimelineProjection(threadId, [settled, ...history, live]);
+      const update = (rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>) => {
+        useCockpitStore.setState((state) => ({
+          activeThread: {
+            ...state.activeThread,
+            projection: {
+              ...projection,
+              visibleTurnItems: rows,
+              turnItems: rows.map((row) => row.item),
+            },
           },
-        },
-      }));
-    };
-    update([settled, live]);
-    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
-    expect(readSettledUpdatedAt).toHaveBeenCalled();
-    readSettledUpdatedAt.mockClear();
+        }));
+      };
+      update(projection.visibleTurnItems);
+      act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+      expect(readSettledUpdatedAt).toHaveBeenCalled();
+      readSettledUpdatedAt.mockClear();
+      readSettledOrdinal.mockClear();
+      expect(readSettledStatus).toHaveBeenCalled();
+      readSettledStatus.mockClear();
 
-    act(() => update([settled, { ...live, item: { ...live.item, text: "New streaming token" } }]));
-    expect(container.textContent).toContain("New streaming token");
-    expect(readSettledUpdatedAt).not.toHaveBeenCalled();
-  });
+      act(() =>
+        update([
+          settled,
+          ...history,
+          { ...live, item: { ...live.item, text: "New streaming token" } },
+        ]),
+      );
+      expect(container.textContent).toContain("New streaming token");
+      expect(readSettledUpdatedAt).not.toHaveBeenCalled();
+      expect(readSettledOrdinal).not.toHaveBeenCalled();
+      expect(readSettledStatus).not.toHaveBeenCalled();
+
+      act(() =>
+        update([settled, ...history, { ...live, item: { ...live.item, phase: "commentary" } }]),
+      );
+      expect(container.querySelector('[data-assistant-narration="true"]')?.textContent).toContain(
+        "live",
+      );
+    },
+  );
 
   it("reveals a large live timeline in chunks and keeps those rows mounted at the bottom", () => {
     const threadId = "thread-live-cap";
@@ -705,6 +734,14 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       act(() => {
         observer.resizeCallback!();
       });
+      expect(scroller.scrollTop).toBe(1400);
+      scroller.focus();
+      expect(document.activeElement).toBe(scroller);
+      act(() => {
+        scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp" }));
+      });
+      currentScrollHeight = 1900;
+      act(() => observer.resizeCallback!());
       expect(scroller.scrollTop).toBe(1400);
     } finally {
       observer.restore();
@@ -1454,6 +1491,33 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(container.textContent).toContain("vp lint");
     expect(container.textContent).toContain("vp test");
     expect(container.textContent).not.toContain("exit 0");
+
+    const running = container.querySelector<HTMLButtonElement>(
+      `[data-scroll-anchor="${threadId}:c-run"] button`,
+    )!;
+    running.focus();
+    act(() => running.click());
+    expect(running.getAttribute("aria-expanded")).toBe("true");
+    const scroller = container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!;
+    Object.defineProperty(scroller, "scrollHeight", { value: 2000 });
+    Object.defineProperty(scroller, "clientHeight", { value: 400 });
+    act(() =>
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: makeTimelineProjection(
+            threadId,
+            rows.with(7, makeCmd("c-run", 7, "vp dev", "completed", 0)),
+            T1,
+          ),
+        },
+      })),
+    );
+    expect(document.activeElement).toBe(running);
+    expect(running.getAttribute("aria-expanded")).toBe("true");
+    expect(scroller.scrollTop).toBe(0);
+    act(() => running.click());
+    expect(container.textContent).toContain("Ran 3 actions");
   });
 
   it("presents Hobotnica MCP tools with clean human labels and strips hobotnica/hobotnica-direct prefixes", () => {
@@ -2683,7 +2747,185 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(scroller.scrollTop).toBe(390);
   });
 
-  it("widens the live window and reloads paged history for an interrupted-work anchor", () => {
+  it("returns from B to an unloaded row in A before the draft or scroll debounce fires", async () => {
+    const threadId = "A";
+    const rows = Array.from({ length: 10 }, (_, i) =>
+      makeUserRow(threadId, `u-${i}`, i, `Message ${i}`),
+    );
+    const live = makeAssistantRow(threadId, "live", 10, { streaming: true });
+    let rowHeight = 100;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const scroller = this.closest<HTMLElement>(".scrollbar-gutter-both");
+      const key = this.getAttribute("data-scroll-anchor");
+      const top =
+        !scroller || !key
+          ? 0
+          : rows.findIndex((row) => key === `A:${row.sourceItemId}`) * rowHeight -
+            scroller.scrollTop;
+      return { top, bottom: top + rowHeight } as DOMRect;
+    });
+    const open = async (
+      id: string,
+      items: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
+      historyCursor: string | null = null,
+    ) => {
+      await act(async () => {
+        useCockpitStore.getState().selectThread(id);
+        useCockpitStore.setState((state) => ({
+          activeThread: {
+            ...state.activeThread,
+            projection: makeTimelineProjection(id, items),
+            historyCursor,
+            hasMoreHistory: historyCursor !== null,
+          },
+        }));
+        root.render(<Timeline key={id} threadId={id} onOpenImage={vi.fn()} />);
+      });
+      return container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!;
+    };
+    const first = await open(threadId, rows);
+    Object.defineProperty(first, "scrollHeight", { value: 1000 });
+    Object.defineProperty(first, "clientHeight", { value: 200 });
+    act(() => {
+      useCockpitStore
+        .getState()
+        .updateThreadDraft(threadId, (draft) => ({ ...draft, text: "unfinished" }));
+      first.scrollTop = 350;
+      first.dispatchEvent(new Event("scroll"));
+    });
+    await open("B", [makeUserRow("B", "b", 0, "Other thread")]);
+    const loadOlderHistory = vi.fn(async () => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: makeTimelineProjection(threadId, [...rows, live]),
+          historyCursor: "still-older",
+        },
+      }));
+    });
+    act(() => useCockpitStore.setState({ loadOlderHistory }));
+    rowHeight = 60;
+    const restored = await open(threadId, [live], "missing");
+    expect(loadOlderHistory).toHaveBeenCalledOnce();
+    expect(restored.scrollTop).toBe(230);
+    expect(useCockpitStore.getState().draftsByThreadId.A?.text).toBe("unfinished");
+    rowHeight = 90;
+    act(() =>
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: makeTimelineProjection(
+            threadId,
+            [...rows, { ...live, item: { ...live.item, text: "streamed" } }],
+            T1,
+          ),
+        },
+      })),
+    );
+    expect(restored.scrollTop).toBe(320);
+    expect(container.textContent).toContain("streamed");
+  });
+
+  it.each(["switch", "PageUp", "wheel"])(
+    "cancels an in-flight anchor lookup on %s",
+    async (intent) => {
+      const threadId = "cancel";
+      const loadOlderHistory = vi.fn(async (_signal?: AbortSignal) => {
+        useCockpitStore.setState((state) => ({
+          activeThread: { ...state.activeThread, loadingOlderHistory: true },
+        }));
+      });
+      useCockpitStore.setState({
+        activeThreadId: threadId,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId,
+          historyCursor: "first",
+          hasMoreHistory: true,
+          projection: makeTimelineProjection(threadId, [makeUserRow(threadId, "tail", 1, "Tail")]),
+        },
+        loadOlderHistory,
+        attentionScrollRestores: {
+          timeline: {
+            key: threadId,
+            position: {
+              scrollTop: 935,
+              followBottom: false,
+              anchor: { itemKey: "cancel:missing", offsetPx: -10 },
+            },
+          },
+        },
+      });
+      await act(async () => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+      const scroller = container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!;
+      Object.defineProperty(scroller, "scrollHeight", { value: 2000 });
+      Object.defineProperty(scroller, "clientHeight", { value: 400 });
+      scroller.scrollTop = 120;
+      act(() => {
+        if (intent === "switch") root.render(null);
+        else if (intent === "wheel")
+          scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 10 }));
+        else scroller.dispatchEvent(new KeyboardEvent("keydown", { key: intent }));
+      });
+      expect(loadOlderHistory.mock.calls[0]?.[0]?.aborted).toBe(true);
+      if (intent === "switch") return;
+      expect(useCockpitStore.getState().attentionScrollRestores.timeline).toBeUndefined();
+      act(() =>
+        useCockpitStore.setState((state) => ({
+          activeThread: {
+            ...state.activeThread,
+            loadingOlderHistory: false,
+            historyCursor: "second",
+          },
+        })),
+      );
+      expect(loadOlderHistory).toHaveBeenCalledOnce();
+      expect(scroller.scrollTop).toBe(120);
+    },
+  );
+
+  it.each(["cycle", "limit"])(
+    "bounds automatic history paging on cursor %s and falls back to pixels",
+    async (mode) => {
+      const threadId = "bounded";
+      const cursors = mode === "cycle" ? ["1", "0"] : ["1", "2", "3", "4", "5"];
+      const loadOlderHistory = vi.fn(async () => {
+        useCockpitStore.setState((state) => ({
+          activeThread: {
+            ...state.activeThread,
+            historyCursor: cursors.shift() ?? null,
+          },
+        }));
+      });
+      useCockpitStore.setState({
+        activeThreadId: threadId,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId,
+          historyCursor: "0",
+          hasMoreHistory: true,
+          projection: makeTimelineProjection(threadId, [makeUserRow(threadId, "tail", 1, "Tail")]),
+        },
+        loadOlderHistory,
+        scrollByThreadId: {
+          [threadId]: {
+            scrollTop: 175,
+            followBottom: false,
+            anchor: { itemKey: "bounded:missing", offsetPx: 0 },
+          },
+        },
+      });
+      await act(async () => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+      expect(loadOlderHistory).toHaveBeenCalledTimes(mode === "cycle" ? 2 : 4);
+      expect(container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!.scrollTop).toBe(
+        175,
+      );
+    },
+  );
+
+  it("widens the live window and reloads paged history for an interrupted-work anchor", async () => {
     const threadId = "thread-anchor-window";
     const rows = Array.from({ length: 700 }, (_, index) =>
       makeUserRow(threadId, `u-${index}`, index, `Message ${index}`),
@@ -2746,7 +2988,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
         },
       }));
     });
-    act(() =>
+    await act(async () =>
       useCockpitStore.setState((state) => ({
         loadOlderHistory,
         activeThread: {

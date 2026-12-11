@@ -23,6 +23,12 @@ The Navigation Rail on the left (`Ctrl+B` to collapse/expand, `Alt+1` to focus s
   - **Settle / Unsettle**: Move finished work to the **Settled** section (remains searchable; sending a new message or unsettling reactivates it, and any `runOnSettle` / `stopOnSettle` project scripts run). You can also send `/settle` in the composer.
   - **Fork**: Fork an existing thread from the latest stable run via the stream header or `/fork` in the composer.
 
+### Return to earlier messages
+
+Switching threads or pressing `Alt+R` brings back the thread’s draft and the row you were reading at the same offset. If the row is outside the loaded history, the timeline checks up to four earlier pages before falling back to the saved scroll position. Scroll, use a navigation key such as `Page Up`, or switch threads to cancel the search. You can still load older history manually.
+
+Opening tool details pauses automatic scrolling. An expanded command stays open when it finishes, even as nearby commands group together. Scroll to the bottom or choose **Jump to latest** to follow new output again.
+
 ### Automatic settlement
 
 Configure automatic settlement in **Settings → General** (`Ctrl+,`):

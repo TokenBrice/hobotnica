@@ -804,6 +804,53 @@ describe("cockpitStore", () => {
     },
   );
 
+  it("discards a late history page after the user cancels restoration and allows manual retry", async () => {
+    const page = {
+      snapshotSequence: 10,
+      items: makeCommandProjection("thread-1", [makeCmd("older", 1)]).visibleTurnItems,
+      nextCursor: null,
+      hasMoreHistory: false,
+    };
+    const pending = Promise.withResolvers<typeof page>();
+    const fetchThreadHistory = vi.fn(() => pending.promise);
+    const { createStore, initialize } = makeStoreHarness({ fetchThreadHistory });
+    const store = createStore();
+    const socket = await initialize(store);
+    store.getState().selectThread("thread-1");
+    socket.receiveJson({
+      _tag: "Chunk",
+      requestId: socket.findRequests("orchestration.subscribeThread")[0]!.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 10,
+          historyCursor: "older",
+          hasMoreHistory: true,
+          projection: makeCommandProjection("thread-1", [makeCmd("recent", 2)]),
+        },
+      ],
+    });
+    const controller = new AbortController();
+    const request = store.getState().loadOlderHistory(controller.signal);
+    expect(fetchThreadHistory).toHaveBeenCalledWith(
+      "thread-1",
+      { cursor: "older" },
+      { signal: controller.signal },
+    );
+    controller.abort();
+    pending.resolve(page);
+    await request;
+    expect(store.getState().activeThread).toMatchObject({
+      loadingOlderHistory: false,
+      historyCursor: "older",
+      error: null,
+      projection: { visibleTurnItems: [{ sourceItemId: "recent" }] },
+    });
+    await store.getState().loadOlderHistory();
+    expect(store.getState().activeThread.projection?.visibleTurnItems).toHaveLength(2);
+    store.getState().reset();
+  });
+
   it.each([401, 404])("handles HTTP %i from thread history", async (status) => {
     const socket = new FakeWebSocket();
     const failure = new CockpitHttpError({ status, message: "History request failed" });

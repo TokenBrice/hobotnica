@@ -320,7 +320,7 @@ export interface CockpitStoreState {
   readonly getQuotaPools: () => Promise<UnaryRpcResponse<"orchestration.getQuotaPools">>;
   readonly signInWithToken: (token: string) => Promise<void>;
   readonly selectThread: (threadId: string | null) => void;
-  readonly loadOlderHistory: () => Promise<void>;
+  readonly loadOlderHistory: (signal?: AbortSignal) => Promise<void>;
   readonly expandDeferredWork: (anchorCursor: string, anchorItemId?: string) => Promise<void>;
   readonly loadOlderSettledThreads: (
     projectIds?: ReadonlyArray<string>,
