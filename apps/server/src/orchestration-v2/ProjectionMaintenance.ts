@@ -75,6 +75,7 @@ const TERMINAL_SUBAGENT_STATUSES = new Set([
 ]);
 // Small pages bound work on the reader worker and synchronous fallback.
 const PAGE_SIZE = 50;
+const SETTLED_THREAD_BATCH_SIZE = 128;
 const REFERENCE_SCAN_WINDOW = 1000;
 // Bounds how long one purge statement holds the writer: on a real database a 500-row batch of
 // turn items took about 400 ms, index and count-trigger work included.
@@ -493,7 +494,30 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
 
       let compacted = 0;
 
-      for (const threadId of settledSubagentThreadIds) {
+      const oversizedTool = sql`
+        type IN ('command_execution', 'dynamic_tool', 'reasoning', 'file_change')
+        AND octet_length(payload_json) > ${SETTLED_SUBAGENT_TOOL_OUTPUT_MAX_BYTES}
+      `;
+      // Keep idle archives cheap without excluding settled children from the separate prompt pass.
+      const candidates: string[] = [];
+      for (
+        let start = 0;
+        start < settledSubagentThreadIds.length;
+        start += SETTLED_THREAD_BATCH_SIZE
+      ) {
+        const batch = settledSubagentThreadIds.slice(start, start + SETTLED_THREAD_BATCH_SIZE);
+        const matches = yield* sql<{ readonly thread_id: string }>`
+          SELECT child.value AS thread_id FROM json_each(${JSON.stringify(batch)}) AS child
+          WHERE EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = child.value AND ${oversizedTool}
+          )
+        `.pipe(NodeSqliteClient.readOnly);
+        for (const row of matches) candidates.push(row.thread_id);
+        yield* Effect.yieldNow;
+        yield* betweenPages;
+      }
+      for (const threadId of candidates) {
         let cursor = "";
         for (;;) {
           const rows = yield* sql<{
@@ -504,9 +528,8 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             SELECT turn_item_id, type, payload_json
             FROM orchestration_v2_projection_turn_items
             WHERE thread_id = ${threadId}
-              AND type IN ('command_execution', 'dynamic_tool', 'reasoning', 'file_change')
+              AND ${oversizedTool}
               AND json_valid(payload_json)
-              AND octet_length(payload_json) > ${SETTLED_SUBAGENT_TOOL_OUTPUT_MAX_BYTES}
               AND turn_item_id > ${cursor}
             ORDER BY turn_item_id ASC
             LIMIT ${PAGE_SIZE}

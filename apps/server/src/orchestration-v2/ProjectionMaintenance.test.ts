@@ -1425,3 +1425,52 @@ it.effect(
       ),
     ),
 );
+
+it.effect("batches idle archive checks without skipping oversized output in the last batch", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-archive-" });
+    const disk = SqlitePersistence.layerFromPath(path.join(dir, "archive.sqlite"));
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const settled = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { hours: 30 }));
+      yield* sql`
+        WITH RECURSIVE ids(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM ids WHERE i < 260)
+        INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, created_at, updated_at, payload_json)
+        SELECT printf('child-%03d',i), 'project', 'Child', ${settled}, ${settled},
+          json_object('settledAt', ${settled},
+            'lineage', json_object('relationshipToParent', 'subagent', 'parentThreadId', 'parent'))
+        FROM ids
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+        SELECT thread_id, thread_id, 1, 'command_execution', 'completed', ${settled},
+          json_object('type', 'command_execution', 'output',
+            CASE WHEN thread_id = 'child-260' THEN ${"x".repeat(16_384)} ELSE 'ok' END)
+        FROM orchestration_v2_projection_threads
+      `;
+      assert.equal((yield* maintenance.pruneEventStore()).compactedRowCount, 1);
+      let statements = 0;
+      let yields = 0;
+      const idle = yield* maintenance
+        .pruneEventStore(
+          Effect.sync(() => {
+            yields++;
+          }),
+        )
+        .pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            statements++;
+            return Effect.succeed(statement);
+          }),
+        );
+      assert.equal(idle.compactedRowCount, 0);
+      assert.isBelow(statements, 30);
+      assert.isAtLeast(yields, 3);
+    }).pipe(Effect.provide(ProjectionMaintenance.layer.pipe(Layer.provideMerge(disk))));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
