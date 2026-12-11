@@ -5678,7 +5678,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         const [heading, counts, ...seatLines] = (notice?.text ?? "").split("\n");
         assert.include(
           heading,
-          "Page outcomes with task_status({ waveId }); read one seat in full with task_status({ waveId, seatIndex }).",
+          "Page with task_status({ waveId }). Add seatIndexes for up to 8 seats or use task_status({ waveId, seatIndex }) for one full result.",
         );
         assert.deepEqual(JSON.parse(counts!), {
           waveId,

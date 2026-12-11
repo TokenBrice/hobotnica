@@ -224,7 +224,7 @@ interface DelegatedWakeResult {
 const MAX_SUMMARY_EXCERPT_UNITS = 1_500;
 const MIN_USEFUL_EXCERPT_BYTES = 256;
 export const WAVE_PAGE_HINT =
-  "Page outcomes with task_status({ waveId }); read one seat in full with task_status({ waveId, seatIndex }).";
+  "Page with task_status({ waveId }). Add seatIndexes for up to 8 seats or use task_status({ waveId, seatIndex }) for one full result.";
 export const WAVE_POINTER_LABEL_BYTES = 48;
 export const WAVE_POINTER_REASON_UNITS = 160;
 // A title gives up everything above this before a row, a failure reason or an excerpt loses a byte.

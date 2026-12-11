@@ -609,12 +609,12 @@ it("carries the cleanup hint ahead of the page hint when a wide wave leaves no u
 it("names the wave read and the one-seat read in the page hint", () => {
   assert.equal(
     WAVE_PAGE_HINT,
-    "Page outcomes with task_status({ waveId }); read one seat in full with task_status({ waveId, seatIndex }).",
+    "Page with task_status({ waveId }). Add seatIndexes for up to 8 seats or use task_status({ waveId, seatIndex }) for one full result.",
   );
 });
 
 const titleCutWaveId = "wave:title-cut";
-const titleCutHints = ` 100 settled seats still hold worktrees. Land their branches, then call hobotnica_worktree_cleanup({ waveId: "${titleCutWaveId}" }) to remove the merged, clean ones. Full results omitted. Page outcomes with task_status({ waveId }); read one seat in full with task_status({ waveId, seatIndex }).`;
+const titleCutHints = ` 100 settled seats still hold worktrees. Land their branches, then call hobotnica_worktree_cleanup({ waveId: "${titleCutWaveId}" }) to remove the merged, clean ones. Full results omitted. Page with task_status({ waveId }). Add seatIndexes for up to 8 seats or use task_status({ waveId, seatIndex }) for one full result.`;
 const fullWorktreeWave = () =>
   Array.from({ length: 100 }, (_, index) => ({
     seatIndex: index,
