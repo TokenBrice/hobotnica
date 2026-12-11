@@ -332,7 +332,7 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.notProperty(yield* build(2), "additionalContext");
       assert.include(
         workspaceEntry(yield* build(2, "Setup Worktree")),
-        "</workspace_context>\nA project setup script (Setup Worktree) is still running in this worktree: wait for it before installing dependencies or building; hobotnica_worktree_status setupActive reports when it has finished.",
+        "</workspace_context>\nA project setup script (Setup Worktree) is still running. Before installing or building, wait for hobotnica_worktree_status to report setupActive=false and check setupScript.status for failure.",
       );
       assert.include(workspaceEntry(yield* build(3, "Setup Worktree")), "still running");
       assert.notProperty(yield* build(4), "additionalContext");

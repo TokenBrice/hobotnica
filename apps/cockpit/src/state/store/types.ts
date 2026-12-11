@@ -146,6 +146,7 @@ export interface CommandOutputTail {
 }
 
 export interface SubscribeWorktreeSetupOptions {
+  readonly existingOnly?: boolean;
   readonly ignoreTerminalBefore?: string | null;
 }
 

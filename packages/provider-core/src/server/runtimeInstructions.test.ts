@@ -162,7 +162,7 @@ describe("buildRuntimeInstructions", () => {
 
   it("names a running setup script on its own line after the context, within the entry budget", () => {
     const setupScriptLine = (name: string) =>
-      `A project setup script (${name}) is still running in this worktree: wait for it before installing dependencies or building; hobotnica_worktree_status setupActive reports when it has finished.`;
+      `A project setup script (${name}) is still running. Before installing or building, wait for hobotnica_worktree_status to report setupActive=false and check setupScript.status for failure.`;
     const folders = {
       folders: [{ name: "api", path: "/work/api", isGitRepository: true }],
       extraRoots: [],

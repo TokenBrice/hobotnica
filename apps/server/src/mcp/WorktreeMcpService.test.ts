@@ -13,6 +13,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   WorktreeMcpHandoffInput,
+  WorktreeMcpStatusResult,
 } from "@hobotnica/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -45,6 +46,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -57,6 +59,7 @@ import {
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 
+const encodeStatus = Schema.encodeEffect(WorktreeMcpStatusResult);
 const environmentId = EnvironmentId.make("environment-worktree-test");
 const threadId = ThreadId.make("thread-worktree-test");
 const projectId = ProjectId.make("project-worktree-test");
@@ -144,6 +147,7 @@ interface HarnessOptions {
   readonly projectNewWorktreesStartFromOrigin?: boolean;
   readonly setupScript?: "started" | "no-script" | "fails" | "dies";
   readonly setupAsync?: boolean;
+  readonly setupActive?: boolean;
   readonly setupOutput?: string;
   readonly setupStarted?: Effect.Effect<void>;
   readonly cancelSetup?: WorktreeSetupRunner.WorktreeSetupRunner["Service"]["cancel"];
@@ -503,7 +507,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
       runForThread,
       cancel: cancelSetup,
-      isActive: () => Effect.succeed(options.cleanupChild === undefined),
+      isActive: () => Effect.succeed(options.setupActive ?? options.cleanupChild === undefined),
     } satisfies Partial<WorktreeSetupRunner.WorktreeSetupRunner["Service"]>),
     Layer.mock(TaskFolders.TaskFolders)({
       plan: () => Effect.succeed(null),
@@ -1168,6 +1172,56 @@ describe("t3_worktree_handoff", () => {
 });
 
 describe("t3_worktree_status", () => {
+  it.effect(
+    "keeps the script outcome and bounded output for the attached worktree after release",
+    () => {
+      const worktreePath = "/worktrees/project/existing";
+      const harness = makeHarness({ thread: { worktreePath }, setupActive: false });
+      return Effect.gen(function* () {
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const service = yield* WorktreeMcpService.WorktreeMcpService;
+        const status = service.status(harness.scope);
+        const begin = (path: string) =>
+          tracker.begin({
+            threadId,
+            worktreePath: path,
+            branch: null,
+            baseRef: null,
+            stages: ["setup-script"],
+            fiber: null,
+            setupScript: {
+              name: "Install",
+              command: "vp i",
+              terminalId: "setup-deps",
+              async: true,
+            },
+          });
+        yield* begin(worktreePath);
+        yield* tracker.stageStatus(threadId, "setup-script", "running");
+        expect((yield* status).setupActive).toBe(true);
+        yield* tracker.appendTail(threadId, "setup-script", "install failed");
+        yield* tracker.scriptCompleted(threadId, { exitCode: 1, durationMs: 42 });
+        yield* tracker.finish(threadId, "done");
+        yield* TestClock.adjust("1 minute");
+        const result = yield* encodeStatus(yield* status);
+        expect(result.setupActive).toBe(false);
+        expect(result.setupScript).toEqual({
+          status: "failed",
+          name: "Install",
+          terminalId: "setup-deps",
+          async: true,
+          exitCode: 1,
+          durationMs: 42,
+          detail: "exited with 1",
+          tail: ["install failed"],
+        });
+        yield* TestClock.adjust("15 minutes");
+        expect((yield* status).setupScript).toBeNull();
+        yield* begin("/worktrees/project/other");
+        expect((yield* status).setupScript).toBeNull();
+      }).pipe(Effect.provide(Layer.merge(harness.layer, WorktreeSetupTracker.layer)));
+    },
+  );
   it.effect("reports an attached thread's worktree and branch", () => {
     const harness = makeHarness({
       thread: {

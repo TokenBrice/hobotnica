@@ -1849,6 +1849,8 @@ describe("cockpitStore", () => {
     store.getState().subscribeWorktreeSetup("thread-wt", {
       ignoreTerminalBefore: "2026-11-27T10:00:00.000Z",
     });
+    store.getState().subscribeWorktreeSetup("thread-wt", { existingOnly: true });
+    expect(ws1.findRequests("orchestration.subscribeWorktreeSetup")).toHaveLength(1);
     const wtReq1 = ws1.findRequests("orchestration.subscribeWorktreeSetup")[0]!;
     ws1.receiveJson({
       _tag: "Chunk",
@@ -1875,6 +1877,13 @@ describe("cockpitStore", () => {
       false,
     );
     expect(store.getState().worktreeSetupByThreadId["thread-wt"]).toBeUndefined();
+
+    store.getState().subscribeWorktreeSetup("thread-existing", { existingOnly: true });
+    const existing = ws1.findRequests("orchestration.subscribeWorktreeSetup")[1]!;
+    ws1.receiveJson({ _tag: "Chunk", requestId: existing.id, values: [null] });
+    expect(ws1.sentFrames.some((f) => f._tag === "Interrupt" && f.requestId === existing.id)).toBe(
+      true,
+    );
 
     // 3. Reconnect restores both desiredCommandOutputs and desiredWorktreeSetups and clears lastError.
     store.getState().setLastError("Transient disconnect");

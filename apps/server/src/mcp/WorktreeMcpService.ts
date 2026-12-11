@@ -40,6 +40,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { truncateUtf8Head } from "../orchestration-v2/storageCaps.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   threadPullRequestsOf,
@@ -150,6 +151,7 @@ const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const setupScriptRunner = yield* WorktreeSetupRunner.WorktreeSetupRunner;
+  const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
   const taskFolders = yield* TaskFolders.TaskFolders;
 
@@ -496,6 +498,7 @@ const make = Effect.gen(function* () {
                 scripts: project.scripts,
               },
               observeCompletion: {
+                standalone: true,
                 onOutputLine: (line) =>
                   Effect.sync(() => {
                     const cleaned = redactProviderFailureText(line);
@@ -680,6 +683,14 @@ const make = Effect.gen(function* () {
       const saved = yield* serverSettings.getSettings.pipe(
         asOperationFailed("Unable to read project settings"),
       );
+      const snapshot = yield* setupTracker.get(projection.thread.id);
+      const setup =
+        projection.thread.worktreePath !== null &&
+        snapshot?.worktreePath === projection.thread.worktreePath
+          ? snapshot
+          : null;
+      const stage = setup?.stages.find((entry) => entry.id === "setup-script");
+      const script = setup?.setupScript;
       const result: WorktreeMcpStatusResult = {
         projectId: project.id,
         threadId: projection.thread.id,
@@ -692,9 +703,27 @@ const make = Effect.gen(function* () {
                 .find(projection.thread.worktreePath)
                 .pipe(asOperationFailed("Unable to read task folder")),
         scripts: resolveProjectScripts(saved, project),
-        setupActive: yield* (
-          setupScriptRunner.isActive?.(projection.thread.id, "setup") ?? Effect.succeed(false)
-        ),
+        setupScript:
+          stage === undefined
+            ? null
+            : {
+                status: stage.status,
+                detail: stage.detail,
+                tail: stage.tail,
+                ...(script
+                  ? {
+                      name: script.name,
+                      terminalId: script.terminalId,
+                      ...(script.async === undefined ? {} : { async: script.async }),
+                      ...script.completion,
+                    }
+                  : {}),
+              },
+        setupActive:
+          stage?.status === "running" ||
+          (yield* (
+            setupScriptRunner.isActive?.(projection.thread.id, "setup") ?? Effect.succeed(false)
+          )),
         pullRequests: visibleThreadPullRequests(threadPullRequestsOf(projection.thread)),
         issues: projection.thread.issues ?? [],
         attached: projection.thread.worktreePath !== null,
@@ -1136,4 +1165,4 @@ export const layer: Layer.Layer<
   | VcsStatusBroadcaster.VcsStatusBroadcaster
   | TaskFolders.TaskFolders
   | SqlClient.SqlClient
-> = Layer.effect(WorktreeMcpService, make);
+> = Layer.effect(WorktreeMcpService, make).pipe(Layer.provide(WorktreeSetupTracker.layer));

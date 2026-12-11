@@ -7,7 +7,7 @@ Use a separate thread for each task. Choose **New worktree** when a task needs i
 - Click **New thread** in the Navigation Rail or run **New thread** from the Command Palette (`Ctrl+K`) to open a new thread draft.
 - Pick a registered project (or add/clone one via **Add project**), choose **Local checkout** or **New worktree** (with base branch), select a model (`Alt+M`), and set [permission mode](./permission-modes.md).
 - New threads inherit your configured defaults in **Settings → General** (unless overridden by `hobotnica.json` / `t3.json` or project settings).
-- While a new worktree is being created or running `runOnWorktreeCreate` scripts, the **Worktree Setup Strip** reports progress and lets you retry if preparation fails.
+- While a new worktree is being created or running `runOnWorktreeCreate` scripts, the **Worktree Setup Strip** reports progress and lets you retry if preparation fails. If a parallel setup script fails, the agent continues. The notice shows the exit result. Select **Terminal output** to toggle the last few lines, or dismiss the notice.
 
 ## Navigation Rail and thread status
 

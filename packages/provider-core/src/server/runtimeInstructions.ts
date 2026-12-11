@@ -90,7 +90,7 @@ function normaliseLabel(name: string): string {
 const folderLabel = (name: string): string => normaliseLabel(name) || "folder";
 
 const setupScriptLine = (name: string) =>
-  `A project setup script (${normaliseLabel(name) || "project script"}) is still running in this worktree: wait for it before installing dependencies or building; hobotnica_worktree_status setupActive reports when it has finished.`;
+  `A project setup script (${normaliseLabel(name) || "project script"}) is still running. Before installing or building, wait for hobotnica_worktree_status to report setupActive=false and check setupScript.status for failure.`;
 
 const folderPath = (value: string) =>
   value.replaceAll(LINE_BREAKING, "?").replaceAll("<", "‹").replaceAll(">", "›");

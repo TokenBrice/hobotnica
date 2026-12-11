@@ -237,7 +237,7 @@ const DelegateTaskBrief = OrchestratorMcpPrompt.annotate({
 });
 
 export const OrchestratorMcpIsolationDescription =
-  "Shared checkout or new worktree. A worktree child's file tools may be confined to that worktree: pass file contents or in-worktree paths. If the project has a setup script, the result warns and says whether it runs for this child; only then leave install steps out of briefs.";
+  "Shared checkout or new worktree. Pass file contents or in-worktree paths to confined children. Before writing briefs, check orchestrator_capabilities.worktreeSetup. Omit duplicate install steps when the setup script runs (parallel or blocking).";
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   wakeGroup: Schema.optionalKey(DelegateWakeGroup),
@@ -1055,6 +1055,12 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     threadManagement: Schema.Boolean,
     incrementalThreadRead: Schema.Boolean,
   }),
+  worktreeSetup: Schema.optionalKey(
+    Schema.Struct({
+      name: TrimmedNonEmptyString,
+      mode: Schema.Literals(["parallel", "blocking", "skipped"]),
+    }),
+  ),
   operatorGuidance: Schema.optionalKey(TrimmedNonEmptyString),
   projectGuidance: Schema.optionalKey(TrimmedNonEmptyString),
 });

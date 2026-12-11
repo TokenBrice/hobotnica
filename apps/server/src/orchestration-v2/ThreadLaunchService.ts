@@ -749,6 +749,10 @@ const make = Effect.gen(function* () {
         threadId,
         branch: input.workspaceStrategy.branch ?? null,
         baseRef: reused.baseRef,
+        worktreePath:
+          input.workspaceStrategy.type === "existing_worktree"
+            ? input.workspaceStrategy.worktreePath
+            : null,
         stages: ["setup-script", "agent"],
         fiber: yield* Effect.fiber,
       });
@@ -1224,8 +1228,10 @@ const make = Effect.gen(function* () {
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
       // The saved setup script is the project's code too.
+      const skippedForAccess =
+        worktreePath !== null && (yield* projectCommandsNow) === "agent-below-full-access";
       const setup =
-        worktreePath === null || (yield* projectCommandsNow) === "agent-below-full-access"
+        worktreePath === null || skippedForAccess
           ? ({ status: "no-script" } as const)
           : yield* setupScripts
               .runForThread({
@@ -1255,6 +1261,7 @@ const make = Effect.gen(function* () {
         yield* setupTracker.update(threadId, (snapshot) => ({
           ...snapshot,
           setupScript: {
+            async: setup.async,
             name: setup.scriptName,
             command: setup.scriptCommand,
             terminalId: setup.terminalId,
@@ -1263,12 +1270,7 @@ const make = Effect.gen(function* () {
         if (setup.completion) {
           const awaitCompletion = Effect.gen(function* () {
             const completion = yield* setup.completion!;
-            yield* setupTracker.stageStatus(
-              threadId,
-              "setup-script",
-              completion.exitCode === 0 ? "done" : "failed",
-              `exited with ${completion.exitCode ?? "no exit code"}`,
-            );
+            yield* setupTracker.scriptCompleted(threadId, completion);
             if (completion.exitCode !== 0 && !setup.async)
               return yield* mapError(
                 input,
@@ -1297,7 +1299,16 @@ const make = Effect.gen(function* () {
           yield* setupTracker.stageStatus(threadId, "setup-script", "done");
         }
       } else {
-        yield* setupTracker.stageStatus(threadId, "setup-script", "skipped");
+        yield* setupTracker.stageStatus(
+          threadId,
+          "setup-script",
+          "skipped",
+          skippedForAccess
+            ? "Requires Full access"
+            : setup.status === "skipped-for-link"
+              ? "Skipped for linked thread"
+              : "No setup script",
+        );
       }
       // The agent must start on the branch name the thread will show.
       if (branchRename !== null) yield* Fiber.join(branchRename);

@@ -422,7 +422,7 @@ export const layer: Layer.Layer<
                   projectCwd: project.workspaceRoot,
                   worktreePath,
                   project,
-                  observeCompletion: {},
+                  observeCompletion: { standalone: true },
                 });
                 if (setup.status !== "started" || !setup.completion) return;
                 if (setup.async) {

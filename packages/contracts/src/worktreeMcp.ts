@@ -14,6 +14,7 @@ import { OrchestratorMcpClientRequestId } from "./orchestratorMcp.ts";
 import { WorktreeCleanupOutcome } from "./orchestrationV2.ts";
 import { ProjectScript } from "./project.ts";
 import { ThreadPullRequestLink } from "./threadPullRequest.ts";
+import { WorktreeSetupStage } from "./worktreeSetup.ts";
 import { TaskFolder } from "./workspaceFolders.ts";
 
 /** Uses the managed worktree folder; handoff detaches the provider, ending this turn and resuming there next run. */
@@ -164,6 +165,18 @@ export const WorktreeMcpStatusResult = Schema.Struct({
   taskFolder: Schema.NullOr(TaskFolder),
   scripts: Schema.Array(ProjectScript),
   setupActive: Schema.Boolean,
+  setupScript: Schema.NullOr(
+    Schema.Struct({
+      status: WorktreeSetupStage.fields.status,
+      detail: WorktreeSetupStage.fields.detail,
+      tail: WorktreeSetupStage.fields.tail,
+      name: Schema.optionalKey(TrimmedNonEmptyString),
+      terminalId: Schema.optionalKey(TrimmedNonEmptyString),
+      async: Schema.optionalKey(Schema.Boolean),
+      exitCode: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      durationMs: Schema.optionalKey(NonNegativeInt),
+    }),
+  ),
   pullRequests: Schema.Array(ThreadPullRequestLink),
   issues: Schema.Array(ThreadIssueLink),
   attached: Schema.Boolean,
