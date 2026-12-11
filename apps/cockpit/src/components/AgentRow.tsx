@@ -70,7 +70,7 @@ export function AgentRow({
         <span
           aria-hidden="true"
           data-provider-bar={providerMeta.key}
-          className="my-1 w-[2px] shrink-0 rounded-full"
+          className="my-1 w-[2px] shrink-0 rounded-full opacity-50"
           style={{ backgroundColor: providerMeta.colorVar }}
         />
       ) : null}

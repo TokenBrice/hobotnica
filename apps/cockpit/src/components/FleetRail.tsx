@@ -2,6 +2,7 @@ import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpi
 import {
   AlertTriangle,
   ArrowUpRight,
+  Check,
   ChevronDown,
   ChevronRight,
   Columns2,
@@ -109,6 +110,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
   threadId,
   agent,
   childShell,
+  sharedModel,
   hasSeparateWorktree,
   collisions,
   isInspected,
@@ -122,6 +124,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
   readonly threadId: string;
   readonly agent: FleetAgentEntry;
   readonly childShell: WireOrchestrationV2ThreadShell | null;
+  readonly sharedModel: boolean;
   readonly hasSeparateWorktree: boolean;
   readonly collisions: ReadonlyArray<WorkingSetCollision>;
   readonly isInspected: boolean;
@@ -242,7 +245,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
       rowAttributes={{ "data-fleet-agent-key": agent.key }}
       footer={
         /* Tier 4: Live detail / Operator Needs You / Failure / Completed preview / Collisions */
-        <div className="space-y-1 pl-8">
+        <div className="space-y-1 pl-8 empty:hidden">
           {status.needsOperatorAttention ? (
             <div
               className={`flex items-center justify-between gap-2 rounded-[var(--radius-card)] px-2 py-1 text-2xs ${
@@ -284,10 +287,8 @@ const FleetAgentRow = memo(function FleetAgentRow({
                 />
               ) : null}
             </div>
-          ) : status.kind === "failed" ? (
-            <p className="line-clamp-2 text-xs text-[var(--status-failed)]">
-              {status.detail ?? "Failed"}
-            </p>
+          ) : status.kind === "failed" && status.detail && status.detail !== status.label ? (
+            <p className="line-clamp-2 text-xs text-[var(--status-failed)]">{status.detail}</p>
           ) : status.kind === "done" && status.detail ? (
             <p className="truncate text-xs text-[var(--ink-muted)]">{status.detail}</p>
           ) : null}
@@ -327,7 +328,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
           type="button"
           data-fleet-agent-row-trigger="true"
           data-agent-key={agent.key}
-          title={agent.title}
+          title={[agent.title, modelEffort].filter(Boolean).join(" · ")}
           data-fleet-focus={`inspect:${agent.key}`}
           onClick={() => onInspect(agent)}
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-control)] text-left"
@@ -344,6 +345,13 @@ const FleetAgentRow = memo(function FleetAgentRow({
           ) : null}
         </button>
 
+        {status.kind === "done" ? (
+          <Check
+            role="img"
+            aria-label="Done"
+            className="size-3.5 shrink-0 text-[var(--status-success)]"
+          />
+        ) : null}
         <ElapsedTimer
           startedAtMs={agent.startedAtMs}
           completedAtMs={effectiveCompletedAtMs}
@@ -463,15 +471,14 @@ const FleetAgentRow = memo(function FleetAgentRow({
         </div>
       </div>
 
-      {/* Tier 2: Always-visible compact telemetry & terminal status metadata */}
-      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-8 font-mono text-2xs text-[var(--ink-muted)]">
-        {modelEffort ? <span className="truncate">{modelEffort}</span> : null}
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-8 font-mono text-2xs text-[var(--ink-muted)] empty:hidden">
+        {modelEffort && !sharedModel ? <span className="truncate">{modelEffort}</span> : null}
         {totalTokens !== null ? (
-          <span className="tabular-nums shrink-0">· {formatCompactTokens(totalTokens)} tok</span>
+          <span className="tabular-nums shrink-0">{formatCompactTokens(totalTokens)} tok</span>
         ) : null}
         {agent.toolCount > 0 ? (
           <span className="tabular-nums shrink-0">
-            · {agent.toolCount} {agent.toolCount === 1 ? "tool" : "tools"}
+            {agent.toolCount} {agent.toolCount === 1 ? "tool" : "tools"}
           </span>
         ) : null}
         {agent.origin === "provider_native" ? (
@@ -496,17 +503,9 @@ const FleetAgentRow = memo(function FleetAgentRow({
           <span className="shrink-0 text-[var(--status-needs-you)]">Timed out</span>
         ) : null}
         <TurnProgress pause={agent.pause} />
-        {status.isTerminal ? (
-          <span
-            className={`shrink-0 font-medium ${
-              status.kind === "failed"
-                ? "text-[var(--status-failed)]"
-                : status.kind === "done"
-                  ? "text-[var(--status-success)]"
-                  : "text-[var(--ink-muted)]"
-            }`}
-          >
-            {status.kind === "done" ? "✓" : status.label}
+        {status.isTerminal && status.kind !== "done" ? (
+          <span className="shrink-0 font-medium" style={{ color: status.dotColorVar }}>
+            {status.label}
           </span>
         ) : null}
       </div>
@@ -971,7 +970,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                   setConfirmWaveId(null);
                 }}
                 onKeyDown={(event) => handleFilterTabKeyDown(event, index)}
-                className={`flex min-w-0 cursor-pointer flex-wrap items-center justify-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 text-2xs font-medium ${
+                className={`flex min-w-0 cursor-pointer flex-wrap items-center justify-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 text-xs font-medium ${
                   selected
                     ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                     : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
@@ -1018,6 +1017,15 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
               : windowFleetRows(wave.agents, inspectedKey, shellThreadsById);
             const hiddenRowCount = wave.agents.length - visibleAgents.length;
             const waveDisplayLabel = deriveWaveDisplayLabel(wholeWave);
+            const first = wholeWave.agents[0];
+            const commonModel =
+              first &&
+              wholeWave.agents.length > 1 &&
+              wholeWave.agents.every(
+                (agent) => agent.model === first.model && agent.effort === first.effort,
+              )
+                ? formatCompactModelEffort(first.model, first.effort, true)
+                : null;
             const waveCompletedAtMs = resolveWaveCompletedAtMs(
               wholeWave,
               wholeWave.activeCount > 0,
@@ -1068,7 +1076,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                       )}
                       <span
                         title={waveDisplayLabel}
-                        className="min-w-0 flex-1 truncate text-2xs font-medium text-[var(--ink-secondary)]"
+                        className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--ink-primary)]"
                       >
                         {wave.label}
                         {waveDisplayLabel !== wave.label ? ` · ${waveDisplayLabel}` : ""}
@@ -1082,7 +1090,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                     </span>
                     <span
                       data-wave-counts=""
-                      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 overflow-hidden pl-4 font-mono text-2xs whitespace-nowrap text-[var(--ink-muted)] tabular-nums"
+                      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 overflow-hidden pl-4 text-xs whitespace-nowrap text-[var(--ink-muted)] tabular-nums"
                     >
                       {needsYou > 0 ? (
                         <span className="font-medium text-[var(--status-needs-you)]">
@@ -1108,6 +1116,14 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                       {counts.done > 0 ? <span>{counts.done} done</span> : null}
                       {counts.stopped > 0 ? <span>{counts.stopped} stopped</span> : null}
                     </span>
+                    {isExpanded && commonModel ? (
+                      <span
+                        data-wave-model=""
+                        className="max-w-full truncate pl-4 font-mono text-2xs text-[var(--ink-muted)]"
+                      >
+                        {commonModel}
+                      </span>
+                    ) : null}
                   </button>
 
                   {showCompare || stopCount > 0 ? (
@@ -1151,11 +1167,18 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                 </div>
 
                 {confirming && stopCount > 0 ? (
-                  <div className="mx-1 my-1 rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-2.5 py-2 text-2xs text-[var(--ink-primary)]">
-                    <p>
-                      Stop the whole wave? {wholeWave.pausedCount} paused · {hiddenStopCount} hidden
-                      by filter
-                    </p>
+                  <div className="mx-1 my-1 rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-2.5 py-2 text-xs text-[var(--ink-primary)]">
+                    <p className="text-xs font-medium">Stop the whole wave?</p>
+                    {wholeWave.pausedCount > 0 || hiddenStopCount > 0 ? (
+                      <p className="mt-1 text-xs">
+                        {[
+                          wholeWave.pausedCount > 0 && `${wholeWave.pausedCount} paused`,
+                          hiddenStopCount > 0 && `${hiddenStopCount} hidden by filter`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    ) : null}
                     <div className="mt-1 flex flex-wrap justify-end gap-2">
                       <button
                         type="button"
@@ -1216,6 +1239,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                           threadId={threadId}
                           agent={agent}
                           childShell={childShell}
+                          sharedModel={Boolean(commonModel)}
                           hasSeparateWorktree={hasSeparateWorktree}
                           collisions={collisionsByAgentKey.get(agent.key) ?? EMPTY_COLLISIONS}
                           isInspected={inspectedKey === agent.key}

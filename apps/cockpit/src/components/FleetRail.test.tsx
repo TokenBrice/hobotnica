@@ -132,6 +132,8 @@ describe("FleetRail wave header layout", () => {
     const counts = toggle.querySelector<HTMLElement>("[data-wave-counts]")!;
     expect(counts.textContent).toContain("1 running");
     expect(counts.textContent).toContain("5 done");
+    expect(section.querySelector("[data-wave-model]")?.textContent).toContain("gpt-6.2-astra");
+    expect(section.textContent?.match(/gpt-6\.2-astra/gu)).toHaveLength(1);
     const actions = headerRow.querySelector<HTMLElement>("[data-wave-actions]")!;
     const compareButton = actions.querySelector<HTMLButtonElement>(
       'button[aria-label^="Compare "]',

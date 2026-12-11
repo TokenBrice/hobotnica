@@ -49,7 +49,7 @@ Delegation guidance is free text the orchestrating agent reads before it delegat
 Cockpit provides dedicated spatial panels for steering parallel agent waves:
 
 - **Delegation Wave Cards**: Each agent counts once. Expand the summary to see requests and failures first. On wide panes the bars align start and end times across agents. A dashed segment shows time waiting for your decision. Move between assignments with `j` and `k` or the arrow keys, then press Enter to inspect one. The card stays open while a row has focus. Enable **Show raw delegation tool calls in timeline** in **Settings → General** if you also want the underlying tool call rows.
-- **Fleet Rail (`Alt+3`)**: Lists every subagent in the active thread grouped by wave, showing model/effort, current tool or activity snippet, token count, and status. Click an agent to inspect it. Fleet remembers each thread’s filter, expanded waves, and scroll position when you return.
+- **Fleet Rail (`Alt+3`)**: Lists every subagent in the active thread grouped by wave, showing model/effort, current tool or activity snippet, token count, and status. When every agent uses the same model and effort, Fleet shows them once in the wave header. Click an agent to inspect it. Fleet remembers each thread’s filter, expanded waves, and scroll position when you return.
 - **Live Child Inspector (`Alt+4`)**: Streams a selected subagent's timeline side-by-side with your main thread. On narrow/half-tile layouts (e.g. a 50% Hyprland tile), press `Alt+]` to toggle between Orchestrate and Inspect views.
 - **Council Compare (`Alt+C`)** opens subagent reports side by side. Press `Alt+P` in the Inspector to pin or unpin a seat for comparison.
 
