@@ -671,25 +671,35 @@ it.effect(
         });
         expect(probes).toBe(2);
 
-        actions = [approve(third.id)];
+        const older = { ...approve(third.id), createdAt: "2020-01-01T00:00:00.000Z" };
+        actions = [older];
         yield* TestClock.adjust("2 seconds");
         yield* Queue.take(writes);
-        actions = [approve(fourth.id)];
+        const oldest = { ...approve(first.id), createdAt: "2019-01-01T00:00:00.000Z" };
+        actions = [approve(fourth.id), older, oldest, approve(second.id, "new")];
         yield* TestClock.adjust("2 seconds");
         yield* Queue.take(writes);
         expect(yield* Queue.size(notifications)).toBe(0);
         expect(JSON.parse(yield* presence.status)).toMatchObject({
-          needsYouCount: 1,
-          needsYouThreadId: fourth.id,
+          needsYouCount: 4,
+          needsYouThreadId: first.id,
         });
+
+        // One queued request resolves between scans while the first alert is still open.
+        actions = [approve(fourth.id), older, oldest];
         clickable.complete("open\n");
-        const slid = yield* Queue.take(notifications);
-        expect(slid.args.at(-1)).toBe("Fourth");
+        const batch = yield* Queue.take(notifications);
+        expect(batch.args.slice(-2)).toEqual([
+          "Hobotnica needs attention",
+          "3 new operator requests",
+        ]);
         expect(yield* Deferred.isDone(launched)).toBe(false);
-        slid.complete("open\n");
+        // The oldest member resolves before the click. Only the advertised batch is eligible.
+        actions = [approve(fourth.id), older, { ...oldest, id: "replacement" }];
+        batch.complete("open\n");
         expect(yield* Deferred.await(launched)).toEqual({
           launcher: presence.launcher,
-          threadId: fourth.id,
+          threadId: third.id,
         });
 
         actions = [approve(first.id, "again")];

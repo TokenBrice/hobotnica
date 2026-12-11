@@ -52,6 +52,10 @@ To keep the service off the checkout you edit, stage builds instead: `hobotnica 
 - **`desktop` (default when `hobotnica-desktop` is built):** launches the native Wayland Tauri v2 shell (`class: hobotnica-desktop`) with an isolated WebKitGTK profile (`~/.local/share/hobotnica/desktop-webview`, overridable via `HOBOTNICA_WEBVIEW_DATA_DIR`), persistent `HttpOnly` cookies, single-instance focus, and automatic `#nonce=` minting over the verified `local-control.sock`. The shell only opens a loopback `http://` server and handles `--thread`, `hobotnica://thread/...` links, and `--needs-you` itself, without Node.js.
 - **`chrome` (automatic fallback, or forced with `HOBOTNICA_LAUNCHER=chrome`):** runs Chromium with its own profile directory (`~/.local/share/hobotnica/chrome-profile`), `--profile-directory=Hobotnica`, and `--class=Hobotnica` (window class `chrome-127.0.0.1__-Hobotnica`), requesting a fresh `#nonce=` launch URL via `hobotnica open --print`.
 
+Choose **Open oldest Needs You** from the tray or desktop entry, or run `hobotnica-open --needs-you`. Once signed in and synchronized, the Cockpit jumps to the oldest outstanding request. This works with Wayland presence turned off. If nothing needs you, the Cockpit keeps your current selection.
+
+If you enable desktop notifications, requests that arrive while an alert is open share a follow-up alert. It counts only requests still pending and targets the oldest of them.
+
 When using the Chrome fallback, control Wayland vs X11 selection with `HOBOTNICA_OZONE_PLATFORM` (`auto`, `wayland`, or `x11`; default `auto`):
 
 - `auto`: uses native Wayland (`--ozone-platform=wayland --disable-features=Vulkan`) when `WAYLAND_DISPLAY` is set.
@@ -59,6 +63,8 @@ When using the Chrome fallback, control Wayland vs X11 selection with `HOBOTNICA
 - `x11`: forces X11 / XWayland.
 
 ## Hyprland window rules and focus dispatch
+
+When several Cockpit windows are visible, `hobotnica focus` targets the most recently focused one. Reconnecting a background window keeps that preference.
 
 `hobotnica.service` binds to `graphical-session.target` so Hyprland session variables (`HYPRLAND_INSTANCE_SIGNATURE`, `WAYLAND_DISPLAY`) are inherited under UWSM-managed sessions. On non-UWSM setups, import them before `graphical-session.target` starts:
 

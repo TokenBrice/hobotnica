@@ -303,6 +303,7 @@ export interface CockpitStoreState {
   readonly chunkReloadRequired: ChunkReloadState | null;
 
   readonly markWindowPresence: () => void;
+  readonly openOldestAttention: () => void;
   readonly openThreadLink: (threadId: string) => void;
   readonly initialize: () => Promise<WireLocalAuthSessionState>;
   readonly flushUnsavedWork: () => void;

@@ -31,6 +31,23 @@ describe("httpClient", () => {
     expect(replaceState).toHaveBeenCalledWith(null, "", "/#section&foo=a%20b");
   });
 
+  it("consumes the oldest attention intent with or without a launch nonce", async () => {
+    const replaceState = vi.fn();
+    const locationObj = { pathname: "/", search: "", hash: "#nonce=once&attention=oldest&section" };
+    const session = await bootstrapLocalAuth({
+      fetchImpl: async () => jsonResponse({ authenticated: true, mode: "local" }),
+      locationObj,
+      historyObj: { replaceState },
+    });
+    expect(session.pendingAttention).toBe(true);
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/#section");
+    locationObj.hash = "#attention=oldest";
+    expect(
+      consumeLaunchFragment({ locationObj, historyObj: { replaceState } }).pendingAttention,
+    ).toBe(true);
+    expect(replaceState).toHaveBeenLastCalledWith(null, "", "/");
+  });
+
   it("rejects an unexpected compacted thread history page", async () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse({

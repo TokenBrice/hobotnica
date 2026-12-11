@@ -1,7 +1,7 @@
 //! Readiness, runtime-record, presence, and launch-nonce access to the local Hobotnica server.
 use crate::config::{reject_stock_t3_path, DesktopConfig, EnvSnapshot};
 use crate::navigation::{
-    is_loopback_host, is_same_server_origin, url_origin_root, valid_thread_id, with_fresh_nonce,
+    is_loopback_host, is_same_server_origin, url_origin_root, with_fresh_nonce,
 };
 use crate::profile::{is_private_file, read_regular_file};
 use hobotnica_focus_peer::{matches_socket_peer, unix_http_post};
@@ -97,7 +97,6 @@ pub struct PresenceStatus {
     version: u8,
     instance_id: String,
     pub needs_you_count: u32,
-    pub needs_you_thread_id: Option<String>,
 }
 
 fn is_private_directory(path: &Path, uid: u32) -> bool {
@@ -116,13 +115,10 @@ fn presence_instance_id(canonical_state_dir: &Path) -> Option<String> {
 fn read_presence_status(directory: &Path, instance_id: &str, uid: u32) -> Option<PresenceStatus> {
     let path = directory.join(format!("status-{instance_id}.json"));
     let raw = read_regular_file(&path, 64 * 1024, |info| is_private_file(info, uid))?;
-    let mut status: PresenceStatus = serde_json::from_slice(&raw).ok()?;
+    let status: PresenceStatus = serde_json::from_slice(&raw).ok()?;
     if status.version != 1 || status.instance_id != instance_id {
         return None;
     }
-    status.needs_you_thread_id = status
-        .needs_you_thread_id
-        .filter(|id| status.needs_you_count > 0 && valid_thread_id(id));
     Some(status)
 }
 
@@ -257,7 +253,7 @@ impl DesktopConfig {
         matches_socket_peer(&stream, record.pid, uid).then_some(stream)
     }
 
-    /// Reads the verified instance's private presence file, including its oldest Needs You thread.
+    /// Reads the verified instance's private presence file for the tray and title.
     pub fn presence_status(&self, env: &EnvSnapshot) -> Option<PresenceStatus> {
         let runtime_dir = env
             .runtime_dir
@@ -462,10 +458,6 @@ mod tests {
 
         let status = config.presence_status(&env).unwrap();
         assert_eq!(status.needs_you_count, 2);
-        assert_eq!(
-            status.needs_you_thread_id.as_deref(),
-            Some("thread:delegated-task:command%3Amcp%3Aabc"),
-        );
         fs::write(&path, " ".repeat(64 * 1024 + 1)).unwrap();
         assert!(config.presence_status(&env).is_none());
         fs::remove_dir_all(home).unwrap();

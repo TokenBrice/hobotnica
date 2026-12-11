@@ -19,8 +19,10 @@ export function AuthGate({ children }: AuthGateProps) {
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- listens for warm launches throughout auth bootstrap and sign-in
   useEffect(() => {
     const onHashChange = () => {
-      const { nonce, threadId } = consumeLaunchFragment();
-      if (nonce === null && threadId !== null) useCockpitStore.getState().openThreadLink(threadId);
+      const { nonce, threadId, pendingAttention } = consumeLaunchFragment();
+      if (nonce !== null) return;
+      if (threadId !== null) useCockpitStore.getState().openThreadLink(threadId);
+      else if (pendingAttention) useCockpitStore.getState().openOldestAttention();
     };
     window.addEventListener("hashchange", onHashChange);
     void initialize().catch(() => undefined);

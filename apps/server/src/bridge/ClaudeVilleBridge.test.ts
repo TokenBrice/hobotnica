@@ -990,14 +990,16 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           delivered: false,
         });
 
-        // 6. Two windows connected: most recently connected wins by default, and presence updates switch the target!
+        // Only a visible owner window is eligible for an owner focus request.
         const win1Queue = yield* Queue.unbounded<CockpitUiCommand>();
         const win2Queue = yield* Queue.unbounded<CockpitUiCommand>();
         const ownerConnection = Symbol();
-        const f1 = yield* uiCommands.subscribe({ windowId: "win-1", ownerConnection }).pipe(
-          Stream.runForEach((cmd) => Queue.offer(win1Queue, cmd)),
-          Effect.forkScoped,
-        );
+        const f1 = yield* uiCommands
+          .subscribe({ windowId: "win-1", ownerConnection, focused: true })
+          .pipe(
+            Stream.runForEach((cmd) => Queue.offer(win1Queue, cmd)),
+            Effect.forkScoped,
+          );
         yield* TestClock.adjust(10);
         const secondConnection = Symbol();
         const f2 = yield* uiCommands
@@ -1007,6 +1009,25 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
             Effect.forkScoped,
           );
         yield* TestClock.adjust(10);
+
+        // Reconnecting a visible background window must not steal focus.
+        const reconnected = yield* uiCommands
+          .subscribe({
+            windowId: "win-3",
+            ownerConnection: Symbol(),
+            visible: true,
+            focused: false,
+          })
+          .pipe(
+            Stream.runForEach((cmd) => Queue.offer(win2Queue, cmd)),
+            Effect.forkScoped,
+          );
+        yield* TestClock.adjust(0);
+        assert.equal((yield* ownerRequest(ownerBody)).status, 200);
+        yield* TestClock.adjust(0);
+        assert.equal(yield* Queue.size(win2Queue), 0);
+        yield* Queue.take(win1Queue);
+        yield* Fiber.interrupt(reconnected);
 
         const hidden = { windowId: "win-1", visible: false, focused: false };
         assert.isTrue(yield* uiCommands.markWindowPresence(ownerConnection, hidden));
