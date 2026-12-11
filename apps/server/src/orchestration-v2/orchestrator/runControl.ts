@@ -43,9 +43,10 @@ import { makeRootRunScope } from "../RunScope.ts";
 import { isActiveRun } from "../CommandPolicy.ts";
 import { isBufferedProviderNotification } from "../NotificationMailbox.ts";
 import * as WaveCoordinator from "../WaveCoordinator.ts";
-import type {
-  OrchestrationEffectRequestV2,
-  PendingOrchestrationEffectV2,
+import {
+  restartEffectId,
+  type OrchestrationEffectRequestV2,
+  type PendingOrchestrationEffectV2,
 } from "../EffectOutbox.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "../DispatchModeLimit.ts";
 import { type ProjectionRecords } from "../ProjectionStore.ts";
@@ -94,6 +95,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     emit,
     emitQueuedRunCancellation,
     eventSink,
+    effectOutbox,
     getProjectionWithPendingEvents,
     idAllocator,
     loadProjectionForCommand,
@@ -879,6 +881,39 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     return turnItems.find(isRequest)?.message;
   });
 
+  const getPendingRestart = Effect.fn("Orchestrator.getPendingRestart")(function* (
+    run: OrchestrationV2Run,
+  ) {
+    if (run.status !== "starting" || run.activeAttemptId === null) return;
+    const effect = Option.getOrUndefined(
+      yield* effectOutbox.get(restartEffectId(run.activeAttemptId)),
+    );
+    if (
+      effect?.threadId === run.threadId &&
+      effect.request.type === "provider-turn.restart" &&
+      effect.request.runId === run.id
+    )
+      return effect.request;
+  });
+
+  const getStoppingRestart = Effect.fn("Orchestrator.getStoppingRestart")(function* (
+    run: OrchestrationV2Run,
+  ) {
+    const restart = yield* getPendingRestart(run);
+    if (restart === undefined) return;
+    const request = yield* projectionStore.getTurnItem({
+      threadId: run.threadId,
+      itemId: idAllocator.derive.runSignalTurnItem({ runId: run.id, signal: "interrupt-request" }),
+    });
+    if (
+      request?.type === "run_interrupt_request" &&
+      request.nodeId === run.rootNodeId &&
+      request.providerTurnId === restart.providerTurnId &&
+      request.providerThreadId === restart.providerThreadId
+    )
+      return restart;
+  });
+
   // A successful Stop may have no terminal event to ingest: the session or
   // native turn already died, or its final write failed when storage filled.
   const settleInterruptedRun = Effect.fn("Orchestrator.settleInterruptedRun")(function* (input: {
@@ -898,22 +933,28 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       | "providerThreads"
     >;
     readonly providerTurn: OrchestrationV2ProviderTurn;
+    readonly stoppingRestart?: boolean;
     readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
     readonly effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>;
     readonly now: DateTime.Utc;
   }) {
-    const attempt = input.projection.attempts.find(
+    const owner = input.projection.attempts.find(
       (candidate) => candidate.id === input.providerTurn.runAttemptId,
     );
-    const run = input.projection.runs.find((candidate) => candidate.id === attempt?.runId);
+    const run = input.projection.runs.find((candidate) => candidate.id === owner?.runId);
+    const attempt = input.projection.attempts.find(
+      (candidate) => candidate.id === run?.activeAttemptId,
+    );
     const rootNode = input.projection.nodes.find((candidate) => candidate.id === run?.rootNodeId);
     if (
       attempt === undefined ||
       run === undefined ||
       rootNode === undefined ||
-      run.activeAttemptId !== attempt.id ||
-      run.status !== "running" ||
-      attempt.status === "pending"
+      (input.stoppingRestart
+        ? attempt.reason !== "steering_restart" || attempt.status !== "pending"
+        : run.activeAttemptId !== owner?.id ||
+          run.status !== "running" ||
+          attempt.status === "pending")
     )
       return;
     const emitEvent = emit(input.events, input.command);
@@ -936,7 +977,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       });
     }
     // An attempt that already ended keeps its status; only its run was left running.
-    if (attempt.status === "running") {
+    if (attempt.status === "running" || attempt.status === "pending") {
       yield* emitEvent({
         ...base,
         type: "run-attempt.updated",
@@ -1303,15 +1344,21 @@ export const makeRunControl = (ctx: RunControlDeps) => {
           providerTurnId: command.providerTurnId,
         })
         .pipe(mapDispatchError(command));
-      const { runs } = yield* projectionStore
-        .getThreadRecords(command.threadId, ["runs"])
+      if (providerTurn === undefined || providerTurn.providerThreadId !== command.providerThreadId)
+        return;
+      const { runs, attempts } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["runs", "attempts"])
         .pipe(mapDispatchError(command));
-      const run = runs.find(
-        (candidate) =>
-          providerTurn !== undefined && candidate.activeAttemptId === providerTurn.runAttemptId,
-      );
+      const owner = attempts.find((attempt) => attempt.id === providerTurn.runAttemptId);
+      const run = runs.find((candidate) => candidate.id === owner?.runId);
       // A settled run still counts: Stop may have targeted its background work.
       if (run === undefined) return;
+      if (
+        run.activeAttemptId !== owner?.id &&
+        (yield* getStoppingRestart(run).pipe(mapDispatchError(command)))?.providerTurnId !==
+          command.providerTurnId
+      )
+        return;
       const { turnItems } = yield* projectionStore
         .getThreadRecords(command.threadId, ["turnItems"], {
           turnItemTypes: ["run_interrupt_request", "run_interrupt_result"],
@@ -1439,12 +1486,40 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       const stoppedRun = projection.runs.find((run) => run.id === stoppedRunId);
       if (
         stoppedRun === undefined ||
-        (["preparing", "starting", "running"].includes(stoppedRun.status) &&
-          stoppedRun.activeAttemptId !== stopped.providerTurn?.runAttemptId)
+        stopped.providerTurn?.providerThreadId !== command.providerThreadId
+      )
+        return;
+      const restart = yield* getStoppingRestart(stoppedRun).pipe(mapDispatchError(command));
+      if (restart !== undefined) {
+        if (
+          restart.providerTurnId !== command.providerTurnId ||
+          restart.interruptedAttemptId !== stopped.providerTurn.runAttemptId ||
+          (command.reason === undefined &&
+            (stopped.providerTurn.status === "running" ||
+              stopped.providerTurn.status === "pending"))
+        )
+          return;
+        if (restart.sessionTransition !== undefined) {
+          yield* Ref.update(effects, (existing) => [
+            ...existing,
+            {
+              id: `effect:${command.commandId}:provider-session.detach:${restart.providerSessionId}`,
+              commandId: command.commandId,
+              threadId: command.threadId,
+              request: {
+                type: "provider-session.detach",
+                providerSessionId: restart.providerSessionId,
+              },
+            } satisfies PendingOrchestrationEffectV2,
+          ]);
+        }
+      } else if (
+        ["preparing", "starting", "running"].includes(stoppedRun.status) &&
+        stoppedRun.activeAttemptId !== stopped.providerTurn.runAttemptId
       )
         return;
       const now = yield* DateTime.now;
-      if (stopped.providerTurn !== undefined && stoppedRun.status === "running") {
+      if (restart !== undefined || stoppedRun.status === "running") {
         const output = yield* projectionStore
           .getThreadRecords(command.threadId, ["messages"], {
             messageRunIds: [stoppedRun.id],
@@ -1455,6 +1530,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
           command,
           projection: { ...projection, messages: output.messages },
           providerTurn: stopped.providerTurn,
+          stoppingRestart: restart !== undefined,
           events,
           effects,
           now,
@@ -1706,6 +1782,20 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         activeProviderThreadId: projection.thread.activeProviderThreadId,
         runs: projection.runs,
       }).length > 0;
+    const restart =
+      run?.status === "starting"
+        ? yield* getPendingRestart(run).pipe(mapDispatchError(command))
+        : undefined;
+    const restartingTurn =
+      restart === undefined
+        ? undefined
+        : projection.providerTurns.find(
+            (turn) =>
+              turn.id === restart.providerTurnId &&
+              turn.providerThreadId === restart.providerThreadId &&
+              turn.runAttemptId === restart.interruptedAttemptId &&
+              turn.status === "running",
+          );
     // A failed start has no provider turn. Background work still belongs
     // to the provider thread, so Stop reaches its latest accepted turn.
     const providerTurn =
@@ -1714,7 +1804,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
           candidate.runAttemptId === run?.activeAttemptId &&
           (run?.status === "running" || candidate.status === "running" || hasBackgroundWork),
       ) ??
-      (hasBackgroundWork
+      (hasBackgroundWork && restart === undefined
         ? projection.providerTurns.findLast(
             (candidate) => candidate.providerThreadId === run?.providerThreadId,
           )
@@ -1766,8 +1856,8 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       threadId: command.threadId,
       runId: run.id,
       nodeId: rootNode.id,
-      providerThreadId: providerThread.id,
-      providerTurnId: providerTurn?.id ?? null,
+      providerThreadId: restartingTurn?.providerThreadId ?? providerThread.id,
+      providerTurnId: restartingTurn?.id ?? providerTurn?.id ?? null,
       nativeItemRef: null,
       parentItemId: null,
       ordinal: yield* nextTurnItemOrdinal(projection),
@@ -1780,6 +1870,15 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       message: command.reason ?? RunExecutionService.USER_STOP_REASON,
     };
 
+    const recordInterrupt = emitEvent({
+      type: "turn-item.updated",
+      threadId: command.threadId,
+      runId: run.id,
+      nodeId: rootNode.id,
+      providerInstanceId: run.providerInstanceId,
+      occurredAt: now,
+      payload: interruptRequestItem,
+    });
     const otherProviderInterrupts: Array<PendingOrchestrationEffectV2> = [];
     if (hasBackgroundWork || command.holdQueue === true) {
       const runOrdinals = new Map(
@@ -1801,7 +1900,12 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         const turn = projection.providerTurns.find(
           (candidate) => candidate.id === item.providerTurnId,
         );
-        if (turn === undefined || turn.providerThreadId === providerThread.id) continue;
+        if (
+          turn === undefined ||
+          turn.providerThreadId === providerThread.id ||
+          turn.providerThreadId === restartingTurn?.providerThreadId
+        )
+          continue;
         const runOrdinal = runOrdinalOf(item);
         const latest = latestTurnByProviderThread.get(turn.providerThreadId);
         if (latest === undefined || runOrdinal > latest.runOrdinal) {
@@ -1843,6 +1947,46 @@ export const makeRunControl = (ctx: RunControlDeps) => {
           cause: `Run ${command.runId} has no active attempt to interrupt.`,
         });
       }
+      const cancellation = {
+        effectTypes: ["provider-turn.start", "provider-turn.restart"],
+        reason: `Run ${run.id} was interrupted before its provider turn started.`,
+      } satisfies {
+        readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
+        readonly reason: string;
+      };
+      const stopPending =
+        restart !== undefined && (yield* stopReachedRun(command, command.threadId, run.id));
+      if (restart !== undefined && (restartingTurn !== undefined || stopPending)) {
+        // A repeat between the old terminal and settlement must leave the first request in charge.
+        if (!stopPending) {
+          yield* recordInterrupt;
+          otherProviderInterrupts.push({
+            id: `effect:${command.commandId}:provider-turn.interrupt:${restart.providerTurnId}`,
+            commandId: command.commandId,
+            threadId: command.threadId,
+            request: {
+              type: "provider-turn.interrupt",
+              providerSessionId: restart.providerSessionId,
+              providerThreadId: restart.providerThreadId,
+              providerTurnId: restart.providerTurnId,
+              restart: {
+                runId: run.id,
+                attemptId: attempt.id,
+                interruptedAttemptId: restart.interruptedAttemptId,
+                ...(restart.sessionTransition?.type === "replace"
+                  ? {
+                      replacementProviderSessionId:
+                        restart.sessionTransition.replacementProviderSessionId,
+                    }
+                  : {}),
+              },
+            },
+          });
+        }
+        yield* stopRemainingWork();
+        yield* Ref.update(effects, (existing) => [...existing, ...otherProviderInterrupts]);
+        return cancellation;
+      }
       const interruptResultItem: OrchestrationV2TurnItem = {
         id: idAllocator.derive.runSignalTurnItem({
           runId: run.id,
@@ -1864,15 +2008,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         type: "run_interrupt_result",
         message: "Run interrupted before provider start",
       };
-      yield* emitEvent({
-        type: "turn-item.updated",
-        threadId: command.threadId,
-        runId: run.id,
-        nodeId: rootNode.id,
-        providerInstanceId: run.providerInstanceId,
-        occurredAt: now,
-        payload: interruptRequestItem,
-      });
+      yield* recordInterrupt;
       yield* emitEvent({
         type: "turn-item.updated",
         threadId: command.threadId,
@@ -1936,54 +2072,9 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         occurredAt: now,
         payload: { ...run, status: "interrupted", completedAt: now },
       });
-      // Stop cancels a pending restart, so it must end the turn that restart could not stop.
-      const supersededTurn = projection.providerTurns.findLast(
-        (candidate) =>
-          candidate.status === "running" &&
-          projection.attempts.some(
-            (attempt) => attempt.id === candidate.runAttemptId && attempt.runId === run.id,
-          ),
-      );
-      const supersededOwner =
-        supersededTurn === undefined
-          ? undefined
-          : projection.providerThreads.find(
-              (candidate) => candidate.id === supersededTurn.providerThreadId,
-            );
-      if (
-        supersededTurn !== undefined &&
-        supersededOwner !== undefined &&
-        supersededOwner.providerSessionId !== null &&
-        Option.isSome(
-          yield* providerSessions
-            .get(supersededOwner.providerSessionId)
-            .pipe(Effect.orElseSucceed(() => Option.none())),
-        )
-      ) {
-        const id = `effect:${command.commandId}:provider-turn.interrupt:${supersededTurn.id}`;
-        if (!otherProviderInterrupts.some((effect) => effect.id === id)) {
-          otherProviderInterrupts.push({
-            id,
-            commandId: command.commandId,
-            threadId: command.threadId,
-            request: {
-              type: "provider-turn.interrupt",
-              providerSessionId: supersededOwner.providerSessionId,
-              providerThreadId: supersededOwner.id,
-              providerTurnId: supersededTurn.id,
-            },
-          });
-        }
-      }
       yield* stopRemainingWork();
       yield* Ref.update(effects, (existing) => [...existing, ...otherProviderInterrupts]);
-      return {
-        effectTypes: ["provider-turn.start", "provider-turn.restart"],
-        reason: `Run ${run.id} was interrupted before its provider turn started.`,
-      } satisfies {
-        readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
-        readonly reason: string;
-      };
+      return cancellation;
     }
 
     if (providerTurn === undefined) {
@@ -2007,15 +2098,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
             ),
           );
     if (Option.isNone(sessionOption)) {
-      yield* emitEvent({
-        type: "turn-item.updated",
-        threadId: command.threadId,
-        runId: run.id,
-        nodeId: rootNode.id,
-        providerInstanceId: run.providerInstanceId,
-        occurredAt: now,
-        payload: interruptRequestItem,
-      });
+      yield* recordInterrupt;
       yield* stopRemainingWork();
       yield* settleInterruptedRun({ command, projection, providerTurn, events, effects, now });
       yield* settleBackgroundWork({
@@ -2046,15 +2129,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       }),
     );
 
-    yield* emitEvent({
-      type: "turn-item.updated",
-      threadId: command.threadId,
-      runId: run.id,
-      nodeId: rootNode.id,
-      providerInstanceId: run.providerInstanceId,
-      occurredAt: now,
-      payload: interruptRequestItem,
-    });
+    yield* recordInterrupt;
     yield* stopRemainingWork();
     yield* Ref.update(effects, (existing) => [
       ...existing,
@@ -2431,6 +2506,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
   });
 
   return {
+    getStoppingRestart,
     refuseAboveDispatchModeLimit,
     settleWaveMember,
     closePendingLinkRequests,

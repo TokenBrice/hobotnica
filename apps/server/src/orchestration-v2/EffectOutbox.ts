@@ -37,6 +37,10 @@ import type * as Statement from "effect/sql/Statement";
 
 import { forkParked } from "../serverActivation.ts";
 
+// The pending attempt identifies the restart even after its provider thread has been rebound.
+export const restartEffectId = (attemptId: RunAttemptId) =>
+  `effect:provider-turn.restart:${attemptId}`;
+
 export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("wave.member.launch"),
@@ -80,6 +84,14 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
     subagent: Schema.optional(Schema.Struct({ id: NodeId, nativeTaskId: Schema.String })),
+    restart: Schema.optional(
+      Schema.Struct({
+        runId: RunId,
+        attemptId: RunAttemptId,
+        interruptedAttemptId: RunAttemptId,
+        replacementProviderSessionId: Schema.optional(ProviderSessionId),
+      }),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-turn.steer"),

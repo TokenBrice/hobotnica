@@ -1310,7 +1310,7 @@ const make = Effect.gen(function* () {
     function* (input) {
       // Under the thread lock no new run can be created between the check and the kill. The
       // settlement below dispatches, which takes that lock itself, so it runs after release.
-      const { records, target, killed } = yield* threadDispatch.withLock(
+      const { records, target, killed, restart } = yield* threadDispatch.withLock(
         input.threadId,
         Effect.gen(function* () {
           const records = yield* orchestrator.getThreadRecords(input.threadId, [
@@ -1335,9 +1335,13 @@ const make = Effect.gen(function* () {
               reason: "superseded",
             });
           }
+          const restart =
+            target?.status === "starting"
+              ? yield* orchestrator.getStoppingRestart(target)
+              : undefined;
           // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
           const killed = yield* agentScope.kill(input.threadId);
-          return { records, target, killed };
+          return { records, target, killed, restart };
         }),
       );
       const sessionIds = new Set(
@@ -1347,14 +1351,19 @@ const make = Effect.gen(function* () {
             : [],
         ),
       );
+      if (restart !== undefined) sessionIds.add(restart.providerSessionId);
       // A run that already ended may still hold background work; settling it is a no-op otherwise.
       const run = target;
       if (run !== undefined) {
         const active = isActiveRun(run);
-        const providerTurn = records.providerTurns.findLast(
-          (turn) =>
-            turn.runAttemptId === run.activeAttemptId && (!active || turn.status === "running"),
-        );
+        const providerTurn =
+          restart !== undefined
+            ? { id: restart.providerTurnId, providerThreadId: restart.providerThreadId }
+            : records.providerTurns.findLast(
+                (turn) =>
+                  turn.runAttemptId === run.activeAttemptId &&
+                  (!active || turn.status === "running"),
+              );
         const commandId = CommandId.make(
           `server:force-stop:${run.id}:${yield* Clock.currentTimeMillis}`,
         );

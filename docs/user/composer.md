@@ -15,6 +15,8 @@ If the server stopped before it tried to deliver a steer, the steer joins the pa
 If delivery was in progress and the agent may have received it, the thread shows a notice. Check the conversation before resending.
 Resuming a message whose workspace was already prepared skips setup and starts the turn in that workspace.
 
+If a steer is restarting a turn, **Stop** cancels the restart and asks the original provider to stop, even if you selected a different model. The run stays active until the provider confirms the turn ended. If the provider stops responding, you can use **Force stop**.
+
 ## Model picker and options
 
 Open the Model Picker from the composer toolbar or press `Alt+M`:

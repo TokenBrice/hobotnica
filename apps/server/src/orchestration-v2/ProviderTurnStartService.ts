@@ -153,11 +153,12 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
-    const { makeRunControls, settleRunBeforeStart, makeSettleStartFailure } = makeAttempt({
-      eventSink,
-      idAllocator,
-      projectionStore,
-    });
+    const { makeRunControls, settleRunBeforeStart, makeSettleStartFailure, restartStopGuard } =
+      makeAttempt({
+        eventSink,
+        idAllocator,
+        projectionStore,
+      });
 
     const start = Effect.fn("orchestrationV2.providerTurnStart.start")(function* (
       input: {
@@ -471,6 +472,7 @@ export const layer: Layer.Layer<
       const inheritedBackgroundTurnItems = selectInheritedBackgroundItems(recoveryResult.success);
       const providerSessionId = providerThread.providerSessionId;
       const runControls = makeRunControls({
+        rootNodeId: rootNode.id,
         threadId: projection.thread.id,
         runId: run.id,
         attemptId: attempt.id,
@@ -794,6 +796,7 @@ export const layer: Layer.Layer<
         runId: run.id,
         activeAttemptId: attempt.id,
         expectedStatus: "starting",
+        ...restartStopGuard(attempt),
         events,
       });
       if (!runningWrite.committed) {

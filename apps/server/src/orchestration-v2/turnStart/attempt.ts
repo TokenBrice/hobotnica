@@ -58,11 +58,30 @@ export const makeAttempt = ({
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
   readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];
 }) => {
+  // A cancelled restart stays "starting" until the previous turn confirms Stop. Neither
+  // a racing start nor its failure can take ownership from the interrupt.
+  const restartStopGuard = (attempt: OrchestrationV2RunAttempt) =>
+    attempt.reason !== "steering_restart"
+      ? {}
+      : {
+          unlessInterruptRequested: {
+            requestId: idAllocator.derive.runSignalTurnItem({
+              runId: attempt.runId,
+              signal: "interrupt-request",
+            }),
+            resultId: idAllocator.derive.runSignalTurnItem({
+              runId: attempt.runId,
+              signal: "interrupt-result",
+            }),
+          },
+        };
+
   // Build draining callbacks outside startup scope so they cannot retain full thread history.
   const makeRunControls = (input: {
     readonly threadId: ThreadId;
     readonly runId: RunId;
     readonly attemptId: OrchestrationV2RunAttempt["id"];
+    readonly rootNodeId: NodeId;
     readonly providerThreadId: OrchestrationV2ProviderThread["id"];
     readonly runOrdinal: number;
     readonly worktreePath: string | null;
@@ -109,6 +128,8 @@ export const makeAttempt = ({
               runId: input.runId,
               signal: "interrupt-result",
             }),
+            // A late terminal must not answer a Stop addressed to a newer attempt of this run.
+            input.rootNodeId,
           )
           .pipe(Effect.catchCause(() => Effect.succeed(false))),
       hasWorkspaceMoved: () =>
@@ -226,6 +247,7 @@ export const makeAttempt = ({
         runId,
         activeAttemptId: attempt.id,
         expectedStatus: "starting",
+        ...restartStopGuard(attempt),
         events,
       });
     },
@@ -272,5 +294,5 @@ export const makeAttempt = ({
       });
     });
 
-  return { makeRunControls, settleRunBeforeStart, makeSettleStartFailure };
+  return { makeRunControls, settleRunBeforeStart, makeSettleStartFailure, restartStopGuard };
 };
