@@ -26,6 +26,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { McpSchema, type Tool } from "effect/ai";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
@@ -51,10 +52,12 @@ import { listThreadPullRequests } from "./handlers.ts";
 import * as PullRequestsHandlers from "./handlers.ts";
 import {
   CHILD_PULL_REQUEST_REPORT_NEXT,
+  CreatePullRequestResult,
   NO_WATCH_ARMED_NEXT,
   PullRequestsToolkit,
 } from "./tools.ts";
 
+const encodeCreated = Schema.encodeSync(CreatePullRequestResult);
 const PROJECT_ID = ProjectId.make("project-1");
 const THREAD_ID = ThreadId.make("thread-1");
 
@@ -1315,49 +1318,65 @@ describe("source control tools", () => {
     }),
   );
 
-  it.effect("links and watches the created PR with its head in one call", () =>
-    Effect.gen(function* () {
-      const watched: Array<string | undefined> = [];
-      const harness = yield* makeHarness({
-        thread: branchThread,
-        git: {
-          createPullRequest: () =>
-            Effect.succeed({
-              status: "created",
-              url: branchThread.branchPullRequest.url,
-              headSha: "created-head",
-              headBranch: "tools",
-              baseBranch: "main",
-              title: "Title",
-            }),
-        },
-        watches: {
-          setWatching: ({ until }) =>
-            Effect.sync(() => {
-              watched.push(until);
-              return {
-                host: "github.com",
-                repository: "t3tools/t3code",
-                number: 42,
+  it.effect.each([
+    { status: "created", checksState: "pending", action: /end your turn/i },
+    { status: "opened_existing", checksState: "passing", action: /no wake/i },
+    { status: "opened_existing", checksState: "failing", action: /inspect/i },
+  ] as const)(
+    "links and watches a $status PR with $checksState checks",
+    ({ status, checksState, action }) =>
+      Effect.gen(function* () {
+        const watched: Array<string | undefined> = [];
+        const harness = yield* makeHarness({
+          thread: branchThread,
+          git: {
+            createPullRequest: () =>
+              Effect.succeed({
+                status,
                 url: branchThread.branchPullRequest.url,
-                watching: true,
-                wasWatching: false,
-              };
-            }),
-        },
-      });
-      const result = yield* harness.call("pull_request_create", {
-        title: "Title",
-        body: "",
-        watch: "checks",
-      });
-      expect(result).toMatchObject({ headSha: "created-head", watch: "checks", created: true });
-      expect(result).not.toHaveProperty("next");
-      expect(watched).toEqual(["checks"]);
-      expect(yield* Ref.get(harness.commands)).toMatchObject([
-        { type: "thread.pull-request.link", number: 42 },
-      ]);
-    }),
+                headSha: "created-head",
+                headBranch: "tools",
+                baseBranch: "main",
+                title: "Title",
+              }),
+          },
+          watches: {
+            setWatching: ({ until }) =>
+              Effect.sync(() => {
+                watched.push(until);
+                return {
+                  host: "github.com",
+                  repository: "t3tools/t3code",
+                  number: 42,
+                  url: branchThread.branchPullRequest.url,
+                  watching: true,
+                  checksState,
+                  wasWatching: false,
+                };
+              }),
+          },
+        });
+        const result = yield* harness.call("pull_request_create", {
+          title: "Title",
+          body: "",
+          watch: "checks",
+        });
+        expect(encodeCreated(result)).toMatchObject({
+          headSha: "created-head",
+          watch: "checks",
+          created: status === "created",
+          checksState,
+        });
+        expect(result.next).toMatch(action);
+        expect(watched).toEqual(["checks"]);
+        expect(yield* Ref.get(harness.commands)).toMatchObject([
+          { type: "thread.pull-request.link", number: 42 },
+        ]);
+        const standalone = yield* harness.call("watch_pull_request", {
+          url: branchThread.branchPullRequest.url,
+        });
+        expect(standalone).toMatchObject({ checksState, next: result.next });
+      }),
   );
 
   it.effect("a stack merge pins every open layer up to the PR", () =>

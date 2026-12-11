@@ -368,7 +368,7 @@ const WatchPullRequestInput = Schema.Struct({
 
 const WatchPullRequestTool = Tool.make("watch_pull_request", {
   description:
-    "Watch an open PR for checks, reviews, conflicts, or merge/close. Handle old comments first. End your turn. Unwatch keeps the link.",
+    "Watch an open PR for checks, reviews, conflicts, or merge/close. Handle old comments first. Follow next. Unwatch keeps the link.",
   parameters: WatchPullRequestInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,
@@ -513,6 +513,7 @@ export const CreatePullRequestResult = Schema.Struct({
   headSha: Schema.NullOr(Schema.String),
   watch: Schema.optionalKey(PullRequestWatchUntil),
   watchError: Schema.optionalKey(Schema.String),
+  checksState: Schema.optionalKey(PullRequestChecksState),
   created: Schema.Boolean.annotate({
     description: "False when the branch already had an open PR.",
   }),
@@ -590,7 +591,7 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
     watch: Schema.optionalKey(
       Schema.Literals(["checks", "merged"]).annotate({
         description:
-          "checks: wake this thread when CI finishes. merged: keep waking it on reviews and conflicts until the PR merges or closes. Omit: no watch.",
+          "checks: follow next for current CI and wake on changes. merged: keep waking it on reviews and conflicts until the PR merges or closes. Omit: no watch.",
       }),
     ),
     draft: Schema.optional(Schema.Boolean),

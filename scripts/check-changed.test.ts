@@ -22,6 +22,7 @@ import {
   DOCS_AUDITS,
   RELATED_TESTS,
   SERVER_AUDITS as SELECTED_SERVER_AUDITS,
+  changeInventory,
   comparisonBase,
   defaultConcurrency,
   gitLines,
@@ -526,6 +527,10 @@ describe("planChecks test selection", () => {
     { source: `${adapters}/acpLaunch.ts`, stems: [`${adapters}/AcpAdapterV2`] },
     { source: `${adapters}/CodexAdapterV2Launch.ts`, stems: [`${adapters}/CodexAdapterV2`] },
     { source: `${adapters}/AcpAdapterV2Launch.ts`, stems: [`${adapters}/AcpAdapterV2`] },
+    ...["adapter", "glmFlavor"].map((name) => ({
+      source: `packages/provider-acp-registry/src/server/${name}.ts`,
+      stems: [`${adapters}/AcpRegistryAdapterV2`],
+    })),
     { source: "packages/provider-acp/src/server/adapter.ts", stems: [`${adapters}/AcpAdapterV2`] },
     {
       source: "packages/provider-acp/src/server/acpPostSettle.ts",
@@ -706,6 +711,7 @@ describe("planChecks test selection", () => {
     "apps/server/src/testUtils/parallelServerTests.json",
     "apps/server/src/testUtils/parallelServerTests.ts",
     "apps/server/vite.config.ts",
+    "vite.config.ts",
     "apps/server/src/testUtils/weightedShardSequencer.ts",
     "apps/server/scripts/update-test-shard-weights.ts",
     ".github/workflows/ci.yml",
@@ -1090,6 +1096,42 @@ function launcherFixture(extraCommittedFiles: ReadonlyArray<readonly [string, st
     },
   };
 }
+
+it.each(["edit", "add", "untracked", "delete", "rename"])(
+  "checks server test membership on %s",
+  async (change) => {
+    const audit = "apps/server/src/testUtils/serverCiJobs.test.ts";
+    const file = "apps/server/src/sample.test.ts";
+    const added = "apps/server/src/other.spec.ts";
+    using project = launcherFixture([
+      [audit, ""],
+      [file, "export {};"],
+    ]);
+    const git = (...args: string[]) =>
+      NodeChildProcess.execFileSync("git", args, { cwd: project.root, env });
+    if (change === "edit") project.write(file, "export const value = 1;");
+    if (change === "add" || change === "untracked") {
+      project.write(added, "export {};");
+      if (change === "add") git("add", added);
+    }
+    if (change === "delete") git("rm", file);
+    if (change === "rename") git("mv", file, added);
+    const { files, membershipChanges } = await inFixture(changeInventory(project.root, "HEAD"));
+    const plan = await planChecks(
+      project.root,
+      files,
+      readWorkspace(),
+      4,
+      discover,
+      true,
+      membershipChanges,
+    ).pipe(Effect.provide(NodeServices.layer), Effect.runPromise);
+    const tests = vitestArgs(plan, project.root);
+    expect(tests.includes(audit)).toBe(change !== "edit");
+    if (change !== "delete") expect(tests).toContain(change === "edit" ? file : added);
+    if (change === "rename") expect(files).toEqual([added, file]);
+  },
+);
 
 it("checks changed source paths through the Windows launcher", () => {
   using project = launcherFixture();
