@@ -6101,6 +6101,14 @@ export interface WireOrchestrationV2ThreadLaunchResult {
 
 export interface WireOrchestrationV2SearchThreadsInput {
   readonly query: string;
+  readonly cursor?: {
+    readonly messages: number;
+    readonly offset: number;
+    readonly titles: boolean;
+    readonly subagents?: number;
+    readonly settledOffset?: number;
+    readonly activity?: number;
+  };
   readonly projectIds?: ReadonlyArray<string>;
   readonly limit?: number;
   readonly olderSettledBefore?: string;
@@ -6121,8 +6129,17 @@ export interface WireOrchestrationThreadSearchMatch {
 
 export interface WireOrchestrationV2SearchThreadsResult {
   readonly matches: ReadonlyArray<WireOrchestrationThreadSearchMatch>;
+  readonly nextCursor?: {
+    readonly messages: number;
+    readonly offset: number;
+    readonly titles: boolean;
+    readonly subagents?: number;
+    readonly settledOffset?: number;
+    readonly activity?: number;
+  };
   readonly threads?: ReadonlyArray<WireOrchestrationV2ThreadShell>;
   readonly snapshotSequence?: number;
+  readonly incomplete?: boolean;
 }
 
 export interface WireOrchestrationV2DispatchCommandResult {
