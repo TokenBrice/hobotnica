@@ -1052,6 +1052,77 @@ describe("cockpit core MVP components", () => {
     );
   });
 
+  it("retains the failed parallel setup output until dismissed and clears dismissal on a new setup", () => {
+    const render = (startedAt: string, status: "failed" | "done" | "skipped") => {
+      const snapshot: WireWorktreeSetupSnapshot = {
+        threadId: "thread-wt",
+        phase: "done",
+        startedAt,
+        endedAt: T1,
+        branch: "feature",
+        baseRef: "main",
+        worktreePath: "/worktree",
+        setupScript:
+          status === "skipped"
+            ? null
+            : { name: "Install", command: "vp i", terminalId: "setup-deps" },
+        stages: [
+          {
+            id: "setup-script",
+            status,
+            startedAt,
+            endedAt: T1,
+            percent: null,
+            detail: status === "failed" ? "exited with 1" : null,
+            tail: ["install error"],
+          },
+          {
+            id: "agent",
+            status: "done",
+            startedAt,
+            endedAt: T1,
+            percent: null,
+            detail: null,
+            tail: [],
+          },
+        ],
+        error: null,
+        sequence: 10,
+      };
+      act(() =>
+        root.render(
+          <WorktreeSetupStrip
+            snapshot={snapshot}
+            threadId={snapshot.threadId}
+            retryableRun={null}
+          />,
+        ),
+      );
+    };
+    render(T0, "failed");
+    expect(container.textContent).toContain("Install exited with 1");
+    expect(container.textContent).not.toContain("Worktree ready");
+    expect(container.textContent).not.toContain("Retry setup");
+    expect(container.querySelector("pre")?.textContent).toContain("install error");
+    const logs = container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(logs.textContent).toContain("setup-deps");
+    act(() => logs.click());
+    expect(container.querySelector("pre")).toBeNull();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Dismiss worktree setup notice"]')!
+        .click(),
+    );
+    render(T0, "failed");
+    expect(container.textContent).toBe("");
+    render(T1, "failed");
+    expect(container.textContent).toContain("install error");
+    render(T1, "done");
+    expect(container.textContent).toBe("");
+    render(T1, "skipped");
+    expect(container.textContent).toBe("");
+  });
+
   it("WorktreeSetupStrip awaits prepared-run.retry before subscribing with ignoreTerminalBefore", async () => {
     const order: string[] = [];
     let resolveDispatch: (() => void) | null = null;

@@ -3153,13 +3153,19 @@ it.effect(
         yield* preparationSettled(launched.threadId);
         return (yield* tracker.get(launched.threadId))?.stages.find(
           (stage) => stage.id === "setup-script",
-        )?.status;
+        );
       });
 
-      assert.equal(yield* launch("supervised", "approval-required"), "skipped");
+      assert.deepInclude(yield* launch("supervised", "approval-required"), {
+        status: "skipped",
+        detail: "Requires Full access",
+      });
       assert.equal(harness.runSetup.mock.calls.length, 0);
 
-      yield* launch("full", "full-access");
+      assert.deepInclude(yield* launch("full", "full-access"), {
+        status: "skipped",
+        detail: "No setup script",
+      });
       assert.equal(harness.runSetup.mock.calls.length, 1);
     }).pipe(Effect.provide(harness.layer));
   },
@@ -3487,14 +3493,19 @@ it.effect("reports submodule downloads as their own setup step", () =>
   }),
 );
 
-it.effect.each([0, 1])("releases an async setup before its completion with exit %s", (exitCode) =>
+it.effect.each([
+  { async: true, exitCode: 0 },
+  { async: true, exitCode: 1 },
+  { async: false, exitCode: 0 },
+  { async: false, exitCode: 1 },
+])("records setup exit $exitCode and gates release for async=$async", ({ async, exitCode }) =>
   Effect.gen(function* () {
     const completion = yield* Deferred.make<{ exitCode: number | null; durationMs: number }>();
     const harness = makeHarness({
       runSetup: () =>
         Effect.succeed({
           status: "started" as const,
-          async: true,
+          async,
           scriptId: "setup",
           scriptName: "Setup",
           scriptCommand: "vp install",
@@ -3518,20 +3529,30 @@ it.effect.each([0, 1])("releases an async setup before its completion with exit 
       yield* tracker.stream(launched.threadId).pipe(
         Stream.filter(
           (snapshot) =>
-            snapshot?.stages.some((stage) => stage.id === "agent" && stage.status === "done") ===
-            true,
+            snapshot?.stages.some((stage) =>
+              async
+                ? stage.id === "agent" && stage.status === "done"
+                : stage.id === "setup-script" && stage.status === "running",
+            ) === true,
         ),
         Stream.runHead,
       );
       const running = yield* threads.getThreadProjection(launched.threadId);
-      assert.equal(running.runs[0]?.status, "starting");
+      assert.equal(running.runs[0]?.status, async ? "starting" : "preparing");
       assert.equal((yield* tracker.get(launched.threadId))?.phase, "running");
       yield* Deferred.succeed(completion, { exitCode, durationMs: 1 });
       yield* tracker.stream(launched.threadId).pipe(
-        Stream.filter((snapshot) => snapshot?.phase === "done"),
+        Stream.filter(
+          (snapshot) => snapshot?.phase === (!async && exitCode !== 0 ? "failed" : "done"),
+        ),
         Stream.runHead,
       );
       const settled = yield* tracker.get(launched.threadId);
+      assert.deepInclude(settled?.setupScript, {
+        terminalId: "setup",
+        async,
+        completion: { exitCode, durationMs: 1 },
+      });
       assert.equal(
         settled?.stages.find((stage) => stage.id === "setup-script")?.status,
         exitCode === 0 ? "done" : "failed",
@@ -3541,8 +3562,8 @@ it.effect.each([0, 1])("releases an async setup before its completion with exit 
         { status: "skipped", detail: "none" },
       );
       assert.equal(
-        (yield* threads.getThreadProjection(launched.threadId)).runs[0]?.status,
-        "starting",
+        (yield* preparationSettled(launched.threadId)).runs[0]?.status,
+        !async && exitCode !== 0 ? "failed" : "starting",
       );
     }).pipe(Effect.provide(harness.layer));
   }),

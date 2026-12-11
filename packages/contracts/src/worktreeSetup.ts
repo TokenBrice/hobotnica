@@ -59,6 +59,13 @@ export const WorktreeSetupSnapshot = Schema.Struct({
       name: TrimmedNonEmptyString,
       command: TrimmedNonEmptyString,
       terminalId: TrimmedNonEmptyString,
+      async: Schema.optionalKey(Schema.Boolean),
+      completion: Schema.optionalKey(
+        Schema.Struct({
+          exitCode: Schema.NullOr(Schema.Int),
+          durationMs: NonNegativeInt,
+        }),
+      ),
     }),
   ),
   stages: Schema.Array(WorktreeSetupStage),

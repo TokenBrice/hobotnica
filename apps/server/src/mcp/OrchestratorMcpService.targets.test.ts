@@ -138,6 +138,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(providers),
       refreshInstance: () => Effect.succeed(providers),
+      refreshWorkspaceSnapshot: () => Effect.succeed(providers),
     });
 
   const adapterRegistryLayer = (instanceIds: ReadonlyArray<ProviderInstanceId>) =>
@@ -1614,7 +1615,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(ProjectService.ProjectService)({
             getById:
               input.getById ??
-              (() => Effect.succeedSome({ id: projectId, workspaceRoot } as never)),
+              (() => Effect.succeedSome({ id: projectId, workspaceRoot, scripts: [] } as never)),
           }),
           Layer.mock(SecretRequests.SecretRequests)({}),
         );
@@ -2406,7 +2407,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         }),
         adapterRegistryLayer([opencodeInstanceId]),
         Layer.mock(ProjectService.ProjectService)({
-          getById: () => Effect.succeedSome({ id: projectId, workspaceRoot } as never),
+          getById: () => Effect.succeedSome({ id: projectId, workspaceRoot, scripts: [] } as never),
         }),
         Layer.mock(SecretRequests.SecretRequests)({}),
       );
@@ -2644,6 +2645,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           ]),
           adapterRegistryLayer([codexInstanceId]),
           Layer.mock(ProjectService.ProjectService)({
+            workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
             getById: () =>
               Effect.succeedSome({
                 id: projectId,
@@ -2716,12 +2718,34 @@ describe("OrchestratorMcpService provider resolution", () => {
               : [],
         );
 
+      const capabilities = (input: Scene) =>
+        Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return (yield* encodeCapabilities(yield* service.capabilities(scope))).worktreeSetup;
+        }).pipe(Effect.provide(scene(input)));
+      assert.deepEqual(yield* capabilities({ scripts: [setupScript(true)] }), {
+        name: "Setup Worktree",
+        mode: "parallel",
+      });
+      assert.deepEqual(yield* capabilities({ scripts: [setupScript(false)] }), {
+        name: "Setup Worktree",
+        mode: "blocking",
+      });
+      assert.deepEqual(
+        yield* capabilities({ scripts: [setupScript(true)], runtimeMode: "approval-required" }),
+        { name: "Setup Worktree", mode: "skipped" },
+      );
+      assert.isUndefined(yield* capabilities({ scripts: [] }));
+      assert.isUndefined(
+        yield* capabilities({ scripts: [{ ...setupScript(true), stopOnSettle: true }] }),
+      );
+
       // A task: one warning for a worktree, naming whether and when the script runs.
       assert.deepEqual(yield* runTask({ scripts: [setupScript(true)] }, "worktree"), [
-        'The project setup script "Setup Worktree" is still running when this child starts. Leave install steps out of the brief; the child is told to wait for it while it runs.',
+        'The project setup script "Setup Worktree" runs in parallel with this child. Check hobotnica_worktree_status in the child for the result.',
       ]);
       assert.deepEqual(yield* runTask({ scripts: [setupScript(false)] }, "worktree"), [
-        'The project setup script "Setup Worktree" runs before this child starts. Leave install and bootstrap steps out of the brief.',
+        'The project setup script "Setup Worktree" must succeed before starting this child.',
       ]);
       assert.deepEqual(
         yield* runTask(
@@ -2729,7 +2753,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           "worktree",
         ),
         [
-          'The project setup script "Setup Worktree" does not run for this child, because this thread is below Full access. Put what it does in the brief, or ask the user.',
+          'The project setup script "Setup Worktree" is skipped for this child under this thread\'s permissions.',
         ],
       );
       assert.deepEqual(yield* runTask({ scripts: [setupScript(true)] }, "shared"), []);
@@ -2739,13 +2763,13 @@ describe("OrchestratorMcpService provider resolution", () => {
       assert.deepEqual(
         yield* runWave({ scripts: [setupScript(true)] }, ["worktree", "shared", "worktree"]),
         [
-          'The project setup script "Setup Worktree" is still running when the 2 worktree seats start. Leave install steps out of the briefs; each child is told to wait for it while it runs.',
+          'The project setup script "Setup Worktree" runs in parallel with the 2 worktree seats. Check hobotnica_worktree_status in the child for the result.',
         ],
       );
       assert.deepEqual(
         yield* runWave({ scripts: [setupScript(false)] }, ["worktree", "worktree"]),
         [
-          'The project setup script "Setup Worktree" runs before the 2 worktree seats start. Leave install and bootstrap steps out of the briefs.',
+          'The project setup script "Setup Worktree" must succeed before starting the 2 worktree seats.',
         ],
       );
       assert.deepEqual(
@@ -2755,11 +2779,11 @@ describe("OrchestratorMcpService provider resolution", () => {
           "worktree",
         ]),
         [
-          'The project setup script "Setup Worktree" does not run for the 3 worktree seats, because this thread is below Full access. Put what it does in the briefs, or ask the user.',
+          'The project setup script "Setup Worktree" is skipped for the 3 worktree seats under this thread\'s permissions.',
         ],
       );
       assert.deepEqual(yield* runWave({ scripts: [setupScript(true)] }, ["worktree"]), [
-        'The project setup script "Setup Worktree" is still running when the 1 worktree seat starts. Leave install steps out of the briefs; each child is told to wait for it while it runs.',
+        'The project setup script "Setup Worktree" runs in parallel with the 1 worktree seat. Check hobotnica_worktree_status in the child for the result.',
       ]);
       assert.deepEqual(yield* runWave({ scripts: [setupScript(true)] }, ["shared"]), []);
       assert.deepEqual(yield* runWave({ scripts: [setupScript(true)] }, ["shared", "shared"]), [
@@ -2768,7 +2792,7 @@ describe("OrchestratorMcpService provider resolution", () => {
 
       // The setup warning is last, after the checkout lines C4 ordered.
       const oneSeatWarning =
-        'The project setup script "Setup Worktree" is still running when the 1 worktree seat starts. Leave install steps out of the briefs; each child is told to wait for it while it runs.';
+        'The project setup script "Setup Worktree" runs in parallel with the 1 worktree seat. Check hobotnica_worktree_status in the child for the result.';
       assert.deepEqual(
         yield* runWave({ scripts: [setupScript(true)], busySibling: true }, [
           "shared",

@@ -7,7 +7,7 @@ import type { CockpitStoreState, SubscribeWorktreeSetupOptions } from "./types.t
 
 interface DesiredWorktreeSetup {
   readonly ignoreTerminalBefore?: string | null;
-  seenNonNull: boolean;
+  waitingForStart: boolean;
 }
 
 /** Live command-output tails and worktree-setup progress, each a keyed WS stream pool. */
@@ -73,7 +73,7 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
       onValue: (snapshot) => {
         const desired = worktreeSetups.desired.get(threadId);
         // Server's forkIn calls setupTracker.begin asynchronously; do not drop before a real snapshot arrives.
-        if (snapshot === null && desired !== undefined && !desired.seenNonNull) return;
+        if (snapshot === null && desired !== undefined && desired.waitingForStart) return;
         const isTerminal = snapshot === null || isTerminalWorktreePhase(snapshot.phase);
         if (snapshot !== null && isTerminal && desired?.ignoreTerminalBefore != null) {
           const snapshotTs = snapshot.endedAt ?? snapshot.startedAt;
@@ -84,7 +84,7 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
             return;
           }
         }
-        if (snapshot !== null && desired !== undefined) desired.seenNonNull = true;
+        if (snapshot !== null && desired !== undefined) desired.waitingForStart = false;
         set((state) => ({
           worktreeSetupByThreadId: { ...state.worktreeSetupByThreadId, [threadId]: snapshot },
         }));
@@ -94,11 +94,12 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
   });
 
   const subscribeWorktreeSetup = (threadId: string, options?: SubscribeWorktreeSetupOptions) => {
+    if (options?.existingOnly && worktreeSetups.desired.has(threadId)) return;
     worktreeSetups.want(threadId, {
       ...(options?.ignoreTerminalBefore === undefined
         ? {}
         : { ignoreTerminalBefore: options.ignoreTerminalBefore }),
-      seenNonNull: false,
+      waitingForStart: !options?.existingOnly,
     });
   };
 

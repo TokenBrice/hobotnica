@@ -69,7 +69,7 @@ const WorktreeHandoffTool = Tool.make("hobotnica_worktree_handoff", {
 
 const WorktreeStatusTool = Tool.make("hobotnica_worktree_status", {
   description:
-    "Report this thread’s worktree, branch, project root, and `startFromOrigin` default.",
+    "Report this thread’s worktree, branch, root, startFromOrigin default and setup script result. Check setupScript.status after setupActive clears.",
   // No `parameters`: Tool.make defaults to Tool.EmptyParams, which serializes
   // to a top-level `type: "object"` JSON Schema. An explicit empty
   // Schema.Struct({}) serializes to `anyOf: [object, array]`, which is not a

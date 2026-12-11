@@ -2858,9 +2858,9 @@ function buildCockpitWireGoldenFixtures() {
       toPlainJson(
         encodeWorktreeSetup({
           threadId: THREAD_ID,
-          phase: "running",
+          phase: "done",
           startedAt: T0_ISO,
-          endedAt: null,
+          endedAt: T0_ISO,
           branch: "feat/cockpit-wire-fixtures",
           baseRef: "origin/main",
           worktreePath: "/workspace/hobotnica-wt-wire",
@@ -2868,6 +2868,8 @@ function buildCockpitWireGoldenFixtures() {
             name: "Install deps",
             command: "vp i",
             terminalId: "term-setup-1",
+            async: true,
+            completion: { exitCode: 1, durationMs: 123 },
           },
           stages: [
             {
@@ -2881,11 +2883,11 @@ function buildCockpitWireGoldenFixtures() {
             },
             {
               id: "setup-script",
-              status: "running",
+              status: "failed",
               startedAt: T0_ISO,
-              endedAt: null,
-              percent: 50,
-              detail: "Running vp i",
+              endedAt: T0_ISO,
+              percent: null,
+              detail: "exited with 1",
               tail: ["Lockfile is up to date"],
             },
           ],

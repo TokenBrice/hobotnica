@@ -4,6 +4,7 @@ import {
   withWorkspaceModels,
 } from "../../provider/modelSupport.ts";
 import { resolveProjectScripts, setupProjectScript } from "@hobotnica/shared/projectScripts";
+import { projectCommandsForAgent } from "../../workspace/TaskFolders.ts";
 import { resolveRosters } from "@hobotnica/shared/rosterMatch";
 import type * as ProjectFileLoader from "../../project/ProjectFileLoader.ts";
 import * as NodePath from "@effect/platform-node/NodePath";
@@ -15,6 +16,7 @@ import {
   type OrchestratorMcpModelOption,
   type OrchestratorMcpTarget,
   type ProjectId,
+  type ProjectScript,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
   type RuntimeMode,
@@ -442,9 +444,9 @@ export const makeTargets = (
     const project = yield* projects
       .getById(projectId)
       .pipe(Effect.orElseSucceed(() => Option.none()));
-    return Option.isSome(project)
-      ? Option.getOrUndefined(yield* projectFiles.load(project.value.workspaceRoot))
-      : undefined;
+    if (Option.isNone(project)) return undefined;
+    const file = Option.getOrUndefined(yield* projectFiles.load(project.value.workspaceRoot));
+    return { project: project.value, file };
   });
 
   const rostersFor = Effect.fn("OrchestratorMcpService.rostersFor")(function* (
@@ -453,8 +455,8 @@ export const makeTargets = (
     const local = (yield* serverSettings.getSettings.pipe(
       Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
     )).teamRosters;
-    const projectFile = yield* projectFileFor(projectId);
-    return resolveRosters(local, projectFile?.teamRosters ?? []);
+    const source = yield* projectFileFor(projectId);
+    return resolveRosters(local, source?.file?.teamRosters ?? []);
   });
 
   const loadProviders = providerRegistry.getProviders;
@@ -494,18 +496,34 @@ export const makeTargets = (
     },
   );
 
+  const setupExpectation = (
+    thread: OrchestrationV2ThreadProjection["thread"],
+    scripts: readonly ProjectScript[],
+  ) => {
+    const script = setupProjectScript(scripts);
+    // A `stopOnSettle` setup script is a server: the child gets no notice for it, so neither does the caller.
+    if (script == null || script.stopOnSettle === true) return null;
+    return {
+      name: script.name,
+      mode:
+        projectCommandsForAgent(thread.linkOrigin, thread) !== "permitted"
+          ? "skipped"
+          : script.async === false
+            ? "blocking"
+            : "parallel",
+    } as const;
+  };
+
   /** Resolved as a launch would, so a warning matches the script that runs. */
-  const worktreeSetupScript = Effect.fn("OrchestratorMcpService.worktreeSetupScript")(function* (
-    projectId: ProjectId,
-  ) {
+  const worktreeSetupScript = Effect.fn("OrchestratorMcpService.worktreeSetupScript")(function* ({
+    thread,
+  }: Pick<OrchestrationV2ThreadProjection, "thread">) {
     const project = yield* projects
-      .getById(projectId)
+      .getById(thread.projectId)
       .pipe(Effect.orElseSucceed(() => Option.none()));
     const settings = yield* serverSettings.getSettings.pipe(Effect.option);
     if (Option.isNone(project) || Option.isNone(settings)) return null;
-    const script = setupProjectScript(resolveProjectScripts(settings.value, project.value));
-    // A `stopOnSettle` setup script is a server: the child gets no notice for it, so neither does the caller.
-    return script == null || script.stopOnSettle === true ? null : script;
+    return setupExpectation(thread, resolveProjectScripts(settings.value, project.value));
   });
 
   // An unreadable observation only drops the warning or the block, never the call.
@@ -772,9 +790,14 @@ export const makeTargets = (
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
     );
-    const projectFile =
+    const source =
       parent === undefined ? undefined : yield* projectFileFor(parent.thread.projectId);
+    const projectFile = source?.file;
     const projectGuidance = projectFile?.delegationGuidance ?? "";
+    const worktreeSetup =
+      parent && source
+        ? setupExpectation(parent.thread, resolveProjectScripts(settings, source.project))
+        : null;
     const inherited = parent?.thread.modelSelection;
     const now = yield* Clock.currentTimeMillis;
     // An unreadable observation never fails the listing: blocks fall back to snapshots alone.
@@ -819,6 +842,7 @@ export const makeTargets = (
     }
     return {
       parentThreadId: parent?.thread.id ?? null,
+      ...(worktreeSetup === null ? {} : { worktreeSetup }),
       rosters: (parent === undefined
         ? settings.teamRosters
         : resolveRosters(settings.teamRosters, projectFile?.teamRosters ?? [])

@@ -5951,6 +5951,11 @@ export interface WireWorktreeSetupScript {
   readonly name: string;
   readonly command: string;
   readonly terminalId: string;
+  readonly async?: boolean;
+  readonly completion?: {
+    readonly exitCode: number | null;
+    readonly durationMs: number;
+  };
 }
 
 export interface WireWorktreeSetupSnapshot {

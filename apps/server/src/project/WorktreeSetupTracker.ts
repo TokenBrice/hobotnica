@@ -20,6 +20,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
+import type { WorktreeSetupCompletion } from "./WorktreeSetupRunner.ts";
 import { clampText, nowIso } from "./trackerFormatting.ts";
 
 export class WorktreeSetupTracker extends Context.Service<
@@ -30,6 +31,8 @@ export class WorktreeSetupTracker extends Context.Service<
       readonly branch: string | null;
       readonly baseRef: string | null;
       readonly stages: ReadonlyArray<WorktreeSetupStageId>;
+      readonly worktreePath?: string | null;
+      readonly setupScript?: WorktreeSetupSnapshot["setupScript"];
       readonly fiber: Fiber.Fiber<unknown, unknown> | null;
     }) => Effect.Effect<void>;
     readonly update: (
@@ -46,6 +49,10 @@ export class WorktreeSetupTracker extends Context.Service<
       stageId: WorktreeSetupStageId,
       status: WorktreeSetupStageStatus,
       detail?: string | null,
+    ) => Effect.Effect<void>;
+    readonly scriptCompleted: (
+      threadId: ThreadId,
+      completion: WorktreeSetupCompletion,
     ) => Effect.Effect<void>;
     readonly appendTail: (
       threadId: ThreadId,
@@ -72,6 +79,8 @@ const TAIL_LINE_LIMIT = 4;
 
 const clampDetail = (detail: string | null): string | null =>
   detail === null ? null : clampText(detail, WORKTREE_SETUP_DETAIL_MAX_LENGTH);
+// A parallel install can finish well before a child asks for its outcome.
+const SCRIPT_RETENTION = "15 minutes";
 const FINISHED_RETENTION = "30 seconds";
 
 interface TrackedSetup {
@@ -153,8 +162,8 @@ export const make = Effect.gen(function* () {
         endedAt: null,
         branch: input.branch,
         baseRef: input.baseRef,
-        worktreePath: null,
-        setupScript: null,
+        worktreePath: input.worktreePath ?? null,
+        setupScript: input.setupScript ?? null,
         stages: ordered.map(emptyStage),
         error: null,
         sequence: (lastSequenceByThread.get(input.threadId) ?? -1) + 1,
@@ -215,6 +224,29 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const scriptCompleted: WorktreeSetupTracker["Service"]["scriptCompleted"] = (
+    threadId,
+    completion,
+  ) =>
+    nowIso.pipe(
+      Effect.flatMap((endedAt) =>
+        update(threadId, (snapshot) => ({
+          ...snapshot,
+          setupScript: snapshot.setupScript && { ...snapshot.setupScript, completion },
+          stages: snapshot.stages.map((stage) =>
+            stage.id !== "setup-script"
+              ? stage
+              : {
+                  ...stage,
+                  status: completion.exitCode === 0 ? "done" : "failed",
+                  detail: `exited with ${completion.exitCode ?? "no exit code"}`,
+                  endedAt,
+                },
+          ),
+        })),
+      ),
+    );
+
   const appendTail: WorktreeSetupTracker["Service"]["appendTail"] = (threadId, stageId, line) =>
     update(threadId, (snapshot) => ({
       ...snapshot,
@@ -258,7 +290,12 @@ export const make = Effect.gen(function* () {
     if (!snapshot) return null;
     yield* clearRetention(threadId);
     const fiber = yield* remove(threadId).pipe(
-      Effect.delay(FINISHED_RETENTION),
+      Effect.delay(
+        snapshot.setupScript !== null ||
+          snapshot.stages.some((stage) => stage.id === "setup-script" && stage.status === "skipped")
+          ? SCRIPT_RETENTION
+          : FINISHED_RETENTION,
+      ),
       Effect.ensuring(
         Effect.sync(() => {
           if (retentionFibers.get(threadId) === fiber) retentionFibers.delete(threadId);
@@ -339,6 +376,7 @@ export const make = Effect.gen(function* () {
     update,
     stage,
     stageStatus,
+    scriptCompleted,
     appendTail,
     finish,
     markUncancellable,

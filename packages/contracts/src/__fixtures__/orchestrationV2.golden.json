@@ -6857,16 +6857,21 @@
     "worktreeSetupEvents": [
       {
         "threadId": "thread-main-1",
-        "phase": "running",
+        "phase": "done",
         "startedAt": "2026-06-20T12:00:00.000Z",
-        "endedAt": null,
+        "endedAt": "2026-06-20T12:00:00.000Z",
         "branch": "feat/cockpit-wire-fixtures",
         "baseRef": "origin/main",
         "worktreePath": "/workspace/hobotnica-wt-wire",
         "setupScript": {
           "name": "Install deps",
           "command": "vp i",
-          "terminalId": "term-setup-1"
+          "terminalId": "term-setup-1",
+          "async": true,
+          "completion": {
+            "exitCode": 1,
+            "durationMs": 123
+          }
         },
         "stages": [
           {
@@ -6880,11 +6885,11 @@
           },
           {
             "id": "setup-script",
-            "status": "running",
+            "status": "failed",
             "startedAt": "2026-06-20T12:00:00.000Z",
-            "endedAt": null,
-            "percent": 50,
-            "detail": "Running vp i",
+            "endedAt": "2026-06-20T12:00:00.000Z",
+            "percent": null,
+            "detail": "exited with 1",
             "tail": ["Lockfile is up to date"]
           }
         ],

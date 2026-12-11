@@ -73,6 +73,8 @@ Settings that `hobotnica.json` can declare resolve in this order (first non-inhe
 | `stopOnSettle`        | Stops this action's child processes when its thread settles.                                                                                                                                                                                                             |
 | `runOnSettle`         | Runs in the thread's worktree whenever the thread settles (skipped in main checkouts).                                                                                                                                                                                   |
 
+In the worktree, agents can check `hobotnica_worktree_status`. Once `setupActive` is false, check `setupScript.status` before relying on installed dependencies. A completed script reports its exit code, duration, terminal ID and recent output. Results stay in memory for 15 minutes after preparation ends. A missing result gives no assurance that setup succeeded.
+
 Hobotnica ignores the removed `previewUrl`, `autoOpenPreview`, `verifyGates`, and `worktreeLayout` fields when it reads older project files, so the rest of the file, including its scripts, still loads (your editor's `$schema` validation may still flag them).
 
 > Note: Only the project folder's `hobotnica.json` (or fallback `t3.json`) is read; config files in nested repositories are ignored.

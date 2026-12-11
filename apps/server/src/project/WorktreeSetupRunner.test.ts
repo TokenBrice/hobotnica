@@ -145,14 +145,6 @@ describe("WorktreeSetupRunner", () => {
             async: false,
           };
 
-          yield* tracker.begin({
-            threadId,
-            branch: "feat/test",
-            baseRef: "main",
-            stages: ["setup-script"],
-            fiber: null,
-          });
-
           const observedStreamFiber = yield* tracker.stream(threadId).pipe(
             Stream.filter((snapshot) => snapshot?.stages[0]?.tail.includes("line-two") === true),
             Stream.runHead,
@@ -169,10 +161,11 @@ describe("WorktreeSetupRunner", () => {
               scripts: [setupScript],
             },
             observeCompletion: {
+              standalone: true,
               onOutputLine: (line) =>
                 Effect.sync(() => {
                   lines.push(line);
-                }).pipe(Effect.andThen(tracker.appendTail(threadId, "setup-script", line))),
+                }),
             },
           });
 
@@ -202,6 +195,9 @@ describe("WorktreeSetupRunner", () => {
           const streamedSnapshot = yield* Fiber.join(observedStreamFiber);
           assert.equal(streamedSnapshot._tag, "Some");
           const snapshot = yield* tracker.get(threadId);
+          assert.equal(snapshot?.phase, "done");
+          assert.deepEqual(snapshot?.setupScript?.completion, completion);
+          assert.equal(snapshot?.setupScript?.terminalId, result.terminalId);
           assert.include(snapshot?.stages[0]?.tail ?? [], "line-one");
           assert.include(snapshot?.stages[0]?.tail ?? [], "line-two");
         }).pipe(

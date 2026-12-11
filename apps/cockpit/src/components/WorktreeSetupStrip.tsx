@@ -60,19 +60,26 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
     readonly expanded: boolean;
   } | null>(null);
 
+  const scriptStage = snapshot.stages.find((stage) => stage.id === "setup-script");
+  const scriptFailed = scriptStage?.status === "failed";
   const isRunning = snapshot.phase === "running";
-  const isFailed = snapshot.phase === "failed";
-  const canDismiss =
-    (snapshot.phase === "failed" || snapshot.phase === "cancelled") && retryableRun === null;
-  const dismissKey = `${threadId}:${snapshot.startedAt}:${snapshot.endedAt ?? ""}:${retryableRun?.id ?? ""}`;
+  const canCancel =
+    isRunning &&
+    snapshot.stages.some((stage) => stage.id === "agent" && stage.status === "pending");
+  const isFailed = snapshot.phase === "failed" || scriptFailed;
+  const canRetry = !isRunning && snapshot.phase !== "done" && retryableRun !== null;
+  const canDismiss = !isRunning && !canRetry;
+  const dismissKey = `${threadId}:${snapshot.startedAt}:${snapshot.endedAt ?? ""}:${snapshot.sequence}`;
 
-  if (snapshot.phase === "done" || (canDismiss && dismissedKey === dismissKey)) return null;
+  if ((snapshot.phase === "done" && !scriptFailed) || (canDismiss && dismissedKey === dismissKey))
+    return null;
 
   const activeStage =
-    snapshot.stages.find((stage) => stage.status === "running") ??
     snapshot.stages.find((stage) => stage.status === "failed") ??
+    snapshot.stages.find((stage) => stage.status === "running") ??
     snapshot.stages.at(-1) ??
     null;
+  const script = activeStage?.id === "setup-script" ? snapshot.setupScript : null;
   const tailLines = activeStage ? activeStage.tail.slice(-8) : [];
   const logsKey = `${threadId}:${snapshot.startedAt}:${snapshot.phase}`;
   const logsExpanded =
@@ -127,7 +134,9 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
               <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--status-working)]" />
             )}
             <span className="font-medium text-[var(--ink-primary)]">
-              {PHASE_LABELS[snapshot.phase]}
+              {snapshot.phase === "done" && scriptFailed
+                ? "Setup script failed"
+                : PHASE_LABELS[snapshot.phase]}
             </span>
             {snapshot.branch ? (
               <span className="truncate rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
@@ -142,7 +151,7 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
           </div>
 
           <div className="flex items-center gap-1.5">
-            {isRunning ? (
+            {canCancel ? (
               <button
                 type="button"
                 disabled={busy}
@@ -152,7 +161,7 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
                 <Square className="h-3 w-3" aria-hidden="true" />
                 Cancel
               </button>
-            ) : retryableRun ? (
+            ) : canRetry ? (
               <button
                 type="button"
                 disabled={busy}
@@ -206,6 +215,12 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
           ))}
         </div>
 
+        {script && activeStage?.detail ? (
+          <p className="break-words font-mono text-2xs text-[var(--ink-secondary)]">
+            {script.name} {activeStage.detail}
+          </p>
+        ) : null}
+
         {snapshot.error ? (
           <p className="rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-2.5 py-1.5 font-mono text-2xs text-[var(--status-failed)]">
             {snapshot.error}
@@ -221,7 +236,7 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
           </p>
         ) : null}
 
-        {tailLines.length > 0 ? (
+        {script || tailLines.length > 0 ? (
           <div className="space-y-1.5">
             <button
               type="button"
@@ -235,12 +250,14 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
                 <ChevronRight className="h-3 w-3" aria-hidden="true" />
               )}
               <span>
-                Logs ({tailLines.length} {tailLines.length === 1 ? "line" : "lines"})
+                {script
+                  ? `Terminal output · ${script.terminalId}`
+                  : `Logs (${tailLines.length} ${tailLines.length === 1 ? "line" : "lines"})`}
               </span>
             </button>
             {logsExpanded ? (
               <pre className="max-h-24 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs leading-snug text-[var(--ink-secondary)]">
-                {tailLines.join("\n")}
+                {tailLines.join("\n") || "No output captured."}
               </pre>
             ) : null}
           </div>

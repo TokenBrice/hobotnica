@@ -1,4 +1,4 @@
-import { Suspense, useLayoutEffect, type ReactNode, type RefObject } from "react";
+import { Suspense, useEffect, useLayoutEffect, type ReactNode, type RefObject } from "react";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { Composer, type ComposerProps } from "./Composer.tsx";
@@ -39,7 +39,19 @@ export function StreamColumn({
   composer,
   ...timeline
 }: StreamColumnProps) {
-  const worktreeSetup = useCockpitStore((state) => state.worktreeSetupByThreadId[threadId]);
+  const snapshot = useCockpitStore((state) => state.worktreeSetupByThreadId[threadId]);
+  const worktreePath = useCockpitStore(
+    (state) => state.activeThread.projection?.thread.worktreePath,
+  );
+  const worktreeSetup =
+    snapshot?.worktreePath && worktreePath && snapshot.worktreePath !== worktreePath
+      ? null
+      : snapshot;
+  const subscribeWorktreeSetup = useCockpitStore((state) => state.subscribeWorktreeSetup);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- subscribe to the setup stream when opening an already running worktree
+  useEffect(() => {
+    if (worktreePath) subscribeWorktreeSetup(threadId, { existingOnly: true });
+  }, [subscribeWorktreeSetup, threadId, worktreePath]);
   const retryableRun = useCockpitStore(
     (state) =>
       state.activeThread.projection?.runs.find(

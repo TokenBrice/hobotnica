@@ -17,7 +17,6 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -27,6 +26,7 @@ import * as Schema from "effect/Schema";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectService from "./ProjectService.ts";
+import * as WorktreeSetupTracker from "./WorktreeSetupTracker.ts";
 
 export interface WorktreeSetupRunnerResultNoScript {
   readonly status: "no-script";
@@ -69,6 +69,8 @@ export interface WorktreeSetupRunnerInput {
     readonly scripts: ReadonlyArray<ProjectScript>;
   };
   readonly observeCompletion?: {
+    /** Handoff and restore have no launch preparation to publish their setup progress. */
+    readonly standalone?: boolean;
     readonly onOutputLine?: (line: string) => Effect.Effect<void>;
   };
 }
@@ -242,6 +244,7 @@ interface ActiveScriptHandle {
 
 const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
+  const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const threads = yield* ProjectionStore.ProjectionStoreV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const random = yield* SecureRandom.SecureRandom;
@@ -311,8 +314,9 @@ const make = Effect.gen(function* () {
       ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
       ...(input.projectCwd === undefined ? {} : { projectCwd: input.projectCwd }),
     };
+    const threadId = ThreadId.make(input.threadId);
     const thread = yield* threads
-      .getThreadShell(ThreadId.make(input.threadId))
+      .getThreadShell(threadId)
       .pipe(
         Effect.mapError(
           (cause) =>
@@ -403,6 +407,7 @@ const make = Effect.gen(function* () {
         new WorktreeSetupOperationError({ ...errorContext, operation: "spawn", cause }),
     });
 
+    const standalone = trigger === "setup" && input.observeCompletion?.standalone === true;
     const onOutputLine = input.observeCompletion?.onOutputLine;
     const shouldStopOnSettle = trigger === "setup" && script.stopOnSettle === true;
     const stdoutDecoder = new TextDecoder("utf-8", { fatal: false });
@@ -417,7 +422,7 @@ const make = Effect.gen(function* () {
     let stopPromise: Promise<void> | undefined;
 
     const offerText = (stream: OutputStream, text: string) => {
-      if (text.length > 0 && onOutputLine !== undefined) {
+      if (text.length > 0 && (standalone || onOutputLine !== undefined)) {
         Queue.offerUnsafe(chunkQueue, { stream, text });
       }
     };
@@ -531,13 +536,29 @@ const make = Effect.gen(function* () {
       finalizeExit(exitCodeCaptured);
     });
 
+    if (standalone) {
+      yield* tracker.begin({
+        threadId,
+        worktreePath: input.worktreePath,
+        branch: thread?.worktreePath === input.worktreePath ? thread.branch : null,
+        baseRef: null,
+        stages: ["setup-script"],
+        fiber: null,
+        setupScript: {
+          name: script.name,
+          command: script.command,
+          terminalId: runId,
+          async: script.async !== false,
+        },
+      });
+      yield* tracker.stageStatus(threadId, "setup-script", "running");
+    }
     yield* Effect.gen(function* () {
       const partial = {
         stdout: { text: "", clipped: false },
         stderr: { text: "", clipped: false },
       };
       const emitLine = (rawLine: string, clipped: boolean) => {
-        if (onOutputLine === undefined) return Effect.void;
         let text = stripAnsiControl(rawLine);
         if (clipped) {
           // A clipped prefix may land inside a quoted value or token containing spaces.
@@ -549,10 +570,12 @@ const make = Effect.gen(function* () {
           }
           text = text.replace(/^\S*/u, "");
         }
-        const cleaned = redactProviderFailureText(text);
-        return cleaned.length === 0
-          ? Effect.void
-          : onOutputLine(clampLine(cleaned)).pipe(Effect.ignore);
+        const cleaned = clampLine(redactProviderFailureText(text));
+        if (cleaned.length === 0) return Effect.void;
+        const notify = onOutputLine?.(cleaned) ?? Effect.void;
+        return standalone
+          ? tracker.appendTail(threadId, "setup-script", cleaned).pipe(Effect.andThen(notify))
+          : notify;
       };
       while (true) {
         const next = yield* Effect.result(Queue.take(chunkQueue));
@@ -573,15 +596,15 @@ const make = Effect.gen(function* () {
       for (const { text, clipped } of Object.values(partial)) {
         if (text.length > 0) yield* emitLine(text, clipped);
       }
-      yield* Deferred.done(
-        done,
-        Exit.succeed(
-          exitResult ?? {
-            exitCode: exitCodeCaptured,
-            durationMs: Math.max(0, clock.currentTimeMillisUnsafe() - startedAtMs),
-          },
-        ),
-      );
+      const completion = exitResult ?? {
+        exitCode: exitCodeCaptured,
+        durationMs: Math.max(0, clock.currentTimeMillisUnsafe() - startedAtMs),
+      };
+      if (standalone) {
+        yield* tracker.scriptCompleted(threadId, completion);
+        yield* tracker.finish(threadId, "done");
+      }
+      yield* Deferred.succeed(done, completion);
     }).pipe(Effect.forkIn(serviceScope));
 
     const completion = input.observeCompletion
@@ -614,4 +637,6 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(WorktreeSetupRunner, make);
+export const layer = Layer.effect(WorktreeSetupRunner, make).pipe(
+  Layer.provide(WorktreeSetupTracker.layer),
+);
