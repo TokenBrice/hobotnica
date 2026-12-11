@@ -144,7 +144,7 @@ it.effect.each(["sqlite"] as const)(
         id: TurnItemId.make("item:history"),
         threadId,
         runId: oldRunId,
-        nodeId: null,
+        nodeId: NodeId.make("node:history"),
         providerThreadId: null,
         providerTurnId: null,
         nativeItemRef: null,
@@ -266,6 +266,12 @@ it.effect.each(["sqlite"] as const)(
       assert.deepEqual(yield* store.getTurnStartHistory(threadId, []), []);
       const resultId = TurnItemId.make("interrupt-result");
       assert.isTrue(yield* store.hasUnpairedRunInterruptRequest(threadId, item.id, resultId));
+      assert.isTrue(
+        yield* store.hasUnpairedRunInterruptRequest(threadId, item.id, resultId, item.nodeId),
+      );
+      assert.isFalse(
+        yield* store.hasUnpairedRunInterruptRequest(threadId, item.id, resultId, run.rootNodeId!),
+      );
       assert.isFalse(yield* store.hasUnpairedRunInterruptRequest(threadId, resultId, item.id));
       assert.isFalse(
         yield* store.hasUnpairedRunInterruptRequest(

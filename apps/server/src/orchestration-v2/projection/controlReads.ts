@@ -129,11 +129,12 @@ export const makeControlReads = (ctx: Deps) => {
 
   const hasUnpairedRunInterruptRequest: ProjectionStoreV2Shape["hasUnpairedRunInterruptRequest"] =
     Effect.fn("ProjectionStore.hasUnpairedRunInterruptRequest")(
-      function* (threadId, requestId, resultId) {
+      function* (threadId, requestId, resultId, nodeId) {
         const rows = yield* sql<{ pending: number }>`
         SELECT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_turn_items
           WHERE thread_id = ${threadId} AND turn_item_id = ${requestId}
+            ${nodeId === undefined ? sql`` : sql`AND node_id = ${nodeId}`}
         ) AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_turn_items
           WHERE thread_id = ${threadId} AND turn_item_id = ${resultId}

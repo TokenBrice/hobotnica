@@ -93,6 +93,7 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly providerThreadId: ProviderThreadId;
     readonly providerTurnId: ProviderTurnId;
     readonly interruptedAttemptId: RunAttemptId;
+    readonly requestRuntimeRestart?: boolean;
   }) => Effect.Effect<void, ProviderTurnControlError>;
 }
 
@@ -219,6 +220,7 @@ export const layer: Layer.Layer<
           Effect.map(
             ({ providerTurn, attempt }) =>
               providerTurn?.status !== "running" &&
+              providerTurn?.status !== "pending" &&
               attempt?.status !== "running" &&
               (!requireRecords || (providerTurn !== undefined && attempt !== undefined)),
           ),
@@ -352,6 +354,21 @@ export const layer: Layer.Layer<
       interruptAndAwaitTerminal: Effect.fn("ProviderTurnControlService.interruptAndAwaitTerminal")(
         function* (input) {
           const loaded = yield* load({ ...input, operation: "restart" });
+          if (
+            loaded.providerTurn.runAttemptId !== input.interruptedAttemptId ||
+            (input.requestRuntimeRestart &&
+              (loaded.providerTurn.status === "running" ||
+                loaded.providerTurn.status === "pending") &&
+              Option.isNone(loaded.session))
+          ) {
+            return yield* new ProviderTurnControlError({
+              threadId: input.threadId,
+              operation: "restart",
+              providerTurnId: input.providerTurnId,
+              unresponsive: true,
+              cause: "The original provider turn could not be confirmed stopped.",
+            });
+          }
           if (Option.isNone(loaded.session)) {
             // Without a live adapter, no terminal event can arrive; proceed to detach/start without polling.
             if (loaded.providerTurn.status === "running") {
@@ -371,6 +388,7 @@ export const layer: Layer.Layer<
             .interruptTurn({
               providerThread: loaded.providerThread,
               providerTurnId: loaded.providerTurn.id,
+              ...(input.requestRuntimeRestart ? { requestRuntimeRestart: true } : {}),
             })
             .pipe(
               Effect.catchTags({

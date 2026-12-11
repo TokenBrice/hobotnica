@@ -224,7 +224,7 @@ function layerSessions(
   );
 }
 
-it.effect.each(["terminal event", "timeout"] as const)(
+it.effect.each(["terminal event", "timeout", "Stop timeout"] as const)(
   "interrupts only the exact historical session and waits for a %s without polling",
   (outcome) =>
     Effect.gen(function* () {
@@ -359,6 +359,7 @@ it.effect.each(["terminal event", "timeout"] as const)(
           threadId,
           providerSessionId: oldSessionId,
           replacementProviderSessionId: replacementSessionId,
+          requestRuntimeRestart: outcome === "Stop timeout",
           providerThreadId,
           providerTurnId,
           interruptedAttemptId: attemptId,
@@ -368,7 +369,7 @@ it.effect.each(["terminal event", "timeout"] as const)(
       assert.equal(yield* Deferred.await(subscription), 10);
       yield* TestClock.adjust("1 second");
       assert.equal(yield* Ref.get(controlReads), 2);
-      if (outcome === "timeout") {
+      if (outcome !== "terminal event") {
         yield* TestClock.adjust("1 second");
         const result = yield* Fiber.join(waiting);
         assert.isTrue(Result.isFailure(result) && result.failure.unresponsive === true);

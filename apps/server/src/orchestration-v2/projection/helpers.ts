@@ -641,6 +641,7 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     requestId: TurnItemId,
     resultId: TurnItemId,
+    nodeId?: NodeId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   /** Statuses of the given subagents, without their prompt and result bodies. */
   readonly getSubagentStatuses: (

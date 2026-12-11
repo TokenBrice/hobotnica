@@ -14,6 +14,7 @@ import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlError from "effect/sql/SqlError";
 
 import {
@@ -142,6 +143,7 @@ export const layerExecutor: Layer.Layer<
 > = Layer.effect(
   OrchestrationEffectExecutorV2,
   Effect.gen(function* () {
+    const scope = yield* Effect.scope;
     const runFinalization = yield* RunFinalizationService.RunFinalizationService;
     const resourceCleanup = yield* ResourceCleanupService.ResourceCleanupService;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -193,6 +195,112 @@ export const layerExecutor: Layer.Layer<
             ),
         ),
       );
+    const interruptRestart = Effect.fn("OrchestrationEffectExecutorV2.interruptRestart")(
+      function* (
+        effect: EffectOutbox.OrchestrationEffectV2,
+        request: Extract<
+          EffectOutbox.OrchestrationEffectRequestV2,
+          { type: "provider-turn.interrupt" }
+        >,
+      ) {
+        const restart = request.restart;
+        if (restart === undefined) return;
+        const target = {
+          threadId: effect.threadId,
+          providerThreadId: request.providerThreadId,
+          providerTurnId: request.providerTurnId,
+        };
+        const settle = threads.dispatch({
+          ...target,
+          type: "thread.background-work.settle",
+          commandId: CommandId.make(`${effect.id}:background-work-settled`),
+        });
+        const run = yield* projectionStore.getRun(effect.threadId, restart.runId);
+        if (run?.status !== "starting" || run.activeAttemptId !== restart.attemptId) return;
+        const stopped = yield* providerTurnControl
+          .interruptAndAwaitTerminal({
+            ...target,
+            providerSessionId: request.providerSessionId,
+            interruptedAttemptId: restart.interruptedAttemptId,
+            ...(restart.replacementProviderSessionId === undefined
+              ? {}
+              : {
+                  replacementProviderSessionId: restart.replacementProviderSessionId,
+                }),
+            requestRuntimeRestart: true,
+          })
+          .pipe(Effect.result);
+        if (stopped._tag === "Success") {
+          yield* settle;
+          return;
+        }
+        const flagged = yield* threads.dispatch({
+          ...target,
+          type: "thread.interrupt.unresponsive",
+          commandId: CommandId.make(`${effect.id}:unresponsive`),
+        });
+        if (flagged.storedEvents.length === 0 && !flagged.replayed) return;
+        // Superseded turns no longer finalize their run. Watch for a late acknowledgement
+        // without blocking this thread's outbox, including Force stop and queued work.
+        const current = yield* projectionStore.getProviderControlContext(effect.threadId, target);
+        if (
+          current.providerTurn === undefined ||
+          current.providerTurn.runAttemptId !== restart.interruptedAttemptId
+        )
+          return;
+        if (
+          current.providerTurn.status !== "running" &&
+          current.providerTurn.status !== "pending"
+        ) {
+          yield* settle;
+          return;
+        }
+        yield* threads
+          .streamStoredEventsFrom({
+            threadId: effect.threadId,
+            afterSequence: flagged.sequence,
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                (event.type === "provider-turn.updated" &&
+                  event.payload.id === target.providerTurnId &&
+                  event.payload.status !== "running" &&
+                  event.payload.status !== "pending") ||
+                (event.type === "run.updated" &&
+                  event.payload.id === restart.runId &&
+                  (event.payload.activeAttemptId !== restart.attemptId ||
+                    event.payload.status !== "starting")),
+            ),
+            Stream.runHead,
+            Effect.flatMap((next) =>
+              Option.isSome(next) && next.value.event.type === "provider-turn.updated"
+                ? settle
+                : Effect.void,
+            ),
+            Effect.catchCauseIf(
+              (cause) => !Cause.hasInterruptsOnly(cause),
+              (cause) =>
+                Effect.logWarning("Failed to settle late restart Stop", {
+                  cause,
+                  ...target,
+                }),
+            ),
+            Effect.forkIn(scope),
+          );
+      },
+      (execution, effect) =>
+        execution.pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestrationEffectExecutionError({
+                effectId: effect.id,
+                effectType: effect.request.type,
+                cause,
+              }),
+          ),
+        ),
+    );
     return OrchestrationEffectExecutorV2.of({
       onExhausted: Effect.fn("OrchestrationEffectExecutorV2.onExhausted")(function* (effect) {
         if (effect.request.type !== "wave.member.launch") return;
@@ -362,6 +470,7 @@ export const layerExecutor: Layer.Layer<
             );
           case "provider-turn.interrupt": {
             const request = effect.request;
+            if (request.restart !== undefined) return interruptRestart(effect, request);
             return providerTurnControl
               .interrupt({
                 threadId: effect.threadId,

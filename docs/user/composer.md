@@ -12,6 +12,8 @@ Queued messages appear in the **Queue Tray** above the composer so you can inspe
 
 If you stop an active run or the server restarts, queued messages pause in order until you resume or send a new message.
 
+If a steer is restarting a turn, **Stop** cancels the restart and asks the original provider to stop, even if you selected a different model. The run stays active until the provider confirms the turn ended. If the provider stops responding, you can use **Force stop**.
+
 ## Model picker and options
 
 Open the Model Picker from the composer toolbar or press `Alt+M`:

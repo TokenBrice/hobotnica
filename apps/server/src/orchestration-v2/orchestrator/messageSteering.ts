@@ -31,7 +31,7 @@ import { makeRootRunScope } from "../RunScope.ts";
 import { pendingRootNode, pendingRunAttempt } from "./runStart.ts";
 import { isNativeMaintenanceCommand } from "../CommandPolicy.ts";
 import { notificationTurnItem } from "@hobotnica/provider-core/server/notification";
-import type { PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
+import { restartEffectId, type PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "../DispatchModeLimit.ts";
 import {
   OrchestratorCommandRejectedError,
@@ -888,7 +888,7 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
     yield* Ref.update(input.effects, (existing) => [
       ...existing,
       {
-        id: `effect:${input.command.commandId}:provider-turn.restart:${providerTurn.id}`,
+        id: restartEffectId(nextAttemptId),
         commandId: input.command.commandId,
         threadId: input.command.threadId,
         request: {

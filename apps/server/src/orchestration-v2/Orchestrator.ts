@@ -131,7 +131,7 @@ import { acquireOrchestratorServices, type ReceiptDispatch } from "./orchestrato
 import { makeOrchestratorCore } from "./orchestrator/core.ts";
 import { makeCompletionDelivery } from "./orchestrator/completionDelivery.ts";
 import { makeQueuedRuns } from "./orchestrator/queuedRuns.ts";
-import { makeRunControl } from "./orchestrator/runControl.ts";
+import { makeRunControl, type RunControl } from "./orchestrator/runControl.ts";
 import { makeMessageDispatch } from "./orchestrator/messageDispatch.ts";
 import { makeThreadCommands } from "./orchestrator/threadCommands.ts";
 import { makeDelegatedTasks } from "./orchestrator/delegatedTasks.ts";
@@ -156,6 +156,7 @@ type WaveLookup = {
 };
 
 export interface OrchestratorV2Shape {
+  readonly getStoppingRestart: RunControl["getStoppingRestart"];
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly resumeQueuedRun: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
@@ -1335,6 +1336,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
           command.type === "thread.interrupt.unresponsive" ||
+          // A repeated Stop can find the restart already cancelled and its interrupt still pending.
+          (command.type === "run.interrupt" && planned.cancelUnsettledEffects !== undefined) ||
           command.type === "thread.stop" ||
           command.type === "subagent.stop" ||
           command.type === "wave.stop" ||
@@ -2470,6 +2473,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   return OrchestratorV2.of({
+    getStoppingRestart: runControlContext.getStoppingRestart,
     resumeQueuedRun,
     resumeQueuedRuns,
     recoverDelegatedTasks,
