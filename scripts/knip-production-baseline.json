@@ -2,7 +2,6 @@
   "binaries": [],
   "dependencies": [],
   "exports": [
-    "apps/cockpit/src/App.tsx:buildMessageDispatch",
     "apps/cockpit/src/components/AddProjectModal.tsx:deriveNewProjectSlug",
     "apps/cockpit/src/components/AddProjectModal.tsx:detectAddProjectInput",
     "apps/cockpit/src/components/AgentPortrait.tsx:PORTRAIT_MOOD_DWELL_MS",
@@ -34,7 +33,6 @@
     "apps/cockpit/src/state/elapsedTimer.ts:formatQuietDuration",
     "apps/cockpit/src/state/elapsedTimer.ts:getActiveElapsedTimerCount",
     "apps/cockpit/src/state/fleetReducer.ts:countAgentOperatorPendingActions",
-    "apps/cockpit/src/state/fleetReducer.ts:doesFleetAgentNeedAttention",
     "apps/cockpit/src/state/fleetReducer.ts:extractDelegatedTaskIds",
     "apps/cockpit/src/state/fleetReducer.ts:selectPausedTaskParentThreadIds",
     "apps/cockpit/src/state/gitHobotnicaDraft.ts:MAX_GITHOBOTNICA_DRAFT_BYTES",
@@ -48,7 +46,6 @@
     "apps/cockpit/src/state/projectFaviconCache.ts:resetProjectFaviconCache",
     "apps/cockpit/src/state/providerOptions.ts:BUILTIN_SLASH_COMMANDS",
     "apps/cockpit/src/state/providerOptions.ts:evaluateQuotaWindow",
-    "apps/cockpit/src/state/providerOptions.ts:summarizeProviderQuota",
     "apps/cockpit/src/state/serverConfigReducer.ts:applyProviderStatusDeltas",
     "apps/cockpit/src/state/shellReducer.ts:olderSettledScopeKey",
     "apps/cockpit/src/state/themeSync.ts:resetThemeSyncForTest",

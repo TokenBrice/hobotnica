@@ -558,7 +558,10 @@ const make = Effect.gen(function* () {
         stdout: { text: "", clipped: false },
         stderr: { text: "", clipped: false },
       };
-      const emitLine = (rawLine: string, clipped: boolean) => {
+      const emitLine = Effect.fn("WorktreeSetupRunner.emitLine")((
+        rawLine: string,
+        clipped: boolean,
+      ) => {
         let text = stripAnsiControl(rawLine);
         if (clipped) {
           // A clipped prefix may land inside a quoted value or token containing spaces.
@@ -576,7 +579,7 @@ const make = Effect.gen(function* () {
         return standalone
           ? tracker.appendTail(threadId, "setup-script", cleaned).pipe(Effect.andThen(notify))
           : notify;
-      };
+      });
       while (true) {
         const next = yield* Effect.result(Queue.take(chunkQueue));
         if (Result.isFailure(next)) break;
