@@ -1,3 +1,4 @@
+import { reviewFleetAgent } from "../state/attentionInbox.ts";
 import type {
   WireDelegatedStructuredResult,
   WireOrchestrationV2NativeChildStep,
@@ -439,7 +440,6 @@ function LiveChildInspectorBody({
     (state) => state.expandInspectedChildDeferredWork,
   );
   const togglePinForCompare = useCockpitStore((state) => state.togglePinForCompare);
-  const requestFocusNeedsYou = useCockpitStore((state) => state.requestFocusNeedsYou);
   const setInspectorSteerDraft = useCockpitStore((state) => state.setInspectorSteerDraft);
   const setHalfTileMode = useCockpitStore((state) => state.setHalfTileMode);
   const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
@@ -1500,9 +1500,15 @@ function LiveChildInspectorBody({
                 </span>
                 <button
                   type="button"
-                  onClick={() =>
-                    requestFocusNeedsYou({ childKey: target.key, requestId: firstPendingRequestId })
-                  }
+                  onClick={() => {
+                    const state = useCockpitStore.getState();
+                    if (matchedEntry) reviewFleetAgent(state, matchedEntry, firstPendingRequestId);
+                    else
+                      state.jumpToAttention(target.owningThreadId, {
+                        childKey: target.key,
+                        requestId: firstPendingRequestId,
+                      });
+                  }}
                   className="shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-needs-you)] px-2.5 py-1 text-2xs font-semibold text-[var(--status-needs-you-foreground)] hover:opacity-90"
                 >
                   Review in Needs You

@@ -27,11 +27,8 @@ import type { FleetAgentEntry, FleetWaveGroup } from "../state/fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { resolveProviderIdentityKey } from "../state/providerOptions.ts";
-import { selectChildPendingOperatorActionsForRoot } from "../state/shellReducer.ts";
-import {
-  formatCompactModelEffort,
-  resolveFirstOperatorPendingRequestId,
-} from "../state/subagentDetails.ts";
+import { reviewFleetAgent } from "../state/attentionInbox.ts";
+import { formatCompactModelEffort } from "../state/subagentDetails.ts";
 import {
   deriveAgentPortraitMood,
   describeAgentStatus,
@@ -50,7 +47,6 @@ import {
   type RosterDraft,
   type RosterSourceAgent,
 } from "../state/teamRosters.ts";
-import { selectPendingOperatorActions } from "../state/threadSync.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { AgentRow, AgentRowPortrait, resolveAgentCompletedAtMs } from "./AgentRow.tsx";
 import { resolveDynamicToolDisplayLabel } from "./dynamicToolDisplay.ts";
@@ -309,7 +305,7 @@ const SubagentChildRow = memo(function SubagentChildRow({
   readonly isInspected: boolean;
   readonly waveStart: number;
   readonly onInspect: (agent: FleetAgentEntry) => void;
-  readonly onReview: (agent: FleetAgentEntry, requestId: string | null) => void;
+  readonly onReview: (agent: FleetAgentEntry) => void;
 }) {
   const status = describeAgentStatus(
     agent,
@@ -440,9 +436,7 @@ const SubagentChildRow = memo(function SubagentChildRow({
           ) : needsReview ? (
             <button
               type="button"
-              onClick={() =>
-                onReview(agent, resolveFirstOperatorPendingRequestId(agent, threadsById))
-              }
+              onClick={() => onReview(agent)}
               aria-label={`Review ${agent.title}`}
               className="wave-review ml-auto"
             >
@@ -659,23 +653,9 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
     });
   }, []);
 
-  const handleReview = useCallback(
-    (agent: FleetAgentEntry, requestId: string | null) => {
-      const { activeThread, shell, requestFocusNeedsYou } = useCockpitStore.getState();
-      const hasLiveTrayCards =
-        selectPendingOperatorActions(
-          activeThread.threadId === threadId ? activeThread.projection : null,
-        ).length > 0 || selectChildPendingOperatorActionsForRoot(shell, threadId).length > 0;
-      if (hasLiveTrayCards || (!shell.synchronized && requestId !== null)) {
-        requestFocusNeedsYou(
-          agent.pause ? { pausedSubagentId: agent.subagentId } : { childKey: agent.key, requestId },
-        );
-        return;
-      }
-      handleInspect(agent);
-    },
-    [threadId, handleInspect],
-  );
+  const handleReview = useCallback((agent: FleetAgentEntry) => {
+    reviewFleetAgent(useCockpitStore.getState(), agent);
+  }, []);
 
   const handleCompareWave = () => {
     openCompareWithKeys(
@@ -746,12 +726,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
             <button
               type="button"
               className="wave-review"
-              onClick={() =>
-                handleReview(
-                  firstAttentionAgent,
-                  resolveFirstOperatorPendingRequestId(firstAttentionAgent, threadsById),
-                )
-              }
+              onClick={() => handleReview(firstAttentionAgent)}
             >
               <AlertTriangle className="size-3" /> Review
             </button>

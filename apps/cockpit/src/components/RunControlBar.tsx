@@ -18,7 +18,7 @@ import {
   type FleetAgentEntry,
   type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
-import { resolveFirstOperatorPendingRequestId } from "../state/subagentDetails.ts";
+import { reviewFleetAgent } from "../state/attentionInbox.ts";
 import { describeAgentStatus } from "../state/subagentFormat.ts";
 import { selectVisibleStickyTodoPlan, type StickyTodoPlan } from "../state/threadSync.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
@@ -147,7 +147,6 @@ export const RunControlBar = memo(function RunControlBar({
   const setRunControlBarExpanded = useCockpitStore((state) => state.setRunControlBarExpanded);
   const dismissCompletedPlan = useCockpitStore((state) => state.dismissCompletedPlan);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
-  const requestFocusNeedsYou = useCockpitStore((state) => state.requestFocusNeedsYou);
 
   const sectionRef = useRef<HTMLElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -296,10 +295,7 @@ export const RunControlBar = memo(function RunControlBar({
   };
 
   const handleReviewAgent = (agent: FleetAgentEntry) => {
-    requestFocusNeedsYou({
-      childKey: agent.key,
-      requestId: resolveFirstOperatorPendingRequestId(agent, threadsById),
-    });
+    reviewFleetAgent(useCockpitStore.getState(), agent);
     setRunControlBarExpanded(threadId, false);
   };
 

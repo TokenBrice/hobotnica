@@ -1,6 +1,6 @@
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 
-import type { FocusNeedsYouInput } from "./cockpitStore.ts";
+import type { CockpitStoreState, FocusNeedsYouInput } from "./cockpitStore.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
 import { findChildAttentionOwner, isLiveShellThread, type ShellState } from "./shellReducer.ts";
 
@@ -101,9 +101,10 @@ export function resolveThreadAttention(
   );
 }
 
-export function resolveFleetAttention(
+function resolveFleetAttention(
   shell: ShellState,
   agent: FleetAgentEntry,
+  fallbackId?: string | null,
 ): Pick<AttentionInboxRow, "destination" | "focus"> {
   const rows = deriveAttentionInbox(shell);
   const destination = agent.owningThreadId;
@@ -117,7 +118,7 @@ export function resolveFleetAttention(
 
   const pending = agent.operatorPendingActions[0];
   const sourceId = pending?.targetThreadId ?? agent.childThreadId;
-  const requestId = pending?.requestId ?? pending?.turnItemId;
+  const requestId = pending?.requestId ?? pending?.turnItemId ?? fallbackId;
   const action = sourceId ? shell.threadsById[sourceId]?.pendingOperatorActions?.[0] : undefined;
   // A child can own a paused task itself. Match the specific action shown in the row.
   const match = rows.find(
@@ -137,4 +138,13 @@ export function resolveFleetAttention(
       },
     }
   );
+}
+
+export function reviewFleetAgent(
+  state: Pick<CockpitStoreState, "shell" | "jumpToAttention">,
+  agent: FleetAgentEntry,
+  fallbackId?: string | null,
+) {
+  const { destination, focus } = resolveFleetAttention(state.shell, agent, fallbackId);
+  state.jumpToAttention(destination, focus);
 }

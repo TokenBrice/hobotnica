@@ -614,7 +614,7 @@ describe("FleetRail waves, filters, and attention", () => {
     expect(container.textContent).not.toContain("42.0k / 200k");
     expect(container.textContent).not.toContain("5h window");
     expect(container.querySelector('[role="tablist"]')).toBeNull();
-    expect(findButtonByText(container, "Compare wave")).toBeUndefined();
+    expect(container.querySelector('[data-fleet-focus="compare"]')).toBeNull();
     expect(findButtonByText(container, "Open workspace in editor")).toBeUndefined();
     expect(openInEditor).not.toHaveBeenCalled();
   });

@@ -23,7 +23,7 @@ import {
   type RefObject,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { resolveFleetAttention } from "../state/attentionInbox.ts";
+import { reviewFleetAgent } from "../state/attentionInbox.ts";
 
 import {
   formatCompactTokens,
@@ -705,9 +705,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   };
 
   const handleReview = (agent: FleetAgentEntry) => {
-    const state = useCockpitStore.getState();
-    const target = resolveFleetAttention(state.shell, agent);
-    state.jumpToAttention(target.destination, target.focus);
+    reviewFleetAgent(useCockpitStore.getState(), agent);
   };
 
   const handleTogglePin = (key: string) => {

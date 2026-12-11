@@ -1116,8 +1116,10 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
     const alphaCard = container.querySelector('[data-fleet-agent-key="seat-a"]')!;
     const alphaMatches = (alphaCard.textContent ?? "").match(/Seat Alpha/gu) ?? [];
     expect(alphaMatches).toHaveLength(1);
-    const compareWaveBtn = fixtureFindButtonByText(container, "Compare wave");
-    expect(compareWaveBtn).toBeDefined();
+    const compareWaveBtn = container.querySelector<HTMLButtonElement>(
+      '[data-fleet-focus="compare"]',
+    );
+    expect(compareWaveBtn?.getAttribute("aria-label")).toBe("Compare wave (Alt+C)");
     act(() => {
       compareWaveBtn!.click();
     });
@@ -1128,7 +1130,7 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
     act(() => {
       useCockpitStore.getState().togglePinForCompare("thread-u", "seat-a");
     });
-    expect(fixtureFindButtonByText(container, "Compare pinned (2)")).toBeDefined();
+    expect(compareWaveBtn?.getAttribute("aria-label")).toBe("Compare pinned (2) (Alt+C)");
 
     // Reset to 1 pin and mount CouncilCompare -> Seat Gamma is opened FIRST alongside Seat Alpha (2 visible columns).
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -1544,6 +1546,7 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
     expect(requestFocusNeedsYou).toHaveBeenCalledWith({
       childKey: "secret-child",
       requestId: "secret-item-1",
+      sourceAction: { threadId: "secret-child", kind: "secret" },
     });
     expect(inspectSubagent).not.toHaveBeenCalled();
   });
