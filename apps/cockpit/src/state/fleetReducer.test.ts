@@ -1212,6 +1212,12 @@ describe("fleetReducer", () => {
       output: { waveId: "run-shared:wave-2" },
     });
     expect(isDelegationLaunchToolItem(launch)).toBe(true);
+    const title = "Hobotnica reliability and cockpit improvements for tiled windows";
+    expect(
+      deriveWaveDisplayLabel({ label: "Wave 2", waveNumber: 2, agents: [] }, [
+        { ...launch, input: { title } },
+      ]),
+    ).toBe(title);
     expect(matchDelegationToolToWave(launch, multiLookups)?.waveId).toBe("run-shared:wave-2");
     expect(
       matchDelegationToolToWave({ ...launch, output: { waveId: "unknown" } }, lookups),

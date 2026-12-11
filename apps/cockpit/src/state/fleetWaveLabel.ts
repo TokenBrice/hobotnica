@@ -1,7 +1,7 @@
 import type { WireOrchestrationV2DynamicToolTurnItem } from "@hobotnica/contracts/cockpitWireTypes";
 
 import { isDelegationLaunchToolItem, type FleetWaveGroup } from "./fleetReducer.ts";
-import { nonEmptyString } from "./valueHelpers.ts";
+import { nonEmptyString, truncatePreview } from "./valueHelpers.ts";
 
 const GENERIC_WAVE_LABEL_REGEX = /^wave\s+\d+$/iu;
 
@@ -20,14 +20,6 @@ const HUMAN_ROLE_LABELS: Readonly<Record<string, string>> = {
   architect: "Architecture",
   explorer: "Exploration",
 };
-
-function truncateLabel(text: string | null | undefined, maxChars: number): string | null {
-  const cleaned = nonEmptyString(text);
-  if (cleaned === null) return null;
-  const singleLine = cleaned.replace(/\s+/gu, " ");
-  if (singleLine.length <= maxChars) return singleLine;
-  return `${singleLine.slice(0, Math.max(1, maxChars - 1))}…`;
-}
 
 function parseToolInputRecord(input: unknown): Readonly<Record<string, unknown>> | null {
   if (input === null || input === undefined) return null;
@@ -52,7 +44,7 @@ function parseToolInputRecord(input: unknown): Readonly<Record<string, unknown>>
 function extractCommonTitlePrefix(titles: ReadonlyArray<string>): string | null {
   if (titles.length === 0) return null;
   if (titles.length === 1) {
-    return truncateLabel(titles[0], 42);
+    return truncatePreview(titles[0], 42);
   }
   const tokenized = titles
     .map((title) => title.trim().split(/\s+/u).filter(Boolean))
@@ -76,7 +68,7 @@ function extractCommonTitlePrefix(titles: ReadonlyArray<string>): string | null 
     .join(" ")
     .replace(/[\s:\u2013\u2014\-/·([,]+$/u, "")
     .trim();
-  return joined.length >= 3 ? truncateLabel(joined, 42) : null;
+  return joined.length >= 3 ? truncatePreview(joined, 42) : null;
 }
 
 function humanizeWaveRole(role: string): string | null {

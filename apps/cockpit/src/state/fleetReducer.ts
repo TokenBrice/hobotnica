@@ -1185,7 +1185,7 @@ export interface DelegationWaveLookups {
 
 export function isDelegationLaunchToolItem(
   item: WireOrchestrationV2TurnItem,
-): item is WireOrchestrationV2DynamicToolTurnItem {
+): item is WireOrchestrationV2DynamicToolTurnItem & { readonly toolName: string } {
   return (
     item.type === "dynamic_tool" &&
     typeof item.toolName === "string" &&
@@ -1331,21 +1331,10 @@ export function matchDelegationToolToWave(
 
   const normalizedToolName = item.toolName.trim();
   const launch = DELEGATION_LAUNCH_TOOL_REGEX.exec(normalizedToolName);
-  const output = item.output;
-  if (
-    typeof output === "object" &&
-    output !== null &&
-    "isError" in output &&
-    output.isError === true
-  )
-    return null;
+  const output = typeof item.output === "object" ? item.output : null;
+  if (output && "isError" in output && output.isError === true) return null;
   const waveId =
-    typeof output === "object" &&
-    output !== null &&
-    "waveId" in output &&
-    typeof output.waveId === "string"
-      ? output.waveId
-      : null;
+    output && "waveId" in output && typeof output.waveId === "string" ? output.waveId : null;
   if (launch) {
     if (!FOLDABLE_LAUNCH_STATUSES.has(item.status)) return null;
     // Several waves may start in one run. Only a confirmed wave ID identifies a batch launch.
