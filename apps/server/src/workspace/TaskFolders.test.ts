@@ -441,6 +441,16 @@ it.live.each([false, true])(
         assert.isFalse(fenced);
         assert.isTrue(yield* fileSystem.exists(worktreePath));
         yield* fileSystem.remove(dirty, { recursive: true });
+        const gitDir = yield* run(target, "rev-parse", "--absolute-git-dir");
+        const rerere = path.join(gitDir, "MERGE_RR");
+        yield* fileSystem.writeFileString(rerere, "pending resolution");
+        assert.include((yield* cleanup()).checkouts[0]?.reason ?? "", "Git operation");
+        yield* fileSystem.writeFileString(rerere, "");
+        const mergeHead = path.join(gitDir, "MERGE_HEAD");
+        yield* fileSystem.writeFileString(mergeHead, yield* run(target, "rev-parse", "HEAD"));
+        assert.include((yield* cleanup()).checkouts[0]?.reason ?? "", "Git operation");
+        assert.isFalse(fenced);
+        yield* fileSystem.remove(mergeHead);
         const removed = yield* cleanup();
         assert.lengthOf(removed.checkouts, multi ? 2 : 1);
         assert.deepEqual(

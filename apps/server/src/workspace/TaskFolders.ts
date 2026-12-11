@@ -1135,17 +1135,20 @@ const make = Effect.gen(function* () {
               path.resolve(realDir, backPointer.trimEnd()) !== path.join(target, ".git")
             )
               return yield* refuse(`Git administrative pointer does not match ${target}.`);
-            const operations = yield* fileSystem.readDirectory(realDir);
-            if (
-              operations.some(
-                (name) =>
-                  name.endsWith(".lock") ||
-                  /^(?:MERGE_|REBASE_|CHERRY_PICK_|REVERT_|BISECT_|rebase-|sequencer|AUTO_MERGE|SQUASH_MSG)/u.test(
-                    name,
-                  ),
+            for (const name of yield* fileSystem.readDirectory(realDir)) {
+              // With rerere enabled, Git leaves an empty MERGE_RR even after a clean commit.
+              if (name === "MERGE_RR") {
+                const record = yield* fileSystem.lstat(path.join(realDir, name));
+                if (record.type === "File" && record.size === 0n) continue;
+              }
+              if (
+                name.endsWith(".lock") ||
+                /^(?:MERGE_|REBASE_|CHERRY_PICK_|REVERT_|BISECT_|rebase-|sequencer|AUTO_MERGE|SQUASH_MSG)/u.test(
+                  name,
+                )
               )
-            )
-              return yield* refuse(`A Git operation is in progress at ${target}.`);
+                return yield* refuse(`A Git operation is in progress at ${target}.`);
+            }
             const index = yield* command(target, ["ls-files", "-v", "--stage", "-z"]);
             if (
               index.stdout.split("\0").some((line) => line !== "" && !/^H (?!160000 )/u.test(line))
