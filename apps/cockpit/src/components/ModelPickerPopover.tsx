@@ -555,9 +555,9 @@ export function ModelPickerPopover({
       ));
 
   const quotaProvider = previewRow?.provider ?? browsedProvider ?? null;
-  const hasQuotaWindows = useMemo(
-    () => selectProviderQuotaWindows(quotaProvider).length > 0,
-    [quotaProvider],
+  const quotaWindows = useMemo(
+    () => selectProviderQuotaWindows(quotaProvider, previewRow?.model.slug),
+    [quotaProvider, previewRow?.model.slug],
   );
 
   const duplicateNames = useMemo(() => {
@@ -1310,9 +1310,9 @@ export function ModelPickerPopover({
             )}
           </div>
 
-          {hasQuotaWindows ? (
+          {quotaWindows.length > 0 ? (
             <div className="shrink-0 border-t border-[var(--hairline-subtle)] px-3 py-2">
-              <QuotaMicroBars provider={quotaProvider} layout="stacked" />
+              <QuotaMicroBars windows={quotaWindows} layout="stacked" />
             </div>
           ) : null}
         </div>

@@ -303,6 +303,26 @@ describe("mergeCodexRateLimits", () => {
 import { codexUsageLimitResetAt } from "./codexUsageLimits.ts";
 
 describe("codexUsageLimitResetAt", () => {
+  it("uses only exhausted plan windows when a team also reports a credit cap", () => {
+    const individualLimit = { remainingPercent: 0, resetsAt: 1_796_083_200 };
+    const snapshot = {
+      planType: "team",
+      primary: { usedPercent: 100, resetsAt: 1_784_600_000 },
+      secondary: { usedPercent: 14 },
+      individualLimit,
+    };
+    expect(codexUsageLimitResetAt(snapshot)).toBe("2026-07-21T02:13:20.000Z");
+    expect(codexUsageLimitResetAt({ ...snapshot, primary: null })).toBeNull();
+    expect(codexUsageLimitResetAt({ ...snapshot, secondary: { usedPercent: 100 } })).toBeNull();
+    expect(
+      codexUsageLimitResetAt({
+        ...snapshot,
+        secondary: { usedPercent: 100, resetsAt: 1_784_686_400 },
+      }),
+    ).toBe("2026-07-22T02:13:20.000Z");
+    expect(codexUsageLimitResetAt({ individualLimit })).toBe("2026-12-01T00:00:00.000Z");
+  });
+
   it("waits for every exhausted window and never invents an unknown reset", () => {
     expect(
       codexUsageLimitResetAt({

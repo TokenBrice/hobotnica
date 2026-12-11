@@ -1310,13 +1310,13 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         command.createdBy === "agent" &&
         command.creationSource === "provider" &&
         !(yield* stopReachedRun(command, command.threadId, activeRun.id));
+      const existingItem = projection.turnItems.find(
+        (item) => item.type === "user_message" && item.messageId === command.messageId,
+      );
       let steerFollowUpQueuePosition: number | undefined;
       if (command.steerFollowUpAfterRunOrdinal !== undefined) {
         const afterRunOrdinal = command.steerFollowUpAfterRunOrdinal;
-        const steerOrdinal =
-          projection.turnItems.find(
-            (item) => item.type === "user_message" && item.messageId === command.messageId,
-          )?.ordinal ?? -1;
+        const steerOrdinal = existingItem?.ordinal ?? -1;
         // Earlier declined steers have newer runs but retain their original turn-item ordinals.
         const earlierSteerMessageIds = new Set(
           projection.turnItems.flatMap((item) =>
@@ -1338,7 +1338,9 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
       }
       const ordinarilyHeld =
         worktreeMissingRun !== undefined ||
+        // A restart can recover a never-started steer even after its target run finished.
         steerFollowUpSource?.status === "cancelled" ||
+        (steerFollowUpSource !== undefined && existingItem?.startedAt === null) ||
         (heldRunsToRelease.length === 0 &&
           queueIsHeld &&
           !wakeSkipsHold &&
@@ -1356,7 +1358,6 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
-        // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
         ...(ordinarilyHeld || drainHeld ? { queueHeld: true } : {}),
         ...(!ordinarilyHeld && drainHeld ? { drainHeld: true } : {}),
         ...(workspacePreparation === undefined ? {} : { workspacePreparation }),
@@ -1448,9 +1449,6 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         occurredAt: now,
         payload: message,
       });
-      const existingItem = projection.turnItems.find(
-        (item) => item.type === "user_message" && item.messageId === command.messageId,
-      );
       if (existingItem?.type === "user_message") {
         yield* emitEvent({
           type: "turn-item.updated",

@@ -1,6 +1,7 @@
 import type { SDKControlGetUsageResponse, SDKRateLimitInfo } from "@anthropic-ai/claude-agent-sdk";
 import type {
   ProviderUsageLimitsUpdate,
+  ServerProviderModel,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
 } from "@hobotnica/contracts";
@@ -39,8 +40,13 @@ const decodeSpendBudget = Schema.decodeUnknownOption(
   Schema.Struct({ enabled: Schema.Boolean, used: SpendMoney, limit: SpendMoney }),
 );
 
+interface ClaudeModelScope {
+  readonly displayName: string;
+  readonly modelIds: ReadonlyArray<string>;
+}
+
 export interface ClaudeScopedLimitNames {
-  readonly overageIncluded: string | undefined;
+  readonly overageIncluded: ClaudeModelScope | undefined;
 }
 
 export const makeClaudeScopedLimitNames = Ref.make<ClaudeScopedLimitNames>({
@@ -50,17 +56,35 @@ export const makeClaudeScopedLimitNames = Ref.make<ClaudeScopedLimitNames>({
 const SCOPED_WINDOW_PREFIX = "seven_day_";
 const scopeToken = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
 
-function scopedWindowId(displayName: string): string {
-  return `${SCOPED_WINDOW_PREFIX}${scopeToken(displayName)}`;
+function resolveScope(
+  displayName: string,
+  models: ReadonlyArray<ServerProviderModel>,
+): ClaudeModelScope {
+  const normalize = (name: string) =>
+    scopeToken(name.trim().replace(/\[1m\]$/iu, "")).replace(/^claude_/u, "");
+  const scope = normalize(displayName);
+  const matches = (name: string | undefined) => {
+    if (!name || !scope) return false;
+    const token = normalize(name);
+    return token === scope || token.replace(/(?:_\d+)+$/u, "") === scope;
+  };
+  // An empty list keeps an unrecognized allowance visible without blocking the account.
+  const modelIds = models
+    .filter((model) =>
+      [model.slug, model.name, model.shortName, ...(model.aliases ?? [])].some(matches),
+    )
+    .map((model) => model.slug);
+  return { displayName, modelIds };
 }
 
 function scopedWindow(
-  displayName: string,
+  { displayName, modelIds }: ClaudeModelScope,
   usedPercent: number,
   resetsAt: string | undefined,
 ): ServerProviderUsageWindow {
   return {
-    id: scopedWindowId(displayName),
+    id: `${SCOPED_WINDOW_PREFIX}${scopeToken(displayName)}`,
+    modelIds,
     kind: "weekly",
     label: `Weekly · ${displayName}`,
     windowDurationMins: WEEK_MINS,
@@ -178,6 +202,7 @@ export function claudeRateLimitEventToUpdate(
 export function claudeUsageResponseToLimits(input: {
   readonly response: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits">;
   readonly checkedAt: string;
+  readonly models?: ReadonlyArray<ServerProviderModel>;
 }): { readonly limits: ServerProviderUsageLimits; readonly names: ClaudeScopedLimitNames } {
   const { response, checkedAt } = input;
   if (!response.rate_limits_available || !response.rate_limits) {
@@ -196,13 +221,12 @@ export function claudeUsageResponseToLimits(input: {
     windows.push(makeWindow(id, window.utilization, isoFromString(window.resets_at)));
   }
   // The CLI's overage allowlist currently has one model; events refer to its first entry.
-  let overageIncluded: string | undefined;
+  let overageIncluded: ClaudeModelScope | undefined;
   for (const entry of readModelScoped(response.rate_limits)) {
     if (typeof entry.utilization !== "number") continue;
-    windows.push(
-      scopedWindow(entry.display_name, entry.utilization, isoFromString(entry.resets_at)),
-    );
-    overageIncluded ??= entry.display_name;
+    const scope = resolveScope(entry.display_name, input.models ?? []);
+    windows.push(scopedWindow(scope, entry.utilization, isoFromString(entry.resets_at)));
+    overageIncluded ??= scope;
   }
   const spendPercent = readSpendPercent(response.rate_limits);
   const extra = response.rate_limits.extra_usage;

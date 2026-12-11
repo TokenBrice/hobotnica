@@ -311,7 +311,8 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
         provider !== undefined &&
         instanceId === source.instanceId &&
         (advertisedModel(provider, model)?.slug ?? model) !== sourceModel &&
-        (provider.usageLimits?.windows.some((window) => window.modelIds !== undefined) ?? false);
+        (provider.usageLimits?.windows.some((window) => window.modelIds?.includes(sourceModel)) ??
+          false);
       if (
         provider === undefined ||
         bucket === undefined ||

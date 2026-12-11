@@ -8,6 +8,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import type * as CodexErrors from "effect-codex-app-server/errors";
 
+import { usageWindowsForModel } from "@hobotnica/shared/usageWindows";
 import { clampPercent, makeUsageLimits } from "@hobotnica/provider-core/server/usageLimits";
 
 interface CodexRateLimitWindow {
@@ -191,7 +192,9 @@ export function codexUsageLimitResetAt(
   snapshot: CodexRateLimitSnapshot | undefined,
 ): string | null {
   if (!snapshot) return null;
-  const windows = codexRateLimitsToWindows(snapshot).filter((window) => window.usedPercent >= 100);
+  const windows = usageWindowsForModel(codexRateLimitsToWindows(snapshot), {
+    driver: "codex",
+  }).filter((window) => window.usedPercent >= 100);
   if (windows.length === 0 || windows.some((window) => !window.resetsAt)) return null;
   return windows.reduce<string | null>(
     (latest, window) =>

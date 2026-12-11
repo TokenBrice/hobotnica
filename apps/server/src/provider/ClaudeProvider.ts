@@ -876,10 +876,12 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     ? makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" })
     : scopedLimitNames
       ? yield* recordClaudeUsageResponse(scopedLimitNames, {
+          models,
           response: capabilities.usage,
           checkedAt: usageCheckedAt,
         })
       : claudeUsageResponseToLimits({
+          models,
           response: capabilities.usage,
           checkedAt: usageCheckedAt,
         }).limits;

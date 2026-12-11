@@ -3,6 +3,13 @@ import { describe, expect, it } from "vite-plus/test";
 import { claudeRateLimitEventToUpdate, claudeUsageResponseToLimits } from "./claudeUsageLimits.ts";
 
 const checkedAt = "2026-07-18T10:00:00.000Z";
+const fable = { displayName: "Fable", modelIds: ["claude-fable-5-2", "claude-fable-5"] };
+const models = [...fable.modelIds, "claude-sonnet-5", "claude-fablet-5"].map((slug) => ({
+  slug,
+  name: slug,
+  isCustom: false,
+  capabilities: null,
+}));
 const noNames = { overageIncluded: undefined } as const;
 
 describe("claudeUsageResponseToLimits", () => {
@@ -10,6 +17,7 @@ describe("claudeUsageResponseToLimits", () => {
     expect(
       claudeUsageResponseToLimits({
         checkedAt,
+        models,
         response: {
           rate_limits_available: true,
           rate_limits: {
@@ -32,7 +40,7 @@ describe("claudeUsageResponseToLimits", () => {
         },
       }),
     ).toEqual({
-      names: { overageIncluded: "Fable" },
+      names: { overageIncluded: fable },
       limits: {
         checkedAt,
         windows: [
@@ -56,6 +64,7 @@ describe("claudeUsageResponseToLimits", () => {
             id: "seven_day_fable",
             kind: "weekly",
             label: "Weekly · Fable",
+            modelIds: fable.modelIds,
             usedPercent: 73,
             windowDurationMins: 10080,
             resetsAt: "2026-07-24T08:59:00.000Z",
@@ -69,6 +78,7 @@ describe("claudeUsageResponseToLimits", () => {
     expect(
       claudeUsageResponseToLimits({
         checkedAt,
+        models,
         response: {
           rate_limits_available: true,
           rate_limits: {
@@ -81,7 +91,43 @@ describe("claudeUsageResponseToLimits", () => {
           },
         },
       }).names,
-    ).toEqual({ overageIncluded: "Fable" });
+    ).toEqual({ overageIncluded: fable });
+  });
+
+  it("matches catalog labels and aliases precisely and leaves unknown scopes informational", () => {
+    const scopes = ["Fable 5", "SONNET", "Ghost"];
+    const { limits } = claudeUsageResponseToLimits({
+      checkedAt,
+      models: [
+        ...models,
+        { slug: "preview", name: "Claude Fable 5", isCustom: false, capabilities: null },
+        { slug: "claude-fable-5[1m]", name: "Long context", isCustom: false, capabilities: null },
+        {
+          slug: "latest",
+          name: "Latest",
+          aliases: ["sonnet"],
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+      response: {
+        rate_limits_available: true,
+        rate_limits: {
+          ...({
+            model_scoped: scopes.map((display_name) => ({
+              display_name,
+              utilization: 100,
+              resets_at: null,
+            })),
+          } as object),
+        },
+      },
+    });
+    expect(limits.windows.map(({ id, modelIds }) => [id, modelIds])).toEqual([
+      ["seven_day_fable_5", ["claude-fable-5", "preview", "claude-fable-5[1m]"]],
+      ["seven_day_ghost", []],
+      ["seven_day_sonnet", ["claude-sonnet-5", "latest"]],
+    ]);
   });
 
   it("skips a window the endpoint reports without a utilization", () => {
@@ -272,12 +318,13 @@ describe("claudeRateLimitEventToUpdate", () => {
       utilization: 0.4,
     } as const;
     expect(claudeRateLimitEventToUpdate(event, noNames)).toBeUndefined();
-    expect(claudeRateLimitEventToUpdate(event, { overageIncluded: "Fable" })).toEqual({
+    expect(claudeRateLimitEventToUpdate(event, { overageIncluded: fable })).toEqual({
       windows: [
         {
           id: "seven_day_fable",
           kind: "weekly",
           label: "Weekly · Fable",
+          modelIds: fable.modelIds,
           usedPercent: 40,
           windowDurationMins: 10080,
         },

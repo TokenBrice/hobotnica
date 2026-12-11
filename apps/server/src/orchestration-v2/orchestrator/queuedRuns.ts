@@ -456,7 +456,14 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       ) {
         return;
       }
-      if (queuedRun.workspacePreparation !== undefined && queuedRun.rootNodeId !== null) {
+      // prepared-run.release records the scope and the provider start together. Recovery
+      // can hold that start after preparation already succeeded.
+      const rootNode = projection.nodes.find((candidate) => candidate.id === queuedRun.rootNodeId);
+      if (
+        queuedRun.workspacePreparation !== undefined &&
+        queuedRun.rootNodeId !== null &&
+        rootNode?.checkpointScopeId === null
+      ) {
         const providerThread = projection.providerThreads.find(
           (thread) => thread.id === queuedRun.providerThreadId,
         );
@@ -606,7 +613,6 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         });
       }
 
-      const rootNode = projection.nodes.find((candidate) => candidate.id === rootNodeId);
       const attempt = projection.attempts.find((candidate) => candidate.id === attemptId);
       const legacyQueuedTurnItem = projection.turnItems.find(
         (

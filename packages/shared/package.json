@@ -25,6 +25,10 @@
       "types": "./src/themePalettes.ts",
       "import": "./src/themePalettes.ts"
     },
+    "./usageWindows": {
+      "types": "./src/usageWindows.ts",
+      "import": "./src/usageWindows.ts"
+    },
     "./model": {
       "types": "./src/model.ts",
       "import": "./src/model.ts"
