@@ -7,7 +7,11 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
-import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@hobotnica/shared/toolOutput";
+import {
+  compactDynamicToolOutput,
+  htmlRenderFromToolItem,
+  sentMessageFromToolItem,
+} from "@hobotnica/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -21,6 +25,7 @@ import {
   STORAGE_CAP_SUBAGENT_PROMPT_BYTES,
   STORAGE_CAP_SUBAGENT_RESULT_BYTES,
   TAIL_TRUNCATION_MARKER,
+  capDynamicToolOutput,
   capSubagentForStorage,
   capTurnItemForStorage,
   truncateUtf8Head,
@@ -197,6 +202,22 @@ describe("capTurnItemForStorage", () => {
       STORAGE_CAP_DYNAMIC_TOOL_OUTPUT_BYTES,
     );
     expect(sentMessageFromToolItem(cappedSend)).toBe(sentMessage);
+  });
+
+  it("keeps a wave launch identifiable after compacting a settled tool result", () => {
+    const data = {
+      members: Array.from({ length: 100 }, (_, i) => ({
+        taskId: `task-${i}`,
+        label: "x".repeat(200),
+      })),
+      waveId: "wave-7",
+    };
+    const stored = capDynamicToolOutput(
+      { content: [{ type: "text", text: JSON.stringify(data) }] },
+      8192,
+    );
+    expect(utf8ByteLength(JSON.stringify(stored))).toBeLessThanOrEqual(8192);
+    expect(compactDynamicToolOutput(stored)).toEqual({ waveId: "wave-7" });
   });
 
   it("preserves nested htmlRender inside structuredContent and JSON-stringified content blocks", () => {

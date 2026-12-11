@@ -17,6 +17,7 @@ const PRESERVED_DYNAMIC_TOOL_OUTPUT_KEYS: ReadonlySet<string> = new Set([
   "htmlRender",
   "viewedImagePath",
   "sentMessage",
+  "waveId",
 ]);
 const EMPTY_PRESERVED_KEYS: ReadonlySet<string> = new Set();
 const MAX_STRUCTURED_DEPTH = 32;
@@ -240,6 +241,14 @@ function capJsonStringPreservingKeys(
   serialized = JSON.stringify(capped);
   if (serialized !== undefined && utf8ByteLength(JSON.stringify(serialized)) <= maxJsonBytes) {
     return serialized;
+  }
+  // Escaping nested quotes can change the ratio after shrinking the inner record.
+  // Serialized JSON contains no raw controls, so an outer string needs at most 2x plus its quotes.
+  const safeBudget = Math.floor((maxJsonBytes - 2) / 2);
+  if (safeBudget >= 2) {
+    const fallback = JSON.stringify(capJsonNode(parsed, safeBudget, preservedKeys, depth + 1));
+    if (fallback !== undefined && utf8ByteLength(JSON.stringify(fallback)) <= maxJsonBytes)
+      return fallback;
   }
   return truncateStringForJsonBudget(serialized ?? value, maxJsonBytes);
 }
@@ -631,7 +640,7 @@ export function capDynamicToolInput(input: unknown, maxBytes: number): unknown {
   return capDynamicValue(input, maxBytes, EMPTY_PRESERVED_KEYS);
 }
 
-/** Cap a dynamic_tool output while preserving htmlRender, viewedImagePath, and sentMessage intact. */
+/** Cap a dynamic_tool output while preserving reference metadata. */
 export function capDynamicToolOutput(output: unknown, maxBytes: number): unknown {
   if (
     toolOutputImages(output).some((image) => image.data !== undefined) &&

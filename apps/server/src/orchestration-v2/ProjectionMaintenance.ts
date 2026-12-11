@@ -494,9 +494,17 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
 
       let compacted = 0;
 
+      // A capped string plus its JSON wrapper still exceeds the field limit. Check only
+      // oversized records, leaving structured tool values to the existing JS cappers.
       const oversizedTool = sql`
         type IN ('command_execution', 'dynamic_tool', 'reasoning', 'file_change')
         AND octet_length(payload_json) > ${SETTLED_SUBAGENT_TOOL_OUTPUT_MAX_BYTES}
+        AND CASE WHEN json_valid(payload_json) THEN EXISTS (
+          SELECT 1 FROM json_each(payload_json) AS field
+          WHERE field.key IN ('input', 'output', 'text', 'diffStr', 'oldStr', 'newStr')
+            AND (field.type IN ('array', 'object')
+              OR octet_length(field.value) > ${SETTLED_SUBAGENT_TOOL_OUTPUT_MAX_BYTES})
+        ) END
       `;
       // Keep idle archives cheap without excluding settled children from the separate prompt pass.
       const candidates: string[] = [];
@@ -529,7 +537,6 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             FROM orchestration_v2_projection_turn_items
             WHERE thread_id = ${threadId}
               AND ${oversizedTool}
-              AND json_valid(payload_json)
               AND turn_item_id > ${cursor}
             ORDER BY turn_item_id ASC
             LIMIT ${PAGE_SIZE}

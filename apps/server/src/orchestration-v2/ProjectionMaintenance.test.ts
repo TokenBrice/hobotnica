@@ -1450,10 +1450,32 @@ it.effect("batches idle archive checks without skipping oversized output in the 
           (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
         SELECT thread_id, thread_id, 1, 'command_execution', 'completed', ${settled},
           json_object('type', 'command_execution', 'output',
-            CASE WHEN thread_id = 'child-260' THEN ${"x".repeat(16_384)} ELSE 'ok' END)
+            CASE WHEN thread_id <= 'child-129' OR thread_id = 'child-260' THEN ${"x".repeat(16_384)} ELSE 'ok' END)
         FROM orchestration_v2_projection_threads
       `;
-      assert.equal((yield* maintenance.pruneEventStore()).compactedRowCount, 1);
+      const paused = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      let pages = 0;
+      const pass = yield* maintenance
+        .pruneEventStore(
+          Effect.gen(function* () {
+            if (++pages !== 1) return;
+            yield* Deferred.succeed(paused, undefined);
+            yield* Deferred.await(resume);
+          }),
+        )
+        .pipe(
+          Effect.onExit(() => Deferred.succeed(paused, undefined)),
+          Effect.forkScoped,
+        );
+      yield* Deferred.await(paused);
+      const [foreground] = yield* sql<{ readonly output: string }>`
+        SELECT json_extract(payload_json, '$.output') AS output
+        FROM orchestration_v2_projection_turn_items WHERE thread_id = 'child-259'
+      `;
+      assert.equal(foreground?.output, "ok");
+      yield* Deferred.succeed(resume, undefined);
+      assert.equal((yield* Fiber.join(pass)).compactedRowCount, 130);
       let statements = 0;
       let yields = 0;
       const idle = yield* maintenance
