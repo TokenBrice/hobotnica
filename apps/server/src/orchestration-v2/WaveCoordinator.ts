@@ -251,6 +251,7 @@ export function settledMembers(
         ...delegatedWakeDetail(
           `Wave ${name}${earlyFailureNotified ? " reported its first failure" : " member settled"}.`,
           [report(member)],
+          { waveId: wave.wave_id, partial: true },
         ),
       });
     }
@@ -277,7 +278,10 @@ export function settledMembers(
       if (!stopping && wave.wake_policy === "each") {
         notices.push({
           id: `${wave.wave_id}:${seatIndex}`,
-          ...delegatedWakeDetail(`Wave ${name} member settled.`, [report(legacySynthesis)]),
+          ...delegatedWakeDetail(`Wave ${name} member settled.`, [report(legacySynthesis)], {
+            waveId: wave.wave_id,
+            partial: true,
+          }),
         });
       }
     }

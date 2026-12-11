@@ -221,24 +221,7 @@ interface DelegatedWakeResult {
   readonly workspace?: OrchestrationV2Subagent["workspace"];
 }
 
-/** A seat's row in a wave too wide for excerpts. */
-interface PointerRow {
-  readonly seatIndex: number | undefined;
-  readonly label: string | undefined;
-  readonly taskId: string | null;
-  readonly status: string;
-  /** Set only on an accepted row whose value decodes as a verdict. */
-  readonly verdict?: (typeof DelegatedVerdict.Type)["verdict"];
-  readonly cancellationReason: DelegatedWakeResult["cancellationReason"];
-  readonly workspace:
-    | { readonly status: NonNullable<DelegatedWakeResult["workspace"]>["status"] }
-    | undefined;
-  /** The first non-empty line of a failed seat's result. */
-  readonly failureLine: string | undefined;
-}
-
 const MAX_SUMMARY_EXCERPT_UNITS = 1_500;
-// Below this even share per seat, excerpts stop being useful and a wave wake lists pointers only.
 const MIN_USEFUL_EXCERPT_BYTES = 256;
 export const WAVE_PAGE_HINT =
   "Page outcomes with task_status({ waveId }); read one seat in full with task_status({ waveId, seatIndex }).";
@@ -252,19 +235,6 @@ const firstNonEmptyLine = (text: string) =>
     .split("\n")
     .find((line) => line.trim() !== "")
     ?.trim();
-
-/** Pointer-row keys in their wire order; JSON drops the keys whose value is `undefined`. */
-const pointerLine = (row: PointerRow, taskId: string | undefined, reason: string | undefined) =>
-  JSON.stringify({
-    seatIndex: row.seatIndex,
-    label: row.label,
-    taskId,
-    status: row.status,
-    verdict: row.verdict,
-    cancellationReason: row.cancellationReason,
-    workspace: row.workspace,
-    reason,
-  });
 
 /** The longest prefix of `text`, at most `maxUnits` UTF-16 units and never splitting a pair, that `fits`. */
 export function longestExcerpt(
@@ -318,23 +288,13 @@ function worktreeCleanupHint(count: number, waveId: string): string {
 export function delegatedWakeDetail(
   heading: string,
   results: ReadonlyArray<DelegatedWakeResult>,
-  wave?: { readonly waveId: string },
+  wave?: { readonly waveId: string; readonly partial?: boolean },
 ): { text: string; summaryTruncated: boolean } {
-  const ready = results.filter(({ workspace }) => workspace?.status === "ready").length;
-  const cleanup = wave !== undefined && ready > 0 ? worktreeCleanupHint(ready, wave.waveId) : "";
-  const detail = formatDelegatedWake(heading, cleanup, results, wave, "auto");
-  if (!detail.summaryTruncated) return detail;
-  const hint = detail.pointerOnly
-    ? WAVE_PAGE_HINT
-    : "Use task_status with taskId for full results.";
-  const { text, summaryTruncated } = formatDelegatedWake(
-    heading,
-    `${cleanup} ${hint}`,
-    results,
-    wave,
-    detail.pointerOnly ? "pointer" : "detail",
-  );
-  return { text, summaryTruncated };
+  if (wave !== undefined) return waveWake(heading, results, wave.waveId, wave.partial);
+  const detail = formatDelegatedWake(heading, "", results);
+  return detail.summaryTruncated
+    ? formatDelegatedWake(heading, " Use task_status with taskId for full results.", results)
+    : detail;
 }
 
 /** The head of `text`, at most `maxUnits` UTF-16 units, never splitting a surrogate pair. */
@@ -347,9 +307,7 @@ function formatDelegatedWake(
   title: string,
   suffix: string,
   results: ReadonlyArray<DelegatedWakeResult>,
-  wave: { readonly waveId: string } | undefined,
-  mode: "auto" | "pointer" | "detail",
-): { text: string; summaryTruncated: boolean; pointerOnly: boolean } {
+): { text: string; summaryTruncated: boolean } {
   const entries = results.map(
     ({ label, summary, structuredResult, remoteChild, workspace, seatIndex, ...result }) => {
       const ref =
@@ -391,17 +349,6 @@ function formatDelegatedWake(
               : { status: workspace.status },
       };
       const line = JSON.stringify(core);
-      const pointerRow: PointerRow = {
-        seatIndex,
-        label:
-          label === undefined ? undefined : truncateUtf8Head(label, WAVE_POINTER_LABEL_BYTES, "…"),
-        taskId: result.taskId,
-        status: result.status,
-        ...(verdict === undefined ? {} : { verdict: verdict.verdict }),
-        cancellationReason: result.cancellationReason,
-        workspace: workspace === undefined ? undefined : { status: workspace.status },
-        failureLine: result.status === "failed" ? firstNonEmptyLine(summary ?? "") : undefined,
-      };
       return {
         core,
         base,
@@ -413,8 +360,6 @@ function formatDelegatedWake(
         workspace,
         line,
         bytes: Buffer.byteLength(line) + 1,
-        pointerRow,
-        pointerBytes: Buffer.byteLength(pointerLine(pointerRow, undefined, undefined)) + 1,
       };
     },
   );
@@ -422,103 +367,16 @@ function formatDelegatedWake(
   const fullHeading = `${title}${suffix}`;
   const floorTitle = truncateUtf8Head(title, WAKE_TITLE_FLOOR_BYTES, "");
   const floorHeadingBytes = Buffer.byteLength(floorTitle) + Buffer.byteLength(suffix);
-  /** Fits as many `rows`, by their `bytes`, as `reserved` bytes leave room for beside the smallest heading. */
-  const layout = (reserved: number, rows: ReadonlyArray<{ readonly bytes: number }>) => {
-    const rowsBytes = rows.reduce((sum, { bytes }) => sum + bytes, 0);
-    const overflowing = rowsBytes + reserved + floorHeadingBytes > MAX_DELEGATED_RESULT_BYTES;
-    const reserve =
-      reserved + (overflowing ? Buffer.byteLength(overflowNotice(results.length)) : 0);
-    let remaining = MAX_DELEGATED_RESULT_BYTES - reserve - floorHeadingBytes;
-    let count = 0;
-    for (const { bytes } of rows) {
-      if (bytes > remaining) break;
-      count += 1;
-      remaining -= bytes;
-    }
-    return { count, remaining };
-  };
-  /** The heading after everything that outranks the title took from `left`, and what it left. */
-  const headingWithin = (left: number) => {
-    const heading = `${truncateUtf8Head(title, Buffer.byteLength(floorTitle) + left, "")}${suffix}`;
-    return { heading, left: left - (Buffer.byteLength(heading) - floorHeadingBytes) };
-  };
-  const text = (
-    heading: string,
-    count: number,
-    prefix: ReadonlyArray<string>,
-    lines: ReadonlyArray<string>,
-  ) =>
-    [heading, ...prefix, ...lines].join("\n") +
-    (count < results.length ? overflowNotice(results.length - count) : "");
+  const rowsBytes = entries.reduce((sum, { bytes }) => sum + bytes, 0);
+  let remaining = MAX_DELEGATED_RESULT_BYTES - floorHeadingBytes;
+  if (rowsBytes > remaining) remaining -= Buffer.byteLength(overflowNotice(results.length));
+  let count = 0;
+  for (const { bytes } of entries) {
+    if (bytes > remaining) break;
+    count += 1;
+    remaining -= bytes;
+  }
   type Entry = (typeof entries)[number];
-  type Fitted = {
-    readonly entry: Entry;
-    taskId: string | undefined;
-    reason: string | undefined;
-  };
-  const fittedBytes = (fitted: Fitted, taskId = fitted.taskId, reason = fitted.reason) =>
-    Buffer.byteLength(pointerLine(fitted.entry.pointerRow, taskId, reason));
-  const pointer = () => {
-    const countsLine = JSON.stringify({
-      waveId: wave?.waveId,
-      counts: statusCounts(results.map(({ status }) => status)),
-    });
-    const { count, remaining } = layout(
-      Buffer.byteLength(countsLine) + 1,
-      entries.map(({ pointerBytes }) => ({ bytes: pointerBytes })),
-    );
-    const rows: Array<Fitted> = entries
-      .slice(0, count)
-      .map((entry) => ({ entry, taskId: undefined, reason: undefined }));
-    // A reason says what went wrong; a task id only says where to look, so it takes what is left.
-    const failed = rows.flatMap((row) => {
-      const { failureLine } = row.entry.pointerRow;
-      return failureLine === undefined ? [] : [{ failureLine, row }];
-    });
-    const reasonBytes = (row: Fitted, reason: string) =>
-      fittedBytes(row, undefined, reason) - fittedBytes(row);
-    let left = shareBytesEvenly(
-      failed,
-      remaining,
-      ({ failureLine, row }) =>
-        reasonBytes(row, headExcerpt(failureLine, WAVE_POINTER_REASON_UNITS)),
-      ({ failureLine, row }, share) => {
-        const reason = longestExcerpt(
-          failureLine,
-          WAVE_POINTER_REASON_UNITS,
-          (candidate) => reasonBytes(row, candidate) <= share,
-        );
-        if (reason === undefined) return 0;
-        const extra = reasonBytes(row, reason);
-        row.reason = reason;
-        return extra;
-      },
-    );
-    // The title takes what the reasons leave before a task id does.
-    const titled = headingWithin(left);
-    let spare = titled.left;
-    for (const row of rows) {
-      const { status, taskId } = row.entry.pointerRow;
-      if (status === "completed" || taskId === null) continue;
-      const extra = fittedBytes(row, taskId, row.reason) - fittedBytes(row);
-      if (extra > spare) continue;
-      spare -= extra;
-      row.taskId = taskId;
-    }
-    return {
-      text: text(
-        titled.heading,
-        count,
-        [countsLine],
-        rows.map((row) => pointerLine(row.entry.pointerRow, row.taskId, row.reason)),
-      ),
-      summaryTruncated: true,
-      pointerOnly: true,
-    };
-  };
-  if (mode === "pointer" && wave !== undefined) return pointer();
-  const { count, remaining: fitted } = layout(0, entries);
-  let remaining = fitted;
   let summaryTruncated = count < results.length;
   type Detail = { readonly [key: string]: unknown };
   const included: Array<Entry & { detail: Detail }> = entries
@@ -541,19 +399,6 @@ function formatDelegatedWake(
     remaining -= apply(entry, detail);
   };
   const summarized = included.filter(({ summary }) => summary !== "");
-  const baseCost = included.reduce(
-    (sum, entry) => sum + Math.max(0, extraBytes(entry, entry.base)),
-    0,
-  );
-  if (
-    mode === "auto" &&
-    wave !== undefined &&
-    (count < results.length ||
-      (summarized.length > 0 &&
-        (remaining - baseCost) / summarized.length < MIN_USEFUL_EXCERPT_BYTES))
-  ) {
-    return pointer();
-  }
   for (const entry of included) fit(entry, entry.base);
   // Values within an even share, such as verdicts, stay inline ahead of summaries; larger ones
   // take what summaries leave, in seat order.
@@ -593,16 +438,214 @@ function formatDelegatedWake(
   for (const entry of included) {
     if (entry.workspace !== undefined) fit(entry, { ...entry.detail, workspace: entry.workspace });
   }
-  const { heading } = headingWithin(remaining);
-  summaryTruncated ||= heading !== fullHeading;
+  const heading = truncateUtf8Head(title, Buffer.byteLength(floorTitle) + remaining, "") + suffix;
   return {
-    text: text(
-      heading,
-      count,
-      [],
-      included.map(({ line }) => line),
+    text:
+      [heading, ...included.map(({ line }) => line)].join("\n") +
+      (count < results.length ? overflowNotice(results.length - count) : ""),
+    summaryTruncated: summaryTruncated || heading !== fullHeading,
+  };
+}
+
+const decodeFindings = Schema.decodeUnknownOption(
+  Schema.Struct({
+    findings: Schema.Array(
+      Schema.Struct({
+        priority: Schema.Literals(["blocker", "major", "minor"]),
+        issue: Schema.String,
+        file: Schema.optionalKey(Schema.String),
+        line: Schema.optionalKey(Schema.Int),
+        fix: Schema.optionalKey(Schema.String),
+      }),
     ),
-    summaryTruncated,
-    pointerOnly: false,
+  }),
+);
+const findingRank = { blocker: 0, major: 1, minor: 2 };
+
+function waveWake(
+  title: string,
+  results: ReadonlyArray<DelegatedWakeResult>,
+  waveId: string,
+  partial = false,
+) {
+  const ready = results.filter(({ workspace }) => workspace?.status === "ready").length;
+  const cleanup = !partial && ready > 0 ? worktreeCleanupHint(ready, waveId) : "";
+  const verdicts = new Map<string, number[]>();
+  let idBytes = 0;
+  const rows = results.map((result, index) => {
+    const { status, structuredResult, workspace, cancellationReason, seatIndex = index } = result;
+    idBytes +=
+      Buffer.byteLength(result.taskId ?? "") +
+      2 * Buffer.byteLength(result.childThreadId ?? "") +
+      Buffer.byteLength(structuredResult?.sourceRunId ?? "");
+    const value = structuredResult?.status === "accepted" ? structuredResult.value : undefined;
+    const review = Option.getOrUndefined(decodeVerdict(value));
+    const verdict = review?.verdict;
+    if (verdict !== undefined) {
+      const indexes = verdicts.get(verdict) ?? [];
+      indexes.push(seatIndex);
+      verdicts.set(verdict, indexes);
+    }
+    const findings =
+      review === undefined
+        ? []
+        : (Option.getOrUndefined(decodeFindings(value))?.findings ?? []).toSorted(
+            (a, b) => findingRank[a.priority] - findingRank[b.priority],
+          );
+    const failed = status === "failed" || status === "interrupted" || status === "blocked";
+    const summary = failed
+      ? (firstNonEmptyLine(result.summary ?? "") ?? firstNonEmptyLine(review?.summary ?? ""))
+      : review?.summary || result.summary;
+    const core = {
+      seatIndex,
+      status,
+      verdict,
+      cancellationReason,
+      workspace: workspace === undefined ? undefined : { status: workspace.status },
+      structuredResult: structuredResult?.status === "missing" ? "missing" : undefined,
+    };
+    const label =
+      result.label === undefined
+        ? undefined
+        : truncateUtf8Head(result.label, WAVE_POINTER_LABEL_BYTES, "…");
+    return {
+      core,
+      label,
+      failed,
+      findings,
+      summary: summary ?? "",
+      detail: {} as Record<string, unknown>,
+    };
+  });
+  const counts = {
+    counts: statusCounts(results.map(({ status }) => status)),
+    verdicts:
+      verdicts.size === 0
+        ? undefined
+        : Object.fromEntries(
+            Array.from(verdicts, ([key, seatIndexes]) => [
+              key,
+              { count: seatIndexes.length, seatIndexes },
+            ]),
+          ),
+  };
+  const countsLine = JSON.stringify({ waveId, ...counts });
+  const suffix = verdicts.size > 0 ? cleanup + "\n" + countsLine : cleanup || ` waveId=${waveId}`;
+  // A full row repeats the child id in its link. Keep the detailed form for inexpensive handles.
+  if (
+    idBytes <= MAX_DELEGATED_RESULT_BYTES / 4 &&
+    Buffer.byteLength(suffix) < MAX_DELEGATED_RESULT_BYTES
+  ) {
+    const detail = formatDelegatedWake(title, suffix, results);
+    if (!detail.summaryTruncated) return detail;
+  }
+
+  // A wave has at most 100 seats. Reserve their stable handles before sharing space for evidence.
+  const hints = `${cleanup} Full results omitted. ${WAVE_PAGE_HINT}\n${countsLine}`;
+  const floor = Buffer.byteLength(truncateUtf8Head(title, WAKE_TITLE_FLOOR_BYTES, ""));
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  let left =
+    MAX_DELEGATED_RESULT_BYTES -
+    floor -
+    Buffer.byteLength(hints) -
+    rows.reduce((sum, row) => sum + 1 + bytes(row.core), 0);
+  if (left < 0) {
+    // Wave ids come from command ids and can themselves exceed the entire notice budget.
+    const message = `Seat details omitted. ${WAVE_PAGE_HINT}\n${countsLine}`;
+    return {
+      text:
+        Buffer.byteLength(message) <= MAX_DELEGATED_RESULT_BYTES
+          ? message
+          : `Wave id and seat details omitted. Use the original wave id. ${WAVE_PAGE_HINT}\n${JSON.stringify(counts)}`,
+      summaryTruncated: true,
+    };
+  }
+  type Row = (typeof rows)[number];
+  // Adding a nonempty object to a JSON row replaces its two braces with one comma.
+  const cost = (fields: Record<string, unknown>) => bytes(fields) - 1;
+  const spend = (row: Row, fields: Record<string, unknown>) => {
+    Object.assign(row.detail, fields);
+    return cost(fields);
+  };
+  const excerpts = (selected: Row[], field: string, limit: number) => {
+    left = shareBytesEvenly(
+      selected,
+      left,
+      (row) => cost({ [field]: headExcerpt(row.summary, limit) }),
+      (row, share) => {
+        const excerpt = longestExcerpt(
+          row.summary,
+          limit,
+          (part) => cost({ [field]: part }) <= share,
+        );
+        return excerpt === undefined ? 0 : spend(row, { [field]: excerpt });
+      },
+    );
+  };
+  const reviews = (verdict: (typeof DelegatedVerdict.Type)["verdict"]) => {
+    const group = rows.filter((row) => row.core.verdict === verdict);
+    left = shareBytesEvenly(
+      group.filter((row) => row.findings.length > 0),
+      left,
+      (row) => cost({ findings: row.findings }),
+      (row, share) => {
+        let used = cost({ findings: [] });
+        let count = 0;
+        for (const finding of row.findings) {
+          used += bytes(finding) + (count === 0 ? 0 : 1);
+          if (used > share) break;
+          count++;
+        }
+        if (count > 0) return spend(row, { findings: row.findings.slice(0, count) });
+        const first = row.findings[0]!;
+        const issue = longestExcerpt(
+          first.issue,
+          first.issue.length,
+          (part) => cost({ issue: part }) <= share,
+        );
+        return issue === undefined ? 0 : spend(row, { issue });
+      },
+    );
+    excerpts(
+      group.filter((row) => !row.failed && !row.findings.length && row.summary),
+      "summary",
+      MAX_SUMMARY_EXCERPT_UNITS,
+    );
+  };
+  const failures = rows.filter((row) => row.failed && row.summary);
+  // Reserve a reason for each failure without letting a wave of failures hide a late block.
+  const reasonBudget = Math.min(Math.floor(left / 2), failures.length * WAVE_POINTER_REASON_UNITS);
+  left -= reasonBudget;
+  reviews("block");
+  left += reasonBudget;
+  excerpts(failures, "reason", WAVE_POINTER_REASON_UNITS);
+  reviews("changes");
+  reviews("warning");
+  reviews("approve");
+  reviews("neutral");
+
+  const prose = rows.filter((row) => !row.failed && row.core.verdict === undefined && row.summary);
+  const labels = rows.filter((row) => row.label !== undefined);
+  const labelBytes = labels.reduce((sum, row) => sum + cost({ label: row.label }), 0);
+  const roomForProse =
+    left - labelBytes >= prose.length * (MIN_USEFUL_EXCERPT_BYTES + cost({ summary: "" }));
+  excerpts(
+    prose.filter(
+      (row) => roomForProse || Buffer.byteLength(row.summary) <= MIN_USEFUL_EXCERPT_BYTES,
+    ),
+    "summary",
+    MAX_SUMMARY_EXCERPT_UNITS,
+  );
+
+  for (const row of labels) {
+    const fields = { label: row.label };
+    if (cost(fields) <= left) left -= spend(row, fields);
+  }
+  const heading = truncateUtf8Head(title, floor + left, "") + hints;
+  return {
+    text: [heading, ...rows.map(({ core, detail }) => JSON.stringify({ ...core, ...detail }))].join(
+      "\n",
+    ),
+    summaryTruncated: true,
   };
 }

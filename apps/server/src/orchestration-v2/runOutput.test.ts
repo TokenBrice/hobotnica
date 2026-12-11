@@ -347,32 +347,24 @@ it("lists only pointers and counts when a wide wave leaves no useful excerpt", (
   assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
   assert.isTrue(summaryTruncated);
   const [heading, counts, ...lines] = text.split("\n");
-  assert.equal(heading, `Wave settled. ${WAVE_PAGE_HINT}`);
+  assert.equal(heading, `Wave settled. Full results omitted. ${WAVE_PAGE_HINT}`);
   assert.deepEqual(JSON.parse(counts!), {
     waveId,
     counts: { total: 100, failed: 10, completed: 90 },
   });
   assert.deepEqual(
     lines.map((line) => JSON.parse(line)),
-    seats.map(({ seatIndex, label, taskId, status }, index) =>
+    seats.map(({ seatIndex, label, status }, index) =>
       status === "completed"
         ? { seatIndex, label, status }
         : {
             seatIndex,
             label,
-            taskId,
             status,
             reason: `Finding ${index}: ${"y".repeat(WAVE_POINTER_REASON_UNITS - `Finding ${index}: `.length)}`,
           },
     ),
   );
-  assert.deepEqual(Object.keys(JSON.parse(lines[0]!)), [
-    "seatIndex",
-    "label",
-    "taskId",
-    "status",
-    "reason",
-  ]);
 });
 
 it("gives every failed seat a one-line reason ahead of any task id", () => {
@@ -394,7 +386,7 @@ it("gives every failed seat a one-line reason ahead of any task id", () => {
   assert.isTrue(summaryTruncated);
   assert.notInclude(text, "more seats");
   const [heading, counts, ...lines] = text.split("\n");
-  assert.equal(heading, `Wave settled. ${WAVE_PAGE_HINT}`);
+  assert.equal(heading, `Wave settled. Full results omitted. ${WAVE_PAGE_HINT}`);
   assert.deepEqual(JSON.parse(counts!), {
     waveId: "wave:reasons",
     counts: { total: 100, failed: 7, completed: 93 },
@@ -433,7 +425,7 @@ it.each([60, 90])(
     assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
     assert.isTrue(summaryTruncated);
     const [heading, counts, ...lines] = text.split("\n");
-    assert.equal(heading, `Wave settled. ${WAVE_PAGE_HINT}`);
+    assert.equal(heading, `Wave settled. Full results omitted. ${WAVE_PAGE_HINT}`);
     assert.deepEqual(JSON.parse(counts!), {
       waveId: "wave:even-reasons",
       counts: { total: 100, failed: failedSeats, completed: 100 - failedSeats },
@@ -456,7 +448,7 @@ it.each([60, 90])(
   },
 );
 
-it("leaves labels out of an unlabelled wave and keeps task ids on its failed rows", () => {
+it("leaves labels and repeated ids out of an unlabelled wave", () => {
   const seats = Array.from({ length: 100 }, (_, index) => ({
     seatIndex: index,
     taskId: `task-${index}`,
@@ -466,7 +458,7 @@ it("leaves labels out of an unlabelled wave and keeps task ids on its failed row
   }));
   const { text } = delegatedWakeDetail("Wave settled.", seats, { waveId: "wave:unlabelled" });
   const [heading, counts, ...lines] = text.split("\n");
-  assert.equal(heading, `Wave settled. ${WAVE_PAGE_HINT}`);
+  assert.equal(heading, `Wave settled. Full results omitted. ${WAVE_PAGE_HINT}`);
   assert.deepEqual(JSON.parse(counts!), {
     waveId: "wave:unlabelled",
     counts: { total: 100, failed: 3, completed: 97 },
@@ -474,22 +466,18 @@ it("leaves labels out of an unlabelled wave and keeps task ids on its failed row
   assert.notMatch(text, /"label":"Seat \d+"/);
   const rows = lines.map((line) => JSON.parse(line));
   assert.deepEqual(
-    rows
-      .slice(0, 3)
-      .map(({ seatIndex, taskId, status, reason }) => [seatIndex, taskId, status, reason]),
-    seats
-      .slice(0, 3)
-      .map(({ seatIndex, taskId, status, summary }) => [seatIndex, taskId, status, summary]),
+    rows.slice(0, 3).map(({ seatIndex, status, reason }) => [seatIndex, status, reason]),
+    seats.slice(0, 3).map(({ seatIndex, status, summary }) => [seatIndex, status, summary]),
   );
   for (const [index, row] of rows.entries()) {
     assert.deepEqual(
       Object.keys(row),
-      index < 3 ? ["seatIndex", "taskId", "status", "reason"] : ["seatIndex", "status"],
+      index < 3 ? ["seatIndex", "status", "reason"] : ["seatIndex", "status"],
     );
   }
 });
 
-it("keeps the heading and counts when the rows of a wide wave overflow the budget", () => {
+it("drops labels before dropping timed-out seats or the cleanup hint", () => {
   const seats = Array.from({ length: 100 }, (_, index) => ({
     seatIndex: index,
     taskId: `node:delegated-task:command%3Awave%3Acommand%3Amcp%3Awave%3Athread-e68b8fa2-dd78-485a-b790-9df0920a10b2%3Av035-impl-round-1%3A${index}`,
@@ -516,30 +504,22 @@ it("keeps the heading and counts when the rows of a wide wave overflow the budge
   const [heading, counts, ...lines] = text.split("\n");
   assert.equal(
     heading,
-    `Wave settled. 100 settled seats still hold worktrees. Land their branches, then call hobotnica_worktree_cleanup({ waveId: "wave:overflow" }) to remove the merged, clean ones. ${WAVE_PAGE_HINT}`,
+    `Wave settled. 100 settled seats still hold worktrees. Land their branches, then call hobotnica_worktree_cleanup({ waveId: "wave:overflow" }) to remove the merged, clean ones. Full results omitted. ${WAVE_PAGE_HINT}`,
   );
   assert.deepEqual(JSON.parse(counts!), {
     waveId: "wave:overflow",
     counts: { total: 100, cancelled: 100 },
   });
-  const more = lines.pop()!;
   const rows = lines.map((line) => JSON.parse(line));
-  assert.equal(more, `...and ${100 - rows.length} more seats`);
-  assert.isAbove(100 - rows.length, 0);
-  assert.deepEqual(
-    rows.map(({ seatIndex }) => seatIndex),
-    Array.from({ length: rows.length }, (_, index) => index),
-  );
-  assert.equal(rows.length, 92);
-  assert.equal(rows.filter((row) => row.taskId !== undefined).length, 0);
+  assert.lengthOf(rows, 100);
+  assert.isTrue(rows.some((row) => row.label === undefined));
   for (const [index, row] of rows.entries()) {
     assert.deepEqual(row, {
       seatIndex: index,
-      label: `${"界".repeat(15)}…`,
+      ...(row.label === undefined ? {} : { label: `${"界".repeat(15)}…` }),
       status: "cancelled",
       cancellationReason: "execution_timeout",
       workspace: { status: "ready" },
-      ...(row.taskId === undefined ? {} : { taskId: seats[index]!.taskId }),
     });
   }
 });
@@ -634,7 +614,7 @@ it("names the wave read and the one-seat read in the page hint", () => {
 });
 
 const titleCutWaveId = "wave:title-cut";
-const titleCutHints = ` 100 settled seats still hold worktrees. Land their branches, then call hobotnica_worktree_cleanup({ waveId: "${titleCutWaveId}" }) to remove the merged, clean ones. Page outcomes with task_status({ waveId }); read one seat in full with task_status({ waveId, seatIndex }).`;
+const titleCutHints = ` 100 settled seats still hold worktrees. Land their branches, then call hobotnica_worktree_cleanup({ waveId: "${titleCutWaveId}" }) to remove the merged, clean ones. Full results omitted. Page outcomes with task_status({ waveId }); read one seat in full with task_status({ waveId, seatIndex }).`;
 const fullWorktreeWave = () =>
   Array.from({ length: 100 }, (_, index) => ({
     seatIndex: index,
@@ -657,81 +637,46 @@ const fullWorktreeWave = () =>
         }),
     workspace: readyWorkspace(index),
   }));
-/** The rows of `fullWorktreeWave` as serialised, with `reasonYs` characters of each failed seat's reason. */
-const fullWorktreeWaveLines = (reasonYs: ReadonlyArray<number>) =>
-  Array.from({ length: 100 }, (_, index) =>
-    JSON.stringify(
-      index % 10 === 0
-        ? {
-            seatIndex: index,
-            label: "L".repeat(WAVE_POINTER_LABEL_BYTES),
-            status: "failed",
-            workspace: { status: "ready" },
-            reason: `Finding ${index}: ${"y".repeat(reasonYs[index / 10]!)}`,
-          }
-        : {
-            seatIndex: index,
-            label: "L".repeat(WAVE_POINTER_LABEL_BYTES),
-            status: "completed",
-            verdict: index % 2 === 0 ? "approve" : "changes",
-            workspace: { status: "ready" },
-          },
-    ),
-  );
-
-it("keeps both hints and every failure reason when a full wake cuts a long title", () => {
-  const { text, summaryTruncated } = delegatedWakeDetail(
-    `Wave ${"界".repeat(512)} settled (100 members).`,
-    fullWorktreeWave(),
-    { waveId: titleCutWaveId },
-  );
-  assert.isTrue(summaryTruncated);
-  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
-  const [heading, counts, ...lines] = text.split("\n");
-  // The title floor is 96 bytes, which holds "Wave " and 30 three-byte characters.
-  assert.equal(heading, `Wave ${"界".repeat(30)}${titleCutHints}`);
-  assert.deepEqual(JSON.parse(counts!), {
-    waveId: titleCutWaveId,
-    counts: { total: 100, failed: 10, completed: 90 },
-  });
-  assert.equal(lines.filter((line) => JSON.parse(line).reason !== undefined).length, 10);
-  assert.deepEqual(lines, fullWorktreeWaveLines([76, 75, 76, 76, 76, 76, 76, 76, 76, 76]));
-});
-
-it("leaves a short title whole and gives the rows' leftover bytes to the failure reasons", () => {
-  const { text, summaryTruncated } = delegatedWakeDetail(
-    "Wave settled (100 members).",
-    fullWorktreeWave(),
-    {
+it.each(["Wave settled (100 members).", `Wave ${"界".repeat(512)}`, `Wave ${"𠮷".repeat(512)}`])(
+  "preserves failure reasons, verdict indexes and both hints ahead of the title",
+  (title) => {
+    const seats = fullWorktreeWave();
+    const { text, summaryTruncated } = delegatedWakeDetail(title, seats, {
       waveId: titleCutWaveId,
-    },
-  );
-  assert.isTrue(summaryTruncated);
-  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
-  const [heading, counts, ...lines] = text.split("\n");
-  assert.equal(heading, `Wave settled (100 members).${titleCutHints}`);
-  assert.deepEqual(JSON.parse(counts!), {
-    waveId: titleCutWaveId,
-    counts: { total: 100, failed: 10, completed: 90 },
-  });
-  assert.deepEqual(lines, fullWorktreeWaveLines([83, 82, 82, 82, 83, 83, 83, 83, 83, 83]));
-});
+    });
+    assert.isTrue(summaryTruncated);
+    assert.isAtMost(Buffer.byteLength(text), 16_000);
+    assert.isTrue(text.isWellFormed());
+    const [heading, counts, ...lines] = text.split("\n");
+    assert.isTrue(heading!.endsWith(titleCutHints));
+    const visibleTitle = heading!.slice(0, -titleCutHints.length);
+    assert.isTrue(title.startsWith(visibleTitle));
+    assert.isAtLeast(Buffer.byteLength(visibleTitle), Math.min(Buffer.byteLength(title), 93));
+    const rows = lines.map((line) => JSON.parse(line));
+    assert.lengthOf(rows, 100);
+    const indexes = (verdict: ReviewVerdict) =>
+      seats
+        .filter((seat) => seat.structuredResult?.value.verdict === verdict)
+        .map((seat) => seat.seatIndex);
+    assert.deepEqual(JSON.parse(counts!), {
+      waveId: titleCutWaveId,
+      counts: { total: 100, failed: 10, completed: 90 },
+      verdicts: {
+        changes: { count: 50, seatIndexes: indexes("changes") },
+        approve: { count: 40, seatIndexes: indexes("approve") },
+      },
+    });
+    for (const [index, row] of rows.entries()) {
+      assert.equal(row.seatIndex, index);
+      if (row.status === "failed") {
+        assert.isTrue(row.reason.startsWith(`Finding ${index}: `));
+        assert.lengthOf(row.reason, WAVE_POINTER_REASON_UNITS);
+      }
+    }
+  },
+);
 
-it("cuts a long title on a code-point boundary", () => {
-  const { text } = delegatedWakeDetail(
-    `Wave ${"𠮷".repeat(512)} settled (100 members).`,
-    fullWorktreeWave(),
-    { waveId: titleCutWaveId },
-  );
-  assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
-  assert.isTrue(text.isWellFormed());
-  const [heading, , ...lines] = text.split("\n");
-  // The 96-byte floor stops short of a 23rd four-byte character rather than splitting it.
-  assert.equal(heading, `Wave ${"𠮷".repeat(22)}${titleCutHints}`);
-  assert.deepEqual(lines, fullWorktreeWaveLines([77, 76, 76, 76, 76, 76, 76, 76, 76, 76]));
-});
-
-it("keeps the task_status hint when a long title yields to detail rows", () => {
+it("uses the wave id when a long title and repeated task ids exceed the budget", () => {
   const seats = Array.from({ length: 20 }, (_, index) => ({
     seatIndex: index,
     taskId: `task-${index}-${"t".repeat(700)}`,
@@ -746,11 +691,13 @@ it("keeps the task_status hint when a long title yields to detail rows", () => {
   assert.isTrue(summaryTruncated);
   assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
   const [heading, ...lines] = text.split("\n");
-  assert.equal(heading, `Wave ${"界".repeat(32)} Use task_status with taskId for full results.`);
+  assert.include(heading!, WAVE_PAGE_HINT);
+  assert.equal(JSON.parse(lines.shift()!).waveId, "wave:long-title");
   assert.deepEqual(
-    lines.map((line) => JSON.parse(line).taskId),
-    seats.map(({ taskId }) => taskId),
+    lines.map((line) => JSON.parse(line).seatIndex),
+    seats.map((seat) => seat.seatIndex),
   );
+  assert.notInclude(text, '"taskId"');
 });
 
 it("keeps a whole emoji when an excerpt has room for it", () => {
@@ -872,7 +819,7 @@ it("keeps the verdict on wake handles that omit a large review value", () => {
     assert.isTrue(summary.startsWith(`Report ${index}: `));
 });
 
-it("puts the verdict right after status on accepted pointer rows only", () => {
+it("counts and attributes only accepted verdicts in a mixed wave", () => {
   const waveId = "wave:verdicts";
   const seats = Array.from({ length: 100 }, (_, index) => ({
     seatIndex: index,
@@ -895,30 +842,20 @@ it("puts the verdict right after status on accepted pointer rows only", () => {
   assert.isTrue(summaryTruncated);
   assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
   const [heading, counts, ...lines] = text.split("\n");
-  assert.equal(heading, `Wave settled. ${WAVE_PAGE_HINT}`);
-  assert.deepEqual(JSON.parse(counts!), {
-    waveId,
-    counts: { total: 100, failed: 10, completed: 90 },
-  });
-  const rows = lines.filter((line) => line.startsWith("{"));
-  assert.isNotEmpty(rows);
-  for (const [line, seat] of rows.map((line, index) => [line, seats[index]!] as const)) {
-    const { structuredResult } = seat;
-    assert.equal(Object.hasOwn(JSON.parse(line), "verdict"), structuredResult !== undefined);
+  assert.equal(heading, `Wave settled. Full results omitted. ${WAVE_PAGE_HINT}`);
+  const { verdicts } = JSON.parse(counts!);
+  assert.equal(verdicts.approve.count + verdicts.changes.count, 30);
+  assert.lengthOf(lines, 100);
+  for (const [index, line] of lines.entries()) {
+    const { structuredResult } = seats[index]!;
+    const row = JSON.parse(line);
+    assert.equal(row.verdict, structuredResult?.value.verdict);
     if (structuredResult !== undefined)
-      assert.equal(
-        line,
-        JSON.stringify({
-          seatIndex: seat.seatIndex,
-          label: seat.label,
-          status: "completed",
-          verdict: structuredResult.value.verdict,
-        }),
-      );
+      assert.include(verdicts[row.verdict].seatIndexes, row.seatIndex);
   }
 });
 
-it("keeps a 100-seat pointer-mode review wave within budget with its counts line", () => {
+it("keeps all 100 accepted verdicts when even one full finding per seat would overflow", () => {
   const waveId = "wave:review-verdicts";
   const seats = Array.from({ length: 100 }, (_, index) => ({
     seatIndex: index,
@@ -950,27 +887,19 @@ it("keeps a 100-seat pointer-mode review wave within budget with its counts line
   const [heading, counts, ...lines] = text.split("\n");
   assert.isTrue(heading!.startsWith("Wave settled. 100 settled seats still hold worktrees."));
   assert.isTrue(heading!.endsWith(WAVE_PAGE_HINT));
-  assert.deepEqual(JSON.parse(counts!), { waveId, counts: { total: 100, cancelled: 100 } });
-  // The verdict is part of each row's measured size, so the rows overflow instead of the text.
-  const more = lines.pop()!;
-  assert.equal(more, `...and ${100 - lines.length} more seats`);
-  assert.isAbove(100 - lines.length, 0);
-  assert.isNotEmpty(lines);
-  // Leftover bytes go to task ids, front rows first; the verdict keeps its place after status.
-  assert.lengthOf(lines, 82);
-  for (const [index, line] of lines.entries())
-    assert.equal(
-      line,
-      JSON.stringify({
-        seatIndex: index,
-        label: "R".repeat(WAVE_POINTER_LABEL_BYTES),
-        ...(index < 7 ? { taskId: `task-${index}` } : {}),
-        status: "cancelled",
-        verdict: "changes",
-        cancellationReason: "execution_timeout",
-        workspace: { status: "ready" },
-      }),
-    );
+  assert.deepEqual(JSON.parse(counts!), {
+    waveId,
+    counts: { total: 100, cancelled: 100 },
+    verdicts: { changes: { count: 100, seatIndexes: seats.map((seat) => seat.seatIndex) } },
+  });
+  assert.lengthOf(lines, seats.length);
+  for (const [index, line] of lines.entries()) {
+    const row = JSON.parse(line);
+    assert.equal(row.seatIndex, index);
+    assert.equal(row.verdict, "changes");
+    assert.isNotEmpty(row.issue);
+    assert.isTrue(reviewFinding.issue.startsWith(row.issue));
+  }
 });
 
 it("spends wave bytes on excerpts before long display labels", () => {
@@ -984,9 +913,193 @@ it("spends wave bytes on excerpts before long display labels", () => {
   }));
   const { text } = delegatedWakeDetail("Wave settled.", seats, { waveId: "wave:labels" });
   assert.isAtMost(Buffer.byteLength(text, "utf8"), 16_000);
-  assert.notInclude(text, WAVE_PAGE_HINT);
+  assert.include(text, WAVE_PAGE_HINT);
   assert.deepEqual(
-    wakeLines(text).map(({ seatIndex, summary }) => [seatIndex, summary]),
+    wakeLines(text)
+      .slice(1)
+      .map(({ seatIndex, summary }) => [seatIndex, summary]),
     seats.map(({ seatIndex, summary }) => [seatIndex, summary]),
   );
+});
+
+it("keeps the sole blocking review after forty timeouts and fifty-nine other completions", () => {
+  const waveId = "wave:late-block";
+  const blocker = {
+    priority: "blocker",
+    issue: "Lost update on retry",
+    file: "src/store.ts",
+    line: 99,
+    fix: "Compare versions before writing",
+  };
+  const seats = Array.from({ length: 100 }, (_, seatIndex) => ({
+    seatIndex,
+    taskId: `task-${seatIndex}`,
+    childThreadId: null,
+    label: "R".repeat(512),
+    workspace: readyWorkspace(seatIndex),
+    summary: `Finding ${seatIndex}: ${"y".repeat(2_000)}`,
+    ...(seatIndex < 40
+      ? { status: "cancelled", cancellationReason: "execution_timeout" as const }
+      : { status: "completed" }),
+    ...(seatIndex === 99
+      ? {
+          structuredResult: {
+            status: "accepted" as const,
+            sourceRunId: RunId.make("run:last"),
+            value: {
+              ...reviewValue(0),
+              verdict: "block",
+              blockersCount: 1,
+              findings: [{ priority: "minor", issue: "Typo" }, blocker],
+            },
+          },
+        }
+      : {}),
+  }));
+  const { text, summaryTruncated } = delegatedWakeDetail("Wave settled.", seats, { waveId });
+  assert.isTrue(summaryTruncated);
+  assert.isAtMost(Buffer.byteLength(text), 16_000);
+  assert.include(text, WAVE_PAGE_HINT);
+  assert.include(text, "omitted");
+  const [counts, ...rows] = wakeLines(text);
+  assert.deepEqual(counts, {
+    waveId,
+    counts: { total: 100, cancelled: 40, completed: 60 },
+    verdicts: { block: { count: 1, seatIndexes: [99] } },
+  });
+  assert.deepEqual(
+    rows.map(({ seatIndex }) => seatIndex),
+    seats.map(({ seatIndex }) => seatIndex),
+  );
+  assert.equal(rows[99].verdict, "block");
+  assert.deepEqual(rows[99].findings[0], blocker);
+});
+
+it("shares space across twelve prose reviews before repeating derived ids", () => {
+  const waveId = `wave:command:mcp:wave:thread-e68b8fa2-dd78-485a-b790-9df0920a10b2:${"w".repeat(80)}`;
+  const seats = Array.from({ length: 12 }, (_, seatIndex) => {
+    const commandId = waveSeatCommandId(waveId, seatIndex);
+    return {
+      seatIndex,
+      taskId: derive.delegatedTaskNode({ commandId }),
+      childThreadId: derive.delegatedTaskThread({ commandId }),
+      label: "界".repeat(500),
+      status: "completed",
+      summary: `Review ${seatIndex} ${"🙂".repeat(1_000)}`,
+    };
+  });
+  const { text } = delegatedWakeDetail("Wave settled.", seats, { waveId });
+  assert.isAtMost(Buffer.byteLength(text), 16_000);
+  assert.isTrue(text.isWellFormed());
+  assert.notInclude(text, "delegated-task");
+  const [counts, ...rows] = wakeLines(text);
+  assert.equal(counts.waveId, waveId);
+  assert.lengthOf(rows, seats.length);
+  for (const [index, row] of rows.entries()) {
+    assert.equal(row.seatIndex, index);
+    assert.isTrue(seats[index]!.summary.startsWith(row.summary));
+    assert.isAtLeast(Buffer.byteLength(row.summary), 1_100);
+  }
+});
+
+it("reserves blocking evidence even when every other seat failed", () => {
+  const seats = Array.from({ length: 100 }, (_, seatIndex) => ({
+    seatIndex,
+    taskId: `task-${seatIndex}`,
+    childThreadId: null,
+    label: "\u0000".repeat(512),
+    status: seatIndex < 99 ? "failed" : "completed",
+    summary: `Failure ${seatIndex} ${"🙂".repeat(2000)}`,
+    ...(seatIndex === 99
+      ? {
+          structuredResult: {
+            status: "accepted" as const,
+            sourceRunId: RunId.make("run:review"),
+            value: { ...reviewValue(12), verdict: "block" },
+          },
+        }
+      : {}),
+  }));
+  const { text } = delegatedWakeDetail("Wave settled.", seats, { waveId: "wave:failed" });
+  assert.isAtMost(Buffer.byteLength(text), 16_000);
+  assert.isTrue(text.isWellFormed());
+  const [, ...rows] = wakeLines(text);
+  assert.deepEqual(rows[99].findings[0], reviewFinding);
+  for (const row of rows.slice(0, 99))
+    assert.isTrue(row.reason.startsWith(`Failure ${row.seatIndex}`));
+});
+
+it("retains short reports and the accepted verdict summary when a wide wave cannot fit all prose", () => {
+  const seats = Array.from({ length: 100 }, (_, seatIndex) => ({
+    seatIndex,
+    taskId: `task-${seatIndex}`,
+    childThreadId: null,
+    status: "completed",
+    summary: seatIndex === 93 ? "Fixed the lock." : "🙂".repeat(2000),
+    ...(seatIndex === 99
+      ? {
+          structuredResult: {
+            status: "accepted" as const,
+            sourceRunId: RunId.make("run:review"),
+            value: { verdict: "changes", summary: "Fix the race." },
+          },
+        }
+      : {}),
+  }));
+  const { text } = delegatedWakeDetail("Wave settled.", seats, { waveId: "wave:short" });
+  assert.isAtMost(Buffer.byteLength(text), 16_000);
+  const [, ...rows] = wakeLines(text);
+  assert.equal(rows[93].summary, "Fixed the lock.");
+  assert.equal(rows[99].summary, "Fix the race.");
+});
+
+it("uses the original seat index in a partial wave notice without suggesting batch cleanup", () => {
+  const { text } = delegatedWakeDetail(
+    "Wave member settled.",
+    [
+      {
+        seatIndex: 42,
+        taskId: "task-42",
+        childThreadId: null,
+        status: "completed",
+        workspace: readyWorkspace(42),
+        summary: "s".repeat(2_000),
+        structuredResult: {
+          status: "accepted",
+          sourceRunId: RunId.make("run:review"),
+          value: { verdict: "block", summary: "Resolve the race." },
+        },
+      },
+    ],
+    { waveId: "wave:partial", partial: true },
+  );
+  assert.notInclude(text, "hobotnica_worktree_cleanup");
+  const [counts, row] = wakeLines(text);
+  assert.equal(counts.waveId, "wave:partial");
+  assert.deepEqual(counts.verdicts.block, { count: 1, seatIndexes: [42] });
+  assert.equal(row.seatIndex, 42);
+  assert.equal(row.summary, "Resolve the race.");
+});
+
+it("retains the verdict index when the wave id itself exceeds the budget", () => {
+  const { text } = delegatedWakeDetail(
+    "Wave settled.",
+    [
+      {
+        seatIndex: 99,
+        taskId: "task-99",
+        childThreadId: null,
+        status: "completed",
+        structuredResult: {
+          status: "accepted",
+          sourceRunId: RunId.make("run:review"),
+          value: { verdict: "block" },
+        },
+      },
+    ],
+    { waveId: "界".repeat(16_000) },
+  );
+  assert.isAtMost(Buffer.byteLength(text), 16_000);
+  assert.include(text, "omitted");
+  assert.deepEqual(wakeLines(text)[0].verdicts.block, { count: 1, seatIndexes: [99] });
 });
