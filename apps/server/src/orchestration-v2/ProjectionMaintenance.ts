@@ -15,6 +15,7 @@ import {
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { encodeIdList } from "./projection/helpers.ts";
 import { extractActivitySearchText } from "./extendedSearchIndex.ts";
 import {
   capDynamicToolInput,
@@ -515,7 +516,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       ) {
         const batch = settledSubagentThreadIds.slice(start, start + SETTLED_THREAD_BATCH_SIZE);
         const matches = yield* sql<{ readonly thread_id: string }>`
-          SELECT child.value AS thread_id FROM json_each(${JSON.stringify(batch)}) AS child
+          SELECT child.value AS thread_id FROM json_each(${encodeIdList(batch)}) AS child
           WHERE EXISTS (
             SELECT 1 FROM orchestration_v2_projection_turn_items
             WHERE thread_id = child.value AND ${oversizedTool}

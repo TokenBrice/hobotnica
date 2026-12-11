@@ -78,6 +78,12 @@ const TASK_WAKE_EVENTS = [
   { thread: "child", eventType: "runtime-request.updated" },
 ] as const;
 
+const encodeWaveSelection = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.Array(Schema.Int), Schema.Boolean])),
+);
+const encodeBatchSelection = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Tuple([Schema.Boolean, Schema.Array(Schema.String)])),
+);
 const isTaskStatusInput = Schema.is(OrchestratorMcpTaskStatusInput);
 const isTaskCancelInput = Schema.is(OrchestratorMcpTaskCancelInput);
 
@@ -166,7 +172,7 @@ export const makeTaskStatus = (
     );
     const indexes = seatIndex === undefined ? seatIndexes : [seatIndex];
     const selection =
-      indexes === undefined ? waveId : JSON.stringify([waveId, indexes, detail ?? false]);
+      indexes === undefined ? waveId : encodeWaveSelection([waveId, indexes, detail ?? false]);
     const start = cursor === undefined ? 0 : decodeStatusCursor(cursor, selection);
     // Ordinary wave cursors refer to stable seat numbers, even after a deletion.
     const last = indexes === undefined ? recorded.members.at(-1)?.seat_index : indexes.length - 1;
@@ -298,7 +304,7 @@ export const makeTaskStatus = (
     cursor: string | undefined,
     detail: boolean,
   ) {
-    const selection = JSON.stringify([detail, taskIds]);
+    const selection = encodeBatchSelection([detail, taskIds]);
     const start = cursor === undefined ? 0 : decodeStatusCursor(cursor, selection);
     if (start === undefined || start >= taskIds.length) {
       return yield* failure(

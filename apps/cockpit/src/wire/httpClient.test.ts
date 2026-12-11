@@ -33,6 +33,23 @@ describe("httpClient", () => {
     expect(replaceState).toHaveBeenCalledWith(null, "", "/#section&foo=a%20b");
   });
 
+  it("consumes the oldest attention intent with or without a launch nonce", async () => {
+    const replaceState = vi.fn();
+    const locationObj = { pathname: "/", search: "", hash: "#nonce=once&attention=oldest&section" };
+    const session = await bootstrapLocalAuth({
+      fetchImpl: async () => jsonResponse({ authenticated: true, mode: "local" }),
+      locationObj,
+      historyObj: { replaceState },
+    });
+    expect(session.pendingAttention).toBe(true);
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/#section");
+    locationObj.hash = "#attention=oldest";
+    expect(
+      consumeLaunchFragment({ locationObj, historyObj: { replaceState } }).pendingAttention,
+    ).toBe(true);
+    expect(replaceState).toHaveBeenLastCalledWith(null, "", "/");
+  });
+
   it("expands bounded snapshot IDs without changing attachment IDs or opaque cursors", async () => {
     const { kind: _kind, ...compact } = golden.threadStream.snapshotBoundedWithIdTable;
     const { kind: _plainKind, ...plain } = golden.threadStream.snapshotBounded;
