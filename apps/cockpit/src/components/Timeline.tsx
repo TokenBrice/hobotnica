@@ -57,7 +57,7 @@ import { CommandRow } from "./CommandRow.tsx";
 import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
 import { MessageAttachments } from "./MessageAttachments.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
-import { groupToolRuns } from "./toolRowGrouping.ts";
+import { groupToolRuns, useToolExpansion } from "./toolRowGrouping.ts";
 
 const DelegationWaveCard = retryableLazy(() =>
   import("./DelegationWaveCard.tsx").then((mod) => ({ default: mod.DelegationWaveCard })),
@@ -68,6 +68,7 @@ const RunControlBar = retryableLazy(() =>
 );
 
 const LIVE_ROW_LIMIT = 600;
+const RESTORE_PAGE_LIMIT = 4;
 const ROW_BATCH_SIZE = 32;
 const BASE_STREAM_SIDE_PADDING_PX = 16;
 const USER_MESSAGE_COLLAPSE_CHAR_THRESHOLD = 600;
@@ -526,6 +527,7 @@ const DeferredWorkDivider = memo(function DeferredWorkDivider({
 const TimelineRow = memo(function TimelineRow({
   threadId,
   anchorKey,
+  onToolExpansion,
   row,
   projectRoot,
   providerColorVar,
@@ -542,6 +544,7 @@ const TimelineRow = memo(function TimelineRow({
 }: {
   readonly threadId: string;
   readonly anchorKey: string;
+  readonly onToolExpansion: (key: string, expanded: boolean) => void;
   readonly row: WireOrchestrationV2ProjectedTurnItem;
   readonly projectRoot: string | null;
   readonly providerColorVar: string;
@@ -596,6 +599,7 @@ const TimelineRow = memo(function TimelineRow({
           sourceThreadId={row.sourceThreadId}
           item={row.item}
           projectRoot={projectRoot}
+          onExpandedChange={(expanded) => onToolExpansion(anchorKey, expanded)}
           subtle={isCompletedCapabilitiesLookup}
           showRawToolName={showRawDelegationTools}
           planDeltaLabel={planDeltaLabel}
@@ -704,6 +708,7 @@ function summarizeToolGroup(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurn
 const WorkLogGroupRow = memo(function WorkLogGroupRow({
   threadId,
   anchorKey,
+  onToolExpansion,
   rows,
   projectRoot,
   planDeltaLabels,
@@ -714,6 +719,7 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
 }: {
   readonly threadId: string;
   readonly anchorKey: string;
+  readonly onToolExpansion: (key: string, expanded: boolean) => void;
   readonly rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
   readonly projectRoot: string | null;
   readonly planDeltaLabels: ReadonlyArray<string | undefined>;
@@ -745,7 +751,10 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
       <button
         type="button"
         aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={() => {
+          onToolExpansion(anchorKey, !expanded);
+          setExpanded(!expanded);
+        }}
         className="group/row flex min-h-[26px] w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left text-ui text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
       >
         <GroupIcon className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
@@ -925,19 +934,57 @@ function resolveSpacingClass(
   return "mt-0.5";
 }
 
+// Streaming replacements keep the settled prefix by identity. Only the last batch needs
+// the fresh text while narration, grouping, spacing and ordinal boundaries stay unchanged.
+function createLayoutSelector() {
+  type Rows = ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
+  let layout: Rows = [];
+  return (rows: Rows) => {
+    if (layout === rows) return layout;
+    const prev = layout.at(-1);
+    const tail = rows.at(-1);
+    if (
+      prev &&
+      tail &&
+      layout.length === rows.length &&
+      prev.sourceThreadId === tail.sourceThreadId &&
+      prev.sourceItemId === tail.sourceItemId &&
+      prev.item.ordinal === tail.item.ordinal &&
+      prev.item.runId === tail.item.runId &&
+      ((prev.item.type === "assistant_message" &&
+        tail.item.type === "assistant_message" &&
+        prev.item.phase === tail.item.phase) ||
+        (prev.item.type === "reasoning" &&
+          tail.item.type === "reasoning" &&
+          prev.item.streaming &&
+          tail.item.streaming))
+    ) {
+      let index = rows.length - 2;
+      while (index >= 0 && rows[index] === layout[index]) index--;
+      if (index < 0) return layout;
+    }
+    layout = rows;
+    return rows;
+  };
+}
+
 const TimelineRowBatch = memo(
   function TimelineRowBatch({
     entries,
+    liveTail,
     firstSpacing,
     renderEntry,
   }: {
     readonly entries: ReadonlyArray<TimelineDisplayEntry>;
+    readonly liveTail: WireOrchestrationV2ProjectedTurnItem | undefined;
     readonly firstSpacing: string;
     readonly renderEntry: (entry: TimelineDisplayEntry, spacingClass: string) => ReactNode;
   }) {
     return entries.map((entry, index) =>
       renderEntry(
-        entry,
+        liveTail && index === entries.length - 1 && entry.kind === "row"
+          ? { ...entry, row: liveTail }
+          : entry,
         index === 0 ? firstSpacing : resolveSpacingClass(entry, entries[index - 1]),
       ),
     );
@@ -945,8 +992,10 @@ const TimelineRowBatch = memo(
   (previous, next) =>
     previous.renderEntry === next.renderEntry &&
     previous.firstSpacing === next.firstSpacing &&
-    previous.entries.length === next.entries.length &&
-    previous.entries.every((entry, index) => sameDisplayEntry(entry, next.entries[index]!)),
+    previous.liveTail === next.liveTail &&
+    (previous.entries === next.entries ||
+      (previous.entries.length === next.entries.length &&
+        previous.entries.every((entry, index) => sameDisplayEntry(entry, next.entries[index]!)))),
 );
 
 function readThreadScrollPosition(threadId: string): PersistedScrollPosition | null {
@@ -995,16 +1044,18 @@ export const Timeline = memo(function Timeline({
 
   const lastScrollbarGutterRef = useRef<number | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(LIVE_ROW_LIMIT);
+  const [initialPosition] = useState(() => readThreadScrollPosition(threadId));
   const [anchorRevealPending, setAnchorRevealPending] = useState(true);
   const [revealedRestore, setRevealedRestore] = useState<AttentionScrollRestore>();
-  const [attemptedRestorePage, setAttemptedRestorePage] = useState<{
-    readonly restore: AttentionScrollRestore;
-    readonly cursor: string;
+  const [attempts, setAttempts] = useState<{
+    readonly restore: AttentionScrollRestore | undefined;
+    readonly cursors: readonly string[];
   }>();
   const [pendingReveal, setPendingReveal] = useState<{
     readonly fromKey: string;
     readonly sawLoading: boolean;
   } | null>(null);
+  const { expandedTools, onToolExpansion } = useToolExpansion();
   const [toolGroups] = useState(
     () =>
       new WeakMap<
@@ -1062,10 +1113,12 @@ export const Timeline = memo(function Timeline({
     return byTurnItemId;
   }, [fleetWaves]);
 
+  const [selectLayout] = useState(createLayoutSelector);
+  const layoutRows = useMemo(() => selectLayout(visibleRows), [selectLayout, visibleRows]);
   const planDeltaByKey = useMemo(() => {
     const deltas = new Map<string, string>();
     const lastStepsByPlanId = new Map<string, ReadonlyArray<WireOrchestrationV2PlanStep>>();
-    for (const row of visibleRows) {
+    for (const row of layoutRows) {
       if (row.item.type !== "todo_list") continue;
       const key = `${row.sourceThreadId}:${row.sourceItemId}`;
       const previousSteps = lastStepsByPlanId.get(row.item.planId);
@@ -1073,15 +1126,15 @@ export const Timeline = memo(function Timeline({
       lastStepsByPlanId.set(row.item.planId, row.item.steps);
     }
     return deltas;
-  }, [visibleRows]);
+  }, [layoutRows]);
 
-  const narrationKeys = useMemo(() => classifyNarration(visibleRows), [visibleRows]);
+  const narrationKeys = useMemo(() => classifyNarration(layoutRows), [layoutRows]);
 
   const displayEntries = useMemo<ReadonlyArray<TimelineDisplayEntry>>(() => {
     const rawEntries: RawDisplayEntry[] = [];
     const waveEntryById = new Map<string, Extract<RawDisplayEntry, { kind: "wave" }>>();
 
-    for (const row of visibleRows) {
+    for (const row of layoutRows) {
       if (row.item.type === "subagent") {
         const wave =
           waveByTurnItemId.get(row.item.id) ??
@@ -1173,14 +1226,16 @@ export const Timeline = memo(function Timeline({
         toolGroups.set(first.row, group);
         return group;
       },
+      expandedTools,
     );
   }, [
     delegationWaveLookups,
+    expandedTools,
     narrationKeys,
     planDeltaByKey,
     showRawDelegationTools,
     toolGroups,
-    visibleRows,
+    layoutRows,
     waveByTurnItemId,
   ]);
 
@@ -1197,40 +1252,57 @@ export const Timeline = memo(function Timeline({
       : `${displayEntries.length}:${visibleRows.length}:${firstRowKey}:${lastRow?.sourceThreadId ?? ""}:${lastRow?.sourceItemId ?? ""}:${lastRow?.item.updatedAt ?? ""}:${lastRowTextLength}:${projection.updatedAt}`;
 
   const pendingRestore = scrollRestore?.key === threadId ? scrollRestore : undefined;
-  const anchorKey = pendingRestore?.position.anchor?.itemKey;
-  const canPageForAnchor =
-    pendingRestore !== undefined &&
+  const restoring = anchorRevealPending || (pendingRestore && revealedRestore !== pendingRestore);
+  const position = pendingRestore?.position ?? initialPosition;
+  const anchorKey =
+    restoring && position?.followBottom === false ? position.anchor?.itemKey : undefined;
+  const anchorIndex =
+    anchorKey === undefined ? -1 : displayEntries.findIndex((entry) => entry.key === anchorKey);
+  const attempted = attempts && attempts.restore === pendingRestore ? attempts.cursors : [];
+  const waitingForAnchor =
     projection !== null &&
     anchorKey !== undefined &&
+    anchorIndex < 0 &&
     historyCursor !== null &&
     hasMoreHistory &&
-    !displayEntries.some((entry) => entry.key === anchorKey);
-  const shouldPageForAnchor =
-    canPageForAnchor &&
-    (attemptedRestorePage?.restore !== pendingRestore ||
-      attemptedRestorePage.cursor !== historyCursor);
-  const waitingForAnchor = canPageForAnchor && (shouldPageForAnchor || loadingOlderHistory);
+    (loadingOlderHistory ||
+      (attempted.length < RESTORE_PAGE_LIMIT && !attempted.includes(historyCursor)));
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- reloads history pages for an interrupted-work anchor once per cursor before falling back to the saved pixel offset
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches one history page per cursor until the saved row appears or the user takes over
   useEffect(() => {
-    if (!shouldPageForAnchor || loadingOlderHistory) return;
-    // oxlint-disable-next-line react/set-state-in-effect -- records the external cursor before the fetch so a failed request cannot reissue the same page
-    setAttemptedRestorePage({ restore: pendingRestore, cursor: historyCursor });
-    void loadOlderHistory().catch(() => undefined);
-  }, [historyCursor, loadOlderHistory, loadingOlderHistory, pendingRestore, shouldPageForAnchor]);
+    if (!waitingForAnchor || historyCursor === null) return;
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      const current = useCockpitStore.getState().activeThread;
+      if (
+        controller.signal.aborted ||
+        current.threadId !== threadId ||
+        current.historyCursor !== historyCursor
+      ) {
+        return;
+      }
+      setAttempts((previous) => ({
+        restore: pendingRestore,
+        cursors: [
+          ...(previous && previous.restore === pendingRestore ? previous.cursors : []),
+          historyCursor,
+        ],
+      }));
+      if (!current.loadingOlderHistory)
+        void loadOlderHistory(controller.signal).catch(() => undefined);
+    });
+    return () => controller.abort();
+  }, [historyCursor, loadOlderHistory, pendingRestore, threadId, waitingForAnchor]);
+
+  const cancelRestore = () => {
+    setAnchorRevealPending(false);
+    if (pendingRestore) consumeTimelineRestore(pendingRestore);
+  };
 
   // Render the restored anchor before useFollowBottom positions the viewport.
-  if (
-    projection !== null &&
-    !waitingForAnchor &&
-    (anchorRevealPending || (pendingRestore && revealedRestore !== pendingRestore))
-  ) {
+  if (projection !== null && !waitingForAnchor && restoring) {
     setAnchorRevealPending(false);
     setRevealedRestore(pendingRestore);
-    const persisted = pendingRestore?.position ?? readThreadScrollPosition(threadId);
-    const key = persisted?.followBottom === false ? persisted.anchor?.itemKey : undefined;
-    const anchorIndex =
-      key === undefined ? -1 : displayEntries.findIndex((entry) => entry.key === key);
     if (anchorIndex >= 0 && anchorIndex < displayEntries.length - visibleLimit) {
       setVisibleLimit(displayEntries.length - anchorIndex);
     }
@@ -1265,6 +1337,7 @@ export const Timeline = memo(function Timeline({
     contentSignature,
     topSignature: `${firstRowKey}:${visibleLimit}`,
     ready: projection !== null && !waitingForAnchor,
+    onCancelRestore: waitingForAnchor ? cancelRestore : undefined,
     readPersistedScroll: readThreadScrollPosition,
     onPersistScroll: persistThreadScrollPosition,
     onMeasure: syncScrollbarGutter,
@@ -1358,6 +1431,7 @@ export const Timeline = memo(function Timeline({
             <WorkLogGroupRow
               threadId={threadId}
               anchorKey={entry.key}
+              onToolExpansion={onToolExpansion}
               rows={entry.rows}
               projectRoot={projectRoot}
               planDeltaLabels={entry.planDeltaLabels}
@@ -1392,6 +1466,7 @@ export const Timeline = memo(function Timeline({
           <TimelineRow
             threadId={threadId}
             anchorKey={entry.key}
+            onToolExpansion={onToolExpansion}
             row={row}
             projectRoot={projectRoot}
             providerColorVar={providerColorVar}
@@ -1411,6 +1486,7 @@ export const Timeline = memo(function Timeline({
     },
     [
       effectiveRightColumnVisible,
+      onToolExpansion,
       handleExpandDeferredWork,
       handleJumpToPlan,
       loadingDeferredWorkCursors,
@@ -1465,6 +1541,9 @@ export const Timeline = memo(function Timeline({
       <div
         ref={scrollerRef}
         onScroll={handleScroll}
+        tabIndex={0}
+        role="region"
+        aria-label="Thread history"
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-gutter-both px-4 pt-4 pb-10"
       >
         <div ref={contentRef} className="mx-auto w-full max-w-[var(--stream-measure)]">
@@ -1515,6 +1594,11 @@ export const Timeline = memo(function Timeline({
               <TimelineRowBatch
                 key={key}
                 entries={entries}
+                liveTail={
+                  layoutRows !== visibleRows && entries === batches.at(-1)?.entries
+                    ? lastRow
+                    : undefined
+                }
                 firstSpacing={firstSpacing}
                 renderEntry={renderEntry}
               />

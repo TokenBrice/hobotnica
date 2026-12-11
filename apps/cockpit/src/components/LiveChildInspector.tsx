@@ -85,7 +85,7 @@ import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { PausedTaskContinue, TurnProgress } from "./PausedTaskContinue.tsx";
 import { PlanStepIcon } from "./PlanStepIcon.tsx";
-import { groupToolRuns } from "./toolRowGrouping.ts";
+import { groupToolRuns, useToolExpansion } from "./toolRowGrouping.ts";
 
 export interface LiveChildInspectorProps {
   readonly inspectorRef?: RefObject<HTMLElement | null> | undefined;
@@ -211,12 +211,14 @@ const DelegationBriefCard = memo(function DelegationBriefCard({
 
 const InspectorToolGroupRow = memo(function InspectorToolGroupRow({
   fallbackThreadId,
+  onExpandedChange,
   rows,
   projectRoot,
   onOpenImage,
   onForwardedShortcut,
 }: {
   readonly fallbackThreadId: string;
+  readonly onExpandedChange: (expanded: boolean) => void;
   readonly rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
   readonly projectRoot: string | null;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
@@ -229,7 +231,10 @@ const InspectorToolGroupRow = memo(function InspectorToolGroupRow({
       <button
         type="button"
         aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={() => {
+          onExpandedChange(!expanded);
+          setExpanded(!expanded);
+        }}
         className="flex min-h-6 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
       >
         <Wrench className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
@@ -591,6 +596,7 @@ function LiveChildInspectorBody({
   const tabIdBase = useId();
   const tabPanelId = `${tabIdBase}-panel`;
 
+  const { expandedTools, onToolExpansion } = useToolExpansion();
   const displayEntries = useMemo<ReadonlyArray<InspectorDisplayEntry>>(
     () =>
       groupToolRuns(
@@ -606,8 +612,9 @@ function LiveChildInspectorBody({
           key: `tool-group:${run[0]!.key}`,
           rows: run.map((entry) => entry.row),
         }),
+        expandedTools,
       ),
-    [visibleRows],
+    [expandedTools, visibleRows],
   );
 
   if (target === null) {
@@ -1546,6 +1553,7 @@ function LiveChildInspectorBody({
                           return (
                             <InspectorToolGroupRow
                               key={entry.key}
+                              onExpandedChange={(expanded) => onToolExpansion(entry.key, expanded)}
                               fallbackThreadId={target.childThreadId || target.owningThreadId}
                               rows={entry.rows}
                               projectRoot={projectRoot}
@@ -1641,6 +1649,9 @@ function LiveChildInspectorBody({
                             ) : (
                               <CommandRow
                                 threadId={rowThreadId}
+                                onExpandedChange={(expanded) =>
+                                  onToolExpansion(entry.key, expanded)
+                                }
                                 sourceThreadId={row.sourceThreadId}
                                 item={row.item}
                                 projectRoot={projectRoot}

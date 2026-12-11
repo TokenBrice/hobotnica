@@ -21,6 +21,7 @@ export interface UseFollowBottomOptions {
   readonly ready?: boolean;
   readonly attentionScope?: string;
   readonly scrollRestore?: AttentionScrollRestore | undefined;
+  readonly onCancelRestore?: (() => void) | undefined;
   readonly onScrollRestored?: (restore: AttentionScrollRestore) => void;
   readonly followEpsilonPx?: number;
   readonly jumpThresholdPx?: number;
@@ -118,6 +119,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     attentionScope,
     scrollRestore,
     onScrollRestored,
+    onCancelRestore,
     followEpsilonPx = DEFAULT_FOLLOW_EPSILON_PX,
     jumpThresholdPx = DEFAULT_JUMP_THRESHOLD_PX,
     persistDebounceMs = DEFAULT_PERSIST_DEBOUNCE_MS,
@@ -151,6 +153,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
 
   const readPersistedScrollRef = useRef(readPersistedScroll);
   const onPersistScrollRef = useRef(onPersistScroll);
+  const cancelRestoreRef = useRef(onCancelRestore);
   const onMeasureRef = useRef(onMeasure);
   const onReachTopRef = useRef(onReachTop);
 
@@ -158,9 +161,10 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
   useLayoutEffect(() => {
     readPersistedScrollRef.current = readPersistedScroll;
     onPersistScrollRef.current = onPersistScroll;
+    cancelRestoreRef.current = onCancelRestore;
     onMeasureRef.current = onMeasure;
     onReachTopRef.current = onReachTop;
-  }, [onMeasure, onPersistScroll, onReachTop, readPersistedScroll]);
+  }, [onCancelRestore, onMeasure, onPersistScroll, onReachTop, readPersistedScroll]);
 
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [hasNewActivity, setHasNewActivity] = useState(false);
@@ -267,7 +271,11 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     const el = scrollerRef.current;
     if (!el) return;
     onMeasureRef.current?.(el);
-    if (!ready) return;
+    if (!ready) {
+      lastTopSignatureRef.current = topSignature;
+      lastContentSignatureRef.current = contentSignature;
+      return;
+    }
 
     const restore =
       scrollRestore?.key === scopeKey && appliedScrollRestore.current !== scrollRestore
@@ -350,23 +358,39 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     writeScrollTop,
   ]);
 
+  const releaseAnchor = useCallback(() => {
+    heldAnchorRef.current = null;
+    const cancel = cancelRestoreRef.current;
+    if (!cancel) return;
+    cancelRestoreRef.current = undefined;
+    restoredForScopeRef.current = scopeKey;
+    scrollStateRef.current.isFollowingBottom = false;
+    lastScrollAnchorRef.current = null;
+    cancel();
+  }, [scopeKey]);
+
+  const releaseFollow = useCallback(() => {
+    releaseAnchor();
+    scrollStateRef.current.isFollowingBottom = false;
+  }, [releaseAnchor]);
+
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-pins bottom (or a restored anchor) on ResizeObserver changes and drops follow on upward wheel/touch intent before the next resize can snap back
   useEffect(() => {
     const contentEl = contentRef.current;
     const scrollEl = scrollerRef.current;
     let touchStartY: number | null = null;
-    const releaseAnchor = () => {
-      heldAnchorRef.current = null;
+    const handleInspect = (event: MouseEvent) => {
+      if (event.target instanceof Element && event.target.closest('button[aria-expanded="false"]'))
+        releaseFollow();
     };
     const handleWheel = (event: WheelEvent) => {
       if (!scrollEl || event.deltaY === 0 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
         return;
       }
       const upward = event.deltaY < 0;
-      if (upward && scrollEl.scrollTop <= 0) return;
       if (nestedScrollerCanScroll(event.target, scrollEl, upward)) return;
       releaseAnchor();
-      if (upward) scrollStateRef.current.isFollowingBottom = false;
+      if (upward && scrollEl.scrollTop > 0) scrollStateRef.current.isFollowingBottom = false;
     };
     const handleTouchStart = (event: TouchEvent) => {
       releaseAnchor();
@@ -386,8 +410,17 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (SCROLL_KEYS.has(event.key)) releaseAnchor();
+      if (!SCROLL_KEYS.has(event.key) || event.defaultPrevented) return;
+      const upward =
+        event.key === "PageUp" ||
+        event.key === "ArrowUp" ||
+        event.key === "Home" ||
+        (event.key === " " && event.shiftKey);
+      if (!scrollEl || nestedScrollerCanScroll(event.target, scrollEl, upward)) return;
+      releaseAnchor();
+      if (upward && scrollEl.scrollTop > 0) scrollStateRef.current.isFollowingBottom = false;
     };
+    scrollEl?.addEventListener("click", handleInspect, true);
     scrollEl?.addEventListener("wheel", handleWheel, { passive: true });
     scrollEl?.addEventListener("touchstart", handleTouchStart, { passive: true });
     scrollEl?.addEventListener("touchmove", handleTouchMove, { passive: true });
@@ -398,7 +431,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       contentEl && typeof globalThis.ResizeObserver !== "undefined"
         ? new globalThis.ResizeObserver(() => {
             const currentScroller = scrollerRef.current;
-            if (!currentScroller) return;
+            if (!currentScroller || !ready) return;
             onMeasureRef.current?.(currentScroller);
             if (scrollStateRef.current.isFollowingBottom) {
               pinToBottom(currentScroller);
@@ -421,13 +454,23 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     }
     return () => {
       observer?.disconnect();
+      scrollEl?.removeEventListener("click", handleInspect, true);
       scrollEl?.removeEventListener("wheel", handleWheel);
       scrollEl?.removeEventListener("touchstart", handleTouchStart);
       scrollEl?.removeEventListener("touchmove", handleTouchMove);
       scrollEl?.removeEventListener("pointerdown", releaseAnchor);
       scrollEl?.removeEventListener("keydown", handleKeyDown);
     };
-  }, [jumpThresholdPx, pinToBottom, reapplyHeldAnchor, syncJumpLatestState, syncNewActivityState]);
+  }, [
+    jumpThresholdPx,
+    pinToBottom,
+    ready,
+    reapplyHeldAnchor,
+    releaseAnchor,
+    releaseFollow,
+    syncJumpLatestState,
+    syncNewActivityState,
+  ]);
 
   const handleScroll = useCallback(() => {
     const el = scrollerRef.current;
@@ -442,7 +485,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       state.lastScrollHeight = el.scrollHeight;
       return;
     }
-    heldAnchorRef.current = null;
+    releaseAnchor();
     const movedUp = roundedScrollTop < state.scrollTop && el.scrollHeight >= state.lastScrollHeight;
     const nextFollowing =
       distanceFromBottom < 1 || (distanceFromBottom <= followEpsilonPx && !movedUp);
@@ -481,6 +524,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     followEpsilonPx,
     jumpThresholdPx,
     persistDebounceMs,
+    releaseAnchor,
     scopeKey,
     syncJumpLatestState,
     syncNewActivityState,
@@ -489,7 +533,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
   const jumpToLatest = useCallback(() => {
     const el = scrollerRef.current;
     if (!el) return;
-    heldAnchorRef.current = null;
+    releaseAnchor();
     lastScrollAnchorRef.current = null;
     pinToBottom(el);
     syncJumpLatestState(false);
@@ -502,18 +546,20 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       };
       flushPendingScrollPersist();
     }
-  }, [flushPendingScrollPersist, pinToBottom, scopeKey, syncJumpLatestState, syncNewActivityState]);
+  }, [
+    flushPendingScrollPersist,
+    pinToBottom,
+    releaseAnchor,
+    scopeKey,
+    syncJumpLatestState,
+    syncNewActivityState,
+  ]);
 
   const captureScrollBaseline = useCallback(() => {
     const el = scrollerRef.current;
     if (!el) return;
     scrollStateRef.current.scrollTop = el.scrollTop;
     scrollStateRef.current.lastScrollHeight = el.scrollHeight;
-  }, []);
-
-  const releaseFollow = useCallback(() => {
-    heldAnchorRef.current = null;
-    scrollStateRef.current.isFollowingBottom = false;
   }, []);
 
   return {
