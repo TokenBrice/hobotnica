@@ -11,7 +11,7 @@ Wire payload budgets and startup profiling keep Hobotnica's server and cockpit r
 
 Payload budgets are enforced in
 [`transferBudgetV2.integration.test.ts`](../../apps/server/integration/transferBudgetV2.integration.test.ts)
-(whose opt-in objects are typed `Required` against contracts so new client opt-ins must be tested)
+using the [same request options as Cockpit](../../packages/shared/src/orchestrationV2Transfer.ts)
 and reported by [`TransferBudgetReport.integration.ts`](../../apps/server/integration/TransferBudgetReport.integration.ts).
 Run it, and the tests beside the code you touch, whenever changing projection schemas, history
 paging, shell synchronization, or thread state.

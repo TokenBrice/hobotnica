@@ -277,6 +277,10 @@
       "types": "./src/orchestrationV2RunMerge.ts",
       "import": "./src/orchestrationV2RunMerge.ts"
     },
+    "./orchestrationV2Transfer": {
+      "types": "./src/orchestrationV2Transfer.ts",
+      "import": "./src/orchestrationV2Transfer.ts"
+    },
     "./orchestrationV2Timeline": {
       "types": "./src/orchestrationV2Timeline.ts",
       "import": "./src/orchestrationV2Timeline.ts"

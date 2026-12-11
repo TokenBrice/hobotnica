@@ -9,6 +9,13 @@ import type {
   WireOrchestrationV2ThreadHistoryPage,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import {
+  CLIENT_BOUNDED_OPT_INS,
+  CLIENT_HISTORY_OPT_INS,
+  CLIENT_WORK_OPT_INS,
+} from "@hobotnica/shared/orchestrationV2Transfer";
+import { expandThreadIds, type CompactBoundedSnapshot } from "./threadIds.ts";
+
 export const ORCHESTRATION_PROTOCOL_HEADER = "x-hobotnica-orchestration-protocol";
 export const ORCHESTRATION_PROTOCOL_VERSION = "2";
 
@@ -221,29 +228,29 @@ export async function fetchShellSnapshot(
   );
 }
 
-export function fetchBoundedThreadSnapshot(threadId: string) {
-  return fetchJson<WireOrchestrationV2ThreadBoundedSnapshot>(
-    `/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded?deferWork=1`,
+export async function fetchBoundedThreadSnapshot(
+  threadId: string,
+  options?: CockpitHttpClientOptions,
+) {
+  const snapshot = await fetchJson<
+    WireOrchestrationV2ThreadBoundedSnapshot | CompactBoundedSnapshot
+  >(
+    `/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded?${new URLSearchParams(CLIENT_BOUNDED_OPT_INS)}`,
     { method: "GET", headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION } },
+    options,
   );
+  return "ids" in snapshot ? expandThreadIds(snapshot) : snapshot;
 }
 
 export async function fetchThreadHistory(
   threadId: string,
-  params: Omit<WireEnvironmentOrchestrationThreadHistoryQuery, "compactIds">,
+  params: Omit<WireEnvironmentOrchestrationThreadHistoryQuery, "compactIds" | "deferWork">,
   options?: CockpitHttpClientOptions,
 ): Promise<WireOrchestrationV2ThreadHistoryPage> {
-  const search = new URLSearchParams();
-  search.set("cursor", params.cursor);
-  if (params.throughEntryId !== undefined) {
-    search.set("throughEntryId", params.throughEntryId);
-  }
-  if (params.view !== undefined) {
-    search.set("view", params.view);
-  }
-  if (params.deferWork !== undefined) {
-    search.set("deferWork", params.deferWork);
-  }
+  const search = new URLSearchParams({
+    ...params,
+    ...(params.view === "work" ? CLIENT_WORK_OPT_INS : CLIENT_HISTORY_OPT_INS),
+  });
   const path = `/api/orchestration/threads/${encodeURIComponent(threadId)}/history?${search.toString()}`;
   const page = await fetchJson<
     WireOrchestrationV2ThreadHistoryPage | WireOrchestrationV2CompactedThreadHistoryPage
@@ -257,10 +264,7 @@ export async function fetchThreadHistory(
     },
     options,
   );
-  if ("ids" in page) {
-    throw new Error("Unexpected compacted thread history page.");
-  }
-  return page;
+  return "ids" in page ? expandThreadIds(page) : page;
 }
 
 function isAllowedUploadUrl(raw: string): boolean {

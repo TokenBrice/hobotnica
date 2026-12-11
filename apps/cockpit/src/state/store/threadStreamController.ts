@@ -1,4 +1,5 @@
 import type { WireOrchestrationV2RawThreadStreamItem } from "@hobotnica/contracts/cockpitWireTypes";
+import { CLIENT_THREAD_SUBSCRIPTION } from "@hobotnica/shared/orchestrationV2Transfer";
 import { shallow } from "zustand/shallow";
 
 import { CockpitHttpError } from "../../wire/httpClient.ts";
@@ -139,10 +140,7 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
       client,
       {
         threadId,
-        requestCompletionMarker: true,
-        acceptBoundedSnapshot: true,
-        acceptDeferredWork: true,
-        acceptRunLedgerUpdates: true,
+        ...CLIENT_THREAD_SUBSCRIPTION,
         ...(canResume ? { afterSequence: resumeAfter } : {}),
       },
       {
@@ -214,7 +212,6 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
     try {
       const page = await ctx.fetchThreadHistory(threadId, {
         cursor: historyCursor,
-        deferWork: "1",
       });
       if (epoch !== ctx.runtime.epoch) return;
       patchIfCurrent(threadId, generation, (current) => {

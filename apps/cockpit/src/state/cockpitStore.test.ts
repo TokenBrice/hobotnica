@@ -618,6 +618,14 @@ describe("cockpitStore", () => {
       13,
     );
     const resumed = reconnected.findRequests("orchestration.subscribeThread");
+    for (const request of resumed) {
+      expect(request.payload).toMatchObject({
+        acceptCompactIds: true,
+        acceptDedupedBodies: true,
+        acceptCompactTurnItems: true,
+        acceptRunLedgerUpdates: true,
+      });
+    }
     expect(resumed.map((req) => req.payload)).toEqual([
       expect.objectContaining({ threadId: "thread-1", afterSequence: 12 }),
       expect.objectContaining({ threadId: "child-a", afterSequence: 12 }),
@@ -1047,7 +1055,6 @@ describe("cockpitStore", () => {
     expect(store.getState().globalNeedsYouCount).toBe(3);
     expect(titles.at(-1)).toBe("(3) Хоботница");
 
-    // selectThread subscribes with acceptBoundedSnapshot + acceptDeferredWork.
     store.getState().selectThread("thread-1");
     const threadReq = ws.findRequests("orchestration.subscribeThread")[0]!;
     expect(threadReq.payload).toEqual({
@@ -1056,11 +1063,15 @@ describe("cockpitStore", () => {
       acceptBoundedSnapshot: true,
       acceptDeferredWork: true,
       acceptRunLedgerUpdates: true,
+      acceptCompactTurnItems: true,
+      acceptDedupedBodies: true,
+      acceptCompactIds: true,
     });
 
     const anchor = makeCmd("cmd-anchor", 10, {
       deferredWork: { cursor: "work-cursor-1", itemCount: 2, lastOrdinal: 11 },
     });
+    const projection = makeCommandProjection("thread-1");
     ws.receiveJson({
       _tag: "Chunk",
       requestId: threadReq.id,
@@ -1071,10 +1082,27 @@ describe("cockpitStore", () => {
           historyCursor: "hist-cur-1",
           hasMoreHistory: true,
           latestLocalTurnOrdinal: 10,
-          projection: makeCommandProjection("thread-1", [anchor]),
+          ids: ["thread-1", anchor.id, anchor.runId],
+          turnItemsOmitLocalVisible: true,
+          projection: {
+            ...projection,
+            thread: { ...projection.thread, id: 0 },
+            visibleTurnItems: [
+              {
+                position: 0,
+                visibility: "local",
+                sourceThreadId: 0,
+                sourceItemId: 1,
+                item: { ...anchor, id: 1, threadId: 0, runId: 2 },
+              },
+            ],
+          },
         },
+        { kind: "synchronized" },
       ],
     });
+    expect(store.getState().activeThread.synchronized).toBe(true);
+    expect(store.getState().activeThread.projection?.turnItems).toEqual([anchor]);
 
     // A live run-ledger frame replaces both ledgers without advancing the event cursor.
     const liveLedger = {

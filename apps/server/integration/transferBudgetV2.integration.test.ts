@@ -26,13 +26,21 @@ import {
   ProviderDriverKind,
   type EnvironmentOrchestrationShellSnapshotQuery,
   type EnvironmentOrchestrationThreadBoundedSnapshotQuery,
-  type EnvironmentOrchestrationThreadHistoryQuery,
   type OrchestrationV2SubscribeShellInput,
   type OrchestrationV2SubscribeThreadInput,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2ShellStreamItem,
   ThreadId,
 } from "@hobotnica/contracts";
+import {
+  CLIENT_BOUNDED_OPT_INS,
+  CLIENT_HISTORY_OPT_INS,
+  CLIENT_WORK_OPT_INS,
+  CLIENT_SHELL_OPT_INS,
+  CLIENT_SHELL_SUBSCRIPTION,
+  CLIENT_THREAD_SUBSCRIPTION,
+  type ShellResumeField,
+} from "@hobotnica/shared/orchestrationV2Transfer";
 import * as Context from "effect/Context";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -92,40 +100,12 @@ import {
   turnEvents,
 } from "./TransferBudgetV2Fixture.integration.ts";
 
-// The opt-ins current web and mobile clients send, as client-runtime's boundedThreadSnapshotHttp.ts,
-// threadHistoryHttp.ts, shellSnapshotHttp.ts, threads.ts and shell.ts send them. Each is `Required`,
-// so an opt-in added to a contract fails typecheck here until this test sends it. An omitted field
-// differs per request (a cursor, or what the client holds), so each scenario sends its own.
-const CLIENT_BOUNDED_OPT_INS = {
-  compactTurnItems: "1",
-  dedupeBodies: "1",
-  compactIds: "1",
-  deferWork: "1",
-} satisfies Required<typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type>;
-const CLIENT_HISTORY_OPT_INS = { compactIds: "1", deferWork: "1" } satisfies Required<
-  Omit<typeof EnvironmentOrchestrationThreadHistoryQuery.Type, "cursor" | "throughEntryId" | "view">
->;
-const CLIENT_SHELL_OPT_INS = {
-  omitIdleSubagents: "1",
-  omitOlderSettled: "1",
-} satisfies Required<Omit<typeof EnvironmentOrchestrationShellSnapshotQuery.Type, "resumeFrom">>;
-const CLIENT_THREAD_SUBSCRIPTION = {
-  requestCompletionMarker: true,
-  acceptBoundedSnapshot: true,
-  acceptDeferredWork: true,
-  acceptCompactTurnItems: true,
-  acceptCompactIds: true,
-  acceptDedupedBodies: true,
-  acceptRunLedgerUpdates: false,
-} satisfies Required<Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence">>;
-type ShellResumeField = "afterSequence" | "httpSnapshotFallback" | "knownProjectIdentities";
-const CLIENT_SHELL_SUBSCRIPTION = {
-  requestCompletionMarker: true,
-  omitIdleSubagents: true,
-  omitOlderSettled: true,
-} satisfies Required<Omit<OrchestrationV2SubscribeShellInput, ShellResumeField>>;
 const query = (optIns: Readonly<Record<string, string>>) => new URLSearchParams(optIns).toString();
-const CLIENT_BOUNDED_QUERY = query(CLIENT_BOUNDED_OPT_INS);
+const CLIENT_BOUNDED_QUERY = query(
+  CLIENT_BOUNDED_OPT_INS satisfies Required<
+    typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type
+  >,
+);
 const CLIENT_HISTORY_QUERY = query(CLIENT_HISTORY_OPT_INS);
 const CLIENT_SHELL_QUERY = query(CLIENT_SHELL_OPT_INS);
 // A client that holds shell rows names their cursor in the same request.
@@ -165,10 +145,11 @@ const layerManagement = Layer.unwrap(
       getThreadSnapshot: (id) => projections.getThreadSnapshot(id).pipe(Effect.orDie),
       getThreadSnapshotWindow: (id, options) =>
         projections.getThreadSnapshotWindow(id, options).pipe(Effect.orDie),
-      getThreadHistoryPage: (id, cursor, throughEntryId, conversationOnly) =>
-        projections
-          .getThreadHistoryPage(id, cursor, throughEntryId, conversationOnly)
-          .pipe(Effect.orDie),
+      getThreadHistoryPage: (...args) =>
+        projections.getThreadHistoryPage(...args).pipe(Effect.orDie),
+      streamRunLedgerChanges: sink.streamRunLedgerChanges,
+      getThreadRecords: (id, fields, filter) =>
+        projections.getThreadRecords(id, fields, filter).pipe(Effect.orDie),
       getThreadShell: (id) => projections.getThreadShell(id).pipe(Effect.orDie),
       getShellSnapshot: (options) => projections.getShellSnapshot(options).pipe(Effect.orDie),
       listActiveShellIndex: () => projections.listActiveShellIndex().pipe(Effect.orDie),
@@ -312,6 +293,16 @@ const synchronized = (queue: Queue.Queue<StreamItem>) =>
     ),
   );
 
+// The ledger stream emits its current value after synchronization, then only changes.
+const takeLedger = Effect.fn("transfer.takeLedger")(function* (
+  queue: Queue.Queue<StreamItem>,
+  runs: number,
+) {
+  const item = yield* Queue.take(queue);
+  if (item.kind !== "run-ledger") return assert.fail("Expected the initial run ledger");
+  assert.equal(item.runLedger.runs, runs);
+});
+
 it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
   Effect.gen(function* () {
     const runs: TransferBudgetRun[] = [];
@@ -382,6 +373,7 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           const ssq = yield* subscribe(second, { shell: true, ...fromSnapshot });
           for (const queue of [tq, sq, ttq, ssq])
             assert.equal(yield* synchronized(queue), "replay");
+          for (const queue of [tq, ttq]) yield* takeLedger(queue, TRANSFER_HISTORY_TURN_COUNT);
           // Keep 15 different thread routes open while applying the same single-turn budget.
           // Archived threads stay outside the shell scenarios.
           const secondaryThreads = yield* sink.write({
@@ -393,7 +385,10 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           const idleSubscriptions = yield* Effect.forEach(secondaryThreads, (stored) =>
             subscribe(thread, { thread: stored.event.threadId, afterSequence: stored.sequence }),
           );
-          for (const queue of idleSubscriptions) assert.equal(yield* synchronized(queue), "replay");
+          for (const queue of idleSubscriptions) {
+            assert.equal(yield* synchronized(queue), "replay");
+            yield* takeLedger(queue, 0);
+          }
           const threadBefore = thread.recorder.totals();
           const shellBefore = shell.recorder.totals();
           const secondBefore = second.recorder.totals();
@@ -409,8 +404,21 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           const finalShell = yield* projection.getThreadShell(THREAD_ID);
           const shellTerminal = (item: StreamItem) =>
             item.kind === "thread.updated" && NodeUtil.isDeepStrictEqual(item.thread, finalShell);
-          const liveTurn = yield* collectUntil(tq, threadTerminal);
-          yield* collectUntil(ttq, threadTerminal);
+          // The ledger and event streams merge concurrently. Charge both to the measured turn.
+          const collectTurn = (queue: Queue.Queue<StreamItem>) => {
+            let finished = false;
+            let ledger = false;
+            return collectUntil(queue, (item) => {
+              finished ||= threadTerminal(item);
+              if (item.kind === "run-ledger") {
+                assert.equal(item.runLedger.runs, TRANSFER_HISTORY_TURN_COUNT + 1);
+                ledger = true;
+              }
+              return finished && ledger;
+            });
+          };
+          const liveTurn = yield* collectTurn(tq);
+          yield* collectTurn(ttq);
           // A direct check, so live dedupe stays guarded however small the turn gets.
           const liveAnswer = liveTurn.flatMap((item) =>
             item.kind === "event" &&
@@ -445,6 +453,7 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           const rsq = yield* subscribe(resumedShell, { shell: true, ...fromSnapshot });
           const threadMode = yield* synchronized(rq);
           const shellMode = yield* synchronized(rsq);
+          yield* takeLedger(rq, TRANSFER_HISTORY_TURN_COUNT + 1);
           const reconnectThread = { ...resumedThread.recorder.totals(), mode: threadMode };
           const reconnectShell = { ...resumedShell.recorder.totals(), mode: shellMode };
           const reconnectSqlStatements = counter.count() - reconnectSqlStart;
@@ -529,9 +538,13 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
             return yield* Effect.die("Expected the finished long turn to defer its work");
           const longTurnWorkPage = yield* readHistoryPage(
             workAnchor.item.deferredWork.cursor,
-            `view=work&throughEntryId=${encodeURIComponent(workAnchor.sourceItemId)}&compactIds=1`,
+            query({
+              view: "work",
+              throughEntryId: workAnchor.sourceItemId,
+              ...CLIENT_WORK_OPT_INS,
+            }),
           );
-          // Mobile opens a thread over the socket alone.
+          // A normal thread selection opens over the socket alone.
           const socketOpen = yield* open({ thread: LONG_TURN_THREAD_ID });
           const socketSnapshot = socketOpen.items.find(
             (item) => item.kind === "snapshot" && "projection" in item,

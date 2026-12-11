@@ -5,6 +5,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
+import golden from "../../../../packages/contracts/src/__fixtures__/orchestrationV2.golden.json" with { type: "json" };
 import {
   applyFetchedTurnItem,
   applyThreadStreamItem,
@@ -104,19 +105,87 @@ const makeRun = (
 });
 
 describe("threadSync", () => {
-  it("reports an unexpected compact snapshot even after a synchronization marker", () => {
+  it("expands IDs before restoring local rows and omitted bodies, leaving inherited rows alone", () => {
+    const compact = golden.threadStream.snapshotBoundedWithIdTable;
+    const plain = golden.threadStream.snapshotBounded.projection;
+    const threadId = plain.thread.id;
+    const [user, answer] = compact.projection.visibleTurnItems;
+    const hidden = makeCmdItem("hidden", 1_000_003, { threadId });
+    const state = applyThreadStreamItem(
+      selectActiveThreadState(createInitialActiveThreadState(), threadId),
+      threadId,
+      {
+        ...compact,
+        kind: "snapshot",
+        turnItemsOmitLocalVisible: true,
+        ids: [...compact.ids, "parent", "inherited", "hidden"],
+        projection: {
+          ...compact.projection,
+          turnItems: [
+            {
+              ...hidden,
+              id: compact.ids.length + 2,
+              threadId: user!.item.threadId,
+              runId: user!.item.runId,
+            },
+          ],
+          visibleTurnItems: [
+            {
+              visibility: "inherited",
+              sourceThreadId: compact.ids.length,
+              sourceItemId: compact.ids.length + 1,
+              item: {
+                ...user!.item,
+                id: compact.ids.length + 1,
+                threadId: compact.ids.length,
+                text: "parent text",
+              },
+            },
+            { ...user, item: { ...user!.item, text: "", textOmitted: true } },
+            answer,
+          ],
+        },
+      },
+    );
+    expect(state.projection?.turnItems).toEqual([
+      ...plain.visibleTurnItems.map((row) => row.item),
+      hidden,
+    ]);
+    expect(state.projection?.visibleTurnItems[0]).toMatchObject({
+      sourceThreadId: "parent",
+      sourceItemId: "inherited",
+      item: { text: "parent text" },
+    });
+    expect(state.projection?.messages).toEqual(plain.messages);
+    expect(state.projection?.visibleTurnItems[1]?.item).toBe(state.projection?.turnItems[0]);
+    expect(applyThreadStreamItem(state, threadId, { kind: "synchronized" })).toMatchObject({
+      synchronized: true,
+      lastSequence: compact.snapshotSequence,
+      error: null,
+    });
+  });
+
+  it("reports an invalid compact snapshot even after a synchronization marker", () => {
     const state = selectActiveThreadState(createInitialActiveThreadState(), "thread-1");
     const rejected = applyThreadStreamItem(state, "thread-1", {
       kind: "snapshot",
       snapshotSequence: 10,
-      projection: { thread: { id: 0 } },
+      projection: { thread: { id: 1 } },
       ids: ["thread-1"],
     });
     expect(rejected).toEqual({
       ...state,
-      error: "Protocol error: received an unexpected compacted thread snapshot.",
+      error: "Protocol error: invalid thread ID table.",
     });
     expect(applyThreadStreamItem(rejected, "thread-1", { kind: "synchronized" })).toBe(rejected);
+    const plain = makeBaseProjection();
+    expect(
+      applyThreadStreamItem(rejected, "thread-1", {
+        kind: "snapshot",
+        snapshotSequence: 11,
+        projection: plain,
+      }),
+    ).toMatchObject({ lastSequence: 11, error: null, projection: plain });
   });
 
   it.each([
