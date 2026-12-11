@@ -9,6 +9,7 @@ import {
   type OrchestratorMcpCompactTaskResult,
   type OrchestratorMcpDelegateTaskResult,
   type OrchestratorMcpStructuredResultHandle,
+  type OrchestratorMcpTaskBatchStatusResult,
   type OrchestratorMcpWaveStatusResult,
   type OrchestratorMcpThreadDetail,
   type OrchestratorMcpThreadListItem,
@@ -476,22 +477,22 @@ export const callToolResultBytes = (result: unknown) =>
     content: [{ type: "text", text: JSON.stringify(result) }],
   });
 
-// FNV-1a keeps cursors short however long the wave ID is, while still naming one wave.
-const waveIdDigest = (waveId: string) => {
+// FNV-1a binds a short cursor to a selection. Authorization still runs on every page.
+const selectionDigest = (selection: string) => {
   let hash = 0x811c9dc5;
-  for (let index = 0; index < waveId.length; index++) {
-    hash = Math.imul(hash ^ waveId.charCodeAt(index), 0x01000193);
+  for (let index = 0; index < selection.length; index++) {
+    hash = Math.imul(hash ^ selection.charCodeAt(index), 0x01000193);
   }
   return (hash >>> 0).toString(16).padStart(8, "0");
 };
 
-export const encodeWaveCursor = (waveId: string, seatIndex: number) =>
-  `${seatIndex}.${waveIdDigest(waveId)}`;
+export const encodeStatusCursor = (selection: string, offset: number) =>
+  `${offset}.${selectionDigest(selection)}`;
 
-/** The seat index a cursor resumes at, or undefined unless it was issued for this wave. */
-export function decodeWaveCursor(cursor: string, waveId: string): number | undefined {
+/** A seat index for a wave or an input offset for a batch. */
+export function decodeStatusCursor(cursor: string, selection: string): number | undefined {
   const match = /^(0|[1-9][0-9]{0,5})\.([0-9a-f]{8})$/u.exec(cursor);
-  return match === null || match[2] !== waveIdDigest(waveId) ? undefined : Number(match[1]);
+  return match === null || match[2] !== selectionDigest(selection) ? undefined : Number(match[1]);
 }
 
 const waveExcerpt = (text: string | null) =>
@@ -515,36 +516,43 @@ function longestSummaryWithin(
   return bytes >= minBytes ? shape(cut(bytes)) : undefined;
 }
 
+type DetailedStatusRow = Extract<WaveStatusMember["task"], { childNodeId: unknown }>;
+
+function excerptTaskResult(task: DetailedStatusRow, labelCut = false): DetailedStatusRow {
+  const summary = waveExcerpt(task.summary);
+  const latestTerminalSummary = waveExcerpt(task.latestTerminalSummary);
+  const partialSummary = task.pause === undefined ? null : waveExcerpt(task.pause.partialSummary);
+  const { structuredResult, pause, ...rest } = task;
+  const excerpt = structuredExcerpt(structuredResult);
+  const excerpted = {
+    ...rest,
+    ...(excerpt === undefined ? {} : { structuredResult: excerpt }),
+    ...(pause === undefined ? {} : { pause: { ...pause, partialSummary } }),
+    summary,
+    latestTerminalSummary,
+  };
+  const cut =
+    labelCut ||
+    excerpt !== structuredResult ||
+    summary !== task.summary ||
+    latestTerminalSummary !== task.latestTerminalSummary ||
+    partialSummary !== (task.pause?.partialSummary ?? null);
+  return cut ? { ...excerpted, summaryTruncated: true } : excerpted;
+}
+
 /**
  * A full (`detail: true`) member cut to excerpts, then shrunk until it adds at most `maxBytes` to
  * the tool result: first the repeated terminal summary, then the summary, then optional detail.
- * It always keeps the task handle task_status({ taskId }) reads.
+ * Keep the structured result handle whenever it fits alongside the task ID.
  */
 export function waveMemberWithin(entry: WaveStatusMember, maxBytes: number): WaveStatusMember {
   const label = entry.label === null ? null : truncateUtf8Head(entry.label, WAVE_LABEL_BYTES, "…");
   const member = { ...entry, label };
   const { task } = member;
   if (task === null || !("childNodeId" in task)) return member;
-  const summary = waveExcerpt(task.summary);
-  const latestTerminalSummary = waveExcerpt(task.latestTerminalSummary);
-  const partialSummary = task.pause === undefined ? null : waveExcerpt(task.pause.partialSummary);
-  const structuredFits =
-    task.structuredResult === undefined || jsonBytes(task.structuredResult) <= WAVE_EXCERPT_BYTES;
-  const { structuredResult, pause, ...rest } = task;
-  const excerpted = {
-    ...rest,
-    ...(structuredFits && structuredResult !== undefined ? { structuredResult } : {}),
-    ...(pause === undefined ? {} : { pause: { ...pause, partialSummary } }),
-    summary,
-    latestTerminalSummary,
-  };
-  const cut =
-    label !== entry.label ||
-    !structuredFits ||
-    summary !== task.summary ||
-    latestTerminalSummary !== task.latestTerminalSummary ||
-    partialSummary !== (task.pause?.partialSummary ?? null);
-  const full = { ...member, task: cut ? { ...excerpted, summaryTruncated: true } : excerpted };
+  const excerpted = excerptTaskResult(task, label !== entry.label);
+  const { summary } = excerpted;
+  const full = { ...member, task: excerpted };
   if (toolResultBytes(full) <= maxBytes) return full;
   const trimmed = { ...excerpted, latestTerminalSummary: null, summaryTruncated: true };
   const shorter = longestSummaryWithin(
@@ -563,7 +571,11 @@ export function waveMemberWithin(entry: WaveStatusMember, maxBytes: number): Wav
     options: _options,
     ...core
   } = trimmed;
-  const bare = (text: string | null) => ({ ...member, task: { ...core, summary: text } });
+  const handle = structuredHandle(excerpted.structuredResult);
+  const bare = (text: string | null) => ({
+    ...member,
+    task: { ...core, summary: text, ...(handle === undefined ? {} : { structuredResult: handle }) },
+  });
   const reduced = longestSummaryWithin(summary, bare, maxBytes, 1);
   if (reduced !== undefined) return reduced;
   if (toolResultBytes(bare(null)) <= maxBytes) return bare(null);
@@ -576,16 +588,59 @@ export function waveMemberWithin(entry: WaveStatusMember, maxBytes: number): Wav
 /** The member reduced to its task handle, then without its label, then without its task. */
 function waveHandleTail(
   member: WaveStatusMember,
-  task: Pick<OrchestratorMcpDelegateTaskResult, "taskId" | "status">,
+  task: NonNullable<WaveStatusMember["task"]>,
   maxBytes: number,
 ): WaveStatusMember {
   const handle = {
     ...member,
     task: { taskId: task.taskId, status: task.status, summaryTruncated: true as const },
   };
+  const structuredResult = structuredHandle(task.structuredResult);
+  if (structuredResult !== undefined) {
+    const review = { ...member, task: { ...handle.task, structuredResult } };
+    if (toolResultBytes(review) <= maxBytes) return review;
+    const unlabeled = { ...review, label: null };
+    if (toolResultBytes(unlabeled) <= maxBytes) return unlabeled;
+  }
   if (toolResultBytes(handle) <= maxBytes) return handle;
   const unlabeled = { ...handle, label: null };
   return toolResultBytes(unlabeled) <= maxBytes ? unlabeled : { ...unlabeled, task: null };
+}
+
+export function batchEnvelope(
+  nextCursor: string | undefined,
+  detail: boolean,
+  wake: string | undefined,
+  excerpt = false,
+) {
+  const next = [
+    nextCursor &&
+      `More tasks remain: call task_status({ taskIds, cursor: nextCursor${detail ? ", detail: true" : ""} }).`,
+    excerpt && "Read the oversized task in full with task_status({ taskId }).",
+    wake,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return { ...(nextCursor === undefined ? {} : { nextCursor }), ...(next === "" ? {} : { next }) };
+}
+
+export function oversizedBatchTask(
+  result: OrchestratorMcpDelegateTaskResult,
+  detail: boolean,
+  maxBytes: number,
+): OrchestratorMcpTaskBatchStatusResult["tasks"][number] | undefined {
+  if (detail) {
+    const excerpt = excerptTaskResult(result);
+    if (toolResultBytes(excerpt) <= maxBytes) return excerpt;
+  }
+  const compact = { ...compactTaskResult(result), summaryTruncated: true };
+  if (toolResultBytes(compact) <= maxBytes) return compact;
+  const { taskId, status, childThreadId, workState } = result;
+  const core = { taskId, status, childThreadId, workState, summary: null, summaryTruncated: true };
+  const structuredResult = structuredHandle(result.structuredResult);
+  if (structuredResult !== undefined && toolResultBytes({ ...core, structuredResult }) <= maxBytes)
+    return { ...core, structuredResult };
+  return toolResultBytes(core) <= maxBytes ? core : undefined;
 }
 
 /** The full record's allowlisted keys, for a batch or wave row the agent may only skim. */
@@ -597,14 +652,10 @@ export function compactTaskResult(
       ? null
       : truncateUtf8Head(result.summary, COMPACT_SUMMARY_BYTES, WAVE_EXCERPT_MARKER);
   const { structuredResult, pause } = result;
-  const accepted =
-    structuredResult !== undefined && structuredResult.status === "accepted"
-      ? structuredResult
-      : undefined;
-  const inline = accepted !== undefined && jsonBytes(accepted) <= WAVE_EXCERPT_BYTES;
+  const excerpt = structuredExcerpt(structuredResult);
   const truncated =
     summary !== result.summary ||
-    (accepted !== undefined && !inline) ||
+    excerpt !== structuredResult ||
     (pause?.partialSummary ?? null) !== null ||
     result.summaryTruncated === true;
   return {
@@ -622,12 +673,9 @@ export function compactTaskResult(
       : { latestTerminalStatus: result.latestTerminalStatus }),
     summary,
     ...(truncated ? { summaryTruncated: true } : {}),
-    ...(structuredResult === undefined || structuredResult.status === "not_requested"
+    ...(excerpt === undefined || excerpt.status === "not_requested"
       ? {}
-      : {
-          structuredResult:
-            accepted === undefined || inline ? structuredResult : acceptedHandle(accepted),
-        }),
+      : { structuredResult: excerpt }),
     ...(pause === undefined
       ? {}
       : {
@@ -658,6 +706,17 @@ function compactWorkspace(
     commitCount: workspace.commitCount,
     dirtyFileCount: workspace.dirtyFileCount,
   };
+}
+
+function structuredExcerpt(result: OrchestratorMcpCompactTaskResult["structuredResult"]) {
+  return result !== undefined && "value" in result && jsonBytes(result) > WAVE_EXCERPT_BYTES
+    ? acceptedHandle(result)
+    : result;
+}
+
+function structuredHandle(result: OrchestratorMcpCompactTaskResult["structuredResult"]) {
+  if (result?.status !== "accepted") return undefined;
+  return "value" in result ? acceptedHandle(result) : result;
 }
 
 /** The compact handle of an accepted structured value a row does not inline. */

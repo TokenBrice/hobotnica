@@ -21,6 +21,14 @@ An agent can delegate several tasks at once as a **wave** with `delegate_wave`. 
 
 A `runOnWorktreeCreate` script ([`hobotnica-json.md`](./hobotnica-json.md)) runs in each new worktree a delegate gets, so briefs should leave install steps out. Some providers confine a worktree child's file tools to its own worktree, so pass file contents or in-worktree paths.
 
+### Reading delegated results
+
+A parent can use `task_status({ waveId, seatIndexes: [5, 0, 3] })` to compare up to eight distinct, zero-based seats in the requested order. Counts cover the whole wave. Omit `seatIndexes` to page through all seats, or use `task_status({ taskIds })` for up to 20 task IDs.
+
+Batch and wave reads leave completion notifications pending. They return compact rows by default. Add `detail: true` for more fields. Each page fits 30,000 bytes including the text copy. If `nextCursor` has a value, repeat the same selection, order and detail with `cursor: nextCursor`.
+
+Wave pages show a handle for accepted structured results over 1,500 bytes. It includes the source run and, for reviews, the verdict and available finding counts. A task too large for a batch page also gets an excerpt. Use `task_status({ waveId, seatIndex: 5 })` to read one seat within the page limit. Only `task_status({ taskId })` returns the full result regardless of size and acknowledges an individual completion.
+
 ### Team rosters
 
 A **team roster** is a saved wave layout. Create rosters in **Settings → Teams & Rosters**, or check them into [`hobotnica.json`](./hobotnica-json.md) under `teamRosters` to share them with everyone using the repository. Each roster has a name, a list of `keywords`, and its seats. When a message mentions one of the keywords, the orchestrating agent can delegate across that roster's seats. A repository roster appears under its project in the tab; **Override locally** saves your own copy under the same ID.

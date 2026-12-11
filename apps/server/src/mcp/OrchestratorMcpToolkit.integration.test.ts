@@ -790,12 +790,31 @@ describe("orchestrator MCP toolkit", () => {
             expect(followupRow).not.toHaveProperty("summaryTruncated");
             expect(followupRow?.summary).toBe(result);
           }
-          // `detail: true` returns full records through the same result union.
-          const detailed = yield* invoke("task_status", { taskIds, detail: true });
-          expect(detailed.isError).not.toBe(true);
-          const full = yield* decodeBatch(detailed.structuredContent).pipe(Effect.orDie);
-          expect(full.tasks.map((task) => "childRunId" in task)).toEqual(taskIds.map(() => true));
-          expect(full.tasks[taskIds.indexOf(followupId)]?.summary).toBe(result);
+          const rowsInOrder: Array<OrchestratorMcpTaskBatchStatusResult["tasks"][number]> = [];
+          let cursor: string | undefined;
+          do {
+            const detailed = yield* invoke("task_status", {
+              taskIds,
+              detail: true,
+              ...(cursor ? { cursor } : {}),
+            });
+            expect(detailed.isError).not.toBe(true);
+            expect(Buffer.byteLength(JSON.stringify(detailed))).toBeLessThanOrEqual(30_000);
+            const page = yield* decodeBatch(detailed.structuredContent).pipe(Effect.orDie);
+            expect(page.tasks.length).toBeGreaterThan(0);
+            rowsInOrder.push(...page.tasks);
+            expect(rowsInOrder.length).toBeLessThanOrEqual(taskIds.length);
+            cursor = page.nextCursor;
+          } while (cursor !== undefined);
+          expect(rowsInOrder.map((task) => task.taskId)).toEqual(taskIds);
+          expect(rowsInOrder.every((task) => "childRunId" in task)).toBe(true);
+          const followup = rowsInOrder[taskIds.indexOf(followupId)]!;
+          if (result === longFollowupResult) {
+            expect(followup.summaryTruncated).toBe(true);
+            expect(followup.summary).toBe(result.slice(0, 1_497) + "...");
+          } else {
+            expect(followup.summary).toBe(result);
+          }
         }
         const afterBatch = yield* orchestrator.getThreadRecords(parentThreadId, ["subagents"], {
           subagentIds: [followupId],

@@ -84,6 +84,13 @@ describe("orchestrator MCP contracts", () => {
       expect(cancel(input)).toEqual(input);
     }
     expect(status({ taskIds: ["task"] })).toEqual({ taskIds: ["task"] });
+    const selected = { waveId: "wave", seatIndexes: [4, 0], cursor: "next" };
+    expect(status(selected)).toEqual(selected);
+    for (const seatIndexes of [[], [0, 0], [-1], [0.5], Array.from({ length: 9 }, (_, i) => i)]) {
+      expect(() => status({ waveId: "wave", seatIndexes })).toThrow();
+    }
+    expect(() => status({ waveId: "wave", seatIndex: 0, seatIndexes: [1] })).toThrow();
+    expect(() => status({ taskIds: ["task"], seatIndexes: [0] })).toThrow();
     expect(() => status({ taskIds: [] })).toThrow();
     expect(() => status({ taskIds: Array.from({ length: 21 }, () => "task") })).toThrow();
     expect(() => status({ taskId: "task", taskIds: ["task"] })).toThrow();
