@@ -43,6 +43,7 @@ import {
   type RefObject,
 } from "react";
 
+import { resolveThreadAttention } from "../state/attentionInbox.ts";
 import {
   useClaudeVillePortraitStatus,
   type ClaudeVillePortraitMood,
@@ -122,8 +123,9 @@ interface PendingThreadOrderOverride {
 function isNonDraggableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return (
-    target.closest("[data-thread-row-actions],[data-thread-delete-confirm],input,textarea,form") !==
-    null
+    target.closest(
+      "[data-thread-row-actions],[data-thread-delete-confirm],[data-thread-attention],input,textarea,form",
+    ) !== null
   );
 }
 
@@ -726,11 +728,11 @@ const ThreadCard = memo(function ThreadCard({
     lastVisitedAt,
   });
 
-  const isCriticalStatus =
-    status.kind === "approval" ||
-    status.kind === "input" ||
-    status.kind === "paused" ||
-    status.kind === "failed";
+  const attentionBadge =
+    status.kind === "approval" || status.kind === "input" || status.kind === "paused"
+      ? status.kind
+      : null;
+  const canReview = attentionBadge !== null && !confirmDelete && !isRenaming;
   const isEmphasizedTitle =
     isSelected ||
     status.kind === "approval" ||
@@ -787,9 +789,9 @@ const ThreadCard = memo(function ThreadCard({
   const statusSlotVisibilityClass =
     confirmDelete || isRenaming
       ? "opacity-0"
-      : isAnyDragging
+      : isAnyDragging || canReview
         ? ""
-        : isCriticalStatus
+        : status.kind === "failed"
           ? actionsFocused
             ? "mr-[68px]"
             : "group-hover:mr-[68px]"
@@ -810,11 +812,29 @@ const ThreadCard = memo(function ThreadCard({
           data-thread-status-slot="true"
           className={`relative ml-auto flex shrink-0 items-center transition-[opacity,margin] ${statusSlotVisibilityClass}`}
         >
-          <ThreadCardStatusBadge status={status} updatedAt={thread.updatedAt} nowMs={nowMs} />
+          {canReview ? (
+            <button
+              type="button"
+              data-thread-attention=""
+              aria-label={`Review ${status.label} for ${thread.title || "Untitled thread"}`}
+              onClick={() => {
+                const state = useCockpitStore.getState();
+                const row = resolveThreadAttention(state.shell, thread.id, attentionBadge);
+                state.jumpToAttention(row?.destination ?? thread.id, row?.focus);
+              }}
+              className="pointer-events-auto inline-flex h-5 cursor-pointer items-center rounded-[var(--radius-chip)] hover:bg-[var(--surface-active)]"
+            >
+              <ThreadCardStatusBadge status={status} updatedAt={thread.updatedAt} nowMs={nowMs} />
+            </button>
+          ) : (
+            <ThreadCardStatusBadge status={status} updatedAt={thread.updatedAt} nowMs={nowMs} />
+          )}
         </div>
       </div>
 
-      <div className="mt-0.5 flex min-w-0 items-center">
+      <div
+        className={`mt-0.5 flex min-w-0 items-center ${canReview ? (actionsFocused ? "pr-14" : "group-hover:pr-14") : ""}`}
+      >
         {isRenaming ? (
           <InlineTitleRenameForm
             initialTitle={thread.title}
@@ -956,22 +976,24 @@ const ThreadCard = memo(function ThreadCard({
         <button
           type="button"
           data-focus-inset="true"
+          aria-label={canReview ? thread.title || "Untitled thread" : undefined}
           onClick={() => onSelect(thread.id)}
           aria-current={isSelected ? "page" : undefined}
-          className={`block w-full rounded-[var(--radius-control)] px-2.5 py-2 text-left ${
-            isAnyDragging ? "cursor-grabbing" : "cursor-pointer"
-          }`}
+          className={`block w-full rounded-[var(--radius-control)] px-2.5 py-2 text-left ${canReview ? "absolute inset-0 h-full" : ""} ${isAnyDragging ? "cursor-grabbing" : "cursor-pointer"}`}
         >
-          {cardInner}
+          {canReview ? null : cardInner}
         </button>
       )}
+      {canReview ? (
+        <div className="pointer-events-none px-2.5 py-2 text-left">{cardInner}</div>
+      ) : null}
 
       <ThreadRowActions
         threadId={thread.id}
         settled={settled}
         confirmDelete={confirmDelete}
         hideActions={isRenaming || isAnyDragging}
-        positionClassName="top-2 right-2"
+        positionClassName={canReview ? "top-7 right-2" : "top-2 right-2"}
         onFocusChange={setActionsFocused}
         onToggleSettle={onToggleSettle}
         onConfirmDeleteChange={onConfirmDeleteChange}

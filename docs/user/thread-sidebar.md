@@ -16,7 +16,8 @@ The Navigation Rail on the left (`Ctrl+B` to collapse/expand, `Alt+1` to focus s
 - **Version badge** shows the version of the server the Cockpit is connected to.
 - **Project switcher**: Filter the rail to a single project or view all projects. Right-click a project in the switcher for **Select** or **Remove**; see [Remove a project](./project-settings.md#remove-a-project).
 - **Status badges**: Each thread row shows live state—**Approval** or **Input** (needs attention), **Setting up**, **Goal**, **Working**, **Waiting**, **Limited** (quota exhausted), **Failed**, or **Done**—along with elapsed run time, active subagent count, provider icons, and linked GitHub PR status.
-- **Needs You jump**: Press `Alt+U` to jump to the oldest pending approval, question, or secret request, `Alt+I` to open the **Attention Inbox** listing all of them, and `Alt+R` to return to the thread you were in before the jump.
+- Click **Approval**, **Input**, or **Paused** to review the matching item. A paused task opens in the thread that delegated it, even when another subagent started it. Click elsewhere on the row to open the listed thread.
+- Press `Alt+U` to jump to the oldest pending approval, question, secret request, or paused task. Press `Alt+I` to open the **Attention Inbox** and `Alt+R` to return to your original view.
 - **Reorder threads** by dragging a row within **Active**. To move a row without dragging, right-click it and choose **Move to top**, **Move up**, or **Move down** when available.
 - **Thread context menu** opens on right-click. Use it to rename a thread, settle it, open its workspace, or copy thread details.
 - **Settle and fork**:

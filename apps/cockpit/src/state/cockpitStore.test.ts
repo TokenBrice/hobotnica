@@ -4396,7 +4396,7 @@ describe("cockpitStore", () => {
     expect(store.getState().waveExpandedOverrideByKey).toEqual({});
   });
 
-  it("dismisses covering Fleet, Inspector, Nav, and Compare overlays on requestFocusNeedsYou at <= 980px and preserves per-project settled cursors", async () => {
+  it("dismisses covering Fleet, Inspector, Nav, and Compare overlays on requestFocusNeedsYou and preserves per-project settled cursors", async () => {
     let viewportWidth = 900;
     const { createStore, initialize } = makeStoreHarness({
       getViewportWidth: () => viewportWidth,
@@ -4445,6 +4445,15 @@ describe("cockpitStore", () => {
     expect(store.getState().inspectedChild.target?.key).toBe("child-2");
     expect(store.getState().navOverlayOpen).toBe(false);
     expect(store.getState().compareOpen).toBe(false);
+
+    viewportWidth = 1040;
+    store.getState().setSidebarCollapsed(true);
+    store.getState().requestFocusNeedsYou();
+    expect(store.getState().inspectedChild.target?.key).toBe("child-2");
+    store.getState().setSidebarCollapsed(false);
+    store.getState().requestFocusNeedsYou();
+    expect(store.getState().inspectedChild.target).toBeNull();
+    expect(store.getState().fleetOpenByThreadId["thread-overlay"]).toBe(true);
 
     // 2. Per-project loadOlderSettledThreads uses each project's independent cursor.
     const shellSubReq = ws.findRequests("orchestration.subscribeShell")[0]!;

@@ -48,6 +48,7 @@ import type {
   CockpitRpcClientOptions,
   CockpitRpcConnectionState,
 } from "../../wire/rpcClient.ts";
+import type { FleetFilterMode } from "../fleetReducer.ts";
 import type { PendingGitHobotnicaDraft } from "../gitHobotnicaDraft.ts";
 import type { BoardSelectionItem } from "../htmlRenderBridge.ts";
 import type {
@@ -198,6 +199,14 @@ export interface StopSubagentTarget {
   readonly runId?: string | null;
 }
 
+export interface FleetRailView {
+  readonly filter: FleetFilterMode;
+  readonly expanded: Readonly<Record<string, boolean>>;
+  readonly unwindowed: Readonly<Record<string, boolean>>;
+  readonly scrollTop: number;
+  readonly focusKey: string | undefined;
+}
+
 export interface StopWaveResult {
   readonly stopped: ReadonlyArray<string>;
   readonly failed: ReadonlyArray<{ readonly subagentId: string; readonly error: string }>;
@@ -250,6 +259,7 @@ export interface CockpitStoreState {
   readonly threadSubagentsByThreadId: Readonly<Record<string, ThreadSubagentsCache>>;
   readonly inspectedChild: InspectedChildState;
   readonly fleetOpenByThreadId: Readonly<Record<string, boolean>>;
+  readonly fleetViewByThreadId: Readonly<Record<string, FleetRailView>>;
   readonly highlightedWaveId: string | null;
   readonly pinnedCompareKeysByThreadId: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly compareSeatKeysByThreadId: Readonly<Record<string, ReadonlyArray<string>>>;
@@ -337,6 +347,7 @@ export interface CockpitStoreState {
     anchorCursor: string,
     anchorItemId?: string,
   ) => Promise<void>;
+  readonly saveFleetView: (threadId: string, view: FleetRailView) => void;
   readonly setFleetRailOpen: (threadId: string, open: boolean) => void;
   readonly highlightWave: (waveId: string | null) => void;
   readonly togglePinForCompare: (threadId: string, key: string) => void;

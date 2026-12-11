@@ -41,7 +41,7 @@ Delegation guidance is free text the orchestrating agent reads before it delegat
 Cockpit provides dedicated spatial panels for steering parallel agent waves:
 
 - **Delegation Wave Cards**: Each agent counts once. Expand the summary to see requests and failures first. On wide panes the bars align start and end times across agents. A dashed segment shows time waiting for your decision. Move between assignments with `j` and `k` or the arrow keys, then press Enter to inspect one. The card stays open while a row has focus. Enable **Show raw delegation tool calls in timeline** in **Settings → General** if you also want the underlying tool call rows.
-- **Fleet Rail (`Alt+3`)**: Lists every subagent in the active thread grouped by wave, showing model/effort, current tool or activity snippet, token count, and status. Stop individual waves or click any agent to inspect it.
+- **Fleet Rail (`Alt+3`)**: Lists every subagent in the active thread grouped by wave, showing model/effort, current tool or activity snippet, token count, and status. Click an agent to inspect it. Fleet remembers each thread’s filter, expanded waves, and scroll position when you return.
 - **Live Child Inspector (`Alt+4`)**: Streams a selected subagent's timeline side-by-side with your main thread. On narrow/half-tile layouts (e.g. a 50% Hyprland tile), press `Alt+]` to toggle between Orchestrate and Inspect views.
 - **Council Compare (`Alt+C`)** opens subagent reports side by side. Press `Alt+P` in the Inspector to pin or unpin a seat for comparison.
 
@@ -52,6 +52,14 @@ Compare opens blocking reviews first when choosing its initial columns. Open any
 **Copy Digest** and **Insert Digest** cover the selected round, including seats outside the visible columns. The digest names the seat and verdict on each finding, even when two reviewers disagree about the same line. Open a seat before copying or inserting to include its detailed findings. The digest labels summary-only, unavailable and truncated reports. When a large review table would crowd out the evidence, the digest switches to verdict totals and priority excerpts. **Insert Digest** adds Markdown to the composer without sending it.
 
 Review tasks request structured results by default. With `outputSchema: false`, Compare uses the report's Markdown headings or a short excerpt.
+
+### Reviewing and stopping agents
+
+Wave counts show each agent once, even if it has several requests. **Attention** shows agents waiting for you, paused tasks, and failures. Large waves initially show up to 16 agents, prioritizing the inspected agent and those needing attention. Choose **Show more** to see the rest.
+
+Click **Review** or press `r` on a focused agent to open its **Needs You** item. Press `Alt+R` to return. Use `j` and `k` to move between visible agents.
+
+**Stop** on an individual agent takes effect immediately. **Stop Wave** asks you to confirm the number of agents affected, including paused agents and those hidden by the current filter. Completed agents are unaffected.
 
 ## ClaudeVille loopback telemetry bridge
 

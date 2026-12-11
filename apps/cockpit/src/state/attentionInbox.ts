@@ -1,6 +1,7 @@
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 
 import type { FocusNeedsYouInput } from "./cockpitStore.ts";
+import type { FleetAgentEntry } from "./fleetReducer.ts";
 import { findChildAttentionOwner, isLiveShellThread, type ShellState } from "./shellReducer.ts";
 
 type Action = NonNullable<WireOrchestrationV2ThreadShell["pendingOperatorActions"]>[number];
@@ -80,4 +81,60 @@ export function deriveAttentionInbox(shell: ShellState): readonly AttentionInbox
     ),
     ...overflow.sort((left, right) => left.thread.id.localeCompare(right.thread.id)),
   ];
+}
+
+export function resolveThreadAttention(
+  shell: ShellState,
+  threadId: string,
+  badge: "approval" | "input" | "paused",
+) {
+  const rows = deriveAttentionInbox(shell).filter(
+    (row) =>
+      row.thread.id === threadId ||
+      findChildAttentionOwner(shell.threadsById, row.thread) === threadId,
+  );
+  return (
+    rows.find(({ action }) => {
+      if (badge === "approval") return action?.kind === "approval" || action?.kind === "secret";
+      return action?.kind === (badge === "paused" ? "paused_task" : "question");
+    }) ?? rows[0]
+  );
+}
+
+export function resolveFleetAttention(
+  shell: ShellState,
+  agent: FleetAgentEntry,
+): Pick<AttentionInboxRow, "destination" | "focus"> {
+  const rows = deriveAttentionInbox(shell);
+  const destination = agent.owningThreadId;
+  if (agent.isPaused) {
+    return (
+      rows.find(
+        (row) => row.thread.id === destination && row.focus?.pausedSubagentId === agent.subagentId,
+      ) ?? { destination, focus: { pausedSubagentId: agent.subagentId } }
+    );
+  }
+
+  const pending = agent.operatorPendingActions[0];
+  const sourceId = pending?.targetThreadId ?? agent.childThreadId;
+  const requestId = pending?.requestId ?? pending?.turnItemId;
+  const action = sourceId ? shell.threadsById[sourceId]?.pendingOperatorActions?.[0] : undefined;
+  // A child can own a paused task itself. Match the specific action shown in the row.
+  const match = rows.find(
+    (row) =>
+      row.thread.id === sourceId &&
+      row.action !== null &&
+      (pending
+        ? row.action.kind === pending.kind && (!requestId || row.action.id === requestId)
+        : !action || (row.action.id === action.id && row.action.kind === action.kind)),
+  );
+  return (
+    match ?? {
+      destination,
+      focus: {
+        childKey: sourceId === destination ? null : agent.key,
+        requestId: requestId ?? null,
+      },
+    }
+  );
 }

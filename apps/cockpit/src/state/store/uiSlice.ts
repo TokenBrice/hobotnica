@@ -18,6 +18,7 @@ import type { CockpitStoreState } from "./types.ts";
 type UiActionKeys =
   | "markChunkReloadRequired"
   | "setFleetRailOpen"
+  | "saveFleetView"
   | "highlightWave"
   | "togglePinForCompare"
   | "setCompareOpen"
@@ -59,6 +60,7 @@ type UiActionKeys =
 
 type EntryField =
   | "fleetOpenByThreadId"
+  | "fleetViewByThreadId"
   | "pinnedCompareKeysByThreadId"
   | "runControlBarExpandedByThreadId"
   | "dismissedCompletedPlanKeyByThreadId"
@@ -125,6 +127,7 @@ export function createUiSlice(ctx: StoreContext) {
   const actions: Pick<CockpitStoreState, UiActionKeys> = {
     markChunkReloadRequired: (chunkReloadRequired) => set({ chunkReloadRequired }),
 
+    saveFleetView: (threadId, view) => setEntry("fleetViewByThreadId", threadId, view),
     setFleetRailOpen: (threadId, open) => setEntry("fleetOpenByThreadId", threadId, open),
 
     highlightWave: (waveId) => {

@@ -119,6 +119,7 @@ function createSessionResetState() {
     subagentTelemetryByKey: {},
     threadSubagentsByThreadId: {},
     fleetOpenByThreadId: {},
+    fleetViewByThreadId: {},
     highlightedWaveId: null,
     pinnedCompareKeysByThreadId: {},
     compareSeatKeysByThreadId: {},
