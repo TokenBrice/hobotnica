@@ -39,9 +39,17 @@ Delegation guidance is free text the orchestrating agent reads before it delegat
 Cockpit provides dedicated spatial panels for steering parallel agent waves:
 
 - **Delegation Wave Cards**: Inline timeline summaries show each wave of delegated agents, their live phase, and elapsed time. Enable **Show raw delegation tool calls in timeline** in **Settings → General** if you also want the underlying tool call rows.
-- **Fleet Rail (`Alt+3`)**: Lists every subagent in the active thread grouped by wave, showing model/effort, current tool or activity snippet, token count, and status. Stop individual waves or click any agent to inspect it.
+- **Fleet Rail (`Alt+3`)**: Lists every subagent in the active thread grouped by wave, showing model/effort, current tool or activity snippet, token count, and status. Click an agent to inspect it. Fleet remembers each thread’s filter, expanded waves, and scroll position when you return.
 - **Live Child Inspector (`Alt+4`)**: Streams a selected subagent's timeline side-by-side with your main thread. On narrow/half-tile layouts (e.g. a 50% Hyprland tile), press `Alt+]` to toggle between Orchestrate and Inspect views.
 - **Council Compare (`Alt+C`)**: Opens a side-by-side comparison of 2 or more subagent outputs. Press `Alt+P` while inspecting a child to pin/unpin it for comparison, and insert a Markdown compare digest straight into your main composer when you're ready to synthesize a decision. Review seats return a structured verdict, so the verdict chips no longer depend on the report's wording; pass outputSchema: false to opt out.
+
+### Reviewing and stopping agents
+
+Wave counts show each agent once, even if it has several requests. **Attention** shows agents waiting for you, paused tasks, and failures. Large waves initially show up to 16 agents, prioritizing the inspected agent and those needing attention. Choose **Show more** to see the rest.
+
+Click **Review** or press `r` on a focused agent to open its **Needs You** item. Press `Alt+R` to return. Use `j` and `k` to move between visible agents.
+
+**Stop** on an individual agent takes effect immediately. **Stop Wave** asks you to confirm the number of agents affected, including paused agents and those hidden by the current filter. Completed agents are unaffected.
 
 ## ClaudeVille loopback telemetry bridge
 

@@ -14,6 +14,8 @@ import {
 import {
   memo,
   useEffect,
+  useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -21,7 +23,7 @@ import {
   type RefObject,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useTimedFeedback } from "./useTimedFeedback.ts";
+import { resolveFleetAttention } from "../state/attentionInbox.ts";
 
 import {
   formatCompactTokens,
@@ -31,6 +33,7 @@ import {
 import { useCockpitStore, type StopWaveResult } from "../state/cockpitStore.ts";
 import {
   countFleetAttentionAgents,
+  doesFleetAgentNeedAttention,
   groupFleetAgentsByWave,
   resolveCompareCandidateKeys,
   selectThreadFleet,
@@ -41,7 +44,6 @@ import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
 import {
   detectWorkingSetCollisions,
   formatCompactModelEffort,
-  resolveFirstOperatorPendingRequestId,
   type WorkingSetCollision,
 } from "../state/subagentDetails.ts";
 import {
@@ -50,12 +52,13 @@ import {
   resolveAgentCwd,
   resolveTotalTokens,
   resolveWaveCompletedAtMs,
+  summarizeFleet,
 } from "../state/subagentFormat.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
-import { RIGHT_PANEL_OVERLAY_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
 import { AgentRow, AgentRowPortrait, resolveAgentCompletedAtMs } from "./AgentRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { TurnProgress } from "./PausedTaskContinue.tsx";
+import { useTimedFeedback } from "./useTimedFeedback.ts";
 
 export interface FleetRailProps {
   readonly threadId: string;
@@ -67,6 +70,23 @@ const EMPTY_RECORD: Readonly<Record<string, string | null>> = {};
 const EMPTY_COLLISIONS: ReadonlyArray<WorkingSetCollision> = [];
 const CV_FEEDBACK_DURATION_MS = 2_400;
 const FLEET_WAVE_ROW_WINDOW = 16;
+
+function windowFleetRows(
+  agents: readonly FleetAgentEntry[],
+  inspectedKey: string | null,
+  threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
+) {
+  // Portraits fetch on mount. Prioritize inspection and requests, then preserve seat order.
+  const inspected = agents.filter((agent) => agent.key === inspectedKey);
+  const requests = agents.filter((agent) => {
+    const shell = agent.childThreadId ? threadsById[agent.childThreadId] : null;
+    return !agent.isFailed && doesFleetAgentNeedAttention(agent, shell);
+  });
+  const failed = agents.filter((agent) => agent.isFailed);
+  const priority = new Set([...inspected, ...requests, ...failed, ...agents]);
+  const selected = new Set([...priority].slice(0, FLEET_WAVE_ROW_WINDOW));
+  return agents.filter((agent) => selected.has(agent));
+}
 
 interface WaveStopFailureBanner {
   readonly stoppedCount: number;
@@ -94,7 +114,6 @@ const FleetAgentRow = memo(function FleetAgentRow({
   isInspected,
   isPinned,
   resolvedRunId,
-  pendingRequestId,
   onInspect,
   onOpenFullThread,
   onReview,
@@ -108,10 +127,9 @@ const FleetAgentRow = memo(function FleetAgentRow({
   readonly isInspected: boolean;
   readonly isPinned: boolean;
   readonly resolvedRunId: string | null;
-  readonly pendingRequestId: string | null;
   readonly onInspect: (agent: FleetAgentEntry) => void;
   readonly onOpenFullThread: (childThreadId: string) => void;
-  readonly onReview: (childKey: string, requestId: string | null) => void;
+  readonly onReview: (agent: FleetAgentEntry) => void;
   readonly onTogglePin: (key: string) => void;
 }) {
   const stopSubagent = useCockpitStore((state) => state.stopSubagent);
@@ -216,8 +234,6 @@ const FleetAgentRow = memo(function FleetAgentRow({
     }
   };
 
-  const overlayBgClass = isInspected ? "bg-[var(--surface-elevated)]" : "bg-[var(--surface-panel)]";
-
   return (
     <AgentRow
       variant="fleet"
@@ -243,9 +259,10 @@ const FleetAgentRow = memo(function FleetAgentRow({
               </span>
               <button
                 type="button"
+                data-fleet-focus={`review:${agent.key}`}
                 onClick={(event) => {
                   event.stopPropagation();
-                  onReview(agent.key, pendingRequestId);
+                  onReview(agent);
                 }}
                 className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--surface-canvas)]/70 px-1.5 py-0.5 text-2xs font-medium text-current hover:bg-[var(--surface-canvas)]"
               >
@@ -305,12 +322,13 @@ const FleetAgentRow = memo(function FleetAgentRow({
         </div>
       }
     >
-      {/* Tier 1: Icon + full-width title + pin + timer with zero-width-tax overlay actions */}
       <div className="relative flex min-h-6 min-w-0 items-center gap-2">
         <button
           type="button"
           data-fleet-agent-row-trigger="true"
           data-agent-key={agent.key}
+          title={agent.title}
+          data-fleet-focus={`inspect:${agent.key}`}
           onClick={() => onInspect(agent)}
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-control)] text-left"
         >
@@ -333,14 +351,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
           className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
         />
 
-        <div
-          data-fleet-row-actions-overlay="true"
-          className={`absolute top-1/2 right-0 flex -translate-y-1/2 items-center gap-0.5 rounded-[var(--radius-control)] pl-1.5 ${overlayBgClass} ${
-            menuOpen
-              ? "pointer-events-auto opacity-100"
-              : "pointer-events-none opacity-0 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100"
-          }`}
-        >
+        <div className="flex shrink-0 items-center gap-0.5">
           {agent.isActive || agent.isPaused ? (
             <button
               type="button"
@@ -503,7 +514,11 @@ const FleetAgentRow = memo(function FleetAgentRow({
   );
 });
 
-export function FleetRail({ threadId, railRef }: FleetRailProps) {
+export function FleetRail(props: FleetRailProps) {
+  return <ThreadFleetRail key={props.threadId} {...props} />;
+}
+
+function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   const allAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const agentCwds = useCockpitStore(
     useShallow((state) =>
@@ -545,19 +560,20 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
   const togglePinForCompare = useCockpitStore((state) => state.togglePinForCompare);
   const openCompareWithKeys = useCockpitStore((state) => state.openCompareWithKeys);
   const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
-  const requestFocusNeedsYou = useCockpitStore((state) => state.requestFocusNeedsYou);
   const stopSubagentWave = useCockpitStore((state) => state.stopSubagentWave);
   const loadThreadSubagents = useCockpitStore((state) => state.loadThreadSubagents);
 
-  const [filterSelection, setFilterSelection] = useState<{
-    readonly mode: FleetFilterMode;
-    readonly forHighlightId: string | null;
-  }>({ mode: "all", forHighlightId: null });
-  const [expandedOverrides, setExpandedOverrides] = useState<
-    Readonly<Record<string, { readonly expanded: boolean; readonly forHighlightId: string | null }>>
-  >({});
+  const [savedView] = useState(() => useCockpitStore.getState().fleetViewByThreadId[threadId]);
+  const [initialHighlight] = useState(highlightedWaveId);
+  const [filter, setFilter] = useState<FleetFilterMode>(savedView?.filter ?? "all");
+  const [expandedOverrides, setExpandedOverrides] = useState<Readonly<Record<string, boolean>>>(
+    savedView?.expanded ?? {},
+  );
+  const [unwindowedWaveIds, setUnwindowedWaveIds] = useState<Readonly<Record<string, boolean>>>(
+    savedView?.unwindowed ?? {},
+  );
   const [stoppingWaveIds, setStoppingWaveIds] = useState<Readonly<Record<string, boolean>>>({});
-  const [unwindowedWaveIds, setUnwindowedWaveIds] = useState<Readonly<Record<string, boolean>>>({});
+  const [confirmWaveId, setConfirmWaveId] = useState<string | null>(null);
   const [waveFailuresById, setWaveFailuresById] = useState<
     Readonly<Record<string, WaveStopFailureBanner>>
   >({});
@@ -577,71 +593,75 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     [allAgents],
   );
 
-  const activeCount = useMemo(
-    () => allAgents.reduce((count, agent) => count + (agent.isActive ? 1 : 0), 0),
-    [allAgents],
+  const summary = useMemo(
+    () => summarizeFleet(allAgents, shellThreadsById),
+    [allAgents, shellThreadsById],
   );
   const attentionFilterCount = useMemo(
     () => countFleetAttentionAgents(allAgents, shellThreadsById),
     [allAgents, shellThreadsById],
   );
 
-  const [lastRevealedHighlightId, setLastRevealedHighlightId] = useState<string | null>(null);
   const allWaves = useMemo(
     () => groupFleetAgentsByWave(allAgents, "all", shellThreadsById),
     [allAgents, shellThreadsById],
   );
-  const rawWaves = useMemo(
+  const wavesById = useMemo(() => new Map(allWaves.map((wave) => [wave.waveId, wave])), [allWaves]);
+  const waves = useMemo(
     () =>
-      filterSelection.mode === "all"
-        ? allWaves
-        : groupFleetAgentsByWave(allAgents, filterSelection.mode, shellThreadsById),
-    [allAgents, allWaves, filterSelection.mode, shellThreadsById],
+      filter === "all" ? allWaves : groupFleetAgentsByWave(allAgents, filter, shellThreadsById),
+    [allAgents, allWaves, filter, shellThreadsById],
   );
-  const highlightedExistsInAll =
-    highlightedWaveId !== null && allWaves.some((wave) => wave.waveId === highlightedWaveId);
-  const revealHighlightedWave =
-    highlightedExistsInAll &&
-    filterSelection.forHighlightId !== highlightedWaveId &&
-    !rawWaves.some((wave) => wave.waveId === highlightedWaveId);
-  if (
-    highlightedWaveId !== null &&
-    highlightedExistsInAll &&
-    lastRevealedHighlightId !== highlightedWaveId
-  ) {
-    setLastRevealedHighlightId(highlightedWaveId);
-    setExpandedOverrides((prev) => {
-      const existing = prev[highlightedWaveId];
-      if (existing?.expanded === true && existing.forHighlightId === highlightedWaveId) {
-        return prev;
-      }
-      return {
-        ...prev,
-        [highlightedWaveId]: { expanded: true, forHighlightId: highlightedWaveId },
-      };
-    });
-    if (revealHighlightedWave) {
-      setFilterSelection({ mode: "all", forHighlightId: highlightedWaveId });
+  const highlighted =
+    highlightedWaveId && wavesById.has(highlightedWaveId) ? highlightedWaveId : null;
+  const [lastHighlight, setLastHighlight] = useState<string | null>(null);
+  if (highlighted !== lastHighlight) {
+    setLastHighlight(highlighted);
+    if (highlighted) {
+      setExpandedOverrides((prev) => ({ ...prev, [highlighted]: true }));
+      if (!waves.some((wave) => wave.waveId === highlighted)) setFilter("all");
     }
   }
-  const filter: FleetFilterMode = revealHighlightedWave ? "all" : filterSelection.mode;
-  const waves = revealHighlightedWave ? allWaves : rawWaves;
 
-  const expandedWaves = waves.map((wave, index) => {
-    const isHighlighted = highlightedWaveId === wave.waveId;
-    const override = expandedOverrides[wave.waveId];
-    const defaultExpanded =
-      filter !== "all" ||
-      index === 0 ||
-      wave.activeCount > 0 ||
-      wave.needsYouCount > 0 ||
-      wave.pausedCount > 0;
-    const isExpanded =
-      isHighlighted && override?.forHighlightId !== highlightedWaveId
-        ? true
-        : (override?.expanded ?? defaultExpanded);
-    return { wave, isHighlighted, isExpanded };
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const saveView = useEffectEvent((node: HTMLElement) => {
+    const active = node.ownerDocument.activeElement;
+    useCockpitStore.getState().saveFleetView(threadId, {
+      filter,
+      expanded: expandedOverrides,
+      unwindowed: unwindowedWaveIds,
+      scrollTop: node.scrollTop,
+      focusKey:
+        active instanceof HTMLElement && node.closest("aside")?.contains(active)
+          ? active.dataset.fleetFocus
+          : undefined,
+    });
   });
+  const hasWaves = allWaves.length > 0;
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- snapshot the outgoing rail before React removes its scroller and the focused row
+  useLayoutEffect(() => {
+    if (!hasWaves) return;
+    const node = scrollerRef.current;
+    if (!node) return;
+    if (savedView && !initialHighlight) {
+      node.scrollTop = savedView.scrollTop;
+      const key = savedView.focusKey;
+      if (key) {
+        // The containing dialog sets its own initial focus after mount.
+        queueMicrotask(() => {
+          const rail = node.closest("aside");
+          if (!rail?.isConnected || useCockpitStore.getState().attentionReturnPoint) return;
+          const controls = Array.from(rail.querySelectorAll<HTMLElement>("[data-fleet-focus]"));
+          const target =
+            controls.find((el) => el.dataset.fleetFocus === key) ??
+            controls.find((el) => el.dataset.fleetFocus === key.replace(/^review:/u, "inspect:")) ??
+            rail.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+          target?.focus({ preventScroll: true });
+        });
+      }
+    }
+    return () => saveView(node);
+  }, [hasWaves, savedView, initialHighlight]);
 
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
   const validPinnedCount = useMemo(() => {
@@ -663,12 +683,12 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scrolls highlighted wave header into view when targeted from the timeline
   useEffect(() => {
-    if (!highlightedWaveId) return;
-    const headerEl = waveHeaderRefs.current.get(highlightedWaveId);
+    if (!highlighted) return;
+    const headerEl = waveHeaderRefs.current.get(highlighted);
     if (headerEl && typeof headerEl.scrollIntoView === "function") {
       headerEl.scrollIntoView({ block: "nearest" });
     }
-  }, [highlightedWaveId]);
+  }, [highlighted]);
 
   const handleInspect = (agent: FleetAgentEntry) => {
     inspectSubagent({
@@ -684,11 +704,10 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     selectThread(childThreadId);
   };
 
-  const handleReview = (childKey: string, requestId: string | null) => {
-    if (readViewportWidth() <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX) {
-      setFleetRailOpen(threadId, false);
-    }
-    requestFocusNeedsYou({ childKey, requestId });
+  const handleReview = (agent: FleetAgentEntry) => {
+    const state = useCockpitStore.getState();
+    const target = resolveFleetAttention(state.shell, agent);
+    state.jumpToAttention(target.destination, target.focus);
   };
 
   const handleTogglePin = (key: string) => {
@@ -700,15 +719,14 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     setCompareOpen(true);
   };
 
-  const handleStopWave = async (waveId: string) => {
+  const handleStopWave = async (waveId: string, agents: readonly FleetAgentEntry[]) => {
+    setConfirmWaveId(null);
     if (stoppingWaveIds[waveId]) return;
-    const activeIds = allAgents
-      .filter((agent) => agent.waveId === waveId && (agent.isActive || agent.isPaused))
+    const activeIds = agents
+      .filter((agent) => agent.isActive || agent.isPaused)
       .map((agent) => agent.subagentId);
-    const durable = allAgents.some(
-      (agent) => agent.waveId === waveId && agent.seatIndex !== undefined,
-    );
-    if (activeIds.length === 0 && !durable) return;
+    const durable = agents.some((agent) => agent.seatIndex !== undefined);
+    if (activeIds.length === 0) return;
 
     setStoppingWaveIds((prev) => ({ ...prev, [waveId]: true }));
     try {
@@ -737,8 +755,8 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
         ...prev,
         [waveId]: {
           stoppedCount: 0,
-          totalCount: Math.max(1, activeIds.length),
-          failed: (activeIds.length === 0 ? [waveId] : activeIds).map((subagentId) => ({
+          totalCount: activeIds.length,
+          failed: activeIds.map((subagentId) => ({
             subagentId,
             error: message,
           })),
@@ -760,10 +778,26 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     });
   };
 
+  const cancelWaveStop = () => {
+    if (confirmWaveId === null) return;
+    waveHeaderRefs.current
+      .get(confirmWaveId)
+      ?.querySelector<HTMLButtonElement>("[data-stop-wave]")
+      ?.focus();
+    setConfirmWaveId(null);
+  };
+
   const handleRailKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (isEditableElement(event.target)) return;
     if (event.target instanceof Element && event.target.closest('[role="menu"]') !== null) return;
+
+    if (event.key === "Escape" && confirmWaveId !== null) {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelWaveStop();
+      return;
+    }
 
     const asideEl = event.currentTarget;
 
@@ -799,7 +833,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
         agent.childThreadId !== null ? (shellThreadsById[agent.childThreadId] ?? null) : null;
       if (describeAgentStatus(agent, childShell).needsOperatorAttention) {
         event.preventDefault();
-        handleReview(agent.key, resolveFirstOperatorPendingRequestId(agent, shellThreadsById));
+        handleReview(agent);
       }
     }
   };
@@ -836,7 +870,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     readonly label: string;
     readonly count: number;
   }> = [
-    { id: "active", label: "Active", count: activeCount },
+    { id: "active", label: "Active", count: allAgents.filter((agent) => agent.isActive).length },
     { id: "all", label: "All", count: allAgents.length },
     { id: "attention", label: "Attention", count: attentionFilterCount },
   ];
@@ -856,7 +890,8 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
     event.preventDefault();
     const nextTab = filterTabs[nextIndex];
     if (!nextTab) return;
-    setFilterSelection({ mode: nextTab.id, forHighlightId: highlightedWaveId });
+    setFilter(nextTab.id);
+    setConfirmWaveId(null);
     filterTabRefs.current[nextIndex]?.focus();
   };
 
@@ -875,10 +910,17 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
         <div className="flex min-w-0 items-center gap-1.5">
           <h2 className="text-xs font-medium text-[var(--ink-primary)]">Fleet</h2>
           <span
-            aria-label={`${activeCount} active of ${allAgents.length} total agents`}
+            aria-label={`${summary.needsYou} need attention, ${summary.failed} failed, ${summary.running} running of ${summary.total} total agents`}
             className="tabular-nums truncate text-2xs text-[var(--ink-muted)]"
           >
-            · {activeCount > 0 ? `${activeCount} running` : `${allAgents.length}`}
+            ·{" "}
+            {summary.needsYou
+              ? `${summary.needsYou} needs you`
+              : summary.failed
+                ? `${summary.failed} failed`
+                : summary.running
+                  ? `${summary.running} running`
+                  : `${summary.total}`}
           </span>
         </div>
 
@@ -887,11 +929,13 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
             <button
               type="button"
               aria-label={`${compareLabel} (Alt+C)`}
+              data-fleet-focus="compare"
+              title={`${compareLabel} (Alt+C)`}
               onClick={handleOpenCompare}
               className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <Columns2 className="h-3 w-3" />
-              <span>{compareLabel}</span>
+              <span>Compare{validPinnedCount >= 2 ? ` (${validPinnedCount})` : ""}</span>
             </button>
           ) : null}
           <button
@@ -909,7 +953,7 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
         <div
           role="tablist"
           aria-label="Filter fleet agents"
-          className="grid grid-cols-3 gap-0.5 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5"
+          className="grid grid-cols-[1fr_auto_1.25fr] gap-0.5 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5"
         >
           {filterTabs.map((tab, index) => {
             const selected = filter === tab.id;
@@ -921,13 +965,15 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                 }}
                 type="button"
                 role="tab"
+                data-fleet-focus={`filter:${tab.id}`}
                 tabIndex={selected ? 0 : -1}
                 aria-selected={selected}
-                onClick={() =>
-                  setFilterSelection({ mode: tab.id, forHighlightId: highlightedWaveId })
-                }
+                onClick={() => {
+                  setFilter(tab.id);
+                  setConfirmWaveId(null);
+                }}
                 onKeyDown={(event) => handleFilterTabKeyDown(event, index)}
-                className={`flex cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] px-2 py-1 text-2xs font-medium ${
+                className={`flex min-w-0 cursor-pointer flex-wrap items-center justify-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 text-2xs font-medium ${
                   selected
                     ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
                     : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
@@ -941,46 +987,48 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-2">
+      <div
+        ref={scrollerRef}
+        data-fleet-scroll=""
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-2"
+      >
         {waves.length === 0 ? (
           <p className="px-2 py-4 text-center text-xs text-[var(--ink-muted)]">
             No {filter} agents in current waves.
           </p>
         ) : (
-          expandedWaves.map(({ wave, isHighlighted, isExpanded }) => {
+          waves.map((wave, index) => {
+            const wholeWave = wavesById.get(wave.waveId) ?? wave;
+            const counts = summarizeFleet(wholeWave.agents, shellThreadsById);
+            const needsYou = counts.needsYou - wholeWave.pausedCount;
+            const isHighlighted = highlighted === wave.waveId;
+            const isExpanded =
+              expandedOverrides[wave.waveId] ??
+              (filter !== "all" ||
+                index === 0 ||
+                counts.running > 0 ||
+                counts.needsYou > 0 ||
+                counts.failed > 0 ||
+                wave.agents.some((agent) => agent.key === inspectedKey));
             const failureBanner = waveFailuresById[wave.waveId] ?? null;
             const isStoppingWave = stoppingWaveIds[wave.waveId] === true;
-            const waveAllAgentKeys =
-              allWaves
-                .find((group) => group.waveId === wave.waveId)
-                ?.agents.map((agent) => agent.key) ?? [];
-            const waveAgents = wave.agents;
             const showsEveryRow =
-              unwindowedWaveIds[wave.waveId] === true || waveAgents.length <= FLEET_WAVE_ROW_WINDOW;
-            // Each row mounts a portrait fetch, so large waves render a window until asked.
+              unwindowedWaveIds[wave.waveId] === true ||
+              wave.agents.length <= FLEET_WAVE_ROW_WINDOW;
             const visibleAgents = showsEveryRow
-              ? waveAgents
-              : waveAgents.filter(
-                  (agent, index) => index < FLEET_WAVE_ROW_WINDOW || agent.key === inspectedKey,
-                );
-            const hiddenRowCount = waveAgents.length - visibleAgents.length;
-            const waveDisplayLabel = deriveWaveDisplayLabel(wave);
-            const showTopic = waveDisplayLabel !== wave.label;
+              ? wave.agents
+              : windowFleetRows(wave.agents, inspectedKey, shellThreadsById);
+            const hiddenRowCount = wave.agents.length - visibleAgents.length;
+            const waveDisplayLabel = deriveWaveDisplayLabel(wholeWave);
             const waveCompletedAtMs = resolveWaveCompletedAtMs(
-              wave,
-              wave.activeCount > 0 || wave.needsYouCount > 0 || wave.pausedCount > 0,
+              wholeWave,
+              wholeWave.activeCount > 0,
             );
-            const waveCountsSummary = [
-              wave.activeCount > 0 ? `${wave.activeCount} active` : null,
-              wave.completedCount > 0 ? `${wave.completedCount} done` : null,
-              wave.failedCount > 0 ? `${wave.failedCount} failed` : null,
-              wave.needsYouCount > 0 ? `${wave.needsYouCount} needs you` : null,
-              wave.pausedCount > 0 ? `${wave.pausedCount} paused` : null,
-            ]
-              .filter((part) => part !== null)
-              .join(" · ");
-            const showCompare = waveAllAgentKeys.length >= 2;
-            const showStopWave = wave.activeCount > 0 || wave.pausedCount > 0;
+            const confirming = confirmWaveId === wave.waveId;
+            const stopCount = wholeWave.activeCount + wholeWave.pausedCount;
+            const hiddenStopCount =
+              stopCount - wave.agents.filter((agent) => agent.isActive || agent.isPaused).length;
+            const showCompare = wholeWave.agents.length >= 2;
 
             return (
               <section
@@ -1000,110 +1048,134 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                       waveHeaderRefs.current.delete(wave.waveId);
                     }
                   }}
-                  className="group/wave relative flex items-center gap-1 px-1.5 py-1"
+                  className="flex items-start gap-1 px-1.5 py-1"
                 >
                   <button
                     type="button"
                     aria-expanded={isExpanded}
+                    data-fleet-focus={`wave:${wave.waveId}`}
                     onClick={() =>
                       setExpandedOverrides((prev) => ({
                         ...prev,
-                        [wave.waveId]: {
-                          expanded: !isExpanded,
-                          forHighlightId: highlightedWaveId,
-                        },
+                        [wave.waveId]: !isExpanded,
                       }))
                     }
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 overflow-hidden rounded-[var(--radius-control)] text-left"
+                    className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-[var(--radius-control)] text-left"
                   >
-                    {isExpanded ? (
-                      <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
-                    ) : (
-                      <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
-                    )}
-                    <span className="shrink-0 text-2xs font-medium tracking-wider text-[var(--ink-secondary)] uppercase">
-                      {wave.label}
-                    </span>
-                    {showTopic ? (
-                      <span className="min-w-0 truncate text-2xs text-[var(--ink-muted)]">
-                        · {waveDisplayLabel}
+                    <span className="flex h-6 w-full min-w-0 items-center gap-1.5">
+                      {isExpanded ? (
+                        <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
+                      ) : (
+                        <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
+                      )}
+                      <span
+                        title={waveDisplayLabel}
+                        className="min-w-0 flex-1 truncate text-2xs font-medium text-[var(--ink-secondary)]"
+                      >
+                        {wave.label}
+                        {waveDisplayLabel !== wave.label ? ` · ${waveDisplayLabel}` : ""}
                       </span>
-                    ) : null}
+                      <ElapsedTimer
+                        startedAtMs={wave.startedAtMs}
+                        completedAtMs={waveCompletedAtMs}
+                        format={wholeWave.activeCount > 0 ? "detailed" : "compact"}
+                        className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
+                      />
+                    </span>
                     <span
                       data-wave-counts=""
-                      title={waveCountsSummary || undefined}
-                      className="tabular-nums flex min-w-0 items-center gap-1.5 overflow-hidden font-mono text-2xs whitespace-nowrap text-[var(--ink-muted)]"
+                      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 overflow-hidden pl-4 font-mono text-2xs whitespace-nowrap text-[var(--ink-muted)] tabular-nums"
                     >
-                      {wave.activeCount > 0 ? (
-                        <span className="text-[var(--status-working)]">
-                          {wave.activeCount} active
-                        </span>
-                      ) : null}
-                      {wave.completedCount > 0 ? <span>{wave.completedCount} done</span> : null}
-                      {wave.failedCount > 0 ? (
-                        <span className="text-[var(--status-failed)]">
-                          {wave.failedCount} failed
-                        </span>
-                      ) : null}
-                      {wave.needsYouCount > 0 ? (
+                      {needsYou > 0 ? (
                         <span className="font-medium text-[var(--status-needs-you)]">
-                          {wave.needsYouCount} needs you
+                          {needsYou} needs you
                         </span>
                       ) : null}
-                      {wave.pausedCount > 0 ? (
+                      {wholeWave.pausedCount > 0 ? (
                         <span
                           data-wave-paused-count=""
                           className="font-medium text-[var(--status-needs-you)]"
                         >
-                          {wave.pausedCount} paused
+                          {wholeWave.pausedCount} paused
                         </span>
                       ) : null}
+                      {counts.failed > 0 ? (
+                        <span className="text-[var(--status-failed)]">{counts.failed} failed</span>
+                      ) : null}
+                      {counts.running > 0 ? (
+                        <span className="text-[var(--status-working)]">
+                          {counts.running} running
+                        </span>
+                      ) : null}
+                      {counts.done > 0 ? <span>{counts.done} done</span> : null}
+                      {counts.stopped > 0 ? <span>{counts.stopped} stopped</span> : null}
                     </span>
                   </button>
 
-                  <ElapsedTimer
-                    startedAtMs={wave.startedAtMs}
-                    completedAtMs={waveCompletedAtMs}
-                    format={wave.activeCount > 0 ? "detailed" : "compact"}
-                    className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
-                  />
-
-                  {showCompare || showStopWave ? (
-                    <div
-                      data-wave-actions=""
-                      className="pointer-events-none absolute inset-y-0 right-1 flex rounded-[var(--radius-control)] bg-[var(--surface-rail)] opacity-0 group-focus-within/wave:pointer-events-auto group-focus-within/wave:opacity-100 group-hover/wave:pointer-events-auto group-hover/wave:opacity-100"
-                    >
-                      <div
-                        className={`flex items-center gap-0.5 rounded-[var(--radius-control)] pl-1 ${
-                          isHighlighted ? "bg-[var(--surface-active)]/60" : ""
-                        }`}
-                      >
-                        {showCompare ? (
-                          <button
-                            type="button"
-                            aria-label={`Compare ${wave.label}`}
-                            onClick={() => openCompareWithKeys(threadId, waveAllAgentKeys)}
-                            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                          >
-                            <Columns2 className="h-3 w-3" />
-                          </button>
-                        ) : null}
-
-                        {showStopWave ? (
-                          <button
-                            type="button"
-                            disabled={isStoppingWave}
-                            onClick={() => void handleStopWave(wave.waveId)}
-                            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 text-2xs font-medium text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
-                          >
-                            <Square className="h-2.5 w-2.5" />
+                  {showCompare || stopCount > 0 ? (
+                    <div data-wave-actions="" className="flex shrink-0 items-center gap-0.5">
+                      {showCompare ? (
+                        <button
+                          type="button"
+                          aria-label={`Compare ${wave.label}`}
+                          title={`Compare ${wave.label}`}
+                          data-fleet-focus={`compare:${wave.waveId}`}
+                          onClick={() =>
+                            openCompareWithKeys(
+                              threadId,
+                              wholeWave.agents.map((agent) => agent.key),
+                            )
+                          }
+                          className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                        >
+                          <Columns2 className="h-3 w-3" />
+                        </button>
+                      ) : null}
+                      {stopCount > 0 ? (
+                        <button
+                          type="button"
+                          disabled={isStoppingWave}
+                          data-stop-wave=""
+                          title="Stop Wave"
+                          aria-label={`Stop Wave (${wave.label})`}
+                          aria-expanded={confirming}
+                          onClick={() => setConfirmWaveId(confirming ? null : wave.waveId)}
+                          className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
+                        >
+                          <Square className="h-3 w-3" />
+                          <span className="sr-only">
                             {isStoppingWave ? "Stopping..." : "Stop Wave"}
-                          </button>
-                        ) : null}
-                      </div>
+                          </span>
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
+
+                {confirming && stopCount > 0 ? (
+                  <div className="mx-1 my-1 rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-2.5 py-2 text-2xs text-[var(--ink-primary)]">
+                    <p>
+                      Stop the whole wave? {wholeWave.pausedCount} paused · {hiddenStopCount} hidden
+                      by filter
+                    </p>
+                    <div className="mt-1 flex flex-wrap justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={cancelWaveStop}
+                        className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 hover:bg-[var(--surface-hover)]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleStopWave(wave.waveId, wholeWave.agents)}
+                        className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 font-medium text-[var(--status-failed)] hover:bg-[var(--surface-hover)]"
+                      >
+                        Stop {stopCount} {stopCount === 1 ? "agent" : "agents"}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
 
                 {failureBanner ? (
                   <div
@@ -1151,10 +1223,6 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                           isInspected={inspectedKey === agent.key}
                           isPinned={pinnedSet.has(agent.key)}
                           resolvedRunId={resolveSubagentRunId(agent, projectedRunId, shellThread)}
-                          pendingRequestId={resolveFirstOperatorPendingRequestId(
-                            agent,
-                            shellThreadsById,
-                          )}
                           onInspect={handleInspect}
                           onOpenFullThread={handleOpenFullThread}
                           onReview={handleReview}
@@ -1162,9 +1230,10 @@ export function FleetRail({ threadId, railRef }: FleetRailProps) {
                         />
                       );
                     })}
-                    {waveAgents.length > FLEET_WAVE_ROW_WINDOW ? (
+                    {wave.agents.length > FLEET_WAVE_ROW_WINDOW ? (
                       <button
                         type="button"
+                        data-fleet-focus={`rows:${wave.waveId}`}
                         aria-expanded={showsEveryRow}
                         onClick={() =>
                           setUnwindowedWaveIds((current) => ({

@@ -21,8 +21,9 @@ import {
   makeChildShell,
   makeCodexProjection,
   makeFleetTelemetry,
+  makePause,
+  makeThreadShell,
   useCockpitTestRoot,
-  makeTelemetryEntry,
   setWindowWidth,
 } from "../testUtils/cockpitFixtures.ts";
 
@@ -97,7 +98,7 @@ describe("FleetRail wave header layout", () => {
 
   useCockpitTestRoot((view) => ({ container, root } = view), { hidePortraits: true });
 
-  it("keeps multi-count status text clipped inside the toggle, away from the timer, with hover/focus actions in a zero-width overlay", async () => {
+  it("keeps wave actions reachable and requires confirmation even for one remaining seat", async () => {
     const stopSubagentWave = vi.fn().mockResolvedValue({ stopped: ["a1"], failed: [] });
     const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
       a1: makeTelemetry("a1", { phase: "thinking", completedAtMs: null }),
@@ -128,45 +129,10 @@ describe("FleetRail wave header layout", () => {
     expect(section).not.toBeNull();
     const toggle = section.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
     const headerRow = toggle.parentElement!;
-    expect(headerRow.className).toContain("group/wave");
-    expect(headerRow.className).toContain("relative");
-    expect(toggle.className).toContain("overflow-hidden");
-    expect(toggle.className).toContain("min-w-0");
-
     const counts = toggle.querySelector<HTMLElement>("[data-wave-counts]")!;
-    expect(counts.textContent).toContain("1 active");
+    expect(counts.textContent).toContain("1 running");
     expect(counts.textContent).toContain("5 done");
-    expect(counts.getAttribute("title")).toBe("1 active · 5 done");
-    expect(counts.className).toContain("min-w-0");
-    expect(counts.className).toContain("overflow-hidden");
-    expect(counts.className).toContain("whitespace-nowrap");
-    expect(counts.className).not.toContain("shrink-0");
-
-    // ElapsedTimer is the toggle's in-flow sibling, never inside the clipped count strip.
-    const timer = toggle.nextElementSibling as HTMLElement;
-    expect(timer.tagName).toBe("SPAN");
-    expect(timer.className).toContain("shrink-0");
-    expect(toggle.contains(timer)).toBe(false);
-
-    // Compare + Stop Wave live in an absolute overlay that takes 0 px of row width at rest.
     const actions = headerRow.querySelector<HTMLElement>("[data-wave-actions]")!;
-    expect(actions).not.toBeNull();
-    expect(headerRow.lastElementChild).toBe(actions);
-    for (const token of [
-      "absolute",
-      "inset-y-0",
-      "pointer-events-none",
-      "opacity-0",
-      "bg-[var(--surface-rail)]",
-      "group-hover/wave:opacity-100",
-      "group-hover/wave:pointer-events-auto",
-      "group-focus-within/wave:opacity-100",
-      "group-focus-within/wave:pointer-events-auto",
-    ]) {
-      expect(actions.className.split(/\s+/u)).toContain(token);
-    }
-    expect(actions.className).not.toContain("backdrop");
-
     const compareButton = actions.querySelector<HTMLButtonElement>(
       'button[aria-label^="Compare "]',
     );
@@ -205,7 +171,21 @@ describe("FleetRail wave header layout", () => {
     expect(document.activeElement).toBe(stopWaveButton);
     await act(async () => {
       stopWaveButton!.click();
-      await Promise.resolve();
+    });
+    expect(stopSubagentWave).not.toHaveBeenCalled();
+    act(() => {
+      const cancel = findButtonByText(section, "Cancel")!;
+      cancel.focus();
+      cancel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(stopWaveButton);
+    expect(findButtonByText(section, "Stop 1 agent")).toBeUndefined();
+    act(() => stopWaveButton!.click());
+    act(() => findButtonByText(section, "Cancel")!.click());
+    expect(stopSubagentWave).not.toHaveBeenCalled();
+    act(() => findButtonByText(section, "Stop Wave")!.click());
+    await act(async () => {
+      findButtonByText(section, "Stop 1 agent")!.click();
     });
     expect(stopSubagentWave).toHaveBeenCalledWith(THREAD_ID, ["a1"]);
   });
@@ -273,8 +253,28 @@ describe("FleetRail wave header layout", () => {
     act(() => {
       toggle.click();
     });
-    expect(rows()).toHaveLength(17);
+    expect(rows()).toHaveLength(16);
     expect(section.querySelector(`[data-fleet-agent-key="${lastKey}"]`)).not.toBeNull();
+    act(() =>
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          ...telemetryByKey,
+          "seat-57": makeTelemetry("seat-57", { phase: "failed", startedAtMs: T0_MS + 57 }),
+          "seat-58": makeTelemetry("seat-58", {
+            phase: "interrupted",
+            workState: "paused",
+            pause: makePause(),
+            startedAtMs: T0_MS + 58,
+            completedAtMs: null,
+          }),
+        },
+      }),
+    );
+    expect(rows()).toHaveLength(16);
+    for (const key of ["seat-57", "seat-58", lastKey]) {
+      expect(section.querySelector(`[data-fleet-agent-key="${key}"]`)).not.toBeNull();
+    }
+    expect(toggle.textContent).toBe("Show 44 more");
   });
 });
 
@@ -388,7 +388,7 @@ describe("FleetRail waves, filters, and attention", () => {
       root.render(<FleetRail threadId="thread-1" />);
     });
 
-    // Reverse-chronological waves: Wave 2 first (expanded), Wave 1 second (collapsed).
+    // Reverse-chronological waves keep the older failure visible.
     const sections = Array.from(container.querySelectorAll("section[data-wave-id]"));
     expect(sections.map((el) => el.getAttribute("data-wave-id"))).toEqual([
       "run-2:wave-0",
@@ -398,8 +398,7 @@ describe("FleetRail waves, filters, and attention", () => {
     expect(container.textContent).toContain("Wave 1");
     expect(container.textContent).toContain("Codex Implementer");
     expect(container.textContent).toContain("Claude Reviewer");
-    // Wave 1 is collapsed by default.
-    expect(container.textContent).not.toContain("Old Wave Failed Seat");
+    expect(container.textContent).toContain("Old Wave Failed Seat");
 
     // 3px provider bar + SVG provider icons (no raw geometric glyphs) + planProgress + Native origin pill.
     expect(container.querySelector('[data-provider-bar="codex"]')).not.toBeNull();
@@ -471,7 +470,10 @@ describe("FleetRail waves, filters, and attention", () => {
     expect(stopWaveButton).toBeDefined();
     await act(async () => {
       stopWaveButton!.click();
-      await Promise.resolve();
+    });
+    expect(stopSubagentWave).not.toHaveBeenCalled();
+    await act(async () => {
+      findButtonByText(container, "Stop 2 agents")!.click();
     });
     expect(stopSubagentWave).toHaveBeenCalledWith("thread-1", ["sub-2a", "sub-2b"]);
     const alertBanner = container.querySelector('[role="alert"]');
@@ -832,8 +834,14 @@ describe("FleetRail waves, filters, and attention", () => {
 
     const shellThreadsById: Record<string, WireOrchestrationV2ThreadShell> = {
       "child-shell-secret": makeChildShell("child-shell-secret", {
-        pendingOperatorActionCount: 1,
+        pendingOperatorActionCount: 2,
         pendingOperatorActions: [
+          {
+            id: "secret-req-2",
+            kind: "secret",
+            summary: "Provide another token",
+            createdAt: FIXTURE_T0,
+          },
           {
             id: "secret-req-1",
             kind: "secret",
@@ -878,10 +886,13 @@ describe("FleetRail waves, filters, and attention", () => {
       ).some((btn) => btn.textContent?.trim() === "Review");
     expect(
       container.querySelector('[data-fleet-agent-key="child-shell-secret"]')?.textContent,
-    ).toContain("Provide deploy token");
+    ).toContain("Provide another token");
     expect(hasReviewButton("child-shell-secret")).toBe(true);
     expect(hasReviewButton("child-parent-ask")).toBe(false);
-    expect(container.textContent).toContain("1 needs you");
+    const counts = container.querySelector("[data-wave-counts]")!;
+    expect(counts.textContent).toContain("1 needs you");
+    expect(counts.textContent).toContain("1 running");
+    expect(counts.textContent).toContain("1 failed");
 
     const attentionTab = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
@@ -1036,59 +1047,113 @@ describe("FleetRail waves, filters, and attention", () => {
 describe("FleetRail overlay Review", () => {
   let container: HTMLDivElement;
   let root: Root;
-  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    windowWidth: 1440,
+    hidePortraits: true,
+  });
 
-  it("FleetRail Review closes Fleet overlay in <=980px mode even when requestFocusNeedsYou is mocked", () => {
-    const threadId = "thread-fleet-mocked";
-    const setFleetRailOpen = vi.fn();
-    const requestFocusNeedsYou = vi.fn();
-
+  it("reviews a nested pause and restores the Fleet filter, scroll, focus and expansion on return", async () => {
     setWindowWidth(900);
+    const paused = {
+      id: "grandchild",
+      kind: "paused_task" as const,
+      summary: "Nested pause",
+      createdAt: T0,
+    };
     useCockpitStore.setState({
-      activeThreadId: threadId,
-      subagentTelemetryByKey: {
-        "child-1": makeTelemetryEntry({
-          key: "child-1",
-          subagentId: "sub-1",
-          owningThreadId: threadId,
-          childThreadId: "child-1",
-          phase: "awaiting_approval",
-          pendingActions: [
-            {
-              kind: "approval",
-              targetThreadId: "child-1",
-              requestId: "req-mock-1",
-              audience: "operator",
-              summary: "Approve",
-              awaitingSinceMs: FIXTURE_T0_MS,
+      activeThreadId: THREAD_ID,
+      fleetOpenByThreadId: { [THREAD_ID]: true },
+      shell: {
+        ...useCockpitStore.getState().shell,
+        threadsById: {
+          [THREAD_ID]: makeThreadShell(THREAD_ID),
+          child: makeChildShell("child", {
+            lineage: {
+              rootThreadId: THREAD_ID,
+              parentThreadId: THREAD_ID,
+              relationshipToParent: "subagent",
             },
-          ],
-        }),
+            pendingOperatorActions: [paused],
+            pendingOperatorActionCount: 1,
+          }),
+        },
       },
-      setFleetRailOpen,
-      requestFocusNeedsYou,
+      subagentTelemetryByKey: {
+        child: makeTelemetry("child", {
+          childThreadId: "child",
+          phase: "thinking",
+          completedAtMs: null,
+        }),
+        failed: makeTelemetry("failed", { phase: "failed", waveId: "other" }),
+        other: makeTelemetry("other", { owningThreadId: "child", parentThreadId: "child" }),
+      },
     });
-
+    act(() => root.render(<FleetRail threadId={THREAD_ID} />));
+    act(() => findButtonByText(container, "Attention")!.click());
+    const otherToggle = () =>
+      container.querySelector<HTMLButtonElement>('[data-wave-id="other"] button[aria-expanded]')!;
+    act(() => otherToggle().click());
+    const scroller = () => container.querySelector<HTMLElement>("[data-fleet-scroll]")!;
+    scroller().scrollTop = 165;
+    const review = container.querySelector<HTMLButtonElement>('[data-fleet-focus="review:child"]')!;
     act(() => {
-      root.render(<FleetRail threadId={threadId} />);
+      review.focus();
+      review.click();
     });
-
-    const reviewBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (btn) => btn.textContent?.trim() === "Review",
+    expect(useCockpitStore.getState().activeThreadId).toBe("child");
+    expect(useCockpitStore.getState().focusNeedsYouTarget).toMatchObject({
+      pausedSubagentId: "grandchild",
+      sourceAction: { threadId: "child", kind: "paused_task" },
+    });
+    act(() => root.render(<FleetRail threadId="child" />));
+    expect(findButtonByText(container, "All")?.getAttribute("aria-selected")).toBe("true");
+    act(() => useCockpitStore.getState().returnToInterruptedWork());
+    expect(useCockpitStore.getState().fleetOpenByThreadId[THREAD_ID]).toBe(true);
+    await act(async () => root.render(<FleetRail threadId={THREAD_ID} />));
+    expect(findButtonByText(container, "Attention")?.getAttribute("aria-selected")).toBe("true");
+    expect(otherToggle().getAttribute("aria-expanded")).toBe("false");
+    expect(scroller().scrollTop).toBe(165);
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-fleet-focus="review:child"]'),
     );
-    expect(reviewBtn).toBeDefined();
+  });
 
-    act(() => {
-      reviewBtn!.click();
+  it("includes filtered-out running agents and pauses when confirming a wave stop", async () => {
+    const stopSubagentWave = vi.fn().mockResolvedValue({ stopped: [], failed: [] });
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      fleetOpenByThreadId: { [THREAD_ID]: true },
+      shell: {
+        ...useCockpitStore.getState().shell,
+        threadsById: { [THREAD_ID]: makeThreadShell(THREAD_ID) },
+      },
+      subagentTelemetryByKey: {
+        paused: makeTelemetry("paused", {
+          phase: "interrupted",
+          workState: "paused",
+          pause: makePause(),
+          completedAtMs: null,
+        }),
+        running: makeTelemetry("running", { phase: "thinking", completedAtMs: null }),
+        done: makeTelemetry("done", {}),
+      },
+      stopSubagentWave,
     });
-
-    expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, false);
-    expect(requestFocusNeedsYou).toHaveBeenCalledWith({
-      childKey: "child-1",
-      requestId: "req-mock-1",
-    });
-    expect(setFleetRailOpen.mock.invocationCallOrder[0]).toBeLessThan(
-      requestFocusNeedsYou.mock.invocationCallOrder[0]!,
+    setWindowWidth(900);
+    act(() => root.render(<FleetRail threadId={THREAD_ID} />));
+    act(() => findButtonByText(container, "Attention")!.click());
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-fleet-focus="review:paused"]')!.click(),
     );
+    expect(useCockpitStore.getState().focusNeedsYouTarget.pausedSubagentId).toBe("paused");
+    expect(useCockpitStore.getState().fleetOpenByThreadId[THREAD_ID]).toBe(false);
+    act(() => useCockpitStore.getState().returnToInterruptedWork());
+    expect(useCockpitStore.getState().fleetOpenByThreadId[THREAD_ID]).toBe(true);
+    act(() => findButtonByText(container, "Stop Wave")!.click());
+    expect(stopSubagentWave).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("1 paused");
+    expect(container.textContent).toContain("1 hidden by filter");
+    await act(async () => findButtonByText(container, "Stop 2 agents")!.click());
+    expect(stopSubagentWave).toHaveBeenCalledWith(THREAD_ID, ["paused", "running"]);
   });
 });

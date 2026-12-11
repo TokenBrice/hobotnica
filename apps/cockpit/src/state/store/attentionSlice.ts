@@ -1,7 +1,10 @@
 import { readAttentionScroll } from "../attentionScroll.ts";
 import { resolveCompareCandidateKeys, selectThreadFleet } from "../fleetReducer.ts";
 import { isLiveShellThread } from "../shellReducer.ts";
-import { RIGHT_PANEL_OVERLAY_BREAKPOINT_PX } from "../workspaceLayout.ts";
+import {
+  INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX,
+  RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
+} from "../workspaceLayout.ts";
 import type { StoreContext } from "./context.ts";
 import { NEW_THREAD_DRAFT_KEY } from "./pendingLaunch.ts";
 import { INITIAL_FOCUS_NEEDS_YOU_TARGET } from "./storeHelpers.ts";
@@ -175,8 +178,12 @@ export function createAttentionSlice(
     requestFocusNeedsYou: (target?: FocusNeedsYouInput) => {
       const childKey = typeof target?.childKey === "string" ? target.childKey : null;
       const requestId = typeof target?.requestId === "string" ? target.requestId : null;
-      const dismissRightOverlay = deps.getViewportWidth() <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX;
-      if (dismissRightOverlay && get().inspectedChild.target !== null) {
+      const width = deps.getViewportWidth();
+      const dismissRightOverlay = width <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX;
+      const inspectorCoversTray =
+        dismissRightOverlay ||
+        (width < INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX && !get().uiPrefs.sidebarCollapsed);
+      if (inspectorCoversTray && get().inspectedChild.target !== null) {
         deps.inspect(null, true);
       }
       set((state) => {

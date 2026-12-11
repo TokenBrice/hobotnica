@@ -258,6 +258,46 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(rowActions?.querySelector(":scope > div")).toBeNull();
   });
 
+  it("opens the owning child for a paused grandchild badge while ordinary selection stays on the root", () => {
+    useCockpitStore.setState({
+      activeThreadId: "origin",
+      shell: {
+        ...createInitialShellState(),
+        threadsById: {
+          origin: makeNavThread("origin", "proj-1"),
+          parent: makeNavThread("parent", "proj-1"),
+          child: makeNavThread("child", "proj-1", {
+            lineage: {
+              rootThreadId: "parent",
+              parentThreadId: "parent",
+              relationshipToParent: "subagent",
+            },
+            pendingOperatorActions: [
+              { id: "nested", kind: "paused_task", createdAt: T1, summary: "Paused task" },
+            ],
+            pendingOperatorActionCount: 1,
+          }),
+        },
+      },
+    });
+    act(() => root.render(<NavRail searchInputRef={createRef()} onStartDraft={vi.fn()} />));
+    const card = container.querySelector('[data-thread-card="parent"]')!;
+    const badge = card.querySelector<HTMLButtonElement>("button[data-thread-attention]")!;
+    expect(badge?.textContent).toContain("Paused");
+    expect(badge.parentElement?.closest("button")).toBeNull();
+    act(() => badge.click());
+    expect(useCockpitStore.getState().activeThreadId).toBe("child");
+    expect(useCockpitStore.getState().focusNeedsYouTarget).toMatchObject({
+      pausedSubagentId: "nested",
+      sourceAction: { threadId: "child", kind: "paused_task" },
+    });
+    act(() => useCockpitStore.getState().returnToInterruptedWork());
+    expect(useCockpitStore.getState().activeThreadId).toBe("origin");
+    act(() => card.querySelector<HTMLButtonElement>(":scope > button")!.click());
+    expect(useCockpitStore.getState().activeThreadId).toBe("parent");
+    expect(useCockpitStore.getState().attentionReturnPoint).toBeNull();
+  });
+
   it("renders Goal, Working, Approval, Input, Failed statuses with compact elapsed timers and active child counts", () => {
     vi.useFakeTimers();
     const now = Date.parse("2026-11-28T00:15:42.000Z");
@@ -420,6 +460,22 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       '[aria-label="1 active subagents"]',
     );
     expect(amberChildBadge?.className).toContain("text-[var(--status-needs-you)]");
+    act(() =>
+      childBlockedCard.querySelector<HTMLButtonElement>("[data-thread-attention]")!.click(),
+    );
+    expect(useCockpitStore.getState().activeThreadId).toBe("t-child-approval");
+    expect(useCockpitStore.getState().focusNeedsYouTarget).toMatchObject({
+      childKey: "sub-blocked",
+      requestId: "req-sub",
+      sourceAction: { threadId: "sub-blocked", kind: "approval" },
+    });
+    act(() => inputCard.querySelector<HTMLButtonElement>("[data-thread-attention]")!.click());
+    expect(useCockpitStore.getState().activeThreadId).toBe("t-input");
+    expect(useCockpitStore.getState().focusNeedsYouTarget).toMatchObject({
+      childKey: null,
+      requestId: "req-2",
+      sourceAction: { threadId: "t-input", kind: "question" },
+    });
   });
 
   it("filters via project scope popover, triggers Add project, and shows empty Show all projects fallback", async () => {
@@ -3009,7 +3065,7 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     expect(actionsStrip?.className).toContain("focus-within:opacity-100");
     expect(actionsStrip?.className).toContain("focus-within:pointer-events-auto");
     expect(actionsStrip?.className).not.toContain("group-focus-within");
-    expect(actionsStrip?.className).toContain("top-2");
+    expect(actionsStrip?.className).toContain("top-7");
     expect(actionsStrip?.className).not.toContain("top-1/2");
 
     // Clicking Trash moves focus into the delete confirmation controls instead of dropping to document.body.
