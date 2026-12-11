@@ -23,6 +23,8 @@ import {
   compactTaskResult,
   compactWaveMemberWithin,
   jsonBytes,
+  oversizedBatchTask,
+  waveMemberWithin,
   toolResultBytes,
   wavePageUnlisted,
   type WaveStatusMember,
@@ -301,6 +303,23 @@ describe("compactTaskResult", () => {
     assert.deepEqual(handleRow!.structuredResult, valueHandle);
     assert.isTrue(handleRow!.summaryTruncated === true);
     assert.doesNotThrow(() => encodeStatus(omitted));
+  });
+
+  it("keeps the review handle when large metadata forces a minimal wave or batch row", () => {
+    const record = fullRecord({
+      structuredResult: accepted(reviewValue(1_900)),
+      link: "L".repeat(30_000),
+    });
+    const minimal = {
+      taskId,
+      status: record.status,
+      summaryTruncated: true as const,
+      structuredResult: reviewHandle,
+    };
+    const wave = waveMemberWithin(member(record), toolResultBytes(member(minimal)));
+    assert.deepEqual(encodedTask(encodeWave(wavePage(wave))), minimal);
+    const batch = { ...minimal, childThreadId, workState: record.workState, summary: null };
+    assert.deepEqual(oversizedBatchTask(record, true, toolResultBytes(batch)), batch);
   });
 
   it("keeps the verdict on the handle of a review value too large to inline", () => {

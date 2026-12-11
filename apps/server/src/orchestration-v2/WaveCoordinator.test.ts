@@ -26,6 +26,7 @@ import {
   RuntimeRequestId,
   OrchestratorMcpDelegateWaveInput,
   type OrchestratorMcpWaveStatusResult,
+  OrchestratorMcpTaskStatusResult,
   OrchestrationV2WaveSeat,
   ThreadId,
   TurnItemId,
@@ -392,6 +393,46 @@ const mcpClient = McpSchema.McpServerClient.of({
     clientInfo: { name: "wave-page-test", version: "1.0.0" },
   },
   getClient: Effect.die("unused"),
+});
+
+const decodeStatus = Schema.decodeUnknownEffect(OrchestratorMcpTaskStatusResult);
+
+const statusReader = Effect.fn("WaveTest.statusReader")(function* (
+  orchestrator: Orchestrator.OrchestratorV2["Service"],
+  parentId: ThreadId,
+) {
+  const server = yield* McpServer.McpServer.pipe(
+    Effect.provide(
+      McpHttpServer.toolkitRegistration(OrchestratorToolkit, OrchestratorHandlers.layer).pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(makeMcpLayer(orchestrator)),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: orchestrator.getThreadRecords,
+            getThreadShell: orchestrator.getThreadShell,
+            getWave: orchestrator.getWave,
+          }),
+        ),
+      ),
+    ),
+  );
+  return Effect.fn("WaveTest.readStatus")(function* (input: Record<string, unknown>) {
+    const result = yield* server
+      .callTool({
+        name: "task_status",
+        arguments: input,
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext, mcpScope(parentId)),
+        Effect.provideService(McpSchema.McpServerClient, mcpClient),
+      );
+    assert.isFalse(result.isError);
+    assert.isAtMost(Buffer.byteLength(JSON.stringify(result), "utf8"), 30_000);
+    const page = result.structuredContent;
+    const [text] = result.content;
+    assert.deepEqual(text?.type === "text" ? JSON.parse(text.text) : undefined, page);
+    return yield* decodeStatus(page);
+  });
 });
 
 const finishWithOutput = Effect.fn("WaveTest.finishWithOutput")(function* (
@@ -4392,6 +4433,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       for (const input of [
         { taskId: firstId },
         { taskIds: [secondId, firstId] },
+        { waveId, seatIndexes: [1, 0] },
         { waveId },
         { waveId: unrelatedWaveId },
         { taskIds: [firstId, otherId] },
@@ -4592,6 +4634,13 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       if (!("members" in queued)) throw new Error("Expected a wave page");
       assert.isNull(queued.members[0]!.task);
       assert.equal(queued.members[0]!.status, "queued");
+      const selected = yield* mcp.taskStatus(scope, { waveId, seatIndexes: [1, 0] });
+      if (!("members" in selected)) throw new Error("Expected selected seats");
+      assert.deepEqual(
+        selected.members.map(({ seatIndex }) => seatIndex),
+        [1, 0],
+      );
+      assert.isNull(selected.members[0]?.task);
       const past = yield* mcp.taskStatus(scope, { waveId, seatIndex: 7 }).pipe(Effect.flip);
       assert.equal(past.code, "invalid_request");
       assert.equal(past.message, `Wave ${waveId} has seatIndex 0 to 1.`);
@@ -4604,6 +4653,10 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       yield* maintenance.purgeDeletedThread(child);
       const purged = yield* mcp.taskStatus(scope, { waveId, seatIndex: 0 }).pipe(Effect.flip);
       assert.equal(purged.code, "task_not_found");
+      const deleted = yield* mcp
+        .taskStatus(scope, { waveId, seatIndexes: [1, 0] })
+        .pipe(Effect.flip);
+      assert.equal(deleted.code, "task_not_found");
       assert.equal(purged.message, `seatIndex 0 of wave ${waveId} was deleted with its thread.`);
     }),
   );
@@ -5574,7 +5627,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           [{ waveId, cursor: otherCursor }, "does not belong"],
           [{ waveId: other!.waveId, cursor: owned[0]!.nextCursor! }, "does not belong"],
           [{ taskId: taskIds[0]!, cursor: owned[0]!.nextCursor! }, "only with waveId"],
-          [{ taskIds: [taskIds[0]!], cursor: owned[0]!.nextCursor! }, "only with waveId"],
+          [{ taskIds: [taskIds[0]!], cursor: owned[0]!.nextCursor! }, "does not belong"],
         ] as const) {
           const error = yield* mcp
             .taskStatus(mcpScope(parent.threadId), selection)
@@ -5659,7 +5712,14 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         },
       });
       const waveId = wave!.waveId;
-      const structured = { findings: "f".repeat(12_000) };
+      const verdict = {
+        verdict: "changes",
+        blockersCount: 1,
+        majorsCount: 2,
+        minorsCount: 3,
+      } as const;
+      const structured = { ...verdict, findings: "f".repeat(12_000) };
+      const escaped = '"'.repeat(2_400);
       const runIds: Array<RunId> = [];
       for (let seatIndex = 0; seatIndex < 12; seatIndex++) {
         const child = childId(yield* launch(parent.threadId, waveId, seatIndex));
@@ -5674,7 +5734,11 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         });
         yield* finishWithOutput(
           child,
-          seatIndex === 3 ? "🙂".repeat(5_000) : `seat-${seatIndex}:${"s".repeat(29_000)}`,
+          seatIndex === 4
+            ? escaped
+            : seatIndex === 3
+              ? "🙂".repeat(5_000)
+              : `seat-${seatIndex}:${"s".repeat(29_000)}`,
         );
       }
       const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
@@ -5687,7 +5751,60 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         Array.from({ length: 12 }, (_, index) => index),
       );
       const [first, second, third, emoji] = members;
-      assert.isUndefined(fullTask(first)?.structuredResult);
+      const handle = {
+        status: "accepted",
+        sourceRunId: runIds[0]!,
+        valueOmitted: true,
+        verdict,
+      } as const;
+      assert.deepEqual(fullTask(first)?.structuredResult, handle);
+      const readStatus = yield* statusReader(orchestrator, parent.threadId);
+      const detailed = yield* readStatus({ waveId, detail: true });
+      if (!("members" in detailed)) throw new Error("Expected a wave page");
+      assert.deepEqual(fullTask(detailed.members[0])?.structuredResult, handle);
+      const selected = yield* readStatus({ waveId, seatIndexes: [11, 0, 4] });
+      if (!("members" in selected)) throw new Error("Expected selected seats");
+      assert.deepEqual(
+        selected.members.map(({ seatIndex }) => seatIndex),
+        [11, 0, 4],
+      );
+      assert.equal(selected.counts?.total, 12);
+      assert.deepEqual(compactTask(selected.members[1])?.structuredResult, handle);
+
+      const escapedId = members[4]!.task!.taskId;
+      const taskIds = [escapedId, escapedId, first!.task!.taskId];
+      const before = yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]);
+      const returned: NodeId[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = yield* readStatus({ taskIds, detail: true, ...(cursor ? { cursor } : {}) });
+        if (!("tasks" in page)) throw new Error("Expected a batch page");
+        assert.lengthOf(page.tasks, 1);
+        if (returned.length === 0) {
+          assert.isDefined(page.nextCursor);
+          const mismatched = yield* mcp
+            .taskStatus(scope, {
+              taskIds: taskIds.toReversed(),
+              detail: true,
+              cursor: page.nextCursor!,
+            })
+            .pipe(Effect.flip);
+          assert.equal(mismatched.code, "invalid_request");
+        }
+        const row = page.tasks[0]!;
+        assert.property(row, "childRunId");
+        if (row.taskId === escapedId) assert.equal(row.summary, escaped);
+        else assert.deepEqual(row.structuredResult, handle);
+        returned.push(row.taskId);
+        assert.isAtMost(returned.length, taskIds.length);
+        cursor = page.nextCursor ?? undefined;
+        if (cursor !== undefined) assert.include(page.next, "cursor: nextCursor");
+      } while (cursor !== undefined);
+      assert.deepEqual(returned, taskIds);
+      assert.deepEqual(
+        yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"]),
+        before,
+      );
       assert.isTrue(first?.task?.summaryTruncated);
       assert.isTrue(fullTask(first)?.summary?.startsWith("seat-0:"));
       assert.isAtMost(Buffer.byteLength(second?.label ?? "", "utf8"), 96);
@@ -5721,11 +5838,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         compactRows.map((row) => row?.status),
         Array(12).fill("completed"),
       );
-      assert.deepEqual(compactRows[0]?.structuredResult, {
-        status: "accepted",
-        sourceRunId: runIds[0]!,
-        valueOmitted: true,
-      });
+      assert.deepEqual(compactRows[0]?.structuredResult, handle);
       assert.isTrue(compactRows[0]?.summaryTruncated);
       assert.deepEqual(compactRows[2]?.structuredResult, {
         status: "accepted",
@@ -5772,43 +5885,24 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       );
       assert.isTrue(members.every(({ task }) => task?.summaryTruncated === true));
 
-      // The wire result carries the page twice: as structuredContent and as JSON text.
-      const server = yield* McpServer.McpServer.pipe(
-        Effect.provide(
-          McpHttpServer.toolkitRegistration(OrchestratorToolkit, OrchestratorHandlers.layer).pipe(
-            Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-            Layer.provide(makeMcpLayer(orchestrator)),
-            Layer.provide(
-              Layer.mock(ThreadManagementService.ThreadManagementService)({
-                getThreadRecords: orchestrator.getThreadRecords,
-                getThreadShell: orchestrator.getThreadShell,
-                getWave: orchestrator.getWave,
-              }),
-            ),
-          ),
-        ),
-      );
-      let cursor: string | undefined;
-      let seen = 0;
-      do {
-        const result = yield* server
-          .callTool({
-            name: "task_status",
-            arguments: { waveId, ...(cursor === undefined ? {} : { cursor }) },
-          })
-          .pipe(
-            Effect.provideService(McpInvocationContext, mcpScope(parent.threadId)),
-            Effect.provideService(McpSchema.McpServerClient, mcpClient),
-          );
-        assert.isFalse(result.isError);
-        assert.isAtMost(Buffer.byteLength(JSON.stringify(result), "utf8"), 30_000);
-        const page = result.structuredContent as OrchestratorMcpWaveStatusResult;
-        const [text] = result.content;
-        assert.deepEqual(text?.type === "text" ? JSON.parse(text.text) : undefined, page);
-        seen += page.members.length;
-        cursor = page.nextCursor ?? undefined;
-      } while (cursor !== undefined);
-      assert.equal(seen, 3);
+      const readStatus = yield* statusReader(orchestrator, parent.threadId);
+      for (const seatIndexes of [undefined, [2, 0]]) {
+        let cursor: string | undefined;
+        const seen: number[] = [];
+        do {
+          const page = yield* readStatus({
+            waveId,
+            ...(seatIndexes ? { seatIndexes } : {}),
+            ...(cursor ? { cursor } : {}),
+          });
+          if (!("members" in page)) throw new Error("Expected a wave page");
+          seen.push(...page.members.map((member) => member.seatIndex));
+          assert.isAtMost(seen.length, 3);
+          cursor = page.nextCursor ?? undefined;
+          if (cursor && seatIndexes) assert.include(page.next, "seatIndexes");
+        } while (cursor !== undefined);
+        assert.deepEqual(seen, seatIndexes ?? [0, 1, 2]);
+      }
     }),
   );
 
@@ -5888,6 +5982,17 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       );
       const first = yield* mcp.taskStatus(mcpScope(parent.threadId), { waveId });
       assert.include("next" in first ? first.next : "", "seatIndex 0 has a task ID too long");
+
+      const oversized = yield* orchestrator.dispatch(
+        request(parent, nested.repeat(3), "all_settled", 1),
+      );
+      const invalid = yield* mcp
+        .taskStatus(mcpScope(parent.threadId), {
+          waveId: oversized.wave!.waveId,
+          seatIndexes: [0],
+        })
+        .pipe(Effect.flip);
+      assert.equal(invalid.code, "invalid_request");
     }),
   );
 

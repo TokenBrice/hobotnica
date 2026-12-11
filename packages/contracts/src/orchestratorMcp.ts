@@ -557,25 +557,39 @@ export const OrchestratorMcpTaskStatusInput = Schema.Struct({
   waveId: Schema.optionalKey(WaveId),
   cursor: Schema.optionalKey(Schema.String),
   seatIndex: Schema.optionalKey(NonNegativeInt),
+  seatIndexes: Schema.optionalKey(
+    Schema.Array(NonNegativeInt).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(8),
+      Schema.isUnique(),
+    ),
+  ),
   // Batch and wave rows are compact unless true; a single taskId or seatIndex read is always full.
   detail: Schema.optionalKey(Schema.Boolean),
 }).check(
-  Schema.makeFilter(({ taskId, taskIds, waveId, cursor, seatIndex }) =>
-    seatIndex !== undefined && (waveId === undefined || cursor !== undefined)
-      ? "Pass seatIndex only with waveId, and not with cursor."
-      : [taskId, taskIds, waveId].filter((selector) => selector !== undefined).length !== 1
-        ? "Pass exactly one of taskId, taskIds, or waveId."
-        : cursor === undefined || waveId !== undefined || "Pass cursor only with waveId.",
-  ),
+  Schema.makeFilter(({ taskId, taskIds, waveId, cursor, seatIndex, seatIndexes }) => {
+    if (seatIndex !== undefined && (waveId === undefined || cursor !== undefined))
+      return "Pass seatIndex only with waveId, and not with cursor.";
+    if (seatIndexes !== undefined && (waveId === undefined || seatIndex !== undefined))
+      return "Pass seatIndexes only with waveId, without seatIndex.";
+    if ([taskId, taskIds, waveId].filter((selector) => selector !== undefined).length !== 1)
+      return "Pass exactly one of taskId, taskIds, or waveId.";
+    return (
+      cursor === undefined || taskId === undefined || "Pass cursor only with waveId or taskIds."
+    );
+  }),
 );
 export type OrchestratorMcpTaskStatusInput = typeof OrchestratorMcpTaskStatusInput.Type;
 
+const DetailedStatusRow = Schema.Struct({
+  ...fullTaskResult,
+  structuredResult: OrchestratorMcpCompactTaskResult.fields.structuredResult,
+});
+
 export const OrchestratorMcpTaskBatchStatusResult = Schema.Struct({
-  // Optional: set once when a compact row's task is running and its completion wakes this thread.
+  nextCursor: Schema.optionalKey(Schema.String),
   next: Schema.optionalKey(Schema.String),
-  tasks: Schema.Array(
-    Schema.Union([OrchestratorMcpDelegateTaskResult, OrchestratorMcpCompactTaskResult]),
-  ),
+  tasks: Schema.Array(Schema.Union([DetailedStatusRow, OrchestratorMcpCompactTaskResult])),
 });
 export type OrchestratorMcpTaskBatchStatusResult = typeof OrchestratorMcpTaskBatchStatusResult.Type;
 
@@ -604,13 +618,14 @@ export const OrchestratorMcpWaveStatusResult = Schema.Struct({
       task: Schema.NullOr(
         // Full, then compact, then the handle: a truncated compact row would otherwise pass as a handle.
         Schema.Union([
-          OrchestratorMcpDelegateTaskResult,
+          DetailedStatusRow,
           OrchestratorMcpCompactTaskResult,
           // A member too large for its page keeps only the handle task_status({ taskId }) reads.
           Schema.Struct({
             taskId: NodeId,
             status: OrchestratorMcpDelegatedTaskStatus,
             summaryTruncated: Schema.Literal(true),
+            structuredResult: Schema.optionalKey(OrchestratorMcpStructuredResultHandle),
           }),
         ]),
       ),
