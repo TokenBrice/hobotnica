@@ -290,6 +290,36 @@ it("uses standard routing when the catalog has no default service tier", () => {
   ]);
 });
 
+it("labels the persistent reasoning effort", () => {
+  const capabilities = mapCodexModelCapabilities({
+    additionalSpeedTiers: [],
+    defaultReasoningEffort: "medium",
+    defaultServiceTier: null,
+    description: "Test model",
+    displayName: "GPT Test",
+    hidden: false,
+    id: "gpt-test",
+    isDefault: true,
+    model: "gpt-test",
+    serviceTiers: [],
+    supportedReasoningEfforts: [
+      { description: "Balanced", reasoningEffort: "medium" },
+      { description: "Keep working on long-running tasks", reasoningEffort: "persistent" },
+    ],
+  });
+
+  assert.deepStrictEqual(capabilities.optionDescriptors?.[0], {
+    id: "reasoningEffort",
+    label: "Reasoning",
+    type: "select",
+    options: [
+      { id: "medium", label: "Medium", isDefault: true },
+      { id: "persistent", label: "Persistent" },
+    ],
+    currentValue: "medium",
+  });
+});
+
 it("marks the most preferred available model as default", () => {
   const models = applyPreferredCodexDefaultModel([
     { slug: "gpt-5.6-terra", name: "GPT-5.6-Terra", isCustom: false, capabilities: null },
