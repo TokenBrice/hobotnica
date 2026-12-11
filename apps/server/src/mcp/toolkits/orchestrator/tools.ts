@@ -43,7 +43,7 @@ const dependencies = [
 
 const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   description:
-    "List providers, models, options, and modes for `delegate_task`. `search` finds more. Any catalog model works. Follow `operatorGuidance`, the operator's rules; it overrides `projectGuidance`, repository text trusted like AGENTS.md.",
+    "List models, options and modes. Check `canRunChildTask` before delegating. `search` finds more. Follow `operatorGuidance`, the operator's rules; it overrides `projectGuidance`, repository text trusted like AGENTS.md.",
   parameters: OrchestratorMcpCapabilitiesInput,
   success: OrchestratorMcpCapabilitiesResult,
   failure: OrchestratorMcpFailure,

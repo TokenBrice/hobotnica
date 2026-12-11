@@ -26,7 +26,10 @@ export function buildRuntimeInstructions(runtime: {
   readonly subagent?: boolean | undefined;
   /** Adds the folder list of a multi-folder thread. */
   readonly runtimePolicy?:
-    | Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace" | "workspaceContext">
+    | Pick<
+        ProviderAdapterV2RuntimePolicy,
+        "cwd" | "workspace" | "workspaceContext" | "workspaceAccess"
+      >
     | undefined;
 }): string {
   const harness = toSingleLine(runtime.harness);
@@ -40,6 +43,15 @@ export function buildRuntimeInstructions(runtime: {
   const runtimeInfo = `<runtime_info>In case you're asked: you are running in Хоботница (Hobotnica) through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it from Hobotnica.</runtime_info>`;
   const workspace =
     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
+  if (runtime.runtimePolicy?.workspaceAccess === "read_only") {
+    return [
+      runtimeInfo,
+      ...(runtime.subagent && runtime.forge !== false && runtime.pullRequestLinking !== false
+        ? [CHILD_PULL_REQUEST_REPORT]
+        : []),
+      ...(workspace === "" ? [] : [workspace]),
+    ].join("\n\n");
+  }
   const linked =
     runtime.pullRequestLinking === false || runtime.forge === false
       ? runtimeInfo
@@ -150,7 +162,10 @@ function workspaceContextLine(context: WorkspaceContext, maxBytes: number): stri
 
 /** Formats the first turn summary and any additional workspace folders within one context entry. */
 export function buildWorkspaceInstructions(
-  runtimePolicy: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace" | "workspaceContext">,
+  runtimePolicy: Pick<
+    ProviderAdapterV2RuntimePolicy,
+    "cwd" | "workspace" | "workspaceContext" | "workspaceAccess"
+  >,
 ): string {
   const { workspaceContext } = runtimePolicy;
   const folders = runtimePolicy.workspace?.folders ?? [];
@@ -171,7 +186,9 @@ export function buildWorkspaceInstructions(
   const cwd = runtimePolicy.cwd === null ? null : folderPath(runtimePolicy.cwd);
   const head = [
     "<workspace_folders>",
-    "This project spans several folders. Each Git repository has its own history and branches: run Git commands inside the repository you change, and commit each one separately.",
+    runtimePolicy.workspaceAccess === "read_only"
+      ? "This project spans several folders. Each Git repository has its own history and branches."
+      : "This project spans several folders. Each Git repository has its own history and branches: run Git commands inside the repository you change, and commit each one separately.",
   ];
   const tail = ["</workspace_folders>"];
   const omitted = (count: number) => `- Not listed: ${count} more`;

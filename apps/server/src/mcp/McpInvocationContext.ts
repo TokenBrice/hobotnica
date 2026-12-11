@@ -114,6 +114,11 @@ export interface McpInvocationScope {
   readonly issueTracker?: boolean;
   readonly submitOutput?: boolean;
   readonly workspaceAccess?: OrchestrationV2WorkspaceAccess;
+  /** Snapshot for discovery only. Handlers reload the live caller before writing. */
+  readonly discoveryThread?: Pick<
+    OrchestrationV2ThreadShell,
+    "runtimeMode" | "interactionMode" | "linkOrigin"
+  >;
 }
 
 /**

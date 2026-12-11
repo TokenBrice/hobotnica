@@ -249,6 +249,42 @@ const fullAccessLinkedClient: McpInvocationContext.McpInvocationScope = {
 };
 const previewOnly = { ...fullAccess, capabilities: new Set(["preview"] as const) };
 
+it("lists only permitted branches without assuming a target thread", () => {
+  const linkedThread = {
+    ...fullAccess,
+    discoveryThread: { ...liveThreadShell(fullAccessThreadId), linkOrigin: linkedClient.client! },
+  };
+  const narrowed = {
+    ...fullAccessClient,
+    client: {
+      ...fullAccessClient.client!,
+      narrowedTo: { runtimeMode: "full-access", interactionMode: "plan" },
+    },
+  } as const;
+  const readOnly = { ...fullAccess, workspaceAccess: "read_only" } as const;
+  for (const scope of [readOnly, readOnlyClient]) {
+    expect(probeHandlers.writes_threads.discoverable(scope)).toBe(false);
+    expect(probeHandlers.starts_threads.discoverable(scope)).toBe(false);
+    expect(probeHandlers.writes_environment.discoverable(scope)).toBe(false);
+    expect(probeHandlers.reads.discoverable(scope)).toBe(true);
+  }
+  for (const scope of [linkedThread, linkedClient]) {
+    expect(probeHandlers.writes_with_capability.discoverable(scope)).toBe(false);
+    expect(probeHandlers.writes.discoverable(scope)).toBe(false);
+    expect(probeHandlers.writes_threads.discoverable(scope)).toBe(true);
+    expect(probeHandlers.starts_threads.discoverable(scope)).toBe(true);
+  }
+  expect(probeHandlers.writes_with_capability.discoverable(fullAccessLinkedClient)).toBe(true);
+  expect(probeHandlers.writes_environment.discoverable(narrowed)).toBe(false);
+  expect(
+    probeHandlers.writes_environment.discoverable({
+      ...plan,
+      discoveryThread: liveThreadShell(planThreadId, { interactionMode: "plan" }),
+    }),
+  ).toBe(false);
+  expect(probeHandlers.writes_environment.discoverable(fullAccessClient)).toBe(true);
+});
+
 it.effect.each([
   ["reads", ended, {}, "ran"],
   ["reads", supervisedClient, {}, "ran"],

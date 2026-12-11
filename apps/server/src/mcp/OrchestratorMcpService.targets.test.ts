@@ -1413,6 +1413,33 @@ describe("OrchestratorMcpService provider resolution", () => {
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           const capabilities = yield* service.capabilities(scope);
+          assert.deepEqual(capabilities.features, {
+            appOwnedSubagents: true,
+            cancellation: true,
+            threadManagement: true,
+            incrementalThreadRead: true,
+          });
+          const readOnly = yield* service.capabilities({ ...scope, workspaceAccess: "read_only" });
+          assert.deepEqual(readOnly.features, {
+            appOwnedSubagents: false,
+            cancellation: false,
+            threadManagement: false,
+            incrementalThreadRead: true,
+          });
+          const owner = yield* service.capabilities({
+            ...scope,
+            thread: undefined,
+            verifiedOwner: true,
+            client: { sessionId: "owner", label: "CLI", access: "full-access" },
+          });
+          assert.deepEqual(owner.features, { ...readOnly.features, threadManagement: true });
+          for (const result of [readOnly, owner]) {
+            assert.isTrue(
+              result.providers.every(
+                (provider) => !provider.canRunChildTask && provider.constraints.length > 0,
+              ),
+            );
+          }
           const byId = new Map(
             capabilities.providers.map((provider) => [provider.providerInstanceId, provider]),
           );

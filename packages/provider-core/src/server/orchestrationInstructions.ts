@@ -57,7 +57,14 @@ const HOBOTNICA_ACP_PLAN_MODE_INSTRUCTIONS = `## Hobotnica interaction mode: Pla
 
 Investigate with read-only actions and do not edit files or otherwise execute the implementation. Resolve discoverable facts before asking questions. When the requirements are decision complete, return a concrete implementation plan and do not start implementing it. Treat this mode as active until Hobotnica supplies a different interaction-mode instruction.`;
 
+const READ_ONLY_INSTRUCTIONS = `## Hobotnica read-only access
+
+Inspect and report only. Do not change files, delegate, or perform write actions. Use only read actions on tools with multiple actions.`;
+
+const READ_ONLY_MCP_INSTRUCTIONS = `Before answering about a thread id, call \`hobotnica_thread_read\` and use its verbatim \`link\`. Report findings in your reply. Use \`hobotnica_submit_output\` when a structured result is requested and \`send_to_user\` for urgent updates when available.`;
+
 export interface HobotnicaAcpInstructionState {
+  readonly readOnly?: boolean;
   readonly interactionMode: ProviderInteractionMode;
   readonly hasHobotnicaMcp: boolean;
   readonly browserToolsAvailable?: boolean;
@@ -75,6 +82,7 @@ export function hobotnicaAcpPromptWithInstructions(input: {
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasHobotnicaMcp === input.state.hasHobotnicaMcp &&
+    input.previousState.readOnly === input.state.readOnly &&
     input.previousState.browserToolsAvailable === input.state.browserToolsAvailable &&
     input.previousState.mcpFallback === input.state.mcpFallback
   ) {
@@ -84,22 +92,25 @@ export function hobotnicaAcpPromptWithInstructions(input: {
     input.state.interactionMode === "plan"
       ? HOBOTNICA_ACP_PLAN_MODE_INSTRUCTIONS
       : HOBOTNICA_ACP_DEFAULT_MODE_INSTRUCTIONS,
-    ...(input.state.hasHobotnicaMcp
-      ? [
-          ...(input.state.browserToolsAvailable === true
-            ? [HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS.trim()]
-            : []),
-          HOBOTNICA_ORCHESTRATION_INSTRUCTIONS.trim(),
-          ...(input.state.mcpFallback === "none"
-            ? []
-            : [
-                input.state.mcpFallback === "powershell"
-                  ? HOBOTNICA_ACP_WINDOWS_FALLBACK_INSTRUCTIONS
-                  : HOBOTNICA_ACP_MCP_FALLBACK_INSTRUCTIONS,
-              ]),
-        ]
-      : []),
   ];
+  if (input.state.readOnly) instructions.push(READ_ONLY_INSTRUCTIONS);
+  if (input.state.hasHobotnicaMcp) {
+    if (input.state.readOnly) {
+      instructions.push(READ_ONLY_MCP_INSTRUCTIONS);
+    } else {
+      if (input.state.browserToolsAvailable === true) {
+        instructions.push(HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS.trim());
+      }
+      instructions.push(HOBOTNICA_ORCHESTRATION_INSTRUCTIONS.trim());
+    }
+    if (input.state.mcpFallback !== "none") {
+      instructions.push(
+        input.state.mcpFallback === "powershell"
+          ? HOBOTNICA_ACP_WINDOWS_FALLBACK_INSTRUCTIONS
+          : HOBOTNICA_ACP_MCP_FALLBACK_INSTRUCTIONS,
+      );
+    }
+  }
   return `<hobotnica_instructions>\n${instructions.join("\n\n")}\n</hobotnica_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 

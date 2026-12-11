@@ -7,6 +7,7 @@ import {
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
@@ -23,6 +24,7 @@ import {
   assertNotLinked,
   assertSameLink,
   callerLinkOrigin,
+  fencingLinkOrigin,
 } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
@@ -30,6 +32,8 @@ import {
   assertLiveCaller,
   assertTargetWithinLimits,
   type Caller,
+  hasFullAccess,
+  hasOrchestrationCapability,
   loadCaller,
   readCaller,
   unavailable,
@@ -44,10 +48,18 @@ const refuseOutsideConstruction = (token: symbol) => {
   }
 };
 
+type DiscoveryRule = (scope: McpInvocationContext.McpInvocationScope) => boolean;
+
+/** Built alongside the handlers for one HTTP server, including effectful toolkits. */
+export class Discovery extends Context.Service<Discovery, Map<string, DiscoveryRule>>()(
+  "hobotnica/mcp/McpToolAccess/Discovery",
+) {}
+
 /** `actsAsCallingThread`: the tool acts as its calling thread, so only thread callers may see it. */
 let declare: <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   actsAsCallingThread: boolean,
+  discoverable: DiscoveryRule,
 ) => Declaration<(params: P) => Effect.Effect<A, E, R>>;
 let actsAsCallingThreadOf: <Handler>(declaration: Declaration<Handler>) => boolean;
 
@@ -67,28 +79,43 @@ let handlersLayer: <Tools extends Record<string, Tool.Any>, EX, RX>(
 export class Declaration<out Handler> {
   readonly #handle: Handler;
   readonly #actsAsCallingThread: boolean;
-  private constructor(token: typeof builtHere, handle: Handler, actsAsCallingThread: boolean) {
+  readonly discoverable: DiscoveryRule;
+  private constructor(
+    token: typeof builtHere,
+    handle: Handler,
+    actsAsCallingThread: boolean,
+    discoverable: DiscoveryRule,
+  ) {
     refuseOutsideConstruction(token);
     this.#handle = handle;
+    this.discoverable = discoverable;
     this.#actsAsCallingThread = actsAsCallingThread;
   }
   static {
-    declare = (handle, actsAsCallingThread) =>
-      new Declaration(builtHere, handle, actsAsCallingThread);
+    declare = (handle, actsAsCallingThread, discoverable) =>
+      new Declaration(builtHere, handle, actsAsCallingThread, discoverable);
     checkedHandler = Struct.lambda<CheckedHandler>((declaration) => declaration.#handle);
     actsAsCallingThreadOf = (declaration) => declaration.#actsAsCallingThread;
   }
 }
 
+const writeDenial = (scope: McpInvocationContext.McpInvocationScope, workspace = true) =>
+  workspace && scope.workspaceAccess === "read_only"
+    ? "This tool changes the environment, and this run has read-only workspace access."
+    : scope.client?.access === "read-only"
+      ? "This tool changes the environment, and this MCP client was approved for read-only access."
+      : undefined;
+
+export const canWrite: DiscoveryRule = (scope) => writeDenial(scope) === undefined;
+export const canActAsCaller: DiscoveryRule = (scope) =>
+  scope.thread !== undefined && canWrite(scope);
+const unfenced: DiscoveryRule = (scope) =>
+  fencingLinkOrigin({ scope, caller: scope.discoveryThread }) === undefined;
+
 const requireWriteAccess = (workspace = true) =>
   McpInvocationContext.McpInvocationContext.pipe(
     Effect.flatMap((scope) => {
-      const message =
-        workspace && scope.workspaceAccess === "read_only"
-          ? "This tool changes the environment, and this run has read-only workspace access."
-          : scope.client?.access === "read-only"
-            ? "This tool changes the environment, and this MCP client was approved for read-only access."
-            : undefined;
+      const message = writeDenial(scope, workspace);
       return message === undefined
         ? Effect.void
         : Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message }));
@@ -110,10 +137,18 @@ const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
 );
 
 export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare((params: P) => handle(params), false);
+  declare(
+    (params: P) => handle(params),
+    false,
+    () => true,
+  );
 
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), true);
+  declare(
+    (params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))),
+    true,
+    (scope) => scope.thread !== undefined,
+  );
 
 export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
@@ -123,6 +158,7 @@ export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
         Effect.flatMap(() => handle(params)),
       ),
     true,
+    canActAsCaller,
   );
 
 export const reportsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
@@ -133,6 +169,7 @@ export const reportsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect
         Effect.flatMap(() => handle(params)),
       ),
     true,
+    (scope) => scope.thread !== undefined && writeDenial(scope, false) === undefined,
   );
 
 /**
@@ -157,6 +194,10 @@ export const writes = <P, A, E, R>(
         Effect.flatMap(() => handle(params)),
       ),
     false,
+    (scope) =>
+      canWrite(scope) &&
+      hasOrchestrationCapability(scope) &&
+      (options?.linkedCallers === "allowed" || unfenced(scope)),
   );
 
 /** Requires handler capability checks, not thread control; linked work is refused the same way. */
@@ -175,6 +216,7 @@ export const writesWithCapability = <P, A, E, R>(
         ),
       ),
     false,
+    (scope) => canWrite(scope) && unfenced(scope),
   );
 
 export const writesThreads = <P, A, E, R>(
@@ -209,6 +251,7 @@ export const writesThreads = <P, A, E, R>(
         );
       }),
     false,
+    canWrite,
   );
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>
@@ -259,6 +302,7 @@ export const startsThreads = <P, A, E, R>(
         return yield* handle(params, yield* started(caller, params));
       }),
     false,
+    (scope) => canWrite(scope) && (linked === "stamped" || unfenced(scope)),
   );
 };
 
@@ -273,6 +317,7 @@ export const either = <P, A, E, R, A2, E2, R2>(
       useFirst(params) ? checkedHandler(first)(params) : checkedHandler(second)(params),
     // Each branch still runs its own checks, a thread-only branch included.
     false,
+    (scope) => first.discoverable(scope) || second.discoverable(scope),
   );
 
 const fullAccessRequired =
@@ -304,7 +349,22 @@ export const writesEnvironment = <P, A, E, R>(
   },
 ) => {
   const check = checkEnvironmentWrite(options?.linkedCallers);
-  return declare((params: P) => check.pipe(Effect.flatMap(() => handle(params, check))), false);
+  return declare(
+    (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
+    false,
+    (scope) => {
+      const limits =
+        scope.thread === undefined
+          ? McpInvocationContext.clientModeCeiling(scope.client)
+          : scope.discoveryThread;
+      return (
+        canWrite(scope) &&
+        hasOrchestrationCapability(scope) &&
+        (options?.linkedCallers === "allowed" || unfenced(scope)) &&
+        (limits === undefined || hasFullAccess(limits))
+      );
+    },
+  );
 };
 
 type CheckServices = Effect.Services<typeof orchestratingCaller>;
@@ -342,10 +402,12 @@ const checkedHandlers = <Handlers>(declarations: Declarations<Handlers>): Handle
   Struct.map(declarations, checkedHandler);
 
 /** A tool that acts as its calling thread must be hidden from outside clients. */
-const refuseThreadToolsOffered = Effect.fn("McpToolAccess.refuseThreadToolsOffered")(function* <
+const registerDiscovery = Effect.fn("McpToolAccess.registerDiscovery")(function* <
   Tools extends Record<string, Tool.Any>,
 >(toolkit: Toolkit.Toolkit<Tools>, declarations: Handlers<Tools>) {
+  const discovery = Option.getOrUndefined(yield* Effect.serviceOption(Discovery));
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
+    discovery?.set(name, declaration.discoverable);
     const tool = toolkit.tools[name];
     if (tool === undefined || !actsAsCallingThreadOf(declaration)) continue;
     if (
@@ -365,7 +427,7 @@ export const toLayer = <Tools extends Record<string, Tool.Any>, EX = never, RX =
 ): HandlersLayer<Tools, EX, Exclude<RX, Scope.Scope>> => {
   // Checked as soon as they are given, so a forged declaration fails here.
   const withDeclarations = (declarations: Handlers<Tools>) =>
-    refuseThreadToolsOffered(toolkit, declarations).pipe(Effect.as(checkedHandlers(declarations)));
+    registerDiscovery(toolkit, declarations).pipe(Effect.as(checkedHandlers(declarations)));
   return handlersLayer(
     toolkit.toLayer(
       Effect.isEffect(build) ? Effect.flatMap(build, withDeclarations) : withDeclarations(build),

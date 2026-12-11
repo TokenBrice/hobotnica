@@ -140,7 +140,9 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext, supportsImagePromp
         (mcpTransport === undefined
           ? mcpCapabilities?.http === true && mcpCapabilities.acp !== true
           : mcpTransport === "http"));
+    const readOnly = turnInput.runtimePolicy.workspaceAccess === "read_only";
     const instructionState = {
+      readOnly,
       interactionMode: turnInput.runtimePolicy.interactionMode,
       hasHobotnicaMcp: mcpSession !== undefined,
       browserToolsAvailable: mcpSession?.browserToolsAvailable === true,
@@ -186,11 +188,15 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext, supportsImagePromp
     };
     const workspaceContext = turnInput.runtimePolicy.workspaceContext;
     const setupContext = workspaceContext?.setupScript === undefined ? undefined : workspaceContext;
+    const workspacePolicy = {
+      cwd: turnInput.runtimePolicy.cwd,
+      workspace: turnInput.runtimePolicy.workspace,
+      ...(readOnly ? { workspaceAccess: "read_only" as const } : {}),
+    };
     const steadyRuntimeInfo = buildRuntimeInstructions({
       ...baseRuntimeInfoInput,
       runtimePolicy: {
-        cwd: turnInput.runtimePolicy.cwd,
-        workspace: turnInput.runtimePolicy.workspace,
+        ...workspacePolicy,
         ...(setupContext === undefined ? {} : { workspaceContext: setupContext }),
       },
     });
@@ -199,8 +205,7 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext, supportsImagePromp
         ? buildRuntimeInstructions({
             ...baseRuntimeInfoInput,
             runtimePolicy: {
-              cwd: turnInput.runtimePolicy.cwd,
-              workspace: turnInput.runtimePolicy.workspace,
+              ...workspacePolicy,
               workspaceContext,
             },
           })
