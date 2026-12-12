@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 
 import { registerAttentionScroll } from "./attentionScroll.ts";
 import type { AttentionScrollRestore } from "./cockpitStore.ts";
@@ -20,6 +28,7 @@ export interface UseFollowBottomOptions {
   readonly topSignature?: string;
   readonly ready?: boolean;
   readonly attentionScope?: string;
+  readonly restoreAnchor?: ScrollAnchor | undefined;
   readonly scrollRestore?: AttentionScrollRestore | undefined;
   readonly onCancelRestore?: (() => void) | undefined;
   readonly onScrollRestored?: (restore: AttentionScrollRestore) => void;
@@ -38,6 +47,7 @@ export interface UseFollowBottomResult {
   readonly showJumpLatest: boolean;
   readonly hasNewActivity: boolean;
   readonly handleScroll: () => void;
+  readonly handleKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
   readonly jumpToLatest: () => void;
   readonly flushPendingScrollPersist: () => void;
   readonly captureScrollBaseline: () => void;
@@ -117,6 +127,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     topSignature = "",
     ready = true,
     attentionScope,
+    restoreAnchor,
     scrollRestore,
     onScrollRestored,
     onCancelRestore,
@@ -295,7 +306,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       }
       const persisted = restore?.position ?? readPersistedScrollRef.current?.(scopeKey) ?? null;
       if (persisted && !persisted.followBottom) {
-        heldAnchorRef.current = persisted.anchor ?? null;
+        heldAnchorRef.current = restoreAnchor ?? persisted.anchor ?? null;
         if (!reapplyHeldAnchor(el)) writeScrollTop(el, persisted.scrollTop);
         scrollStateRef.current = {
           scrollTop: el.scrollTop,
@@ -351,6 +362,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     ready,
     reapplyHeldAnchor,
     scopeKey,
+    restoreAnchor,
     scrollRestore,
     syncJumpLatestState,
     syncNewActivityState,
@@ -373,6 +385,24 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     releaseAnchor();
     scrollStateRef.current.isFollowingBottom = false;
   }, [releaseAnchor]);
+
+  // React dispatches descendant shortcuts after native listeners on the scroller.
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.defaultPrevented || !SCROLL_KEYS.has(event.key)) return;
+      const { currentTarget, target } = event;
+      if (!(target instanceof Element) || !currentTarget.contains(target)) return;
+      const upward =
+        event.key === "PageUp" ||
+        event.key === "ArrowUp" ||
+        event.key === "Home" ||
+        (event.key === " " && event.shiftKey);
+      if (nestedScrollerCanScroll(target, currentTarget, upward)) return;
+      releaseAnchor();
+      if (upward && currentTarget.scrollTop > 0) scrollStateRef.current.isFollowingBottom = false;
+    },
+    [releaseAnchor],
+  );
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-pins bottom (or a restored anchor) on ResizeObserver changes and drops follow on upward wheel/touch intent before the next resize can snap back
   useEffect(() => {
@@ -409,23 +439,11 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
         scrollStateRef.current.isFollowingBottom = false;
       }
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (!SCROLL_KEYS.has(event.key) || event.defaultPrevented) return;
-      const upward =
-        event.key === "PageUp" ||
-        event.key === "ArrowUp" ||
-        event.key === "Home" ||
-        (event.key === " " && event.shiftKey);
-      if (!scrollEl || nestedScrollerCanScroll(event.target, scrollEl, upward)) return;
-      releaseAnchor();
-      if (upward && scrollEl.scrollTop > 0) scrollStateRef.current.isFollowingBottom = false;
-    };
     scrollEl?.addEventListener("click", handleInspect, true);
     scrollEl?.addEventListener("wheel", handleWheel, { passive: true });
     scrollEl?.addEventListener("touchstart", handleTouchStart, { passive: true });
     scrollEl?.addEventListener("touchmove", handleTouchMove, { passive: true });
     scrollEl?.addEventListener("pointerdown", releaseAnchor);
-    scrollEl?.addEventListener("keydown", handleKeyDown);
 
     const observer =
       contentEl && typeof globalThis.ResizeObserver !== "undefined"
@@ -459,7 +477,6 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       scrollEl?.removeEventListener("touchstart", handleTouchStart);
       scrollEl?.removeEventListener("touchmove", handleTouchMove);
       scrollEl?.removeEventListener("pointerdown", releaseAnchor);
-      scrollEl?.removeEventListener("keydown", handleKeyDown);
     };
   }, [
     jumpThresholdPx,
@@ -568,6 +585,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     showJumpLatest,
     hasNewActivity,
     handleScroll,
+    handleKeyDown,
     jumpToLatest,
     flushPendingScrollPersist,
     captureScrollBaseline,
