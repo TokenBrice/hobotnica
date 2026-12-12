@@ -10,7 +10,7 @@ Use the Cockpit composer (`Alt+2` to focus) to send prompts, attach images and f
 
 The action depends on the active provider and your draft. Changing providers or attaching a file can require a restart. While the turn is starting or stopping, or if the provider cannot take the draft during a turn, the composer offers **Queue**. A fresh context (`/clear`), a separate structured result, and provider slash commands also need their own turn.
 
-After a follow-up, the composer shows how Hobotnica handled it. A steer or restart request can still be pending at the provider. If the turn ends before delivery, look for a queued message or a new turn. In the **Queue Tray** above the composer you can inspect, edit, reorder, or cancel messages. When a message can join the active run, the tray shows **Steer** or **Interrupt & restart**.
+After a follow-up, the composer shows how Hobotnica handled it. A steer or restart request can still be pending at the provider. The receipt updates if you interrupt a restart or the queued turn fails to start. If the turn ends before delivery, look for a queued message or a new turn. In the **Queue Tray** above the composer you can inspect, edit, reorder, or cancel messages. When a message can join the active run, the tray shows **Steer** or **Interrupt & restart**.
 
 **Stop** and `/stop` show **Stopping** while the request is pending. A request alone does not confirm that the provider stopped. If the request fails, Cockpit shows the error. **Force stop** can leave a shared provider process running to protect other threads. Cockpit reports this and any shutdown still pending when the server replies.
 

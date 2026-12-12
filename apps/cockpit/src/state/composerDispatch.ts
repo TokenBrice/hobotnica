@@ -119,13 +119,16 @@ export function deliveryReceipt(
   const item = projection?.turnItems.findLast(
     (entry) => entry.type === "user_message" && entry.messageId === messageId,
   );
-  if (run?.status === "cancelled" && run.startedAt === null && !item)
-    return "Queued message cancelled";
+  if (run?.status === "cancelled")
+    return run.startedAt === null ? "Queued message cancelled" : "Run cancelled";
+  if (run?.status === "interrupted") return "Run interrupted";
+  if (run?.status === "rolled_back") return "Run rolled back";
+  if (run?.status === "failed" && run.startedAt === null) return "Run failed before it started";
+  if (run?.status === "failed" && !item) return "Run failed";
   if (item?.type !== "user_message") return "Message accepted. Waiting for delivery details.";
   if (item.status === "failed") return "Message delivery failed";
   if (item.status === "cancelled") return "Message cancelled. Delivery unconfirmed.";
   if (item.inputIntent === "queued_turn") {
-    if (run?.status === "cancelled" && run.startedAt === null) return "Queued message cancelled";
     return run?.startedAt ? "Queued turn started" : "Message queued";
   }
   if (item.inputIntent === "turn_start") return "Sent as a new turn";

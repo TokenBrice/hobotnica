@@ -317,10 +317,8 @@ describe("App topmost-layer Escape arbiter", () => {
       supportsSteeringByInterruptRestart: true,
     });
     projectThread(turn);
-    await act(async () => {
-      root.render(<App />);
-      await vi.dynamicImportSettled();
-    });
+    act(() => root.render(<App />));
+    await act(() => vi.dynamicImportSettled());
     const submitKey = async (ctrlKey: boolean) => {
       await act(async () => {
         composerTextarea().dispatchEvent(
@@ -357,6 +355,13 @@ describe("App topmost-layer Escape arbiter", () => {
     };
     projectThread({ ...turn, turnItems: [message] });
     expect(container.textContent).toContain("Interrupt & restart requested");
+    projectThread({
+      ...turn,
+      runs: [{ ...active, status: "interrupted", userMessageId: messageId }],
+      turnItems: [message],
+    });
+    expect(container.textContent).toContain("Run interrupted");
+    expect(container.textContent).not.toContain("Interrupt & restart requested");
     projectThread({ ...turn, turnItems: [{ ...message, providerTurnId: "live" }] });
     expect(container.textContent).toContain("Steer requested");
     projectThread({
@@ -374,6 +379,15 @@ describe("App topmost-layer Escape arbiter", () => {
       runs: [...turn.runs, { ...active, id: "queued", status: "queued", userMessageId: messageId }],
     });
     expect(container.textContent).toContain("Message queued");
+    projectThread({
+      ...turn,
+      runs: [
+        { ...active, id: "queued", status: "failed", userMessageId: messageId, startedAt: null },
+      ],
+      turnItems: [{ ...message, runId: "queued", inputIntent: "queued_turn" }],
+    });
+    expect(container.textContent).toContain("Run failed before it started");
+    expect(container.textContent).not.toContain("Message queued");
     projectThread({ ...turn, turnItems: [{ ...message, inputIntent: "turn_start" }] });
     expect(container.textContent).toContain("Sent as a new turn");
 
@@ -394,10 +408,8 @@ describe("App topmost-layer Escape arbiter", () => {
     useCockpitStore.setState({ dispatchCommand });
     const turn = makeRunningTurn(active);
     projectThread(turn);
-    await act(async () => {
-      root.render(<App />);
-      await vi.dynamicImportSettled();
-    });
+    act(() => root.render(<App />));
+    await act(() => vi.dynamicImportSettled());
     act(() =>
       container.querySelector<HTMLButtonElement>('[aria-label="Stop active run"]')!.click(),
     );
