@@ -413,6 +413,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     stdioMcpServers,
                     modelSelection: threadInput.modelSelection,
                     runtimePolicy: threadInput.runtimePolicy,
+                    delegatedContextWindow: adapterOptions.settings.delegatedContextWindow,
                   }),
                   // Codex tags the child's MCP calls with thread_source "subagent".
                   ...(IdAllocator.isDelegatedTaskThread(threadInput.threadId)
@@ -462,6 +463,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ...(threadInput.runtimePolicy === undefined
                     ? {}
                     : { runtimePolicy: threadInput.runtimePolicy }),
+                  delegatedContextWindow: adapterOptions.settings.delegatedContextWindow,
                 }),
               });
               // Codex resumes an active goal's turns right after the response; own them before it.
@@ -780,6 +782,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ...(threadInput.runtimePolicy === undefined
                     ? {}
                     : { runtimePolicy: threadInput.runtimePolicy }),
+                  delegatedContextWindow: adapterOptions.settings.delegatedContextWindow,
                 }),
               });
               const response = yield* ops.ensureInitialized.pipe(

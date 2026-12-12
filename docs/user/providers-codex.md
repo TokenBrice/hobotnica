@@ -38,6 +38,7 @@ To switch accounts mid-thread, pick another compatible Codex instance sharing th
 
 - **Reasoning effort & options**: Pick reasoning effort and other Codex-advertised options directly from the Model Picker (`Alt+M`).
 - **Image generation**: Supported when your Codex version, model, and account allow it. If disabled in Codex config, add `-c features.image_generation=true` to the instance's launch arguments (or `HOBOTNICA_CODEX_LAUNCH_ARGS`) for new sessions.
+- **Delegated task context window**: Set `delegatedContextWindow` (`100000`–`1000000`) in the Codex instance config in `userdata/settings.json` to give `delegate_task` children a smaller context window than the orchestrating thread, which keeps `model_context_window` from `config.toml`. It applies to children started afterwards. Codex's own `spawn_agent` children inherit their parent's window; `[features] subagent_default_context_limits = true` in `config.toml` gives them the model's default instead.
 - **Async questions**: Codex can ask a non-blocking question while continuing to work; answer in the **Needs You** tray (`Alt+U`) or dismiss it without sending.
 - **App access approvals**: Respond to external app access requests directly in the **Needs You** tray.
 - **Daybreak**: Models with cyber access programs expose a **Cyber Access** option (`Standard` or `Daybreak`, initialized from `daybreak = true` in `config.toml`).

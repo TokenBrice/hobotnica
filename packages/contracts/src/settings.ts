@@ -151,6 +151,13 @@ export const CodexSettings = Schema.Struct({
       description: "Additional CLI arguments passed to codex app-server on session start.",
     }),
   ),
+  delegatedContextWindow: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 100_000, maximum: 1_000_000 })).annotateKey({
+      title: "Delegated task context window",
+      description:
+        "Context window in tokens for delegate_task children, from 100,000 to 1,000,000. Omit to use Codex's config.",
+    }),
+  ),
   customModels: Schema.Array(CustomModelSetting).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),

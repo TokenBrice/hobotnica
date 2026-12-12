@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
+import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as McpProviderSession from "@hobotnica/provider-core/server/mcpSession";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { buildWorkspaceInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
@@ -230,12 +231,13 @@ export function codexThreadRuntimeParams(input: {
   readonly stdioMcpServers?: ReadonlyArray<string>;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly delegatedContextWindow?: number | undefined;
 }): {
   readonly cwd?: string;
   readonly model?: string;
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
-  const { mcpSession } = input;
+  const { mcpSession, delegatedContextWindow } = input;
   const hobotnicaServer =
     mcpSession === undefined
       ? undefined
@@ -249,6 +251,11 @@ export function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...(delegatedContextWindow !== undefined &&
+      input.threadId !== null &&
+      IdAllocator.isDelegatedTaskThread(input.threadId)
+        ? { model_context_window: delegatedContextWindow }
+        : {}),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
       ...(input.threadId === null
         ? {}
