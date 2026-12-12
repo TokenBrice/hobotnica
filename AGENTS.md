@@ -75,7 +75,7 @@ Most code changes do not need internal doc updates.
 - When user-visible behavior changes (CLI, settings, shortcuts, `hobotnica.json`, providers), update `docs/user/` in the same PR. The `*.docs.test.ts` parity tests and [docs-parity.test.ts](scripts/docs-parity.test.ts) fail on drift and broken links.
 - Keep plans, research notes, and scratch files outside the worktree.
 
-Read the owner doc before changing code in its area. [docs/README.md](docs/README.md) indexes them all; the most used are [00_development.md](docs/operations/00_development.md), [01_architecture.md](docs/internals/01_architecture.md), [03_providers.md](docs/internals/03_providers.md), [04_environment-auth.md](docs/internals/04_environment-auth.md), [06_orchestration.md](docs/internals/06_orchestration.md), [09_persistence-migrations.md](docs/internals/09_persistence-migrations.md), [10_workspaces-verification.md](docs/internals/10_workspaces-verification.md), [16_performance-regressions.md](docs/internals/16_performance-regressions.md), and [packaging/linux/README.md](packaging/linux/README.md).
+Before changing code, read the owner doc for each affected area in the [docs index](docs/README.md#working-on-hobotnica).
 
 ## Pull requests
 

@@ -45,6 +45,14 @@ Delegation guidance is free text the orchestrating agent reads before it delegat
 
 `orchestrator_capabilities` returns both, each absent when unset. On a conflict the operator guidance wins. Both are advisory: nothing is enforced and no warning is emitted. The texts are read on every call, so an edit reaches a thread on its next call to `orchestrator_capabilities`.
 
+For a single task, include the following guidance in the parent request. You can also reuse it as project guidance.
+
+> Check `orchestrator_capabilities.worktreeSetup` before assigning installs. In a wave, keep `sharedContext` to facts every seat needs. Omit logs, diffs and repeated digests. Give each `tasks` or roster `seatBriefs` entry a goal, allowed edits, worktree-relative paths and symbols, constraints, any open question and an acceptance check. Flag stale facts and their revision. Isolate concurrent writes.
+>
+> Ask each child to run scoped checks and required gates, then return outcome, paths, checks with exit status, risks and one next step if blocked. Preserve any required result schema.
+>
+> Follow `next` and grouped wakes. Fetch missing or truncated evidence before claiming a pass. Resume an eligible pause with `task_resume` using `taskId`, `expectedSourceRunId` from `pause.sourceRunId` and a new `clientRequestId`. Use a fresh `delegate_task` for independent review. Fix small issues yourself. Rerun affected checks and final gates on the integrated tree.
+
 ## Fleet Rail, Live Child Inspector, and Council Compare
 
 Cockpit provides dedicated spatial panels for steering parallel agent waves:

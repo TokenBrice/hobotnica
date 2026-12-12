@@ -9,17 +9,17 @@ import {
 export const HOBOTNICA_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
   `## Hobotnica orchestration
 
-Ordinary coding tasks need no Hobotnica tools.
+Ordinary coding needs no Hobotnica tools.
 
-- Users create top-level threads; agents NEVER create top-level threads. Use \`delegate_task\` for requested settings, background work, separate checkouts, or when named. Use a foreground native child only with your provider, an offered model, and settings within yours.
-- Use \`hobotnica_thread_transfer(action:"fork")\` only when the user asks to fork or branch this conversation; never use \`fork\` to run parallel or delegated work.
-- Call \`orchestrator_capabilities\` once per thread before first delegation, again only after errors or user-named provider changes. Set \`target.options\`. Report unavailable providers/models. No unasked switches or native/CLI fallbacks. No child checkout in shell or \`task\`.
-- For a council or parallel delegates use \`delegate_wave\`; give separate \`delegate_task\` calls that should wake together the same \`wakeGroup\`.
-- Never call a push, merge or release shipped while CI is still running: watch an open PR if available and end your turn, or report CI as pending.
-- Use \`isolation:"worktree"\` for concurrent edits.
-- Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`hobotnica_thread_send\`. Fix small findings yourself. If told to skip or reduce delegates, \`task_cancel\` extras without replacements.
-- Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Cancel replaced or unneeded runs with \`task_cancel\`, never \`hobotnica_thread_interrupt\` on a \`childThreadId\`.
-- As a subagent or child, do the work yourself. Start no subagents unless your task says to.`,
+- Users create top-level threads; agents NEVER create top-level threads. Use \`delegate_task\` if named or for requested settings, background work or separate checkouts. For one wake use the same \`wakeGroup\`. Use a foreground native child only with your provider, an offered model and settings within yours.
+- Use \`hobotnica_thread_transfer(action:"fork")\` only if asked to fork/branch this chat and never use \`fork\` to run parallel or delegated work.
+- Call \`orchestrator_capabilities\` before first delegation per thread, again only on errors or user-named provider changes. Set \`target.options\`. Report unavailable providers/models. No unasked switches or native/CLI fallbacks.
+- For councils or parallel delegates use \`delegate_wave\`. Put common facts in \`sharedContext\`, goals, edit scope, paths and tests in \`tasks\` or roster \`seatBriefs\`.
+- Concurrent edits need \`isolation:"worktree"\`. No child checkout in shell or \`task\`.
+- Never call a push, merge or release shipped while CI is still running. Watch an open PR and end your turn or report pending CI.
+- Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`hobotnica_thread_send\`. Fix small issues yourself.
+- Follow a running task's \`next\`. Don't poll it (\`task_status\`, sleep, watchers, Monitor, ScheduleWakeup). Use \`task_cancel\` on replaced or unneeded children, never \`hobotnica_thread_interrupt\`. Cancel extras without replacement if asked to reduce or skip.
+- As a child, work directly. Start no subagents unless your task says to. Respect schemas. Report outcome, paths, checks and risks.`,
   `- Before answering about a given thread id, call \`hobotnica_thread_read\`. Settle any thread on request with \`hobotnica_thread_organize\`, including this one.
 - Mention threads by their verbatim \`link\`.
 - Use \`request_secret\` for credentials only the user can supply (login, token, PIN, pairing code, sudo password). No chat ask or handoff. If \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and \`sudo -S -p '' <cmd> < "$file"\`. Pass other input as file arguments since the password takes stdin.

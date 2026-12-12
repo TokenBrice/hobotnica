@@ -23,6 +23,9 @@ import {
 const CORE_ORCHESTRATION_TOKENS = [
   "orchestrator_capabilities",
   "delegate_task",
+  "delegate_wave",
+  "sharedContext",
+  "seatBriefs",
   "Don't poll it",
   "request_secret",
   "preview_",

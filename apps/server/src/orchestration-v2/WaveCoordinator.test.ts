@@ -1228,14 +1228,20 @@ it.effect(
         assert.notInclude(encodedCapabilities, "person@example.test");
         const input = {
           clientRequestId: "balanced",
-          sharedContext: "Every seat should use the same checklist.",
+          sharedContext: "Base v1. Setup complete. Return paths, check results and risks.",
           contextMode: "parent_digest" as const,
           maxParallel: 1,
           tasks: [
-            { task: "Inherited one" },
-            { task: "Named driver", target: { driverKind: adapter.driver } },
-            { task: "Inherited three" },
-            { task: "Explicit", target: { providerInstanceId: instanceId } },
+            { task: "Edit only ledger.test.ts. Assert duplicate usage leaves 800 uncached." },
+            {
+              task: "Read only. Trace cached counts in Popover.tsx.",
+              target: { driverKind: adapter.driver },
+            },
+            { task: "Read only. Check links in README.md." },
+            {
+              task: "Read only. Check units in usage.md.",
+              target: { providerInstanceId: instanceId },
+            },
           ],
         };
         const recordedAt = yield* DateTime.now;
@@ -1343,8 +1349,13 @@ it.effect(
         const { waveId } = yield* mcp.delegateWave(scope, input);
         const members = sink.waves!.memberDetails(waveId);
         const assertBriefs = (briefs: ReadonlyArray<string | null>) => {
+          assert.deepEqual(
+            briefs.map((brief) => brief?.split("\n\nParent conversation digest:")[0]),
+            input.tasks.map(
+              ({ task }) => `${task}\n\nShared wave context:\n${input.sharedContext}`,
+            ),
+          );
           for (const brief of briefs) {
-            assert.include(brief, "Every seat should use the same checklist.");
             assert.include(brief, "Frozen parent progress");
             assert.notInclude(brief, "Later parent progress");
             assert.notInclude(brief, "shell-secret");
@@ -1405,13 +1416,20 @@ it.effect(
         yield* Ref.set(providers, yield* snapshots([]));
         const standalone = {
           clientRequestId: "quota-standalone",
-          task: "Standalone",
+          task: "Independently recheck ledger.test.ts on v2. Verify the new total.",
+          role: "review" as const,
           contextMode: "parent_digest" as const,
           target: { providerInstanceId: instanceId },
         };
         const task = yield* mcp.delegateTask(scope, standalone);
         assert.equal(task.providerInstanceId, instanceId);
+        assert.notInclude(
+          (yield* members).map((row) => row.thread_id),
+          task.childThreadId,
+        );
         const records = yield* orchestrator.getThreadRecords(task.childThreadId!, ["messages"]);
+        assert.include(records.messages[0]?.text, standalone.task);
+        assert.notInclude(records.messages[0]?.text, input.sharedContext);
         assert.include(records.messages[0]?.text, "Later parent progress");
         assert.notInclude(records.messages[0]?.text, "shell-secret");
         assert.notInclude(records.messages[0]?.text, "stdout-secret");
@@ -3721,10 +3739,13 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             ],
           });
           assert.deepEqual(busyMixed.warnings, checkout.warnings);
+          const sharedContextV2 = "Base changed to v2. Verify stale v1 assumptions.";
+          const seatBriefs = ["Check ledger.test.ts", "Check usage.md"];
           const individual = yield* mcp.delegateWave(scope, {
             clientRequestId: "individual",
             roster: "review",
-            seatBriefs: ["read A", "read B"],
+            sharedContext: sharedContextV2,
+            seatBriefs,
           });
           const sharedMembers = yield* sink.waves!.memberDetails(shared.waveId);
           assert.deepEqual(
@@ -3871,11 +3892,13 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           const individualMembers = yield* sink.waves!.memberDetails(individual.waveId);
           assert.deepEqual(
             individualMembers.map((row) => row.resolved_brief),
-            ["Reviewer: read A", "Reviewer: read B"],
+            seatBriefs.map(
+              (brief) => `Reviewer: ${brief}\n\nShared wave context:\n${sharedContextV2}`,
+            ),
           );
           assert.deepEqual(
             individualMembers.map((row) => row.label),
-            ["read A", "read B"],
+            seatBriefs,
           );
           const legacyLiteralBrief = yield* mcp.delegateWave(scope, {
             clientRequestId: "legacy-literal-brief",
@@ -4603,7 +4626,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       );
       const waveId = wave!.waveId;
       const child = childId(yield* launch(parent.threadId, waveId, 0));
-      yield* finishWithOutput(child, "s".repeat(16_000));
+      const result = `${"s".repeat(16_000)}\nledger.test.ts failed (exit 1)`;
+      yield* finishWithOutput(child, result);
       const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
         Effect.provide(makeMcpLayer(orchestrator)),
       );
@@ -4613,6 +4637,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       assert.equal(seat.members[0]!.task?.summaryTruncated, true);
       assert.equal("next" in seat ? seat.next : undefined, WAVE_SEAT_NEXT_TRUNCATED);
       assert.isAtMost(callToolResultBytes(seat), 30_000);
+      const full = yield* mcp.taskStatus(scope, { taskId: seat.members[0]!.task!.taskId });
+      assert.equal(full.summary, result);
     }),
   );
 
