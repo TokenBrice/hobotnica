@@ -217,19 +217,18 @@ export const layerExecutor: Layer.Layer<
         });
         const run = yield* projectionStore.getRun(effect.threadId, restart.runId);
         if (run?.status !== "starting" || run.activeAttemptId !== restart.attemptId) return;
-        const stopped = yield* providerTurnControl
-          .interruptAndAwaitTerminal({
-            ...target,
-            providerSessionId: request.providerSessionId,
-            interruptedAttemptId: restart.interruptedAttemptId,
-            ...(restart.replacementProviderSessionId === undefined
-              ? {}
-              : {
-                  replacementProviderSessionId: restart.replacementProviderSessionId,
-                }),
-            requestRuntimeRestart: true,
-          })
-          .pipe(Effect.result);
+        const interrupt = providerTurnControl.interruptAndAwaitTerminal({
+          ...target,
+          providerSessionId: request.providerSessionId,
+          interruptedAttemptId: restart.interruptedAttemptId,
+          ...(restart.replacementProviderSessionId === undefined
+            ? {}
+            : {
+                replacementProviderSessionId: restart.replacementProviderSessionId,
+              }),
+          requestRuntimeRestart: true,
+        });
+        const stopped = yield* Effect.result(interrupt);
         if (stopped._tag === "Success") {
           yield* settle;
           return;
@@ -239,7 +238,15 @@ export const layerExecutor: Layer.Layer<
           type: "thread.interrupt.unresponsive",
           commandId: CommandId.make(`${effect.id}:unresponsive`),
         });
-        if (flagged.storedEvents.length === 0 && !flagged.replayed) return;
+        if (stopped.failure.turnEnded || (flagged.storedEvents.length === 0 && !flagged.replayed))
+          return;
+        const settleLate = Effect.gen(function* () {
+          const latest = yield* projectionStore.getRun(effect.threadId, restart.runId);
+          if (latest?.status !== "starting" || latest.activeAttemptId !== restart.attemptId) return;
+          // A late root acknowledgement still needs the same background cleanup.
+          yield* interrupt;
+          yield* settle;
+        });
         // Superseded turns no longer finalize their run. Watch for a late acknowledgement
         // without blocking this thread's outbox, including Force stop and queued work.
         const current = yield* projectionStore.getProviderControlContext(effect.threadId, target);
@@ -252,7 +259,7 @@ export const layerExecutor: Layer.Layer<
           current.providerTurn.status !== "running" &&
           current.providerTurn.status !== "pending"
         ) {
-          yield* settle;
+          yield* settleLate;
           return;
         }
         yield* threads
@@ -275,7 +282,7 @@ export const layerExecutor: Layer.Layer<
             Stream.runHead,
             Effect.flatMap((next) =>
               Option.isSome(next) && next.value.event.type === "provider-turn.updated"
-                ? settle
+                ? settleLate
                 : Effect.void,
             ),
             Effect.catchCauseIf(

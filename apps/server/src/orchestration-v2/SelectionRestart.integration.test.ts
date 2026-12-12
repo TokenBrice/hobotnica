@@ -1,9 +1,10 @@
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import {
   CommandId,
   EventId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2Command,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ProviderSession,
@@ -30,6 +31,7 @@ import * as Stream from "effect/Stream";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -38,7 +40,11 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import { commands, turnItemFixture } from "./testkit/OrchestrationBuilders.ts";
+import {
+  commands,
+  events as testEvents,
+  turnItemFixture,
+} from "./testkit/OrchestrationBuilders.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const providerInstanceId = ProviderInstanceId.make("codex-restart-test");
@@ -92,6 +98,7 @@ function makeRestartAdapter(
   state: Ref.Ref<RestartAdapterState>,
   sessionCapabilities: OrchestrationV2ProviderCapabilities = pooledCapabilities,
   providerInstanceId = initialSelection.instanceId,
+  interruptStatus: "interrupted" | "completed" = "interrupted",
 ): ProviderAdapter.ProviderAdapterV2["Service"] {
   return {
     instanceId: providerInstanceId,
@@ -277,7 +284,7 @@ function makeRestartAdapter(
                     updatedAt,
                   },
                 });
-                yield* publishTerminal(active, "interrupted");
+                yield* publishTerminal(active, interruptStatus);
                 yield* Ref.update(state, (current) => ({ ...current, activeTurn: null }));
               }
             }),
@@ -636,8 +643,64 @@ it.live.each(["pooled", "exclusive"] as const)(
     }),
 );
 
+const stopDuringRunningWrite = Effect.fn("stopDuringRunningWrite")(function* (
+  stop: Extract<OrchestrationV2Command, { type: "run.interrupt" }>,
+  releaseRestart: Deferred.Deferred<void>,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
+  // While Stop holds the thread lock, let the old turn end. Wait until the
+  // replacement either queues behind Stop or commits without taking the lock.
+  const attempted = yield* Deferred.make<void>();
+  const locks = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const { withLock } = locks;
+  const { commitCommand, writeIfRunCurrent } = sink;
+  let runningWrite: ReturnType<typeof writeIfRunCurrent> | undefined;
+  const observeLock: typeof withLock = (key, effect) =>
+    Object.is(effect, runningWrite)
+      ? Deferred.succeed(attempted, undefined).pipe(Effect.andThen(withLock(key, effect)))
+      : withLock(key, effect);
+  const lock = vi.spyOn(locks, "withLock").mockImplementation(observeLock);
+  const commit = vi
+    .spyOn(sink, "commitCommand")
+    .mockImplementation((input) =>
+      input.commandId !== stop.commandId
+        ? commitCommand(input)
+        : Deferred.succeed(releaseRestart, undefined).pipe(
+            Effect.andThen(Deferred.await(attempted)),
+            Effect.andThen(commitCommand(input)),
+          ),
+    );
+  const write = vi.spyOn(sink, "writeIfRunCurrent").mockImplementation((input) => {
+    const persist = writeIfRunCurrent(input);
+    if (
+      !input.events.some(
+        (event) => event.type === "run.updated" && event.payload.status === "running",
+      )
+    )
+      return persist;
+    runningWrite = persist.pipe(Effect.tap(() => Deferred.succeed(attempted, undefined)));
+    return runningWrite;
+  });
+  yield* orchestrator.dispatch(stop).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        lock.mockRestore();
+        write.mockRestore();
+        commit.mockRestore();
+      }),
+    ),
+  );
+});
+
 it.effect.each([
   { selection: initialSelection, outcome: "queued" },
+  { selection: initialSelection, outcome: "Stop wins" },
+  { selection: initialSelection, outcome: "restart wins" },
+  { selection: initialSelection, outcome: "background command" },
+  { selection: initialSelection, outcome: "late background command" },
+  { selection: initialSelection, outcome: "cleanup fails" },
+  { selection: initialSelection, outcome: "command survives" },
   { selection: replacementSelection, outcome: "queued" },
   { selection: initialSelection, outcome: "in flight" },
   { selection: replacementSelection, outcome: "in flight" },
@@ -645,7 +708,7 @@ it.effect.each([
   { selection: replacementSelection, outcome: "late terminal" },
   { selection: replacementSelection, outcome: "force stop" },
 ] as const)(
-  "Stop during a restart to $selection.model ($outcome) targets only the original turn",
+  "Stop during a restart to $selection.model ($outcome) targets the owning turn",
   ({ selection, outcome }) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("selection-restart-stop");
@@ -657,29 +720,46 @@ it.effect.each([
         closedSessionCount: 0,
         failedReplacementOpen: true,
       });
-      const base = makeRestartAdapter(state);
+      const cleanupFailed = outcome === "cleanup fails" || outcome === "command survives";
+      const background =
+        cleanupFailed || outcome === "background command" || outcome === "late background command";
+      const terminalStatus = background ? "completed" : "interrupted";
+      const base = makeRestartAdapter(
+        state,
+        pooledCapabilities,
+        providerInstanceId,
+        terminalStatus,
+      );
+      let commandRunning = false;
+      const commandId = TurnItemId.make("background-command");
+      const releaseRestart = yield* Deferred.make<void>();
       const cancelling = yield* Deferred.make<void>();
       const lateTerminal =
         yield* Deferred.make<Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>>();
       const calls: Array<[ProviderSessionId, ProviderTurnId]> = [];
-      const unresponsive = outcome === "late terminal" || outcome === "force stop";
-      // A wedged provider ignores the restart's soft cancel; only Stop ends its turn.
+      const unresponsive =
+        outcome === "late terminal" ||
+        outcome === "force stop" ||
+        outcome === "late background command";
+      // Hold the soft cancel until either Stop cancels startup or the test releases it.
       const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
         ...base,
         openSession: (input) =>
           base.openSession(input).pipe(
             Effect.map((session) => ({
               ...session,
+              hasPendingBackgroundWorkForThread: () => Effect.succeed(commandRunning),
               interruptTurn: (interrupt: ProviderAdapter.ProviderAdapterV2InterruptInput) =>
                 Effect.gen(function* () {
                   if (!interrupt.requestRuntimeRestart) {
                     yield* Deferred.succeed(lateTerminal, session.interruptTurn(interrupt));
                     yield* Deferred.succeed(cancelling, undefined);
-                    return yield* Effect.never;
+                    yield* Deferred.await(releaseRestart);
+                    return yield* session.interruptTurn(interrupt);
                   }
                   calls.push([input.providerSessionId, interrupt.providerTurnId]);
                   assert.equal(interrupt.providerThread.providerSessionId, input.providerSessionId);
-                  if (unresponsive) {
+                  if ((unresponsive && calls.length === 1) || outcome === "cleanup fails") {
                     return yield* new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
                       driver,
                       providerThreadId: interrupt.providerThread.id,
@@ -687,6 +767,7 @@ it.effect.each([
                       timeoutMs: 1,
                     });
                   }
+                  if (outcome !== "command survives") commandRunning = false;
                   yield* session.interruptTurn(interrupt);
                 }),
             })),
@@ -754,7 +835,35 @@ it.effect.each([
           threadId,
           runId,
         } as const;
-        yield* orchestrator.dispatch(stop);
+        const sendFollowUp = commands.messageDispatch({
+          commandId: CommandId.make("send-follow-up"),
+          threadId,
+          messageId: MessageId.make("message:follow-up"),
+          text: "follow up",
+          modelSelection: initialSelection,
+          dispatchMode: {
+            type: outcome === "Stop wins" ? "queue_after_active" : "start_immediately",
+          },
+        });
+        if (outcome === "Stop wins") {
+          yield* orchestrator.dispatch(sendFollowUp);
+          yield* stopDuringRunningWrite(stop, releaseRestart);
+        } else if (outcome === "restart wins") {
+          const replacement = yield* awaitRunning;
+          yield* Deferred.succeed(releaseRestart, undefined);
+          yield* Fiber.join(replacement);
+          yield* Fiber.join(restarting!);
+          const current = (yield* Ref.get(state)).activeTurn!;
+          yield* orchestrator.dispatch(stop);
+          yield* worker.drain();
+          assert.notEqual(current.providerTurnId, original.providerTurnId);
+          assert.deepEqual(calls, [[oldSessionId, current.providerTurnId]]);
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(threadId)).runs[0]?.status,
+            "interrupted",
+          );
+          return;
+        } else yield* orchestrator.dispatch(stop);
         if (restarting !== undefined) yield* Fiber.join(restarting);
         const pending = yield* orchestrator.getThreadProjection(threadId);
         assert.equal(pending.runs[0]?.status, "starting");
@@ -772,11 +881,38 @@ it.effect.each([
           commandId: CommandId.make("stop-again"),
           threadId,
         });
-        if (outcome === "already stopped") {
+        if (background) {
+          const sink = yield* EventSink.EventSinkV2;
+          commandRunning = true;
+          const now = yield* DateTime.now;
+          yield* sink.write({
+            events: [
+              testEvents.turnItemUpdated({
+                id: "background-command",
+                runId,
+                occurredAt: now,
+                payload: turnItemFixture({
+                  ...target,
+                  runId,
+                  id: commandId,
+                  nodeId: original.input.rootNodeId,
+                  ordinal: 100,
+                  status: "running",
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  type: "command_execution",
+                  input: "vp run dev",
+                }),
+              }),
+            ],
+          });
+        }
+        if (outcome === "already stopped" || (background && !unresponsive)) {
           const ended = yield* orchestrator.streamDomainEvents.pipe(
             Stream.filter(
               (event) =>
-                event.type === "provider-turn.updated" && event.payload.status === "interrupted",
+                event.type === "provider-turn.updated" && event.payload.status === terminalStatus,
             ),
             Stream.take(1),
             Stream.runDrain,
@@ -798,18 +934,24 @@ it.effect.each([
         yield* worker.drain();
         assert.deepEqual(
           calls,
-          outcome === "already stopped" ? [] : [[oldSessionId, original.providerTurnId]],
+          outcome === "already stopped" || outcome === "Stop wins"
+            ? []
+            : [[oldSessionId, original.providerTurnId]],
         );
-        if (unresponsive) {
+        if (unresponsive || cleanupFailed) {
           const failed = yield* orchestrator.getThreadProjection(threadId);
           assert.equal(failed.runs[0]?.status, "starting");
-          assert.equal(failed.providerTurns[0]?.status, "running");
+          assert.equal(failed.providerTurns[0]?.status, cleanupFailed ? "completed" : "running");
           assert.isFalse(failed.turnItems.some((item) => item.type === "run_interrupt_result"));
           assert.isTrue(
             failed.turnItems.some(
               (item) => item.type === "run_interrupt_request" && item.unresponsiveAt !== undefined,
             ),
           );
+          if (cleanupFailed) {
+            assert.equal(failed.turnItems.find((item) => item.id === commandId)?.status, "running");
+            return;
+          }
           if (outcome === "force stop") {
             const threads = yield* ThreadManagementService.ThreadManagementService;
             yield* threads.forceStopThread({ threadId, runId });
@@ -830,16 +972,25 @@ it.effect.each([
           yield* worker.drain();
         }
         const projection = yield* orchestrator.getThreadProjection(threadId);
+        if (background) {
+          assert.isFalse(commandRunning);
+          assert.equal(
+            projection.turnItems.find((item) => item.id === commandId)?.status,
+            "interrupted",
+          );
+        }
         if (outcome !== "force stop") assert.isNull((yield* Ref.get(state)).activeTurn);
         assert.lengthOf((yield* Ref.get(state)).started, 1);
         assert.equal(projection.runs[0]?.status, "interrupted");
         assert.deepEqual(
-          projection.attempts.map((attempt) => attempt.status),
+          projection.attempts
+            .filter((attempt) => attempt.runId === runId)
+            .map((attempt) => attempt.status),
           ["superseded", "interrupted"],
         );
         assert.deepEqual(
           projection.providerTurns.map((turn) => turn.status),
-          ["interrupted"],
+          [terminalStatus],
         );
         assert.lengthOf(
           projection.turnItems.filter((item) => item.type === "run_interrupt_result"),
@@ -848,15 +999,14 @@ it.effect.each([
         const result = projection.turnItems.find((item) => item.type === "run_interrupt_result");
         assert.equal(result?.nodeId, pending.runs[0]?.rootNodeId);
         const followUp = yield* awaitRunning;
-        yield* orchestrator.dispatch(
-          commands.messageDispatch({
-            commandId: CommandId.make("send-follow-up"),
+        if (outcome === "Stop wins") {
+          assert.equal(projection.runs[1]?.status, "queued");
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("resume-follow-up"),
             threadId,
-            messageId: MessageId.make("message:follow-up"),
-            text: "follow up",
-            modelSelection: initialSelection,
-          }),
-        );
+          });
+        } else yield* orchestrator.dispatch(sendFollowUp);
         yield* worker.drain();
         yield* Fiber.join(followUp);
         yield* orchestrator.dispatch({
