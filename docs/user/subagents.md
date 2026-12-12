@@ -60,7 +60,7 @@ Compare opens blocking reviews first when choosing its initial columns. Open any
 
 **Copy Digest** and **Insert Digest** cover the selected round, including seats outside the visible columns. The digest names the seat and verdict on each finding, even when two reviewers disagree about the same line. Open a seat before copying or inserting to include its detailed findings. The digest labels summary-only, unavailable and truncated reports. When a large review table would crowd out the evidence, the digest switches to verdict totals and priority excerpts. **Insert Digest** adds Markdown to the composer without sending it.
 
-Review tasks request structured results by default. With `outputSchema: false`, Compare uses the report's Markdown headings or a short excerpt.
+Review tasks request structured results by default. If a custom schema supplies only a verdict, Compare still counts the full Markdown report when available and marks the structured findings unavailable. With `outputSchema: false`, Compare uses the report's Markdown headings or a short excerpt.
 
 ### Reviewing and stopping agents
 

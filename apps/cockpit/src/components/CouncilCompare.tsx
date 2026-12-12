@@ -185,7 +185,13 @@ function ReviewDetails({ seat }: { readonly seat: ResolvedCouncilSeat }) {
   return (
     <section aria-label={`Review from ${entry.title}`} className="mb-3 text-xs wrap-anywhere">
       <div className="font-mono text-2xs font-medium text-[var(--ink-muted)]">
-        {review.findings ? "Full review" : review.summary ? "Summary only" : "Findings unavailable"}
+        {review.findings
+          ? "Full review"
+          : seat.hasFullReport
+            ? "Full report · Structured findings unavailable"
+            : review.summary
+              ? "Summary only"
+              : "Findings unavailable"}
       </div>
       {review.findings?.length ? (
         <ul className="divide-y divide-[var(--hairline-subtle)]">
@@ -434,7 +440,9 @@ export function CouncilCompare({
           status: describeAgentStatus(entry, childShell),
           markdown,
           review,
-          hasFullReport: review ? review.findings !== null : fullReport !== null,
+          hasFullReport:
+            (review !== undefined && review.findings !== null) ||
+            (fullReport !== null && fullReport.trim() !== review?.summary),
           verdict: review?.verdict ?? parseCouncilVerdict(markdown),
           headings: extractMarkdownHeadings(markdown),
         };
@@ -584,7 +592,7 @@ export function CouncilCompare({
         (res) => {
           if (!isCurrent()) return;
           const item = res.item?.type === "subagent" ? res.item : null;
-          const resultText = item?.result?.trim() ? item.result : null;
+          const resultText = !item?.resultOmitted && item?.result?.trim() ? item.result : null;
           const review = readCouncilReview(
             item?.structuredVerdict ?? entry.structuredVerdict,
             res.structuredResult,

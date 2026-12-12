@@ -227,12 +227,19 @@ describe("CouncilCompare whole-round digest", () => {
     },
   );
 
-  it.each(["inline", "hydrated", "no prose"] as const)(
+  it.each(["inline", "hydrated", "no prose", "summary copy"] as const)(
     "prefers a %s typed verdict over prose or a pending label",
     async (scenario) => {
       const id = SEAT_IDS[0];
-      const subagent = makeSubagent(id, scenario === "no prose" ? null : seatMarkdown(id));
       const verdict = { verdict: "approve", summary: "Checks passed", minorsCount: 2 } as const;
+      const subagent = makeSubagent(
+        id,
+        scenario === "no prose"
+          ? null
+          : scenario === "summary copy"
+            ? verdict.summary
+            : seatMarkdown(id),
+      );
       const item = {
         ...makeTurnItem(subagent),
         status: "completed" as const,
@@ -257,7 +264,7 @@ describe("CouncilCompare whole-round digest", () => {
       const badge = container.querySelector(`[data-verdict-seat-key="${id}"]`)?.textContent;
       expect(badge).toContain("APPROVE");
       expect(badge).not.toContain("CHANGES REQUESTED");
-      if (scenario === "no prose") {
+      if (scenario === "no prose" || scenario === "summary copy") {
         expect(container.textContent).toContain("Checks passed");
         expect(container.textContent).toContain("Summary only");
         act(() => findButtonByText(container, "Insert Digest")!.click());
@@ -270,6 +277,42 @@ describe("CouncilCompare whole-round digest", () => {
       }
     },
   );
+
+  it("counts an available Markdown report independently of a custom verdict-only result", async () => {
+    const id = SEAT_IDS[0];
+    const subagent = makeSubagent(id, "## Blockers\n- Do not drop the queued draft.");
+    const item = {
+      ...makeTurnItem(subagent),
+      status: "completed" as const,
+      completedAt: T0,
+      result: subagent.result,
+    };
+    useCockpitStore.setState({
+      getTurnItem: vi.fn().mockResolvedValue({
+        item,
+        structuredResult: {
+          status: "accepted",
+          sourceRunId: "custom",
+          value: { verdict: "block" },
+        },
+      }),
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: [id] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: { ...makeRoundProjection([subagent]), turnItems: [item] },
+      },
+    });
+    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    act(() => findButtonByText(container, "Insert Digest")!.click());
+    const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]!.text;
+    expect(digest).toContain("1 full report");
+    expect(digest).not.toContain("Missing:");
+    expect(digest).toContain("Do not drop the queued draft.");
+    expect(container.textContent).toContain("Structured findings unavailable");
+  });
 
   it("opens a late blocking seat first and keeps its evidence after switching columns", async () => {
     Object.defineProperty(window, "innerWidth", { value: 700, configurable: true, writable: true });

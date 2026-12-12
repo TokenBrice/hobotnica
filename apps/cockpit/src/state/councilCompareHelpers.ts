@@ -835,8 +835,16 @@ interface DigestPart {
 
 function buildDigestParts(seat: CouncilDigestSeat, reviewMode: boolean): DigestPart[] {
   const findings = seat.review?.findings;
+  // Reserve room for evidence when a single seat has only a short excerpt.
+  const { title: name, seatIndex } = seat.entry;
+  const title =
+    reviewMode && name.length > 64
+      ? [seatIndex === undefined ? null : `Seat ${seatIndex}`, truncatePreview(name, 52)]
+          .filter(Boolean)
+          .join(" · ")
+      : name;
   if (findings?.length) {
-    const author = `${seat.entry.title} (${seat.verdict.label})`;
+    const author = `${title} (${seat.verdict.label})`;
     return findings.map(({ priority, issue, source, fix }) => {
       const label = priority[0]!.toUpperCase() + priority.slice(1);
       const evidence = source ? ` (${source})` : "";
@@ -846,7 +854,6 @@ function buildDigestParts(seat: CouncilDigestSeat, reviewMode: boolean): DigestP
     });
   }
 
-  const title = seat.entry.title;
   const note = seat.hasFullReport === false ? resolveMissingReportReason(seat) : "";
   const labels = [reviewMode ? seat.verdict.label : "", note].filter(Boolean);
   const heading = labels.length ? `${title} (${labels.join(", ")})` : title;

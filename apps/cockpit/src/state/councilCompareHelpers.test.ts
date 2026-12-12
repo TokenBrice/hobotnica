@@ -212,47 +212,50 @@ describe("buildCouncilCompareDigest whole-round coverage", () => {
     expect(digest).toContain("| Seat Failed | Codex · gpt-6.2-astra | Failed | 10s |");
   });
 
-  it("preserves blocking evidence and the verdict split when the seat table alone would overflow", () => {
-    const seats = Array.from({ length: 100 }, (_, index) => {
-      const last = index === 99;
-      const review = readCouncilReview(undefined, {
-        status: "accepted",
-        sourceRunId: String(index),
-        value: {
-          verdict: last ? "block" : "approve",
-          findings: last
-            ? [
-                {
-                  priority: "blocker",
-                  issue: "Draft lost",
-                  file: "send.ts",
-                  line: 42,
-                  fix: "Keep the queue",
-                },
-              ]
-            : [],
-        },
-      })!;
-      return {
-        ...makeSeat(
-          `Seat ${index} review of the active provider session`,
-          "A long report. ".repeat(30),
-          { seatIndex: index },
-        ),
-        review,
-        verdict: review.verdict,
-      };
-    });
-    const digest = buildCouncilCompareDigest(seats);
-    expect(digest.length).toBeLessThanOrEqual(DIGEST_MAX_CHARS);
-    expect(digest).toContain("Split verdicts");
-    expect(digest).toContain("99 approve");
-    expect(digest).toContain("Blocking seat indexes: 99");
-    expect(digest).toContain("Seat 99");
-    expect(digest).toContain("Draft lost (send.ts:42)");
-    expect(digest).toContain("Keep the queue");
-    expect(digest).toContain("omitted");
-  });
+  it.each(["Seat 99 review of the active provider session", "X".repeat(512)])(
+    "preserves a late blocker and the verdict split in an overflowing seat table (case %#)",
+    (blockerTitle) => {
+      const seats = Array.from({ length: 100 }, (_, index) => {
+        const last = index === 99;
+        const review = readCouncilReview(undefined, {
+          status: "accepted",
+          sourceRunId: String(index),
+          value: {
+            verdict: last ? "block" : "approve",
+            findings: last
+              ? [
+                  {
+                    priority: "blocker",
+                    issue: "Draft lost",
+                    file: "send.ts",
+                    line: 42,
+                    fix: "Keep the queue",
+                  },
+                ]
+              : [],
+          },
+        })!;
+        return {
+          ...makeSeat(
+            last ? blockerTitle : `Seat ${index} review of the active provider session`,
+            "A long report. ".repeat(30),
+            { seatIndex: index },
+          ),
+          review,
+          verdict: review.verdict,
+        };
+      });
+      const digest = buildCouncilCompareDigest(seats);
+      expect(digest.length).toBeLessThanOrEqual(DIGEST_MAX_CHARS);
+      expect(digest).toContain("Split verdicts");
+      expect(digest).toContain("99 approve");
+      expect(digest).toContain("Blocking seat indexes: 99");
+      expect(digest).toContain("Seat 99");
+      expect(digest).toContain("Draft lost (send.ts:42)");
+      expect(digest).toContain("Keep the queue");
+      expect(digest).toContain("omitted");
+    },
+  );
 
   it("clips an oversized seat table at a row boundary instead of mid-row", () => {
     const seats = Array.from({ length: 120 }, (_, index) =>
