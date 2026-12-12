@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-12
+
+Codex children started with `delegate_task` or `delegate_wave` can now use a smaller context window than the thread that delegates them, so they compact earlier while the orchestrator keeps its large window.
+
+> Upgrading from `v0.3.6` requires no SQLite migrations. `v0.3.6` ignores the new setting, so rolling back is safe.
+
+### Added
+
+- **Delegated task context window for Codex:** set `delegatedContextWindow` (`100000` to `1000000`) in the Codex instance config in `settings.json`. Hobotnica sends it as `model_context_window` for `delegate_task` and `delegate_wave` children only; other threads keep the window from Codex's `config.toml`. To give Codex's own `spawn_agent` children the model's default window too, set `subagent_default_context_limits = true` under `[features]` in `config.toml`.
+
 ## [0.3.6] - 2026-12-12
 
 Hobotnica now puts approvals, failures and blocking reviews first when you return to a wave. You can jump to the request, make a decision and return to the message you were reading with `Alt+R`.
@@ -482,7 +492,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.6...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.7...HEAD
+[0.3.7]: https://github.com/TokenBrice/hobotnica/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/TokenBrice/hobotnica/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/TokenBrice/hobotnica/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/TokenBrice/hobotnica/compare/v0.3.3...v0.3.4
