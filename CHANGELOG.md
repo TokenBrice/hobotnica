@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-12
+
+Hobotnica now guides orchestrators to give each worker a focused assignment and share only the facts the whole wave needs.
+
+> Upgrading from `v0.3.7` requires no database migration or configuration changes.
+
+### Changed
+
+- **Wave briefs** put common facts in `sharedContext` and keep goals, edit scope, paths and checks in each task or roster seat brief.
+- **Child handoffs** ask workers to report the outcome, relevant paths, checks and remaining risks while respecting the requested output format.
+- **Delegation documentation** includes a reusable brief and explains how to retrieve truncated results, resume paused tasks and request an independent review.
+
 ## [0.3.7] - 2026-12-12
 
 Codex children started with `delegate_task` or `delegate_wave` can now use a smaller context window than the thread that delegates them, so they compact earlier while the orchestrator keeps its large window.
@@ -492,7 +504,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.7...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.8...HEAD
+[0.3.8]: https://github.com/TokenBrice/hobotnica/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/TokenBrice/hobotnica/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/TokenBrice/hobotnica/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/TokenBrice/hobotnica/compare/v0.3.4...v0.3.5
