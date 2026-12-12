@@ -188,6 +188,51 @@ it.effect("keeps Sonnet available for delegation and fallback when only Fable is
   }),
 );
 
+it.effect("skips aliases sharing the rejected Claude allowance before a fresh probe", () =>
+  Effect.gen(function* () {
+    const rejected = { instanceId: claude, model: "claude-fable-5-2" };
+    const sibling = { instanceId: claude, model: "claude-fable-5-1" };
+    const sonnet = { instanceId: claude, model: "claude-sonnet-5" };
+    const account = provider(claude, 0, {
+      models: [rejected, sibling, sonnet].map(({ model }) => ({
+        slug: model,
+        name: model,
+        isCustom: false,
+        capabilities: null,
+        aliases: model === sibling.model ? ["fable-stable"] : [],
+      })),
+      usageLimits: {
+        checkedAt: start,
+        windows: [
+          { id: "session", kind: "session", label: "Session", usedPercent: 10 },
+          {
+            id: "fable",
+            kind: "other",
+            label: "Fable",
+            usedPercent: 98,
+            modelIds: [rejected.model, sibling.model],
+            resetsAt: reset,
+          },
+        ],
+      },
+    });
+    const candidates = yield* select({
+      purpose: "automatic",
+      sourceSelection: rejected,
+      providers: [account],
+      settings: {
+        ...settings,
+        quotaFailoverMode: "same-driver",
+        quotaFailoverChain: [{ ...sibling, model: "fable-stable" }, sibling, sonnet],
+      },
+    });
+    assert.deepEqual(
+      candidates.map(({ selection }) => selection),
+      [sonnet],
+    );
+  }),
+);
+
 it.effect("uses the same team plan reset for delegation, fallback and retries", () =>
   Effect.gen(function* () {
     const snapshot = {

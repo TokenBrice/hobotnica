@@ -9,7 +9,7 @@ When a provider reports active allowance windows (such as 5-hour session, 7-day 
 - **Model Picker (`Alt+M`)**: Displays compact quota micro-bars (`5h`, `7d`, `30d`) with remaining percentage and a pace indicator tick.
 - **Composer warning**: When any quota window drops into the warning threshold, a low-quota indicator highlights the tightest window right in the composer.
 
-The picker shows the tightest session and weekly allowances for the highlighted model. The composer checks the selected model. For example, if Claude reports that Fable is out of weekly quota, Sonnet remains available while the shared limits have room. A model limit that matches no catalog entry appears only in quota reports.
+The picker shows the tightest session and weekly allowances for the highlighted model. The composer checks the selected model. For example, if Claude reports that Fable is out of weekly quota, Sonnet remains available while the shared limits have room. Automatic failover skips other versions and aliases that share the rejected allowance. A model limit that matches no catalog entry appears only in quota reports.
 
 Pure API-key accounts generally do not report subscription quota windows.
 

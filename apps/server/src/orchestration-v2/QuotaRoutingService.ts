@@ -266,6 +266,7 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
 
     const sourceModel =
       advertisedModel(source, sourceSelection.model)?.slug ?? sourceSelection.model;
+    const sourceWindows = applicableUsageWindows(source, sourceModel);
     if (purpose === "implicit-launch" && usageHeadroom(source, now, sourceModel) !== "exhausted") {
       return [];
     }
@@ -307,15 +308,19 @@ export const selectQuotaFailoverCandidates = Effect.fn("QuotaRoutingService.sele
     for (const { instanceId, model, options } of chain) {
       const provider = byInstance.get(instanceId);
       const bucket = buckets.get(instanceId);
+      if (provider === undefined || bucket === undefined) continue;
+      const targetModel = advertisedModel(provider, model)?.slug ?? model;
+      // A refusal can precede updated usage. A sibling sharing the same allowance
+      // can still look available until the next probe.
       const sameInstanceOtherModel =
-        provider !== undefined &&
         instanceId === source.instanceId &&
-        (advertisedModel(provider, model)?.slug ?? model) !== sourceModel &&
-        (provider.usageLimits?.windows.some((window) => window.modelIds?.includes(sourceModel)) ??
-          false);
+        sourceWindows.some(
+          (window) =>
+            window.modelIds !== undefined &&
+            !window.modelIds.includes(targetModel) &&
+            (window.resetsAt === undefined || Date.parse(window.resetsAt) > now),
+        );
       if (
-        provider === undefined ||
-        bucket === undefined ||
         (seen.has(bucket) && !sameInstanceOtherModel) ||
         (settings.quotaFailoverMode === "same-driver" && provider.driver !== source.driver)
       )
