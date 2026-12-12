@@ -26,9 +26,9 @@ The Navigation Rail on the left (`Ctrl+B` to collapse/expand, `Alt+1` to focus s
 
 ### Return to earlier messages
 
-Switching threads or pressing `Alt+R` brings back the thread’s draft and the row you were reading at the same offset. If the row is outside the loaded history, the timeline checks up to four earlier pages before falling back to the saved scroll position. Scroll, use a navigation key such as `Page Up`, or switch threads to cancel the search. You can still load older history manually.
+Switching threads or pressing `Alt+R` brings back the thread’s draft and the row you were reading at the same offset. If a command finished and joined a group while you were away, the timeline returns to the group header. If the row is outside the loaded history, the timeline checks up to four earlier pages before falling back to the saved scroll position. Scroll, use a navigation key such as `Page Up`, or switch threads to cancel the search. You can still load older history manually.
 
-Opening tool details pauses automatic scrolling. An expanded command stays open when it finishes, even as nearby commands group together. Scroll to the bottom or choose **Jump to latest** to follow new output again.
+Opening tool details pauses automatic scrolling. An expanded command stays open when it finishes, even as nearby commands group together. Scroll to the bottom or choose **Jump to latest** to follow new output again. Moving between visible agents with the arrow keys keeps automatic scrolling active.
 
 ### Automatic settlement
 

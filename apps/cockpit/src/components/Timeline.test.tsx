@@ -738,7 +738,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       scroller.focus();
       expect(document.activeElement).toBe(scroller);
       act(() => {
-        scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp" }));
+        scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
       });
       currentScrollHeight = 1900;
       act(() => observer.resizeCallback!());
@@ -2867,7 +2867,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
         if (intent === "switch") root.render(null);
         else if (intent === "wheel")
           scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 10 }));
-        else scroller.dispatchEvent(new KeyboardEvent("keydown", { key: intent }));
+        else scroller.dispatchEvent(new KeyboardEvent("keydown", { key: intent, bubbles: true }));
       });
       expect(loadOlderHistory.mock.calls[0]?.[0]?.aborted).toBe(true);
       if (intent === "switch") return;
@@ -2924,6 +2924,46 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       );
     },
   );
+
+  it("restores a command folded into a tool group outside the live window without paging", async () => {
+    const threadId = "grouped";
+    const commands = ["first", "finished"].map((id, index) => {
+      const row = makeUserRow(threadId, id, index, id);
+      return { ...row, item: { ...row.item, type: "command_execution" as const, input: id } };
+    });
+    const tail = Array.from({ length: 600 }, (_, i) =>
+      makeUserRow(threadId, `u-${i}`, i + 2, "Later"),
+    );
+    const loadOlderHistory = vi.fn(async () => {});
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const top = this.hasAttribute("data-work-log-group") ? 80 : 0;
+      return { top, bottom: top + 30 } as DOMRect;
+    });
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeTimelineProjection(threadId, [...commands, ...tail]),
+        historyCursor: "older",
+        hasMoreHistory: true,
+      },
+      loadOlderHistory,
+      scrollByThreadId: {
+        [threadId]: {
+          scrollTop: 999,
+          followBottom: false,
+          anchor: { itemKey: "grouped:finished", offsetPx: -120 },
+        },
+      },
+    });
+    await act(async () => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+    expect(loadOlderHistory).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-work-log-group]")).not.toBeNull();
+    expect(container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!.scrollTop).toBe(80);
+  });
 
   it("widens the live window and reloads paged history for an interrupted-work anchor", async () => {
     const threadId = "thread-anchor-window";
@@ -3084,7 +3124,7 @@ describe("Timeline wave collapsing", () => {
   let root: Root;
   useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
 
-  it("Timeline collapses consecutive subagent turn items of the same wave into a single DelegationWaveCard", async () => {
+  it("collapses consecutive agents into one wave and keeps following when arrows move focus", async () => {
     await import("./DelegationWaveCard.tsx");
     const subRow1: WireOrchestrationV2ProjectedTurnItem = {
       position: 0,
@@ -3164,7 +3204,7 @@ describe("Timeline wave collapsing", () => {
     });
 
     await act(async () => {
-      root.render(<Timeline threadId="thread-wave" fleetVisible={true} onOpenImage={vi.fn()} />);
+      root.render(<Timeline threadId="thread-wave" onOpenImage={vi.fn()} />);
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -3173,6 +3213,27 @@ describe("Timeline wave collapsing", () => {
     const timelineItems = container.querySelectorAll(".timeline-item");
     expect(timelineItems.length).toBe(1);
     expect(container.textContent).toContain("Wave 1");
+
+    const scroller = container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!;
+    const agents = container.querySelectorAll<HTMLButtonElement>("[data-wave-inspect]");
+    let height = 1000;
+    Object.defineProperty(scroller, "scrollHeight", { get: () => height });
+    Object.defineProperty(scroller, "clientHeight", { value: 400 });
+    scroller.scrollTop = 600;
+    act(() => {
+      agents[1]!.focus();
+      agents[1]!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(agents[0]);
+    height += 100;
+    act(() =>
+      useCockpitStore.setState((state) => ({
+        activeThread: { ...state.activeThread, projection: { ...projection, updatedAt: T1 } },
+      })),
+    );
+    expect(scroller.scrollTop).toBe(700);
   });
 });
 

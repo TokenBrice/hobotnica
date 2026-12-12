@@ -52,7 +52,11 @@ import {
 } from "../state/fleetReducer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { selectStickyTodoPlan } from "../state/threadSync.ts";
-import { useFollowBottom, type PersistedScrollPosition } from "../state/useFollowBottom.ts";
+import {
+  useFollowBottom,
+  type PersistedScrollPosition,
+  type ScrollAnchor,
+} from "../state/useFollowBottom.ts";
 import { CommandRow } from "./CommandRow.tsx";
 import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
 import { MessageAttachments } from "./MessageAttachments.tsx";
@@ -1045,8 +1049,10 @@ export const Timeline = memo(function Timeline({
   const lastScrollbarGutterRef = useRef<number | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(LIVE_ROW_LIMIT);
   const [initialPosition] = useState(() => readThreadScrollPosition(threadId));
-  const [anchorRevealPending, setAnchorRevealPending] = useState(true);
-  const [revealedRestore, setRevealedRestore] = useState<AttentionScrollRestore>();
+  const [revealed, setRevealed] = useState<{
+    readonly restore: AttentionScrollRestore | undefined;
+    readonly anchor?: ScrollAnchor;
+  }>();
   const [attempts, setAttempts] = useState<{
     readonly restore: AttentionScrollRestore | undefined;
     readonly cursors: readonly string[];
@@ -1252,12 +1258,19 @@ export const Timeline = memo(function Timeline({
       : `${displayEntries.length}:${visibleRows.length}:${firstRowKey}:${lastRow?.sourceThreadId ?? ""}:${lastRow?.sourceItemId ?? ""}:${lastRow?.item.updatedAt ?? ""}:${lastRowTextLength}:${projection.updatedAt}`;
 
   const pendingRestore = scrollRestore?.key === threadId ? scrollRestore : undefined;
-  const restoring = anchorRevealPending || (pendingRestore && revealedRestore !== pendingRestore);
+  const restoring = !revealed || (pendingRestore && revealed.restore !== pendingRestore);
   const position = pendingRestore?.position ?? initialPosition;
   const anchorKey =
     restoring && position?.followBottom === false ? position.anchor?.itemKey : undefined;
   const anchorIndex =
-    anchorKey === undefined ? -1 : displayEntries.findIndex((entry) => entry.key === anchorKey);
+    anchorKey === undefined
+      ? -1
+      : displayEntries.findIndex(
+          (entry) =>
+            entry.key === anchorKey ||
+            (entry.kind === "tool_group" &&
+              entry.rows.some((row) => `${row.sourceThreadId}:${row.sourceItemId}` === anchorKey)),
+        );
   const attempted = attempts && attempts.restore === pendingRestore ? attempts.cursors : [];
   const waitingForAnchor =
     projection !== null &&
@@ -1295,14 +1308,18 @@ export const Timeline = memo(function Timeline({
   }, [historyCursor, loadOlderHistory, pendingRestore, threadId, waitingForAnchor]);
 
   const cancelRestore = () => {
-    setAnchorRevealPending(false);
+    setRevealed({ restore: pendingRestore });
     if (pendingRestore) consumeTimelineRestore(pendingRestore);
   };
 
   // Render the restored anchor before useFollowBottom positions the viewport.
   if (projection !== null && !waitingForAnchor && restoring) {
-    setAnchorRevealPending(false);
-    setRevealedRestore(pendingRestore);
+    const entry = displayEntries[anchorIndex];
+    // An offset inside expanded output can be taller than the entire collapsed group.
+    setRevealed({
+      restore: pendingRestore,
+      ...(entry && entry.key !== anchorKey && { anchor: { itemKey: entry.key, offsetPx: 0 } }),
+    });
     if (anchorIndex >= 0 && anchorIndex < displayEntries.length - visibleLimit) {
       setVisibleLimit(displayEntries.length - anchorIndex);
     }
@@ -1327,12 +1344,14 @@ export const Timeline = memo(function Timeline({
     showJumpLatest,
     hasNewActivity,
     handleScroll,
+    handleKeyDown,
     jumpToLatest,
     captureScrollBaseline,
   } = useFollowBottom({
     scopeKey: threadId,
     attentionScope: `timeline:${threadId}`,
     scrollRestore: pendingRestore,
+    restoreAnchor: revealed?.anchor,
     onScrollRestored: consumeTimelineRestore,
     contentSignature,
     topSignature: `${firstRowKey}:${visibleLimit}`,
@@ -1541,6 +1560,7 @@ export const Timeline = memo(function Timeline({
       <div
         ref={scrollerRef}
         onScroll={handleScroll}
+        onKeyDown={handleKeyDown}
         tabIndex={0}
         role="region"
         aria-label="Thread history"

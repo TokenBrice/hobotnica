@@ -595,6 +595,7 @@ function LiveChildInspectorBody({
     contentRef,
     showJumpLatest,
     handleScroll,
+    handleKeyDown,
     jumpToLatest,
     captureScrollBaseline,
     releaseFollow,
@@ -1350,6 +1351,7 @@ function LiveChildInspectorBody({
         <div
           ref={scrollerRef}
           onScroll={handleScroll}
+          onKeyDown={handleKeyDown}
           data-inspector-scroller="true"
           id={tabPanelId}
           role="tabpanel"
