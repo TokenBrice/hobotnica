@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-12
+
+Hobotnica now puts approvals, failures and blocking reviews first when you return to a wave. You can jump to the request, make a decision and return to the message you were reading with `Alt+R`.
+
+> Upgrading from `v0.3.5` requires no SQLite migrations. If you need to roll back, let pending Stop and restart requests finish first. Check the paused queue and any delivery notices before resending a message.
+
+### Changed
+
+- **Fleet and wave cards** count each agent once and keep requests and failures visible in narrow panes. Wider views show elapsed time and waits for a decision. **Stop Wave** asks for confirmation and includes agents hidden by filters.
+- **Council Compare** opens blocking reviews first. Digests preserve disagreements, source locations and proposed fixes, and distinguish full reports from summaries. Large wave notices reserve space for verdict totals and blocking seat indexes.
+- **Follow-ups** show whether the provider can **Steer**, must **Interrupt & restart**, or will **Queue** the message. During a run, `Enter` queues and `Ctrl+Enter` uses the displayed action. Receipts track the outcome.
+- **Agent tools** let a parent read up to eight specific seats in order with `task_status({ waveId, seatIndexes })`. Batch and wave results use bounded pages with `nextCursor`. Read-only agents see tools and guidance appropriate to their permissions.
+- **Providers** prefer GPT-6.3 Astra when available in Codex and label its Persistent effort option. Claude routes cross-provider work through Fleet.
+- **Long threads and archives** use compact transfers and batched maintenance. In local fixtures, opening a 900-row turn used about 62% fewer WebSocket bytes for both Codex and Claude. Checking 10,000 unchanged settled agents took 88 SQL statements, down from 10,009.
+
+### Fixed
+
+- **Stop during a restart** targets the session that owns the turn and checks for surviving background commands. Recovery holds unsent steers in order and flags uncertain delivery instead of automatically sending them again.
+- **Needs You** opens the thread that owns a nested request. Desktop notifications retain requests that arrive in bursts. Switching threads restores reading position, including commands that joined a group while you were away.
+- **Search** can continue past filtered or empty pages in the sidebar, command palette and agent tools. Thread reads return matching excerpts.
+- **Quota routing** keeps unrelated Claude models available when one allowance runs out, skips aliases that share the rejected allowance, and uses the applicable Codex plan reset for retries.
+- **Worktree setup** reports failures even when the child has already started. PR creation with a checks watch reports the initial CI state, including checks that already finished.
+
 ## [0.3.5] - 2026-12-10
 
 > Upgrading from `v0.3.4`: zero SQLite migrations (`001` to `016` unchanged), no new stored event types and no new stored literals, so `hobotnica update rollback` to `v0.3.4` stays possible. Two things change by default for agents: a delegated child that hits a resumable per-turn request limit now continues once on its own (`maxAutoContinuations` defaults to `1`; pass `0` to keep the old pause), and delegations with `role: "review"` get a built-in verdict schema (pass `outputSchema: false` to opt out). Before rolling back to `v0.3.4`, copy your Delegation guidance from **Settings -> Teams & Rosters**. If `v0.3.4` rewrites `settings.json`, including when you save any setting, it removes the saved guidance. Paste your copy back after returning to `v0.3.5`. If you stop a capped delegated child while its automatic continuation is still pending, for example after a transient read failure, `v0.3.4` can resume it on startup despite the Stop. Before rolling back, restart `v0.3.5` and verify that recovery cleared the pending continuation for every stopped child. If a continuation is still pending, postpone rollback until it clears or the delegation is cancelled and settled.
@@ -459,7 +482,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.5...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.6...HEAD
+[0.3.6]: https://github.com/TokenBrice/hobotnica/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/TokenBrice/hobotnica/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/TokenBrice/hobotnica/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/TokenBrice/hobotnica/compare/v0.3.2...v0.3.3
