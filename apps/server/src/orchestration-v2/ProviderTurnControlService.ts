@@ -11,6 +11,7 @@ import {
   withMessageSenderNote,
 } from "@hobotnica/contracts";
 import type * as DateTime from "effect/DateTime";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -369,6 +370,51 @@ export const layer: Layer.Layer<
               cause: "The original provider turn could not be confirmed stopped.",
             });
           }
+          // A terminal root can leave commands running on its original session.
+          // A soft restart preserves them, but Stop must confirm cleanup first.
+          const stopBackgroundWork = Effect.gen(function* () {
+            if (!input.requestRuntimeRestart) return;
+            const session = yield* sessions.get(input.providerSessionId);
+            if (Option.isNone(session)) return;
+            const runtime = session.value;
+            const pending = () => {
+              if (runtime.hasPendingBackgroundWorkForThread !== undefined) {
+                return runtime.hasPendingBackgroundWorkForThread(loaded.providerThread, {
+                  includeSubagents: true,
+                });
+              }
+              // A shared session's other threads are outside this Stop.
+              if (
+                runtime.providerSession.capabilities.sessions
+                  .supportsMultipleProviderThreadsPerSession
+              )
+                return Effect.succeed(false);
+              return runtime.hasPendingBackgroundWork ?? Effect.succeed(false);
+            };
+            if (!(yield* pending())) return;
+            yield* runtime.interruptTurn({
+              providerThread: loaded.providerThread,
+              providerTurnId: input.providerTurnId,
+              requestRuntimeRestart: true,
+            });
+            if (yield* pending())
+              return yield* Effect.fail("Provider background work is still active.");
+          }).pipe(
+            Effect.catchCauseIf(
+              (cause) => !Cause.hasInterruptsOnly(cause),
+              (cause) =>
+                Effect.fail(
+                  new ProviderTurnControlError({
+                    threadId: input.threadId,
+                    operation: "restart",
+                    providerTurnId: input.providerTurnId,
+                    turnEnded: true,
+                    unresponsive: true,
+                    cause: Cause.squash(cause),
+                  }),
+                ),
+            ),
+          );
           if (Option.isNone(loaded.session)) {
             // Without a live adapter, no terminal event can arrive; proceed to detach/start without polling.
             if (loaded.providerTurn.status === "running") {
@@ -381,7 +427,7 @@ export const layer: Layer.Layer<
                 },
               );
             }
-            return;
+            return yield* stopBackgroundWork;
           }
 
           yield* loaded.session.value
@@ -414,7 +460,7 @@ export const layer: Layer.Layer<
             },
             true,
           ).pipe(Effect.timeoutOption("2 seconds"));
-          if (Option.getOrElse(settled, () => false)) return;
+          if (Option.getOrElse(settled, () => false)) return yield* stopBackgroundWork;
           return yield* new ProviderTurnControlError({
             threadId: input.threadId,
             operation: "restart",

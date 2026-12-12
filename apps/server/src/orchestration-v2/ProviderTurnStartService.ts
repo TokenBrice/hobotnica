@@ -56,6 +56,7 @@ import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { effectiveQuotaPolicy } from "./QuotaRoutingService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isProviderTurnStartError,
@@ -137,6 +138,7 @@ export const layer: Layer.Layer<
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
+    const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -791,7 +793,7 @@ export const layer: Layer.Layer<
           payload: runningRootNode,
         },
       ];
-      const runningWrite = yield* eventSink.writeIfRunCurrent({
+      const writeRunning = eventSink.writeIfRunCurrent({
         threadId: projection.thread.id,
         runId: run.id,
         activeAttemptId: attempt.id,
@@ -799,6 +801,11 @@ export const layer: Layer.Layer<
         ...restartStopGuard(attempt),
         events,
       });
+      // Stop chooses the old or replacement turn under this lock. Only serialize
+      // the transition itself, so provider I/O never holds up Stop.
+      const runningWrite = yield* attempt.reason === "steering_restart"
+        ? threadCommands.withLock(run.threadId, writeRunning)
+        : writeRunning;
       if (!runningWrite.committed) {
         return;
       }
@@ -1035,4 +1042,4 @@ export const layer: Layer.Layer<
       ),
     });
   }),
-);
+).pipe(Layer.provide(ThreadCommandExecutor.layer));

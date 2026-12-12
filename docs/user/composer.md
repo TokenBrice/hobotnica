@@ -14,7 +14,7 @@ After a follow-up, the composer shows how Hobotnica handled it. A steer or resta
 
 **Stop** and `/stop` show **Stopping** while the request is pending. A request alone does not confirm that the provider stopped. If the request fails, Cockpit shows the error. **Force stop** can leave a shared provider process running to protect other threads. Cockpit reports this and any shutdown still pending when the server replies.
 
-If a steer is restarting a turn, **Stop** cancels the restart and asks the original provider to stop, even if you selected a different model. The run stays active until the provider confirms the turn ended. If the provider stops responding, you can use **Force stop**.
+If a steer is restarting a turn, **Stop** cancels the restart and asks the original provider to stop, even if you selected a different model. If the replacement has already started, **Stop** targets that turn. When the original turn ends first, Hobotnica also asks the provider to stop any remaining background work before marking the run stopped. If the provider stops responding, you can use **Force stop**.
 
 If you stop an active run or the server restarts, queued messages pause in order until you resume or send a new message.
 If the server stopped before it tried to deliver a steer, the steer joins the paused queue in its original place.
