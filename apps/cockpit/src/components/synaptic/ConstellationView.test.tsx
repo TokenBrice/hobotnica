@@ -24,6 +24,8 @@ import {
   makeClaudeProvider,
   makeNavThread,
   makeProject,
+  makeProjection,
+  makeSubagentRecord,
   makeProvider,
   makeTelemetryEntry,
   makeThreadShell,
@@ -1093,6 +1095,44 @@ describe("ConstellationView", () => {
     act(() => root.render(<div />));
     render();
     expect(chips()).toEqual(["p10", "p07", "p03"]);
+  });
+
+  it("preserves an actual agent answer even when it reads like a generated timeout", async () => {
+    const id = "literal-answer";
+    const threadId = "alpha-run";
+    const waveId = "run-a:wave-0";
+    const result = "Timed out (5m)";
+    seed({
+      telemetry: [
+        makeTelemetryEntry({
+          key: id,
+          subagentId: id,
+          owningThreadId: threadId,
+          childThreadId: null,
+          phase: "completed",
+          waveId,
+          completedAtMs: T0_MS + 30_000,
+        }),
+      ],
+    });
+    const projection = makeProjection(
+      threadId,
+      { subagents: [makeSubagentRecord({ id, threadId, runId: "run-a", result })] },
+      alphaRun,
+    );
+    useCockpitStore.setState((state) => ({
+      activeThreadId: threadId,
+      activeThread: { ...state.activeThread, threadId, projection },
+    }));
+    render(vi.fn(), { locateWave: { threadId, waveId } });
+    act(() => mark("seat:" + threadId + "/" + id).click());
+    expect(inspector().querySelector(".syn-orbit-status")?.textContent).toContain(result);
+    try {
+      await act(async () => setLanguage("sr-Cyrl"));
+      expect(inspector().querySelector(".syn-orbit-status")?.textContent).toContain(result);
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
   });
 
   it("reviews a four-seat completed wave in a 44-seat thread and returns to live", () => {

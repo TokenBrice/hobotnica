@@ -17,7 +17,6 @@ import { ElapsedTimer } from "../../ElapsedTimer.tsx";
 import { NeuralTapeSpark } from "../SynapticMeters.tsx";
 import {
   SEAT_STATE_LABEL,
-  agentStatusDetail,
   classifySeat,
   orbitSelectionId,
   seatLabel,
@@ -355,7 +354,7 @@ function SeatDetail({
   const status = describeAgentStatus(agent, childShell);
   const state = classifySeat(agent);
   const stateText = seatStateLabel(state, t);
-  const detailText = agentStatusDetail(status.detail, t);
+  const detailText = status.detail;
   const activity = agent.isActive ? (agent.currentActivityLabel ?? agent.activeToolName) : null;
   const paths = [...new Set(agent.workingSet.map((entry) => entry.path))].slice(0, 3);
   return (

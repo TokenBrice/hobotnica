@@ -5,7 +5,6 @@ import type {
   ConstellationCollision,
   ConstellationThreadNode,
 } from "../../../state/constellationSelectors.ts";
-import type { AgentStatusDescription } from "../../../state/subagentFormat.ts";
 
 /* Orbital scene model: clusters to stable sectors, fair seat marks, counted aggregates and one
  * projected coordinate space (a 1000 x 740 artboard) shared by canvas, SVG, DOM and keyboard. */
@@ -168,46 +167,6 @@ const KNOWN_THREAD_STATUS_LABELS: Readonly<Record<string, string>> = {
   Idle: "Idle",
 };
 
-const KNOWN_AGENT_STATUS_LABELS: Readonly<Record<string, string>> = {
-  Paused: "Paused",
-  Failed: "Failed",
-  "Timed out": "Timed out",
-  "Rolled back": "Rolled back",
-  Stopped: "Stopped",
-  Interrupted: "Interrupted",
-  Done: "Done",
-  "Needs input": "Needs input",
-  "Needs secret": "Needs secret",
-  "Needs approval": "Needs approval",
-  "Asked parent": "Asked parent",
-  "Waiting on agents": "Waiting on agents",
-  "Running command": "Running command",
-  "Editing file": "Editing file",
-  "Reading file": "Reading file",
-  "Searching files": "Searching files",
-  "Searching web": "Searching web",
-  "Fetching web page": "Fetching web page",
-  "Running tool": "Running tool",
-  "Delegating task": "Delegating task",
-  Working: "Working",
-  Starting: "Starting",
-  Thinking: "Thinking",
-};
-
-const KNOWN_AGENT_STATUS_DETAILS: Readonly<Record<string, string>> = {
-  "Turn limit reached": "Turn limit reached",
-  "Timed out": "Timed out",
-  Failed: "Failed",
-  "Running command": "Running command",
-  "Editing file": "Editing file",
-  "Reading file": "Reading file",
-  "Searching files": "Searching files",
-  "Searching web": "Searching web",
-  "Fetching web page": "Fetching web page",
-  "Running tool": "Running tool",
-  "Delegating task": "Delegating task",
-};
-
 export function seatStateLabel(
   state: OrbitSeatState,
   t: Translator = getT("constellation"),
@@ -223,31 +182,6 @@ export function threadStatusLabel(
   return Object.hasOwn(KNOWN_THREAD_STATUS_LABELS, node.status.label)
     ? t(node.status.label)
     : node.status.label;
-}
-
-export function agentStatusLabel(
-  status: Pick<AgentStatusDescription, "kind" | "label">,
-  t: Translator = getT("constellation"),
-): string {
-  if (status.kind === "waiting_children") {
-    const match = /^Waiting on (\d+) agents?$/u.exec(status.label);
-    if (match !== null) {
-      const count = Number(match[1]);
-      return t(count === 1 ? "Waiting on {count} agent" : "Waiting on {count} agents", { count });
-    }
-  }
-  return Object.hasOwn(KNOWN_AGENT_STATUS_LABELS, status.label) ? t(status.label) : status.label;
-}
-
-export function agentStatusDetail(
-  detail: string | null,
-  t: Translator = getT("constellation"),
-): string | null {
-  if (detail === null) return null;
-  if (Object.hasOwn(KNOWN_AGENT_STATUS_DETAILS, detail)) return t(detail);
-  const timedOut = /^Timed out \((.+)\)$/u.exec(detail);
-  if (timedOut !== null) return t("Timed out ({duration})", { duration: timedOut[1]! });
-  return detail;
 }
 
 function threadSeverity(node: ConstellationThreadNode): OrbitSeverity {

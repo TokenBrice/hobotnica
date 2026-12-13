@@ -8,7 +8,7 @@ import type {
   WireSubagentTokenUsage,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-import { getT } from "../i18n/index.ts";
+import { getT, type Translator } from "../i18n/index.ts";
 import type { ClaudeVillePortraitMood } from "./claudevillePortraitCache.ts";
 import { formatCompactTokens } from "./cockpitHelpers.ts";
 import { formatCompactDuration, formatDurationMs } from "./elapsedTimer.ts";
@@ -263,8 +263,8 @@ export function formatPausedReason(
 export function describeAgentStatus(
   agent: FleetAgentEntry,
   childShell?: WireOrchestrationV2ThreadShell | null,
+  t: Translator = getT("fleet"),
 ): AgentStatusDescription {
-  const t = getT("fleet");
   if (agent.pause !== null) {
     return buildStatus(
       "paused",

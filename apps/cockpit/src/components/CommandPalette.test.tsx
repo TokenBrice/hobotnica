@@ -1444,6 +1444,39 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(spies.setCommandPaletteOpen).toHaveBeenCalledWith(false);
   });
 
+  it("keeps the exact review prompt in English while the generic wave label is localized", async () => {
+    const spies = operatorSpies();
+    seed({
+      telemetry: [
+        seat("a", { title: "Layout", role: "design" }),
+        seat("b", { title: "Types", role: "review" }),
+      ],
+      projection: makeProjection(THREAD_ID),
+    });
+    mount();
+    try {
+      for (const lang of ["en", "sr-Cyrl"] as const) {
+        await act(async () => setLanguage(lang));
+        type(">Draft review Wave 1");
+        const review = options().find((row) =>
+          row.textContent?.includes(
+            lang === "en" ? "Draft review · Wave 1" : "Нацрт прегледа · Талас 1",
+          ),
+        );
+        expect(review).toBeDefined();
+        act(() => review!.click());
+        const update = spies.updateThreadDraft.mock.lastCall![1] as (draft: { text: string }) => {
+          text: string;
+        };
+        expect(update({ text: "" }).text).toBe(
+          'Review wave "Wave 1": compare the 2 seat results, flag disagreements and risks, and propose one synthesis.',
+        );
+      }
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
+  });
+
   it("localizes operator rows and the stop confirmation in Serbian while prompts and stop payloads stay intact", async () => {
     const spies = operatorSpies();
     seed({

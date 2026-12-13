@@ -72,7 +72,6 @@ import { ProjectFavicon } from "../ProjectFavicon.tsx";
 import { OrbitInspector } from "./orbit/OrbitPanels.tsx";
 import { OrbitalInstrument } from "./orbit/OrbitalInstrument.tsx";
 import {
-  agentStatusLabel,
   classifySeat,
   seatSeverity,
   threadStatusLabel,
@@ -338,7 +337,7 @@ const SatelliteCard = memo(function SatelliteCard({ node }: SatelliteCardProps) 
           {label}
         </span>
         <span className="syn-const-pill" data-tone={tone}>
-          {agentStatusLabel(status, t)}
+          {status.label}
         </span>
       </span>
       <span className="flex min-w-0 items-center gap-1.5 text-[var(--ink-muted)]">

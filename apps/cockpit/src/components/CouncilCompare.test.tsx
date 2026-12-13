@@ -666,6 +666,33 @@ describe("CouncilCompare matrix hydration and scope", () => {
     expect(scope.textContent).toBe("Pinned · 2 seats · 1 missing");
   });
 
+  it("relabels wave scope and stopped badges without a new fleet snapshot", async () => {
+    const ids = SEAT_IDS.slice(0, 2);
+    const seats = ids.map((id) => ({ ...makeSubagent(id, null), status: "cancelled" as const }));
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ids },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeRoundProjection(seats),
+      },
+    });
+    const readScope = () => container.querySelector("[data-compare-scope]")?.textContent;
+    const badge = () => container.querySelector("[data-verdict-seat-key]")?.textContent;
+    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    expect(readScope()).toBe("Wave 1 · 2 seats");
+    expect(badge()).toContain("Stopped");
+    try {
+      await act(async () => setLanguage("sr-Cyrl"));
+      expect(readScope()).toBe("Талас 1 · 2 места");
+      expect(badge()).toContain("Заустављено");
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
+    expect(badge()).toContain("Stopped");
+  });
   it("switches UI copy live between English and Serbian Cyrillic while keeping digests and report content intact", async () => {
     Object.defineProperty(window, "innerWidth", {
       value: 1000,

@@ -1,3 +1,4 @@
+import { formatWaveLabel } from "../state/fleetWaveLabel.ts";
 import type {
   WireDelegatedStructuredResult,
   WireOrchestrationV2SubagentSummary,
@@ -395,13 +396,13 @@ function describeCompareScope(
   const wave = groupFleetAgentsByWave(allAgents, "all").find((group) => waveIds.has(group.waveId));
   if (wave === undefined) return { kind: "mixed", label: count };
   return wave.agents.length === keys.size
-    ? { kind: "wave", label: `${wave.label} · ${count}` }
+    ? { kind: "wave", label: `${formatWaveLabel(wave)} · ${count}` }
     : {
         kind: "partial",
         label: t("{selected} of {total} in {wave}", {
           selected: keys.size,
           total: wave.agents.length,
-          wave: wave.label,
+          wave: formatWaveLabel(wave),
         }),
       };
 }
@@ -535,6 +536,7 @@ export function CouncilCompare({
     [allAgents, candidateEntries, pinnedKeys, t],
   );
 
+  const fleetT = useT("fleet");
   const seats = useMemo<ReadonlyArray<ResolvedCouncilSeat>>(
     () =>
       candidateEntries.map((entry) => {
@@ -547,7 +549,7 @@ export function CouncilCompare({
         const markdown = fullReport ?? review?.summary ?? entry.resultPreview ?? "";
         return {
           entry,
-          status: describeAgentStatus(entry, childShell),
+          status: describeAgentStatus(entry, childShell, fleetT),
           markdown,
           review,
           hasFullReport:
@@ -558,7 +560,7 @@ export function CouncilCompare({
           structuredResult: hydrated?.structuredResult ?? null,
         };
       }),
-    [candidateEntries, hydratedReports, shell.threadsById],
+    [candidateEntries, hydratedReports, shell.threadsById, fleetT],
   );
 
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);

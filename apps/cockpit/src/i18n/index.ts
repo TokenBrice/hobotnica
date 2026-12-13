@@ -29,7 +29,7 @@ export function useLanguage(): Language {
   return useSyncExternalStore(subscribe, getLanguage, getLanguage);
 }
 
-function interpolate(template: string, values?: Values) {
+export function sourceText(template: string, values?: Values) {
   if (!values) return template;
   return template.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/gu, (token: string, name: string) =>
     Object.hasOwn(values, name) ? String(values[name]) : token,
@@ -42,16 +42,16 @@ function lookup(messages: Messages | undefined, source: string) {
 
 /** Translate interface copy only. User text, model names and ids belong in named substitutions. */
 export function getT(domain: Domain): Translator {
-  if (language === "en") return interpolate;
+  if (language === "en") return sourceText;
   const existing = functions.get(domain);
   if (existing) return existing;
   const table = translations[domain];
   const translate: Translator = (source, values) => {
     const message = lookup(table, source) ?? lookup(translations.common, source) ?? source;
-    if (typeof message === "string") return interpolate(message, values);
+    if (typeof message === "string") return sourceText(message, values);
     plurals ??= new Intl.PluralRules("sr-Cyrl");
     const form = plurals.select(Number(values?.count));
-    return interpolate(
+    return sourceText(
       form === "one" ? message.one : form === "few" ? message.few : message.other,
       values,
     );

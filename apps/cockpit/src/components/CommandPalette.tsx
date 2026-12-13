@@ -57,7 +57,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { useT, type Translator } from "../i18n/index.ts";
+import { sourceText, useT, type Translator } from "../i18n/index.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-palette.css";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../state/attentionInbox.ts";
@@ -1693,13 +1693,14 @@ export function CommandPalette({
     const stops: Array<QuickActionEntry> = [];
     for (const wave of activeWaves) {
       const label = deriveWaveDisplayLabel(wave);
+      const original = deriveWaveDisplayLabel(wave, undefined, sourceText);
       const stoppable = wave.agents.filter((agent) => agent.isActive || agent.isPaused);
       if (stoppable.length === 0) continue;
       stops.push({
         kind: "action",
         id: `wave-stop:${wave.waveId}`,
         label: t("Stop wave · {wave}", { wave: label }),
-        sourceLabel: `Stop wave · ${label}`,
+        sourceLabel: `Stop wave · ${original}`,
         keywords: `stop wave halt cancel kill ${stoppable.length} active`,
         icon: <OctagonX className="h-3.5 w-3.5 text-[var(--status-failed)]" />,
         confirm: { threadId, waveId: wave.waveId, seatCount: stoppable.length, label },
@@ -1738,11 +1739,12 @@ export function CommandPalette({
     const reviews: Array<QuickActionEntry> = [];
     for (const wave of activeWaves.slice(0, 3)) {
       const label = deriveWaveDisplayLabel(wave);
+      const original = deriveWaveDisplayLabel(wave, undefined, sourceText);
       reviews.push({
         kind: "action",
         id: `wave-review:${wave.waveId}`,
         label: t("Draft review · {wave}", { wave: label }),
-        sourceLabel: `Draft review · ${label}`,
+        sourceLabel: `Draft review · ${original}`,
         keywords: "draft review synthesize digest compare wave",
         icon: <Waves className={ICON_CLASS} />,
         run: () => {
@@ -1751,7 +1753,7 @@ export function CommandPalette({
             ...current,
             text: appendDraftText(
               current.text,
-              `Review wave "${label}": compare the ${wave.totalCount} seat results, flag disagreements and risks, and propose one synthesis.`,
+              `Review wave "${original}": compare the ${wave.totalCount} seat results, flag disagreements and risks, and propose one synthesis.`,
             ),
             updatedAtMs: Date.now(),
           }));
