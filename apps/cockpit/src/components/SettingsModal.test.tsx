@@ -21,6 +21,7 @@ import {
   createInitialServerConfigState,
   type ServerConfigState,
 } from "../state/serverConfigReducer.ts";
+import { clearProviderSettingsTarget, requestProviderSettings } from "./providerSettingsTarget.ts";
 import { SettingsModal } from "./SettingsModal.tsx";
 import type { CockpitRpcClient } from "../wire/rpcClient.ts";
 import {
@@ -4169,5 +4170,221 @@ describe("model refresh diagnostics", () => {
     expect(store.getState().modelRefreshErrors).toEqual({ codex: "boom", claudeAgent: "nope" });
     await store.getState().refreshProviders({ instanceId: "codex", refreshModels: true });
     expect(store.getState().modelRefreshErrors).toEqual({ claudeAgent: "nope" });
+  });
+});
+
+describe("provider settings target navigation", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+  });
+
+  afterEach(() => {
+    clearProviderSettingsTarget();
+  });
+
+  function renderConnectedModal() {
+    function Harness() {
+      const open = useCockpitStore((state) => state.settingsModalOpen);
+      const tab = useCockpitStore((state) => state.settingsModalTab);
+      const setTab = useCockpitStore((state) => state.setSettingsModalTab);
+      const close = useCockpitStore((state) => state.closeSettingsModal);
+      return <SettingsModal open={open} tab={tab} onTabChange={setTab} onClose={close} />;
+    }
+    act(() => {
+      root.render(<Harness />);
+    });
+  }
+
+  it("targets an exact instance in Connections or Limits & routing, restores focus on close, and resets intent for generic opens", () => {
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.textContent = "Inspect provider";
+    document.body.appendChild(trigger);
+    trigger.focus();
+
+    const settings = makeSettings();
+    const providers = [
+      makeSettingsProvider({ instanceId: "codex", driver: "codex", displayName: "Codex Personal" }),
+      makeSettingsProvider({
+        instanceId: "codex-work",
+        driver: "codex",
+        displayName: "Codex Work",
+      }),
+      makeSettingsProvider({
+        instanceId: "claudeAgent",
+        driver: "claudeAgent",
+        displayName: "Claude",
+      }),
+    ];
+    useCockpitStore.setState({
+      settings,
+      providers,
+      settingsModalOpen: false,
+      settingsModalTab: "general",
+      getQuotaPools: vi.fn().mockResolvedValue([]),
+    });
+
+    try {
+      renderConnectedModal();
+
+      // Target the second Codex instance specifically -> focuses codex-work, not codex.
+      act(() => {
+        requestProviderSettings("codex-work", "connections");
+      });
+      const codexCard = container.querySelector<HTMLElement>('[data-provider-card="codex"]')!;
+      const workCard = container.querySelector<HTMLElement>('[data-provider-card="codex-work"]')!;
+      expect(document.activeElement).toBe(workCard);
+      expect(workCard.dataset.targeted).toBe("true");
+      expect(workCard.dataset.providerInstance).toBe("codex-work");
+      expect(codexCard.dataset.targeted).toBeUndefined();
+      expect(codexCard.textContent).toContain("codex");
+      expect(workCard.textContent).toContain("codex-work");
+
+      // While already open on Providers, jump directly to Limits & routing.
+      act(() => {
+        requestProviderSettings("claudeAgent", "limits");
+      });
+      const limitsPanel = container.querySelector<HTMLElement>("#settings-section-limits")!;
+      const limitsFocus = container.querySelector<HTMLElement>(
+        '[data-limits-focus-target="true"]',
+      )!;
+      expect(limitsPanel.hidden).toBe(false);
+      expect(document.activeElement).toBe(limitsFocus);
+      expect(limitsFocus.dataset.targetedInstance).toBe("claudeAgent");
+
+      // Closing restores focus to the triggering button and resets intent.
+      act(() => {
+        useCockpitStore.getState().closeSettingsModal();
+      });
+      expect(document.activeElement).toBe(trigger);
+
+      // Subsequent generic open lands on Connections with no stale card highlight.
+      act(() => {
+        useCockpitStore.getState().openSettingsModal("providers");
+      });
+      expect(container.querySelector<HTMLElement>("#settings-section-connections")!.hidden).toBe(
+        false,
+      );
+      expect(container.querySelector('[data-targeted="true"]')).toBeNull();
+    } finally {
+      trigger.remove();
+    }
+  });
+
+  it("preserves unsaved edits across Connections/Limits navigation and multiple instances sharing a driver", async () => {
+    const settings = makeSettings({
+      providerInstances: {
+        grok: {
+          driver: "grok",
+          displayName: "Grok Primary",
+          enabled: true,
+          config: { binaryPath: "/usr/bin/grok" },
+        },
+        "grok-work": {
+          driver: "grok",
+          displayName: "Grok Work",
+          enabled: true,
+          config: { binaryPath: "/opt/grok-work" },
+        },
+        deepseek: {
+          driver: "deepseek",
+          displayName: "DeepSeek Primary",
+          enabled: true,
+          config: { binaryPath: "/usr/bin/dsh" },
+        },
+        "deepseek-work": {
+          driver: "deepseek",
+          displayName: "DeepSeek Work",
+          enabled: true,
+          config: { binaryPath: "/opt/dsh-work" },
+        },
+      },
+    });
+    const providers = [
+      makeSettingsProvider({ instanceId: "grok", driver: "grok", displayName: "Grok Primary" }),
+      makeSettingsProvider({ instanceId: "grok-work", driver: "grok", displayName: "Grok Work" }),
+      makeSettingsProvider({
+        instanceId: "deepseek",
+        driver: "deepseek",
+        displayName: "DeepSeek Primary",
+      }),
+      makeSettingsProvider({
+        instanceId: "deepseek-work",
+        driver: "deepseek",
+        displayName: "DeepSeek Work",
+      }),
+    ];
+    const updateSettings = vi.fn().mockResolvedValue(settings);
+    const refreshProviders = vi.fn().mockResolvedValue(providers);
+    useCockpitStore.setState({
+      settings,
+      providers,
+      settingsModalOpen: true,
+      settingsModalTab: "providers",
+      updateSettings,
+      refreshProviders,
+      getQuotaPools: vi.fn().mockResolvedValue([]),
+    });
+
+    renderConnectedModal();
+
+    const grokCard = container.querySelector<HTMLElement>('[data-provider-card="grok"]')!;
+    const grokWorkCard = container.querySelector<HTMLElement>('[data-provider-card="grok-work"]')!;
+    const dsCard = container.querySelector<HTMLElement>('[data-provider-card="deepseek"]')!;
+    const dsWorkCard = container.querySelector<HTMLElement>(
+      '[data-provider-card="deepseek-work"]',
+    )!;
+
+    const grokInput = grokCard.querySelector<HTMLInputElement>('input[placeholder="grok"]')!;
+    const grokWorkInput = grokWorkCard.querySelector<HTMLInputElement>(
+      'input[placeholder="grok"]',
+    )!;
+    const dsKeyInput = dsCard.querySelector<HTMLInputElement>(
+      'input[aria-label="DeepSeek API key"]',
+    )!;
+    const dsWorkKeyInput = dsWorkCard.querySelector<HTMLInputElement>(
+      'input[aria-label="DeepSeek API key"]',
+    )!;
+
+    act(() => {
+      setInputValue(grokInput, "/custom/grok-primary");
+      setInputValue(grokWorkInput, "/custom/grok-work");
+      setInputValue(dsKeyInput, "sk-primary-draft");
+      setInputValue(dsWorkKeyInput, "sk-work-draft");
+    });
+
+    // Jump to Limits & routing and back to each instance -> every unsaved edit survives.
+    act(() => {
+      requestProviderSettings("grok-work", "limits");
+    });
+    expect(container.querySelector<HTMLElement>("#settings-section-limits")!.hidden).toBe(false);
+
+    act(() => {
+      requestProviderSettings("grok", "connections");
+    });
+    expect(document.activeElement).toBe(grokCard);
+    expect(grokInput.value).toBe("/custom/grok-primary");
+    expect(grokWorkInput.value).toBe("/custom/grok-work");
+    expect(dsKeyInput.value).toBe("sk-primary-draft");
+    expect(dsWorkKeyInput.value).toBe("sk-work-draft");
+
+    // Saving grok primary writes only grok primary and leaves grok-work's unsaved edit intact.
+    await act(async () => {
+      findButtonByText(grokCard, /^Save$/)!.click();
+    });
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerInstanceMutation: expect.objectContaining({
+          instanceId: "grok",
+          instance: expect.objectContaining({ config: { binaryPath: "/custom/grok-primary" } }),
+        }),
+      }),
+    );
+    expect(grokWorkInput.value).toBe("/custom/grok-work");
+    expect(dsKeyInput.value).toBe("sk-primary-draft");
+    expect(dsWorkKeyInput.value).toBe("sk-work-draft");
   });
 });

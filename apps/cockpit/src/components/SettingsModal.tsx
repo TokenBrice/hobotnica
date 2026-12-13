@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useT } from "../i18n/index.ts";
 import { findProviderForCanonicalKey } from "../state/cockpitHelpers.ts";
@@ -14,6 +15,13 @@ import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.t
 import { errorMessageOf } from "../state/valueHelpers.ts";
 import { hudSelectOwnsEscape } from "./hudSelectModel.ts";
 import { ModalShell } from "./ModalShell.tsx";
+import {
+  clearProviderSettingsTarget,
+  consumeProviderSettingsTarget,
+  getActiveProviderSettingsTarget,
+  type ProviderSettingsTarget,
+  subscribeProviderSettingsTarget,
+} from "./providerSettingsTarget.ts";
 import { GeneralTab } from "./settings/GeneralTab.tsx";
 import { KeybindingsTab, NAV_TABS } from "./settings/KeybindingsTab.tsx";
 import { ProvidersTab } from "./settings/ProvidersTab.tsx";
@@ -65,19 +73,70 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
   const [generalSection, setGeneralSection] = useState<GeneralSectionId>(() =>
     tab === "bridge" ? "integrations" : "interface",
   );
-  const [providersSection, setProvidersSection] = useState<ProvidersSectionId>("connections");
+  const [manualProvidersSection, setManualProvidersSection] = useState<{
+    readonly section: ProvidersSectionId;
+    readonly forRequestId: number | null;
+  } | null>(null);
+  const externalProviderTarget = useSyncExternalStore(
+    subscribeProviderSettingsTarget,
+    getActiveProviderSettingsTarget,
+  );
+  const providerTarget = open && tab === "providers" ? externalProviderTarget : null;
+  const targetRequestId = providerTarget?.requestId ?? null;
+  const providersSection: ProvidersSectionId =
+    manualProvidersSection !== null && manualProvidersSection.forRequestId === targetRequestId
+      ? manualProvidersSection.section
+      : (providerTarget?.section ?? "connections");
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(open);
+  const handledTargetRef = useRef<number | null>(null);
+  const focusProviderTargetRef = useRef<((target: ProviderSettingsTarget) => void) | null>(null);
   const tabButtonRefs = useRef<Partial<Record<SettingsModalTab, HTMLButtonElement | null>>>({});
   const keepEditingRef = useRef<HTMLButtonElement | null>(null);
   const discardPromptOpen = discardPrompt !== null;
 
   useRestoreFocus(open, dialogRef);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focuses the targeted provider element after useRestoreFocus captures the trigger and clears ephemeral intent on close or tab leave
+  useEffect(() => {
+    if (!open) {
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        handledTargetRef.current = null;
+        clearProviderSettingsTarget();
+      }
+      return;
+    }
+    wasOpenRef.current = true;
+    if (tab !== "providers") {
+      handledTargetRef.current = null;
+      clearProviderSettingsTarget();
+      return;
+    }
+    if (providerTarget !== null && handledTargetRef.current !== providerTarget.requestId) {
+      handledTargetRef.current = providerTarget.requestId;
+      consumeProviderSettingsTarget();
+      focusProviderTargetRef.current?.(providerTarget);
+    }
+  }, [open, providerTarget, tab]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears the external ephemeral provider target when SettingsModal unmounts after being open
+  useEffect(
+    () => () => {
+      if (wasOpenRef.current) clearProviderSettingsTarget();
+    },
+    [],
+  );
+
   const requestClose = useCallback(() => {
     const state = useCockpitStore.getState();
-    if (state.settingsDirty || state.settingsProjectRemoval !== null) state.closeSettingsModal();
-    else onClose();
+    if (state.settingsDirty || state.settingsProjectRemoval !== null) {
+      state.closeSettingsModal();
+    } else {
+      setManualProvidersSection(null);
+      onClose();
+    }
   }, [onClose]);
 
   const requestTab = (next: SettingsModalTab) => {
@@ -98,8 +157,12 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
   const handleDiscard = () => {
     const target = discardPrompt;
     setSettingsDirty(false);
-    if (target === "close" || target === null) onClose();
-    else onTabChange(target);
+    if (target === "close" || target === null) {
+      setManualProvidersSection(null);
+      onClose();
+    } else {
+      onTabChange(target);
+    }
   };
 
   useEffect(() => {
@@ -377,7 +440,10 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
                 ? { limits: { ...failoverBadge, text: t(failoverBadge.text) } }
                 : {}),
             }}
-            onSelect={setProvidersSection}
+            onSelect={(next) => {
+              clearProviderSettingsTarget();
+              setManualProvidersSection({ section: next, forRequestId: null });
+            }}
           />
         ) : null}
         <div className="stg-headrule" aria-hidden="true" />
@@ -436,6 +502,8 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
               <ProvidersTab
                 refreshingAll={refreshingAll}
                 activeSection={providersSection}
+                target={providerTarget}
+                focusTargetRef={focusProviderTargetRef}
                 onActionError={setActionError}
               />
             ) : null}
