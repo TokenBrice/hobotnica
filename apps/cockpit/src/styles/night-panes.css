@@ -53,6 +53,10 @@
   background: var(--accent-primary);
   color: var(--accent-primary-foreground);
 }
+.night-identity > .truncate {
+  flex-shrink: 0;
+  max-width: min(25cqi, 340px);
+}
 .night-checkout {
   display: flex;
   min-width: 0;
