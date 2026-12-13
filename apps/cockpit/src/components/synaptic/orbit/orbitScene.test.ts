@@ -23,7 +23,9 @@ import {
   type OrbitScene,
   type OrbitSceneOptions,
   buildOrbitScene,
+  orbitPaintKey,
   resolveSceneMarkId,
+  seatSelection,
   seatBudgetForPlotWidth,
   traceIds,
 } from "./orbitScene.ts";
@@ -104,23 +106,23 @@ function scene(
   });
 }
 
-/** Seat keys drawn as marks, and seat keys folded into a labeled aggregate. */
+/** Task IDs drawn as marks, and task IDs folded into a labeled aggregate. */
 function representation(built: OrbitScene, clusters: ReadonlyArray<ConstellationCluster>) {
-  const drawn = built.seats.map((mark) => mark.node.agent.key);
+  const drawn = built.seats.map((mark) => mark.node.taskId);
   const folded = [
-    ...built.threads.flatMap((thread) => thread.hiddenSeats?.seatKeys ?? []),
+    ...built.threads.flatMap((thread) => thread.hiddenSeats?.taskIds ?? []),
     ...built.threadAggregates.flatMap((aggregate) =>
       clusters
         .flatMap((cluster) => cluster.agents)
         .filter((node) => aggregate.threadIds.includes(node.owningThreadId))
-        .map((node) => node.agent.key),
+        .map((node) => node.taskId),
     ),
   ];
   return { drawn, folded, all: [...drawn, ...folded] };
 }
 
 function expectEverySeatOnce(built: OrbitScene, clusters: ReadonlyArray<ConstellationCluster>) {
-  const expected = clusters.flatMap((cluster) => cluster.agents.map((node) => node.agent.key));
+  const expected = clusters.flatMap((cluster) => cluster.agents.map((node) => node.taskId));
   const { all } = representation(built, clusters);
   expect(all.toSorted()).toEqual(expected.toSorted());
   expect(new Set(all).size).toBe(all.length);
@@ -192,6 +194,34 @@ function crowd(seats: number) {
   return clustersOf(threads, telemetry);
 }
 
+/** Rewrites matching seats' agents, keeping their task identity. */
+function mapAgents(
+  clusters: ReadonlyArray<ConstellationCluster>,
+  update: (
+    agent: ConstellationCluster["agents"][number]["agent"],
+    taskId: string,
+  ) => ConstellationCluster["agents"][number]["agent"],
+): ReadonlyArray<ConstellationCluster> {
+  return clusters.map((cluster) => ({
+    ...cluster,
+    agents: cluster.agents.map((node) => ({ ...node, agent: update(node.agent, node.taskId) })),
+  }));
+}
+
+function geometry(built: OrbitScene) {
+  return {
+    projects: built.projects.map((mark) => [mark.id, mark.start, mark.end, mark.label]),
+    threads: built.threads.map((mark) => [mark.id, mark.point]),
+    aggregates: built.threadAggregates.map((mark) => [mark.id, mark.point, mark.threadIds]),
+    seats: built.seats.map((mark) => [mark.id, mark.point, mark.link]),
+    focus: built.focusOrder,
+  };
+}
+
+function paintKeyOf(built: OrbitScene) {
+  return orbitPaintKey(built, null, new Set());
+}
+
 describe("buildOrbitScene", () => {
   it("keeps five owners distinct with three seats each and the request on the fifth", () => {
     const clusters = fiveOwners();
@@ -225,7 +255,7 @@ describe("buildOrbitScene", () => {
       expect(drawnIn("proj-a")).toBeGreaterThan(0);
       expect(built.totals.seats).toBe(44);
       const aggregate = built.threads.find((thread) => thread.threadId === "a-run")?.hiddenSeats;
-      expect(aggregate?.seatKeys.length).toBe(40 - drawnIn("proj-a"));
+      expect(aggregate?.taskIds.length).toBe(40 - drawnIn("proj-a"));
     }
   });
 
@@ -301,20 +331,160 @@ describe("buildOrbitScene", () => {
 
   it("reserves the selected seat even when the budget is spent elsewhere", () => {
     const clusters = fortyFour(10);
-    const selection = { kind: "seat", threadId: "a-run", seatKey: "a-39" } as const;
+    const selection = { kind: "seat", threadId: "a-run", taskId: "a-run/a-39" } as const;
     const built = scene(clusters, { seatBudget: 6, selection });
     expect(built.seats.some((mark) => mark.node.agent.key === "a-39")).toBe(true);
-    expect(resolveSceneMarkId(built, selection)).toBe("seat:a-run:a-39");
+    expect(resolveSceneMarkId(built, selection)).toBe("seat:a-run/a-39");
     expectEverySeatOnce(built, clusters);
 
     // An unselected hidden seat resolves to the aggregate that counts it, never another seat.
     const elsewhere = scene(clusters, { seatBudget: 6 });
-    const hiddenKey = elsewhere.threads.find((thread) => thread.threadId === "a-run")?.hiddenSeats
-      ?.seatKeys[0];
-    expect(hiddenKey).toBeDefined();
+    const hiddenTask = elsewhere.threads.find((thread) => thread.threadId === "a-run")?.hiddenSeats
+      ?.taskIds[0];
+    expect(hiddenTask).toBeDefined();
     expect(
-      resolveSceneMarkId(elsewhere, { kind: "seat", threadId: "a-run", seatKey: hiddenKey! }),
+      resolveSceneMarkId(elsewhere, { kind: "seat", threadId: "a-run", taskId: hiddenTask! }),
     ).toBe("seats:a-run");
+  });
+
+  it("keeps two projects' seats apart when their runtime keys collide", () => {
+    const threads = [running("a-run", "proj-a"), running("b-run", "proj-b")];
+    const clusters = mapAgents(
+      withFailed(
+        clustersOf(threads, [seat("a-s", "a-run"), seat("b-s", "b-run")]),
+        new Set(["b-s"]),
+      ),
+      (agent) => ({ ...agent, key: "shared-key" }),
+    );
+    for (const seatBudget of [24, 1]) {
+      const built = scene(clusters, { seatBudget });
+      expectEverySeatOnce(built, clusters);
+      expectOwnedLinks(built);
+      expect(built.totals.seats).toBe(2);
+      expect(built.totals.seatCounts).toEqual({ failed: 1, attention: 0, active: 1, quiet: 0 });
+      const severityOf = (projectId: string) =>
+        built.projects.find((mark) => mark.projectId === projectId)?.severity;
+      expect(severityOf("proj-a")).toBe("active");
+      expect(severityOf("proj-b")).toBe("failed");
+    }
+    const both = scene(clusters);
+    expect(both.seats.map((mark) => mark.id).toSorted()).toEqual([
+      "seat:a-run/a-s",
+      "seat:b-run/b-s",
+    ]);
+    const selection = { kind: "seat", threadId: "b-run", taskId: "b-run/b-s" } as const;
+    expect(resolveSceneMarkId(both, selection)).toBe("seat:b-run/b-s");
+    expect([...traceIds(both, "seat:b-run/b-s")].toSorted()).toEqual([
+      "project:proj-b",
+      "seat:b-run/b-s",
+      "thread:b-run",
+    ]);
+  });
+
+  it("keeps a selected seat, its mark and its paint when its runtime key is refreshed", () => {
+    const clusters = fortyFour();
+    const target = clusters
+      .flatMap((cluster) => cluster.agents)
+      .find((node) => node.agent.subagentId === "a-39")!;
+    const selection = seatSelection(target);
+    const before = scene(clusters, { seatBudget: 6, selection });
+    const refreshed = mapAgents(clusters, (agent) => ({ ...agent, key: `${agent.key}#runtime-2` }));
+    const after = scene(refreshed, { seatBudget: 6, selection });
+    expect(resolveSceneMarkId(after, selection)).toBe("seat:a-run/a-39");
+    expect(resolveSceneMarkId(after, selection)).toBe(resolveSceneMarkId(before, selection));
+    expect(after.seats.find((mark) => mark.id === "seat:a-run/a-39")?.node.agent.key).toBe(
+      "a-39#runtime-2",
+    );
+    expect(geometry(after)).toEqual(geometry(before));
+    expect(paintKeyOf(after)).toBe(paintKeyOf(before));
+    expectEverySeatOnce(after, refreshed);
+  });
+
+  it("represents 100 unevenly spread seats once each with every project still drawn", () => {
+    const threads = [
+      running("a-1", "proj-a"),
+      running("a-2", "proj-a"),
+      running("a-3", "proj-a"),
+      running("b-1", "proj-b"),
+      running("c-1", "proj-c"),
+    ];
+    const owners = (index: number) =>
+      index < 90 ? threads[index % 3]!.id : index < 97 ? "b-1" : "c-1";
+    const telemetry = Array.from({ length: 100 }, (_, index) =>
+      seat(`u-${String(index).padStart(3, "0")}`, owners(index)),
+    );
+    const clusters = clustersOf(threads, telemetry);
+    expect(clusters.flatMap((cluster) => cluster.agents)).toHaveLength(100);
+    // The crowded sector caps at its slot capacity; the small projects are never starved.
+    for (const [seatBudget, drawn] of [
+      [24, [8, 7, 3]],
+      [12, [5, 4, 3]],
+      [6, [2, 2, 2]],
+    ] as const) {
+      const built = scene(clusters, { seatBudget });
+      expectEverySeatOnce(built, clusters);
+      expectOwnedLinks(built);
+      const perProject = ["proj-a", "proj-b", "proj-c"].map(
+        (projectId) => built.seats.filter((mark) => mark.projectId === projectId).length,
+      );
+      expect(perProject).toEqual(drawn);
+      expect(built.totals.aggregatedSeats).toBe(100 - built.seats.length);
+    }
+  });
+
+  it("draws a selected seat's owner even when its thread would be folded", () => {
+    const threads = Array.from({ length: 30 }, (_, index) =>
+      running(`t-${String(index).padStart(2, "0")}`, "proj-a"),
+    );
+    const clusters = clustersOf(
+      threads,
+      threads.map((thread) => seat(`${thread.id}-seat`, thread.id)),
+    );
+    const unselected = scene(clusters);
+    const folded = unselected.threadAggregates[0]!.threadIds.at(-1)!;
+    const target = clusters[0]!.agents.find((node) => node.owningThreadId === folded)!;
+    const selection = seatSelection(target);
+    const built = scene(clusters, { selection });
+    const mark = built.seats.find((entry) => entry.node.taskId === target.taskId);
+    expect(mark?.threadId).toBe(folded);
+    expect(built.threads.some((thread) => thread.threadId === folded)).toBe(true);
+    expect(resolveSceneMarkId(built, selection)).toBe(mark?.id);
+    expect(traceIds(built, mark!.id).has(`thread:${folded}`)).toBe(true);
+    expectEverySeatOnce(built, clusters);
+    expectOwnedLinks(built);
+  });
+
+  it("holds hit geometry and paint across activity-only updates", () => {
+    const threads = Array.from({ length: 30 }, (_, index) =>
+      running(`t-${String(index).padStart(2, "0")}`, "proj-a"),
+    );
+    const clusters = clustersOf(
+      threads,
+      threads.map((thread) => seat(`${thread.id}-seat`, thread.id)),
+    );
+    const before = scene(clusters);
+    // Labels, tokens and the working-or-idle split are activity, not structure.
+    const ticked = mapAgents(clusters, (agent, taskId) => ({
+      ...agent,
+      currentActivityLabel: `Reading ${taskId}`,
+      activeToolName: "read",
+      ...(taskId.endsWith("t-29-seat") ? {} : { phase: "interrupted" as const }),
+    }));
+    const after = scene(ticked);
+    expect(after.seats.some((mark) => mark.state === "idle")).toBe(true);
+    expect(geometry(after)).toEqual(geometry(before));
+    expect(after.threadAggregates[0]?.threadIds).toEqual(before.threadAggregates[0]?.threadIds);
+
+    const labelsOnly = scene(
+      mapAgents(clusters, (agent) => ({
+        ...agent,
+        currentActivityLabel: "Writing",
+        title: "Renamed",
+      })),
+    );
+    expect(paintKeyOf(labelsOnly)).toBe(paintKeyOf(before));
+    // A state change that alters a drawn mark does repaint.
+    expect(paintKeyOf(after)).not.toBe(paintKeyOf(before));
   });
 
   it("folds overflow threads into a labeled aggregate instead of attaching their seats elsewhere", () => {
@@ -350,9 +520,9 @@ describe("buildOrbitScene", () => {
     const built = scene(clusters);
     expect(built.paths.map((mark) => mark.id)).toEqual(["path:a-1:src/app.ts"]);
     const pathLinks = built.links.filter((link) => link.kind === "path");
-    expect(pathLinks.map((link) => link.from).toSorted()).toEqual(["seat:a-1:s-1", "seat:a-1:s-2"]);
+    expect(pathLinks.map((link) => link.from).toSorted()).toEqual(["seat:a-1/s-1", "seat:a-1/s-2"]);
     expect(pathLinks.every((link) => link.to === "path:a-1:src/app.ts")).toBe(true);
-    expect(traceIds(built, "path:a-1:src/app.ts").has("seat:a-2:s-3")).toBe(false);
+    expect(traceIds(built, "path:a-1:src/app.ts").has("seat:a-2/s-3")).toBe(false);
   });
 
   it("lays project labels out in side gutters without overlap", () => {
@@ -399,8 +569,8 @@ describe("buildOrbitScene", () => {
 
   it("traces a seat back through its thread to its project", () => {
     const built = scene(fiveOwners());
-    const trace = traceIds(built, "seat:t5:t5-s3");
-    expect([...trace].toSorted()).toEqual(["project:proj-a", "seat:t5:t5-s3", "thread:t5"]);
+    const trace = traceIds(built, "seat:t5/t5-s3");
+    expect([...trace].toSorted()).toEqual(["project:proj-a", "seat:t5/t5-s3", "thread:t5"]);
   });
 });
 

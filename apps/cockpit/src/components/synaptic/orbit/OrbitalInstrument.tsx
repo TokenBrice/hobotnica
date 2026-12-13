@@ -35,6 +35,7 @@ import {
   SEAT_STATE_LABEL,
   buildOrbitScene,
   curvePath,
+  orbitPaintKey,
   planeOffset,
   polylinePath,
   resolveSceneMarkId,
@@ -329,6 +330,10 @@ export function OrbitalInstrument({
     selectedSegments.find((segment) => segment.kind === "fiber") ??
     selectedSegments.find((segment) => segment.kind === "link") ??
     null;
+  // Telemetry ticks rebuild the scene; the canvas only repaints when a painted mark changes.
+  const paintKey = orbitPaintKey(scene, selectedId, trace);
+  const [painted, setPainted] = useState({ key: paintKey, scene, selectedId, trace });
+  if (painted.key !== paintKey) setPainted({ key: paintKey, scene, selectedId, trace });
   const bracket = markCenter(scene, selectedId);
   const order = scene.focusOrder;
   const rovingId =
@@ -370,22 +375,17 @@ export function OrbitalInstrument({
         live.width = width;
         live.height = height;
       }
-      paintOrbitLive(liveCtx, scene, { variant, palette, pixelScale, rich, selectedId, trace });
+      paintOrbitLive(liveCtx, painted.scene, {
+        variant,
+        palette,
+        pixelScale,
+        rich,
+        selectedId: painted.selectedId,
+        trace: painted.trace,
+      });
     });
     return () => cancelAnimationFrame(frame);
-  }, [
-    material,
-    measured,
-    visible,
-    plotWidth,
-    plotHeight,
-    variant,
-    rich,
-    scene,
-    selectedId,
-    trace,
-    themeKey,
-  ]);
+  }, [material, measured, visible, plotWidth, plotHeight, variant, rich, painted, themeKey]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- drops to the flat SVG tier when WebKit discards the canvas context
   useEffect(() => {
@@ -686,9 +686,9 @@ export function OrbitalInstrument({
                     className="syn-orbit-badge"
                     data-kind="seats"
                     data-severity={thread.hiddenSeats.severity}
-                    aria-label={`${countWord(thread.hiddenSeats.seatKeys.length, "more seat")} in ${thread.node.thread.title}${thread.hiddenSeats.counts.attention > 0 ? `, ${thread.hiddenSeats.counts.attention} needs you` : ""}${thread.hiddenSeats.counts.failed > 0 ? `, ${thread.hiddenSeats.counts.failed} failed` : ""}`}
+                    aria-label={`${countWord(thread.hiddenSeats.taskIds.length, "more seat")} in ${thread.node.thread.title}${thread.hiddenSeats.counts.attention > 0 ? `, ${thread.hiddenSeats.counts.attention} needs you` : ""}${thread.hiddenSeats.counts.failed > 0 ? `, ${thread.hiddenSeats.counts.failed} failed` : ""}`}
                   >
-                    +{thread.hiddenSeats.seatKeys.length}
+                    +{thread.hiddenSeats.taskIds.length}
                   </button>
                 ) : null}
               </span>
@@ -725,7 +725,7 @@ export function OrbitalInstrument({
                 className="syn-orbit-hit"
                 data-kind="path"
                 style={pct(path.point)}
-                aria-label={`Shared edit path ${path.collision.path}, ${countWord(path.collision.seatKeys.length, "editor")}`}
+                aria-label={`Shared edit path ${path.collision.path}, ${countWord(path.collision.taskIds.length, "editor")}`}
                 title={`Shared edit path · ${path.collision.path}`}
               />
             ))}

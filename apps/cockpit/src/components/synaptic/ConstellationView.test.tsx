@@ -25,6 +25,7 @@ import {
   makeProject,
   makeProvider,
   makeTelemetryEntry,
+  makeThreadShell,
   refsResult,
   setNativeValue,
   useCockpitTestRoot,
@@ -721,18 +722,18 @@ describe("ConstellationView", () => {
     const spies = spyStore();
     render();
 
-    act(() => mark("seat:alpha-run:seat-codex").click());
+    act(() => mark("seat:alpha-run/seat-codex").click());
     expect(spies.selectThread).not.toHaveBeenCalled();
     expect(spies.inspectSubagent).not.toHaveBeenCalled();
     expect(spies.setActiveLens).not.toHaveBeenCalled();
-    expect(mark("seat:alpha-run:seat-codex").getAttribute("aria-pressed")).toBe("true");
+    expect(mark("seat:alpha-run/seat-codex").getAttribute("aria-pressed")).toBe("true");
     // The trace lights the seat's owner and project, nothing else.
     expect(mark("thread:alpha-run").dataset.traced).toBe("true");
     expect(mark("project:proj-a").dataset.traced).toBe("true");
     expect(mark("thread:beta-ask").dataset.traced).not.toBe("true");
 
     const detail = inspector();
-    expect(detail.dataset.selection).toBe("seat:alpha-run:seat-codex");
+    expect(detail.dataset.selection).toBe("seat:alpha-run/seat-codex");
     expect(detail.textContent).toContain("Ship the alpha mission");
     expect(detail.textContent).toContain("/wt/seat-codex");
     expect(detail.textContent).toContain("No recorded activity samples.");
@@ -751,6 +752,61 @@ describe("ConstellationView", () => {
       container.querySelector<HTMLButtonElement>('[data-slot="constellation-crest"]')!.click(),
     );
     expect(inspector().dataset.selection).toBe("overview");
+  });
+
+  it("routes a nested seat's pin and owner to its delegate and survives a refreshed key", () => {
+    const delegate = makeThreadShell("alpha-delegate", {
+      projectId: "proj-a",
+      title: "Alpha delegate",
+      lineage: {
+        parentThreadId: "alpha-run",
+        relationshipToParent: "subagent",
+        rootThreadId: "alpha-run",
+      },
+    });
+    const nested = (childThreadId: string | null) =>
+      makeTelemetryEntry({
+        key: "nested-1",
+        subagentId: "nested-1",
+        owningThreadId: "alpha-delegate",
+        childThreadId,
+        title: "Nested reviewer",
+      });
+    seed({ threads: [alphaRun, delegate, betaAsk], telemetry: [seatClaude, nested(null)] });
+    const spies = spyStore();
+    const onOpenBeside = vi.fn();
+    render(vi.fn(), { onOpenBeside });
+
+    act(() => mark("seat:alpha-run/nested-1").click());
+    let detail = inspector();
+    expect(detail.dataset.selection).toBe("seat:alpha-run/nested-1");
+    expect(detail.querySelector('[data-slot="constellation-seat-owner"]')?.textContent).toContain(
+      "Alpha delegate",
+    );
+    act(() => exactButton(detail, "Pin for Compare")!.click());
+    expect(spies.togglePinForCompare).toHaveBeenLastCalledWith("alpha-delegate", "nested-1");
+    act(() => exactButton(detail, "Open owner")!.click());
+    expect(spies.selectThread).toHaveBeenLastCalledWith("alpha-delegate");
+    act(() => exactButton(detail, "Open owner beside")!.click());
+    expect(onOpenBeside).toHaveBeenLastCalledWith("alpha-delegate");
+    act(() => exactButton(detail, "Inspect")!.click());
+    expect(spies.selectThread).toHaveBeenLastCalledWith("alpha-run");
+    expect(spies.inspectSubagent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key: "nested-1", owningThreadId: "alpha-delegate" }),
+    );
+
+    // Its child thread lands, so the runtime key becomes that thread; the task is unchanged.
+    act(() =>
+      seed({
+        threads: [alphaRun, delegate, betaAsk],
+        telemetry: [seatClaude, nested("nested-child")],
+      }),
+    );
+    detail = inspector();
+    expect(detail.dataset.selection).toBe("seat:alpha-run/nested-1");
+    expect(mark("seat:alpha-run/nested-1").getAttribute("aria-pressed")).toBe("true");
+    act(() => exactButton(detail, "Pin for Compare")!.click());
+    expect(spies.togglePinForCompare).toHaveBeenLastCalledWith("alpha-delegate", "nested-child");
   });
 
   it("opens, opens beside and follows a provider only from explicit actions", () => {
@@ -823,7 +879,7 @@ describe("ConstellationView", () => {
 
     act(() => mark("thread:alpha-run").focus());
     press("ArrowDown");
-    expect(active()).toMatch(/^(seat|path):alpha-run:/u);
+    expect(active()).toMatch(/^(seat:alpha-run\/|path:alpha-run:)/u);
     press("ArrowUp");
     expect(active()).toBe("thread:alpha-run");
     press("End");
@@ -845,8 +901,8 @@ describe("ConstellationView", () => {
       "project:proj-a",
       "thread:alpha-side",
       "thread:alpha-run",
-      "seat:alpha-run:seat-claude",
-      "seat:alpha-run:seat-codex",
+      "seat:alpha-run/seat-claude",
+      "seat:alpha-run/seat-codex",
       "path:alpha-run:src/app.ts",
       "project:proj-b",
       "thread:beta-ask",
@@ -856,14 +912,14 @@ describe("ConstellationView", () => {
       'input[aria-label="Search the constellation index"]',
     )!;
     act(() => setNativeValue(search, "codex"));
-    expect(rows()).toEqual(["project:proj-a", "thread:alpha-run", "seat:alpha-run:seat-codex"]);
+    expect(rows()).toEqual(["project:proj-a", "thread:alpha-run", "seat:alpha-run/seat-codex"]);
 
     const row = index.querySelector<HTMLButtonElement>(
-      '[data-index-id="seat:alpha-run:seat-codex"]',
+      '[data-index-id="seat:alpha-run/seat-codex"]',
     )!;
     act(() => row.click());
     expect(row.getAttribute("aria-current")).toBe("true");
-    expect(inspector().dataset.selection).toBe("seat:alpha-run:seat-codex");
+    expect(inspector().dataset.selection).toBe("seat:alpha-run/seat-codex");
   });
 
   it("reviews a four-seat completed wave in a 44-seat thread and returns to live", () => {
@@ -910,10 +966,10 @@ describe("ConstellationView", () => {
         (seat) => seat.dataset.orbitId,
       );
     expect(seatMarks()).toEqual([
-      "seat:alpha-run:done-0",
-      "seat:alpha-run:done-1",
-      "seat:alpha-run:done-2",
-      "seat:alpha-run:done-3",
+      "seat:alpha-run/done-0",
+      "seat:alpha-run/done-1",
+      "seat:alpha-run/done-2",
+      "seat:alpha-run/done-3",
     ]);
     expect(container.querySelector('[data-kind="seat"][data-state="done"]')).not.toBeNull();
     expect(metric("Active seats")).toBe("40");
@@ -926,15 +982,15 @@ describe("ConstellationView", () => {
         .click(),
     );
     expect(container.querySelector('[data-slot="constellation-review"]')).toBeNull();
-    expect(seatMarks().some((id) => id?.startsWith("seat:alpha-run:live-"))).toBe(true);
-    expect(seatMarks().some((id) => id?.startsWith("seat:alpha-run:done-"))).toBe(false);
+    expect(seatMarks().some((id) => id?.startsWith("seat:alpha-run/live-"))).toBe(true);
+    expect(seatMarks().some((id) => id?.startsWith("seat:alpha-run/done-"))).toBe(false);
     expect(metric("Active seats")).toBe("40");
     // The map draws a budget of marks; the legend accounts for the rest.
     const overflow = container.querySelector<HTMLElement>("[data-orbit-overflow]")!;
     expect(overflow.textContent).toContain(`${seatMarks().length} of 40 seats drawn`);
     // The index still reaches every live seat.
     chooseMode("INDEX");
-    expect(container.querySelectorAll('[data-index-id^="seat:alpha-run:live-"]')).toHaveLength(40);
+    expect(container.querySelectorAll('[data-index-id^="seat:alpha-run/live-"]')).toHaveLength(40);
   });
 
   it("keeps five owners distinct and every seat reachable when the map aggregates", () => {
@@ -960,10 +1016,10 @@ describe("ConstellationView", () => {
     render();
 
     for (const seat of container.querySelectorAll<HTMLElement>('[data-kind="seat"]')) {
-      const [, owner, key] = seat.dataset.orbitId!.split(":");
+      const [, owner, key] = seat.dataset.orbitId!.split(/[:/]/u);
       expect(key!.startsWith(`${owner}-`)).toBe(true);
     }
-    expect(mark("seat:t5:t5-s3").dataset.state).toBe("needs_you");
+    expect(mark("seat:t5/t5-s3").dataset.state).toBe("needs_you");
     chooseMode("INDEX");
     expect(container.querySelectorAll('[data-index-id^="seat:"]')).toHaveLength(15);
   });

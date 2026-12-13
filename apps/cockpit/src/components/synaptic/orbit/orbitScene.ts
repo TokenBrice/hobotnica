@@ -191,7 +191,8 @@ function worstOf(counts: OrbitSeverityCounts, fallback: OrbitSeverity = "quiet")
 export type OrbitSelection =
   | { readonly kind: "project"; readonly projectId: string }
   | { readonly kind: "thread"; readonly threadId: string }
-  | { readonly kind: "seat"; readonly threadId: string; readonly seatKey: string }
+  /** `taskId` is the fleet task identity (root plus subagent ID), never the runtime seat key. */
+  | { readonly kind: "seat"; readonly threadId: string; readonly taskId: string }
   | { readonly kind: "path"; readonly threadId: string; readonly path: string }
   | { readonly kind: "seats"; readonly threadId: string }
   | { readonly kind: "threads"; readonly projectId: string };
@@ -203,7 +204,7 @@ export function orbitSelectionId(selection: OrbitSelection): string {
     case "thread":
       return `thread:${selection.threadId}`;
     case "seat":
-      return `seat:${selection.threadId}:${selection.seatKey}`;
+      return seatMarkId(selection.taskId);
     case "path":
       return `path:${selection.threadId}:${selection.path}`;
     case "seats":
@@ -211,6 +212,14 @@ export function orbitSelectionId(selection: OrbitSelection): string {
     case "threads":
       return `threads:${selection.projectId}`;
   }
+}
+
+export function seatMarkId(taskId: string): string {
+  return `seat:${taskId}`;
+}
+
+export function seatSelection(node: ConstellationAgentNode): OrbitSelection {
+  return { kind: "seat", threadId: node.owningThreadId, taskId: node.taskId };
 }
 
 /* Scene marks. */
@@ -237,7 +246,7 @@ export interface OrbitSeatAggregate {
   readonly selection: OrbitSelection;
   readonly threadId: string;
   readonly projectId: string;
-  readonly seatKeys: ReadonlyArray<string>;
+  readonly taskIds: ReadonlyArray<string>;
   readonly counts: OrbitSeverityCounts;
   readonly severity: OrbitSeverity;
   readonly point: OrbitPoint;
@@ -367,7 +376,7 @@ function compareIds(left: string, right: string): number {
 function seatOrder(left: ConstellationAgentNode, right: ConstellationAgentNode): number {
   return (
     compareIds(left.agent.subagentId, right.agent.subagentId) ||
-    compareIds(left.agent.key, right.agent.key)
+    compareIds(left.taskId, right.taskId)
   );
 }
 
@@ -432,24 +441,28 @@ export function buildOrbitScene(
   const { variant, selection } = options;
   const ordered = clusters.toSorted((left, right) => compareIds(left.projectId, right.projectId));
 
-  const seatSeverityByKey = new Map<string, OrbitSeverity>();
+  const seatSeverityByTask = new Map<string, OrbitSeverity>();
+  const severityOf = (node: ConstellationAgentNode) =>
+    seatSeverityByTask.get(node.taskId) ?? "quiet";
   const plans: ProjectPlan[] = ordered.map((cluster, index) => {
     const sector = sectorFor(index, ordered.length);
     const seatsByThread = new Map<string, ConstellationAgentNode[]>();
     for (const node of cluster.agents) {
-      seatSeverityByKey.set(node.agent.key, seatSeverity(classifySeat(node.agent)));
+      seatSeverityByTask.set(node.taskId, seatSeverity(classifySeat(node.agent)));
       const list = seatsByThread.get(node.owningThreadId);
       if (list === undefined) seatsByThread.set(node.owningThreadId, [node]);
       else list.push(node);
     }
     for (const list of seatsByThread.values()) list.sort(seatOrder);
 
+    // Only failures and requests outrank; working/idle churn must not reshuffle visible threads.
     const threadRank = (node: ConstellationThreadNode) => {
       const seats = seatsByThread.get(node.thread.id) ?? [];
-      return seats.reduce(
-        (worst, seat) => moreSevere(worst, seatSeverityByKey.get(seat.agent.key) ?? "quiet"),
+      const worst = seats.reduce(
+        (acc, seat) => moreSevere(acc, severityOf(seat)),
         threadSeverity(node),
       );
+      return worst === "active" ? "quiet" : worst;
     };
     const { capacity } = slotCapacity(
       sector.usable,
@@ -485,9 +498,9 @@ export function buildOrbitScene(
   const chosen = new Set<string>();
   let budget = Math.max(0, Math.floor(options.seatBudget));
   const take = (plan: ProjectPlan, node: ConstellationAgentNode, force = false) => {
-    if (chosen.has(node.agent.key)) return false;
+    if (chosen.has(node.taskId)) return false;
     if (!force && (budget <= 0 || plan.seatCapacity <= 0)) return false;
-    chosen.add(node.agent.key);
+    chosen.add(node.taskId);
     budget -= 1;
     plan.seatCapacity -= 1;
     return true;
@@ -498,7 +511,7 @@ export function buildOrbitScene(
     for (const plan of plans) {
       const seat = plan.seatsByThread
         .get(selection.threadId)
-        ?.find((node) => node.agent.key === selection.seatKey);
+        ?.find((node) => node.taskId === selection.taskId);
       if (
         seat !== undefined &&
         plan.visibleThreads.some((t) => t.thread.id === selection.threadId)
@@ -513,7 +526,7 @@ export function buildOrbitScene(
       plan,
       queues: plan.visibleThreads.map((thread) =>
         (plan.seatsByThread.get(thread.thread.id) ?? []).filter(
-          (node) => predicate(node) && !chosen.has(node.agent.key),
+          (node) => predicate(node) && !chosen.has(node.taskId),
         ),
       ),
       next: 0,
@@ -537,7 +550,7 @@ export function buildOrbitScene(
     }
   };
   roundRobin((node) => {
-    const severity = seatSeverityByKey.get(node.agent.key);
+    const severity = severityOf(node);
     return severity === "failed" || severity === "attention";
   });
   roundRobin(() => true);
@@ -593,7 +606,7 @@ export function buildOrbitScene(
         aggregatedSeats += seatNodes.length;
         const counts = countSeverities([
           ...plan.hiddenThreads.map(threadSeverity),
-          ...seatNodes.map((node) => seatSeverityByKey.get(node.agent.key) ?? "quiet"),
+          ...seatNodes.map(severityOf),
         ]);
         const id = `threads:${projectId}`;
         threadAggregates.push({
@@ -618,27 +631,25 @@ export function buildOrbitScene(
       }
       const threadId = slot.node.thread.id;
       const all = plan.seatsByThread.get(threadId) ?? [];
-      const hidden = all.filter((node) => !chosen.has(node.agent.key));
+      const hidden = all.filter((node) => !chosen.has(node.taskId));
       const id = `thread:${threadId}`;
       let hiddenSeats: OrbitSeatAggregate | null = null;
       if (hidden.length > 0) {
         aggregatedSeats += hidden.length;
-        const counts = countSeverities(
-          hidden.map((node) => seatSeverityByKey.get(node.agent.key) ?? "quiet"),
-        );
+        const counts = countSeverities(hidden.map(severityOf));
         hiddenSeats = {
           id: `seats:${threadId}`,
           selection: { kind: "seats", threadId },
           threadId,
           projectId,
-          seatKeys: hidden.map((node) => node.agent.key),
+          taskIds: hidden.map((node) => node.taskId),
           counts,
           severity: worstOf(counts),
           point,
         };
       }
       const severity = all.reduce(
-        (worst, node) => moreSevere(worst, seatSeverityByKey.get(node.agent.key) ?? "quiet"),
+        (worst, node) => moreSevere(worst, severityOf(node)),
         threadSeverity(slot.node),
       );
       threadPointById.set(threadId, { angle, point });
@@ -665,7 +676,7 @@ export function buildOrbitScene(
     });
 
     const visibleSeats = plan.visibleThreads.flatMap((thread) =>
-      (plan.seatsByThread.get(thread.thread.id) ?? []).filter((node) => chosen.has(node.agent.key)),
+      (plan.seatsByThread.get(thread.thread.id) ?? []).filter((node) => chosen.has(node.taskId)),
     );
     const seatPitch = slotCapacity(
       sector.usable,
@@ -680,7 +691,7 @@ export function buildOrbitScene(
       seatPitch,
       PREFERRED_SEAT_DEG,
     );
-    const seatIdByKey = new Map<string, string>();
+    const seatIdByTask = new Map<string, string>();
     visibleSeats.forEach((node, index) => {
       const angle = seatAngles[index] ?? sector.center;
       const owner = threadPointById.get(node.owningThreadId);
@@ -688,12 +699,12 @@ export function buildOrbitScene(
       if (owner === undefined) return;
       const point = onPlane(variant, "seat", angle);
       const state = classifySeat(node.agent);
-      const id = `seat:${node.owningThreadId}:${node.agent.key}`;
-      seatIdByKey.set(node.agent.key, id);
+      const id = seatMarkId(node.taskId);
+      seatIdByTask.set(node.taskId, id);
       const seatOffset = planeOffset(variant, "seat");
       seats.push({
         id,
-        selection: { kind: "seat", threadId: node.owningThreadId, seatKey: node.agent.key },
+        selection: seatSelection(node),
         node,
         threadId: node.owningThreadId,
         projectId,
@@ -726,8 +737,8 @@ export function buildOrbitScene(
     });
 
     for (const collision of cluster.collisions) {
-      const visibleSeatIds = collision.seatKeys
-        .map((key) => seatIdByKey.get(key))
+      const visibleSeatIds = collision.taskIds
+        .map((taskId) => seatIdByTask.get(taskId))
         .filter((id): id is string => id !== undefined);
       if (visibleSeatIds.length === 0) continue;
       const members = seats.filter((seat) => visibleSeatIds.includes(seat.id));
@@ -754,10 +765,7 @@ export function buildOrbitScene(
       }
     }
 
-    const seatSeverities = cluster.agents.map(
-      (node) => seatSeverityByKey.get(node.agent.key) ?? "quiet",
-    );
-    const seatCounts = countSeverities(seatSeverities);
+    const seatCounts = countSeverities(cluster.agents.map(severityOf));
     const projectSeverity = cluster.threads.reduce(
       (worst, node) => moreSevere(worst, threadSeverity(node)),
       worstOf(seatCounts),
@@ -782,8 +790,7 @@ export function buildOrbitScene(
   }
 
   const laidOut = layoutProjectLabels(projects, variant, options.scale, selection);
-  const allSeatSeverities = [...seatSeverityByKey.values()];
-  const seatCounts = countSeverities(allSeatSeverities);
+  const seatCounts = countSeverities([...seatSeverityByTask.values()]);
   const overall = plans.reduce(
     (worst, plan) =>
       plan.cluster.threads.reduce((acc, node) => moreSevere(acc, threadSeverity(node)), worst),
@@ -1006,7 +1013,7 @@ export function resolveSceneMarkId(
   if (exists) return id;
   if (selection.kind === "seat") {
     const owner = scene.threads.find((mark) => mark.threadId === selection.threadId);
-    if (owner?.hiddenSeats?.seatKeys.includes(selection.seatKey)) return owner.hiddenSeats.id;
+    if (owner?.hiddenSeats?.taskIds.includes(selection.taskId)) return owner.hiddenSeats.id;
   }
   if (selection.kind === "seat" || selection.kind === "thread" || selection.kind === "seats") {
     const aggregate = scene.threadAggregates.find((mark) =>
@@ -1015,4 +1022,52 @@ export function resolveSceneMarkId(
     if (aggregate !== undefined) return aggregate.id;
   }
   return null;
+}
+
+/**
+ * Everything the live canvas reads from a scene, selection and trace. Labels, counts and agent
+ * activity text are left out, so a telemetry tick that moves no mark repaints nothing.
+ */
+export function orbitPaintKey(
+  scene: OrbitScene,
+  selectedId: string | null,
+  trace: ReadonlySet<string>,
+): string {
+  const pt = (point: OrbitPoint) => `${point.x},${point.y}`;
+  const curve = (c: OrbitCurve) => `${pt(c.p0)};${pt(c.p1)};${pt(c.p2)};${pt(c.p3)}`;
+  return JSON.stringify([
+    scene.variant,
+    scene.severity,
+    selectedId,
+    [...trace].toSorted(),
+    scene.projects.map((mark) => [
+      mark.id,
+      mark.severity,
+      mark.angle,
+      mark.start,
+      mark.end,
+      pt(mark.point),
+      mark.label.shown,
+      mark.label.leader.map(pt),
+    ]),
+    scene.threads.map((mark) => [
+      mark.id,
+      mark.projectId,
+      mark.severity,
+      mark.angle,
+      pt(mark.point),
+      pt(mark.ground),
+    ]),
+    scene.threadAggregates.map((mark) => [mark.id, mark.projectId, mark.severity, pt(mark.point)]),
+    scene.seats.map((mark) => [
+      mark.id,
+      mark.projectId,
+      mark.state,
+      mark.angle,
+      pt(mark.point),
+      pt(mark.ground),
+      curve(mark.link),
+    ]),
+    scene.paths.map((mark) => [mark.id, pt(mark.point), mark.visibleSeatIds]),
+  ]);
 }

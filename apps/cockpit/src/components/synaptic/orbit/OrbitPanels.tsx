@@ -19,12 +19,15 @@ import {
   moreSevere,
   orbitSelectionId,
   seatLabel,
+  seatMarkId,
+  seatSelection,
   seatSeverity,
   type OrbitSelection,
   type OrbitSeverity,
 } from "./orbitScene.ts";
 
 const EMPTY_TAPE: ReadonlyArray<never> = [];
+const EMPTY_KEYS: ReadonlyArray<string> = [];
 
 function countWord(count: number, singular: string, plural = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : plural}`;
@@ -44,6 +47,16 @@ function threadSeverity(node: ConstellationThreadNode): OrbitSeverity {
 
 function compareText(left: string, right: string): number {
   return left.localeCompare(right) || (left < right ? -1 : left > right ? 1 : 0);
+}
+
+function seatsOfThread(cluster: ConstellationCluster, threadId: string) {
+  return cluster.agents
+    .filter((node) => node.owningThreadId === threadId)
+    .toSorted(
+      (left, right) =>
+        compareText(left.agent.subagentId, right.agent.subagentId) ||
+        compareText(left.taskId, right.taskId),
+    );
 }
 
 /* Index: every project, thread, seat and shared path in the current data, searchable. */
@@ -93,9 +106,7 @@ function buildIndexRows(clusters: ReadonlyArray<ConstellationCluster>): Readonly
     );
     for (const thread of threads) {
       const threadId = `thread:${thread.thread.id}`;
-      const seats = cluster.agents
-        .filter((node) => node.owningThreadId === thread.thread.id)
-        .toSorted((left, right) => compareText(left.agent.subagentId, right.agent.subagentId));
+      const seats = seatsOfThread(cluster, thread.thread.id);
       rows.push({
         id: threadId,
         selection: { kind: "thread", threadId: thread.thread.id },
@@ -113,8 +124,8 @@ function buildIndexRows(clusters: ReadonlyArray<ConstellationCluster>): Readonly
           seat.agent.providerInstanceId,
         );
         rows.push({
-          id: `seat:${seat.owningThreadId}:${seat.agent.key}`,
-          selection: { kind: "seat", threadId: seat.owningThreadId, seatKey: seat.agent.key },
+          id: seatMarkId(seat.taskId),
+          selection: seatSelection(seat),
           level: 2,
           title: seatLabel(seat),
           meta: `${SEAT_STATE_LABEL[state]} · ${identity.label}`,
@@ -131,7 +142,7 @@ function buildIndexRows(clusters: ReadonlyArray<ConstellationCluster>): Readonly
           selection: { kind: "path", threadId: collision.threadId, path: collision.path },
           level: 2,
           title: collision.path,
-          meta: `Shared edit path · ${countWord(collision.seatKeys.length, "editor")}`,
+          meta: `Shared edit path · ${countWord(collision.taskIds.length, "editor")}`,
           severity: "attention",
           search: collision.path.toLowerCase(),
           ancestors: [projectId, threadId],
@@ -254,7 +265,8 @@ export function OrbitIndex({ clusters, selection, onSelect, variant, partial }: 
   );
 }
 
-/* Inspector: what the selection is, and the explicit actions it enables. */
+/* Inspector: what the selection is, and the explicit actions it enables. Seats are found by task
+ * identity; runtime keys and the reporting thread are used only for the store calls that need them. */
 
 function inspectSeat(node: ConstellationAgentNode): void {
   const store = useCockpitStore.getState();
@@ -431,14 +443,12 @@ function SeatList({
       {seats.map((seat, index) => {
         const state = classifySeat(seat.agent);
         return (
-          <li key={seat.agent.key}>
+          <li key={seat.taskId}>
             <button
               type="button"
               className="syn-orbit-seat-row"
               data-state={state}
-              onClick={() =>
-                onSelect({ kind: "seat", threadId: seat.owningThreadId, seatKey: seat.agent.key })
-              }
+              onClick={() => onSelect(seatSelection(seat))}
             >
               <small>{String(index + 1).padStart(2, "0")}</small>
               <span>{seatLabel(seat)}</span>
@@ -467,12 +477,18 @@ function SeatDetail({
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
   const { agent } = seat;
+  // A nested delegate's seat belongs to the thread that reported it, not the listed root.
+  const ownerThreadId = agent.owningThreadId;
+  const nested = ownerThreadId !== seat.owningThreadId;
   const childShell = useCockpitStore((state) =>
     agent.childThreadId === null ? null : (state.shell.threadsById[agent.childThreadId] ?? null),
   );
+  const ownerTitle = useCockpitStore((state) =>
+    nested ? (state.shell.threadsById[ownerThreadId]?.title ?? null) : null,
+  );
   const tape = useCockpitStore((state) => state.neuralTapeBySeatKey[agent.key] ?? EMPTY_TAPE);
   const pinned = useCockpitStore((state) =>
-    (state.pinnedCompareKeysByThreadId[seat.owningThreadId] ?? []).includes(agent.key),
+    (state.pinnedCompareKeysByThreadId[ownerThreadId] ?? EMPTY_KEYS).includes(agent.key),
   );
   const status = describeAgentStatus(agent, childShell);
   const state = classifySeat(agent);
@@ -489,6 +505,15 @@ function SeatDetail({
         {status.detail && status.detail !== SEAT_STATE_LABEL[state] ? ` · ${status.detail}` : ""}
       </p>
       <dl className="syn-orbit-facts">
+        {nested ? (
+          <>
+            <dt>Owner</dt>
+            <dd data-slot="constellation-seat-owner">
+              {ownerTitle ?? "Delegate thread"} · nested delegate
+              {seat.depth > 1 ? `, ${seat.depth} levels deep` : ""}
+            </dd>
+          </>
+        ) : null}
         <dt>Provider</dt>
         <dd>
           <ProviderMark
@@ -550,16 +575,14 @@ function SeatDetail({
           type="button"
           className="syn-orbit-action"
           aria-pressed={pinned}
-          onClick={() =>
-            useCockpitStore.getState().togglePinForCompare(seat.owningThreadId, agent.key)
-          }
+          onClick={() => useCockpitStore.getState().togglePinForCompare(ownerThreadId, agent.key)}
         >
           {pinned ? "Pinned for Compare" : "Pin for Compare"}
         </button>
         <button
           type="button"
           className="syn-orbit-action"
-          onClick={() => useCockpitStore.getState().selectThread(seat.owningThreadId)}
+          onClick={() => useCockpitStore.getState().selectThread(ownerThreadId)}
         >
           Open owner
         </button>
@@ -567,7 +590,7 @@ function SeatDetail({
           <button
             type="button"
             className="syn-orbit-action"
-            onClick={() => onOpenBeside(seat.owningThreadId)}
+            onClick={() => onOpenBeside(ownerThreadId)}
           >
             Open owner beside
           </button>
@@ -586,8 +609,8 @@ function PathDetail({
   readonly cluster: ConstellationCluster;
   readonly onSelect: (selection: OrbitSelection) => void;
 }) {
-  const editors = collision.seatKeys
-    .map((key) => cluster.agents.find((node) => node.agent.key === key))
+  const editors = collision.taskIds
+    .map((taskId) => cluster.agents.find((node) => node.taskId === taskId))
     .filter((node): node is ConstellationAgentNode => node !== undefined);
   const relation = relationOfDirectories(editors.map((node) => node.cwd));
   return (
@@ -611,13 +634,11 @@ function PathDetail({
             ),
           ];
           return (
-            <li key={node.agent.key}>
+            <li key={node.taskId}>
               <button
                 type="button"
                 className="syn-orbit-seat-row"
-                onClick={() =>
-                  onSelect({ kind: "seat", threadId: node.owningThreadId, seatKey: node.agent.key })
-                }
+                onClick={() => onSelect(seatSelection(node))}
               >
                 <span>{seatLabel(node)}</span>
                 <span className="syn-orbit-seat-state">
@@ -734,11 +755,9 @@ function InspectorBody({
   const found = findThread(clusters, selection.threadId);
   if (found === null) return <MissingSelection onClear={() => onSelect(null)} />;
   const { cluster, thread } = found;
-  const threadSeats = cluster.agents
-    .filter((node) => node.owningThreadId === thread.thread.id)
-    .toSorted((left, right) => compareText(left.agent.subagentId, right.agent.subagentId));
+  const threadSeats = seatsOfThread(cluster, thread.thread.id);
   if (selection.kind === "seat") {
-    const seat = threadSeats.find((node) => node.agent.key === selection.seatKey);
+    const seat = threadSeats.find((node) => node.taskId === selection.taskId);
     if (seat === undefined) return <MissingSelection onClear={() => onSelect(null)} />;
     const attention = attentionFor(
       attentionRows,
