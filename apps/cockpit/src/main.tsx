@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot, type RootOptions } from "react-dom/client";
 
+import { restoreLanguage } from "./i18n/index.ts";
 import { App } from "./App.tsx";
 import { PanelErrorBoundary, PanelErrorReloadContext } from "./components/PanelErrorBoundary.tsx";
 import { installChunkReloadGuard } from "./state/chunkReloadGuard.ts";
@@ -61,8 +62,9 @@ const mount = () =>
     </StrictMode>,
   );
 
-// Obsidian's palette is a lazy stylesheet; hold the first render until it lands so boot never
-// flashes Nightrunner. A top-level await here would split the entry chunk.
-if (document.documentElement.dataset.theme === "obsidian")
-  void loadObsidianStylesheet().then(mount);
+// Hold the initial paint for lazy display preferences. A missing translation chunk must not block boot.
+const language = restoreLanguage();
+const theme =
+  document.documentElement.dataset.theme === "obsidian" ? loadObsidianStylesheet() : undefined;
+if (theme || language) void Promise.allSettled([theme, language]).then(mount);
 else mount();
