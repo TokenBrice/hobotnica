@@ -55,6 +55,7 @@ import {
 } from "../state/fleetReducer.ts";
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { selectStickyTodoPlan } from "../state/threadSync.ts";
+import { toScrollAnchor } from "../state/passageAnchor.ts";
 import {
   useFollowBottom,
   type PersistedScrollPosition,
@@ -1152,7 +1153,16 @@ function readThreadScrollPosition(threadId: string): PersistedScrollPosition | n
 }
 
 function persistThreadScrollPosition(threadId: string, position: PersistedScrollPosition): void {
-  useCockpitStore.getState().setThreadScrollPosition(threadId, position);
+  useCockpitStore.getState().setThreadScrollPosition(
+    threadId,
+    position.anchor === undefined
+      ? { scrollTop: position.scrollTop, followBottom: position.followBottom }
+      : {
+          scrollTop: position.scrollTop,
+          followBottom: position.followBottom,
+          anchor: toScrollAnchor(position.anchor),
+        },
+  );
 }
 
 function consumeTimelineRestore(restore: AttentionScrollRestore): void {

@@ -36,6 +36,89 @@ const LOOSE_LIST_CHILD_SELECTOR = "p, pre, [data-code-block]";
 const EXPLICIT_CODE_LINE_SELECTOR = "[data-code-line], [data-line], .line, .code-line";
 const FINGERPRINT_MAX_LEN = 48;
 const TRAILING_BLOCK_SNAP_PX = 64;
+const MAX_OBSERVED_SUBTREES = 16;
+
+interface CachedAnchorLayout {
+  readonly width: number;
+  readonly itemH: number;
+  readonly blockEl: Element | null;
+  readonly blockH: number;
+  readonly blockOffsetInItem: number;
+  readonly targetItemTopOffset: number;
+}
+
+interface CodeBlockCacheData {
+  readonly explicitLines: Element[];
+  readonly contentEl: Element | null;
+  lines: string[] | null | undefined;
+  linePositions: Array<TextLinePosition | null> | null;
+}
+
+interface SubtreeCacheEntry {
+  readonly observer: MutationObserver;
+  dirty: boolean;
+  blocks: Element[] | null;
+  blockFingerprints: WeakMap<Element, string | undefined>;
+  codeData: CodeBlockCacheData | null;
+  layouts: WeakMap<PassageAnchor, CachedAnchorLayout>;
+}
+
+const subtreeCaches = new Map<Element, SubtreeCacheEntry>();
+
+function clearSubtreeCacheEntry(entry: SubtreeCacheEntry): void {
+  entry.dirty = false;
+  entry.blocks = null;
+  entry.blockFingerprints = new WeakMap();
+  entry.codeData = null;
+  entry.layouts = new WeakMap();
+}
+
+function getSubtreeCache(el: Element): SubtreeCacheEntry | null {
+  if (typeof globalThis.MutationObserver !== "function") return null;
+  if (!el.isConnected) {
+    const stale = subtreeCaches.get(el);
+    if (stale !== undefined) {
+      stale.observer.disconnect();
+      subtreeCaches.delete(el);
+    }
+    return null;
+  }
+  const existing = subtreeCaches.get(el);
+  if (existing !== undefined) {
+    subtreeCaches.delete(el);
+    subtreeCaches.set(el, existing);
+    // takeRecords() catches synchronous DOM mutations before MutationObserver microtasks run.
+    if (existing.dirty || existing.observer.takeRecords().length > 0) {
+      clearSubtreeCacheEntry(existing);
+    }
+    return existing;
+  }
+  const entry: SubtreeCacheEntry = {
+    observer: new globalThis.MutationObserver(() => {
+      entry.dirty = true;
+    }),
+    dirty: false,
+    blocks: null,
+    blockFingerprints: new WeakMap(),
+    codeData: null,
+    layouts: new WeakMap(),
+  };
+  entry.observer.observe(el, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+  });
+  subtreeCaches.set(el, entry);
+  if (subtreeCaches.size > MAX_OBSERVED_SUBTREES) {
+    const oldestKey = subtreeCaches.keys().next().value;
+    if (oldestKey !== undefined) {
+      subtreeCaches.get(oldestKey)?.observer.disconnect();
+      subtreeCaches.delete(oldestKey);
+    }
+  }
+  return entry;
+}
 
 function clamp01(value: number): number {
   return value <= 0 ? 0 : value >= 1 ? 1 : value;
@@ -193,15 +276,22 @@ function isVerticallyScrollableElement(el: Element): boolean {
 
 function getBlockFingerprint(el: Element, tag: string): string | undefined {
   if (tag === "code") {
-    const explicitLines = getExplicitCodeLineElements(el);
-    if (explicitLines.length > 0) {
-      for (const line of explicitLines) {
+    const codeData = getCachedCodeBlockData(el);
+    if (codeData.explicitLines.length > 0) {
+      for (const line of codeData.explicitLines) {
         const fp = normalizeFingerprint(extractExplicitLineText(line));
         if (fp !== undefined) return fp;
       }
     }
-    const contentEl = getCodeContentElement(el);
-    const raw = (contentEl?.textContent ?? el.textContent ?? "").replace(/\n$/u, "");
+    const lines = getCachedCodeLines(codeData);
+    if (lines !== null) {
+      for (const line of lines) {
+        const fp = normalizeFingerprint(line);
+        if (fp !== undefined) return fp;
+      }
+      return undefined;
+    }
+    const raw = (el.textContent ?? "").replace(/\n$/u, "");
     for (const line of raw.split("\n")) {
       const fp = normalizeFingerprint(line);
       if (fp !== undefined) return fp;
@@ -209,6 +299,61 @@ function getBlockFingerprint(el: Element, tag: string): string | undefined {
     return undefined;
   }
   return normalizeFingerprint(el.textContent);
+}
+
+function getCachedPassageBlocks(itemEl: Element): Element[] {
+  const cache = getSubtreeCache(itemEl);
+  if (cache !== null) {
+    if (cache.blocks === null) cache.blocks = collectPassageBlocks(itemEl);
+    return cache.blocks;
+  }
+  return collectPassageBlocks(itemEl);
+}
+
+function getCachedBlockFingerprint(itemEl: Element, el: Element, tag: string): string | undefined {
+  const cache = getSubtreeCache(itemEl);
+  if (cache !== null && cache.blockFingerprints.has(el)) {
+    return cache.blockFingerprints.get(el);
+  }
+  const fp = getBlockFingerprint(el, tag);
+  cache?.blockFingerprints.set(el, fp);
+  return fp;
+}
+
+function buildCodeBlockData(codeBlockEl: Element): CodeBlockCacheData {
+  return {
+    explicitLines: getExplicitCodeLineElements(codeBlockEl),
+    contentEl: getCodeContentElement(codeBlockEl),
+    lines: undefined,
+    linePositions: null,
+  };
+}
+
+function getCachedCodeBlockData(codeBlockEl: Element): CodeBlockCacheData {
+  const cache = getSubtreeCache(codeBlockEl);
+  if (cache !== null) {
+    if (cache.codeData === null) cache.codeData = buildCodeBlockData(codeBlockEl);
+    return cache.codeData;
+  }
+  return buildCodeBlockData(codeBlockEl);
+}
+
+function getCachedCodeLines(codeData: CodeBlockCacheData): string[] | null {
+  if (codeData.lines !== undefined) return codeData.lines;
+  if (codeData.contentEl === null) {
+    codeData.lines = null;
+    return null;
+  }
+  const rawText = (codeData.contentEl.textContent ?? "").replace(/\n$/u, "");
+  codeData.lines = rawText.length === 0 ? null : rawText.split("\n");
+  return codeData.lines;
+}
+
+function getCachedCodeLinePositions(codeData: CodeBlockCacheData): Array<TextLinePosition | null> {
+  if (codeData.linePositions !== null) return codeData.linePositions;
+  codeData.linePositions =
+    codeData.contentEl === null ? [] : collectTextLinePositions(codeData.contentEl);
+  return codeData.linePositions;
 }
 
 function collectTextNodes(root: Element): Text[] {
@@ -315,11 +460,11 @@ function captureCodeLineAnchor(
   codeBlockEl: Element,
   viewportTop: number,
 ): Partial<PassageBlockAnchor> | undefined {
-  const contentEl = getCodeContentElement(codeBlockEl);
+  const codeData = getCachedCodeBlockData(codeBlockEl);
+  const { contentEl, explicitLines } = codeData;
   if (contentEl !== null && isVerticallyScrollableElement(contentEl)) return undefined;
   if (isVerticallyScrollableElement(codeBlockEl)) return undefined;
 
-  const explicitLines = getExplicitCodeLineElements(codeBlockEl);
   if (explicitLines.length > 0) {
     let idx = findFirstVisibleElement(explicitLines, viewportTop);
     if (idx >= explicitLines.length) idx = explicitLines.length - 1;
@@ -343,13 +488,12 @@ function captureCodeLineAnchor(
   }
 
   if (contentEl === null) return undefined;
-  const rawText = (contentEl.textContent ?? "").replace(/\n$/u, "");
-  if (rawText.length === 0) return undefined;
-  const lines = rawText.split("\n");
+  const lines = getCachedCodeLines(codeData);
+  if (lines === null) return undefined;
   const lineCount = lines.length;
 
   // Prefer Range measurement in real browsers so wrapped lines keep exact visual coordinates.
-  const linePositions = collectTextLinePositions(contentEl);
+  const linePositions = getCachedCodeLinePositions(codeData);
   const doc = contentEl.ownerDocument;
   let firstMeasuredLine = -1;
   for (let probe = 0; probe < linePositions.length && probe < 3; probe += 1) {
@@ -431,8 +575,15 @@ function captureCodeLineAnchor(
   };
 }
 
-function captureBlockAnchor(itemEl: Element, viewportTop: number): PassageBlockAnchor | undefined {
-  const blocks = collectPassageBlocks(itemEl);
+interface CapturedBlockAnchor {
+  readonly block: PassageBlockAnchor;
+  readonly blockEl: Element;
+  readonly blockH: number;
+  readonly blockTop: number;
+}
+
+function captureBlockAnchor(itemEl: Element, viewportTop: number): CapturedBlockAnchor | undefined {
+  const blocks = getCachedPassageBlocks(itemEl);
   if (blocks.length === 0) return undefined;
 
   let index = findFirstVisibleElement(blocks, viewportTop);
@@ -454,17 +605,22 @@ function captureBlockAnchor(itemEl: Element, viewportTop: number): PassageBlockA
   const offsetPx = Math.round(blockRect.top - viewportTop);
   const progress =
     blockRect.top < viewportTop ? clamp01((viewportTop - blockRect.top) / blockH) : 0;
-  const textFingerprint = getBlockFingerprint(blockEl, tag);
+  const textFingerprint = getCachedBlockFingerprint(itemEl, blockEl, tag);
   const codeLine = tag === "code" ? captureCodeLineAnchor(blockEl, viewportTop) : undefined;
 
   return {
-    index,
-    tag,
-    offsetPx,
-    progress,
-    heightPx: Math.round(blockH),
-    ...(textFingerprint !== undefined && { textFingerprint }),
-    ...codeLine,
+    block: {
+      index,
+      tag,
+      offsetPx,
+      progress,
+      heightPx: Math.round(blockH),
+      ...(textFingerprint !== undefined && { textFingerprint }),
+      ...codeLine,
+    },
+    blockEl,
+    blockH,
+    blockTop: blockRect.top,
   };
 }
 
@@ -540,16 +696,30 @@ export function capturePassageAnchor(
       ? clamp01((viewportTop - found.rect.top) / itemH)
       : undefined;
   const contentWidthPx = measureContentWidth(scroller, content);
-  const block = captureBlockAnchor(found.element, viewportTop);
+  const captured = captureBlockAnchor(found.element, viewportTop);
 
-  return {
+  const anchor: PassageAnchor = {
     itemKey: found.itemKey,
     offsetPx,
     ...(itemProgress !== undefined && { itemProgress }),
     ...(itemH > 0 && { itemHeightPx: Math.round(itemH) }),
     ...(contentWidthPx > 0 && { contentWidthPx }),
-    ...(block !== undefined && { block }),
+    ...(captured !== undefined && { block: captured.block }),
   };
+
+  if (captured !== undefined && itemH > 0) {
+    const anchorSubtree = getSubtreeCache(found.element);
+    anchorSubtree?.layouts.set(anchor, {
+      width: contentWidthPx,
+      itemH,
+      blockEl: captured.blockEl,
+      blockH: captured.blockH,
+      blockOffsetInItem: captured.blockTop - found.rect.top,
+      targetItemTopOffset: found.rect.top - viewportTop,
+    });
+  }
+
+  return anchor;
 }
 
 function resolveTargetOffset(
@@ -574,6 +744,7 @@ function resolveTargetOffset(
 }
 
 function resolvePassageBlock(
+  itemEl: Element,
   blocks: ReadonlyArray<Element>,
   target: PassageBlockAnchor,
 ): Element | null {
@@ -582,7 +753,7 @@ function resolvePassageBlock(
   if (atIndex !== undefined && getBlockTag(atIndex) === target.tag) {
     if (
       target.textFingerprint === undefined ||
-      getBlockFingerprint(atIndex, target.tag) === target.textFingerprint
+      getCachedBlockFingerprint(itemEl, atIndex, target.tag) === target.textFingerprint
     ) {
       return atIndex;
     }
@@ -594,7 +765,9 @@ function resolvePassageBlock(
     for (let i = 0; i < blocks.length; i += 1) {
       const candidate = blocks[i]!;
       if (getBlockTag(candidate) !== target.tag) continue;
-      if (getBlockFingerprint(candidate, target.tag) !== target.textFingerprint) continue;
+      if (getCachedBlockFingerprint(itemEl, candidate, target.tag) !== target.textFingerprint) {
+        continue;
+      }
       const distance = Math.abs(i - target.index);
       if (distance < bestDistance) {
         bestDistance = distance;
@@ -613,10 +786,11 @@ function resolveMatchingLineIndex(
   fingerprint: string | undefined,
   readLineText: (index: number) => string,
 ): number {
-  const clamped = Math.min(Math.max(0, desiredIndex), lineCount - 1);
-  if (fingerprint === undefined) return clamped;
-  if (normalizeFingerprint(readLineText(clamped)) === fingerprint) return clamped;
-  let bestIdx = clamped;
+  if (lineCount <= 0 || desiredIndex < 0 || desiredIndex >= lineCount) return -1;
+  if (fingerprint === undefined) return desiredIndex;
+  const atDesired = normalizeFingerprint(readLineText(desiredIndex));
+  if (atDesired === fingerprint) return desiredIndex;
+  let bestIdx = -1;
   let bestDistance = Number.POSITIVE_INFINITY;
   for (let i = 0; i < lineCount; i += 1) {
     if (normalizeFingerprint(readLineText(i)) !== fingerprint) continue;
@@ -626,7 +800,9 @@ function resolveMatchingLineIndex(
       bestIdx = i;
     }
   }
-  return bestIdx;
+  if (bestIdx !== -1) return bestIdx;
+  if (atDesired !== undefined && atDesired.startsWith(fingerprint)) return desiredIndex;
+  return -1;
 }
 
 function computeCodeLineScrollDelta(
@@ -636,11 +812,11 @@ function computeCodeLineScrollDelta(
   widthChanged: boolean,
 ): number | null {
   if (target.codeLineIndex === undefined || target.codeLineOffsetPx === undefined) return null;
-  const contentEl = getCodeContentElement(codeBlockEl);
+  const codeData = getCachedCodeBlockData(codeBlockEl);
+  const { contentEl, explicitLines } = codeData;
   if (contentEl !== null && isVerticallyScrollableElement(contentEl)) return null;
   if (isVerticallyScrollableElement(codeBlockEl)) return null;
 
-  const explicitLines = getExplicitCodeLineElements(codeBlockEl);
   if (explicitLines.length > 0) {
     const lineIdx = resolveMatchingLineIndex(
       explicitLines.length,
@@ -648,6 +824,7 @@ function computeCodeLineScrollDelta(
       target.codeLineFingerprint,
       (i) => extractExplicitLineText(explicitLines[i]!),
     );
+    if (lineIdx < 0) return null;
     const lineRect = explicitLines[lineIdx]!.getBoundingClientRect();
     const lineH = rectHeight(lineRect);
     if (lineH > 0) {
@@ -663,17 +840,17 @@ function computeCodeLineScrollDelta(
   }
 
   if (contentEl === null) return null;
-  const rawText = (contentEl.textContent ?? "").replace(/\n$/u, "");
-  if (rawText.length === 0) return null;
-  const lines = rawText.split("\n");
+  const lines = getCachedCodeLines(codeData);
+  if (lines === null) return null;
   const lineIdx = resolveMatchingLineIndex(
     lines.length,
     target.codeLineIndex,
     target.codeLineFingerprint,
     (i) => lines[i] ?? "",
   );
+  if (lineIdx < 0) return null;
 
-  const linePositions = collectTextLinePositions(contentEl);
+  const linePositions = getCachedCodeLinePositions(codeData);
   const rangeRect = measureTextLineRect(contentEl.ownerDocument, linePositions, lineIdx);
   if (rangeRect !== null) {
     const lineH = rectHeight(rangeRect);
@@ -702,12 +879,18 @@ function computeCodeLineScrollDelta(
   return lineTop - viewportTop - desiredOffset;
 }
 
-export function computePassageScrollDelta(
+export interface PassageScrollResolution {
+  readonly delta: number;
+  readonly resolved: boolean;
+  readonly foldedCodeBlock: Element | null;
+}
+
+export function resolvePassageScrollDelta(
   scroller: HTMLElement,
   content: HTMLElement,
   anchorEl: Element,
   anchor: PassageAnchor,
-): number {
+): PassageScrollResolution {
   const viewportTop = scroller.getBoundingClientRect().top;
   const currentWidth = measureContentWidth(scroller, content);
   const widthChanged =
@@ -715,22 +898,81 @@ export function computePassageScrollDelta(
     anchor.contentWidthPx > 0 &&
     currentWidth > 0 &&
     Math.abs(currentWidth - anchor.contentWidthPx) >= 1;
+  const itemRect = anchorEl.getBoundingClientRect();
+  const itemH = rectHeight(itemRect);
 
   if (anchor.block !== undefined) {
-    const blocks = collectPassageBlocks(anchorEl);
-    const blockEl = resolvePassageBlock(blocks, anchor.block);
+    const anchorSubtree = getSubtreeCache(anchorEl);
+    const cachedLayout = anchorSubtree?.layouts.get(anchor);
+    if (
+      cachedLayout !== undefined &&
+      cachedLayout.width === currentWidth &&
+      Math.abs(itemH - cachedLayout.itemH) < 1
+    ) {
+      let blockStable = true;
+      if (cachedLayout.blockEl !== null) {
+        if (!cachedLayout.blockEl.isConnected) {
+          blockStable = false;
+        } else {
+          const blockRect = cachedLayout.blockEl.getBoundingClientRect();
+          const blockH = rectHeight(blockRect);
+          const blockOffsetInItem = blockRect.top - itemRect.top;
+          if (
+            Math.abs(blockH - cachedLayout.blockH) >= 1 ||
+            Math.abs(blockOffsetInItem - cachedLayout.blockOffsetInItem) >= 1
+          ) {
+            blockStable = false;
+          }
+        }
+      }
+      if (blockStable) {
+        return {
+          delta: itemRect.top - viewportTop - cachedLayout.targetItemTopOffset,
+          resolved: true,
+          foldedCodeBlock: null,
+        };
+      }
+    }
+
+    const blocks = getCachedPassageBlocks(anchorEl);
+    const blockEl = resolvePassageBlock(anchorEl, blocks, anchor.block);
+    const needsCodeLine = anchor.block.tag === "code" && anchor.block.codeLineIndex !== undefined;
     if (blockEl !== null) {
       const blockRect = blockEl.getBoundingClientRect();
       const blockH = rectHeight(blockRect);
       if (blockH > 0) {
-        if (anchor.block.tag === "code") {
+        if (needsCodeLine) {
           const codeDelta = computeCodeLineScrollDelta(
             blockEl,
             viewportTop,
             anchor.block,
             widthChanged,
           );
-          if (codeDelta !== null) return codeDelta;
+          if (codeDelta !== null) {
+            if (anchorSubtree !== null && itemH > 0) {
+              anchorSubtree.layouts.set(anchor, {
+                width: currentWidth,
+                itemH,
+                blockEl,
+                blockH,
+                blockOffsetInItem: blockRect.top - itemRect.top,
+                targetItemTopOffset: itemRect.top - viewportTop - codeDelta,
+              });
+            }
+            return { delta: codeDelta, resolved: true, foldedCodeBlock: null };
+          }
+          const desiredBlockOffset = resolveTargetOffset(
+            anchor.block.offsetPx,
+            anchor.block.progress,
+            anchor.block.heightPx,
+            blockH,
+            widthChanged,
+          );
+          return {
+            delta: blockRect.top - viewportTop - desiredBlockOffset,
+            resolved: false,
+            foldedCodeBlock: blockEl.hasAttribute("data-code-folded") ? blockEl : null,
+          };
         }
         const desiredOffset = resolveTargetOffset(
           anchor.block.offsetPx,
@@ -739,13 +981,36 @@ export function computePassageScrollDelta(
           blockH,
           widthChanged,
         );
-        return blockRect.top - viewportTop - desiredOffset;
+        const delta = blockRect.top - viewportTop - desiredOffset;
+        if (anchorSubtree !== null && itemH > 0) {
+          anchorSubtree.layouts.set(anchor, {
+            width: currentWidth,
+            itemH,
+            blockEl,
+            blockH,
+            blockOffsetInItem: blockRect.top - itemRect.top,
+            targetItemTopOffset: itemRect.top - viewportTop - delta,
+          });
+        }
+        return { delta, resolved: true, foldedCodeBlock: null };
       }
+    }
+    if (needsCodeLine) {
+      const desiredItemOffset = resolveTargetOffset(
+        anchor.offsetPx,
+        anchor.itemProgress,
+        anchor.itemHeightPx,
+        itemH,
+        widthChanged,
+      );
+      return {
+        delta: itemRect.top - viewportTop - desiredItemOffset,
+        resolved: false,
+        foldedCodeBlock: null,
+      };
     }
   }
 
-  const itemRect = anchorEl.getBoundingClientRect();
-  const itemH = rectHeight(itemRect);
   const desiredOffset = resolveTargetOffset(
     anchor.offsetPx,
     anchor.itemProgress,
@@ -753,5 +1018,18 @@ export function computePassageScrollDelta(
     itemH,
     widthChanged,
   );
-  return itemRect.top - viewportTop - desiredOffset;
+  return {
+    delta: itemRect.top - viewportTop - desiredOffset,
+    resolved: true,
+    foldedCodeBlock: null,
+  };
+}
+
+export function computePassageScrollDelta(
+  scroller: HTMLElement,
+  content: HTMLElement,
+  anchorEl: Element,
+  anchor: PassageAnchor,
+): number {
+  return resolvePassageScrollDelta(scroller, content, anchorEl, anchor).delta;
 }
