@@ -2524,25 +2524,23 @@ export function NeuralGridView({
           data-grid-editing={mode === "preview" && workbench.editing !== null ? "" : undefined}
         >
           {mode === "preview" ? (
-            <div className="syn-grid-rail">
-              <RosterArchitectPanel
-                workbench={workbench}
-                onOpenTab={openTab}
-                onStartDraft={onStartDraft}
-                readiness={
-                  <PlanReadiness
-                    onCompare={compareSlot}
-                    plan={plan}
-                    checks={checks}
-                    notes={notes}
-                    changes={changes}
-                    sources={sources}
-                    providers={providers}
-                    readinessBlocked={readiness?.blocked ?? null}
-                  />
-                }
-              />
-            </div>
+            <RosterArchitectPanel
+              workbench={workbench}
+              onOpenTab={openTab}
+              onStartDraft={onStartDraft}
+              readiness={
+                <PlanReadiness
+                  onCompare={compareSlot}
+                  plan={plan}
+                  checks={checks}
+                  notes={notes}
+                  changes={changes}
+                  sources={sources}
+                  providers={providers}
+                  readinessBlocked={readiness?.blocked ?? null}
+                />
+              }
+            />
           ) : null}
           <div className="syn-grid-main">
             <div className="syn-grid-head">

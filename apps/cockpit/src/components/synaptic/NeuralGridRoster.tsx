@@ -270,7 +270,6 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
 
   const closeCompare = () => {
     setComparingSlotId(null);
-    restoreCompareFocus();
   };
 
   const applyAlternativeDraft = (nextDraft: RosterDraft) => {
@@ -278,7 +277,6 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
       setEditing((current) => (current === null ? current : { ...current, draft: nextDraft }));
       setEditorOpen(true);
       setComparingSlotId(null);
-      restoreCompareFocus();
       return;
     }
     if (selected === null) return;
@@ -292,7 +290,6 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
     setEditorOpen(true);
     setEditing({ originalId, initialDraft, draft: nextDraft });
     setComparingSlotId(null);
-    restoreCompareFocus();
   };
 
   const save = async () => {
@@ -346,6 +343,7 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
     comparingSlotId,
     compareSeat,
     closeCompare,
+    restoreCompareFocus,
     applyAlternativeDraft,
     save,
     scopeProjectId,
@@ -651,6 +649,7 @@ export function RosterArchitectPanel({
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- prevents focus falling to body when the trigger that opened Compare unmounted
   useEffect(() => {
     if (prevCompareOpenRef.current && !compareOpen) {
+      workbench.restoreCompareFocus();
       const doc = globalThis.document;
       const active = doc?.activeElement ?? null;
       if (active === null || active === doc?.body) {
@@ -658,7 +657,7 @@ export function RosterArchitectPanel({
       }
     }
     prevCompareOpenRef.current = compareOpen;
-  }, [compareOpen]);
+  }, [compareOpen, workbench]);
 
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     const last = entries.length - 1;
@@ -770,7 +769,7 @@ export function RosterArchitectPanel({
               editing.originalId,
           });
 
-  return (
+  const rail = (
     <section
       className="syn-grid-panel syn-grid-rail-panel"
       aria-label={t("Roster architect")}
@@ -887,25 +886,6 @@ export function RosterArchitectPanel({
         </div>
       ) : null}
 
-      {compareOpen && comparingSlotId !== null && compareDraft !== null ? (
-        <RosterAlternatives
-          key={comparingSlotId}
-          draft={compareDraft}
-          slotId={comparingSlotId}
-          repoReadOnly={compareRepoReadOnly}
-          repoShadowed={compareRepoShadowed}
-          onSwitchToLocal={
-            compareRepoShadowed && selected !== null
-              ? () => workbench.selectKey(`local:${selected.roster.id}`)
-              : undefined
-          }
-          onSelectSlot={compareSeat}
-          onApplyDraft={applyAlternativeDraft}
-          onClose={closeCompare}
-          onOpenTab={onOpenTab}
-        />
-      ) : null}
-
       {editing !== null ? (
         <div
           className="syn-roster-editor"
@@ -997,5 +977,30 @@ export function RosterArchitectPanel({
       ) : null}
       {readiness}
     </section>
+  );
+  return (
+    <>
+      <div className="syn-grid-rail">{rail}</div>{" "}
+      {compareOpen && comparingSlotId !== null && compareDraft !== null ? (
+        <div className="syn-grid-comparison">
+          <RosterAlternatives
+            key={JSON.stringify([selected?.key, comparingSlotId])}
+            draft={compareDraft}
+            slotId={comparingSlotId}
+            repoReadOnly={compareRepoReadOnly}
+            repoShadowed={compareRepoShadowed}
+            onSwitchToLocal={
+              compareRepoShadowed && selected !== null
+                ? () => workbench.selectKey(`local:${selected.roster.id}`)
+                : undefined
+            }
+            onSelectSlot={compareSeat}
+            onApplyDraft={applyAlternativeDraft}
+            onClose={closeCompare}
+            onOpenTab={onOpenTab}
+          />
+        </div>
+      ) : null}
+    </>
   );
 }

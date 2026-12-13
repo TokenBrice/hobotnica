@@ -403,3 +403,108 @@
     border: 1px solid CanvasText;
   }
 }
+
+/* Put the proposal beside the choices. Keep the roster and inspector mounted for cancellation. */
+.syn-grid-layout[data-grid-rail]:has(> .syn-grid-comparison) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "compare" "rail";
+  grid-template-rows: auto auto;
+}
+.syn-grid-layout:has(> .syn-grid-comparison) > :is(.syn-grid-main, .syn-grid-plate) {
+  display: none;
+}
+.syn-grid-comparison {
+  grid-area: compare;
+  container: alternatives / inline-size;
+  padding: 16px;
+  min-width: 0;
+}
+@container (min-width: 1260px) {
+  .syn-grid-layout[data-grid-rail]:has(> .syn-grid-comparison) {
+    grid-template-columns: var(--grid-rail-w) minmax(0, 1fr);
+    grid-template-areas: "rail compare";
+    grid-template-rows: auto;
+  }
+}
+@container alternatives (min-width: 670px) {
+  .syn-alt-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1.65fr) minmax(285px, 1fr);
+    padding: clamp(14px, 1.35cqi, 24px);
+    gap: 14px;
+    align-items: start;
+  }
+  .syn-alt-head,
+  .syn-alt-current,
+  .syn-alt-notice,
+  .syn-alt-unavailable,
+  [data-alt-informational] {
+    grid-column: 1/-1;
+  }
+  .syn-alt-title {
+    font-size: 19px;
+  }
+  .syn-alt-slot-bar {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .syn-alt-panel:has(.syn-alt-slot-bar) .syn-alt-current {
+    grid-row: 2;
+    grid-column: 2;
+  }
+  .syn-alt-current {
+    padding: 10px 14px;
+  }
+  .syn-alt-current strong,
+  .syn-alt-card-head,
+  .syn-alt-meta,
+  .syn-alt-diff-list {
+    font-size: 13px;
+  }
+  .syn-alt-list {
+    grid-column: 1;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+    gap: 10px;
+    align-items: stretch;
+  }
+  .syn-alt-card {
+    padding: 13px 14px 13px 17px;
+    gap: 8px;
+  }
+  .syn-alt-stage,
+  [data-alt-prompt] {
+    grid-column: 2;
+    position: sticky;
+    top: 10px;
+    padding: 14px;
+    margin: 0;
+  }
+  .syn-alt-stage {
+    gap: 12px;
+    overflow-wrap: anywhere;
+  }
+  [data-alt-prompt] {
+    border: 1px dashed var(--syn-brand-border);
+    color: var(--ink-secondary);
+    font-size: 14px;
+    line-height: 1.55;
+  }
+  .syn-alt-actions {
+    border-top: 1px solid var(--grid-line);
+    padding-top: 12px;
+  }
+  .syn-alt-actions [data-alt-apply] {
+    color: var(--ink-primary);
+    font-weight: 600;
+    min-height: 36px;
+    padding-inline: 18px;
+  }
+  .syn-alt-unavailable {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  }
+  .syn-alt-unavailable .syn-grid-eyebrow {
+    grid-column: 1 / -1;
+  }
+}
