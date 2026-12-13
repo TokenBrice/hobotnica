@@ -55,6 +55,9 @@ export interface CouncilScopeMemory {
     | undefined;
   readonly picksTouched?: boolean | undefined;
   readonly picks?: ReadonlyArray<SavedCouncilPickMeta> | undefined;
+  readonly bodyScrollTop?: number | undefined;
+  readonly matrixScrollLeft?: number | undefined;
+  readonly stripScrollLeft?: number | undefined;
   readonly matrixScrollTop?: number | undefined;
   readonly evidenceScrollTop?: number | undefined;
   readonly columnScrollTopBySeatId?: Readonly<Record<string, number>> | undefined;

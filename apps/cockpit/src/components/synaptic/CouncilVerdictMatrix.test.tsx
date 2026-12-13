@@ -646,6 +646,7 @@ describe("CouncilVerdictMatrix", () => {
       marksBar.querySelector('[data-mark-seat-key="seat-1"]')?.getAttribute("data-mark-kind"),
     ).toBe("completed");
 
+    expect(container.querySelectorAll("[data-evidence-seat-key]").length).toBeLessThanOrEqual(12);
     // Seat strip is capped to 16 cards yet still includes blockers 22, 31, and 38 with verbatim numbers.
     expect(container.querySelectorAll(".syn-council-seat-card")).toHaveLength(16);
     expect(

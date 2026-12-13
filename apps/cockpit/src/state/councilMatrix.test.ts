@@ -569,5 +569,10 @@ describe("severity pips and persisted picks", () => {
     expect(capped).toContain("seat-31");
     expect(capped).toContain("seat-38");
     expect(capped.slice(0, 2)).toEqual(["seat-1", "seat-2"]);
+    expect(selectCappedCouncilSeatKeys(matrix.seats, 3, "seat-38", [])).toEqual([
+      "seat-5",
+      "seat-9",
+      "seat-38",
+    ]);
   });
 });

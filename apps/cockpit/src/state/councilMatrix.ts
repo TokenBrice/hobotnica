@@ -1244,6 +1244,7 @@ export function selectCappedCouncilSeatKeys(
   focusedSeatKey: string | null,
   previouslyVisibleKeys: ReadonlyArray<string>,
 ): ReadonlyArray<string> {
+  if (limit <= 0) return [];
   if (seats.length <= limit) return seats.map((seat) => seat.key);
   const included = new Set<string>();
   const seatByKey = new Map(seats.map((seat) => [seat.key, seat]));
@@ -1252,13 +1253,14 @@ export function selectCappedCouncilSeatKeys(
   if (focusedSeatKey !== null && seatByKey.has(focusedSeatKey)) {
     included.add(focusedSeatKey);
   }
-  // 2. Always include exceptions (approval, failed, blocking) so blockers 22/31/38 stay directly reachable.
+  // Prefer exceptions, but keep the row budget even when the entire wave needs attention.
   const exceptions = seats
     .filter((seat) => seat.exceptionKind !== "none")
     .toSorted(
       (left, right) => EXCEPTION_RANK[left.exceptionKind] - EXCEPTION_RANK[right.exceptionKind],
     );
   for (const seat of exceptions) {
+    if (included.size >= limit) break;
     included.add(seat.key);
   }
   // 3. Preserve already-visible seats while reading so rows do not jump away mid-navigation.

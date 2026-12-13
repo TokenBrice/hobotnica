@@ -3,6 +3,7 @@ import { ArrowDownToLine, Check, Columns2, Waves, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -636,13 +637,19 @@ function EvidenceDrawer({
   const displayedSeats = useMemo(() => {
     if (row === null) return [];
     if (seats.length <= EVIDENCE_SEAT_CAP || showAllEvidence) return seats;
-    const prioritized = seats.filter((seat) => {
-      if (seat.key === focusedSeatKey) return true;
-      if (seat.exceptionKind !== "none") return true;
+    const findings = seats.filter((seat) => {
       const cell = row.cellsBySeatKey[seat.key];
-      return cell !== undefined && cell.severity !== "na";
+      return cell !== undefined && cell.severity !== "na" && cell.severity !== "pass";
     });
-    return prioritized.length > 0 ? prioritized : seats.slice(0, EVIDENCE_SEAT_CAP);
+    const visible = new Set(
+      selectCappedCouncilSeatKeys(
+        seats,
+        EVIDENCE_SEAT_CAP,
+        focusedSeatKey,
+        findings.map((seat) => seat.key),
+      ),
+    );
+    return seats.filter((seat) => visible.has(seat.key));
   }, [focusedSeatKey, row, seats, showAllEvidence]);
   const hiddenCount = row === null ? 0 : Math.max(0, seats.length - displayedSeats.length);
 
@@ -716,7 +723,9 @@ function EvidenceDrawer({
                   {seatBadge !== null ? (
                     <span className="syn-council-seat-num">{seatBadge}</span>
                   ) : null}
-                  <span>{seat.title}</span>
+                  <span className="syn-council-evidence-title" title={seat.title}>
+                    {seat.title}
+                  </span>
                   <SeverityPill severity={cell.severity} />
                 </div>
                 <div className="syn-council-evidence-source">
@@ -1100,6 +1109,9 @@ export function CouncilVerdictMatrix({
     readonly threadId: string;
     readonly scopeKey: string | null;
   } | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
+  const revealSeat = useRef<string | null>(null);
   const matrixScrollElRef = useRef<HTMLDivElement | null>(null);
   const evidenceScrollElRef = useRef<HTMLDivElement | null>(null);
   const evidenceCardRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -1260,9 +1272,13 @@ export function CouncilVerdictMatrix({
       ? pendingHandoff.kind
       : null;
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores saved DOM scrollTop on mounted matrix and evidence scrollers when switching scope
-  useEffect(() => {
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restore the nested scrollers before the first paint of a revisited wave
+  useLayoutEffect(() => {
     const saved = readCouncilScopeMemory(effectiveScopeKey);
+    if (bodyRef.current) bodyRef.current.scrollTop = saved?.bodyScrollTop ?? 0;
+    if (stripRef.current) stripRef.current.scrollLeft = saved?.stripScrollLeft ?? 0;
+    if (matrixScrollElRef.current)
+      matrixScrollElRef.current.scrollLeft = saved?.matrixScrollLeft ?? 0;
     if (saved?.matrixScrollTop !== undefined && matrixScrollElRef.current) {
       matrixScrollElRef.current.scrollTop = saved.matrixScrollTop;
     }
@@ -1367,14 +1383,23 @@ export function CouncilVerdictMatrix({
     (target: CouncilBlockerTarget) => {
       const seat = matrix.seats.find((candidate) => candidate.key === target.seatKey);
       if (seat === undefined) return;
+      revealSeat.current = seat.key;
       recordPassage(seat, target.topicKey);
-      const card = evidenceCardRefs.current.get(seat.key);
-      if (card && typeof card.scrollIntoView === "function") {
-        card.scrollIntoView({ block: "nearest", inline: "nearest" });
-      }
     },
     [matrix.seats, recordPassage],
   );
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- a jump may first mount a capped card or replace its topic, so measure only the committed controls
+  useLayoutEffect(() => {
+    const key = revealSeat.current;
+    if (key === null) return;
+    const card = evidenceCardRefs.current.get(key);
+    if (!card) return;
+    revealSeat.current = null;
+    card
+      .querySelector<HTMLElement>("[data-report-seat]")
+      ?.scrollIntoView?.({ block: "center", inline: "nearest" });
+  });
 
   const activeBlockerIndex = useMemo(() => {
     if (reconciliation.focusedSeatKey === null) return -1;
@@ -1509,7 +1534,15 @@ export function CouncilVerdictMatrix({
       />
       <CouncilChangeNotices notices={combinedNotices} onDismiss={handleDismissNotices} />
       <header className="syn-council-telemetry">
-        <div className="syn-council-seat-strip">
+        <div
+          className="syn-council-seat-strip"
+          ref={stripRef}
+          onScroll={(event) =>
+            patchCouncilScopeMemory(effectiveScopeKey, {
+              stripScrollLeft: event.currentTarget.scrollLeft,
+            })
+          }
+        >
           {visibleSeats.map((seat) => (
             <SeatVerdictCard
               key={seat.key}
@@ -1543,7 +1576,15 @@ export function CouncilVerdictMatrix({
           </button>
         ) : null}
       </header>
-      <div className="syn-council-body">
+      <div
+        className="syn-council-body"
+        ref={bodyRef}
+        onScroll={(event) =>
+          patchCouncilScopeMemory(effectiveScopeKey, {
+            bodyScrollTop: event.currentTarget.scrollTop,
+          })
+        }
+      >
         <div className="syn-council-main">
           <AlignmentMatrix
             matrix={matrix}
@@ -1553,7 +1594,10 @@ export function CouncilVerdictMatrix({
               matrixScrollElRef.current = el;
             }}
             onScroll={(scrollTop) =>
-              patchCouncilScopeMemory(effectiveScopeKey, { matrixScrollTop: scrollTop })
+              patchCouncilScopeMemory(effectiveScopeKey, {
+                matrixScrollTop: scrollTop,
+                matrixScrollLeft: matrixScrollElRef.current?.scrollLeft,
+              })
             }
             onSelect={handleSelectTopic}
           />

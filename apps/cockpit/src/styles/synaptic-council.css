@@ -313,6 +313,8 @@
 
 .syn-council-body {
   display: grid;
+  grid-template-rows: minmax(460px, 1fr);
+  overflow-y: auto;
   flex: 1 1 auto;
   grid-template-columns: minmax(0, 65fr) minmax(280px, 35fr);
   gap: 12px;
@@ -567,7 +569,7 @@
 .syn-council-evidence-grid {
   display: grid;
   flex: 1 1 auto;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
   align-content: start;
   gap: 10px;
   min-height: 0;
@@ -596,11 +598,14 @@
   font-weight: 600;
 }
 
-.syn-council-evidence-head span:nth-child(2) {
+.syn-council-evidence-title {
   flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
 }
 
 .syn-council-evidence-source {
@@ -708,6 +713,9 @@
 
 /* Synthesis buffer */
 
+.syn-council-buffer {
+  overflow-y: auto;
+}
 .syn-council-buffer-head {
   position: relative;
   padding-left: 58px;
@@ -767,6 +775,7 @@
 }
 
 .syn-council-link-btn {
+  min-height: 24px;
   padding: 2px 6px;
   font-size: 11.5px;
   color: var(--ink-secondary);
@@ -939,10 +948,37 @@
   background-color: var(--syn-cyan-surface);
 }
 
+@media (max-height: 760px) {
+  .syn-council-telemetry {
+    padding-block: 5px;
+  }
+  .syn-council-seat-card {
+    padding-block: 5px;
+    gap: 2px;
+  }
+  .syn-council-scope {
+    padding-block: 4px;
+  }
+  .syn-council-overview {
+    padding-block: 4px;
+    gap: 4px;
+  }
+  .syn-council-body {
+    padding-block: 5px;
+  }
+  .syn-council {
+    overflow-y: auto;
+  }
+  .syn-council-body {
+    min-height: 190px;
+  }
+}
+
 /* Stacks by the matrix width, not the viewport, so inline nav and docks never crush the columns. */
 @container (width < 880px) {
   .syn-council-body {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
     grid-auto-rows: max-content;
     overflow-y: auto;
   }

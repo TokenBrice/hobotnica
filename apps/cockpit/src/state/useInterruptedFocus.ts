@@ -59,6 +59,7 @@ function focusOrigin(node: HTMLElement | null, state: CockpitStoreState) {
     if (target.closest('[inert],[hidden],[aria-hidden="true"]')) return false;
     if (inPane && target.closest<HTMLElement>("[data-chat-pane]")?.dataset.chatPane !== pane)
       return false;
+    if (lens === "council") target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     target.focus({ preventScroll: true });
     if (range && target instanceof HTMLTextAreaElement && target.value.length === length)
       target.setSelectionRange(...range);
