@@ -134,7 +134,7 @@ export function computeSeatMetaFingerprint(agent: FleetAgentEntry): string {
           verdict.minorsCount ?? "",
           verdict.summary ? hashString(verdict.summary) : "",
         ].join(",");
-  return [
+  return JSON.stringify([
     agent.runId ?? "",
     agent.turnItemId ?? "",
     agent.status,
@@ -143,7 +143,7 @@ export function computeSeatMetaFingerprint(agent: FleetAgentEntry): string {
     verdictPart,
     agent.resultPreview ? hashString(agent.resultPreview) : "",
     agent.fullResult ? hashString(agent.fullResult) : "",
-  ].join("|");
+  ]);
 }
 
 export function computeReportContentHash(
@@ -231,7 +231,7 @@ export function resolveCouncilScopeKey(input: {
       ...candidateEntries.map((entry) => entry.subagentId),
       ...unresolvedSeatKeys.filter((key) => nonEmptyString(key) !== null),
     ]),
-  ].toSorted((left, right) => left.localeCompare(right));
+  ].toSorted();
 
   const waveIds = new Set(candidateEntries.map((entry) => entry.waveId));
   if (waveIds.size === 1 && unresolvedSeatKeys.length === 0) {
@@ -241,7 +241,7 @@ export function resolveCouncilScopeKey(input: {
       allAgents.filter((agent) => agent.waveId === waveId).length > candidateEntries.length;
     if (!isPartialSubset) {
       return {
-        key: `wave:${threadId}:${waveId}`,
+        key: `wave:${encodeURIComponent(threadId)}:${encodeURIComponent(waveId)}`,
         kind: "wave",
         threadId,
         waveId,
@@ -251,7 +251,7 @@ export function resolveCouncilScopeKey(input: {
   }
 
   return {
-    key: `seats:${threadId}:${taskIds.join("|")}`,
+    key: `seats:${encodeURIComponent(threadId)}:${taskIds.map(encodeURIComponent).join("|")}`,
     kind: "pinned",
     threadId,
     waveId: null,
@@ -312,7 +312,7 @@ function attachStoreLifecycle(): void {
 }
 
 function reportCacheKey(threadId: string, subagentId: string): string {
-  return `${threadId}::${subagentId}`;
+  return JSON.stringify([threadId, subagentId]);
 }
 
 export function getCouncilCacheGeneration(): number {

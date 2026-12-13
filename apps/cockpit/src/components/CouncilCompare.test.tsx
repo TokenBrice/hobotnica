@@ -2169,6 +2169,66 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
     expect(getTurnItem).toHaveBeenCalledTimes(3);
   });
 
+  it("never lets a late report from a retired run replace more recent evidence in the cache", async () => {
+    const id = "superseded";
+    const projection = (updatedAt: string) => {
+      const agent = {
+        ...makeSubagent(id, null),
+        resultOmitted: true as const,
+        completedAt: updatedAt,
+        updatedAt,
+      };
+      return {
+        ...makeRoundProjection([agent]),
+        turnItems: [
+          {
+            ...makeTurnItem(agent),
+            status: "completed" as const,
+            completedAt: updatedAt,
+            updatedAt,
+            resultOmitted: true as const,
+          },
+        ],
+      };
+    };
+    const old = projection(T0);
+    const fresh = projection(new Date(T0_MS + 25_000).toISOString());
+    const oldRequest = Promise.withResolvers<{ item: WireOrchestrationV2SubagentTurnItem }>();
+    const getTurnItem = vi
+      .fn()
+      .mockImplementationOnce(() => oldRequest.promise)
+      .mockResolvedValueOnce({
+        item: { ...fresh.turnItems[0], resultOmitted: false, result: "Current report" },
+      })
+      .mockResolvedValue({ item: null });
+    useCockpitStore.setState({
+      getTurnItem,
+      activeThreadId: THREAD_ID,
+      authStatus: "authenticated",
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: [id] },
+      activeThread: { ...createInitialActiveThreadState(), threadId: THREAD_ID, projection: old },
+    });
+    const review = <CouncilCompare threadId={THREAD_ID} />;
+    await act(async () => root.render(review));
+    expect(getTurnItem).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      useCockpitStore.setState((state) => ({
+        activeThread: { ...state.activeThread, projection: fresh },
+      })),
+    );
+    expect(container.textContent).toContain("Current report");
+    const { resultOmitted: _, ...oldItem } = old.turnItems[0]!;
+    await act(async () =>
+      oldRequest.resolve({ item: { ...oldItem, result: "Late obsolete report" } }),
+    );
+    expect(container.textContent).not.toContain("Late obsolete report");
+    act(() => root.render(<div />));
+    await act(async () => root.render(review));
+    expect(getTurnItem).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Current report");
+  });
+
   it("previews destination and source in Raw Columns, preserves existing operator draft, cancels on Escape, and never auto-sends", async () => {
     const dispatchCommand = vi.fn();
     const subagents = ["seat-a", "seat-b"].map((id, index) => ({

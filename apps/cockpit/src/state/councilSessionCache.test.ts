@@ -133,6 +133,32 @@ describe("councilSessionCache", () => {
     ).toBeNull();
   });
 
+  it("does not merge thread, wave, pinned or report IDs containing delimiters", () => {
+    const scope = (threadId: string, waveId: string) =>
+      resolveCouncilScopeKey({
+        threadId,
+        candidateEntries: [makeAgent({ key: "task", waveId })],
+      })?.key;
+    expect(scope("project", "nested:wave")).not.toBe(scope("project:nested", "wave"));
+    const pinned = (first: string, second: string) =>
+      resolveCouncilScopeKey({
+        threadId: "project",
+        candidateEntries: [
+          makeAgent({ key: first, waveId: "a" }),
+          makeAgent({ key: second, waveId: "b" }),
+        ],
+      })?.key;
+    expect(pinned("x|y", "z")).not.toBe(pinned("x", "y|z"));
+    writeCachedCouncilReport("project::nested", "seat", {
+      turnItemId: "task",
+      metaFp: "same",
+      text: "right owner",
+      review: undefined,
+      structuredResult: null,
+    });
+    expect(readCachedCouncilReport("project", "nested::seat", "task", "same")).toBeNull();
+  });
+
   it("reuses unchanged reports, retires superseded results, and bounds report and scope caches", () => {
     const agent = makeAgent({ key: "seat-1", turnItemId: "item-1", resultPreview: "v1" });
     const fp1 = computeSeatMetaFingerprint(agent);

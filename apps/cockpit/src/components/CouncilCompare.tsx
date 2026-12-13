@@ -23,6 +23,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -473,7 +474,20 @@ interface ColumnLimitNotice {
 // A large matrix would otherwise fire one raw report fetch per seat on open.
 const MAX_REPORT_HYDRATIONS_IN_FLIGHT = 4;
 
-export function CouncilCompare({
+export function CouncilCompare(props: CouncilCompareProps) {
+  const generation = useSyncExternalStore(
+    subscribeCouncilScopeMemory,
+    getCouncilCacheGeneration,
+    getCouncilCacheGeneration,
+  );
+  return <CouncilSession key={`${generation}:${props.threadId}`} {...props} />;
+}
+
+function reportVersionKey(entry: FleetAgentEntry, metaFp: string) {
+  return JSON.stringify([entry.subagentId, entry.turnItemId, metaFp]);
+}
+
+function CouncilSession({
   threadId,
   defaultViewMode = "columns",
   showNavToggle,
@@ -551,7 +565,6 @@ export function CouncilCompare({
   const mountedRef = useRef(true);
   const inFlightHydrationIdsRef = useRef<Map<string, symbol>>(new Map());
   const emptyHydrationIdsRef = useRef<Map<string, boolean>>(new Map());
-  const hydrationThreadIdRef = useRef(threadId);
   const completedHydrationIdsRef = useRef<Set<string>>(new Set());
   const failedHydrationIdsRef = useRef<Set<string>>(new Set());
   const prevConnectionStateRef = useRef(connectionState);
@@ -653,8 +666,7 @@ export function CouncilCompare({
           entry.turnItemId !== null
             ? readCachedCouncilReport(threadId, entry.subagentId, entry.turnItemId, metaFp)
             : null;
-        const stateKey =
-          entry.turnItemId !== null ? `${entry.subagentId}::${entry.turnItemId}::${metaFp}` : null;
+        const stateKey = entry.turnItemId !== null ? reportVersionKey(entry, metaFp) : null;
         const hydrated =
           cacheLookup ?? (stateKey !== null ? (hydratedReports[stateKey] ?? null) : null);
         const review = hydrated?.review ?? readCouncilReview(entry.structuredVerdict);
@@ -720,8 +732,8 @@ export function CouncilCompare({
     };
   }, []);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks mount lifetime so in-flight hydrations ignore updates only after unmount
-  useEffect(() => {
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- retire pending fetches before a different owner can commit
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -729,6 +741,7 @@ export function CouncilCompare({
   }, []);
 
   const latestSeatsRef = useRef(seats);
+  const liveReportKeysRef = useRef<ReadonlySet<string>>(new Set());
   const hydrationQueueRef = useRef<ReadonlyArray<ResolvedCouncilSeat>>([]);
 
   useEffect(() => {
@@ -825,17 +838,23 @@ export function CouncilCompare({
     return [...openSeats, ...priority, ...rest];
   }, [isMatrixView, openSeats, scopeMemory?.passage?.seatId, seats]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches omitted reports into the bounded cache and retries superseded or newly terminal seats
-  useEffect(() => {
-    if (hydrationThreadIdRef.current !== threadId) {
-      hydrationThreadIdRef.current = threadId;
-      inFlightHydrationIdsRef.current.clear();
-      emptyHydrationIdsRef.current.clear();
-      completedHydrationIdsRef.current.clear();
-      failedHydrationIdsRef.current.clear();
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- only a committed seat version may publish a late report to the shared cache
+  useLayoutEffect(() => {
+    const keys = new Set(seats.map((seat) => reportVersionKey(seat.entry, seat.metaFp)));
+    for (const records of [
+      completedHydrationIdsRef.current,
+      emptyHydrationIdsRef.current,
+      failedHydrationIdsRef.current,
+    ]) {
+      for (const key of records.keys()) if (!keys.has(key)) records.delete(key);
     }
+    liveReportKeysRef.current = keys;
     latestSeatsRef.current = seats;
     hydrationQueueRef.current = hydratedSeats;
+  }, [seats, hydratedSeats]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches omitted reports into the bounded cache and retries superseded or newly terminal seats
+  useEffect(() => {
     const reconnected =
       connectionState === "connected" && prevConnectionStateRef.current !== "connected";
     prevConnectionStateRef.current = connectionState;
@@ -855,7 +874,7 @@ export function CouncilCompare({
       if (readCachedCouncilReport(threadId, entry.subagentId, itemId, metaFp) !== null) {
         return;
       }
-      const hydrationKey = `${itemId}::${metaFp}`;
+      const hydrationKey = reportVersionKey(entry, metaFp);
       if (
         inFlightHydrationIdsRef.current.has(hydrationKey) ||
         completedHydrationIdsRef.current.has(hydrationKey) ||
@@ -875,7 +894,11 @@ export function CouncilCompare({
       const isCurrent = () => {
         if (inFlightHydrationIdsRef.current.get(hydrationKey) !== request) return false;
         inFlightHydrationIdsRef.current.delete(hydrationKey);
-        return mountedRef.current && getCouncilCacheGeneration() === cacheGenAtStart;
+        return (
+          mountedRef.current &&
+          getCouncilCacheGeneration() === cacheGenAtStart &&
+          liveReportKeysRef.current.has(hydrationKey)
+        );
       };
       void getTurnItem(threadId, itemId)
         .then(
@@ -917,10 +940,10 @@ export function CouncilCompare({
             const contentHash =
               cached?.contentHash ??
               computeReportContentHash(resultText, review, res.structuredResult ?? null);
-            const stateKey = `${entry.subagentId}::${itemId}::${metaFp}`;
+            const liveKeys = liveReportKeysRef.current;
             setHydratedReports((prev) => ({
-              ...prev,
-              [stateKey]: {
+              ...Object.fromEntries(Object.entries(prev).filter(([key]) => liveKeys.has(key))),
+              [hydrationKey]: {
                 text: resultText,
                 review,
                 structuredResult: res.structuredResult ?? null,
@@ -934,20 +957,16 @@ export function CouncilCompare({
         )
         .then(() => {
           // Each settled slot pulls the next queued seat; a thread switch or auth reset already cleared the queue.
-          if (
-            mountedRef.current &&
-            hydrationThreadIdRef.current === threadId &&
-            getCouncilCacheGeneration() === cacheGenAtStart
-          ) {
+          if (mountedRef.current && getCouncilCacheGeneration() === cacheGenAtStart) {
             drain();
           }
         });
     };
-    const drain = () => {
-      for (const seat of hydrationQueueRef.current) hydrate(seat);
+    const drain = (queue = hydrationQueueRef.current) => {
+      for (const seat of queue) hydrate(seat);
     };
-    drain();
-  }, [connectionState, getTurnItem, hydratedSeats, seats, threadId]);
+    drain(hydratedSeats);
+  }, [connectionState, getTurnItem, hydratedSeats, threadId]);
 
   const sectionSyncPills = useMemo(() => buildSectionSyncPills(openSeats), [openSeats]);
 
