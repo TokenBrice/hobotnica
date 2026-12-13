@@ -182,6 +182,13 @@ function focusPanelWhenMounted(
   }
 }
 
+function composerForPane(textarea: HTMLTextAreaElement | null, threadId: string | null) {
+  return textarea?.closest("[data-chat-pane]")?.getAttribute("data-chat-pane") ===
+    (threadId ?? "draft")
+    ? textarea
+    : null;
+}
+
 function pickDefaultInspectTarget(
   threadId: string,
   agents: ReadonlyArray<FleetAgentEntry>,
@@ -349,7 +356,7 @@ function CockpitWorkspace() {
       ) {
         return;
       }
-      const textarea = composerTextareaRef.current;
+      const textarea = composerForPane(composerTextareaRef.current, threadId);
       if (textarea) {
         pendingComposerFocusRef.current = null;
         textarea.focus();
@@ -661,7 +668,8 @@ function CockpitWorkspace() {
               currentState.inspectSubagent(null);
             }
           }
-          composerTextareaRef.current?.focus();
+          // A shortcut forwarded by a board can change the selected pane before its ref has committed.
+          composerForPane(composerTextareaRef.current, currentThreadId)?.focus();
           focusComposerAfterRender(currentThreadId);
           return true;
         }
@@ -989,9 +997,9 @@ function CockpitWorkspace() {
       setDraftProjectId(projectId ?? null);
       setDraftSelectionNonce((n) => n + 1);
       selectThread(null);
-      setTimeout(() => composerTextareaRef.current?.focus(), 0);
+      focusComposerAfterRender(null);
     },
-    [selectThread, setDraftProjectId, setDraftSelectionNonce],
+    [focusComposerAfterRender, selectThread, setDraftProjectId, setDraftSelectionNonce],
   );
 
   const handleInsertCompareDigest = useCallback(
@@ -1520,7 +1528,8 @@ function CockpitWorkspace() {
                                     onOpenImage={handleOpenImage}
                                     onForwardedShortcut={(event) => {
                                       activate();
-                                      handleForwardedShortcut(event);
+                                      if (useCockpitStore.getState().activeThreadId === id)
+                                        handleForwardedShortcut(event);
                                     }}
                                     focusComposer={focusComposerAfterRender}
                                     activeRef={composerTextareaRef}
@@ -1711,7 +1720,7 @@ function CockpitWorkspace() {
                 setDraftProjectId(projectId);
                 setDraftSelectionNonce((n) => n + 1);
                 selectThread(null);
-                setTimeout(() => composerTextareaRef.current?.focus(), 0);
+                focusComposerAfterRender(null);
               }}
             />
           </Suspense>

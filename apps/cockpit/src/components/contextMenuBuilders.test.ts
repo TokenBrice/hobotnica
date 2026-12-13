@@ -88,6 +88,33 @@ describe("unified thread context menu builder", () => {
     useCockpitStore.setState(originalStoreState, true);
   });
 
+  it("opens a library drawer from the workspace menu when Focus prevents pinning", () => {
+    useCockpitStore.setState({
+      activeThreadId: "active",
+      workspace: {
+        order: ["active"],
+        recent: ["active"],
+        count: 1,
+        focus: true,
+        replacement: null,
+      },
+      activeLens: "synapse",
+    });
+    const build = () =>
+      resolveContextMenuContent({
+        kind: "workspace",
+        target: null,
+        isDesktopSidebarCollapsed: false,
+        onStartDraft: vi.fn(),
+      });
+    const show = build();
+    expect(labels(show.items)).toContain("Show sidebar");
+    selectItem(show.items, "Show sidebar");
+    expect(useCockpitStore.getState().navOverlayOpen).toBe(true);
+    selectItem(build().items, "Hide sidebar");
+    expect(useCockpitStore.getState().navOverlayOpen).toBe(false);
+    expect(useCockpitStore.getState().workspace.focus).toBe(true);
+  });
   it("offers Settle or Move to active without Pin, Snooze, or Project settings", () => {
     const settled = resolveContextMenuContent(
       navRowPayload(rowElement({ "data-settled-thread-row": "settled" })),

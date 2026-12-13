@@ -1,4 +1,4 @@
-import { rootSession } from "../state/chatWorkspace.ts";
+import { canPinLibrary, rootSession } from "../state/chatWorkspace.ts";
 import { newClientId, resolvePreferredEditor } from "../state/cockpitHelpers.ts";
 import { stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -9,7 +9,8 @@ import type {
 } from "../state/contextMenu.ts";
 import { isThreadSettled } from "../state/shellReducer.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
-import { SIDEBAR_OVERLAY_BREAKPOINT_PX, readViewportWidth } from "../state/workspaceLayout.ts";
+import { toggleThreadLibrary } from "../state/workspaceCommands.ts";
+import { readViewportWidth } from "../state/workspaceLayout.ts";
 import { getCodeBlockSourceText } from "./MarkdownContent.tsx";
 
 function copyTextToClipboard(text: string): void {
@@ -474,6 +475,11 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
         };
       }
 
+      const libraryVisible =
+        state.navOverlayOpen ||
+        (state.activeLens === "synapse" &&
+          canPinLibrary(readViewportWidth(), state.workspace) &&
+          !payload.isDesktopSidebarCollapsed);
       return {
         label: "Workspace actions",
         items: normalizeContextMenuItems([
@@ -505,15 +511,9 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
           {
             kind: "action",
             id: "toggle-sidebar",
-            label: payload.isDesktopSidebarCollapsed ? "Show sidebar" : "Hide sidebar",
+            label: libraryVisible ? "Hide sidebar" : "Show sidebar",
             shortcut: "Ctrl+B",
-            onSelect: () => {
-              if (readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX) {
-                state.toggleSidebarCollapsed();
-              } else {
-                state.setNavOverlayOpen(!state.navOverlayOpen);
-              }
-            },
+            onSelect: () => toggleThreadLibrary(useCockpitStore.getState()),
           },
           { kind: "separator", id: "sep-settings" },
           {

@@ -1,5 +1,5 @@
 import { canPinLibrary } from "./chatWorkspace.ts";
-import type { CockpitStoreState } from "./cockpitStore.ts";
+import { useCockpitStore, type CockpitStoreState } from "./cockpitStore.ts";
 import { selectThreadFleet } from "./fleetReducer.ts";
 import {
   readViewportWidth,
@@ -37,12 +37,12 @@ export function resolveCurrentSynapsePanels(state: CockpitStoreState, viewportWi
 
 export function toggleThreadLibrary(state: CockpitStoreState) {
   const canPin = canPinLibrary(readViewportWidth(), state.workspace);
-  if (state.activeLens !== "synapse") {
+  if (state.navOverlayOpen) state.setNavOverlayOpen(false);
+  else if (state.activeLens !== "synapse") {
     state.setActiveLens("synapse");
     if (canPin) state.setSidebarCollapsed(false);
     else state.setNavOverlayOpen(true);
-  } else if (state.navOverlayOpen) state.setNavOverlayOpen(false);
-  else if (canPin) state.toggleSidebarCollapsed();
+  } else if (canPin) state.toggleSidebarCollapsed();
   else state.setNavOverlayOpen(true);
 }
 
@@ -50,10 +50,10 @@ export function toggleThreadLibrary(state: CockpitStoreState) {
 export function toggleFleetPanel(state: CockpitStoreState): boolean {
   const id = state.activeThreadId;
   if (id === null) return false;
-  const { panels } = resolveCurrentSynapsePanels(state, readViewportWidth());
-  if (state.activeLens !== "synapse") {
-    state.setActiveLens("synapse");
-  } else if (panels.inlineStage || panels.overlayFleet) {
+  const returning = state.activeLens !== "synapse";
+  if (returning) state.setActiveLens("synapse");
+  const { panels } = resolveCurrentSynapsePanels(useCockpitStore.getState(), readViewportWidth());
+  if (!returning && (panels.inlineStage || panels.overlayFleet)) {
     state.setFleetRailOpen(id, false);
     if (panels.inlineStage) state.inspectSubagent(null);
     return false;

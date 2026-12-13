@@ -291,6 +291,30 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     expect(useCockpitStore.getState().compareOpen).toBe(false);
   });
 
+  it("opens Fleet from another lens even when an inspector was covering the conversation", async () => {
+    await preloadLenses();
+    setWindowWidth(900);
+    seedWorkspace();
+    await renderApp();
+    await settle(() => {
+      const state = useCockpitStore.getState();
+      state.inspectSubagent({
+        key: "child-1",
+        owningThreadId: "thread-1",
+        subagentId: "sub-1",
+        childThreadId: "child-1",
+        origin: "app_owned",
+      });
+      state.setHalfTileMode("inspect");
+    });
+    expect(container.querySelector('[data-right-panel-overlay="inspector"]')).not.toBeNull();
+    await settle(() => useCockpitStore.getState().setActiveLens("grid"));
+    await settle(() => pressKey({ altKey: true, key: "3", code: "Digit3" }));
+    expect(useCockpitStore.getState().activeLens).toBe("synapse");
+    expect(container.querySelector('[data-right-panel-overlay="fleet"]')).not.toBeNull();
+    expect(container.querySelector('[data-right-panel-overlay="inspector"]')).toBeNull();
+  });
+
   it("falls back to the drawer instead of clipping the inline Stage below 1200px with inline nav", async () => {
     await preloadLenses();
     setWindowWidth(1100);
