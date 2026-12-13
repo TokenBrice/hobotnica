@@ -43,8 +43,23 @@ const MermaidDiagram = retryableLazy(() =>
 const CODE_LINE_COUNT_THRESHOLD = 12;
 const CODE_FOLD_THRESHOLD = 40;
 const CODE_FOLD_PREVIEW_LINES = 28;
+const MAX_EXPANDED_CODE_BLOCKS = 256;
 const codeBlockTextRegistry = new WeakMap<Element, string>();
+const expandedCodeBlocks = new Set<string>();
 const cacheMarkdownSegments = createMarkdownSegmentCache();
+
+function rememberCodeBlockExpansion(key: string, expanded: boolean): void {
+  if (expanded) {
+    expandedCodeBlocks.delete(key);
+    expandedCodeBlocks.add(key);
+    if (expandedCodeBlocks.size > MAX_EXPANDED_CODE_BLOCKS) {
+      const oldest = expandedCodeBlocks.values().next().value;
+      if (oldest !== undefined) expandedCodeBlocks.delete(oldest);
+    }
+  } else {
+    expandedCodeBlocks.delete(key);
+  }
+}
 let wordsPrefetchStarted = false;
 let cancelWordsPrefetch: (() => void) | undefined;
 let wordsPrefetchUsers = 0;
@@ -605,10 +620,12 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   code,
   language,
   streaming = false,
+  persistenceKey,
 }: {
   readonly code: string;
   readonly language: string;
   readonly streaming?: boolean | undefined;
+  readonly persistenceKey?: string | undefined;
 }) {
   const t = useT("timeline");
   const blockRef = useRef<HTMLDivElement | null>(null);
@@ -618,7 +635,9 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   const { copied, copy } = useCopyFeedback(1_600);
   const [wrapped, setWrapped] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(
+    () => persistenceKey !== undefined && expandedCodeBlocks.has(persistenceKey),
+  );
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- lazily loads highlightBridge and the WASM syntax highlighter for fenced code blocks on cold first mount
   useEffect(() => {
@@ -691,6 +710,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
     <div
       ref={blockRef}
       data-code-block="true"
+      data-code-folded={isFolded ? "true" : undefined}
       className="group/code my-2.5 overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] shadow-[var(--edge-light)]"
     >
       <div className="flex h-7 items-center justify-between px-3 text-[11px] text-[var(--ink-muted)]">
@@ -817,7 +837,14 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
       {isFoldable ? (
         <button
           type="button"
-          onClick={() => setExpanded((prev) => !prev)}
+          data-code-fold-toggle="true"
+          onClick={() =>
+            setExpanded((prev) => {
+              const next = !prev;
+              if (persistenceKey !== undefined) rememberCodeBlockExpansion(persistenceKey, next);
+              return next;
+            })
+          }
           className="flex w-full cursor-pointer items-center justify-center border-t border-[var(--hairline-subtle)] py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           {expanded ? t("Collapse") : t("Show all {count} lines", { count: lineCount })}
@@ -832,6 +859,7 @@ function renderSegment(
   streaming: boolean,
   t: Translator,
   identity?: { readonly threadId: string; readonly messageId: string },
+  codeBlockScope?: string,
   inline = false,
 ): ReactNode {
   if (segment.kind === "code") {
@@ -847,6 +875,9 @@ function renderSegment(
         code={segment.code}
         language={segment.language}
         streaming={streaming}
+        persistenceKey={
+          codeBlockScope !== undefined ? `${codeBlockScope}\0${segment.key}` : undefined
+        }
       />
     );
   }
@@ -893,7 +924,14 @@ function renderSegment(
     ) : (
       <Tag key={segment.key} {...props}>
         {segment.children.map((child) =>
-          renderSegment(child, streaming, t, identity, INLINE_MEDIA_CONTAINERS.has(Tag)),
+          renderSegment(
+            child,
+            streaming,
+            t,
+            identity,
+            codeBlockScope,
+            INLINE_MEDIA_CONTAINERS.has(Tag),
+          ),
         )}
       </Tag>
     );
@@ -958,6 +996,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   }, [activeEngine, markdown, streaming, allowLocalMedia]);
 
   const identity = allowLocalMedia && threadId && messageId ? { threadId, messageId } : undefined;
+  const codeBlockScope = threadId && messageId ? `${threadId}\0${messageId}` : undefined;
 
   const rootClassName = ["cockpit-prose", compact ? "cockpit-prose-compact" : "", className ?? ""]
     .filter((token) => token.length > 0)
@@ -1054,7 +1093,9 @@ export const MarkdownContent = memo(function MarkdownContent({
       style={streamStyle}
       onClick={handleClick}
     >
-      {segments.map((segment) => renderSegment(segment, Boolean(streaming), t, identity))}
+      {segments.map((segment) =>
+        renderSegment(segment, Boolean(streaming), t, identity, codeBlockScope),
+      )}
     </div>
   );
 });

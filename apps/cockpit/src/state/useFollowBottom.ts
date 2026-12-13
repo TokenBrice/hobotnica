@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { registerAttentionScroll } from "./attentionScroll.ts";
 import type { AttentionScrollRestore } from "./cockpitStore.ts";
@@ -16,6 +17,7 @@ import {
   findAnchorElement,
   isScrollerHidden,
   measureContentWidth,
+  resolvePassageScrollDelta,
   toScrollAnchor,
   type PassageAnchor,
   type PassageBlockAnchor,
@@ -70,6 +72,16 @@ const DEFAULT_PERSIST_DEBOUNCE_MS = 250;
 const REACHED_TOP_THRESHOLD_PX = 4;
 const SCROLL_KEYS = new Set(["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End", " "]);
 
+function toPersistedScrollPosition(position: PersistedScrollPosition): PersistedScrollPosition {
+  return position.anchor === undefined
+    ? { scrollTop: position.scrollTop, followBottom: position.followBottom }
+    : {
+        scrollTop: position.scrollTop,
+        followBottom: position.followBottom,
+        anchor: toScrollAnchor(position.anchor),
+      };
+}
+
 // A wheel or touch over a nested scroller (code block, diff) scrolls that element, not the stream.
 function nestedScrollerCanScroll(
   target: EventTarget | null,
@@ -122,6 +134,9 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
   const lastTopSignatureRef = useRef("");
   const heldAnchorRef = useRef<PassageAnchor | null>(null);
   const lastReadingAnchorRef = useRef<PassageAnchor | null>(null);
+  const lastAnchorElRef = useRef<{ readonly itemKey: string; readonly element: Element } | null>(
+    null,
+  );
   const lastMeasuredWidthRef = useRef(0);
   const hiddenByActivityRef = useRef(false);
   const wasHiddenInResizeRef = useRef(false);
@@ -191,11 +206,30 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     [writeScrollTop],
   );
 
+  const resolveAnchorElement = useCallback(
+    (content: HTMLElement, itemKey: string): Element | null => {
+      const cached = lastAnchorElRef.current;
+      if (
+        cached !== null &&
+        cached.itemKey === itemKey &&
+        cached.element.isConnected &&
+        content.contains(cached.element) &&
+        cached.element.getAttribute("data-scroll-anchor") === itemKey
+      ) {
+        return cached.element;
+      }
+      const found = findAnchorElement(content, itemKey);
+      lastAnchorElRef.current = found === null ? null : { itemKey, element: found };
+      return found;
+    },
+    [],
+  );
+
   const reapplyHeldAnchor = useCallback(
     (el: HTMLDivElement, anchor: PassageAnchor | null = heldAnchorRef.current) => {
       const content = contentRef.current;
       if (anchor === null || content === null || isScrollerHidden(el)) return false;
-      const anchorEl = findAnchorElement(content, anchor.itemKey);
+      const anchorEl = resolveAnchorElement(content, anchor.itemKey);
       if (anchorEl === null) {
         if (anchor === heldAnchorRef.current) heldAnchorRef.current = null;
         if (anchor === lastReadingAnchorRef.current) lastReadingAnchorRef.current = null;
@@ -206,7 +240,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       scrollStateRef.current.scrollTop = el.scrollTop;
       return true;
     },
-    [writeScrollTop],
+    [resolveAnchorElement, writeScrollTop],
   );
 
   const flushPendingScrollPersist = useCallback(() => {
@@ -217,14 +251,14 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     const pending = pendingPersistRef.current;
     if (pending !== null) {
       pendingPersistRef.current = null;
-      onPersistScrollRef.current?.(pending.scopeKey, pending.position);
+      onPersistScrollRef.current?.(pending.scopeKey, toPersistedScrollPosition(pending.position));
     }
   }, []);
 
   const schedulePersist = useCallback(
     (position: PersistedScrollPosition) => {
       if (!onPersistScrollRef.current) return;
-      pendingPersistRef.current = { scopeKey, position };
+      pendingPersistRef.current = { scopeKey, position: toPersistedScrollPosition(position) };
       if (persistTimerRef.current !== null) clearTimeout(persistTimerRef.current);
       persistTimerRef.current = setTimeout(() => {
         flushPendingScrollPersist();
@@ -259,7 +293,18 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     if (!ready || attentionScope === undefined) return;
     return registerAttentionScroll(attentionScope, () => {
       const el = scrollerRef.current;
-      if (el === null) return null;
+      if (el === null) {
+        if (!hiddenByActivityRef.current) return null;
+        const state = scrollStateRef.current;
+        const savedAnchor = state.isFollowingBottom
+          ? undefined
+          : (heldAnchorRef.current ?? lastReadingAnchorRef.current);
+        return {
+          scrollTop: Math.max(0, Math.round(state.scrollTop)),
+          followBottom: state.isFollowingBottom,
+          ...(savedAnchor && { anchor: savedAnchor }),
+        };
+      }
       if (isScrollerHidden(el)) {
         const state = scrollStateRef.current;
         const savedAnchor = state.isFollowingBottom
@@ -268,7 +313,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
         return {
           scrollTop: Math.max(0, Math.round(state.scrollTop)),
           followBottom: state.isFollowingBottom,
-          ...(savedAnchor && { anchor: toScrollAnchor(savedAnchor) }),
+          ...(savedAnchor && { anchor: savedAnchor }),
         };
       }
       const scrollTop = Math.max(0, Math.round(el.scrollTop));
@@ -282,7 +327,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       return {
         scrollTop,
         followBottom,
-        ...(passage && { anchor: toScrollAnchor(passage) }),
+        ...(passage && { anchor: passage }),
       };
     });
   }, [attentionScope, followEpsilonPx, ready]);
@@ -316,7 +361,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       if (restore !== undefined) {
         appliedScrollRestore.current = restore;
         pendingPersistRef.current = null;
-        onPersistScrollRef.current?.(scopeKey, restore.position);
+        onPersistScrollRef.current?.(scopeKey, toPersistedScrollPosition(restore.position));
         onScrollRestored?.(restore);
       }
       const persisted = restore?.position ?? readPersistedScrollRef.current?.(scopeKey) ?? null;
@@ -690,20 +735,37 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       const el = scrollerRef.current;
       const content = contentRef.current;
       if (el === null || content === null || anchor.itemKey.length === 0) return false;
-      const anchorEl = findAnchorElement(content, anchor.itemKey);
+      const anchorEl = resolveAnchorElement(content, anchor.itemKey);
       if (anchorEl === null) return false;
 
-      heldAnchorRef.current = anchor;
-      lastReadingAnchorRef.current = anchor;
-      scrollStateRef.current.isFollowingBottom = false;
-
       if (isScrollerHidden(el)) {
+        heldAnchorRef.current = anchor;
+        lastReadingAnchorRef.current = anchor;
+        scrollStateRef.current.isFollowingBottom = false;
         hiddenByActivityRef.current = true;
         return true;
       }
 
-      const delta = computePassageScrollDelta(el, content, anchorEl, anchor);
-      if (Math.abs(delta) >= 1) writeScrollTop(el, el.scrollTop + delta);
+      let resolution = resolvePassageScrollDelta(el, content, anchorEl, anchor);
+      if (!resolution.resolved && resolution.foldedCodeBlock !== null) {
+        const toggle = resolution.foldedCodeBlock.querySelector<HTMLButtonElement>(
+          'button[data-code-fold-toggle="true"]',
+        );
+        if (toggle !== null) {
+          flushSync(() => {
+            toggle.click();
+          });
+          const refreshedAnchorEl = findAnchorElement(content, anchor.itemKey);
+          if (refreshedAnchorEl === null) return false;
+          lastAnchorElRef.current = { itemKey: anchor.itemKey, element: refreshedAnchorEl };
+          resolution = resolvePassageScrollDelta(el, content, refreshedAnchorEl, anchor);
+        }
+      }
+      if (!resolution.resolved) return false;
+
+      heldAnchorRef.current = anchor;
+      lastReadingAnchorRef.current = anchor;
+      if (Math.abs(resolution.delta) >= 1) writeScrollTop(el, el.scrollTop + resolution.delta);
       const width = measureContentWidth(el, content);
       if (width > 0) lastMeasuredWidthRef.current = width;
       scrollStateRef.current = {
@@ -724,7 +786,14 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       });
       return true;
     },
-    [jumpThresholdPx, schedulePersist, syncJumpLatestState, syncNewActivityState, writeScrollTop],
+    [
+      jumpThresholdPx,
+      resolveAnchorElement,
+      schedulePersist,
+      syncJumpLatestState,
+      syncNewActivityState,
+      writeScrollTop,
+    ],
   );
 
   const captureScrollBaseline = useCallback(() => {

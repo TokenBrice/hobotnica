@@ -753,6 +753,77 @@ describe("MarkdownContent XSS and link hardening", () => {
     expect(getCodeBlockSourceText(codeBlockHost)).toBe(longLines);
   });
 
+  it("preserves code block expansion across remounts when threadId and messageId are provided", async () => {
+    await loadWordsMarkdown();
+    const longLines = Array.from({ length: 100 }, (_, idx) => `const line_${idx} = ${idx};`).join(
+      "\n",
+    );
+    const markdown = ["```ts", longLines, "```"].join("\n");
+
+    act(() => {
+      root.render(
+        <MarkdownContent
+          key="mount-1"
+          markdown={markdown}
+          threadId="thread-remount-fold"
+          messageId="msg-100-lines"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-code-folded="true"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("const line_80 = 80;");
+
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      'button[data-code-fold-toggle="true"]',
+    );
+    expect(expandBtn).not.toBeNull();
+    act(() => {
+      expandBtn!.click();
+    });
+    expect(container.querySelector('[data-code-folded="true"]')).toBeNull();
+    expect(container.textContent).toContain("const line_80 = 80;");
+
+    // Unmount and remount (simulating crossing the 600-row timeline cutoff and returning).
+    act(() => {
+      root.render(null);
+    });
+    act(() => {
+      root.render(
+        <MarkdownContent
+          key="mount-2"
+          markdown={markdown}
+          threadId="thread-remount-fold"
+          messageId="msg-100-lines"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-code-folded="true"]')).toBeNull();
+    expect(container.textContent).toContain("const line_80 = 80;");
+
+    // Explicitly collapsing forgets expansion so a later remount starts folded again.
+    const collapseBtn = container.querySelector<HTMLButtonElement>(
+      'button[data-code-fold-toggle="true"]',
+    );
+    act(() => {
+      collapseBtn!.click();
+    });
+    act(() => {
+      root.render(null);
+    });
+    act(() => {
+      root.render(
+        <MarkdownContent
+          key="mount-3"
+          markdown={markdown}
+          threadId="thread-remount-fold"
+          messageId="msg-100-lines"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-code-folded="true"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("const line_80 = 80;");
+  });
+
   it("UnifiedDiffView parses unified hunks with dual line numbers, synthesizes oldStr/newStr fallback, and folds huge diffs", () => {
     const unified = [
       "diff --git a/src/a.ts b/src/a.ts",

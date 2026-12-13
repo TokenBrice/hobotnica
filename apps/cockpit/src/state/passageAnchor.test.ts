@@ -6,6 +6,7 @@ import {
   findAnchorElement,
   isScrollerHidden,
   measureContentWidth,
+  resolvePassageScrollDelta,
   toScrollAnchor,
 } from "./passageAnchor.ts";
 
@@ -404,5 +405,120 @@ describe("passageAnchor", () => {
     wrapper.style.removeProperty("display");
     expect(isScrollerHidden(dom.scroller)).toBe(false);
     wrapper.remove();
+  });
+
+  it("avoids rescanning or walking text nodes on repeated measurements of an unchanged large highlighted code block, and invalidates on mutation", () => {
+    const dom = createMockTimelineDom();
+    const item = document.createElement("div");
+    item.setAttribute("data-scroll-anchor", "t:large-code");
+    const codeBlock = document.createElement("div");
+    codeBlock.setAttribute("data-code-block", "true");
+    const pre = document.createElement("pre");
+    const code = document.createElement("code");
+    const lineCount = 120;
+    for (let i = 0; i < lineCount; i += 1) {
+      const span = document.createElement("span");
+      span.textContent = `const line_${i} = computeValue(${i});${i < lineCount - 1 ? "\n" : ""}`;
+      code.appendChild(span);
+    }
+    pre.appendChild(code);
+    codeBlock.appendChild(pre);
+    item.appendChild(codeBlock);
+    dom.content.appendChild(item);
+
+    dom.setWidth(744);
+    dom.boxes.set(item, { top: 0, height: 2440 });
+    dom.boxes.set(codeBlock, { top: 0, height: 2440 });
+    dom.boxes.set(code, { top: 28, height: 2400 });
+    dom.setScrollTop(1632); // 4px into line 80 (28 + 80*20 = 1628)
+
+    const anchor = capturePassageAnchor(dom.scroller, dom.content)!;
+    expect(anchor.block?.codeLineIndex).toBe(80);
+
+    const walkerSpy = vi.spyOn(document, "createTreeWalker");
+    const qsaSpy = vi.spyOn(Element.prototype, "querySelectorAll");
+
+    // Repeated measurements at identical geometry (e.g. sibling streaming tail updates) perform 0 DOM walks.
+    for (let tick = 0; tick < 10; tick += 1) {
+      expect(computePassageScrollDelta(dom.scroller, dom.content, item, anchor)).toBe(0);
+    }
+    expect(walkerSpy).not.toHaveBeenCalled();
+    expect(qsaSpy).not.toHaveBeenCalled();
+
+    // Content above shifts item down by +120px while item layout stays unchanged: fast path still avoids DOM walks.
+    dom.boxes.set(item, { top: 120, height: 2440 });
+    dom.boxes.set(codeBlock, { top: 120, height: 2440 });
+    dom.boxes.set(code, { top: 148, height: 2400 });
+    expect(computePassageScrollDelta(dom.scroller, dom.content, item, anchor)).toBe(120);
+    expect(walkerSpy).not.toHaveBeenCalled();
+    expect(qsaSpy).not.toHaveBeenCalled();
+
+    // Mutating the code block subtree invalidates the cache immediately (synchronously before microtasks).
+    const extraSpan = document.createElement("span");
+    extraSpan.textContent = "\nconst appended = true;";
+    code.appendChild(extraSpan);
+    dom.boxes.set(item, { top: 120, height: 2460 });
+    dom.boxes.set(codeBlock, { top: 120, height: 2460 });
+    dom.boxes.set(code, { top: 148, height: 2420 });
+    expect(computePassageScrollDelta(dom.scroller, dom.content, item, anchor)).toBe(120);
+    const textWalksAfterMutation = walkerSpy.mock.calls.filter(
+      ([, whatToShow]) => whatToShow === NodeFilter.SHOW_TEXT,
+    );
+    expect(textWalksAfterMutation).toHaveLength(1);
+
+    // Changing pane width misses the item-rect fast path but reuses cached block/line lookups (0 text walks).
+    walkerSpy.mockClear();
+    qsaSpy.mockClear();
+    dom.setWidth(1239);
+    dom.boxes.set(item, { top: 120, height: 2460 });
+    dom.boxes.set(codeBlock, { top: 120, height: 2460 });
+    dom.boxes.set(code, { top: 148, height: 2420 });
+    expect(computePassageScrollDelta(dom.scroller, dom.content, item, anchor)).toBe(120);
+    expect(
+      walkerSpy.mock.calls.filter(([, whatToShow]) => whatToShow === NodeFilter.SHOW_TEXT),
+    ).toHaveLength(0);
+    expect(qsaSpy).not.toHaveBeenCalled();
+    dom.cleanup();
+  });
+
+  it("reports unresolved and surfaces foldedCodeBlock instead of clamping line 80 to line 28 on a folded block", () => {
+    const dom = createMockTimelineDom();
+    const item = document.createElement("div");
+    item.setAttribute("data-scroll-anchor", "t:folded-code");
+    const codeBlock = document.createElement("div");
+    codeBlock.setAttribute("data-code-block", "true");
+    const pre = document.createElement("pre");
+    const code = document.createElement("code");
+    const fullLines = Array.from({ length: 100 }, (_, i) =>
+      i === 10 || i === 80 ? "return result;" : `const step_${i} = ${i};`,
+    );
+    code.textContent = fullLines.join("\n");
+    pre.appendChild(code);
+    codeBlock.appendChild(pre);
+    item.appendChild(codeBlock);
+    dom.content.appendChild(item);
+
+    dom.setWidth(744);
+    dom.boxes.set(item, { top: 0, height: 2040 });
+    dom.boxes.set(codeBlock, { top: 0, height: 2028 });
+    dom.boxes.set(code, { top: 28, height: 2000 });
+    dom.setScrollTop(1632); // 4px into line 80 ("return result;")
+
+    const anchor = capturePassageAnchor(dom.scroller, dom.content)!;
+    expect(anchor.block?.codeLineIndex).toBe(80);
+    expect(anchor.block?.codeLineFingerprint).toBe("return result;");
+
+    // Fold the block to 28 lines: line 10 also has "return result;", but line 80 is hidden.
+    codeBlock.setAttribute("data-code-folded", "true");
+    code.textContent = fullLines.slice(0, 28).join("\n");
+    dom.boxes.set(item, { top: 0, height: 600 });
+    dom.boxes.set(codeBlock, { top: 0, height: 588 });
+    dom.boxes.set(code, { top: 28, height: 560 });
+    dom.setScrollTop(0);
+
+    const resolution = resolvePassageScrollDelta(dom.scroller, dom.content, item, anchor);
+    expect(resolution.resolved).toBe(false);
+    expect(resolution.foldedCodeBlock).toBe(codeBlock);
+    dom.cleanup();
   });
 });

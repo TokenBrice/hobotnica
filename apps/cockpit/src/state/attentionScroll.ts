@@ -1,6 +1,11 @@
 import type { ThreadScrollPosition } from "./localPersistence.ts";
+import type { PassageAnchor } from "./passageAnchor.ts";
 
-type ReadScroll = () => ThreadScrollPosition | null;
+export interface AttentionScrollPosition extends ThreadScrollPosition {
+  readonly anchor?: PassageAnchor;
+}
+
+type ReadScroll = () => AttentionScrollPosition | null;
 
 const snapshots = new Map<string, ReadScroll>();
 
@@ -11,6 +16,6 @@ export function registerAttentionScroll(key: string, read: ReadScroll): () => vo
   };
 }
 
-export function readAttentionScroll(key: string): ThreadScrollPosition | null {
+export function readAttentionScroll(key: string): AttentionScrollPosition | null {
   return snapshots.get(key)?.() ?? null;
 }

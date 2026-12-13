@@ -1,7 +1,15 @@
-import { Activity, act, useImperativeHandle, type ReactNode, type RefObject } from "react";
+import {
+  Activity,
+  act,
+  useImperativeHandle,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { readAttentionScroll } from "./attentionScroll.ts";
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 import {
   useFollowBottom,
@@ -705,4 +713,363 @@ describe("useFollowBottom passage anchoring", () => {
       }
     },
   );
+
+  it("keeps a full PassageAnchor on attention scroll capture (visible and hidden) across width resize while persisting only itemKey and offsetPx", () => {
+    const apiRef: RefObject<UseFollowBottomResult | null> = { current: null };
+    const api = () => apiRef.current!;
+    const persisted: PersistedScrollPosition[] = [];
+    const geo: LayoutGeometry = {
+      viewportTop: 100,
+      viewportHeight: 400,
+      contentWidth: 571,
+      scrollHeight: 2200,
+      boxes: new Map([
+        ["m1", { top: 0, height: 240 }],
+        ["m2", { top: 260, height: 1100 }],
+        ["m2-p1", { top: 260, height: 320 }],
+        ["m2-p2", { top: 600, height: 200 }],
+        ["m2-p3", { top: 820, height: 540 }],
+        ["m3", { top: 1380, height: 820 }],
+      ]),
+    };
+
+    const renderView = (
+      scrollRestore?: UseFollowBottomOptions["scrollRestore"],
+      contentSignature = "att-1",
+    ) => {
+      act(() => {
+        root.render(
+          <FollowBottomHarness
+            options={{
+              scopeKey: "thread-att",
+              attentionScope: "timeline:thread-att",
+              contentSignature,
+              scrollRestore,
+              onPersistScroll: (_scope, pos) => persisted.push(pos),
+            }}
+            apiRef={apiRef}
+          >
+            <div data-scroll-anchor="t:m1" data-layout-id="m1">
+              <p>Intro</p>
+            </div>
+            <div data-scroll-anchor="t:m2" data-layout-id="m2">
+              <p data-layout-id="m2-p1">Long upper paragraph</p>
+              <p data-layout-id="m2-p2">Target middle paragraph during triage detour</p>
+              <p data-layout-id="m2-p3">Trailing paragraph</p>
+            </div>
+            <div data-scroll-anchor="t:m3" data-layout-id="m3">
+              <p>Latest</p>
+            </div>
+          </FollowBottomHarness>,
+        );
+      });
+    };
+
+    renderView();
+    const scroller = api().scrollerRef.current!;
+    const content = api().contentRef.current!;
+    const mock = installGeometryMock(scroller, content, geo);
+
+    // Reader is 50px (25%) into m2-p2 (top=600, height=200) -> scrollTop = 650.
+    act(() => {
+      scroller.scrollTop = 650;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+
+    // 1. Visible attention capture (e.g. Ctrl+4 to Triage) preserves full PassageAnchor.
+    const capturedVisible = readAttentionScroll("timeline:thread-att");
+    expect(capturedVisible).not.toBeNull();
+    expect(capturedVisible!.anchor).toMatchObject({
+      itemKey: "t:m2",
+      contentWidthPx: 571,
+      block: {
+        tag: "p",
+        index: 1,
+        progress: 0.25,
+        textFingerprint: "Target middle paragraph during triage detour",
+      },
+    });
+
+    // 2. Hidden attention capture (display:none) also preserves the full PassageAnchor.
+    scroller.style.display = "none";
+    const capturedHidden = readAttentionScroll("timeline:thread-att");
+    expect(capturedHidden?.anchor).toMatchObject({
+      itemKey: "t:m2",
+      contentWidthPx: 571,
+      block: {
+        tag: "p",
+        index: 1,
+        textFingerprint: "Target middle paragraph during triage detour",
+      },
+    });
+    scroller.style.removeProperty("display");
+
+    // Simulate resizing pane during Triage detour (571px -> 1239px):
+    // m1 shrinks 240->120, m2-p1 shrinks 320->140, m2-p2 shrinks 200->100 at y=280.
+    geo.contentWidth = 1239;
+    geo.scrollHeight = 1600;
+    geo.boxes.set("m1", { top: 0, height: 120 });
+    geo.boxes.set("m2", { top: 140, height: 640 });
+    geo.boxes.set("m2-p1", { top: 140, height: 140 });
+    geo.boxes.set("m2-p2", { top: 300, height: 100 });
+    geo.boxes.set("m2-p3", { top: 420, height: 360 });
+    geo.boxes.set("m3", { top: 800, height: 800 });
+    mock.setScrollTopRaw(0);
+    persisted.length = 0;
+
+    // Return with Ctrl+Shift+S -> explicit scrollRestore applies full PassageAnchor at new width.
+    renderView({ key: "thread-att", position: capturedVisible! });
+    // 25% of 100px m2-p2 at y=300 -> scrollTop = 325!
+    expect(mock.getScrollTop()).toBe(325);
+
+    // Persistent scroll writes MUST reduce anchor to only itemKey and offsetPx (no snippets!).
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0]?.anchor).toEqual({
+      itemKey: "t:m2",
+      offsetPx: capturedVisible!.anchor!.offsetPx,
+    });
+    expect(JSON.stringify(persisted)).not.toContain("Target middle paragraph");
+    expect(JSON.stringify(persisted)).not.toContain("block");
+  });
+
+  it("returns false and retains state when restorePassage cannot resolve a saved code line beyond a folded block", () => {
+    const apiRef: RefObject<UseFollowBottomResult | null> = { current: null };
+    const api = () => apiRef.current!;
+    const geo: LayoutGeometry = {
+      viewportTop: 100,
+      viewportHeight: 400,
+      contentWidth: 744,
+      scrollHeight: 1600,
+      boxes: new Map([
+        ["m1", { top: 0, height: 600 }],
+        ["m1-code", { top: 0, height: 588 }],
+        ["m1-code-body", { top: 28, height: 560 }],
+        ["m2", { top: 620, height: 980 }],
+      ]),
+    };
+    const foldedLines = Array.from({ length: 28 }, (_, i) => `const line_${i} = ${i};`);
+    act(() => {
+      root.render(
+        <FollowBottomHarness
+          options={{ scopeKey: "thread-folded-fail", contentSignature: "f1" }}
+          apiRef={apiRef}
+        >
+          <div data-scroll-anchor="t:m1" data-layout-id="m1">
+            <div data-code-block="true" data-layout-id="m1-code">
+              <pre>
+                <code data-layout-id="m1-code-body">{foldedLines.join("\n")}</code>
+              </pre>
+            </div>
+          </div>
+          <div data-scroll-anchor="t:m2" data-layout-id="m2">
+            <p>Latest</p>
+          </div>
+        </FollowBottomHarness>,
+      );
+    });
+    const scroller = api().scrollerRef.current!;
+    const content = api().contentRef.current!;
+    const mock = installGeometryMock(scroller, content, geo);
+    act(() => api().jumpToLatest());
+    expect(mock.getScrollTop()).toBe(1200);
+
+    const savedLine80: PassageAnchor = {
+      itemKey: "t:m1",
+      offsetPx: -1632,
+      contentWidthPx: 744,
+      itemHeightPx: 2040,
+      block: {
+        index: 0,
+        tag: "code",
+        offsetPx: -1632,
+        progress: 0.8,
+        heightPx: 2028,
+        textFingerprint: "const line_0 = 0;",
+        codeLineIndex: 80,
+        codeLineOffsetPx: -4,
+        codeLineProgress: 0.2,
+        codeLineHeightPx: 20,
+        codeLineCount: 100,
+        codeLineFingerprint: "const line_80 = 80;",
+      },
+    };
+    let restored = true;
+    act(() => {
+      restored = api().restorePassage(savedLine80);
+    });
+    expect(restored).toBe(false);
+    expect(mock.getScrollTop()).toBe(1200);
+    expect(api().showJumpLatest).toBe(false);
+  });
+
+  it("avoids DOM text-node walks in passageAnchor during repeated streaming tail updates while reading an unchanged large code block", () => {
+    const apiRef: RefObject<UseFollowBottomResult | null> = { current: null };
+    const api = () => apiRef.current!;
+    const geo: LayoutGeometry = {
+      viewportTop: 100,
+      viewportHeight: 400,
+      contentWidth: 744,
+      scrollHeight: 3400,
+      boxes: new Map([
+        ["m1", { top: 0, height: 2600 }],
+        ["m1-code", { top: 0, height: 2560 }],
+        ["m1-code-body", { top: 28, height: 2400 }],
+        ["m2", { top: 2620, height: 780 }],
+      ]),
+    };
+    const lines = Array.from({ length: 120 }, (_, i) => `const token_${i} = run(${i});`);
+    const renderView = (sig: string, tailText: string) => {
+      act(() => {
+        root.render(
+          <FollowBottomHarness
+            options={{ scopeKey: "thread-stream-perf", contentSignature: sig }}
+            apiRef={apiRef}
+          >
+            <div data-scroll-anchor="t:m1" data-layout-id="m1">
+              <div data-code-block="true" data-layout-id="m1-code">
+                <pre>
+                  <code data-layout-id="m1-code-body">
+                    {lines.map((line, i) => (
+                      <span key={line}>{i < lines.length - 1 ? `${line}\n` : line}</span>
+                    ))}
+                  </code>
+                </pre>
+              </div>
+            </div>
+            <div data-scroll-anchor="t:m2" data-layout-id="m2">
+              <p>{tailText}</p>
+            </div>
+          </FollowBottomHarness>,
+        );
+      });
+    };
+
+    renderView("s0", "Streaming");
+    const scroller = api().scrollerRef.current!;
+    const content = api().contentRef.current!;
+    const mock = installGeometryMock(scroller, content, geo);
+
+    // Scroll to line 80 of m1's large highlighted code block (28 + 80*20 = 1628 -> 1632).
+    act(() => {
+      scroller.scrollTop = 1632;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(api().showJumpLatest).toBe(true);
+
+    const walkerSpy = vi.spyOn(document, "createTreeWalker");
+    const qsaSpy = vi.spyOn(Element.prototype, "querySelectorAll");
+
+    // 15 streaming tail updates arrive in m2 below; m1's geometry & DOM are unchanged.
+    for (let i = 1; i <= 15; i += 1) {
+      geo.scrollHeight = 3400 + i * 20;
+      geo.boxes.set("m2", { top: 2620, height: 780 + i * 20 });
+      renderView(`s${i}`, `Streaming token ${i}`);
+    }
+
+    expect(mock.getScrollTop()).toBe(1632);
+    expect(api().hasNewActivity).toBe(true);
+    const textNodeWalks = walkerSpy.mock.calls.filter(
+      ([, whatToShow]) => whatToShow === NodeFilter.SHOW_TEXT,
+    );
+    expect(textNodeWalks).toHaveLength(0);
+    expect(qsaSpy).not.toHaveBeenCalled();
+  });
+
+  it("reopens a folded code block synchronously before measuring during restorePassage", () => {
+    const apiRef: RefObject<UseFollowBottomResult | null> = { current: null };
+    const api = () => apiRef.current!;
+    const fullLines = Array.from({ length: 100 }, (_, i) => `const line_${i} = ${i};`);
+    const geo: LayoutGeometry = {
+      viewportTop: 100,
+      viewportHeight: 400,
+      contentWidth: 744,
+      scrollHeight: 3000,
+      boxes: new Map([
+        ["m1", { top: 0, height: 600 }],
+        ["m1-code", { top: 0, height: 588 }],
+        ["m1-code-body", { top: 28, height: 560 }],
+        ["m2", { top: 620, height: 980 }],
+      ]),
+    };
+
+    function FoldableCodeMessage() {
+      const [expanded, setExpanded] = useState(false);
+      const visible = expanded ? fullLines : fullLines.slice(0, 28);
+      return (
+        <div
+          data-code-block="true"
+          data-code-folded={expanded ? undefined : "true"}
+          data-layout-id="m1-code"
+        >
+          <pre>
+            <code data-layout-id="m1-code-body">{visible.join("\n")}</code>
+          </pre>
+          <button
+            type="button"
+            data-code-fold-toggle="true"
+            onClick={() => {
+              geo.scrollHeight = 3020;
+              geo.boxes.set("m1", { top: 0, height: 2040 });
+              geo.boxes.set("m1-code", { top: 0, height: 2028 });
+              geo.boxes.set("m1-code-body", { top: 28, height: 2000 });
+              geo.boxes.set("m2", { top: 2060, height: 960 });
+              setExpanded(true);
+            }}
+          >
+            {expanded ? "Collapse" : "Show all 100 lines"}
+          </button>
+        </div>
+      );
+    }
+
+    act(() => {
+      root.render(
+        <FollowBottomHarness
+          options={{ scopeKey: "thread-reopen-fold", contentSignature: "rf1" }}
+          apiRef={apiRef}
+        >
+          <div data-scroll-anchor="t:m1" data-layout-id="m1">
+            <FoldableCodeMessage />
+          </div>
+          <div data-scroll-anchor="t:m2" data-layout-id="m2">
+            <p>Latest</p>
+          </div>
+        </FollowBottomHarness>,
+      );
+    });
+    const scroller = api().scrollerRef.current!;
+    const content = api().contentRef.current!;
+    const mock = installGeometryMock(scroller, content, geo);
+    act(() => api().jumpToLatest());
+
+    const savedLine80: PassageAnchor = {
+      itemKey: "t:m1",
+      offsetPx: -1632,
+      contentWidthPx: 744,
+      itemHeightPx: 2040,
+      block: {
+        index: 0,
+        tag: "code",
+        offsetPx: -1632,
+        progress: 0.8,
+        heightPx: 2028,
+        textFingerprint: "const line_0 = 0;",
+        codeLineIndex: 80,
+        codeLineOffsetPx: -4,
+        codeLineProgress: 0.2,
+        codeLineHeightPx: 20,
+        codeLineCount: 100,
+        codeLineFingerprint: "const line_80 = 80;",
+      },
+    };
+
+    let restored = false;
+    act(() => {
+      restored = api().restorePassage(savedLine80);
+    });
+    expect(restored).toBe(true);
+    expect(container.querySelector("[data-code-folded]")).toBeNull();
+    expect(container.textContent).toContain("const line_80 = 80;");
+    expect(mock.getScrollTop()).toBe(1632);
+  });
 });
