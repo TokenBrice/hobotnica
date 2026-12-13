@@ -16,6 +16,20 @@ import type { ConstellationCluster } from "../../../state/constellationSelectors
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
 import { OrbitCrestGlyph } from "./OrbitCrestGlyph.tsx";
 import {
+  DEFAULT_INSPECTOR_EXIT_Y,
+  buildSeatChainPath,
+  computeSectorCavities,
+  filamentPath,
+  orbitArcPath,
+  orbitHighlightPaintKey,
+  paneSlotsFromOrder,
+  resolveOrbitDensity,
+  resolveOrbitHighlight,
+  type OrbitDensity,
+  type OrbitHighlight,
+  type OrbitPaneSlot,
+} from "./orbitCutaway.ts";
+import {
   DEFAULT_ORBIT_TOKENS,
   ORBIT_CREST_LAYERS,
   createOrbitPalette,
@@ -36,6 +50,7 @@ import {
 import {
   ORBIT_CX,
   ORBIT_CY,
+  ORBIT_DROP,
   ORBIT_H,
   ORBIT_LIFT,
   ORBIT_RADIUS,
@@ -197,6 +212,10 @@ interface PaintedScene {
   readonly scene: OrbitScene;
   readonly selectedId: string | null;
   readonly trace: ReadonlySet<string>;
+  readonly highlight: OrbitHighlight;
+  readonly density: OrbitDensity;
+  readonly paneSlots: Readonly<Record<string, OrbitPaneSlot>>;
+  readonly paneSlotsKey: string;
 }
 
 interface OrbitPaintRequest {
@@ -298,12 +317,16 @@ function paintOrbitFrame(cache: OrbitPaintCache, request: OrbitPaintRequest): bo
   const liveKey = `${surfaceKey}:${painted.key}`;
   const liveResized = fitCanvas(live, width, height);
   if (liveResized || cache.live?.canvas !== live || cache.live.key !== liveKey) {
-    // Reuse a single unselected projection. Geometry, status or palette changes invalidate it.
-    const fleetKey = surfaceKey + orbitPaintKey(painted.scene, null, new Set());
+    // Reuse a single unselected projection. Geometry, status, density, panes or palette changes invalidate it.
+    const fleetKey = `${surfaceKey}|${painted.density}|${painted.paneSlotsKey}|${orbitPaintKey(painted.scene, null, new Set())}`;
     const fleet = cache.fleet?.canvas ?? document.createElement("canvas");
     const fleetCtx = fleet.getContext("2d");
     if (fleetCtx && (fitCanvas(fleet, width, height) || cache.fleet?.key !== fleetKey)) {
-      paintOrbitFleet(fleetCtx, painted.scene, options);
+      paintOrbitFleet(fleetCtx, painted.scene, {
+        ...options,
+        density: painted.density,
+        paneSlots: painted.paneSlots,
+      });
       cache.fleet = { canvas: fleet, key: fleetKey };
     }
     paintOrbitLive(liveCtx, painted.scene, {
@@ -311,6 +334,9 @@ function paintOrbitFrame(cache: OrbitPaintCache, request: OrbitPaintRequest): bo
       fleet: fleetCtx ? fleet : undefined,
       selectedId: painted.selectedId,
       trace: painted.trace,
+      highlight: painted.highlight,
+      density: painted.density,
+      paneSlots: painted.paneSlots,
       crest: crestImage(cache, options, tokenKey, painted.scene.severity),
     });
     cache.live = { canvas: live, key: liveKey };
@@ -357,17 +383,36 @@ function ringPath(radius: number, offset: number): string {
 interface TraceSegment {
   readonly key: string;
   readonly d: string;
-  readonly kind: "link" | "fiber" | "leader" | "beam";
+  readonly kind: "link" | "fiber" | "leader" | "beam" | "inspector";
+  readonly filamentKind?: "seat" | "owner" | null;
 }
 
-function traceSegments(scene: OrbitScene, id: string | null): ReadonlyArray<TraceSegment> {
+function traceSegments(
+  scene: OrbitScene,
+  id: string | null,
+  highlight?: OrbitHighlight,
+): ReadonlyArray<TraceSegment> {
   if (id === null) return [];
-  const trace = traceIds(scene, id);
+  if (highlight !== undefined && !highlight.resolved) {
+    // Unresolved ownership shows the gap and draws no ownership route or inspector filament.
+    return [];
+  }
+  const active = highlight?.exploredIds ?? traceIds(scene, id);
+  const skipDirectSeatLink =
+    highlight?.kind === "seat" && highlight.parentSeats.length > 0 && highlight.seat !== null
+      ? `link:${highlight.seat.id}`
+      : null;
   const segments: TraceSegment[] = scene.links
-    .filter((link) => trace.has(link.from) && trace.has(link.to))
+    .filter(
+      (link) => link.id !== skipDirectSeatLink && active.has(link.from) && active.has(link.to),
+    )
     .map((link) => ({ key: link.id, d: link.d, kind: "link" }));
   const seat = scene.seats.find((mark) => mark.id === id);
   if (seat !== undefined) {
+    if (highlight !== undefined && highlight.parentSeats.length > 0) {
+      const hops = [seat.point, ...highlight.parentSeats.map((parent) => parent.point)];
+      segments.push({ key: `nested:${seat.id}`, d: polylinePath(hops), kind: "link" });
+    }
     segments.push({ key: `fiber:${seat.id}`, d: curvePath(seat.fiber), kind: "fiber" });
     segments.push({
       key: `beam:${seat.id}`,
@@ -376,11 +421,22 @@ function traceSegments(scene: OrbitScene, id: string | null): ReadonlyArray<Trac
     });
   }
   for (const project of scene.projects) {
-    if (trace.has(project.id) && project.label.shown && project.label.leader.length > 0) {
+    if (active.has(project.id) && project.label.shown && project.label.leader.length > 0) {
       segments.push({
         key: `leader:${project.id}`,
         d: polylinePath(project.label.leader),
         kind: "leader",
+      });
+    }
+  }
+  if (highlight !== undefined && highlight.resolved) {
+    const d = filamentPath(highlight.filamentPoints);
+    if (d !== null) {
+      segments.push({
+        key: `inspector:${id}`,
+        d,
+        kind: "inspector",
+        filamentKind: highlight.filamentKind,
       });
     }
   }
@@ -441,6 +497,10 @@ export interface OrbitalInstrumentProps {
   readonly title: string;
   /** Deduplicated count of requests waiting on the operator in this scope. */
   readonly attentionCount?: number;
+  /** Optional stage-relative vertical anchor (CSS px) to align the right-edge inspector filament. */
+  readonly inspectorAnchorY?: number | null;
+  /** Optional threadId -> workspace pane slot (1..3) map; defaults to open workspace.order. */
+  readonly paneNumbersByThreadId?: Readonly<Record<string, OrbitPaneSlot>>;
 }
 
 export function OrbitalInstrument({
@@ -450,6 +510,8 @@ export function OrbitalInstrument({
   heading,
   title,
   attentionCount: suppliedAttentionCount,
+  inspectorAnchorY,
+  paneNumbersByThreadId,
 }: OrbitalInstrumentProps) {
   const t = useT("constellation");
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -463,6 +525,7 @@ export function OrbitalInstrument({
   const frameRef = useRef<number | null>(null);
   const [stage, measuredStageRef] = useElementSize(stageRef);
   const intensity = useCockpitStore((state) => state.hudIntensity);
+  const workspaceOrder = useCockpitStore((state) => state.workspace.order);
   const forcedColors = useMediaQuery("(forced-colors: active)");
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const visible = useSyncExternalStore(
@@ -479,8 +542,26 @@ export function OrbitalInstrument({
   const scale = measured ? Math.min(stage.width / ORBIT_W, stage.height / ORBIT_H) : 1;
   const plotWidth = Math.round(ORBIT_W * scale);
   const plotHeight = Math.round(ORBIT_H * scale);
+  const plotLeft = measured ? (stage.width - plotWidth) / 2 : 0;
+  const plotTop = measured ? (stage.height - plotHeight) / 2 : 0;
   const material = canvasAvailable() && !forcedColors && intensity !== "stealth" && !contextLost;
   const rich = intensity === "overdrive";
+  const paneSlots = useMemo(
+    () => paneNumbersByThreadId ?? paneSlotsFromOrder(workspaceOrder),
+    [paneNumbersByThreadId, workspaceOrder],
+  );
+  const paneSlotsKey = useMemo(
+    () =>
+      Object.entries(paneSlots)
+        .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([id, slot]) => `${id}:${slot}`)
+        .join(","),
+    [paneSlots],
+  );
+  const exitY =
+    inspectorAnchorY !== undefined && inspectorAnchorY !== null && measured && plotHeight > 0
+      ? ((inspectorAnchorY - plotTop) / plotHeight) * ORBIT_H
+      : DEFAULT_INSPECTOR_EXIT_Y;
 
   const scene = useMemo(
     () =>
@@ -491,21 +572,55 @@ export function OrbitalInstrument({
       }),
     [clusters, plotWidth, scale, selection],
   );
+  const density = resolveOrbitDensity(scene);
   const selectedId = resolveSceneMarkId(scene, selection);
   const trace = useMemo(() => traceIds(scene, selectedId), [scene, selectedId]);
-  const selectedSegments = useMemo(() => traceSegments(scene, selectedId), [scene, selectedId]);
+  const highlight = useMemo(
+    () => resolveOrbitHighlight(scene, selectedId, trace, { paneSlots, exitY }),
+    [scene, selectedId, trace, paneSlots, exitY],
+  );
+  const sectorCavities = useMemo(
+    () => (material ? [] : computeSectorCavities(scene, paneSlots)),
+    [material, scene, paneSlots],
+  );
+  const selectedSegments = useMemo(
+    () => traceSegments(scene, selectedId, highlight),
+    [scene, selectedId, highlight],
+  );
   const previewSegments = useMemo(
     () => (previewId === null || previewId === selectedId ? [] : traceSegments(scene, previewId)),
     [previewId, scene, selectedId],
   );
-  const transferSegment =
-    selectedSegments.find((segment) => segment.kind === "fiber") ??
-    selectedSegments.find((segment) => segment.kind === "link") ??
+  const seatChainPath = useMemo(() => buildSeatChainPath(highlight), [highlight]);
+  const transferPath =
+    seatChainPath ??
+    selectedSegments.find((segment) => segment.kind === "fiber")?.d ??
+    selectedSegments.find((segment) => segment.kind === "link")?.d ??
     null;
   // Telemetry ticks rebuild the scene; the canvas only repaints when a painted mark changes.
-  const paintKey = orbitPaintKey(scene, selectedId, trace);
-  const [painted, setPainted] = useState<PaintedScene>({ key: paintKey, scene, selectedId, trace });
-  if (painted.key !== paintKey) setPainted({ key: paintKey, scene, selectedId, trace });
+  const paintKey = `${orbitPaintKey(scene, selectedId, trace)}|${orbitHighlightPaintKey(density, paneSlots, highlight)}`;
+  const [painted, setPainted] = useState<PaintedScene>({
+    key: paintKey,
+    scene,
+    selectedId,
+    trace,
+    highlight,
+    density,
+    paneSlots,
+    paneSlotsKey,
+  });
+  if (painted.key !== paintKey) {
+    setPainted({
+      key: paintKey,
+      scene,
+      selectedId,
+      trace,
+      highlight,
+      density,
+      paneSlots,
+      paneSlotsKey,
+    });
+  }
   const bracket = markCenter(scene, selectedId);
   const order = scene.focusOrder;
   const rovingId =
@@ -533,6 +648,10 @@ export function OrbitalInstrument({
     const live = liveRef.current;
     const plot = plotRef.current;
     if (!material || !measured || !visible || shell === null || live === null || plot === null) {
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current);
+        frameRef.current = null;
+      }
       paintRequestRef.current = null;
       // The SVG tier unmounts the canvases, and a hidden document may lose their backing stores.
       if (!material || !visible) paintCacheRef.current = null;
@@ -596,7 +715,14 @@ export function OrbitalInstrument({
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- one bounded light transfer per selection change, cancelled when the selection moves again
   useEffect(() => {
     const path = transferRef.current;
-    if (path === null || selectedId === null || reducedMotion || typeof path.animate !== "function")
+    if (
+      path === null ||
+      selectedId === null ||
+      reducedMotion ||
+      forcedColors ||
+      intensity === "stealth" ||
+      typeof path.animate !== "function"
+    )
       return;
     const length = typeof path.getTotalLength === "function" ? path.getTotalLength() : 0;
     if (!(length > 0)) return;
@@ -608,7 +734,7 @@ export function OrbitalInstrument({
       { duration: 220, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)", fill: "forwards" },
     );
     return () => animation.cancel();
-  }, [selectedId, reducedMotion]);
+  }, [selectedId, reducedMotion, forcedColors, intensity]);
 
   const registerItem = (id: string) => (element: HTMLButtonElement | null) => {
     if (element === null) itemRefs.current.delete(id);
@@ -631,6 +757,7 @@ export function OrbitalInstrument({
     "data-orbit-id": id,
     "aria-pressed": selectedId === id,
     "data-traced": trace.has(id) ? "true" : "false",
+    "data-explored": highlight.exploredIds.has(id) ? "true" : "false",
     onClick: onActivate,
     onFocus: () => {
       setFocusId(id);
@@ -650,19 +777,40 @@ export function OrbitalInstrument({
     suppliedAttentionCount ??
     Math.max(scene.totals.seatCounts.attention, scene.totals.needsYouThreads);
   const hiddenCount = scene.totals.seats - scene.totals.visibleSeats;
-  const plotStyle: CSSProperties | undefined = measured
-    ? { width: plotWidth, height: plotHeight }
-    : undefined;
+  const exitPct = `${(highlight.exitY / ORBIT_H) * 100}%`;
+  const plotStyle: CSSProperties = measured
+    ? ({ width: plotWidth, height: plotHeight, "--orbit-exit-y": exitPct } as CSSProperties)
+    : ({ "--orbit-exit-y": exitPct } as CSSProperties);
+  const hasHighlight = highlight.exploredIds.size > 0;
+  const stageFilamentTop = plotTop + (highlight.exitY / ORBIT_H) * plotHeight;
+  const showStageBridge =
+    highlight.resolved &&
+    highlight.filamentPoints.length >= 2 &&
+    measured &&
+    stage.width > plotWidth + 1;
 
   return (
     <div className="syn-orbit-instrument" data-slot="constellation-radar">
       <div ref={stageRef} className="syn-orbit-stage">
+        {showStageBridge ? (
+          <span
+            className="syn-orbit-stage-filament"
+            data-slot="constellation-stage-filament"
+            data-filament-kind={highlight.filamentKind ?? "owner"}
+            data-pane-slot={highlight.paneSlot ?? undefined}
+            aria-hidden="true"
+            style={{ top: stageFilamentTop, left: plotLeft + plotWidth }}
+          />
+        ) : null}
         <div
           ref={plotRef}
           className="syn-orbit-plot"
           style={plotStyle}
           data-material={material ? "canvas" : "svg"}
           data-severity={scene.severity}
+          data-density={density}
+          data-cutaway={highlight.cutaway !== null ? "open" : "closed"}
+          data-orbit-exit-y={highlight.exitY}
         >
           {material ? (
             <>
@@ -694,21 +842,73 @@ export function OrbitalInstrument({
                   data-orbit-ring="seat"
                   d={ringPath(ORBIT_RADIUS.seat, planeOffset("seat"))}
                 />
-                {scene.links.map((link) => (
+                {sectorCavities.map((sector) => (
                   <path
-                    key={link.id}
-                    className="syn-orbit-link"
-                    data-link-kind={link.kind}
-                    data-link-from={link.from}
-                    data-link-to={link.to}
-                    d={link.d}
+                    key={`sector:${sector.projectId}`}
+                    className="syn-orbit-sector-lip"
+                    data-severity={sector.severity}
+                    data-empty={sector.empty ? "true" : "false"}
+                    data-pane-slot={sector.paneSlot ?? undefined}
+                    d={orbitArcPath(335, sector.start, sector.end, ORBIT_DROP - 3)}
                   />
                 ))}
+                {highlight.cutaway !== null ? (
+                  <g
+                    className="syn-orbit-cutaway"
+                    data-cutaway-depth={highlight.cutaway.depth}
+                    data-pane-slot={highlight.cutaway.paneSlot ?? undefined}
+                  >
+                    <path
+                      className="syn-orbit-cutaway-recess"
+                      d={orbitArcPath(
+                        356,
+                        highlight.cutaway.start,
+                        highlight.cutaway.end,
+                        ORBIT_DROP + 14,
+                      )}
+                    />
+                    {[
+                      { r: 248, y: ORBIT_DROP - 6, tier: 0 },
+                      { r: 280, y: ORBIT_DROP - 16, tier: 1 },
+                      { r: 312, y: ORBIT_DROP - 26, tier: 2 },
+                    ].map((glass) => (
+                      <path
+                        key={glass.tier}
+                        className="syn-orbit-cutaway-edge"
+                        data-cutaway-tier={glass.tier}
+                        d={orbitArcPath(
+                          glass.r,
+                          highlight.cutaway!.start + 1.2,
+                          highlight.cutaway!.end - 1.2,
+                          glass.y,
+                        )}
+                      />
+                    ))}
+                  </g>
+                ) : null}
+                {scene.links.map((link) => {
+                  const active =
+                    highlight.exploredIds.has(link.from) && highlight.exploredIds.has(link.to);
+                  return (
+                    <path
+                      key={link.id}
+                      className="syn-orbit-link"
+                      data-link-kind={link.kind}
+                      data-link-from={link.from}
+                      data-link-to={link.to}
+                      data-dimmed={hasHighlight && !active ? "true" : "false"}
+                      d={link.d}
+                    />
+                  );
+                })}
                 {scene.projects.map((project) =>
                   project.label.shown ? (
                     <path
                       key={`leader:${project.id}`}
                       className="syn-orbit-leader"
+                      data-dimmed={
+                        hasHighlight && !highlight.exploredIds.has(project.id) ? "true" : "false"
+                      }
                       d={polylinePath(project.label.leader)}
                     />
                   ) : null,
@@ -718,6 +918,9 @@ export function OrbitalInstrument({
                     key={project.id}
                     className="syn-orbit-shape"
                     data-severity={project.severity}
+                    data-dimmed={
+                      hasHighlight && !highlight.exploredIds.has(project.id) ? "true" : "false"
+                    }
                     points={hexagonPoints(project.point, 15, 6)}
                   />
                 ))}
@@ -726,6 +929,9 @@ export function OrbitalInstrument({
                     key={thread.id}
                     className="syn-orbit-shape"
                     data-severity={thread.severity}
+                    data-dimmed={
+                      hasHighlight && !highlight.exploredIds.has(thread.id) ? "true" : "false"
+                    }
                     points={hexagonPoints(thread.point, 12, 4)}
                   />
                 ))}
@@ -735,6 +941,9 @@ export function OrbitalInstrument({
                     className="syn-orbit-shape"
                     data-aggregate="true"
                     data-severity={aggregate.severity}
+                    data-dimmed={
+                      hasHighlight && !highlight.exploredIds.has(aggregate.id) ? "true" : "false"
+                    }
                     points={hexagonPoints(aggregate.point, 10, 4)}
                   />
                 ))}
@@ -743,11 +952,21 @@ export function OrbitalInstrument({
                     key={path.id}
                     className="syn-orbit-shape"
                     data-severity="attention"
+                    data-dimmed={
+                      hasHighlight && !highlight.exploredIds.has(path.id) ? "true" : "false"
+                    }
                     points={hexagonPoints(path.point, 7, 4)}
                   />
                 ))}
                 {scene.seats.map((seat) => (
-                  <g key={seat.id} className="syn-orbit-seat-shape" data-state={seat.state}>
+                  <g
+                    key={seat.id}
+                    className="syn-orbit-seat-shape"
+                    data-state={seat.state}
+                    data-dimmed={
+                      hasHighlight && !highlight.exploredIds.has(seat.id) ? "true" : "false"
+                    }
+                  >
                     <circle cx={seat.point.x} cy={seat.point.y} r={6} />
                     {seat.state === "needs_you" || seat.state === "paused" ? (
                       <polygon
@@ -764,22 +983,52 @@ export function OrbitalInstrument({
                 <path key={segment.key} d={segment.d} data-segment={segment.kind} />
               ))}
             </g>
-            <g className="syn-orbit-trace" data-trace="selected">
+            <g
+              className="syn-orbit-trace"
+              data-trace="selected"
+              data-filament-kind={highlight.filamentKind ?? undefined}
+            >
               {selectedSegments.map((segment) => (
-                <path key={segment.key} d={segment.d} data-segment={segment.kind} />
+                <path
+                  key={segment.key}
+                  d={segment.d}
+                  data-segment={segment.kind}
+                  data-filament-kind={segment.filamentKind ?? undefined}
+                />
               ))}
-              {transferSegment !== null ? (
+              {highlight.resolved && highlight.filamentPoints.length >= 2 ? (
+                <circle
+                  className="syn-orbit-filament-cap"
+                  data-filament-kind={highlight.filamentKind ?? "owner"}
+                  cx={ORBIT_W - 2}
+                  cy={highlight.exitY}
+                  r={highlight.filamentKind === "seat" ? 3.2 : 2.2}
+                />
+              ) : null}
+              {transferPath !== null ? (
                 <path
                   key={`transfer:${selectedId ?? ""}`}
                   ref={transferRef}
                   className="syn-orbit-transfer"
-                  d={transferSegment.d}
+                  d={transferPath}
                   data-orbit-transfer=""
                 />
               ) : null}
             </g>
             {/* Like the canvas crest, the glyph covers the inner reach of the traced fibers. */}
             {material ? null : <OrbitCrestGlyph severity={scene.severity} />}
+            {scene.seats.map((seat) =>
+              seat.id !== selectedId &&
+              (seat.state === "failed" || seat.state === "needs_you" || seat.state === "paused") ? (
+                <path
+                  key={`attn:${seat.id}`}
+                  className="syn-orbit-attention-bracket"
+                  data-orbit-attention-bracket={seat.id}
+                  data-severity={seat.severity}
+                  d={bracketPath(seat.point, 14)}
+                />
+              ) : null,
+            )}
             {bracket !== null ? (
               <path
                 className="syn-orbit-bracket"
@@ -798,6 +1047,24 @@ export function OrbitalInstrument({
               ) : null,
             )}
           </svg>
+          {highlight.resolved && highlight.paneSlot !== null && highlight.project !== null ? (
+            <span
+              className="syn-orbit-pane-chip"
+              data-orbit-pane-chip={highlight.paneSlot}
+              aria-hidden="true"
+              style={pct({
+                x: highlight.project.point.x,
+                y: Math.max(48, highlight.project.point.y - 26),
+              })}
+            >
+              <span>{`0${highlight.paneSlot}`}</span>
+              <span className="syn-orbit-pane-ticks">
+                {Array.from({ length: highlight.paneSlot }, (_, tick) => (
+                  <i key={tick} />
+                ))}
+              </span>
+            </span>
+          ) : null}
 
           <div className="syn-orbit-title">
             <div className="syn-orbit-kicker">{heading}</div>

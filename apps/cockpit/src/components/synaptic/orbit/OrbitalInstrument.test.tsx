@@ -7,6 +7,7 @@ import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../../../i18n/index.ts";
+import { soloWorkspace } from "../../../state/chatWorkspace.ts";
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
 import {
   type ConstellationCluster,
@@ -227,7 +228,7 @@ describe("OrbitalInstrument", () => {
         ? ({ getPropertyValue: (name: string) => tokens.get(name) ?? "" } as CSSStyleDeclaration)
         : computed(element, pseudo),
     );
-    useCockpitStore.setState({ hudIntensity: "tactical" });
+    useCockpitStore.setState({ hudIntensity: "tactical", workspace: soloWorkspace(null) });
     return () => {
       vi.unstubAllGlobals();
       document.documentElement.removeAttribute("style");
@@ -649,5 +650,219 @@ describe("OrbitalInstrument", () => {
     } finally {
       await act(async () => setLanguage("en"));
     }
+  });
+
+  it("keeps hit target geometry fixed across normal project, thread and seat selection while linking the right edge", () => {
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1280);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(740);
+    const snapshotPositions = () =>
+      Array.from(container.querySelectorAll<HTMLElement>("[data-orbit-id]")).map((el) => [
+        el.dataset.orbitId,
+        el.style.left,
+        el.style.top,
+      ]);
+
+    const props = render();
+    const initial = snapshotPositions();
+    expect(plot().dataset.cutaway).toBe("closed");
+
+    render({ ...props, selection: { kind: "project", projectId: "proj-a" } });
+    expect(snapshotPositions()).toEqual(initial);
+    expect(plot().dataset.cutaway).toBe("open");
+    expect(
+      container.querySelector('[data-orbit-id="thread:alpha"]')?.getAttribute("data-explored"),
+    ).toBe("true");
+    expect(
+      container.querySelector('[data-orbit-id="thread:beta"]')?.getAttribute("data-explored"),
+    ).toBe("false");
+
+    render({ ...props, selection: { kind: "thread", threadId: "alpha" } });
+    expect(snapshotPositions()).toEqual(initial);
+    expect(
+      container.querySelector('[data-orbit-id="seat:alpha/s1"]')?.getAttribute("data-explored"),
+    ).toBe("true");
+    expect(
+      container.querySelector('[data-orbit-id="seat:beta/s2"]')?.getAttribute("data-explored"),
+    ).toBe("false");
+
+    render({
+      ...props,
+      selection: { kind: "seat", threadId: "alpha", taskId: "alpha/s1" },
+      inspectorAnchorY: 222,
+    });
+    expect(snapshotPositions()).toEqual(initial);
+    const filament = container.querySelector<SVGPathElement>(
+      'path[data-segment="inspector"][data-filament-kind="seat"]',
+    );
+    expect(filament).not.toBeNull();
+    expect(filament?.getAttribute("d")).toContain("L 1000 222");
+    expect(container.querySelector('[data-slot="constellation-stage-filament"]')).not.toBeNull();
+    // No workspace chat is open, so no pane number badge may be assigned.
+    expect(container.querySelector("[data-orbit-pane-chip]")).toBeNull();
+  });
+
+  it("shows a pane number and matching ticks only when the selected destination is open in a workspace pane", () => {
+    const selection: OrbitSelection = { kind: "seat", threadId: "alpha", taskId: "alpha/s1" };
+    render({ selection });
+    expect(container.querySelector("[data-orbit-pane-chip]")).toBeNull();
+
+    act(() =>
+      useCockpitStore.setState({
+        workspace: {
+          order: ["beta", "alpha"],
+          recent: ["alpha", "beta"],
+          count: 2,
+          focus: false,
+          replacement: null,
+        },
+      }),
+    );
+    flushFrames();
+    const chip = container.querySelector<HTMLElement>('[data-orbit-pane-chip="2"]');
+    expect(chip).not.toBeNull();
+    expect(chip?.textContent).toBe("02");
+    expect(chip?.querySelectorAll(".syn-orbit-pane-ticks i")).toHaveLength(2);
+  });
+
+  it("switches immediately to the SVG cutaway fallback under forced-colors and cancels pending frames", () => {
+    const listeners = new Map<string, Set<() => void>>();
+    const mediaState = new Map<string, boolean>([
+      ["(forced-colors: active)", false],
+      ["(prefers-reduced-motion: reduce)", false],
+    ]);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return mediaState.get(query) ?? false;
+      },
+      media: query,
+      addEventListener: (_type: string, cb: () => void) => {
+        const set = listeners.get(query) ?? new Set();
+        set.add(cb);
+        listeners.set(query, set);
+      },
+      removeEventListener: (_type: string, cb: () => void) => {
+        listeners.get(query)?.delete(cb);
+      },
+    }));
+    const animateSpy = vi.fn(() => ({ cancel: vi.fn() }));
+    SVGElement.prototype.animate = animateSpy as unknown as SVGElement["animate"];
+
+    const props = render();
+    flushFrames();
+    render({ ...props, selection: { kind: "seat", threadId: "alpha", taskId: "alpha/s1" } });
+    expect(frames.size).toBe(1);
+
+    mediaState.set("(forced-colors: active)", true);
+    act(() => {
+      for (const cb of listeners.get("(forced-colors: active)") ?? []) cb();
+    });
+    expect(plot().dataset.material).toBe("svg");
+    expect(frames.size).toBe(0);
+    expect(container.querySelectorAll(".syn-orbit-sector-lip")).toHaveLength(2);
+    expect(container.querySelectorAll(".syn-orbit-cutaway-edge")).toHaveLength(3);
+    expect(
+      container.querySelector('path[data-segment="inspector"][data-filament-kind="seat"]'),
+    ).not.toBeNull();
+    expect(animateSpy).not.toHaveBeenCalled();
+  });
+
+  it("recovers complete frames across Holo -> Cards -> Holo, Activity hide/reveal and theme flip with zero idle frames", async () => {
+    const selection: OrbitSelection = { kind: "seat", threadId: "alpha", taskId: "alpha/s1" };
+    renderInLens("visible", { selection });
+    expect(frames.size).toBe(0);
+    expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(paintOrbitLive)).toHaveBeenCalledTimes(1);
+
+    // Simulate switching Holo -> Cards -> Holo (unmount and remount).
+    act(() => root.render(<div data-cards="true" />));
+    expect(frames.size).toBe(0);
+    renderInLens("visible", { selection });
+    expect(frames.size).toBe(0);
+    expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(paintOrbitLive)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(paintOrbitLive).mock.calls.at(-1)![2].selectedId).toBe("seat:alpha/s1");
+
+    // Hide via Activity, change theme tokens and data while hidden, then reveal.
+    renderInLens("hidden", { selection });
+    tokens.set("--syn-cyan", "#6db0f4");
+    tokens.set("--accent-brand", "#a28ee8");
+    act(() => document.documentElement.setAttribute("data-theme", "obsidian"));
+    await flushObservers();
+    const updatedClusters = fleet(
+      [thread("alpha", "proj-a"), thread("beta", "proj-b")],
+      [awaiting("s1", "alpha"), seat("s2", "beta"), seat("s3", "beta")],
+    );
+    renderInLens("visible", { clusters: updatedClusters, selection });
+    // Complete first frame painted synchronously on reveal; idle painter schedules no frames.
+    expect(frames.size).toBe(0);
+    expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(paintOrbitLive)).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(paintOrbitLive).mock.calls.at(-1)![2].selectedId).toBe("seat:alpha/s1");
+    expect(
+      container.querySelector('[data-orbit-id="seat:alpha/s1"]')?.getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("supports keyboard-only selection and +N overflow across sparse (3/1) and crowded (20/100) densities", () => {
+    const makeFleet = (
+      projectCount: number,
+      seatCount: number,
+    ): ReadonlyArray<ConstellationCluster> => {
+      const projects = Array.from({ length: projectCount }, (_, index) =>
+        makeProject({
+          id: `p${String(index).padStart(2, "0")}`,
+          title: `Project ${index}`,
+          workspaceRoot: `/repo/p${index}`,
+        }),
+      );
+      const threads = projects.map((project) =>
+        thread(`t-${project.id}`, project.id, { title: `Thread ${project.id}` }),
+      );
+      const telemetry = Array.from({ length: seatCount }, (_, index) =>
+        index === 0
+          ? awaiting(`s-${index}`, threads[0]!.id)
+          : seat(`s-${index}`, threads[index % threads.length]!.id),
+      );
+      const source: ConstellationSourceState = {
+        shell: {
+          ...createInitialShellState(),
+          projectsById: Object.fromEntries(projects.map((project) => [project.id, project])),
+          threadsById: Object.fromEntries(threads.map((node) => [node.id, node])),
+        },
+        activeThread: createInitialActiveThreadState(),
+        subagentTelemetryByKey: Object.fromEntries(telemetry.map((entry) => [entry.key, entry])),
+        threadSubagentsByThreadId: {},
+        providers: [],
+      };
+      return selectConstellationClusters(source, {});
+    };
+
+    const onSelect = vi.fn();
+    render({ clusters: makeFleet(3, 1), onSelect });
+    expect(plot().dataset.density).toBe("sparse");
+    const group = container.querySelector<HTMLElement>(".syn-orbit-marks")!;
+    const first = container.querySelector<HTMLButtonElement>('[tabindex="0"]')!;
+    act(() => first.focus());
+    act(() => {
+      group.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(document.activeElement).not.toBe(first);
+    act(() => {
+      group.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    expect((document.activeElement as HTMLElement | null)?.dataset.kind).toBe("thread");
+
+    onSelect.mockClear();
+    render({ clusters: makeFleet(20, 100), onSelect });
+    flushFrames();
+    expect(plot().dataset.density).toBe("crowded");
+    expect(container.querySelectorAll('[data-kind="seat"]').length).toBeLessThanOrEqual(24);
+    const overflowBadge = container.querySelector<HTMLButtonElement>(
+      '.syn-orbit-badge[data-kind="seats"]',
+    );
+    expect(overflowBadge).not.toBeNull();
+    act(() => overflowBadge!.click());
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ kind: "seats" }));
+    expect(frames.size).toBe(0);
   });
 });
