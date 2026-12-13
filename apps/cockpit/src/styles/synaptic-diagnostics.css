@@ -656,6 +656,10 @@
   padding-left: 13px;
 }
 
+.syn-diag-provider-capacity[data-dimmed="true"] {
+  opacity: 0.62;
+}
+
 .syn-diag-windows {
   display: flex;
   flex-direction: column;
@@ -1241,6 +1245,10 @@
 
   .syn-diag-policy-mark {
     border-color: CanvasText;
+  }
+
+  .syn-diag-provider-capacity[data-dimmed="true"] {
+    opacity: 1;
   }
 
   .syn-grid-diagnostics > summary:focus-visible {
