@@ -43,6 +43,7 @@ export function ReadingMarker({
 type ControlsProps = {
   readonly id: string;
   readonly changes: ThreadChanges | null;
+  readonly markerMounted: boolean;
   readonly follow: UseFollowBottomResult;
   readonly showAll: () => void;
   readonly loadEarlier: (() => void) | undefined;
@@ -53,6 +54,7 @@ type ControlsProps = {
 export function ReadingControls({
   id,
   changes,
+  markerMounted,
   follow,
   showAll,
   loadEarlier,
@@ -75,10 +77,10 @@ export function ReadingControls({
   const [missing, setMissing] = useState(false);
   const [visibleMark, setVisibleMark] = useState<string | null>(null);
   const firstKey = changes?.firstKey;
-  const canJumpToChange = firstKey !== undefined && visibleMark !== firstKey;
+  const canJumpToChange = firstKey !== undefined && (!markerMounted || visibleMark !== firstKey);
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- a short thread with the marker already visible needs no floating shortcut
   useLayoutEffect(() => {
-    if (!firstKey || typeof IntersectionObserver === "undefined") return;
+    if (!markerMounted || !firstKey || typeof IntersectionObserver === "undefined") return;
     const target = contentRef.current?.querySelector("[data-change-marker]");
     const root = scrollerRef.current;
     if (!root || !target) return;
@@ -90,7 +92,7 @@ export function ReadingControls({
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [firstKey, contentRef, scrollerRef]);
+  }, [firstKey, markerMounted, contentRef, scrollerRef]);
 
   const savePlace = () => {
     if (!passage && showJumpLatest) {

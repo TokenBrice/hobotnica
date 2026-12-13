@@ -64,6 +64,7 @@ import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import "../styles/timeline.css";
 import { ReadingControls, ReadingMarker } from "./ReadingControls.tsx";
+import { LIVE_ROW_LIMIT } from "../state/threadReading.ts";
 import { useThreadChanges, useReadingBoundary } from "./threadChanges.ts";
 import { CommandRow } from "./CommandRow.tsx";
 import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
@@ -85,7 +86,6 @@ const RunControlBar = retryableLazy(() =>
   import("./RunControlBar.tsx").then((mod) => ({ default: mod.RunControlBar })),
 );
 
-const LIVE_ROW_LIMIT = 600;
 const RESTORE_PAGE_LIMIT = 4;
 const ROW_BATCH_SIZE = 32;
 const BASE_STREAM_SIDE_PADDING_PX = 16;
@@ -1429,14 +1429,16 @@ export const Timeline = memo(function Timeline({
 
   const marker = useMemo(() => {
     if (!changes) return;
-    const entry = displayEntries.find(
+    const index = displayEntries.findIndex(
       (e) =>
         e.key === changes.firstKey ||
         (e.kind === "tool_group" && e.key === "tool-group:" + changes.firstKey) ||
         (e.kind === "wave" && e.memberKeys.includes(changes.firstKey)),
     );
+    const entry = displayEntries[index];
     if (!entry) return;
     return {
+      index,
       key: entry.key,
       node: <ReadingMarker key="change-marker" id={threadId} changes={changes} />,
     };
@@ -1522,12 +1524,12 @@ export const Timeline = memo(function Timeline({
     }
   }
 
-  const hiddenCount = Math.max(0, displayEntries.length - visibleLimit);
+  const windowStart = Math.max(0, displayEntries.length - visibleLimit);
   // Loaded history lands above the live window; widen it in the same render so prepended rows are not hidden.
   if (pendingReveal !== null) {
     if (firstRowKey !== pendingReveal.fromKey) {
       setPendingReveal(null);
-      if (hiddenCount > 0) setVisibleLimit(displayEntries.length);
+      if (windowStart > 0) setVisibleLimit(displayEntries.length);
     } else if (loadingOlderHistory !== pendingReveal.sawLoading) {
       setPendingReveal(loadingOlderHistory ? { ...pendingReveal, sawLoading: true } : null);
     }
@@ -1551,6 +1553,13 @@ export const Timeline = memo(function Timeline({
     onReachTop: handleReachTop,
   });
 
+  // Sliding the live window while reading can evict the anchor before scroll compensation runs.
+  const [readingStart, setReadingStart] = useState<number | null>(null);
+  const heldStart = follow.showJumpLatest
+    ? Math.min(readingStart ?? windowStart, windowStart)
+    : null;
+  if (heldStart !== readingStart) setReadingStart(heldStart);
+  const hiddenCount = heldStart ?? windowStart;
   const { scrollerRef, contentRef, handleScroll, handleKeyDown, captureScrollBaseline } = follow;
   useReadingBoundary(
     threadId,
@@ -1565,9 +1574,11 @@ export const Timeline = memo(function Timeline({
     if (hiddenCount === 0 || scrollerRef.current === null) return;
     captureScrollBaseline();
     startTransition(() => {
-      setVisibleLimit((limit) => Math.max(limit, visibleLimit + LIVE_ROW_LIMIT));
+      setVisibleLimit((limit) =>
+        Math.max(limit, displayEntries.length - hiddenCount + LIVE_ROW_LIMIT),
+      );
     });
-  }, [captureScrollBaseline, hiddenCount, scrollerRef, visibleLimit]);
+  }, [captureScrollBaseline, displayEntries.length, hiddenCount, scrollerRef]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps the stable onReachTop callback pointed at the latest windowed show-earlier handler
   useLayoutEffect(() => {
@@ -1857,6 +1868,7 @@ export const Timeline = memo(function Timeline({
           <ReadingControls
             id={threadId}
             changes={marker ? changes : null}
+            markerMounted={marker !== undefined && marker.index >= hiddenCount}
             follow={follow}
             loading={loadingOlderHistory}
             loadEarlier={hasMoreHistory ? handleLoadOlder : undefined}

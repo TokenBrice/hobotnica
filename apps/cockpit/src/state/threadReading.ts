@@ -1,13 +1,16 @@
 import type { WireOrchestrationV2ProjectedTurnItem as Row } from "@hobotnica/contracts/cockpitWireTypes";
 import type { PassageAnchor } from "./useFollowBottom.ts";
 
+export const LIVE_ROW_LIMIT = 600;
+
 type EventKey = Pick<Row, "sourceThreadId" | "sourceItemId">;
 
 interface Checkpoint {
   readonly at: number;
   readonly through: (EventKey & { readonly ordinal: number }) | null;
   /** A tool may fail or a reply finish in place while another pane is selected. */
-  readonly pending: readonly (EventKey & { readonly status: string; readonly updatedAt: string })[];
+  readonly pending: ReadonlyMap<string, { readonly status: string; readonly updatedAt: string }>;
+  readonly lookback: number;
 }
 
 export interface ThreadReading {
@@ -15,24 +18,26 @@ export interface ThreadReading {
   readonly passage?: { readonly anchor: PassageAnchor; readonly at: number } | undefined;
 }
 
+function eventId(row: EventKey) {
+  return row.sourceThreadId.length + ":" + row.sourceThreadId + row.sourceItemId;
+}
+
 export function checkpoint(rows: readonly Row[], at: number, end = rows.length - 1): Checkpoint {
   const tail = rows[end];
-  const pending = [];
-  // Retain identifiers only. Never hold a thread projection or message text in session history.
-  for (let i = end; i >= 0 && i > end - 64; i--) {
-    const { sourceThreadId, sourceItemId, item } = rows[i]!;
+  const pending = new Map<string, { readonly status: string; readonly updatedAt: string }>();
+  let lookback = 0;
+  // One whole live window can contain a 100-seat wave. Keep no projection or message text.
+  for (let i = end; i >= 0 && i > end - LIVE_ROW_LIMIT; i--) {
+    const row = rows[i]!;
+    const { item } = row;
     if (
       item.status === "running" ||
       item.status === "waiting" ||
       item.status === "pending" ||
       (item.type === "assistant_message" && item.streaming)
     ) {
-      pending.push({
-        sourceThreadId,
-        sourceItemId,
-        status: item.status,
-        updatedAt: item.updatedAt,
-      });
+      lookback = end - i + 1;
+      pending.set(eventId(row), { status: item.status, updatedAt: item.updatedAt });
     }
   }
   return {
@@ -45,6 +50,7 @@ export function checkpoint(rows: readonly Row[], at: number, end = rows.length -
         }
       : null,
     pending,
+    lookback,
   };
 }
 
@@ -76,15 +82,11 @@ export function changesSince(
     failed = 0,
     requests = 0,
     updates = 0;
-  for (
-    let i = pending.length && last >= 0 ? Math.max(0, last - 63) : last + 1;
-    i < rows.length;
-    i++
-  ) {
+  for (let i = Math.max(0, last + 1 - mark.lookback); i < rows.length; i++) {
     const row = rows[i]!;
     const { item, sourceThreadId, sourceItemId } = row;
     if (i <= last) {
-      const prior = pending.find((old) => sameEvent(old, row));
+      const prior = pending.get(eventId(row));
       if (!prior || (prior.status === item.status && prior.updatedAt === item.updatedAt)) continue;
     } else if (
       last < 0 &&

@@ -3608,6 +3608,46 @@ describe("Conversation catch-up", () => {
       changesSince(checkpoint([base], 102), [makeAssistantRow(id, "partial", 20)], true)?.partial,
     ).toBe(true);
   });
+  it("keeps an early in-flight check in a wave larger than 64 seats", () => {
+    const running = tool("test", 1);
+    const pending = { ...running, item: { ...running.item, status: "running" as const } };
+    const settled = Array.from({ length: 100 }, (_, i) => tool("check-" + i, i + 2));
+    const mark = checkpoint([base, pending, ...settled], 100);
+    const failed = {
+      ...running,
+      item: { ...running.item, status: "failed" as const, exitCode: 1 },
+    };
+    expect(changesSince(mark, [base, failed, ...settled], false)).toMatchObject({
+      failed: 1,
+      firstKey: id + ":test",
+    });
+  });
+  it("keeps the top of the reading window in place as the live row cap advances", () => {
+    const rows = Array.from({ length: 607 }, (_, i) =>
+      makeUserRow(id, "test" + i, i, "Paragraph " + i),
+    );
+    apply(rows);
+    act(() => root.render(timeline));
+    const scroller = container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!;
+    Object.defineProperty(scroller, "scrollHeight", {
+      get: () => container.querySelectorAll("[data-message-item-id]").length * 32,
+    });
+    Object.defineProperty(scroller, "clientHeight", { value: 300 });
+    act(() => {
+      scroller.scrollTop = 88;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    const visible = container.querySelector('[data-message-item-id="test10"]');
+    expect(visible).not.toBeNull();
+    const appended = Array.from({ length: 7 }, (_, i) =>
+      makeUserRow(id, "new-" + i, rows.length + i, "New"),
+    );
+    act(() => apply([...rows, ...appended]));
+    expect(container.querySelector('[data-message-item-id="test10"]')).toBe(visible);
+    expect(scroller.scrollTop).toBe(88);
+    act(() => container.querySelector<HTMLButtonElement>("[data-jump-latest]")!.click());
+    expect(container.querySelectorAll("[data-message-item-id]")).toHaveLength(600);
+  });
   it("keeps a hidden pane's boundary through activity reveal, reconnect, a modal and window blur", () => {
     let focused = true;
     vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
