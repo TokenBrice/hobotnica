@@ -361,6 +361,12 @@ export const LENS_KEYS = [
   { key: "c", lens: "council" },
 ] as const;
 
+export function lensShortcutFor(shortcut: ForwardedShortcutEvent) {
+  return LENS_KEYS.find(({ key }) =>
+    matchesLetterShortcut(shortcut, key, "Key" + key.toUpperCase()),
+  )?.lens;
+}
+
 export function matchesLetterShortcut(
   shortcut: ForwardedShortcutEvent,
   letter: string,

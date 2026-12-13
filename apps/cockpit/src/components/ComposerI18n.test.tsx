@@ -253,7 +253,7 @@ describe("Composer domain Serbian Cyrillic localization", () => {
     expect(onChangeInteractionMode).toHaveBeenCalledWith("plan");
   });
 
-  it("localizes NewThreadDraft while keeping native select, project names, and launch payloads intact", async () => {
+  it("localizes the worktree selector while keeping branch and project names intact", async () => {
     const project = makeProject({ id: "proj-1", title: "Hobotnica", workspaceRoot: "/repo/app" });
     const recentThread = makeThreadShell("thread-recent", {
       projectId: "proj-1",
@@ -302,7 +302,6 @@ describe("Composer domain Serbian Cyrillic localization", () => {
     expect(container.textContent).toContain("Недавно у Hobotnica");
     expect(container.textContent).toContain("Нит без наслова");
 
-    // Open workspace strategy popover and switch to worktree mode to verify native <select>.
     const wsBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
       btn.textContent?.includes("Корен пројекта"),
     );
@@ -314,9 +313,13 @@ describe("Composer domain Serbian Cyrillic localization", () => {
     expect(newWorktreeBtn).toBeDefined();
     act(() => newWorktreeBtn!.click());
 
-    const nativeSelect = container.querySelector<HTMLSelectElement>("select#draft-base-ref");
-    expect(nativeSelect).not.toBeNull();
-    expect(nativeSelect?.textContent).toContain("main (подразумевано)");
+    const trigger = container.querySelector<HTMLButtonElement>('#draft-base-ref[role="combobox"]')!;
+    expect(trigger.textContent).toContain("main (подразумевано)");
+    expect(trigger.closest(".hud-select")?.querySelector("select")?.value).toBe("main");
+    act(() => trigger.click());
+    expect(container.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain(
+      "main (подразумевано)",
+    );
   });
 
   it("localizes ContextBreakdownPopover, QueueTray, RunControlBar, and WorktreeSetupStrip with Serbian plural forms", async () => {

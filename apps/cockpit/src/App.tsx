@@ -36,7 +36,7 @@ import {
 import {
   isEditableElement,
   matchesLetterShortcut,
-  LENS_KEYS,
+  lensShortcutFor,
   resolvePreferredEditor,
   type ForwardedShortcutEvent,
   type LightboxImage,
@@ -628,11 +628,8 @@ function CockpitWorkspace() {
           return selected.length ? selected : agents;
         };
 
-        const lensShortcut = LENS_KEYS.find(({ key }) =>
-          matchesLetterShortcut(shortcut, key, "Key" + key.toUpperCase()),
-        );
-        if (lensShortcut) {
-          const lens = lensShortcut.lens;
+        const lens = lensShortcutFor(shortcut);
+        if (lens) {
           currentState.setActiveLens(
             lens === "council" && currentState.activeLens === "council" ? "synapse" : lens,
           );
@@ -1196,7 +1193,7 @@ function CockpitWorkspace() {
   const stage =
     activeThreadId && (showInlineSynapseStage || (showFleetOverlay && split)) ? (
       <PanelErrorBoundary
-        panelName="Live Execution Stage"
+        panelName={t("Live Execution Stage")}
         placement="rail"
         onDismiss={() => {
           const state = useCockpitStore.getState();
@@ -1264,7 +1261,7 @@ function CockpitWorkspace() {
               className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-canvas)]"
             >
               {activeLens === "constellation" ? topBanners : null}
-              <PanelErrorBoundary panelName="Constellation" placement="main">
+              <PanelErrorBoundary panelName={t("Constellation")} placement="main">
                 <Suspense
                   fallback={
                     <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
@@ -1289,7 +1286,7 @@ function CockpitWorkspace() {
               className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-canvas)]"
             >
               {activeLens === "grid" ? topBanners : null}
-              <PanelErrorBoundary panelName="Neural Grid" placement="main">
+              <PanelErrorBoundary panelName={t("Neural Grid")} placement="main">
                 <Suspense
                   fallback={
                     <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
@@ -1319,7 +1316,7 @@ function CockpitWorkspace() {
               {topBanners}
 
               {activeLens === "triage" ? (
-                <PanelErrorBoundary panelName="Attention Triage" placement="main">
+                <PanelErrorBoundary panelName={t("Attention Triage")} placement="main">
                   <Suspense
                     fallback={
                       <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
@@ -1331,7 +1328,7 @@ function CockpitWorkspace() {
                   </Suspense>
                 </PanelErrorBoundary>
               ) : (
-                <PanelErrorBoundary panelName="Council" placement="main">
+                <PanelErrorBoundary panelName={t("Council")} placement="main">
                   <Suspense fallback={null}>
                     <CouncilLensPicker
                       onOpenThread={handleOpenCouncilCandidate}
@@ -1351,7 +1348,7 @@ function CockpitWorkspace() {
               className="relative grid min-h-0 flex-1 overflow-hidden bg-[var(--surface-canvas)]"
             >
               {layout.showNavInline ? (
-                <PanelErrorBoundary panelName="Navigation" placement="left-rail">
+                <PanelErrorBoundary panelName={t("Navigation")} placement="left-rail">
                   <Suspense fallback={NAV_RAIL_FALLBACK}>
                     <NavRail
                       onOpenBeside={openBeside}
@@ -1367,7 +1364,7 @@ function CockpitWorkspace() {
                 <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
                   {topBanners}
                   <PanelErrorBoundary
-                    panelName="Council Compare"
+                    panelName={t("Council Compare")}
                     placement="main"
                     onDismiss={() => setCompareOpen(false)}
                   >
@@ -1428,7 +1425,7 @@ function CockpitWorkspace() {
                             className="relative flex min-h-0 min-w-0 flex-col"
                           >
                             {id === null ? (
-                              <PanelErrorBoundary panelName="New Thread" inline={true}>
+                              <PanelErrorBoundary panelName={t("New Thread")} inline={true}>
                                 <Suspense
                                   fallback={<div className="flex-1 bg-[var(--surface-canvas)]" />}
                                 >
@@ -1510,7 +1507,11 @@ function CockpitWorkspace() {
                                 </div>
                               </>
                             ) : (
-                              <PanelErrorBoundary panelName="Stream" placement="main" resetKey={id}>
+                              <PanelErrorBoundary
+                                panelName={t("Stream")}
+                                placement="main"
+                                resetKey={id}
+                              >
                                 <Suspense fallback={<div className="flex-1" />}>
                                   <ChatPane
                                     threadId={id}
@@ -1592,7 +1593,7 @@ function CockpitWorkspace() {
           onContextMenu={handleWorkspaceContextMenu}
         >
           <PanelErrorBoundary
-            panelName="Navigation"
+            panelName={t("Navigation")}
             placement="left-rail"
             overlay={true}
             onDismiss={() => setNavOverlayOpen(false)}
@@ -1649,7 +1650,7 @@ function CockpitWorkspace() {
           >
             {stage ?? (
               <PanelErrorBoundary
-                panelName="Fleet Rail"
+                panelName={t("Fleet Rail")}
                 placement="rail"
                 onDismiss={() => useCockpitStore.getState().setFleetRailOpen(activeThreadId, false)}
               >
@@ -1694,7 +1695,7 @@ function CockpitWorkspace() {
             className="flex h-full w-[min(92vw,380px)] flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface-rail)] shadow-[var(--shadow-dialog)] focus:outline-none"
           >
             <PanelErrorBoundary
-              panelName="Live Child Inspector"
+              panelName={t("Live Child Inspector")}
               placement="rail"
               onDismiss={() => useCockpitStore.getState().inspectSubagent(null)}
             >
@@ -1731,7 +1732,11 @@ function CockpitWorkspace() {
       ) : null}
 
       {addProjectModalOpen ? (
-        <PanelErrorBoundary panelName="Add Project" overlay={true} onDismiss={closeAddProjectModal}>
+        <PanelErrorBoundary
+          panelName={t("Add Project")}
+          overlay={true}
+          onDismiss={closeAddProjectModal}
+        >
           <Suspense fallback={null}>
             <AddProjectModal
               open={addProjectModalOpen}
@@ -1749,7 +1754,7 @@ function CockpitWorkspace() {
       ) : null}
 
       {settingsModalOpen ? (
-        <PanelErrorBoundary panelName="Settings" overlay={true} onDismiss={closeSettingsModal}>
+        <PanelErrorBoundary panelName={t("Settings")} overlay={true} onDismiss={closeSettingsModal}>
           <Suspense fallback={null}>
             <SettingsModal
               open={settingsModalOpen}
@@ -1763,7 +1768,7 @@ function CockpitWorkspace() {
 
       {attentionInboxOpen ? (
         <PanelErrorBoundary
-          panelName="Attention Inbox"
+          panelName={t("Attention Inbox")}
           overlay={true}
           onDismiss={() => useCockpitStore.getState().setAttentionInboxOpen(false)}
         >
@@ -1775,7 +1780,7 @@ function CockpitWorkspace() {
 
       {commandPaletteOpen ? (
         <PanelErrorBoundary
-          panelName="Command Palette"
+          panelName={t("Command Palette")}
           overlay={true}
           onDismiss={() => useCockpitStore.getState().setCommandPaletteOpen(false)}
         >
@@ -1791,7 +1796,7 @@ function CockpitWorkspace() {
 
       {lightbox ? (
         <PanelErrorBoundary
-          panelName="Image Lightbox"
+          panelName={t("Image Lightbox")}
           overlay={true}
           onDismiss={() => setLightbox(null)}
         >
@@ -1814,7 +1819,7 @@ function CockpitWorkspace() {
       ) : null}
       {contextMenu ? (
         <PanelErrorBoundary
-          panelName="Menu"
+          panelName={t("Menu")}
           overlay={true}
           onDismiss={closeContextMenu}
           resetKey={contextMenu.id}

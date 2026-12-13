@@ -63,6 +63,8 @@ import "../styles/hud-palette.css";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../state/attentionInbox.ts";
 import {
   formatCompactTokens,
+  lensShortcutFor,
+  matchesLetterShortcut,
   newClientId,
   resolvePreferredEditor,
 } from "../state/cockpitHelpers.ts";
@@ -2065,13 +2067,23 @@ export function CommandPalette({
       return;
     }
     const plainAlt = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-    const inlineKey = event.key.toLowerCase();
-    if (plainAlt && (inlineKey === "a" || inlineKey === "d")) {
+    const lens = plainAlt ? lensShortcutFor(event) : undefined;
+    if (lens) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      setCommandPaletteOpen(false);
+      const store = useCockpitStore.getState();
+      store.setActiveLens(lens === "council" && store.activeLens === lens ? "synapse" : lens);
+      return;
+    }
+    const approve = matchesLetterShortcut(event, "y", "KeyY");
+    if (plainAlt && (approve || matchesLetterShortcut(event, "d", "KeyD"))) {
       const entry = allEntries[clampedIndex];
       if (entry?.kind === "approval" && entry.inline !== null) {
         event.preventDefault();
         event.stopPropagation();
-        if (!event.repeat) respondInline(entry.id, entry.inline, inlineKey === "a");
+        if (!event.repeat) respondInline(entry.id, entry.inline, approve);
         return;
       }
     }
@@ -2315,7 +2327,7 @@ export function CommandPalette({
           {...props}
           className={`${props.className} ghost-cmd-hazard`}
           data-tone={entry.critical ? "critical" : undefined}
-          aria-keyshortcuts={inline === null ? undefined : "Alt+A Alt+D"}
+          aria-keyshortcuts={inline === null ? undefined : "Alt+Y Alt+D"}
         >
           <span className="ghost-cmd-line">
             <span className="ghost-cmd-cluster">
@@ -2342,11 +2354,11 @@ export function CommandPalette({
               data-tone="approve"
               disabled={busy}
               aria-label={t("Approve {label}", { label: entry.label })}
-              aria-keyshortcuts="Alt+A"
+              aria-keyshortcuts="Alt+Y"
               onKeyDown={stopKeys}
               onClick={() => respondInline(entry.id, inline, true)}
             >
-              <kbd className="ghost-cmd-act-key">[ Alt+A ]</kbd> {t("Approve")}
+              <kbd className="ghost-cmd-act-key">[ Alt+Y ]</kbd> {t("Approve")}
             </button>
             <button
               type="button"
@@ -2707,7 +2719,7 @@ export function CommandPalette({
             </span>
             {highlighted?.kind === "approval" && highlighted.inline !== null ? (
               <span className="inline-flex items-center gap-1">
-                <kbd className="cockpit-kbd">Alt+A</kbd>
+                <kbd className="cockpit-kbd">Alt+Y</kbd>
                 <kbd className="cockpit-kbd">Alt+D</kbd>
                 <span>{t("Approve / Deny")}</span>
               </span>

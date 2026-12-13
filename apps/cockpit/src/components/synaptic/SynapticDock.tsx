@@ -314,7 +314,7 @@ export const SynapticDock = memo(function SynapticDock({
         onBlur={handleAnchorBlur}
       >
         {open ? (
-          <PanelErrorBoundary panelName="Command fan" overlay onDismiss={closeFan}>
+          <PanelErrorBoundary panelName={t("Command fan")} overlay onDismiss={closeFan}>
             <Suspense fallback={null}>
               <SynapticCommandFan
                 id={fanId}

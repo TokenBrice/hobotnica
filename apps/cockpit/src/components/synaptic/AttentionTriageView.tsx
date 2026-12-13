@@ -1253,7 +1253,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                 {hydrated ? (
                   <PanelErrorBoundary
                     key={selectedRow.destination}
-                    panelName="Needs You"
+                    panelName={t("Needs You")}
                     inline={true}
                   >
                     <Suspense fallback={<DeckPlaceholder />}>

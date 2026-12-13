@@ -956,11 +956,11 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     ).toHaveLength(0);
     expect(approveButtons[0]!.closest('[role="option"]')).toBeNull();
     expect(approveButtons[0]!.closest('[role="listbox"]')).not.toBeNull();
-    expect(approveButtons[0]!.textContent).toContain("[ Alt+A ]");
+    expect(approveButtons[0]!.textContent).toContain("[ Alt+Y ]");
     expect(container.querySelector('button[aria-label^="Deny "]')?.textContent).toContain(
       "[ Alt+D ]",
     );
-    expect(rows[0]?.getAttribute("aria-keyshortcuts")).toBe("Alt+A Alt+D");
+    expect(rows[0]?.getAttribute("aria-keyshortcuts")).toBe("Alt+Y Alt+D");
     expect(rows[1]?.textContent).toContain("TRIAGE");
     expect(rows.find((row) => row.textContent?.includes("Needs API token"))?.dataset.tone).toBe(
       "critical",
@@ -1263,7 +1263,7 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(options()[0]?.textContent).not.toContain("COLLISION");
   });
 
-  it("!ap answers the highlighted inline approval with Alt+A and Alt+D, ignoring repeats and compositions", async () => {
+  it("!ap answers the highlighted inline approval with Alt+Y and Alt+D, ignoring repeats and compositions", async () => {
     const spies = operatorSpies();
     const request: WireOrchestrationV2RuntimeRequest = {
       kind: "command",
@@ -1318,11 +1318,18 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
     expect(container.textContent).toContain("Approve / Deny");
 
-    press("a", { altKey: true, isComposing: true });
-    press("a", { altKey: true, repeat: true });
+    // A lens shortcut must not approve the highlighted command, including under a Cyrillic layout.
+    press("a", { altKey: true });
+    press("а", { altKey: true, code: "KeyA" });
+    expect(spies.setActiveLens).toHaveBeenCalledTimes(2);
+    expect(spies.setActiveLens).toHaveBeenCalledWith("triage");
+    expect(spies.setCommandPaletteOpen).toHaveBeenCalledWith(false);
+    spies.setCommandPaletteOpen.mockClear();
+    press("y", { altKey: true, isComposing: true });
+    press("y", { altKey: true, repeat: true });
     expect(spies.dispatchCommand).not.toHaveBeenCalled();
 
-    press("a", { altKey: true });
+    press("y", { altKey: true });
     await flush();
     expect(spies.dispatchCommand).toHaveBeenCalledTimes(1);
     expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
@@ -1342,9 +1349,9 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     );
     expect(spies.setCommandPaletteOpen).not.toHaveBeenCalled();
 
-    // A Triage-only row has no inline answer, so Alt+A does nothing there.
+    // A Triage-only row has no inline answer, so Alt+Y does nothing there.
     press("ArrowDown");
-    press("a", { altKey: true });
+    press("y", { altKey: true });
     await flush();
     expect(spies.dispatchCommand).toHaveBeenCalledTimes(2);
   });

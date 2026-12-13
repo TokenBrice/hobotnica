@@ -395,4 +395,8 @@ export default {
     "Буђење после сваког места дозвољава највише {max} места.",
   "Max parallel must be a positive whole number.":
     "Највише паралелно мора бити позитиван цео број.",
+  ID: "ID",
+  "Approve the highlighted inline request in the palette":
+    "Одобри изабрани захтев у палети команди",
+  "Deny the highlighted inline request in the palette": "Одбиј изабрани захтев у палети команди",
 } satisfies Messages;

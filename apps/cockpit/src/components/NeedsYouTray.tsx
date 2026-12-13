@@ -1531,7 +1531,7 @@ function SecretRequestCard({
                         setRevealedFields((prev) => ({ ...prev, [field.name]: !revealed }))
                       }
                       aria-pressed={revealed}
-                      aria-label="Show secret"
+                      aria-label={t("Show secret")}
                       className="absolute right-1.5 inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                     >
                       {revealed ? (
@@ -1562,7 +1562,7 @@ function SecretRequestCard({
             type="button"
             onClick={() => setShowSingle((prev) => !prev)}
             aria-pressed={showSingle}
-            aria-label="Show secret"
+            aria-label={t("Show secret")}
             className="absolute right-1.5 inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             {showSingle ? (

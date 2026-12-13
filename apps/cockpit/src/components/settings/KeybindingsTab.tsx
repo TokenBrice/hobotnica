@@ -43,6 +43,8 @@ export const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = 
   { shortcut: "Alt+W", description: "Return to the conversation workspace" },
   { shortcut: "Alt+E", description: "Open Neural Grid" },
   { shortcut: "Alt+A", description: "Open Triage" },
+  { shortcut: "Alt+Y", description: "Approve the highlighted inline request in the palette" },
+  { shortcut: "Alt+D", description: "Deny the highlighted inline request in the palette" },
   { shortcut: "Alt+T", description: "Toggle task list / run bar" },
   { shortcut: "Alt+]", description: "Toggle Half-tile Split" },
   { shortcut: "Alt+C", description: "Open Council or compare the selected seats" },
