@@ -101,8 +101,10 @@ export type {
   FocusNeedsYouInput,
   InspectedChildTarget,
   PendingDraftUpload,
+  SelectThreadOptions,
   SettingsModalTab,
   StopWaveResult,
+  SynapticLens,
 } from "./store/types.ts";
 
 /** State shared by initialization and reset. */
@@ -124,6 +126,8 @@ function createSessionResetState() {
     pinnedCompareKeysByThreadId: {},
     compareSeatKeysByThreadId: {},
     compareOpen: false,
+    activeLens: "synapse" as const,
+    synapseNarrativeFocus: true,
     runControlBarExpandedByThreadId: {},
     dismissedCompletedPlanKeyByThreadId: {},
     waveExpandedOverrideByKey: {},
@@ -778,13 +782,18 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     function selectThreadInternal(
       threadId: string | null,
       snapshot?: WireOrchestrationV2ThreadBoundedSnapshot,
+      options?: { readonly keepLens?: boolean | undefined },
     ): void {
+      const keepLens = options?.keepLens === true;
       const { activeThreadId: previousThreadId, activeThread } = get();
       if (
         previousThreadId === threadId &&
         activeThreadStream.stream.active &&
         (activeThread.projection !== null || activeThread.error === null)
       ) {
+        if (!keepLens && get().activeLens !== "synapse") {
+          set({ activeLens: "synapse", compareOpen: false });
+        }
         return;
       }
       unavailableThreadId = null;
@@ -801,6 +810,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const nextThread = selectActiveThreadState(state.activeThread, threadId);
         return {
           activeThreadId: threadId,
+          ...(!keepLens ? { activeLens: "synapse" as const } : {}),
           activeThread:
             snapshot && threadId
               ? activeThreadStream.fold(nextThread, threadId, [{ kind: "snapshot", ...snapshot }])
@@ -1118,7 +1128,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         ensureRpcClient().connect();
       },
 
-      selectThread: (threadId) => selectThreadInternal(threadId),
+      selectThread: (threadId, options) => selectThreadInternal(threadId, undefined, options),
 
       loadOlderHistory: activeThreadStream.loadOlderHistory,
       expandDeferredWork: activeThreadStream.expandDeferredWork,

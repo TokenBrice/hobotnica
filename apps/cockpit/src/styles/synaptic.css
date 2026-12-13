@@ -1,0 +1,82 @@
+/* Shared Synaptic Ghost 2.0 shell and spatial surface primitives (lazy/modular; zero animations or backdrop blur). */
+
+.syn-topo-canvas {
+  background-color: var(--surface-canvas);
+  background-image:
+    radial-gradient(circle at 22% 18%, rgba(56, 242, 255, 0.055), transparent 44%),
+    radial-gradient(circle at 78% 72%, rgba(168, 107, 255, 0.06), transparent 48%),
+    linear-gradient(rgba(130, 170, 255, 0.032) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(130, 170, 255, 0.032) 1px, transparent 1px);
+  background-size:
+    100% 100%,
+    100% 100%,
+    32px 32px,
+    32px 32px;
+}
+
+.syn-surface {
+  background-color: var(--surface-panel);
+  border: 1px solid var(--hairline-subtle);
+  box-shadow: var(--edge-light);
+}
+
+.syn-surface-rim {
+  background-color: var(--surface-panel);
+  border: 1px solid var(--syn-cyan-border);
+  box-shadow:
+    inset 0 1px 0 rgba(56, 242, 255, 0.18),
+    0 12px 32px -18px rgba(0, 0, 0, 0.85);
+}
+
+.syn-surface-brand {
+  background-color: var(--surface-panel);
+  border: 1px solid var(--syn-brand-border);
+  box-shadow:
+    inset 0 1px 0 rgba(168, 107, 255, 0.22),
+    0 12px 32px -18px rgba(0, 0, 0, 0.85);
+}
+
+.syn-ribbon-line {
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--syn-cyan-border) 28%,
+    var(--syn-brand-border) 72%,
+    transparent 100%
+  );
+}
+
+.syn-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-card);
+  border: 1px solid transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.syn-dock-btn:hover {
+  color: var(--ink-primary);
+  background-color: var(--surface-rail-hover);
+  border-color: var(--hairline-subtle);
+}
+
+.syn-dock-btn[data-active="true"] {
+  color: var(--syn-cyan);
+  background-color: var(--surface-rail-active);
+  border-color: var(--syn-cyan-border);
+  box-shadow: inset 0 1px 0 rgba(56, 242, 255, 0.22);
+}
+
+.syn-dock-btn[data-active="true"][data-tone="gold"] {
+  color: var(--status-needs-you);
+  border-color: rgba(255, 200, 87, 0.45);
+  box-shadow: inset 0 1px 0 rgba(255, 200, 87, 0.22);
+}

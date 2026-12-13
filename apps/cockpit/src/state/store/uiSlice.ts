@@ -23,6 +23,8 @@ type UiActionKeys =
   | "togglePinForCompare"
   | "setCompareOpen"
   | "openCompareWithKeys"
+  | "setActiveLens"
+  | "setSynapseNarrativeFocus"
   | "setBoardSelection"
   | "setBoardOperatorNote"
   | "clearBoardOperatorNote"
@@ -149,7 +151,16 @@ export function createUiSlice(ctx: StoreContext) {
       );
     },
 
-    setCompareOpen: (open) => set({ compareOpen: open, compareSeatKeysByThreadId: {} }),
+    setCompareOpen: (open) =>
+      set((state) => ({
+        compareOpen: open,
+        compareSeatKeysByThreadId: {},
+        activeLens: open
+          ? "council"
+          : state.activeLens === "council"
+            ? "synapse"
+            : state.activeLens,
+      })),
 
     openCompareWithKeys: (threadId, keys) =>
       set((state) => ({
@@ -158,7 +169,18 @@ export function createUiSlice(ctx: StoreContext) {
           [threadId]: Array.from(new Set(keys)),
         },
         compareOpen: true,
+        activeLens: "council",
       })),
+
+    setActiveLens: (lens) =>
+      set((state) => ({
+        activeLens: lens,
+        compareOpen: lens === "council" && state.activeThreadId !== null,
+        navOverlayOpen: false,
+        ...(lens === "triage" ? { attentionInboxOpen: false } : {}),
+      })),
+
+    setSynapseNarrativeFocus: (synapseNarrativeFocus) => set({ synapseNarrativeFocus }),
 
     setBoardSelection: (key, items) => {
       // A cleared board keeps an explicit [] entry so reload replays the clear over page defaults.

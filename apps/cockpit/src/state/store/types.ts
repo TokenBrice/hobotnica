@@ -76,6 +76,12 @@ export type CockpitAuthStatus = "unknown" | "authenticated" | "unauthenticated";
 
 export type SettingsModalTab = "providers" | "general" | "teams" | "keybindings" | "bridge";
 
+export type SynapticLens = "constellation" | "synapse" | "council" | "triage" | "grid";
+
+export interface SelectThreadOptions {
+  readonly keepLens?: boolean | undefined;
+}
+
 export interface ChunkReloadState {
   readonly reloadedRecently: boolean;
 }
@@ -121,6 +127,7 @@ export interface AttentionReturnPoint {
   readonly compare: { readonly kind: "fleet"; readonly seatKeys: readonly string[] } | null;
   readonly halfTileMode: CockpitStoreState["halfTileMode"];
   readonly fleetOpen: boolean | undefined;
+  readonly activeLens?: SynapticLens | undefined;
 }
 
 export type AttentionPane = "timeline" | "inspector";
@@ -265,6 +272,8 @@ export interface CockpitStoreState {
   readonly pinnedCompareKeysByThreadId: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly compareSeatKeysByThreadId: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly compareOpen: boolean;
+  readonly activeLens: SynapticLens;
+  readonly synapseNarrativeFocus: boolean;
   /** Keyed by `${producingThreadId}::${attachmentId}`; persisted so selections survive reloads. */
   readonly boardSelectionsByKey: Readonly<Record<string, BoardSelectionEntry>>;
   /** Host-only operator feedback notes keyed by `${producingThreadId}::${attachmentId}`; never sent to iframes. */
@@ -337,7 +346,7 @@ export interface CockpitStoreState {
   readonly switchQuotaAndContinue: UnaryRpc<"orchestration.switchQuotaAndContinue">;
   readonly getQuotaPools: () => Promise<UnaryRpcResponse<"orchestration.getQuotaPools">>;
   readonly signInWithToken: (token: string) => Promise<void>;
-  readonly selectThread: (threadId: string | null) => void;
+  readonly selectThread: (threadId: string | null, options?: SelectThreadOptions) => void;
   readonly loadOlderHistory: (signal?: AbortSignal) => Promise<void>;
   readonly expandDeferredWork: (anchorCursor: string, anchorItemId?: string) => Promise<void>;
   readonly loadOlderSettledThreads: (
@@ -361,6 +370,8 @@ export interface CockpitStoreState {
   readonly togglePinForCompare: (threadId: string, key: string) => void;
   readonly setCompareOpen: (open: boolean) => void;
   readonly openCompareWithKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
+  readonly setActiveLens: (lens: SynapticLens) => void;
+  readonly setSynapseNarrativeFocus: (focus: boolean) => void;
   readonly setBoardSelection: (key: string, items: ReadonlyArray<BoardSelectionItem>) => void;
   readonly setBoardOperatorNote: (key: string, note: string) => void;
   readonly clearBoardOperatorNote: (key: string, expectedNote: string) => void;

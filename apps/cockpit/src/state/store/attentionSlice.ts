@@ -80,6 +80,7 @@ export function createAttentionSlice(
         compare,
         halfTileMode: state.halfTileMode,
         fleetOpen: origin === null ? undefined : state.fleetOpenByThreadId[origin],
+        activeLens: state.activeLens,
       },
     });
   }
@@ -90,6 +91,7 @@ export function createAttentionSlice(
     set((state) => ({
       compareOpen: false,
       compareSeatKeysByThreadId: {},
+      activeLens: "synapse",
       navOverlayOpen: false,
       ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
     }));
@@ -100,7 +102,7 @@ export function createAttentionSlice(
       const state = get();
       captureAttentionReturnPoint();
       if (threadId !== state.activeThreadId) deps.selectThread(threadId);
-      set({ attentionInboxOpen: false, attentionScrollRestores: {} });
+      set({ attentionInboxOpen: false, attentionScrollRestores: {}, activeLens: "synapse" });
       get().requestFocusNeedsYou(target);
     },
 
@@ -160,6 +162,12 @@ export function createAttentionSlice(
             : point.halfTileMode,
         inspectorTab: inspectorTarget === null ? "all" : (inspector?.tab ?? "all"),
         compareOpen: !awaitingSnapshot && seatKeys.length >= 2,
+        activeLens:
+          !awaitingSnapshot && seatKeys.length >= 2
+            ? "council"
+            : point.activeLens === "council"
+              ? "synapse"
+              : (point.activeLens ?? "synapse"),
         compareSeatKeysByThreadId:
           seatKeys.length >= 2 && threadId !== null ? { [threadId]: seatKeys } : {},
         attentionScrollRestores: {
