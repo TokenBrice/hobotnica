@@ -278,7 +278,7 @@ describe("CouncilVerdictMatrix", () => {
   it("inserts the digest or a remediation directive and switches to raw columns", () => {
     const props = render();
 
-    click(findButtonByText(container, "Insert into Parent Composer"));
+    click(findButtonByText(container, "Insert into owning draft"));
     const digest = props.onInsertDigest.mock.calls[0]![0];
     expect(digest.startsWith("## Council Synthesis")).toBe(true);
     expect(digest).toBe(text("pre.syn-council-preview"));
@@ -295,7 +295,7 @@ describe("CouncilVerdictMatrix", () => {
 
     click(findButtonByText(container, "Clear"));
     expect(findButtonByText(container, "Draft remediation wave")?.disabled).toBe(true);
-    expect(findButtonByText(container, "Insert into Parent Composer")?.disabled).toBe(true);
+    expect(findButtonByText(container, "Insert into owning draft")?.disabled).toBe(true);
   });
 
   it("feeds the synthesis funnel one fiber per picked seat", () => {
@@ -355,6 +355,49 @@ describe("CouncilVerdictMatrix", () => {
     render({ threadId: "thread-other" });
     expect(text(".syn-council-buffer-head")).toBe("SYNTHESIS BUFFER · 2 PICKED FINDINGS");
     expect(matrixRow("Auth token handling")?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("states seat scope, missing reports, evidence sources and the digest destination", () => {
+    const silentAgent = makeAgent({ key: "seat-silent", title: "Silent seat" });
+    const props = render({
+      seats: [...SEATS, { agent: silentAgent, reportMarkdown: "  ", structuredResult: null }],
+    });
+
+    const scope = container.querySelector('[aria-label="Seat scope"]')!;
+    expect(scope.querySelector(".syn-council-scope-thread")?.textContent).toBe(
+      "Harden auth refresh",
+    );
+    expect(
+      Array.from(scope.querySelectorAll<HTMLElement>("[data-scope-fact]")).map((fact) => [
+        fact.dataset.scopeFact,
+        fact.textContent,
+      ]),
+    ).toEqual([
+      ["seats", "4 seats"],
+      ["reported", "2 reported"],
+      ["working", "1 working"],
+      ["missing", "1 no report"],
+      ["divergent", "2 unresolved topics"],
+    ]);
+    const silentCard = container.querySelector<HTMLElement>('[data-seat-key="seat-silent"]');
+    expect(silentCard?.dataset.report).toBe("missing");
+    expect(silentCard?.textContent).toContain("No report yet");
+    expect(container.querySelector('[data-seat-key="seat-glm"]')?.getAttribute("data-report")).toBe(
+      "working",
+    );
+
+    const drawer = container.querySelector('section[aria-label="Evidence and divergence"]')!;
+    const claude = drawer.querySelector('article[aria-label="Claude seat on Auth token handling"]');
+    expect(claude?.querySelector(".syn-council-evidence-source")?.textContent).toContain(
+      "Source · ",
+    );
+    click(claude?.querySelector('button[aria-label="Open Claude seat report"]'));
+    expect(props.onInspectSeat).toHaveBeenCalledWith(CLAUDE_AGENT);
+    expect(
+      drawer.querySelector('article[aria-label="Silent seat on Auth token handling"]')?.textContent,
+    ).toContain("No report");
+
+    expect(text("[data-digest-destination]")).toBe("Lands inHarden auth refresh draft");
   });
 
   it("omits the raw columns toggle when no handler is provided", () => {

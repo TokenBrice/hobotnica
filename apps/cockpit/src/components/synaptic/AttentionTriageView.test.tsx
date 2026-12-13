@@ -274,7 +274,7 @@ describe("AttentionTriageView", () => {
       "SECRET REQUEST",
       "PAUSED SEAT",
     ]);
-    expect(cards()[2]?.textContent).toContain("Hobotnica · Ship Synaptic · Seat Audit");
+    expect(cards()[2]?.textContent).toContain("Hobotnica › Ship Synaptic › Seat Audit");
     expect(container.textContent).toContain("J/K Navigate · 1-9 Jump · Esc Return");
     expect(container.textContent).toContain("A Approve · D Deny · X Select");
 
@@ -308,6 +308,66 @@ describe("AttentionTriageView", () => {
     container.appendChild(input);
     press("j", input);
     expect(selectedText()).toContain("Run pnpm install");
+  });
+
+  it("keeps project ownership and the decision target explicit while new requests arrive", () => {
+    const other = makeThreadShell("thread-ville", {
+      projectId: "proj-2",
+      title: "Ship Synaptic",
+      worktreePath: null,
+      pendingOperatorActions: [pending("question", "req-ville", "Local first?", at(5))],
+      pendingOperatorActionCount: 1,
+    });
+    const seed = (threads: ReadonlyArray<WireOrchestrationV2ThreadShell>) =>
+      useCockpitStore.setState({
+        activeLens: "triage",
+        shell: {
+          ...createInitialShellState(),
+          synchronized: true,
+          projectsById: {
+            "proj-1": makeProject({ title: "Hobotnica" }),
+            "proj-2": makeProject({ id: "proj-2", title: "Ville" }),
+          },
+          threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+        },
+      });
+    seed([ROOT, other]);
+    render();
+
+    const count = container.querySelector("[data-triage-pending]");
+    expect(count?.textContent).toBe("3 pending");
+    expect(container.querySelector("[data-triage-projects]")?.textContent).toBe(
+      "across 2 projects",
+    );
+    // Identical thread titles stay distinguishable by their project segment.
+    const trails = cards().map(
+      (card) => card.querySelector("[data-owner-trail]")?.getAttribute("data-owner-trail") ?? "",
+    );
+    expect(trails).toEqual([
+      "Hobotnica › Ship Synaptic",
+      "Hobotnica › Ship Synaptic",
+      "Ville › Ship Synaptic",
+    ]);
+
+    press("3");
+    expect(selectedText()).toContain("Local first?");
+    expect(selectedText()).toContain("Current");
+    expect(cards().filter((card) => card.textContent?.includes("Current"))).toHaveLength(1);
+    const target = () => stage()?.querySelector("[data-triage-target]");
+    expect(target()?.getAttribute("data-triage-target")).toBe("thread-ville");
+    expect(target()?.textContent).toBe("Decides forVille › Ship Synaptic");
+
+    // An older request arriving ahead in the queue never moves the item being acted on.
+    const earlier = makeThreadShell("thread-early", {
+      title: "Hotfix",
+      worktreePath: null,
+      pendingOperatorActions: [pending("approval", "req-early", "Run git push", at(0))],
+      pendingOperatorActionCount: 1,
+    });
+    act(() => seed([earlier, ROOT, other]));
+    expect(count?.isConnected ? count.textContent : "").toBe("4 pending");
+    expect(selectedText()).toContain("Local first?");
+    expect(target()?.getAttribute("data-triage-target")).toBe("thread-ville");
   });
 
   it("hydrates the selected destination without leaving the triage lens and focuses its card", () => {

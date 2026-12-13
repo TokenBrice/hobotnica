@@ -39,6 +39,63 @@
   opacity: 0.4;
 }
 
+/* Seat scope: thread, seat count, unresolved and missing reports ahead of any evidence. */
+
+.syn-council-scope {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.syn-council-scope-label {
+  color: var(--accent-brand);
+}
+
+.syn-council-scope-thread {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  font-weight: 580;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+}
+
+.syn-council-scope-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.syn-council-scope-facts > li {
+  --syn-tone: var(--ink-secondary);
+  padding: 1px 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--syn-tone);
+  border: 1px solid color-mix(in oklab, var(--syn-tone) 34%, transparent);
+  border-radius: var(--radius-chip);
+}
+
+.syn-council-scope-facts > li[data-tone="done"] {
+  --syn-tone: var(--status-success);
+}
+
+.syn-council-scope-facts > li[data-tone="working"] {
+  --syn-tone: var(--status-working);
+}
+
+.syn-council-scope-facts > li[data-tone="attention"] {
+  --syn-tone: var(--status-needs-you);
+  background-color: var(--status-needs-you-surface);
+}
+
 /* Consensus telemetry bar */
 
 .syn-council-telemetry {
@@ -157,6 +214,16 @@
 
 .syn-council-verdict[data-tone="working"] {
   --syn-tone: var(--status-working);
+}
+
+.syn-council-report-missing {
+  min-width: 0;
+  font-size: 11px;
+  color: var(--status-needs-you);
+}
+
+.syn-council-seat-card[data-report="missing"] {
+  border-style: dashed;
 }
 
 .syn-council-gauge {
@@ -281,6 +348,11 @@
   border-bottom: 1px solid var(--hairline-subtle);
 }
 
+.syn-council-panel-head > span:first-child {
+  color: var(--ink-secondary);
+  font-weight: 600;
+}
+
 .syn-council-matrix {
   flex: 1 1 55%;
   min-height: 150px;
@@ -329,6 +401,13 @@
   box-shadow:
     inset 0 0 0 1px var(--syn-cyan-border),
     inset 3px 0 0 var(--syn-cyan);
+}
+
+/* Selection carries a shape marker as well as the cyan rim. */
+.syn-council-matrix-row[aria-pressed="true"] .syn-council-topic::before {
+  flex-shrink: 0;
+  content: "\25B8";
+  color: var(--syn-cyan);
 }
 
 .syn-council-matrix-head {
@@ -522,6 +601,19 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.syn-council-evidence-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+  color: var(--ink-muted);
 }
 
 .syn-council-evidence-label {
@@ -793,6 +885,23 @@
   flex-direction: column;
   gap: 8px;
   padding: 12px;
+}
+
+.syn-council-destination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--ink-primary);
+  border-left: 2px solid var(--accent-brand);
+}
+
+.syn-council-destination > .syn-council-mono {
+  color: var(--accent-brand);
 }
 
 .syn-council-btn {

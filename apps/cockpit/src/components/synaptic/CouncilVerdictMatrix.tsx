@@ -46,6 +46,15 @@ export interface CouncilVerdictMatrixProps {
 }
 
 type SeatPillTone = "approve" | "block" | "changes" | "working" | "neutral";
+type SeatReportState = "working" | "missing" | "ready";
+
+function seatReportState(input: CouncilVerdictMatrixSeatInput | undefined): SeatReportState {
+  if (input === undefined) return "missing";
+  if (input.agent.isActive || input.isLoading) return "working";
+  return input.reportMarkdown.trim().length === 0 && input.structuredResult === null
+    ? "missing"
+    : "ready";
+}
 
 const ICON_SIZE = 14;
 // Consensus arc radar geometry (viewBox 160x86, hub at the bottom center).
@@ -139,6 +148,7 @@ function SeatVerdictCard({
   readonly onInspectSeat: (agent: FleetAgentEntry) => void;
 }) {
   const pill = resolveSeatPill(seat, input);
+  const report = seatReportState(input);
   const workspace = input?.agent.workspace?.status === "ready" ? input.agent.workspace : null;
   const diffStat = workspace === null ? null : parseWorkspaceDiffStat(workspace.diffStat);
   const meta = [
@@ -154,6 +164,7 @@ function SeatVerdictCard({
       style={seatColorStyle(seat.providerColorVar)}
       data-provider={seat.providerKey}
       data-seat-key={seat.key}
+      data-report={report}
       title={`Inspect ${seat.title}`}
       onClick={() => {
         if (input) onInspectSeat(input.agent);
@@ -165,6 +176,9 @@ function SeatVerdictCard({
         <span className="syn-council-verdict" data-tone={pill.tone}>
           {pill.label}
         </span>
+        {report === "missing" ? (
+          <span className="syn-council-report-missing">No report yet</span>
+        ) : null}
         {workspace !== null && (diffStat !== null || workspace.commitCount > 0) ? (
           <DiffTapeBar
             stat={diffStat}
@@ -175,6 +189,54 @@ function SeatVerdictCard({
         ) : null}
       </span>
     </button>
+  );
+}
+
+/** Who is in scope and which reports are still unresolved or missing, before any evidence. */
+function SeatScope({
+  threadTitle,
+  seats,
+  divergenceCount,
+}: {
+  readonly threadTitle: string | null | undefined;
+  readonly seats: ReadonlyArray<CouncilVerdictMatrixSeatInput>;
+  readonly divergenceCount: number;
+}) {
+  const states = seats.map(seatReportState);
+  const count = (state: SeatReportState) => states.filter((value) => value === state).length;
+  const working = count("working");
+  const missing = count("missing");
+  const facts: ReadonlyArray<{
+    readonly key: string;
+    readonly text: string;
+    readonly tone?: string;
+  }> = [
+    { key: "seats", text: `${seats.length} ${seats.length === 1 ? "seat" : "seats"}` },
+    { key: "reported", text: `${count("ready")} reported`, tone: "done" },
+    ...(working > 0 ? [{ key: "working", text: `${working} working`, tone: "working" }] : []),
+    ...(missing > 0 ? [{ key: "missing", text: `${missing} no report`, tone: "attention" }] : []),
+    ...(divergenceCount > 0
+      ? [
+          {
+            key: "divergent",
+            text: `${divergenceCount} unresolved ${divergenceCount === 1 ? "topic" : "topics"}`,
+            tone: "attention",
+          },
+        ]
+      : []),
+  ];
+  return (
+    <div className="syn-council-scope" role="group" aria-label="Seat scope">
+      <span className="syn-council-mono syn-council-scope-label">Scope</span>
+      <span className="syn-council-scope-thread">{threadTitle ?? "This thread"}</span>
+      <ul className="syn-council-scope-facts">
+        {facts.map((fact) => (
+          <li key={fact.key} data-scope-fact={fact.key} data-tone={fact.tone}>
+            {fact.text}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -401,13 +463,17 @@ function highlightSnippet(code: string): ReactNode[] {
 function EvidenceDrawer({
   row,
   seats,
+  inputsByKey,
   pickedIds,
   onTogglePick,
+  onInspectSeat,
 }: {
   readonly row: CouncilMatrixTopicRow | null;
   readonly seats: ReadonlyArray<CouncilMatrixSeat>;
+  readonly inputsByKey: ReadonlyMap<string, CouncilVerdictMatrixSeatInput>;
   readonly pickedIds: ReadonlySet<string>;
   readonly onTogglePick: (findingId: string) => void;
+  readonly onInspectSeat: (agent: FleetAgentEntry) => void;
 }) {
   return (
     <section
@@ -436,6 +502,7 @@ function EvidenceDrawer({
             const cell = row.cellsBySeatKey[seat.key];
             if (!cell) return null;
             const isPicked = pickedIds.has(cell.findingId);
+            const input = inputsByKey.get(seat.key);
             return (
               <article
                 key={seat.key}
@@ -447,6 +514,19 @@ function EvidenceDrawer({
                   <span className="syn-council-dot" aria-hidden="true" />
                   <span>{seat.title}</span>
                   <SeverityPill severity={cell.severity} />
+                </div>
+                <div className="syn-council-evidence-source">
+                  <span>{`Source · ${seat.modelLabel ?? seat.providerKey}`}</span>
+                  {input ? (
+                    <button
+                      type="button"
+                      className="syn-council-link-btn"
+                      aria-label={`Open ${seat.title} report`}
+                      onClick={() => onInspectSeat(input.agent)}
+                    >
+                      Open report
+                    </button>
+                  ) : null}
                 </div>
                 <p className="syn-council-evidence-label">{cell.label}</p>
                 {cell.excerpt.length > 0 && cell.excerpt !== cell.label ? (
@@ -559,6 +639,7 @@ function SynthesisFunnel({
 function SynthesisBuffer({
   picks,
   seats,
+  threadTitle,
   isAutoPicked,
   digest,
   onRemove,
@@ -568,6 +649,7 @@ function SynthesisBuffer({
 }: {
   readonly picks: ReadonlyArray<CouncilPickedFinding>;
   readonly seats: ReadonlyArray<CouncilMatrixSeat>;
+  readonly threadTitle: string | null | undefined;
   readonly isAutoPicked: boolean;
   readonly digest: string;
   readonly onRemove: (findingId: string) => void;
@@ -635,6 +717,10 @@ function SynthesisBuffer({
         {digest}
       </pre>
       <div className="syn-council-actions">
+        <p className="syn-council-destination" data-digest-destination="">
+          <span className="syn-council-mono">Lands in</span>
+          <span>{`${threadTitle ?? "This thread"} draft`}</span>
+        </p>
         <button
           type="button"
           className="syn-council-btn syn-council-btn-primary"
@@ -651,7 +737,7 @@ function SynthesisBuffer({
           onClick={onInsertDigest}
         >
           <ArrowDownToLine size={ICON_SIZE} aria-hidden="true" />
-          Insert into Parent Composer
+          Insert into owning draft
         </button>
       </div>
     </aside>
@@ -726,6 +812,7 @@ export function CouncilVerdictMatrix({
       className="syn-council syn-topo-canvas"
       data-thread-id={threadId}
     >
+      <SeatScope threadTitle={threadTitle} seats={seats} divergenceCount={matrix.divergenceCount} />
       <header className="syn-council-telemetry">
         <div className="syn-council-seat-strip">
           {matrix.seats.map((seat) => (
@@ -755,13 +842,16 @@ export function CouncilVerdictMatrix({
           <EvidenceDrawer
             row={selectedRow}
             seats={matrix.seats}
+            inputsByKey={inputsByKey}
             pickedIds={pickedIds}
             onTogglePick={togglePick}
+            onInspectSeat={onInspectSeat}
           />
         </div>
         <SynthesisBuffer
           picks={picks}
           seats={matrix.seats}
+          threadTitle={threadTitle}
           isAutoPicked={userPickIds === null}
           digest={digest}
           onRemove={togglePick}

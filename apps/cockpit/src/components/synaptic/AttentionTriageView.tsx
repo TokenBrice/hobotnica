@@ -14,6 +14,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import {
+  Fragment,
   Suspense,
   useEffect,
   useEffectEvent,
@@ -83,6 +84,7 @@ const KIND_META: Readonly<Record<RowKind, { readonly pill: string; readonly tone
   question: { pill: "OPERATOR QUESTION", tone: "cyan" },
   paused_task: { pill: "PAUSED SEAT", tone: "amber" },
 };
+const UNKNOWN_PROJECT = "Unknown project";
 const OVERFLOW_META = { pill: "MORE PENDING", tone: "muted" } as const;
 const STALLED_META = { pill: "FLATLINE", tone: "rose" } as const;
 
@@ -297,6 +299,40 @@ function DeckPlaceholder() {
     <p role="status" className="px-1 py-2 text-xs text-[var(--ink-muted)]">
       Hydrating thread context…
     </p>
+  );
+}
+
+/**
+ * Project › owning root › requesting thread, wrapped rather than truncated so two projects with
+ * similar thread titles never read alike at narrow widths.
+ */
+const TRAIL_ROLES = ["project", "owner", "thread"] as const;
+
+function OwnerTrail({
+  segments,
+}: {
+  readonly segments: readonly [string, string | null | undefined, string];
+}) {
+  const parts = TRAIL_ROLES.flatMap((role, index) => {
+    const label = segments[index];
+    return label ? [{ role, label }] : [];
+  });
+  return (
+    <span
+      className="syn-triage-owner"
+      data-owner-trail={parts.map((part) => part.label).join(" › ")}
+    >
+      {parts.map((part, index) => (
+        <Fragment key={part.role}>
+          {index > 0 ? (
+            <span className="syn-triage-owner-sep" aria-hidden="true">
+              {" › "}
+            </span>
+          ) : null}
+          <span data-segment={part.role}>{part.label}</span>
+        </Fragment>
+      ))}
+    </span>
   );
 }
 
@@ -810,16 +846,42 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
 
   const seatProject = (seat: StalledSeat) => {
     const owner = shell.threadsById[seat.owningThreadId];
-    return owner ? shell.projectsById[owner.projectId]?.title : undefined;
+    return (owner ? shell.projectsById[owner.projectId]?.title : undefined) ?? UNKNOWN_PROJECT;
   };
+  const rowTrail = (
+    row: AttentionInboxRow,
+  ): readonly [string, string | null | undefined, string] => [
+    shell.projectsById[row.thread.projectId]?.title ?? UNKNOWN_PROJECT,
+    row.destination === row.thread.id ? null : shell.threadsById[row.destination]?.title,
+    row.thread.title,
+  ];
+  const seatTrail = (seat: StalledSeat): readonly [string, string | undefined, string] => [
+    seatProject(seat),
+    shell.threadsById[seat.owningThreadId]?.title,
+    seat.title,
+  ];
+  const projectCount = new Set(
+    items.map((item) =>
+      item.type === "inbox"
+        ? item.row.thread.projectId
+        : (shell.threadsById[item.seat.owningThreadId]?.projectId ?? null),
+    ),
+  ).size;
 
   return (
     <div className="syn-triage-root syn-topo-canvas" data-slot="attention-triage">
       <div className="syn-triage">
         <aside className="syn-triage-queue" aria-label="Priority queue">
-          <div className="flex items-center justify-between gap-2 px-3 pt-3">
+          <div className="syn-triage-queue-head">
             <span className="syn-triage-heading">Priority queue</span>
-            <span className="syn-triage-heading tabular-nums">{items.length} pending</span>
+            <span className="syn-triage-count" data-triage-pending={items.length}>
+              <strong>{items.length}</strong> pending
+            </span>
+            {projectCount > 1 ? (
+              <span className="syn-triage-heading" data-triage-projects={projectCount}>
+                {`across ${projectCount} projects`}
+              </span>
+            ) : null}
           </div>
           <div role="tablist" aria-label="Triage filters" className="syn-triage-tabs">
             {TRIAGE_CATEGORIES.map((id) => (
@@ -974,16 +1036,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
               const meta = metaOf(item);
               const isApproval = item.type === "inbox" && item.row.action?.kind === "approval";
               const isChecked = checkedKeys.has(item.key) && candidateByKey.has(item.key);
-              const project =
-                item.type === "inbox"
-                  ? shell.projectsById[item.row.thread.projectId]?.title
-                  : seatProject(item.seat);
-              const owner =
-                item.type === "inbox"
-                  ? item.row.destination === item.row.thread.id
-                    ? null
-                    : shell.threadsById[item.row.destination]?.title
-                  : shell.threadsById[item.seat.owningThreadId]?.title;
+              const isCurrent = index === selectedIndex;
               const label = item.type === "inbox" ? item.row.label : item.seat.title;
               return (
                 <li
@@ -1007,7 +1060,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                     data-tone={meta.tone}
                     data-triage-index={index}
                     data-triage-kind={item.type === "stalled" ? "stalled" : undefined}
-                    aria-current={index === selectedIndex ? "true" : undefined}
+                    aria-current={isCurrent ? "true" : undefined}
                     onClick={() => {
                       setNotice(null);
                       selectIndex(index);
@@ -1018,7 +1071,14 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                     </span>
                     <span className="flex min-w-0 flex-col gap-1">
                       <span className="flex min-w-0 items-center justify-between gap-2">
-                        <span className="syn-triage-pill">{meta.pill}</span>
+                        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="syn-triage-pill">{meta.pill}</span>
+                          {isCurrent ? (
+                            <span className="syn-triage-current" aria-hidden="true">
+                              Current
+                            </span>
+                          ) : null}
+                        </span>
                         {item.type === "inbox" ? (
                           <WaitTimer row={item.row} />
                         ) : (
@@ -1027,14 +1087,10 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                           </span>
                         )}
                       </span>
-                      <span className="break-words text-xs font-medium text-[var(--ink-primary)]">
-                        {label}
-                      </span>
-                      <span className="truncate text-2xs text-[var(--ink-muted)]">
-                        {[project, owner, item.type === "inbox" ? item.row.thread.title : null]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
+                      <span className="syn-triage-card-label">{label}</span>
+                      <OwnerTrail
+                        segments={item.type === "inbox" ? rowTrail(item.row) : seatTrail(item.seat)}
+                      />
                     </span>
                   </button>
                 </li>
@@ -1061,9 +1117,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                     <span className="syn-triage-pill">{selectedMeta.pill}</span>
                     <WaitTimer row={selectedRow} />
                   </div>
-                  <h2 className="break-words text-sm font-semibold text-[var(--ink-primary)]">
-                    {selectedRow.label}
-                  </h2>
+                  <h2 className="syn-triage-title">{selectedRow.label}</h2>
                   <nav aria-label="Provenance">
                     <ol className="syn-triage-breadcrumb">
                       {summary.provenancePath.map((segment, index) => (
@@ -1149,7 +1203,17 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                 role="group"
                 aria-label="Resolution deck"
               >
-                <span className="syn-triage-heading">Live resolution deck</span>
+                <div className="syn-triage-deck-head">
+                  <span className="syn-triage-heading">Live resolution deck</span>
+                  <span
+                    className="syn-triage-target"
+                    data-triage-target={selectedRow.thread.id}
+                    data-tone={selectedMeta.tone}
+                  >
+                    <span className="syn-triage-heading">Decides for</span>
+                    <OwnerTrail segments={rowTrail(selectedRow)} />
+                  </span>
+                </div>
                 {hydrated ? (
                   <PanelErrorBoundary
                     key={selectedRow.destination}
@@ -1198,7 +1262,7 @@ function StalledSeatStage({
   onRecover,
 }: {
   readonly seat: StalledSeat;
-  readonly project: string | undefined;
+  readonly project: string;
   readonly owner: string | undefined;
   readonly tape: NeuralTape | undefined;
   readonly busy: boolean;
@@ -1216,9 +1280,7 @@ function StalledSeatStage({
           <span className="syn-triage-pill">{STALLED_META.pill}</span>
           <span className="font-mono text-2xs text-[var(--ink-muted)]">{flatline} silent</span>
         </div>
-        <h2 className="break-words text-sm font-semibold text-[var(--ink-primary)]">
-          {seat.title}
-        </h2>
+        <h2 className="syn-triage-title">{seat.title}</h2>
         <nav aria-label="Provenance">
           <ol className="syn-triage-breadcrumb">
             {[...new Set(path)].map((segment, index) => (
@@ -1256,6 +1318,10 @@ function StalledSeatStage({
           No turn activity for {flatline}. The seat is not waiting on background tasks or another
           thread, so it may be hung.
         </p>
+        <span className="syn-triage-target" data-triage-target={seat.key} data-tone="rose">
+          <span className="syn-triage-heading">Acts on</span>
+          <OwnerTrail segments={[project, owner, seat.title]} />
+        </span>
         <div className="hud-strike-actions" role="group" aria-label="Operator recovery">
           <button
             type="button"

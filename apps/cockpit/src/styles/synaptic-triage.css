@@ -7,6 +7,7 @@
   --triage-amber: color-mix(in oklab, var(--status-needs-you) 64%, var(--status-failed));
   --triage-mint: var(--status-success);
   --triage-rose: var(--status-failed);
+  --triage-identity: var(--accent-brand);
   height: 100%;
   min-height: 0;
   min-width: 0;
@@ -48,6 +49,40 @@
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--ink-muted);
+}
+
+/* Pending count stays the loudest figure in the queue: amber, tabular and never truncated. */
+.syn-triage-queue-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 12px 12px 0;
+}
+
+.syn-triage-queue-head > .syn-triage-heading:first-child {
+  flex: 1 1 auto;
+}
+
+.syn-triage-count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--triage-gold);
+}
+
+.syn-triage-count > strong {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 calc(10px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--triage-gold) 45%, transparent);
 }
 
 .syn-triage-tabs {
@@ -95,6 +130,7 @@
 
 .syn-triage-card {
   --tone: var(--ink-muted);
+  position: relative;
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr);
   gap: 4px 10px;
@@ -122,6 +158,76 @@
   box-shadow:
     inset 0 1px 0 color-mix(in oklab, var(--tone) 24%, transparent),
     0 0 22px -10px color-mix(in oklab, var(--tone) 70%, transparent);
+}
+
+/* Selection is a geometric bracket plus a text marker, never color alone. */
+.syn-triage-card[aria-current="true"]::before,
+.syn-triage-card[aria-current="true"]::after {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  content: "";
+  pointer-events: none;
+  border-color: var(--tone);
+  border-style: solid;
+}
+
+.syn-triage-card[aria-current="true"]::before {
+  top: -1px;
+  left: -2px;
+  border-width: 2px 0 0 2px;
+}
+
+.syn-triage-card[aria-current="true"]::after {
+  right: -1px;
+  bottom: -1px;
+  border-width: 0 2px 2px 0;
+}
+
+.syn-triage-current {
+  padding: 0 5px;
+  border: 1px solid var(--tone);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-primary);
+}
+
+.syn-triage-card-label {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink-primary);
+}
+
+/* Ownership trail: project identity in violet, then owning root and requesting thread. */
+.syn-triage-owner {
+  display: inline;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.syn-triage-owner > [data-segment="project"] {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--triage-identity);
+}
+
+.syn-triage-owner > [data-segment]:last-child:not(:first-child) {
+  color: var(--ink-primary);
+}
+
+.syn-triage-owner-sep {
+  color: var(--ink-muted);
 }
 
 .syn-triage-card:focus-visible,
@@ -372,6 +478,24 @@
   color: var(--ink-primary);
 }
 
+.syn-triage-breadcrumb > li:first-child {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--triage-identity);
+}
+
+.syn-triage-title {
+  overflow-wrap: anywhere;
+  font-size: 19px;
+  font-weight: 580;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
 .syn-triage-action {
   display: inline-flex;
   align-items: center;
@@ -531,6 +655,28 @@
   min-width: 0;
   padding: 10px 0 0;
   border-top: 1px solid var(--hairline-subtle);
+}
+
+.syn-triage-deck-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+/* Names the exact thread a decision lands on, directly above the controls. */
+.syn-triage-target {
+  --tone: var(--triage-gold);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  padding: 4px 10px;
+  border-left: 2px solid var(--tone);
+  background-color: color-mix(in oklab, var(--tone) 8%, transparent);
 }
 
 .syn-triage-deck section[aria-label="Needs You action tray"] {
