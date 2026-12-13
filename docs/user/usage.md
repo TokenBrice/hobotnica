@@ -17,7 +17,7 @@ Pure API-key accounts generally do not report subscription quota windows.
 
 If a provider has no applicable quota report, Neural Grid and Constellation can use your Caelestia dashboard's existing local cache at `~/.cache/ai-usage-widget/usage-state.json`. The Grid inspector identifies these readings as **Caelestia**. All percentages in the Grid are **remaining**, so 0% used on the dashboard means 100% left.
 
-- Antigravity has separate five-hour and weekly allowances for Gemini and for Claude/GPT. The inspector shows both families. The overview prefers Gemini and roster checks use the requested model family.
+- Antigravity has separate five-hour and weekly allowances for Gemini and for Claude/GPT. The inspector shows both families. The overview shows the Google allowance for Gemini and Gemma. Roster checks use the requested model family.
 - Grok reports its weekly allowance. GLM uses the Z.AI five-hour and weekly allowances.
 
 Readings are limited to the matching default local instances. A missing or invalid cache leaves the quota unknown. Each reading expires at its reset or, without a reset time, after the window duration. All readings expire within seven days. Hobotnica reads this file locally, makes no additional provider requests and never uses dashboard readings to choose an automatic failover.

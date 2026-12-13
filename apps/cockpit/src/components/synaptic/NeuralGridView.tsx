@@ -1,3 +1,4 @@
+import { formatQuotaWindowLabel } from "../../state/quotaDisplay.ts";
 import { HudSelect } from "../HudSelect.tsx";
 import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
 import { ArrowUpRight, Columns2, Plus, SlidersHorizontal } from "lucide-react";
@@ -7,7 +8,6 @@ import {
   type ReactNode,
   type RefObject,
   Suspense,
-  useEffect,
   useMemo,
   useState,
 } from "react";
@@ -44,7 +44,7 @@ import {
   type StartDraft,
   useRosterWorkbench,
 } from "./NeuralGridRoster.tsx";
-import { useGridProviders } from "./gridDashboard.ts";
+import { useQuotaProviders, useQuotaClock } from "./useQuotaProviders.ts";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 import {
   buildDestRows,
@@ -63,13 +63,11 @@ import {
   dedupeWarnings,
   diffPlans,
   formatAge,
-  formatQuotaWindowLabel,
   type GridConsumer,
   type GridSource,
   type GridWorkload,
   instanceSourceKey,
   missingSourceKey,
-  msUntilAgeChanges,
   planRoster,
   type PlannedSlot,
   readQuota,
@@ -467,39 +465,14 @@ function SeatChips({
   );
 }
 
-/**
- * Wall-clock reading that advances only when the age label would change. Activity runs the
- * cleanup while Grid is hidden, and a hidden document schedules nothing until it shows again.
- */
-function useAgeNow(fromIso: string | null): number {
-  const [now, setNow] = useState(Date.now);
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps a wall-clock timer and page visibility in step with the shown age label
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const arm = () => {
-      clearTimeout(timer);
-      timer = undefined;
-      if (globalThis.document?.visibilityState === "hidden") return;
-      const current = Date.now();
-      setNow(current);
-      const wait = msUntilAgeChanges(fromIso, current);
-      if (wait !== null) timer = setTimeout(arm, wait);
-    };
-    arm();
-    globalThis.document?.addEventListener("visibilitychange", arm);
-    return () => {
-      clearTimeout(timer);
-      globalThis.document?.removeEventListener("visibilitychange", arm);
-    };
-  }, [fromIso]);
-  return now;
-}
-
 function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
   const t = useT("grid");
   const connectionState = useCockpitStore((state) => state.connectionState);
   const quota = readQuota(source.provider);
-  const now = useAgeNow(quota.checkedAt);
+  const now = useQuotaClock(
+    quota.checkedAt,
+    quota.windows.some((w) => w.resetsAt !== null),
+  );
   const age = formatAge(quota.checkedAt, now);
   const stale = connectionState !== "connected";
   return (
@@ -515,13 +488,7 @@ function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
                 : t("Quota unreported. Check the provider before adding seats.")}
         </p>
       ) : (
-        quota.windows.map((window) => (
-          <QuotaScale
-            key={window.id}
-            window={window}
-            now={quota.source === "dashboard" ? now : undefined}
-          />
-        ))
+        quota.windows.map((window) => <QuotaScale key={window.id} window={window} now={now} />)
       )}
       {quota.checkedAt !== null ? (
         <span className="syn-grid-fine" data-quota-freshness={stale ? "stale" : "live"}>
@@ -1002,7 +969,7 @@ export function NeuralGridView({
 }: NeuralGridViewProps) {
   const t = useT("grid");
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
-  const providers = useGridProviders(useCockpitStore((state) => state.providers));
+  const providers = useQuotaProviders(useCockpitStore((state) => state.providers));
   const settings = useCockpitStore((state) => state.settings);
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
   const connectionState = useCockpitStore((state) => state.connectionState);

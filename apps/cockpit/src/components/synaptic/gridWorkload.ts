@@ -20,7 +20,7 @@ import {
   resolveProviderIdentityMeta,
   type QuotaMicroBarWindow,
 } from "../../state/providerOptions.ts";
-import { displayQuotaWindows } from "../../state/quotaDisplay.ts";
+import { displayQuotaWindows, formatQuotaWindowLabel } from "../../state/quotaDisplay.ts";
 import { parseIsoMs } from "../../state/valueHelpers.ts";
 
 /* Pure Neural Grid model: provider sources, owning root consumers and the routes between them. */
@@ -437,53 +437,6 @@ const QUOTA_WORD: Readonly<Record<QuotaReadoutState, string>> = {
   unsupported: "Not reported by this CLI",
 };
 
-const KNOWN_QUOTA_WINDOW_LABELS: ReadonlySet<string> = new Set([
-  "Gemini 5h",
-  "Gemini weekly",
-  "Claude/GPT 5h",
-  "Claude/GPT weekly",
-  "5h",
-  "7d",
-  "30d",
-  "Session",
-  "Weekly",
-  "Monthly",
-  "Monthly credit limit",
-  "Monthly spend",
-]);
-
-/** Translates server-defined Caelestia/provider quota labels only; arbitrary labels pass through. */
-export function formatQuotaWindowLabel(label: string, t: Translator = getT("grid")): string {
-  if (KNOWN_QUOTA_WINDOW_LABELS.has(label)) return t(label);
-  if (label.startsWith("Weekly · ")) {
-    const scope = label.slice("Weekly · ".length);
-    if (scope.length > 0) return t("Weekly · {scope}", { scope });
-  }
-  return label;
-}
-
-const RESET_DAYS_HOURS = /^(\d+)d (\d+)h$/u;
-const RESET_DAYS = /^(\d+)d$/u;
-const RESET_HOURS_MINUTES = /^(\d+)h (\d+)m$/u;
-const RESET_HOURS = /^(\d+)h$/u;
-const RESET_MINUTES = /^(\d+)m$/u;
-
-export function formatResetDuration(duration: string, t: Translator = getT("grid")): string {
-  if (duration === "now") return t("now");
-  if (duration === "<1m") return t("<1m");
-  let match = RESET_DAYS_HOURS.exec(duration);
-  if (match !== null) return t("{days}d {hours}h", { days: match[1]!, hours: match[2]! });
-  match = RESET_DAYS.exec(duration);
-  if (match !== null) return t("{days}d", { days: match[1]! });
-  match = RESET_HOURS_MINUTES.exec(duration);
-  if (match !== null) return t("{hours}h {minutes}m", { hours: match[1]!, minutes: match[2]! });
-  match = RESET_HOURS.exec(duration);
-  if (match !== null) return t("{hours}h", { hours: match[1]! });
-  match = RESET_MINUTES.exec(duration);
-  if (match !== null) return t("{minutes}m", { minutes: match[1]! });
-  return duration;
-}
-
 function tightestQuotaWindow(
   windows: ReadonlyArray<QuotaMicroBarWindow>,
 ): QuotaMicroBarWindow | null {
@@ -532,21 +485,6 @@ export function formatAge(fromIso: string | null, nowMs: number): string | null 
   return hours < 48
     ? t("{count}h ago", { count: hours })
     : t("{count}d ago", { count: Math.floor(hours / 24) });
-}
-
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
-
-/** Milliseconds until `formatAge` would print a different label; null when the time is unknown. */
-export function msUntilAgeChanges(fromIso: string | null, nowMs: number): number | null {
-  const fromMs = parseIsoMs(fromIso);
-  if (fromMs === null) return null;
-  const elapsed = Math.max(0, nowMs - fromMs);
-  const step = elapsed < 48 * HOUR_MS ? (elapsed < HOUR_MS ? MINUTE_MS : HOUR_MS) : 24 * HOUR_MS;
-  const boundary = fromMs + (Math.floor(elapsed / step) + 1) * step;
-  const wait = Math.max(1_000, boundary - nowMs);
-  // A future-dated report (clock skew) re-checks hourly instead of sleeping until it ages.
-  return nowMs < fromMs ? Math.min(HOUR_MS, wait) : wait;
 }
 
 export type PlanWarningKind =

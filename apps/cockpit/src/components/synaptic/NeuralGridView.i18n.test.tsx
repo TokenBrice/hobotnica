@@ -1,3 +1,4 @@
+import { formatQuotaWindowLabel, formatResetDuration } from "../../state/quotaDisplay.ts";
 import type {
   WireServerConfig,
   WireServerSettings,
@@ -25,8 +26,6 @@ import {
 } from "../../testUtils/cockpitFixtures.ts";
 import {
   formatAge,
-  formatQuotaWindowLabel,
-  formatResetDuration,
   planRoster,
   readQuota,
   selectGridWorkload,
@@ -340,7 +339,7 @@ describe("NeuralGridView live language switching", () => {
       // English baseline
       expect(container.querySelector(".syn-grid-title")?.textContent).toContain("Provider load");
       expect(port("codex").textContent).toContain("12% left · 5h");
-      expect(inspector().textContent).toContain("5h resets in 2h 10m");
+      expect(inspector().textContent).toContain("5h resets in 2h 9m");
       expect(inspector().textContent).toContain("Checked 1m ago · provider report");
 
       // Switch live to Serbian Cyrillic
@@ -374,7 +373,7 @@ describe("NeuralGridView live language switching", () => {
       // Source inspector preserves thread/project titles and translates chrome + reset countdown
       expect(inspector().textContent).toContain("Преостала квота");
       expect(inspector().textContent).toContain("CLI у реду");
-      expect(inspector().textContent).toContain("5ч се ресетује за 2ч 10м");
+      expect(inspector().textContent).toContain("5ч се ресетује за 2ч 9м");
       expect(inspector().textContent).toContain("Проверено пре 1 мин · извештај провајдера");
       expect(inspector().textContent).toContain("Примарни");
       expect(inspector().textContent).toContain("Обухваћене нити");

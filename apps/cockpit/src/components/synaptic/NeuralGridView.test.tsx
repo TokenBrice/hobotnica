@@ -142,6 +142,8 @@ describe("NeuralGridView", () => {
   const preview = () => click(container.querySelector('[data-grid-mode-toggle="preview"]'));
 
   it("lists provider sources vertically with dual-track dials, failover markers and diagnostics", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0_MS);
     const codex = makeProvider({
       usageLimits: {
         checkedAt: T0,
@@ -736,6 +738,37 @@ describe("NeuralGridView", () => {
     }
   });
 
+  it("updates the remaining time by the minute even when the dashboard report is hours old", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS + 2 * 3_600_000);
+    seedStore(makeSettings());
+    useCockpitStore.setState({
+      connectionState: "connected",
+      providers: [
+        makeProvider({
+          instanceId: "grok",
+          driver: "grok",
+          dashboardUsageLimits: {
+            checkedAt: T0,
+            windows: [
+              {
+                id: "weekly",
+                kind: "weekly",
+                label: "Weekly",
+                usedPercent: 0,
+                resetsAt: new Date(T0_MS + 3 * 3_600_000).toISOString(),
+              },
+            ],
+          },
+        }),
+      ],
+    });
+    render();
+    expect(inspector().textContent).toContain("7d resets in 1h");
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(inspector().textContent).toContain("7d resets in 59m");
+  });
+
   it("keeps the quota check age current with one timer and none while Grid is hidden", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(Date.parse(T0) + 3 * 60_000 + 30_000));
@@ -1249,7 +1282,7 @@ describe("NeuralGridView", () => {
     expect(litTrackStrokes(dial, "primary")).toEqual(Array(14).fill("var(--status-failed)"));
     expect(litTrackStrokes(dial, "secondary")).toEqual(["var(--status-failed)"]);
     expect(port("codex").textContent).toContain("5% left · 7d");
-    expect(inspector().textContent).toContain("5h resets in 2h 10m");
+    expect(inspector().textContent).toContain("5h resets in 2h 7m");
     expect(inspector().textContent).toContain("7d resets in");
     expect(inspector().querySelector('[data-quota-window="7d"]')?.getAttribute("data-tone")).toBe(
       "fail",

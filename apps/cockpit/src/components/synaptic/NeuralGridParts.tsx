@@ -1,3 +1,4 @@
+import { formatQuotaWindowLabel, formatResetDuration } from "../../state/quotaDisplay.ts";
 import type { WireProviderStatus, WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   type CSSProperties,
@@ -14,8 +15,6 @@ import type { QuotaMicroBarWindow } from "../../state/providerOptions.ts";
 import { formatResetCountdown } from "../../state/providerOptions.ts";
 import { DualTrackQuotaDial, type HudMeterTone } from "./SynapticMeters.tsx";
 import {
-  formatQuotaWindowLabel,
-  formatResetDuration,
   placeRoutes,
   ROUTE_ROW_UNITS,
   ROUTE_VIEW_WIDTH,
@@ -414,13 +413,10 @@ export function QuotaScale({
   now,
 }: {
   readonly window: QuotaMicroBarWindow;
-  readonly now?: number | undefined;
+  readonly now: number;
 }) {
   const t = useT("grid");
-  const reset =
-    now === undefined
-      ? window.resetCountdown
-      : formatResetCountdown(window.resetsAt ?? undefined, now);
+  const reset = formatResetCountdown(window.resetsAt ?? undefined, now);
   const remaining = Math.round(window.remainingPercent);
   const tone = window.remainingPercent < 10 ? "fail" : window.isWarning ? "warn" : "ok";
   const windowLabel = formatQuotaWindowLabel(window.label, t);

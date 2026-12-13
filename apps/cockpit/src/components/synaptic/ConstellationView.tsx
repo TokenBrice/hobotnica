@@ -1,4 +1,5 @@
-import { useGridProviders } from "./gridDashboard.ts";
+import { useQuotaProviders, useQuotaClock } from "./useQuotaProviders.ts";
+import { formatQuotaWindowLabel, formatResetDuration } from "../../state/quotaDisplay.ts";
 import { HudSelect } from "../HudSelect.tsx";
 import { attributeProvider } from "../../state/fleetIndex.ts";
 import type {
@@ -58,6 +59,7 @@ import { resolveStorage } from "../../state/localPersistence.ts";
 import { pickDefaultModelSelection } from "../../state/modelSelection.ts";
 import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
 import {
+  formatResetCountdown,
   resolveEffectiveDefaultRuntimeMode,
   resolveProviderIdentityMeta,
   type QuotaMicroBarWindow,
@@ -880,9 +882,11 @@ function poolDialTone(pool: ConstellationProviderPool): HudMeterTone {
 
 function ProviderQuotaDial({
   pool,
+  now,
   onOpenProvider,
 }: {
   readonly pool: ConstellationProviderPool;
+  readonly now: number;
   readonly onOpenProvider: (instanceId: string) => void;
 }) {
   const t = useT("constellation");
@@ -892,9 +896,13 @@ function ProviderQuotaDial({
     remaining === null ? t("n/a") : t("{percent}% left", { percent: Math.round(remaining) });
   const statusLabel = t(PROVIDER_STATUS_LABEL[pool.status]);
   const tone = poolDialTone(pool);
-  const resets = [primary, secondary]
-    .filter((window) => window?.resetCountdown != null)
-    .map((window) => `${window!.shortLabel} ${window!.resetCountdown}`);
+  const resets = [primary, secondary].flatMap((window) => {
+    if (!window?.resetsAt) return [];
+    const duration = formatResetCountdown(window.resetsAt, now);
+    return duration
+      ? [`${formatQuotaWindowLabel(window.shortLabel)} ${formatResetDuration(duration)}`]
+      : [];
+  });
   return (
     <button
       type="button"
@@ -917,14 +925,16 @@ function ProviderQuotaDial({
       <DualTrackQuotaDial
         primaryWindow={{
           percent: primary?.remainingPercent ?? null,
-          label: t("{label} left", { label: primary?.shortLabel ?? t("Quota") }),
+          label: t("{label} left", {
+            label: primary ? formatQuotaWindowLabel(primary.shortLabel) : t("Quota"),
+          }),
         }}
         secondaryWindow={
           secondary === undefined
             ? null
             : {
                 percent: secondary.remainingPercent,
-                label: t("{label} left", { label: secondary.shortLabel }),
+                label: t("{label} left", { label: formatQuotaWindowLabel(secondary.shortLabel) }),
               }
         }
         tone={tone}
@@ -965,6 +975,10 @@ interface FleetPulseHudProps {
 
 function FleetPulseHud({ pulse, onOpenProvider, sinceLastVisit, children }: FleetPulseHudProps) {
   const t = useT("constellation");
+  const now = useQuotaClock(
+    null,
+    pulse.providerPools.some((pool) => pool.windows.some((w) => w.resetsAt !== null)),
+  );
   const metrics = [
     { id: "active-seats", label: t("Active seats"), value: String(pulse.activeSeatCount) },
     { id: "missions", label: t("Missions"), value: String(pulse.activeRootThreadCount) },
@@ -1039,7 +1053,12 @@ function FleetPulseHud({ pulse, onOpenProvider, sinceLastVisit, children }: Flee
       ) : (
         <div className="flex flex-col gap-0.5">
           {pulse.providerPools.map((pool) => (
-            <ProviderQuotaDial key={pool.instanceId} pool={pool} onOpenProvider={onOpenProvider} />
+            <ProviderQuotaDial
+              key={pool.instanceId}
+              now={now}
+              pool={pool}
+              onOpenProvider={onOpenProvider}
+            />
           ))}
         </div>
       )}
@@ -1313,7 +1332,7 @@ export function ConstellationView({
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
-  const providers = useGridProviders(useCockpitStore((state) => state.providers));
+  const providers = useQuotaProviders(useCockpitStore((state) => state.providers));
   const selectedWaveIdByThreadId = useCockpitStore((state) => state.selectedWaveIdByThreadId);
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
   const setSelectedProjectFilterId = useCockpitStore((state) => state.setSelectedProjectFilterId);

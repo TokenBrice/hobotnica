@@ -5,7 +5,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
-import { dashboardSnapshot } from "../../state/quotaDisplay.ts";
+import { dashboardSnapshot, msUntilAgeChanges } from "../../state/quotaDisplay.ts";
 import { selectFleetIndex, selectFleetScope } from "../../state/fleetIndex.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../../state/threadSync.ts";
@@ -26,7 +26,6 @@ import {
   dedupeWarnings,
   diffPlans,
   formatAge,
-  msUntilAgeChanges,
   type GridWorkloadState,
   placeRoutes,
   planRoster,
@@ -407,6 +406,16 @@ describe("readQuota", () => {
     expect(
       readQuota(antigravity, "claude-opus").dialWindows.map((w) => w.remainingPercent),
     ).toEqual([100, 4]);
+    expect(readQuota(antigravity, "models/gemma-4").tightest?.remainingPercent).toBe(90);
+    const onlyThirdParty = {
+      ...antigravity,
+      dashboardUsageLimits: {
+        checkedAt: T0,
+        windows: antigravity.dashboardUsageLimits!.windows.slice(2),
+      },
+    };
+    expect(readQuota(onlyThirdParty).tightest).toBeNull();
+    expect(readQuota(onlyThirdParty).windows).toHaveLength(2);
     expect(readQuota(antigravity, "unknown").tightest).toBeNull();
     const plan = planRoster(
       {

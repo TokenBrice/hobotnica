@@ -490,6 +490,42 @@ describe("ConstellationView", () => {
     expect(litTrackStrokes(dial, "primary")).toEqual(Array(6).fill("var(--status-needs-you)"));
   });
 
+  it("uses the current time and Cyrillic units in dashboard countdowns", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS + 2 * 3_600_000);
+    seed({
+      providers: [
+        makeProvider({
+          instanceId: "glm-acp",
+          driver: "acpRegistry",
+          displayName: "GLM",
+          dashboardUsageLimits: {
+            checkedAt: T0,
+            windows: [
+              {
+                id: "five-hour",
+                kind: "session",
+                label: "5h",
+                usedPercent: 25,
+                resetsAt: new Date(T0_MS + 3 * 3_600_000).toISOString(),
+              },
+            ],
+          },
+        }),
+      ],
+    });
+    try {
+      await act(async () => setLanguage("sr-Cyrl"));
+      render();
+      const ring = container.querySelector('[data-slot="constellation-provider-ring"]')!;
+      expect(ring.textContent).toContain("5ч 1ч");
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(ring.textContent).toContain("5ч 59м");
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
+  });
+
   it("filters clusters by project chip and settled scope", () => {
     seed();
     renderCards();
