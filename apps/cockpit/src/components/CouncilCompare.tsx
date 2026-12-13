@@ -274,6 +274,7 @@ function ReviewDetails({ seat }: { readonly seat: ResolvedCouncilSeat }) {
   return (
     <section
       aria-label={t("Review from {title}", { title: entry.title })}
+      data-review-details="true"
       className="mb-3 text-xs wrap-anywhere"
     >
       <div className="font-mono text-2xs font-medium text-[var(--ink-muted)]">
@@ -286,9 +287,13 @@ function ReviewDetails({ seat }: { readonly seat: ResolvedCouncilSeat }) {
               : t("Findings unavailable")}
       </div>
       {review.findings?.length ? (
-        <ul className="divide-y divide-[var(--hairline-subtle)]">
+        <ul data-review-findings="true" className="divide-y divide-[var(--hairline-subtle)]">
           {review.findings.map(({ priority, issue, source, fix }) => (
-            <li key={`${priority}:${source}:${issue}`} className="space-y-1 py-2">
+            <li
+              key={`${priority}:${source}:${issue}`}
+              data-finding-priority={priority}
+              className="space-y-1 py-2"
+            >
               <div className="flex items-start gap-2">
                 <span
                   className={`shrink-0 rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-2xs capitalize ${verdictBadgeClasses(FINDING_TONES[priority])}`}
@@ -330,7 +335,7 @@ function findHeadingElementInContainer(
 
   for (let index = 0; index < headingNodes.length; index += 1) {
     const node = headingNodes[index]!;
-    const rawText = (node.textContent ?? "").trim();
+    const rawText = (node.textContent ?? "").replace(/\s+/gu, " ").trim();
     if (rawText.length === 0) continue;
     const parsed = extractMarkdownHeadings(`# ${rawText}`)[0];
     if (parsed !== undefined) {
@@ -357,18 +362,18 @@ function findHeadingElementInContainer(
   return matched?.node ?? null;
 }
 
-function scrollHeadingIntoContainer(containerEl: HTMLElement, headingEl: HTMLElement): void {
+function scrollElementIntoContainer(containerEl: HTMLElement, targetEl: HTMLElement): void {
   const containerRect = containerEl.getBoundingClientRect();
-  const headingRect = headingEl.getBoundingClientRect();
+  const targetRect = targetEl.getBoundingClientRect();
   const hasRectGeometry =
-    containerRect.height > 0 || headingRect.top !== 0 || containerRect.top !== 0;
+    containerRect.height > 0 || targetRect.top !== 0 || containerRect.top !== 0;
 
   let nextTop: number;
   if (hasRectGeometry) {
-    nextTop = containerEl.scrollTop + (headingRect.top - containerRect.top);
+    nextTop = containerEl.scrollTop + (targetRect.top - containerRect.top);
   } else {
     let offset = 0;
-    let cursor: HTMLElement | null = headingEl;
+    let cursor: HTMLElement | null = targetEl;
     while (cursor !== null && cursor !== containerEl) {
       offset += cursor.offsetTop;
       cursor = cursor.offsetParent instanceof HTMLElement ? cursor.offsetParent : null;
@@ -377,6 +382,107 @@ function scrollHeadingIntoContainer(containerEl: HTMLElement, headingEl: HTMLEle
   }
 
   containerEl.scrollTop = Math.max(0, nextTop);
+}
+
+function observeElementUntil(el: HTMLElement, check: () => boolean): MutationObserver | null {
+  if (typeof globalThis.MutationObserver === "undefined") return null;
+  const observer = new globalThis.MutationObserver(() => {
+    if (check()) observer.disconnect();
+  });
+  observer.observe(el, { childList: true, subtree: true });
+  return observer;
+}
+
+interface QueuedColumnJump {
+  readonly id: number;
+  readonly scopeKey: string | null;
+  readonly seatId: string;
+  readonly kind: "blocker" | "heading";
+  readonly targetKey: string;
+  readonly targetHeadingId?: string | undefined;
+}
+
+type JumpResolution =
+  | { readonly status: "found"; readonly element: HTMLElement }
+  | { readonly status: "wait" }
+  | { readonly status: "fallback-top" };
+
+function hasExpectedMarkdownHeading(
+  headings: ReadonlyArray<MarkdownHeadingAnchor>,
+  targetKey: string,
+  targetHeadingId?: string,
+): boolean {
+  if (targetHeadingId !== undefined && headings.some((heading) => heading.id === targetHeadingId)) {
+    return true;
+  }
+  return findMatchingHeadingKey(headings, targetKey) !== null;
+}
+
+function resolveJumpTarget(
+  containerEl: HTMLElement,
+  seat: ResolvedCouncilSeat,
+  jump: QueuedColumnJump,
+  hydrationPending: boolean,
+): JumpResolution {
+  if (jump.kind === "blocker") {
+    const structuredBlocker = containerEl.querySelector<HTMLElement>(
+      '[data-finding-priority="blocker"]',
+    );
+    if (structuredBlocker !== null) {
+      return { status: "found", element: structuredBlocker };
+    }
+    const awaitingStructuredFindings =
+      hydrationPending &&
+      seat.review?.findings == null &&
+      (seat.entry.structuredVerdict !== undefined || seat.entry.fullResult === null);
+    if (awaitingStructuredFindings) {
+      return { status: "wait" };
+    }
+  }
+
+  const headingEl = findHeadingElementInContainer(
+    containerEl,
+    jump.targetKey,
+    jump.targetHeadingId,
+  );
+  if (headingEl !== null) {
+    return { status: "found", element: headingEl };
+  }
+
+  if (hasExpectedMarkdownHeading(seat.headings, jump.targetKey, jump.targetHeadingId)) {
+    return { status: "wait" };
+  }
+
+  if (hydrationPending && seat.entry.fullResult === null) {
+    return { status: "wait" };
+  }
+
+  if (jump.kind === "blocker") {
+    const structuredFindings =
+      containerEl.querySelector<HTMLElement>('[data-review-findings="true"]') ??
+      containerEl.querySelector<HTMLElement>('[data-review-details="true"]');
+    if (structuredFindings !== null) {
+      return { status: "found", element: structuredFindings };
+    }
+  }
+
+  return { status: "fallback-top" };
+}
+
+function selectDefaultOpenSeats(
+  seats: ReadonlyArray<ResolvedCouncilSeat>,
+  widthPx: number,
+): ReadonlyArray<ResolvedCouncilSeat> {
+  const maxCols = resolveMaxColumnsForWidth(widthPx);
+  const defaultTarget = widthPx >= 1536 ? 3 : 2;
+  const defaultCount = Math.min(defaultTarget, maxCols, seats.length);
+  // Rank initially projected blockers first; seeded open IDs keep columns stable on later updates.
+  const isProjectedBlocker = ({ entry }: ResolvedCouncilSeat) =>
+    entry.structuredVerdict?.verdict === "block" ||
+    (entry.structuredVerdict?.blockersCount ?? 0) > 0;
+  return seats
+    .toSorted((a, b) => Number(isProjectedBlocker(b)) - Number(isProjectedBlocker(a)))
+    .slice(0, defaultCount);
 }
 
 function buildSectionSyncPills(
@@ -559,6 +665,7 @@ function CouncilSession({
     readonly threadId: string;
     readonly scopeKey: string | null;
   } | null>(null);
+  const [queuedJump, setQueuedJump] = useState<QueuedColumnJump | null>(null);
   const { copied: copiedDigest, copy } = useCopyFeedback(1_600);
 
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -569,6 +676,10 @@ function CouncilSession({
   const failedHydrationIdsRef = useRef<Set<string>>(new Set());
   const prevConnectionStateRef = useRef(connectionState);
   const columnScrollRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const restoredScrollScopeByNodeRef = useRef<WeakMap<HTMLDivElement, string>>(new WeakMap());
+  const queuedJumpRef = useRef<QueuedColumnJump | null>(null);
+  const retryPendingJumpRef = useRef<(() => boolean) | null>(null);
+  const jumpSeqRef = useRef(0);
 
   const projectRoot =
     projection?.thread.worktreePath ??
@@ -651,6 +762,10 @@ function CouncilSession({
     (nextMode: "matrix" | "columns") => {
       patchCouncilScopeMemory(scopeKey, { viewMode: nextMode });
       setPendingDigestHandoff(null);
+      if (nextMode !== "columns") {
+        queuedJumpRef.current = null;
+        setQueuedJump(null);
+      }
     },
     [scopeKey],
   );
@@ -770,7 +885,10 @@ function CouncilSession({
 
   const maxColumns = resolveMaxColumnsForWidth(containerWidth);
 
-  const effectiveOpenKeys = useMemo<ReadonlyArray<string>>(() => {
+  const { effectiveOpenKeys, hasRetainedOpenColumns } = useMemo<{
+    readonly effectiveOpenKeys: ReadonlyArray<string>;
+    readonly hasRetainedOpenColumns: boolean;
+  }>(() => {
     const bySubagentId = new Map(seats.map((seat) => [seat.entry.subagentId, seat.entry.key]));
     const byKey = new Map(seats.map((seat) => [seat.entry.key, seat.entry.key]));
     const savedIds = scopeMemory?.openColumnSeatIds ?? [];
@@ -782,18 +900,17 @@ function CouncilSession({
       }
     }
     if (retained.length > 0) {
-      return retained.slice(-maxColumns);
+      return {
+        effectiveOpenKeys: retained.slice(-maxColumns),
+        hasRetainedOpenColumns: true,
+      };
     }
-    const defaultTarget = containerWidth >= 1536 ? 3 : 2;
-    const defaultCount = Math.min(defaultTarget, maxColumns, seats.length);
-    // Use the projected verdict so a late fetch cannot replace a column being read.
-    const blocking = ({ entry }: ResolvedCouncilSeat) =>
-      entry.structuredVerdict?.verdict === "block" ||
-      (entry.structuredVerdict?.blockersCount ?? 0) > 0;
-    return seats
-      .toSorted((a, b) => Number(blocking(b)) - Number(blocking(a)))
-      .slice(0, defaultCount)
-      .map((seat) => seat.entry.key);
+    return {
+      effectiveOpenKeys: selectDefaultOpenSeats(seats, containerWidth).map(
+        (seat) => seat.entry.key,
+      ),
+      hasRetainedOpenColumns: false,
+    };
   }, [containerWidth, maxColumns, scopeMemory?.openColumnSeatIds, seats]);
 
   const openKeySet = useMemo(() => new Set(effectiveOpenKeys), [effectiveOpenKeys]);
@@ -806,18 +923,265 @@ function CouncilSession({
     [effectiveOpenKeys, seats],
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores saved DOM scrollTop on mounted seat columns when switching scope or reopening columns
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- seeds initial Raw Columns task IDs into scope memory once ready so late projected verdicts cannot evict columns being read
   useEffect(() => {
-    const scrollBySeatId = readCouncilScopeMemory(scopeKey)?.columnScrollTopBySeatId;
-    if (!scrollBySeatId) return;
+    if (
+      viewMode !== "columns" ||
+      scopeKey === null ||
+      isHydratingScope ||
+      seats.length === 0 ||
+      hasRetainedOpenColumns
+    ) {
+      return;
+    }
+    const rectWidth = sectionRef.current?.getBoundingClientRect().width ?? 0;
+    const measuredWidth = rectWidth > 0 ? rectWidth : containerWidth;
+    const initialSeatIds = selectDefaultOpenSeats(seats, measuredWidth).map(
+      (seat) => seat.entry.subagentId,
+    );
+    if (initialSeatIds.length > 0) {
+      patchCouncilScopeMemory(scopeKey, { openColumnSeatIds: initialSeatIds });
+    }
+  }, [containerWidth, hasRetainedOpenColumns, isHydratingScope, scopeKey, seats, viewMode]);
+
+  const isSeatHydrationPending = useCallback(
+    ({ entry, status, metaFp }: ResolvedCouncilSeat): boolean => {
+      const itemId = entry.turnItemId;
+      if (
+        (entry.fullResult !== null && (entry.origin !== "app_owned" || !status.isTerminal)) ||
+        itemId === null
+      ) {
+        return false;
+      }
+      if (readCachedCouncilReport(threadId, entry.subagentId, itemId, metaFp) !== null) {
+        return false;
+      }
+      const hydrationKey = reportVersionKey(entry, metaFp);
+      if (
+        completedHydrationIdsRef.current.has(hydrationKey) ||
+        failedHydrationIdsRef.current.has(hydrationKey)
+      ) {
+        return false;
+      }
+      const wasTerminal = emptyHydrationIdsRef.current.get(hydrationKey);
+      if (wasTerminal !== undefined && (wasTerminal || !status.isTerminal)) {
+        return false;
+      }
+      return true;
+    },
+    [threadId],
+  );
+
+  const recordColumnScrollTop = useCallback(
+    (seatId: string, scrollTop: number) => {
+      if (scopeKey === null) return;
+      const prevScrolls = readCouncilScopeMemory(scopeKey)?.columnScrollTopBySeatId;
+      if (prevScrolls?.[seatId] === scrollTop) return;
+      patchCouncilScopeMemory(scopeKey, {
+        columnScrollTopBySeatId: {
+          ...prevScrolls,
+          [seatId]: scrollTop,
+        },
+      });
+    },
+    [scopeKey],
+  );
+
+  const activeQueuedJump = useMemo(
+    () =>
+      queuedJump !== null &&
+      viewMode === "columns" &&
+      queuedJump.scopeKey === scopeKey &&
+      openSeats.some((seat) => seat.entry.subagentId === queuedJump.seatId)
+        ? queuedJump
+        : null,
+    [openSeats, queuedJump, scopeKey, viewMode],
+  );
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- applies explicit queued column jumps once the column, structured findings, or Markdown heading commits, taking priority over saved offsets
+  useEffect(() => {
+    if (activeQueuedJump === null) {
+      if (
+        queuedJumpRef.current !== null &&
+        (viewMode !== "columns" ||
+          queuedJumpRef.current.scopeKey !== scopeKey ||
+          !openSeats.some((seat) => seat.entry.subagentId === queuedJumpRef.current?.seatId))
+      ) {
+        queuedJumpRef.current = null;
+      }
+      retryPendingJumpRef.current = null;
+      return;
+    }
+    if (queuedJumpRef.current?.id !== activeQueuedJump.id) {
+      retryPendingJumpRef.current = null;
+      return;
+    }
+    const targetSeat = openSeats.find((seat) => seat.entry.subagentId === activeQueuedJump.seatId);
+    if (targetSeat === undefined) {
+      queuedJumpRef.current = null;
+      retryPendingJumpRef.current = null;
+      return;
+    }
+    const containerEl = columnScrollRefs.current.get(targetSeat.entry.key);
+    if (!containerEl) return;
+
+    const restoreKey = `${scopeKey ?? ""}:${targetSeat.entry.subagentId}`;
+    restoredScrollScopeByNodeRef.current.set(containerEl, restoreKey);
+
+    const tryApply = (): boolean => {
+      if (queuedJumpRef.current?.id !== activeQueuedJump.id) {
+        return true;
+      }
+      const resolution = resolveJumpTarget(
+        containerEl,
+        targetSeat,
+        activeQueuedJump,
+        isSeatHydrationPending(targetSeat),
+      );
+      if (resolution.status === "wait") {
+        return false;
+      }
+      if (resolution.status === "found") {
+        scrollElementIntoContainer(containerEl, resolution.element);
+      } else {
+        containerEl.scrollTop = 0;
+      }
+      if (scopeKey !== null) {
+        const memory = readCouncilScopeMemory(scopeKey);
+        const prevScrolls = memory?.columnScrollTopBySeatId;
+        const patch: {
+          columnScrollTopBySeatId?: Readonly<Record<string, number>>;
+          passage?: SavedCouncilPassage;
+        } = {};
+        if (prevScrolls?.[targetSeat.entry.subagentId] !== containerEl.scrollTop) {
+          patch.columnScrollTopBySeatId = {
+            ...prevScrolls,
+            [targetSeat.entry.subagentId]: containerEl.scrollTop,
+          };
+        }
+        // Refresh the passage hash once initial hydration for the same version commits.
+        if (
+          memory?.passage?.seatId === targetSeat.entry.subagentId &&
+          memory.passage.metaFp === targetSeat.version.metaFp &&
+          memory.passage.contentHash !== targetSeat.version.contentHash
+        ) {
+          patch.passage = {
+            ...memory.passage,
+            contentHash: targetSeat.version.contentHash,
+            hadReport:
+              targetSeat.hasFullReport ||
+              targetSeat.markdown.trim().length > 0 ||
+              targetSeat.review !== undefined,
+          };
+        }
+        if (patch.columnScrollTopBySeatId !== undefined || patch.passage !== undefined) {
+          patchCouncilScopeMemory(scopeKey, patch);
+        }
+      }
+      queuedJumpRef.current = null;
+      retryPendingJumpRef.current = null;
+      return true;
+    };
+
+    if (tryApply()) return;
+    retryPendingJumpRef.current = tryApply;
+    const observer = observeElementUntil(containerEl, tryApply);
+    return () => {
+      observer?.disconnect();
+      if (retryPendingJumpRef.current === tryApply) {
+        retryPendingJumpRef.current = null;
+      }
+    };
+  }, [activeQueuedJump, isSeatHydrationPending, openSeats, scopeKey, viewMode]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores saved scroll offset or focused real heading once per mounted seat column unless superseded by an explicit jump
+  useEffect(() => {
+    if (viewMode !== "columns") return;
+    const memory = readCouncilScopeMemory(scopeKey);
+    if (!memory) return;
+    const scrollBySeatId = memory.columnScrollTopBySeatId;
+    const focusedHeadings = memory.focusedHeadingBySeatId;
+    const savedPassage = memory.passage ?? null;
+    const observers: MutationObserver[] = [];
+
     for (const seat of openSeats) {
-      const savedTop = scrollBySeatId[seat.entry.subagentId];
+      const seatId = seat.entry.subagentId;
+      if (
+        queuedJumpRef.current !== null &&
+        queuedJumpRef.current.scopeKey === scopeKey &&
+        queuedJumpRef.current.seatId === seatId
+      ) {
+        continue;
+      }
       const containerEl = columnScrollRefs.current.get(seat.entry.key);
-      if (savedTop !== undefined && containerEl) {
-        containerEl.scrollTop = savedTop;
+      if (!containerEl) continue;
+      const restoreKey = `${scopeKey ?? ""}:${seatId}`;
+      if (restoredScrollScopeByNodeRef.current.get(containerEl) === restoreKey) {
+        continue;
+      }
+
+      const savedTop = scrollBySeatId?.[seatId];
+      if (savedTop !== undefined) {
+        const tryRestoreScroll = (): boolean => {
+          if (queuedJumpRef.current?.seatId === seatId) return true;
+          containerEl.scrollTop = savedTop;
+          if (savedTop === 0 || containerEl.scrollTop > 0) {
+            restoredScrollScopeByNodeRef.current.set(containerEl, restoreKey);
+            return true;
+          }
+          return false;
+        };
+        if (!tryRestoreScroll()) {
+          const observer = observeElementUntil(containerEl, tryRestoreScroll);
+          if (observer) observers.push(observer);
+        }
+        continue;
+      }
+
+      const savedHeading =
+        focusedHeadings?.[seatId] ??
+        (savedPassage?.seatId === seatId && savedPassage.headingKey !== undefined
+          ? { id: savedPassage.headingId, normalizedKey: savedPassage.headingKey }
+          : null);
+      if (savedHeading === null) {
+        restoredScrollScopeByNodeRef.current.set(containerEl, restoreKey);
+        continue;
+      }
+
+      const tryRestoreHeading = (): boolean => {
+        if (queuedJumpRef.current?.seatId === seatId) return true;
+        const headingEl = findHeadingElementInContainer(
+          containerEl,
+          savedHeading.normalizedKey,
+          savedHeading.id,
+        );
+        if (headingEl !== null) {
+          scrollElementIntoContainer(containerEl, headingEl);
+          restoredScrollScopeByNodeRef.current.set(containerEl, restoreKey);
+          return true;
+        }
+        const expected = hasExpectedMarkdownHeading(
+          seat.headings,
+          savedHeading.normalizedKey,
+          savedHeading.id,
+        );
+        if (!expected && !(isSeatHydrationPending(seat) && seat.entry.fullResult === null)) {
+          restoredScrollScopeByNodeRef.current.set(containerEl, restoreKey);
+          return true;
+        }
+        return false;
+      };
+
+      if (!tryRestoreHeading()) {
+        const observer = observeElementUntil(containerEl, tryRestoreHeading);
+        if (observer) observers.push(observer);
       }
     }
-  }, [openSeats, scopeKey]);
+
+    return () => {
+      for (const observer of observers) observer.disconnect();
+    };
+  }, [isSeatHydrationPending, openSeats, scopeKey, viewMode]);
 
   // The matrix reads every seat's report and structured result; raw columns hydrate only open columns.
   // Open columns and projected blockers queue first so a bounded pump reaches critical evidence immediately.
@@ -918,6 +1282,9 @@ function CouncilSession({
                 );
                 if (terminalSeat) hydrate(terminalSeat);
               }
+              if (queuedJumpRef.current?.seatId === entry.subagentId) {
+                retryPendingJumpRef.current?.();
+              }
               return;
             }
             if (review !== undefined || status.isTerminal || entry.origin !== "app_owned") {
@@ -952,7 +1319,12 @@ function CouncilSession({
             }));
           },
           () => {
-            if (isCurrent()) failedHydrationIdsRef.current.add(hydrationKey);
+            if (isCurrent()) {
+              failedHydrationIdsRef.current.add(hydrationKey);
+              if (queuedJumpRef.current?.seatId === entry.subagentId) {
+                retryPendingJumpRef.current?.();
+              }
+            }
           },
         )
         .then(() => {
@@ -1068,6 +1440,27 @@ function CouncilSession({
     [scopeKey, seats],
   );
 
+  const freezeOpenColumnsPatch = useCallback(
+    () =>
+      !hasRetainedOpenColumns && openSeats.length > 0
+        ? { openColumnSeatIds: openSeats.map((seat) => seat.entry.subagentId) }
+        : {},
+    [hasRetainedOpenColumns, openSeats],
+  );
+
+  const queueColumnJump = useCallback(
+    (jump: Omit<QueuedColumnJump, "id" | "scopeKey">) => {
+      const next: QueuedColumnJump = {
+        ...jump,
+        id: ++jumpSeqRef.current,
+        scopeKey,
+      };
+      queuedJumpRef.current = next;
+      setQueuedJump(next);
+    },
+    [scopeKey],
+  );
+
   const handleToggleSeat = (seatKey: string) => {
     const base = effectiveOpenKeys;
 
@@ -1078,6 +1471,11 @@ function CouncilSession({
 
     if (base.includes(seatKey)) {
       if (base.length <= 1) return;
+      const closingSeat = seats.find((seat) => seat.entry.key === seatKey);
+      if (closingSeat && queuedJumpRef.current?.seatId === closingSeat.entry.subagentId) {
+        queuedJumpRef.current = null;
+        setQueuedJump(null);
+      }
       commitOpenColumns(
         base.filter((key) => key !== seatKey),
         null,
@@ -1103,7 +1501,7 @@ function CouncilSession({
       if (!containerEl) return false;
       const headingEl = findHeadingElementInContainer(containerEl, targetKey, targetHeadingId);
       if (!headingEl) return false;
-      scrollHeadingIntoContainer(containerEl, headingEl);
+      scrollElementIntoContainer(containerEl, headingEl);
       return true;
     },
     [],
@@ -1114,24 +1512,55 @@ function CouncilSession({
 
   const handleSyncAllToSection = useCallback(
     (targetKey: string) => {
-      patchCouncilScopeMemory(scopeKey, { activeSyncHeadingKey: targetKey });
+      queuedJumpRef.current = null;
+      setQueuedJump(null);
+      const prevScrolls = readCouncilScopeMemory(scopeKey)?.columnScrollTopBySeatId;
+      let nextScrolls: Record<string, number> | null = null;
       for (const seat of openSeats) {
         const matchedKey = findMatchingHeadingKey(seat.headings, targetKey) ?? targetKey;
-        scrollSeatColumnToHeading(seat.entry.key, matchedKey);
+        if (scrollSeatColumnToHeading(seat.entry.key, matchedKey)) {
+          const containerEl = columnScrollRefs.current.get(seat.entry.key);
+          if (containerEl) {
+            nextScrolls ??= { ...prevScrolls };
+            nextScrolls[seat.entry.subagentId] = containerEl.scrollTop;
+          }
+        }
       }
+      patchCouncilScopeMemory(scopeKey, {
+        ...freezeOpenColumnsPatch(),
+        activeSyncHeadingKey: targetKey,
+        ...(nextScrolls ? { columnScrollTopBySeatId: nextScrolls } : {}),
+      });
     },
-    [openSeats, scopeKey, scrollSeatColumnToHeading],
+    [freezeOpenColumnsPatch, openSeats, scopeKey, scrollSeatColumnToHeading],
   );
 
   const handleColumnOutlineClick = (seat: ResolvedCouncilSeat, heading: MarkdownHeadingAnchor) => {
     patchCouncilScopeMemory(scopeKey, {
+      ...freezeOpenColumnsPatch(),
       focusedHeadingBySeatId: {
         ...focusedHeadingBySeatId,
         [seat.entry.subagentId]: { id: heading.id, normalizedKey: heading.normalizedKey },
       },
     });
     recordRawPassage(seat, heading);
-    scrollSeatColumnToHeading(seat.entry.key, heading.normalizedKey, heading.id);
+    if (scrollSeatColumnToHeading(seat.entry.key, heading.normalizedKey, heading.id)) {
+      if (queuedJumpRef.current?.seatId === seat.entry.subagentId) {
+        queuedJumpRef.current = null;
+        setQueuedJump(null);
+      }
+      const containerEl = columnScrollRefs.current.get(seat.entry.key);
+      if (containerEl) {
+        recordColumnScrollTop(seat.entry.subagentId, containerEl.scrollTop);
+      }
+    } else {
+      queueColumnJump({
+        seatId: seat.entry.subagentId,
+        kind: "heading",
+        targetKey: heading.normalizedKey,
+        targetHeadingId: heading.id,
+      });
+    }
   };
 
   const rawBlockers = useMemo<ReadonlyArray<CouncilBlockerJumpItem>>(() => {
@@ -1183,9 +1612,15 @@ function CouncilSession({
       } else {
         commitOpenColumns([...effectiveOpenKeys, seatKey], null);
       }
+    } else if (!hasRetainedOpenColumns && openSeats.length > 0) {
+      commitOpenColumns(effectiveOpenKeys, columnNotice);
     }
     recordRawPassage(target);
-    scrollSeatColumnToHeading(seatKey, "blockers");
+    queueColumnJump({
+      seatId: target.entry.subagentId,
+      kind: "blocker",
+      targetKey: "blockers",
+    });
   };
 
   const handleNextRawBlocker = () => {
@@ -1944,11 +2379,28 @@ function CouncilSession({
                   }}
                   data-compare-scroll-key={seat.entry.key}
                   onScroll={(event) => {
+                    if (queuedJumpRef.current?.seatId === seat.entry.subagentId) {
+                      queuedJumpRef.current = null;
+                      setQueuedJump(null);
+                    }
+                    restoredScrollScopeByNodeRef.current.set(
+                      event.currentTarget,
+                      `${scopeKey ?? ""}:${seat.entry.subagentId}`,
+                    );
+                    const nextTop = event.currentTarget.scrollTop;
                     const prevScrolls = readCouncilScopeMemory(scopeKey)?.columnScrollTopBySeatId;
+                    const freezePatch = freezeOpenColumnsPatch();
+                    if (
+                      prevScrolls?.[seat.entry.subagentId] === nextTop &&
+                      freezePatch.openColumnSeatIds === undefined
+                    ) {
+                      return;
+                    }
                     patchCouncilScopeMemory(scopeKey, {
+                      ...freezePatch,
                       columnScrollTopBySeatId: {
                         ...prevScrolls,
-                        [seat.entry.subagentId]: event.currentTarget.scrollTop,
+                        [seat.entry.subagentId]: nextTop,
                       },
                     });
                   }}
