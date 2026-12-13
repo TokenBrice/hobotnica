@@ -2,6 +2,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 import { QuotaMicroBars } from "./QuotaMicroBars.tsx";
 
@@ -50,7 +51,7 @@ describe("QuotaMicroBars", () => {
     ).toEqual(["↻ now", "↻ <1m", "↻ 42m", "↻ 3d4h", "↻ 2d"]);
   });
 
-  it("renders LED meters with a pace marker and recomputes the reset countdown from resetsAt", () => {
+  it("renders LED meters with a pace marker and recomputes the reset countdown from resetsAt", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     vi.setSystemTime(NOW);
     act(() => {
@@ -97,6 +98,18 @@ describe("QuotaMicroBars", () => {
         .querySelector('[data-quota-window="weekly"] svg[role="meter"]')
         ?.getAttribute("data-tone"),
     ).toBe("critical");
+
+    try {
+      await act(() => setLanguage("sr-Cyrl"));
+      expect(session.textContent).toContain("5ч");
+      expect(container.querySelector('[data-quota-reset="session"]')?.textContent).toBe("↻ 1ч42");
+      expect(container.querySelector('[data-quota-reset="weekly"]')?.textContent).toBe("↻ 2д");
+      expect(
+        container.querySelector('[data-quota-window="weekly"]')?.getAttribute("aria-label"),
+      ).toBe("Недељно: преостало 6%, обнавља се за 2д");
+    } finally {
+      await act(() => setLanguage("en"));
+    }
 
     act(() => {
       vi.advanceTimersByTime(60 * 60_000);

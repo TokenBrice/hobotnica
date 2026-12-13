@@ -1,7 +1,8 @@
-import { useT } from "../i18n/index.ts";
+import { useT, type Translator } from "../i18n/index.ts";
 import { useSyncExternalStore } from "react";
 
 import { formatResetCountdown, type QuotaMicroBarWindow } from "../state/providerOptions.ts";
+import { formatQuotaWindowLabel, formatResetDuration } from "../state/quotaDisplay.ts";
 import { HudLedMeter, type HudMeterTone } from "./synaptic/SynapticMeters.tsx";
 
 const CLOCK_TICK_MS = 1_000;
@@ -34,16 +35,16 @@ export function useSharedClock(enabled: boolean, granularityMs = CLOCK_TICK_MS):
 }
 
 /** Compact reset readout for a micro bar: `1h42`, `42m`, `3d4h`, or `now`. */
-function formatCompactReset(resetsInMs: number): string {
-  if (!Number.isFinite(resetsInMs) || resetsInMs <= 0) return "now";
+function formatCompactReset(resetsInMs: number, t: Translator): string {
+  if (!Number.isFinite(resetsInMs) || resetsInMs <= 0) return t("now");
   const totalMinutes = Math.floor(resetsInMs / 60_000);
-  if (totalMinutes < 1) return "<1m";
+  if (totalMinutes < 1) return t("<1m");
   const days = Math.floor(totalMinutes / 1_440);
   const hours = Math.floor((totalMinutes % 1_440) / 60);
   const minutes = totalMinutes % 60;
-  if (days > 0) return hours > 0 ? `${days}d${hours}h` : `${days}d`;
-  if (hours > 0) return `${hours}h${String(minutes).padStart(2, "0")}`;
-  return `${minutes}m`;
+  if (days > 0) return t("{days}d", { days }) + (hours > 0 ? t("{hours}h", { hours }) : "");
+  if (hours > 0) return t("{hours}h", { hours }) + String(minutes).padStart(2, "0");
+  return t("{minutes}m", { minutes });
 }
 
 type QuotaMicroBarInput = Pick<
@@ -78,6 +79,7 @@ const TONE_INK: Readonly<Record<HudMeterTone, string>> = {
 
 export function QuotaMicroBars({ windows, layout = "inline", className }: QuotaMicroBarsProps) {
   const t = useT("shell");
+  const quotaT = useT("grid");
   const live = windows.some((win) => typeof win.resetsAt === "string");
   // Minute buckets: the readout never shows seconds, so the shared tick re-renders once a minute.
   const nowMs = useSharedClock(live, 60_000);
@@ -103,12 +105,16 @@ export function QuotaMicroBars({ windows, layout = "inline", className }: QuotaM
           resetCountdown
             ? "{name}: {percent}% remaining, resets in {time}"
             : "{name}: {percent}% remaining",
-          { name: win.label, percent: remainingRounded, time: resetCountdown ?? "" },
+          {
+            name: formatQuotaWindowLabel(win.label, quotaT),
+            percent: remainingRounded,
+            time: formatResetDuration(resetCountdown ?? "", quotaT),
+          },
         );
         const resetGlyph = liveReset
-          ? `↻ ${formatCompactReset(resetMs - nowMs)}`
+          ? `↻ ${formatCompactReset(resetMs - nowMs, quotaT)}`
           : win.resetCountdown
-            ? `↻ ${win.resetCountdown}`
+            ? `↻ ${formatResetDuration(win.resetCountdown, quotaT)}`
             : null;
         return (
           <div
@@ -122,7 +128,7 @@ export function QuotaMicroBars({ windows, layout = "inline", className }: QuotaM
             <span
               className={`shrink-0 font-mono text-[var(--ink-muted)] ${isStacked ? "min-w-5" : ""}`}
             >
-              {win.shortLabel}
+              {formatQuotaWindowLabel(win.shortLabel, quotaT)}
             </span>
             <span
               aria-hidden="true"
@@ -135,7 +141,7 @@ export function QuotaMicroBars({ windows, layout = "inline", className }: QuotaM
                 width={isStacked ? 96 : 40}
                 height={isStacked ? 8 : 6}
                 tone={tone}
-                ariaLabel={`${win.label} remaining`}
+                ariaLabel={ariaLabel}
               />
             </span>
             <span
