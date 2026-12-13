@@ -27,6 +27,7 @@ import {
 import "../../styles/cyber-hud.css";
 import "../../styles/hud-rail.css";
 import "../../styles/synaptic-triage.css";
+import { useT, type Translator } from "../../i18n/index.ts";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attentionInbox.ts";
 import {
   buildMessageDispatch,
@@ -113,12 +114,17 @@ const STRIKE_BLOCK_NOTICE: Readonly<Record<ApprovalStrikeBlock | "deck_mismatch"
     "A and D strike only while the deck below shows this exact request alone. Expand the deck or switch it to Single.",
 };
 
-const STEER_BLOCK_NOTICE: Readonly<Record<StalledSteerBlock, (title: string) => string>> = {
-  settled: (title) => `${title} already settled. Nothing to steer.`,
-  idle: (title) => `${title} has no live run to steer. Use Resume to start a new turn.`,
-  run_changed: (title) => `${title} moved to another run since it flatlined. Review it again.`,
-  waiting: (title) => `${title} is waiting on background work or another thread now.`,
+const STEER_BLOCK_NOTICE: Readonly<Record<StalledSteerBlock, string>> = {
+  settled: "{title} already settled. Nothing to steer.",
+  idle: "{title} has no live run to steer. Use Resume to start a new turn.",
+  run_changed: "{title} moved to another run since it flatlined. Review it again.",
+  waiting: "{title} is waiting on background work or another thread now.",
 };
+
+/** Interface copy stays untranslated until render so a notice follows a language switch. */
+type TriageNotice =
+  | { readonly copy: string; readonly values?: Parameters<Translator>[1] }
+  | { readonly error: string };
 
 /** Re-evaluates flatlines; the threshold is minutes, so a coarse tick is plenty. */
 const FLATLINE_TICK_MS = 15_000;
@@ -273,11 +279,12 @@ interface MetricCardProps {
 }
 
 function MetricCard({ tone, label, value, detail, icon, seals }: MetricCardProps) {
+  const t = useT("approvals");
   return (
     <div className="syn-triage-metric" data-tone={tone} data-triage-metric={label.toLowerCase()}>
       <span className="syn-triage-heading flex items-center gap-1.5">
         {icon}
-        {label}
+        {t(label)}
       </span>
       <span className="syn-triage-metric-value">{value}</span>
       <span className="break-words text-xs text-[var(--ink-secondary)]">{detail}</span>
@@ -295,9 +302,10 @@ function MetricCard({ tone, label, value, detail, icon, seals }: MetricCardProps
 }
 
 function DeckPlaceholder() {
+  const t = useT("approvals");
   return (
     <p role="status" className="px-1 py-2 text-xs text-[var(--ink-muted)]">
-      Hydrating thread context…
+      {t("Hydrating thread context…")}
     </p>
   );
 }
@@ -352,6 +360,7 @@ interface ArmedStrike {
 }
 
 export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) {
+  const t = useT("approvals");
   const shell = useCockpitStore((state) => state.shell);
   const telemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const neuralTapeBySeatKey = useCockpitStore((state) => state.neuralTapeBySeatKey);
@@ -368,7 +377,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     return () => clearInterval(timer);
   }, []);
 
-  const rows = useMemo(() => deriveAttentionInbox(shell), [shell]);
+  const rows = useMemo(() => deriveAttentionInbox(shell, t), [shell, t]);
   const stalledSeats = useMemo(
     () => deriveStalledSeats({ telemetryByKey, threadsById: shell.threadsById, nowMs }),
     [nowMs, shell.threadsById, telemetryByKey],
@@ -396,7 +405,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const [checkedKeys, setCheckedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingStrikeKeys, setPendingStrikeKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [armed, setArmed] = useState<ArmedStrike | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<TriageNotice | null>(null);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   // Focus requests that were pending when Triage opened, or that arrive while it is open, pick
   // their exact row instead of the oldest one.
@@ -408,7 +417,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     setSeenFocusNonce(focusTarget.nonce);
     const row = findFocusedRow(rows, focusTarget);
     if (row === null) {
-      setNotice("The request you opened was already resolved.");
+      setNotice({ copy: "The request you opened was already resolved." });
     } else if (row !== undefined && row.key !== selection.key) {
       const visible = matchesTriageCategory(row, category);
       const queue = visible ? items.filter((item) => matchesItem(item, category)) : items;
@@ -524,9 +533,13 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     setPendingStrikeKeys((current) => new Set([...current].filter((key) => !keys.includes(key))));
     setCheckedKeys((current) => new Set([...current].filter((key) => !keys.includes(key))));
     if (failed > 0) {
-      setNotice(
-        `${failed} of ${live.length} ${decision === "decline" ? "denials" : "approvals"} failed.`,
-      );
+      setNotice({
+        copy:
+          decision === "decline"
+            ? "{failed} of {total} denials failed."
+            : "{failed} of {total} approvals failed.",
+        values: { failed, total: live.length },
+      });
     }
   };
 
@@ -550,11 +563,11 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     if (selectedRow?.action?.kind !== "approval") return;
     const verdict = verdictByKey.get(selectedRow.key);
     if (!verdict?.safe) {
-      setNotice(STRIKE_BLOCK_NOTICE[verdict?.reason ?? "unverified"]);
+      setNotice({ copy: STRIKE_BLOCK_NOTICE[verdict?.reason ?? "unverified"] });
       return;
     }
     if (!deckShowsSelected()) {
-      setNotice(STRIKE_BLOCK_NOTICE.deck_mismatch);
+      setNotice({ copy: STRIKE_BLOCK_NOTICE.deck_mismatch });
       return;
     }
     const target = strikeTargetOf(selectedRow.key);
@@ -565,11 +578,11 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     if (selectedRow?.action?.kind !== "approval") return;
     const requestId = selectedRow.action.id;
     if (isSyntheticRequestId(requestId)) {
-      setNotice(STRIKE_BLOCK_NOTICE.unverified);
+      setNotice({ copy: STRIKE_BLOCK_NOTICE.unverified });
       return;
     }
     if (!deckShowsSelected()) {
-      setNotice(STRIKE_BLOCK_NOTICE.deck_mismatch);
+      setNotice({ copy: STRIKE_BLOCK_NOTICE.deck_mismatch });
       return;
     }
     void respond(
@@ -619,7 +632,9 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     }
     const allIndex = items.findIndex(matches);
     if (allIndex < 0) {
-      setNotice("That card is not in the triage queue. Open it in Synapse to resolve it.");
+      setNotice({
+        copy: "That card is not in the triage queue. Open it in Synapse to resolve it.",
+      });
       return;
     }
     setNotice(null);
@@ -632,7 +647,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     if (recoveryBusy) return;
     const state = useCockpitStore.getState();
     if (action !== "stop" && (seat.origin !== "app_owned" || seat.childThreadId === null)) {
-      setNotice("Provider-native seats can only be stopped from the cockpit.");
+      setNotice({ copy: "Provider-native seats can only be stopped from the cockpit." });
       return;
     }
     // Stale telemetry can outlive the child run: a steer must land on the same live run.
@@ -644,7 +659,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
           })
         : null;
     if (steer !== null && !steer.ok) {
-      setNotice(STEER_BLOCK_NOTICE[steer.reason](seat.title));
+      setNotice({ copy: STEER_BLOCK_NOTICE[steer.reason], values: { title: seat.title } });
       return;
     }
     setRecoveryBusy(true);
@@ -656,7 +671,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
           childThreadId: seat.childThreadId,
           runId: resolveSeatRunId(seat),
         });
-        setNotice(`Stop sent to ${seat.title}.`);
+        setNotice({ copy: "Stop sent to {title}.", values: { title: seat.title } });
       } else {
         const childThreadId = seat.childThreadId!;
         // Only an explicit Resume may start a new run; Steer targets the verified live run.
@@ -673,12 +688,13 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
             intent: activeRunId === null ? "send" : "steer",
           }),
         );
-        setNotice(
-          action === "steer" ? `Asked ${seat.title} for status.` : `Resumed ${seat.title}.`,
-        );
+        setNotice({
+          copy: action === "steer" ? "Asked {title} for status." : "Resumed {title}.",
+          values: { title: seat.title },
+        });
       }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error));
+      setNotice({ error: error instanceof Error ? error.message : String(error) });
     } finally {
       setRecoveryBusy(false);
     }
@@ -776,9 +792,9 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
           <span className="syn-triage-zero-orb" aria-hidden="true">
             <ShieldCheck className="h-8 w-8" />
           </span>
-          <p className="syn-triage-zero-title">INBOX ZERO · ALL FLEET SIGNALS CLEAR</p>
+          <p className="syn-triage-zero-title">{t("INBOX ZERO · ALL FLEET SIGNALS CLEAR")}</p>
           <p className="text-xs text-[var(--ink-muted)]">
-            No approvals, secrets, questions or paused seats are waiting on you.
+            {t("No approvals, secrets, questions or paused seats are waiting on you.")}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2">
             <button
@@ -787,7 +803,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
               onClick={() => setActiveLens("constellation")}
             >
               <Network className="h-3.5 w-3.5" aria-hidden="true" />
-              Return to Constellation
+              {t("Return to Constellation")}
             </button>
             <button
               type="button"
@@ -796,7 +812,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
               onClick={() => setActiveLens("synapse")}
             >
               <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-              Return to Synapse
+              {t("Return to Synapse")}
             </button>
           </div>
         </div>
@@ -842,16 +858,18 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     setArmed(null);
   }
   const strikeLabel = (id: string, targets: ReadonlyArray<StrikeTarget>) =>
-    isArmed(id, targets) ? `CONFIRM APPROVE ${targets.length}` : `APPROVE ${targets.length}`;
+    t(isArmed(id, targets) ? "CONFIRM APPROVE {count}" : "APPROVE {count}", {
+      count: targets.length,
+    });
 
   const seatProject = (seat: StalledSeat) => {
     const owner = shell.threadsById[seat.owningThreadId];
-    return (owner ? shell.projectsById[owner.projectId]?.title : undefined) ?? UNKNOWN_PROJECT;
+    return (owner ? shell.projectsById[owner.projectId]?.title : undefined) ?? t(UNKNOWN_PROJECT);
   };
   const rowTrail = (
     row: AttentionInboxRow,
   ): readonly [string, string | null | undefined, string] => [
-    shell.projectsById[row.thread.projectId]?.title ?? UNKNOWN_PROJECT,
+    shell.projectsById[row.thread.projectId]?.title ?? t(UNKNOWN_PROJECT),
     row.destination === row.thread.id ? null : shell.threadsById[row.destination]?.title,
     row.thread.title,
   ];
@@ -871,19 +889,19 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   return (
     <div className="syn-triage-root syn-topo-canvas" data-slot="attention-triage">
       <div className="syn-triage">
-        <aside className="syn-triage-queue" aria-label="Priority queue">
+        <aside className="syn-triage-queue" aria-label={t("Priority queue")}>
           <div className="syn-triage-queue-head">
-            <span className="syn-triage-heading">Priority queue</span>
+            <span className="syn-triage-heading">{t("Priority queue")}</span>
             <span className="syn-triage-count" data-triage-pending={items.length}>
-              <strong>{items.length}</strong> pending
+              <strong>{items.length}</strong> {t("pending")}
             </span>
             {projectCount > 1 ? (
               <span className="syn-triage-heading" data-triage-projects={projectCount}>
-                {`across ${projectCount} projects`}
+                {t("across {count} projects", { count: projectCount })}
               </span>
             ) : null}
           </div>
-          <div role="tablist" aria-label="Triage filters" className="syn-triage-tabs">
+          <div role="tablist" aria-label={t("Triage filters")} className="syn-triage-tabs">
             {TRIAGE_CATEGORIES.map((id) => (
               <button
                 key={id}
@@ -897,13 +915,13 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                   setSelection((current) => ({ ...current, index: 0 }));
                 }}
               >
-                {`${CATEGORY_LABELS[id]} (${counts[id]})`}
+                {`${t(CATEGORY_LABELS[id])} (${counts[id]})`}
               </button>
             ))}
           </div>
 
           {batches.length > 0 || checked.length > 0 ? (
-            <section className="syn-triage-batches" aria-label="Batch strikes">
+            <section className="syn-triage-batches" aria-label={t("Batch strikes")}>
               {batches.map((batch) => {
                 if (batch.kind === "discovery") {
                   return (
@@ -911,7 +929,10 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                       key={batch.id}
                       className="syn-triage-discovery"
                       role="group"
-                      aria-label={`${batch.strikes.length} similar ${batch.prefix} commands to review`}
+                      aria-label={t("{count} similar {prefix} commands to review", {
+                        count: batch.strikes.length,
+                        prefix: batch.prefix,
+                      })}
                       data-discovery-prefix={batch.prefix}
                     >
                       <span className="syn-triage-batch-label" title={batch.prefix}>
@@ -931,14 +952,17 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                                 type="button"
                                 role="checkbox"
                                 aria-checked={isChecked}
-                                aria-label={`Select ${strike.command} from ${seat} for review`}
+                                aria-label={t("Select {command} from {seat} for review", {
+                                  command: strike.command,
+                                  seat,
+                                })}
                                 className="syn-triage-check"
                                 onClick={() => toggleChecked(strike.key)}
                               />
                               <span className="syn-triage-discovery-body">
                                 <code className="syn-triage-cmd">{strike.command}</code>
                                 <span className="syn-triage-discovery-meta">
-                                  {`${seat} · ${strike.checkout ?? "main checkout"}`}
+                                  {`${seat} · ${strike.checkout ?? t("main checkout")}`}
                                 </span>
                               </span>
                             </li>
@@ -946,7 +970,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                         })}
                       </ul>
                       <p className="syn-triage-discovery-hint">
-                        Commands differ. Review each, select it, then approve the selection.
+                        {t("Commands differ. Review each, select it, then approve the selection.")}
                       </p>
                     </div>
                   );
@@ -964,7 +988,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                       <span className="syn-triage-batch-label">{batch.label}</span>
                       <code className="syn-triage-cmd">{command}</code>
                       <span className="syn-triage-discovery-meta">
-                        {batch.strikes[0]!.checkout ?? "main checkout"}
+                        {batch.strikes[0]!.checkout ?? t("main checkout")}
                       </span>
                     </span>
                     <button
@@ -984,8 +1008,10 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
               {checked.length > 0 ? (
                 <div className="syn-triage-batch" data-selection-strike="">
                   <span className="syn-triage-batch-label">
-                    {`▣ ${checked.length} SELECTED`}
-                    {heldCount > 0 ? ` · ${heldCount} held for the deck` : ""}
+                    {t("▣ {count} SELECTED", { count: checked.length })}
+                    {heldCount > 0
+                      ? ` · ${t("{count} held for the deck", { count: heldCount })}`
+                      : ""}
                   </span>
                   <span className="flex items-center gap-1.5">
                     {checkedTargets.length > 0 ? (
@@ -994,7 +1020,9 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                         className="hud-strike-btn"
                         data-size="sm"
                         data-variant={isArmed("selection", checkedTargets) ? "session" : "approve"}
-                        aria-label={`${strikeLabel("selection", checkedTargets)}: selected approvals`}
+                        aria-label={t("{label}: selected approvals", {
+                          label: strikeLabel("selection", checkedTargets),
+                        })}
                         onClick={() => strikeBatch("selection", checkedTargets)}
                       >
                         {strikeLabel("selection", checkedTargets)}
@@ -1005,7 +1033,9 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                       className="hud-strike-btn"
                       data-size="sm"
                       data-variant="deny"
-                      aria-label={`DENY ${checked.length}: selected approvals`}
+                      aria-label={t("DENY {count}: selected approvals", {
+                        count: checked.length,
+                      })}
                       onClick={() =>
                         void respond(
                           checked.map((candidate) => ({
@@ -1018,7 +1048,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                         )
                       }
                     >
-                      {`DENY ${checked.length}`}
+                      {t("DENY {count}", { count: checked.length })}
                     </button>
                   </span>
                 </div>
@@ -1026,10 +1056,10 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
             </section>
           ) : null}
 
-          <ol ref={listRef} className="syn-triage-list" aria-label="Attention items">
+          <ol ref={listRef} className="syn-triage-list" aria-label={t("Attention items")}>
             {filtered.length === 0 ? (
               <li role="status" className="px-2 py-3 text-xs text-[var(--ink-muted)]">
-                Nothing pending in this filter.
+                {t("Nothing pending in this filter.")}
               </li>
             ) : null}
             {filtered.map((item, index) => {
@@ -1049,7 +1079,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                       type="button"
                       role="checkbox"
                       aria-checked={isChecked}
-                      aria-label={`Select ${label} for a batch strike`}
+                      aria-label={t("Select {label} for a batch strike", { label })}
                       className="syn-triage-check"
                       onClick={() => toggleChecked(item.key)}
                     />
@@ -1072,10 +1102,10 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                     <span className="flex min-w-0 flex-col gap-1">
                       <span className="flex min-w-0 items-center justify-between gap-2">
                         <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          <span className="syn-triage-pill">{meta.pill}</span>
+                          <span className="syn-triage-pill">{t(meta.pill)}</span>
                           {isCurrent ? (
                             <span className="syn-triage-current" aria-hidden="true">
-                              Current
+                              {t("Current")}
                             </span>
                           ) : null}
                         </span>
@@ -1098,15 +1128,16 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
             })}
           </ol>
           <p className="syn-triage-footer">
-            J/K Navigate · 1-9 Jump · Esc Return
-            <br />A Approve · D Deny · X Select · ⇧S Steer · ⇧K Stop · ⇧R Resume
+            {t("J/K Navigate · 1-9 Jump · Esc Return")}
+            <br />
+            {t("A Approve · D Deny · X Select · ⇧S Steer · ⇧K Stop · ⇧R Resume")}
           </p>
         </aside>
 
-        <section className="syn-triage-stage" aria-label="Deep context stage">
+        <section className="syn-triage-stage" aria-label={t("Deep context stage")}>
           {notice ? (
             <p role="status" className="syn-triage-notice">
-              {notice}
+              {"error" in notice ? notice.error : t(notice.copy, notice.values)}
             </p>
           ) : null}
           {selectedRow && summary ? (
@@ -1114,11 +1145,11 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
               <header className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
                   <div className="flex items-center gap-2" data-tone={selectedMeta.tone}>
-                    <span className="syn-triage-pill">{selectedMeta.pill}</span>
+                    <span className="syn-triage-pill">{t(selectedMeta.pill)}</span>
                     <WaitTimer row={selectedRow} />
                   </div>
                   <h2 className="syn-triage-title">{selectedRow.label}</h2>
-                  <nav aria-label="Provenance">
+                  <nav aria-label={t("Provenance")}>
                     <ol className="syn-triage-breadcrumb">
                       {summary.provenancePath.map((segment, index) => (
                         <li key={segment} className="flex min-w-0 items-center gap-1">
@@ -1136,15 +1167,15 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                 </div>
                 <button type="button" className="syn-triage-action" onClick={openInSynapse}>
                   <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                  Open in Synapse
+                  {t("Open in Synapse")}
                 </button>
               </header>
 
-              <div className="syn-triage-blast" role="group" aria-label="Blast radius">
+              <div className="syn-triage-blast" role="group" aria-label={t("Blast radius")}>
                 <div className="syn-triage-radar" data-scope={summary.blastScope}>
                   <BlastRadiusRadar scope={summary.blastScope} size={72} />
                   <span className="syn-triage-radar-label">
-                    {BLAST_SCOPE_LABEL[summary.blastScope]}
+                    {t(BLAST_SCOPE_LABEL[summary.blastScope])}
                   </span>
                 </div>
                 <div className="syn-triage-telemetry">
@@ -1174,16 +1205,21 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
               </div>
 
               {isSecret ? (
-                <div className="syn-triage-vault" role="group" aria-label="Zero-leak secret vault">
+                <div
+                  className="syn-triage-vault"
+                  role="group"
+                  aria-label={t("Zero-leak secret vault")}
+                >
                   <div className="flex items-center gap-3">
                     <span className="syn-triage-vault-lock" aria-hidden="true">
                       <Lock className="h-4 w-4" />
                     </span>
                     <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="syn-triage-metric-value">ZERO-LEAK SECRET VAULT</span>
+                      <span className="syn-triage-metric-value">{t("ZERO-LEAK SECRET VAULT")}</span>
                       <span className="text-xs text-[var(--ink-secondary)]">
-                        Sealed below, the value is written to an owner-only file for the requesting
-                        thread and redacted from transcripts and events.
+                        {t(
+                          "Sealed below, the value is written to an owner-only file for the requesting thread and redacted from transcripts and events.",
+                        )}
                       </span>
                     </div>
                   </div>
@@ -1201,16 +1237,16 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                 ref={deckRef}
                 className="syn-triage-deck"
                 role="group"
-                aria-label="Resolution deck"
+                aria-label={t("Resolution deck")}
               >
                 <div className="syn-triage-deck-head">
-                  <span className="syn-triage-heading">Live resolution deck</span>
+                  <span className="syn-triage-heading">{t("Live resolution deck")}</span>
                   <span
                     className="syn-triage-target"
                     data-triage-target={selectedRow.thread.id}
                     data-tone={selectedMeta.tone}
                   >
-                    <span className="syn-triage-heading">Decides for</span>
+                    <span className="syn-triage-heading">{t("Decides for")}</span>
                     <OwnerTrail segments={rowTrail(selectedRow)} />
                   </span>
                 </div>
@@ -1244,7 +1280,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
             />
           ) : (
             <p role="status" className="text-xs text-[var(--ink-muted)]">
-              Pick another filter to see pending items.
+              {t("Pick another filter to see pending items.")}
             </p>
           )}
         </section>
@@ -1268,6 +1304,7 @@ function StalledSeatStage({
   readonly busy: boolean;
   readonly onRecover: (action: "steer" | "stop" | "resume") => void;
 }) {
+  const t = useT("approvals");
   const flatline = formatFlatlineDuration(seat.flatlineMs);
   const steerable = seat.origin === "app_owned" && seat.childThreadId !== null;
   const path = [project, owner, seat.title].filter(
@@ -1277,11 +1314,13 @@ function StalledSeatStage({
     <>
       <header className="flex min-w-0 flex-col gap-2">
         <div className="flex items-center gap-2" data-tone="rose">
-          <span className="syn-triage-pill">{STALLED_META.pill}</span>
-          <span className="font-mono text-2xs text-[var(--ink-muted)]">{flatline} silent</span>
+          <span className="syn-triage-pill">{t(STALLED_META.pill)}</span>
+          <span className="font-mono text-2xs text-[var(--ink-muted)]">
+            {t("{duration} silent", { duration: flatline })}
+          </span>
         </div>
         <h2 className="syn-triage-title">{seat.title}</h2>
-        <nav aria-label="Provenance">
+        <nav aria-label={t("Provenance")}>
           <ol className="syn-triage-breadcrumb">
             {[...new Set(path)].map((segment, index) => (
               <li key={segment} className="flex min-w-0 items-center gap-1">
@@ -1301,28 +1340,32 @@ function StalledSeatStage({
       <div
         className="syn-triage-flatline hud-chamfer"
         role="group"
-        aria-label="Flatline seat"
+        aria-label={t("Flatline seat")}
         data-flatline-seat={seat.key}
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="syn-triage-flatline-stamp">{`FLATLINE ${flatline}`}</span>
+          <span className="syn-triage-flatline-stamp">
+            {t("FLATLINE {duration}", { duration: flatline })}
+          </span>
           <NeuralTapeSpark
             samples={tape ?? []}
             stalled={true}
             width={168}
             height={24}
-            ariaLabel={`${seat.title} activity tape`}
+            ariaLabel={t("{title} activity tape", { title: seat.title })}
           />
         </div>
         <p className="text-xs text-[var(--ink-secondary)]">
-          No turn activity for {flatline}. The seat is not waiting on background tasks or another
-          thread, so it may be hung.
+          {t(
+            "No turn activity for {duration}. The seat is not waiting on background tasks or another thread, so it may be hung.",
+            { duration: flatline },
+          )}
         </p>
         <span className="syn-triage-target" data-triage-target={seat.key} data-tone="rose">
-          <span className="syn-triage-heading">Acts on</span>
+          <span className="syn-triage-heading">{t("Acts on")}</span>
           <OwnerTrail segments={[project, owner, seat.title]} />
         </span>
-        <div className="hud-strike-actions" role="group" aria-label="Operator recovery">
+        <div className="hud-strike-actions" role="group" aria-label={t("Operator recovery")}>
           <button
             type="button"
             className="hud-strike-btn"
@@ -1335,7 +1378,7 @@ function StalledSeatStage({
             <span className="syn-triage-kbd" aria-hidden="true">
               S
             </span>
-            {`Steer "${STEER_STATUS_TEXT}"`}
+            {t('Steer "{text}"', { text: STEER_STATUS_TEXT })}
           </button>
           <button
             type="button"
@@ -1349,7 +1392,7 @@ function StalledSeatStage({
             <span className="syn-triage-kbd" aria-hidden="true">
               K
             </span>
-            Stop
+            {t("Stop")}
           </button>
           <button
             type="button"
@@ -1363,7 +1406,7 @@ function StalledSeatStage({
             <span className="syn-triage-kbd" aria-hidden="true">
               R
             </span>
-            Resume
+            {t("Resume")}
           </button>
         </div>
       </div>

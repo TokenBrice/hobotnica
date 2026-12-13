@@ -1,6 +1,7 @@
 import type { WireWsUnaryRpcMap } from "@hobotnica/contracts/cockpitWireTypes";
 import { useEffect, useState } from "react";
 
+import { useT } from "../i18n/index.ts";
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { formatResetCountdown } from "../state/providerOptions.ts";
@@ -20,6 +21,7 @@ const pill =
   "cursor-pointer rounded-full bg-[var(--surface-chip)] px-2 py-0.5 font-medium disabled:cursor-not-allowed disabled:opacity-50";
 
 function ResetCountdown({ resetAt }: { readonly resetAt: string }) {
+  const t = useT("approvals");
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -27,7 +29,7 @@ function ResetCountdown({ resetAt }: { readonly resetAt: string }) {
   }, []);
   const countdown = formatResetCountdown(resetAt, now);
   return countdown === null ? null : (
-    <span>Resets {countdown === "now" ? "now" : `in ${countdown}`}</span>
+    <span>{countdown === "now" ? t("Resets now") : t("Resets in {countdown}", { countdown })}</span>
   );
 }
 
@@ -38,6 +40,7 @@ export function LimitedThreadStrip({
   readonly threadId: string;
   readonly resetAt: string | null | undefined;
 }) {
+  const t = useT("approvals");
   const providers = useCockpitStore((state) => state.providers);
   const settings = useCockpitStore((state) => state.settings);
   const getOffer = useCockpitStore((state) => state.getQuotaSwitchOffer);
@@ -100,17 +103,17 @@ export function LimitedThreadStrip({
 
   return (
     <div
-      aria-label="Thread quota limit"
+      aria-label={t("Thread quota limit")}
       className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--hairline-subtle)] px-3 py-1.5 text-2xs text-[var(--ink-secondary)]"
     >
       <span className="rounded-full bg-[var(--status-needs-you-surface)] px-2 py-0.5 font-medium text-[var(--status-needs-you)]">
-        Limited
+        {t("Limited")}
       </span>
       {resetAt ? <ResetCountdown resetAt={resetAt} /> : null}
       {offer === null ? null : (
         <div className="hud-failover" data-failover-route="true">
           <span className="hud-failover-node" data-state="exhausted">
-            <span className="hud-failover-key">Exhausted</span>
+            <span className="hud-failover-key">{t("Exhausted")}</span>
             <span className="hud-failover-val">{labelFor(offer.sourceSelection)}</span>
           </span>
           {ROUTE_GROUPS.map(({ quota, label }) => {
@@ -121,7 +124,7 @@ export function LimitedThreadStrip({
                 <span className="hud-failover-arrow" aria-hidden="true">
                   ▸
                 </span>
-                <span className="hud-failover-key">{label}</span>
+                <span className="hud-failover-key">{t(label)}</span>
                 {targets.map((target) => (
                   <button
                     key={JSON.stringify(target.selection)}
@@ -133,11 +136,13 @@ export function LimitedThreadStrip({
                   >
                     <span>
                       {submittingTarget === target
-                        ? "Switching…"
-                        : `Switch & Continue with ${labelFor(target.selection)}`}
+                        ? t("Switching…")
+                        : t("Switch & Continue with {target}", {
+                            target: labelFor(target.selection),
+                          })}
                     </span>
                     {quota === "unknown" ? (
-                      <span className="hud-failover-quota">Quota unknown</span>
+                      <span className="hud-failover-quota">{t("Quota unknown")}</span>
                     ) : null}
                   </button>
                 ))}
@@ -147,10 +152,10 @@ export function LimitedThreadStrip({
         </div>
       )}
       <button type="button" className={pill} onClick={() => openSettings("providers")}>
-        Providers &amp; Auth
+        {t("Providers & Auth")}
       </button>
       {feedback === null && !loadError ? null : (
-        <span role="status">{feedback ?? "Could not load switch options."}</span>
+        <span role="status">{t(feedback ?? "Could not load switch options.")}</span>
       )}
     </div>
   );

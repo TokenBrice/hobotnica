@@ -1,6 +1,7 @@
 import type { WireDelegatedTaskPause } from "@hobotnica/contracts/cockpitWireTypes";
 import { useState, type FormEvent } from "react";
 
+import { useT } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { describePausedContinueBlock, formatTurnProgress } from "../state/subagentFormat.ts";
 
@@ -19,6 +20,7 @@ export function PausedTaskContinue({
   withPrompt = false,
   allowStop = false,
 }: PausedTaskContinueProps) {
+  const t = useT("approvals");
   const resumeDelegatedTask = useCockpitStore((state) => state.resumeDelegatedTask);
   const stopSubagent = useCockpitStore((state) => state.stopSubagent);
   const pending = useCockpitStore((state) => state.resumingTaskIds[taskId] === true);
@@ -63,18 +65,23 @@ export function PausedTaskContinue({
           type="text"
           value={prompt}
           onChange={(event) => setPrompt(event.target.value)}
-          placeholder="Optional follow-up"
-          aria-label="Continue follow-up prompt"
+          placeholder={t("Optional follow-up")}
+          aria-label={t("Continue follow-up prompt")}
           className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2 py-0.5 text-xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
         />
       ) : null}
       <button
         type="submit"
         disabled={blocked !== null || pending || stopping}
-        title={blocked ?? `Continue in its original session (${pause.remainingContinuations} left)`}
+        title={
+          blocked ??
+          t("Continue in its original session ({count} left)", {
+            count: pause.remainingContinuations,
+          })
+        }
         className="shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-needs-you-surface)] px-2 py-0.5 text-2xs font-medium text-[var(--status-needs-you)] transition-colors hover:bg-[var(--status-needs-you)]/20 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {pending ? "Continuing..." : "Continue"}
+        {pending ? t("Continuing...") : t("Continue")}
       </button>
       {blocked !== null ? (
         <span className="text-2xs text-[var(--ink-muted)]">{blocked}</span>
@@ -98,7 +105,7 @@ export function PausedTaskContinue({
         onClick={() => void handleStop()}
         className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--status-failed)]/40 hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {stopping ? "Stopping..." : "Stop"}
+        {stopping ? t("Stopping...") : t("Stop")}
       </button>
     </div>
   );

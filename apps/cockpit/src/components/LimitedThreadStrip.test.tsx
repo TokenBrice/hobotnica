@@ -1,7 +1,8 @@
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { LimitedThreadStrip } from "./LimitedThreadStrip.tsx";
@@ -11,6 +12,7 @@ describe("LimitedThreadStrip", () => {
   let root: Root;
 
   useCockpitTestRoot((view) => ({ container, root } = view));
+  afterEach(() => act(() => void setLanguage("en")));
 
   it("shows the reset and the server's offer, refreshes stale offers, and opens provider settings", async () => {
     const target = { instanceId: "backup", model: "model" };
@@ -103,5 +105,46 @@ describe("LimitedThreadStrip", () => {
       expectedRunId: "run-9",
       target: { instanceId: "gamma", model: "m3" },
     });
+  });
+
+  it("switches its quota copy to Serbian while mounted and keeps provider labels and feedback live", async () => {
+    const switchQuotaAndContinue = vi.fn().mockRejectedValue(new Error("offline"));
+    useCockpitStore.setState({
+      getQuotaSwitchOffer: vi.fn().mockResolvedValue({
+        expectedRunId: "run-3",
+        sourceSelection: { instanceId: "source", model: "opus" },
+        targets: [{ selection: { instanceId: "alpha", model: "m1" }, quota: "unknown" }],
+      }),
+      switchQuotaAndContinue,
+    });
+    await act(async () => {
+      root.render(<LimitedThreadStrip threadId="thread-3" resetAt={null} />);
+    });
+
+    await act(() => setLanguage("sr-Cyrl"));
+    const strip = container.querySelector('[aria-label="Ограничење квоте нити"]')!;
+    expect(strip.querySelector('[data-state="exhausted"]')?.textContent).toBe(
+      "Исцрпљеноsource · opus",
+    );
+    expect(strip.querySelector('[data-quota="unknown"]')?.textContent).toContain(
+      "Доступне резерве",
+    );
+    const target = strip.querySelector<HTMLButtonElement>(".hud-failover-switch")!;
+    expect(target.textContent).toBe("Пребаци и настави са alpha · m1Квота непозната");
+    await act(async () => target.click());
+    expect(switchQuotaAndContinue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedRunId: "run-3",
+        target: { instanceId: "alpha", model: "m1" },
+      }),
+    );
+    expect(strip.querySelector('[role="status"]')?.textContent).toBe(
+      "Пребацивање провајдера није успело. Покушајте поново.",
+    );
+
+    await act(() => setLanguage("en"));
+    expect(strip.querySelector('[role="status"]')?.textContent).toBe(
+      "Could not switch providers. Try again.",
+    );
   });
 });

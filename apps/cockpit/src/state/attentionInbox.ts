@@ -1,5 +1,6 @@
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { getT, type Translator } from "../i18n/index.ts";
 import type { CockpitStoreState, FocusNeedsYouInput } from "./cockpitStore.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
 import { findChildAttentionOwner, isLiveShellThread, type ShellState } from "./shellReducer.ts";
@@ -15,7 +16,11 @@ export interface AttentionInboxRow {
   readonly focus?: FocusNeedsYouInput;
 }
 
-export function deriveAttentionInbox(shell: ShellState): readonly AttentionInboxRow[] {
+/** Pass the caller's `useT("approvals")` so a memoized inbox relabels when the language changes. */
+export function deriveAttentionInbox(
+  shell: ShellState,
+  t: Translator = getT("approvals"),
+): readonly AttentionInboxRow[] {
   const actions = new Map<string, AttentionInboxRow & { readonly action: Action }>();
   const overflow: Array<AttentionInboxRow> = [];
   for (const thread of Object.values(shell.threadsById)) {
@@ -33,8 +38,9 @@ export function deriveAttentionInbox(shell: ShellState): readonly AttentionInbox
       (thread.pendingOperatorActions === undefined && request !== null && !(isChild && question)
         ? 1
         : represented.size);
+    let primary: Action | null = null;
     if (request !== null && count > represented.size && !(isChild && question)) {
-      const primary: Action = {
+      primary = {
         id: request.id,
         kind: question ? "question" : "approval",
         summary: question ? "Question awaiting response" : "Approval required",
@@ -51,7 +57,10 @@ export function deriveAttentionInbox(shell: ShellState): readonly AttentionInbox
         key,
         thread,
         action,
-        label: action.summary,
+        label:
+          action === primary
+            ? t(question ? "Question awaiting response" : "Approval required")
+            : action.summary,
         destination: paused ? thread.id : (owner ?? thread.id),
         focus: paused
           ? { pausedSubagentId: action.id, sourceAction }
@@ -65,7 +74,7 @@ export function deriveAttentionInbox(shell: ShellState): readonly AttentionInbox
         key: JSON.stringify([thread.id]),
         thread,
         action: null,
-        label: `${remaining} more in this thread`,
+        label: t("{count} more in this thread", { count: remaining }),
         destination: thread.id,
       });
     }

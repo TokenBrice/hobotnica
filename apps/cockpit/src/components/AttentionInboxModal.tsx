@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 
+import { useT } from "../i18n/index.ts";
 import { deriveAttentionInbox } from "../state/attentionInbox.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { hasPausedDelegatedTask } from "../state/fleetReducer.ts";
@@ -48,8 +49,9 @@ export function jumpToOldestAttention(): void {
 }
 
 export function AttentionInboxModal() {
+  const t = useT("approvals");
   const shell = useCockpitStore((state) => state.shell);
-  const rows = useMemo(() => deriveAttentionInbox(shell), [shell]);
+  const rows = useMemo(() => deriveAttentionInbox(shell, t), [shell, t]);
   const dialog = useRef<HTMLDivElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const [stale, setStale] = useState(false);
@@ -68,19 +70,19 @@ export function AttentionInboxModal() {
 
   return (
     <ModalShell
-      label="Attention Inbox"
+      label={t("Attention Inbox")}
       dialogRef={dialog}
       onDismiss={close}
       onKeyDown={(event) => handleModalFocusTrap(event, dialog.current)}
       className="flex w-full max-w-lg flex-col overflow-hidden"
     >
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
-        <h2 className="text-sm font-semibold text-[var(--ink-primary)]">Attention Inbox</h2>
+        <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t("Attention Inbox")}</h2>
         <button
           ref={closeButton}
           type="button"
           onClick={close}
-          aria-label="Close Attention Inbox"
+          aria-label={t("Close Attention Inbox")}
           className="shrink-0 cursor-pointer rounded-[var(--radius-control)] p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           <X className="h-4 w-4" />
@@ -89,7 +91,7 @@ export function AttentionInboxModal() {
       <div className="max-h-[55vh] overflow-x-hidden overflow-y-auto p-1.5">
         {stale || rows.length === 0 ? (
           <p role="status" className="px-3 py-2 text-xs text-[var(--ink-muted)]">
-            {stale ? "This item no longer needs attention." : "You’re all caught up."}
+            {stale ? t("This item no longer needs attention.") : t("You’re all caught up.")}
           </p>
         ) : null}
         <ul>
@@ -106,7 +108,7 @@ export function AttentionInboxModal() {
                     {row.label}
                   </span>
                   <span className="block truncate text-2xs text-[var(--ink-muted)]">
-                    {[row.action && KIND_LABELS[row.action.kind], project, row.thread.title]
+                    {[row.action && t(KIND_LABELS[row.action.kind]), project, row.thread.title]
                       .filter(Boolean)
                       .join(" · ")}
                   </span>

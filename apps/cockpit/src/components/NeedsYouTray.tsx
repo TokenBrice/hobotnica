@@ -42,6 +42,7 @@ import {
 
 import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
+import { useT, type Translator } from "../i18n/index.ts";
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
@@ -191,16 +192,17 @@ const STRIKE_STAMP_LABEL: Readonly<Record<StrikeStamp, string>> = {
 };
 
 function StrikeCriticalBand({ stamps }: { readonly stamps: ReadonlyArray<StrikeStamp> }) {
+  const t = useT("approvals");
   return (
     <div
       className="hud-hazard hud-hazard-critical hud-strike-band"
       data-strike-critical=""
       role="note"
-      aria-label="Escalated request"
+      aria-label={t("Escalated request")}
     >
       {stamps.map((stamp) => (
         <span key={stamp} className="hud-strike-band-stamp" data-stamp={stamp}>
-          ▲ {STRIKE_STAMP_LABEL[stamp]}
+          ▲ {t(STRIKE_STAMP_LABEL[stamp])}
         </span>
       ))}
     </div>
@@ -312,7 +314,7 @@ function formatKindLabel(kind: TrayCardKind): string {
   }
 }
 
-function formatCollapsedSummary(cards: ReadonlyArray<TrayCardDescriptor>): string {
+function formatCollapsedSummary(cards: ReadonlyArray<TrayCardDescriptor>, t: Translator): string {
   let approvals = 0;
   let questions = 0;
   let secrets = 0;
@@ -333,10 +335,16 @@ function formatCollapsedSummary(cards: ReadonlyArray<TrayCardDescriptor>): strin
   }
 
   const parts: string[] = [];
-  if (approvals > 0) parts.push(`${approvals} ${approvals === 1 ? "approval" : "approvals"}`);
-  if (questions > 0) parts.push(`${questions} ${questions === 1 ? "question" : "questions"}`);
-  if (secrets > 0) parts.push(`${secrets} ${secrets === 1 ? "secret" : "secrets"}`);
-  if (paused > 0) parts.push(`${paused} paused`);
+  if (approvals > 0) {
+    parts.push(t(approvals === 1 ? "{count} approval" : "{count} approvals", { count: approvals }));
+  }
+  if (questions > 0) {
+    parts.push(t(questions === 1 ? "{count} question" : "{count} questions", { count: questions }));
+  }
+  if (secrets > 0) {
+    parts.push(t(secrets === 1 ? "{count} secret" : "{count} secrets", { count: secrets }));
+  }
+  if (paused > 0) parts.push(t("{count} paused", { count: paused }));
 
   const countsText = parts.join(", ");
   if (childNames.length === 0) return countsText;
@@ -363,6 +371,7 @@ function SubagentProvenanceHeader({
 }: {
   readonly provenance: ChildSubagentProvenance;
 }) {
+  const t = useT("approvals");
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
 
   return (
@@ -370,7 +379,7 @@ function SubagentProvenanceHeader({
       <div className="flex min-w-0 items-center gap-1.5 text-xs">
         <ProviderIcon provider={provenance.provider} size={13} colored />
         <span className="truncate">
-          <span className="text-2xs text-[var(--ink-muted)]">Subagent · </span>
+          <span className="text-2xs text-[var(--ink-muted)]">{t("Subagent")} · </span>
           <span className="font-medium text-[var(--ink-primary)]">{provenance.title}</span>
         </span>
         {provenance.modelLabel ? (
@@ -384,7 +393,7 @@ function SubagentProvenanceHeader({
         onClick={() => inspectSubagent(provenance.inspectTarget)}
         className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
       >
-        Inspect ↗
+        {t("Inspect ↗")}
       </button>
     </div>
   );
@@ -397,11 +406,12 @@ function PausedTaskCard({
   readonly threadId: string;
   readonly agent: NonNullable<TrayCardDescriptor["pausedAgent"]>;
 }) {
+  const t = useT("approvals");
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   return (
     <div {...strikeCardProps("paused")} data-paused-task={agent.subagentId}>
       <StrikeRail />
-      <StrikeHeader label="▲ PAUSED // SEAT LIMIT" />
+      <StrikeHeader label={t("▲ PAUSED // SEAT LIMIT")} />
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0 text-xs">
           <div className="truncate font-medium text-[var(--ink-primary)]">{agent.title}</div>
@@ -422,7 +432,7 @@ function PausedTaskCard({
           }
           className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
-          Inspect ↗
+          {t("Inspect ↗")}
         </button>
       </div>
       {agent.pause.partialSummary ? (
@@ -463,6 +473,7 @@ function ApprovalCard({
   readonly itemLoadError?: string | null | undefined;
   readonly onRetryLoad?: (() => void) | undefined;
 }) {
+  const t = useT("approvals");
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const feedbackKey = approvalFeedbackKey(threadId, request.id);
   const [feedback, setFeedback] = useState(() => approvalFeedbackDrafts.get(feedbackKey) ?? "");
@@ -495,20 +506,20 @@ function ApprovalCard({
 
   const options: ReadonlyArray<WireProviderApprovalOption> =
     item === null
-      ? [{ decision: "decline", label: "Deny" }]
+      ? [{ decision: "decline", label: t("Deny") }]
       : (item.options ?? [
-          { decision: "accept", label: "Approve" },
-          { decision: "acceptForSession", label: "Approve Session" },
-          { decision: "decline", label: "Deny" },
+          { decision: "accept", label: t("Approve") },
+          { decision: "acceptForSession", label: t("Approve Session") },
+          { decision: "decline", label: t("Deny") },
         ]);
   const warnedOptions = options.filter(
     (option) => typeof option.warning === "string" && option.warning.trim().length > 0,
   );
   const fullAccessBadgeLabel =
     item?.fullAccessOverride === "ask_rule"
-      ? "Ask rule triggered"
+      ? t("Ask rule triggered")
       : item?.fullAccessOverride === "provider_check"
-        ? "Safety check required"
+        ? t("Safety check required")
         : null;
   const strikeKind = toStrikeApprovalKind(item?.requestKind ?? request.kind);
   const stamps: StrikeStamp[] = [];
@@ -521,7 +532,7 @@ function ApprovalCard({
       <StrikeRail />
       {stamps.length > 0 ? <StrikeCriticalBand stamps={stamps} /> : null}
       <StrikeHeader
-        label={`▲ APPROVAL // ${APPROVAL_KIND_LABEL[strikeKind]}`}
+        label={t("▲ APPROVAL // {kind}", { kind: t(APPROVAL_KIND_LABEL[strikeKind]) })}
         meta={<span data-request-kind="">{item?.requestKind ?? request.kind}</span>}
       />
       {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
@@ -534,7 +545,9 @@ function ApprovalCard({
             aria-hidden="true"
           />
           <span className="truncate">
-            {item?.title || fallbackSummary || `Approval required (${request.kind})`}
+            {item?.title ||
+              fallbackSummary ||
+              t("Approval required ({kind})", { kind: request.kind })}
           </span>
           {fullAccessBadgeLabel ? (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] border border-[var(--status-needs-you)]/45 bg-[var(--status-needs-you-surface)] px-2 py-0.5 text-2xs font-medium text-[var(--status-needs-you)]">
@@ -552,14 +565,16 @@ function ApprovalCard({
 
       {item === null && itemLoadState === "loading" ? (
         <p className="border-t border-[var(--hairline-subtle)] pt-2 font-mono text-2xs text-[var(--ink-muted)]">
-          Loading approval details...
+          {t("Loading approval details...")}
         </p>
       ) : null}
 
       {item === null && itemLoadState === "unavailable" ? (
         <div className="flex items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-2 text-2xs text-[var(--ink-secondary)]">
           <span className="min-w-0 break-words">
-            Request details unavailable{itemLoadError ? `: ${itemLoadError}` : "."}
+            {itemLoadError
+              ? t("Request details unavailable: {error}", { error: itemLoadError })
+              : t("Request details unavailable.")}
           </span>
           {onRetryLoad ? (
             <button
@@ -569,7 +584,7 @@ function ApprovalCard({
               className="hud-strike-btn shrink-0"
             >
               <RefreshCw className="h-3 w-3" aria-hidden="true" />
-              Retry
+              {t("Retry")}
             </button>
           ) : null}
         </div>
@@ -586,13 +601,15 @@ function ApprovalCard({
       {item?.pushHooks ? (
         <div className="space-y-1.5 border-t border-[var(--hairline-subtle)] pt-2">
           <div className="flex flex-wrap items-center gap-1.5 text-2xs text-[var(--ink-secondary)]">
-            <span className="font-medium text-[var(--ink-primary)]">Push hooks</span>
+            <span className="font-medium text-[var(--ink-primary)]">{t("Push hooks")}</span>
             <span className="rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-primary)]">
               {item.pushHooks.branch}
             </span>
             {item.pushHooks.files.length > 0 ? (
               <span className="text-[var(--ink-muted)]">
-                {item.pushHooks.files.length} {item.pushHooks.files.length === 1 ? "file" : "files"}
+                {t(item.pushHooks.files.length === 1 ? "{count} file" : "{count} files", {
+                  count: item.pushHooks.files.length,
+                })}
               </span>
             ) : null}
           </div>
@@ -638,8 +655,8 @@ function ApprovalCard({
             setFeedback(event.target.value);
             saveApprovalFeedback(feedbackKey, event.target.value);
           }}
-          placeholder="Optional decline reason..."
-          aria-label="Approval feedback"
+          placeholder={t("Optional decline reason...")}
+          aria-label={t("Approval feedback")}
           className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
         />
       ) : null}
@@ -723,6 +740,7 @@ function TrayResponseFooter({
   readonly dismissLabel?: "Dismiss" | "Decline";
   readonly children?: ReactNode;
 }) {
+  const t = useT("approvals");
   return (
     <>
       {error ? (
@@ -742,7 +760,7 @@ function TrayResponseFooter({
             className="hud-strike-btn"
           >
             <RefreshCw className="h-3 w-3" aria-hidden="true" />
-            Retry
+            {t("Retry")}
           </button>
         ) : null}
         <button
@@ -752,7 +770,7 @@ function TrayResponseFooter({
           data-variant={dismissLabel === "Decline" ? "deny" : "ghost"}
           className="hud-strike-btn"
         >
-          {dismissLabel}
+          {t(dismissLabel)}
         </button>
         {children}
       </div>
@@ -781,6 +799,7 @@ function QuestionCard({
   readonly itemLoadError?: string | null | undefined;
   readonly onRetryLoad?: (() => void) | undefined;
 }) {
+  const t = useT("approvals");
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const questions = item?.questions ?? [];
   const [questionIndex, setQuestionIndex] = useState(0);
@@ -842,7 +861,7 @@ function QuestionCard({
       const attachment = await useCockpitStore.getState().uploadAttachment(threadId, upload.file);
       if (!isQuestionUpload(attachment)) {
         deleteQuestionUpload(attachment.id);
-        throw new Error("Unsupported attachment.");
+        throw new Error(t("Unsupported attachment."));
       }
       const ready: QuestionUpload = {
         ...pending,
@@ -959,7 +978,7 @@ function QuestionCard({
     if (missing.length > 0) {
       const firstMissingIndex = questions.findIndex((q) => q.id === missing[0]);
       if (firstMissingIndex !== -1) setQuestionIndex(firstMissingIndex);
-      setValidationError("Please answer all required questions before submitting.");
+      setValidationError(t("Please answer all required questions before submitting."));
       return;
     }
     setBusy(true);
@@ -1016,13 +1035,15 @@ function QuestionCard({
     return (
       <div {...strikeCardProps("question")}>
         <StrikeRail />
-        <StrikeHeader label="▲ QUESTION // INPUT" />
+        <StrikeHeader label={t("▲ QUESTION // INPUT")} />
         {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
         <StrikeTrail trail={trail} />
         <p className="text-xs text-[var(--ink-secondary)]">
           {isUnavailable
-            ? `Request details unavailable${itemLoadError ? `: ${itemLoadError}` : "."}`
-            : fallbackSummary || "Loading question details..."}
+            ? itemLoadError
+              ? t("Request details unavailable: {error}", { error: itemLoadError })
+              : t("Request details unavailable.")
+            : fallbackSummary || t("Loading question details...")}
         </p>
         <TrayResponseFooter
           error={validationError}
@@ -1047,7 +1068,7 @@ function QuestionCard({
     <form onSubmit={(event) => void handleSubmit(event)} {...strikeCardProps("question")}>
       <StrikeRail />
       <StrikeHeader
-        label="▲ QUESTION // INPUT"
+        label={t("▲ QUESTION // INPUT")}
         meta={
           questions.length > 1 ? (
             <span className="tabular-nums">
@@ -1062,16 +1083,16 @@ function QuestionCard({
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="truncate text-xs font-semibold text-[var(--ink-primary)]">
-            {currentQuestion.header || "Question"}
+            {currentQuestion.header || t("Question")}
           </span>
           {currentQuestion.required === false ? (
             <span className="rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-2 py-0.5 text-2xs text-[var(--ink-muted)]">
-              optional
+              {t("optional")}
             </span>
           ) : null}
           {isMessageMode ? (
             <span className="rounded-[var(--radius-chip)] bg-[var(--status-input-surface)] px-2 py-0.5 text-2xs text-[var(--status-input)]">
-              non-blocking
+              {t("non-blocking")}
             </span>
           ) : null}
         </div>
@@ -1079,13 +1100,13 @@ function QuestionCard({
           <div
             className="flex shrink-0 items-center gap-1"
             role="group"
-            aria-label="Question steps"
+            aria-label={t("Question steps")}
           >
             <button
               type="button"
               disabled={safeIndex === 0}
               onClick={() => setQuestionIndex((prev) => Math.max(0, prev - 1))}
-              aria-label="Previous question"
+              aria-label={t("Previous question")}
               className="cursor-pointer rounded-[var(--radius-control)] p-1 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-30"
             >
               <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1098,7 +1119,9 @@ function QuestionCard({
                   key={question.id}
                   type="button"
                   onClick={() => setQuestionIndex(idx)}
-                  aria-label={`Question ${idx + 1}${answered ? " (answered)" : ""}`}
+                  aria-label={t(answered ? "Question {number} (answered)" : "Question {number}", {
+                    number: idx + 1,
+                  })}
                   aria-current={isCurrent ? "step" : undefined}
                   className={`tabular-nums min-w-[22px] cursor-pointer rounded-[var(--radius-chip)] border px-1.5 py-0.5 font-mono text-2xs font-medium transition-colors ${
                     isCurrent
@@ -1118,7 +1141,7 @@ function QuestionCard({
               type="button"
               disabled={safeIndex >= questions.length - 1}
               onClick={() => setQuestionIndex((prev) => Math.min(questions.length - 1, prev + 1))}
-              aria-label="Next question"
+              aria-label={t("Next question")}
               className="cursor-pointer rounded-[var(--radius-control)] p-1 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-30"
             >
               <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1210,10 +1233,12 @@ function QuestionCard({
           }}
           placeholder={
             currentQuestion.options.length > 0
-              ? "Or enter a custom answer..."
-              : "Type your answer..."
+              ? t("Or enter a custom answer...")
+              : t("Type your answer...")
           }
-          aria-label={`Custom answer for ${currentQuestion.header || currentQuestion.id}`}
+          aria-label={t("Custom answer for {question}", {
+            question: currentQuestion.header || currentQuestion.id,
+          })}
           className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
         />
       ) : null}
@@ -1259,7 +1284,7 @@ function QuestionCard({
             className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-control)] border border-dashed border-[var(--hairline-strong)] px-3 py-2 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] data-[drag-over=true]:border-[var(--accent-brand)] data-[drag-over=true]:bg-[var(--surface-hover)] disabled:opacity-50"
           >
             <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
-            Drop files or choose files
+            {t("Drop files or choose files")}
           </button>
           {uploads
             .filter((upload) => upload.questionId === currentQuestion.id)
@@ -1269,24 +1294,26 @@ function QuestionCard({
                 className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-secondary)]"
               >
                 <span className="min-w-0 break-all">{upload.file.name}</span>
-                {upload.status === "uploading" ? <span role="status">Uploading…</span> : null}
+                {upload.status === "uploading" ? (
+                  <span role="status">{t("Uploading…")}</span>
+                ) : null}
                 {upload.status === "failed" ? (
                   <>
                     <span role="alert" className="text-[var(--status-failed)]">
                       {upload.error}
                     </span>
                     <button type="button" disabled={busy} onClick={() => void uploadFile(upload)}>
-                      Retry
+                      {t("Retry")}
                     </button>
                   </>
                 ) : null}
                 <button
                   type="button"
                   disabled={busy}
-                  aria-label={`Remove ${upload.file.name}`}
+                  aria-label={t("Remove {name}", { name: upload.file.name })}
                   onClick={() => removeUpload(upload.id)}
                 >
-                  Remove
+                  {t("Remove")}
                 </button>
               </div>
             ))}
@@ -1306,7 +1333,7 @@ function QuestionCard({
               data-variant={promoteNext ? "submit" : "neutral"}
               className="hud-strike-btn"
             >
-              Next
+              {t("Next")}
             </button>
           ) : null}
           <button
@@ -1315,7 +1342,7 @@ function QuestionCard({
             data-variant={promoteNext ? "neutral" : "submit"}
             className="hud-strike-btn"
           >
-            {busy ? "Sending..." : isMessageMode ? "Send Answer" : "Submit"}
+            {busy ? t("Sending...") : isMessageMode ? t("Send Answer") : t("Submit")}
           </button>
         </div>
       </TrayResponseFooter>
@@ -1344,6 +1371,7 @@ function SecretRequestCard({
   readonly itemLoadError?: string | null | undefined;
   readonly onRetryLoad?: (() => void) | undefined;
 }) {
+  const t = useT("approvals");
   const answerSecretRequest = useCockpitStore((state) => state.answerSecretRequest);
   const openExternal = useCockpitStore((state) => state.openExternal);
 
@@ -1362,7 +1390,7 @@ function SecretRequestCard({
     event.preventDefault();
     if (busy || item === null) return;
     if (answer === null) {
-      setErrorText("Please complete all required fields.");
+      setErrorText(t("Please complete all required fields."));
       return;
     }
     setBusy(true);
@@ -1410,7 +1438,7 @@ function SecretRequestCard({
     return (
       <div {...strikeCardProps("secret")}>
         <StrikeRail />
-        <StrikeHeader label="▲ SECRET // VAULT" />
+        <StrikeHeader label={t("▲ SECRET // VAULT")} />
         {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
         <StrikeTrail trail={trail} />
         <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
@@ -1418,12 +1446,14 @@ function SecretRequestCard({
             className="h-3.5 w-3.5 shrink-0 text-[var(--status-needs-you)]"
             aria-hidden="true"
           />
-          <span className="truncate">{fallbackSummary || "Secret required"}</span>
+          <span className="truncate">{fallbackSummary || t("Secret required")}</span>
         </div>
         <p className="text-xs text-[var(--ink-secondary)]">
           {isUnavailable
-            ? `Request details unavailable${itemLoadError ? `: ${itemLoadError}` : "."}`
-            : "Loading secret request details..."}
+            ? itemLoadError
+              ? t("Request details unavailable: {error}", { error: itemLoadError })
+              : t("Request details unavailable.")
+            : t("Loading secret request details...")}
         </p>
         <TrayResponseFooter
           error={errorText}
@@ -1439,7 +1469,7 @@ function SecretRequestCard({
   return (
     <form onSubmit={(event) => void handleSave(event)} {...strikeCardProps("secret")}>
       <StrikeRail />
-      <StrikeHeader label="▲ SECRET // VAULT" />
+      <StrikeHeader label={t("▲ SECRET // VAULT")} />
       {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
       <StrikeTrail trail={trail} />
 
@@ -1457,7 +1487,7 @@ function SecretRequestCard({
             onClick={() => void openExternal(item.url!).catch(() => undefined)}
             className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           >
-            Open setup
+            {t("Open setup")}
             <ExternalLink className="h-3 w-3" aria-hidden="true" />
           </button>
         ) : null}
@@ -1524,7 +1554,7 @@ function SecretRequestCard({
             spellCheck={false}
             value={singleValue}
             onChange={(event) => setSingleValue(event.target.value)}
-            placeholder={item.placeholder ?? "Enter secret value"}
+            placeholder={item.placeholder ?? t("Enter secret value")}
             aria-label={item.label}
             className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] py-1.5 pl-3 pr-9 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
           />
@@ -1546,7 +1576,7 @@ function SecretRequestCard({
 
       <p className="flex items-center gap-1.5 text-2xs text-[var(--ink-muted)]">
         <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
-        <span>Kept in memory only · never saved to browser storage</span>
+        <span>{t("Kept in memory only · never saved to browser storage")}</span>
       </p>
 
       <TrayResponseFooter
@@ -1561,7 +1591,7 @@ function SecretRequestCard({
           data-variant="submit"
           className="hud-strike-btn"
         >
-          {busy ? "Saving..." : "Submit"}
+          {busy ? t("Saving...") : t("Submit")}
         </button>
       </TrayResponseFooter>
     </form>
@@ -1581,6 +1611,7 @@ export function NeedsYouTray({
   activeRequestKey,
   onActiveRequestChange,
 }: NeedsYouTrayProps) {
+  const t = useT("approvals");
   const projection = useCockpitStore((state) => rootSession(state, threadId).projection);
   const shell = useCockpitStore((state) => state.shell);
   const providers = useCockpitStore((state) => state.providers);
@@ -1784,7 +1815,7 @@ export function NeedsYouTray({
         kind: action.kind,
         requestId,
         sourceLabel: "Root",
-        chipLabel: `${formatKindLabel(action.kind)} · Root`,
+        chipLabel: `${t(formatKindLabel(action.kind))} · ${t("Root")}`,
         childThreadId: null,
         childKeys: new Set<string>(),
         ownAction: action,
@@ -1807,7 +1838,7 @@ export function NeedsYouTray({
         kind: child.kind,
         requestId: child.id,
         sourceLabel: child.title,
-        chipLabel: `${formatKindLabel(child.kind)} · ${child.title}`,
+        chipLabel: `${t(formatKindLabel(child.kind))} · ${child.title}`,
         childThreadId: child.threadId,
         childKeys: childAliasesByThreadId.get(child.threadId) ?? new Set<string>([child.threadId]),
         ownAction: null,
@@ -1825,7 +1856,7 @@ export function NeedsYouTray({
         kind: "paused",
         requestId: pause.sourceRunId,
         sourceLabel: agent.title,
-        chipLabel: `Paused · ${agent.title}`,
+        chipLabel: `${t("Paused")} · ${agent.title}`,
         childThreadId: agent.childThreadId,
         childKeys: new Set(
           [agent.key, agent.subagentId, agent.childThreadId].filter((id) => id !== null),
@@ -1844,6 +1875,7 @@ export function NeedsYouTray({
     childItemsByKey,
     childPendingActions,
     childProvenanceByThreadId,
+    t,
     threadId,
   ]);
 
@@ -2092,7 +2124,7 @@ export function NeedsYouTray({
 
   if (totalActions === 0) return null;
 
-  const collapsedSummary = formatCollapsedSummary(trayCards);
+  const collapsedSummary = formatCollapsedSummary(trayCards, t);
 
   const selectCardAt = (nextIndex: number) => {
     const clamped = Math.max(0, Math.min(trayCards.length - 1, nextIndex));
@@ -2263,7 +2295,7 @@ export function NeedsYouTray({
     <section
       ref={trayRef}
       tabIndex={-1}
-      aria-label="Needs You action tray"
+      aria-label={t("Needs You action tray")}
       className="flex min-h-0 shrink flex-col bg-[var(--surface-canvas)] px-4 pb-2 focus:outline-none"
     >
       <div className="mx-auto flex min-h-0 w-full max-w-[var(--stream-measure)] flex-col gap-2">
@@ -2279,7 +2311,9 @@ export function NeedsYouTray({
               className="h-3.5 w-3.5 shrink-0 text-[var(--status-needs-you)]"
               aria-hidden="true"
             />
-            <span className="shrink-0 font-semibold text-[var(--status-needs-you)]">Needs You</span>
+            <span className="shrink-0 font-semibold text-[var(--status-needs-you)]">
+              {t("Needs You")}
+            </span>
             <span className="tabular-nums shrink-0 rounded-full bg-[var(--status-needs-you-surface)] px-2 py-0.5 font-mono text-2xs font-medium text-[var(--status-needs-you)]">
               {totalActions}
             </span>
@@ -2297,25 +2331,25 @@ export function NeedsYouTray({
                   <div
                     className="flex items-center gap-0.5"
                     role="group"
-                    aria-label="Pending action stepper"
+                    aria-label={t("Pending action stepper")}
                   >
                     <button
                       type="button"
                       disabled={activeIndex === 0}
                       onClick={() => selectCardAt(activeIndex - 1)}
-                      aria-label="Previous pending action"
+                      aria-label={t("Previous pending action")}
                       className="cursor-pointer rounded-[var(--radius-control)] p-1 text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
                     >
                       <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                     <span className="tabular-nums px-1 font-mono text-2xs text-[var(--ink-secondary)]">
-                      {activeIndex + 1} of {totalActions}
+                      {t("{index} of {total}", { index: activeIndex + 1, total: totalActions })}
                     </span>
                     <button
                       type="button"
                       disabled={activeIndex >= totalActions - 1}
                       onClick={() => selectCardAt(activeIndex + 1)}
-                      aria-label="Next pending action"
+                      aria-label={t("Next pending action")}
                       className="cursor-pointer rounded-[var(--radius-control)] p-1 text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
                     >
                       <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2339,7 +2373,7 @@ export function NeedsYouTray({
                   }}
                   className="cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
-                  {showAll ? "Single" : "Show all"}
+                  {showAll ? t("Single") : t("Show all")}
                 </button>
               </>
             ) : null}
@@ -2358,12 +2392,12 @@ export function NeedsYouTray({
             >
               {collapsed ? (
                 <>
-                  Expand
+                  {t("Expand")}
                   <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                 </>
               ) : (
                 <>
-                  Collapse
+                  {t("Collapse")}
                   <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                 </>
               )}
@@ -2375,7 +2409,7 @@ export function NeedsYouTray({
           <div
             className="flex shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden pb-0.5"
             role="tablist"
-            aria-label="Pending actions"
+            aria-label={t("Pending actions")}
           >
             {trayCards.map((card, index) => {
               const isSelected = card.cardId === activeCardId;
@@ -2459,7 +2493,7 @@ export function NeedsYouTray({
             {showAll && pageCount > 1 ? (
               <div
                 role="group"
-                aria-label="Pending action pages"
+                aria-label={t("Pending action pages")}
                 className="flex items-center justify-between gap-2 px-1 py-1 text-2xs text-[var(--ink-secondary)]"
               >
                 {[
@@ -2473,11 +2507,11 @@ export function NeedsYouTray({
                     onClick={() => setShowAllPageState({ page, atFocusNonce: effectiveFocusNonce })}
                     className="cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 font-medium hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
                   >
-                    {label}
+                    {t(label)}
                   </button>
                 ))}
                 <span className="tabular-nums order-first font-mono">
-                  Page {showAllPage + 1} of {pageCount}
+                  {t("Page {page} of {count}", { page: showAllPage + 1, count: pageCount })}
                 </span>
               </div>
             ) : null}

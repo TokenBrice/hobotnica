@@ -9,6 +9,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { closeContextMenu, openContextMenu } from "../../state/contextMenu.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
@@ -245,6 +246,7 @@ describe("AttentionTriageView", () => {
   afterEach(() => {
     trayMode.real = false;
     closeContextMenu();
+    act(() => void setLanguage("en"));
   });
 
   const render = (props: Parameters<typeof AttentionTriageView>[0] = {}) => {
@@ -1078,6 +1080,75 @@ describe("AttentionTriageView", () => {
         dispatchMode: { type: "start_immediately" },
       }),
     );
+  });
+
+  it("switches triage copy to Serbian while mounted without touching requests, keys or agent text", async () => {
+    const NOW = T0_MS + 30 * 60_000;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+    seedShell([ROOT, makeChildShell("hung", { title: "Seat hung", activeRunId: null })]);
+    useCockpitStore.setState({
+      dispatchCommand,
+      subagentTelemetryByKey: {
+        hung: makeTelemetryEntry({
+          key: "hung",
+          subagentId: "sub-hung",
+          owningThreadId: "thread-1",
+          childThreadId: "hung",
+          title: "Seat hung",
+          lastTurnActivityAtMs: NOW - 4 * 60_000,
+        }),
+      },
+    });
+    render();
+    press("3");
+    press("S", window, { shiftKey: true });
+    await flush();
+    const notice = () => container.querySelector(".syn-triage-notice")?.textContent;
+    expect(notice()).toBe("Seat hung has no live run to steer. Use Resume to start a new turn.");
+
+    await act(() => setLanguage("sr-Cyrl"));
+    expect(notice()).toBe(
+      "Место Seat hung нема активно извршавање за усмеравање. Употребите „Настави рад” за нови потез.",
+    );
+    expect([...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual([
+      "Све (3)",
+      "Одобрења (1)",
+      "Тајне (0)",
+      "Питања (1)",
+      "Паузирано (0)",
+      "Заглављено (1)",
+    ]);
+    expect(cards().map((card) => card.querySelector(".syn-triage-pill")?.textContent)).toEqual([
+      "ОДОБРЕЊЕ ИЗВРШАВАЊА",
+      "ПИТАЊЕ ЗА ОПЕРАТЕРА",
+      "РАВНА ЛИНИЈА",
+    ]);
+    expect(cards()[0]?.textContent).toContain("Run pnpm install");
+    expect(container.querySelector(".syn-triage-footer")?.textContent).toBe(
+      "J/K Кретање · 1-9 Скок · Esc НазадA Одобри · D Одбиј · X Изабери · ⇧S Усмери · ⇧K Заустави · ⇧R Настави рад",
+    );
+    expect(container.querySelector('[data-recovery="steer"]')?.textContent).toBe(
+      "SУсмери „status?”",
+    );
+
+    press("R", window, { shiftKey: true });
+    await flush();
+    expect(dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        threadId: "hung",
+        text: "Continue the task from where you stopped.",
+      }),
+    );
+    expect(notice()).toBe("Рад места Seat hung је настављен.");
+
+    press("1");
+    expect(container.querySelector('[data-triage-metric="scope"]')?.textContent).toContain("Опсег");
+
+    await act(() => setLanguage("en"));
+    expect(container.querySelector('[role="tab"]')?.textContent).toBe("All (3)");
+    expect(container.querySelector('[data-triage-metric="scope"]')?.textContent).toContain("Scope");
   });
 
   it("renders the inbox zero state when nothing is pending", () => {

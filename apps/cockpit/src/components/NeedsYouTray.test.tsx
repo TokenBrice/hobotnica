@@ -12,8 +12,9 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { CockpitRpcError } from "../wire/rpcClient.ts";
@@ -1089,6 +1090,7 @@ describe("NeedsYouTray hazard strike deck", () => {
   let root: Root;
 
   useCockpitTestRoot((view) => ({ container, root } = view));
+  afterEach(() => act(() => void setLanguage("en")));
 
   function renderStrike(projection: WireOrchestrationV2ThreadProjection, withShell = true) {
     useCockpitStore.setState({
@@ -1212,6 +1214,65 @@ describe("NeedsYouTray hazard strike deck", () => {
     );
   });
 
+  it("switches strike copy to Serbian while mounted and keeps provider options, prompts and decisions", async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+    useCockpitStore.setState({ dispatchCommand });
+    renderStrike(
+      makeStrikeApproval("command", {
+        pushHooks: { branch: "main", files: ["a.ts", "b.ts"], commands: [] },
+      }),
+    );
+    const strike = () => container.querySelector<HTMLElement>(".hud-strike-card")!;
+    const actions = () =>
+      [...strike().querySelectorAll<HTMLButtonElement>(".hud-strike-actions button")].map(
+        (button) => [button.textContent, button.dataset.variant],
+      );
+
+    await act(() => setLanguage("sr-Cyrl"));
+    expect(
+      container.querySelector('[aria-label="Радње које чекају на вас"]')?.textContent,
+    ).toContain("Чека на вас");
+    expect(strike().querySelector("[data-strike-head]")?.textContent).toBe(
+      "▲ ОДОБРЕЊЕ // КОМАНДАcommand",
+    );
+    expect(
+      [...strike().querySelectorAll('[aria-label="Ескалирани захтев"] [data-stamp]')].map(
+        (stamp) => [stamp.getAttribute("data-stamp"), stamp.textContent],
+      ),
+    ).toEqual([["push-hook", "▲ PUSH ХУК"]]);
+    expect(strike().textContent).toContain("Run the gate");
+    expect(strike().querySelector("pre")?.textContent).toBe("vp test run");
+    expect(strike().textContent).toContain("2 фајла");
+    expect(actions()).toEqual([
+      ["Одобри", "approve"],
+      ["Одобри за сесију", "session"],
+      ["Одбиј", "deny"],
+    ]);
+    await act(async () => findButton(strike(), "Одбиј")!.click());
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: "req-strike", decision: "decline" }),
+    );
+
+    act(() => root.render(<></>));
+    renderStrike(
+      makeStrikeApproval("command", {
+        options: [
+          { decision: "accept", label: "Allow once" },
+          { decision: "decline", label: "Reject" },
+        ],
+      }),
+    );
+    expect(actions()).toEqual([
+      ["Allow once", "approve"],
+      ["Reject", "deny"],
+    ]);
+
+    await act(() => setLanguage("en"));
+    expect(strike().querySelector("[data-strike-head]")?.textContent).toBe(
+      "▲ APPROVAL // COMMANDcommand",
+    );
+  });
+
   it("gives questions and secrets their own strike headers", () => {
     const question = makeQuestionProjection([
       { id: "q", header: "Rollout", question: "Which ring?", options: [] },
@@ -1253,6 +1314,7 @@ describe("paused delegated tasks", () => {
     hidePortraits: true,
     restoreWindowWidth: true,
   });
+  afterEach(() => act(() => void setLanguage("en")));
   const originalStoreState = useCockpitStore.getState();
 
   function seedPaused(pauses: Readonly<Record<string, WireDelegatedTaskPause>>, extra = {}) {
@@ -1487,8 +1549,15 @@ describe("paused delegated tasks", () => {
     expect(card.textContent).toContain("Seat p1");
     expect(card.textContent).toContain("Turn limit reached");
     expect(card.textContent).toContain("Audited 4 of 6 handlers");
-    const continueButton = findButton(card, "Continue")!;
-    expect(continueButton.disabled).toBe(false);
+    expect(findButton(card, "Continue")?.disabled).toBe(false);
+
+    await act(() => setLanguage("sr-Cyrl"));
+    expect(card.querySelector("[data-strike-head]")?.textContent).toBe(
+      "▲ ПАУЗИРАНО // ОГРАНИЧЕЊЕ МЕСТА",
+    );
+    expect(card.textContent).toContain("Audited 4 of 6 handlers");
+    const continueButton = findButton(card, "Настави")!;
+    expect(continueButton.title).toMatch(/^Настави у првобитној сесији \(преостало: \d+\)$/u);
     await act(async () => {
       continueButton.click();
       await Promise.resolve();
