@@ -218,6 +218,20 @@ interface SeatResultEntry {
 interface InlineApproval {
   readonly threadId: string;
   readonly requestId: string;
+  readonly payloadKey: string;
+}
+
+interface ApprovalAnchor {
+  readonly intentId: number;
+  readonly entryId: string | null;
+  readonly payloadKey: string | null;
+  readonly stale: boolean;
+}
+
+interface PressedApprovalTarget {
+  readonly entryId: string;
+  readonly payloadKey: string;
+  readonly approve: boolean;
 }
 
 interface ApprovalResultEntry {
@@ -564,7 +578,30 @@ function resolveInlineApproval(
   if (warned) return null;
   const decisions = new Set(options.map((option) => option.decision));
   if (!decisions.has("accept") || !decisions.has("decline")) return null;
-  return { threadId: row.thread.id, requestId: action.id };
+  const payloadKey = JSON.stringify([
+    row.key,
+    row.destination,
+    row.label,
+    action.summary,
+    action.createdAt,
+    request.id,
+    request.kind,
+    request.createdAt,
+    request.nodeId,
+    request.providerTurnId,
+    request.nativeRequestRef,
+    request.responseCapability.providerSessionId,
+    item.id,
+    item.runId,
+    item.requestKind,
+    item.title,
+    item.reason ?? null,
+    item.prompt ?? null,
+    item.appName ?? null,
+    item.deferredWork ?? null,
+    options.map((option) => [option.decision, "label" in option ? option.label : ""]),
+  ]);
+  return { threadId: row.thread.id, requestId: action.id, payloadKey };
 }
 
 function inspectSeatAndClose(seat: InspectableSeat, close: () => void): void {
@@ -692,6 +729,44 @@ function approvalRowIdFrom(node: EventTarget | null): string | null {
     : null;
 }
 
+/**
+ * Anchors !ap highlighting to the reviewed request and inline payload so external insertions
+ * keep focus on the same request and external removals or payload drift suppress chords until
+ * deliberate navigation or a fresh filter entry.
+ */
+function resolveApprovalAnchor(
+  anchor: ApprovalAnchor | null,
+  intentId: number,
+  entries: ReadonlyArray<ApprovalResultEntry>,
+): ApprovalAnchor {
+  if (anchor === null || anchor.intentId !== intentId) {
+    const first = entries[0];
+    return {
+      intentId,
+      entryId: first?.id ?? null,
+      payloadKey: first?.inline?.payloadKey ?? null,
+      stale: first === undefined,
+    };
+  }
+  if (anchor.entryId === null) {
+    return anchor;
+  }
+  const matched = entries.find((entry) => entry.id === anchor.entryId);
+  if (matched === undefined) {
+    return { intentId, entryId: null, payloadKey: null, stale: true };
+  }
+  if (matched.inline !== null) {
+    if (anchor.stale || matched.inline.payloadKey !== anchor.payloadKey) {
+      return { intentId, entryId: null, payloadKey: null, stale: true };
+    }
+    return anchor;
+  }
+  if (anchor.payloadKey !== null) {
+    return { intentId, entryId: matched.id, payloadKey: null, stale: true };
+  }
+  return anchor;
+}
+
 /** Inline decisions act only when focus is in the search input or agrees with the highlighted row. */
 function approvalShortcutTargetMatches(
   event: KeyboardEvent<HTMLDivElement>,
@@ -777,6 +852,8 @@ export function CommandPalette({
   const paletteOpen = useCockpitStore((state) => state.commandPaletteOpen);
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [filterIntentId, setFilterIntentId] = useState(0);
+  const [approvalAnchor, setApprovalAnchor] = useState<ApprovalAnchor | null>(null);
   const [nowMs, setNowMs] = useState(Date.now);
   const [respondingKeys, setRespondingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [armedStop, setArmedStop] = useState<StopWaveBinding | null>(null);
@@ -793,6 +870,7 @@ export function CommandPalette({
   const listboxId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const pressedApprovalRef = useRef<PressedApprovalTarget | null>(null);
 
   useRestoreFocus(true, inputRef);
 
@@ -1977,22 +2055,59 @@ export function CommandPalette({
 
   const allEntries = useMemo(() => sections.flatMap((section) => section.entries), [sections]);
 
+  const effectiveApprovalAnchor =
+    mode === "approvals"
+      ? resolveApprovalAnchor(approvalAnchor, filterIntentId, approvalEntries)
+      : null;
+  if (effectiveApprovalAnchor !== approvalAnchor) {
+    setApprovalAnchor(effectiveApprovalAnchor);
+  }
+
   const firstEnabledIndex = useMemo(() => findFirstEnabledIndex(allEntries), [allEntries]);
 
-  const clampedIndex = useMemo(() => {
-    if (allEntries.length === 0) return 0;
+  const activeIndex = useMemo<number | null>(() => {
+    if (allEntries.length === 0) return null;
+    if (mode === "approvals") {
+      const entryId = effectiveApprovalAnchor?.entryId ?? null;
+      if (entryId === null) return null;
+      const index = approvalEntries.findIndex((entry) => entry.id === entryId);
+      return index === -1 ? null : index;
+    }
     const bounded = Math.min(selectedIndex, allEntries.length - 1);
     if (!isEntryDisabled(allEntries[bounded]!)) {
       return bounded;
     }
     return firstEnabledIndex;
-  }, [allEntries, firstEnabledIndex, selectedIndex]);
+  }, [
+    allEntries,
+    approvalEntries,
+    effectiveApprovalAnchor,
+    firstEnabledIndex,
+    mode,
+    selectedIndex,
+  ]);
+
+  const highlighted = activeIndex === null ? undefined : allEntries[activeIndex];
+  const canDecideHighlightedApproval =
+    mode === "approvals" &&
+    highlighted?.kind === "approval" &&
+    highlighted.inline !== null &&
+    effectiveApprovalAnchor !== null &&
+    !effectiveApprovalAnchor.stale &&
+    effectiveApprovalAnchor.entryId === highlighted.id &&
+    effectiveApprovalAnchor.payloadKey === highlighted.inline.payloadKey;
+  const approvalQueueChanged =
+    mode === "approvals" &&
+    approvalEntries.length > 0 &&
+    activeIndex === null &&
+    effectiveApprovalAnchor?.stale === true;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps keyboard-highlighted palette option scrolled into view inside overflow listbox
   useEffect(() => {
-    const activeEl = globalThis.document?.getElementById(`${listboxId}-${clampedIndex}`);
+    if (activeIndex === null) return;
+    const activeEl = globalThis.document?.getElementById(`${listboxId}-${activeIndex}`);
     activeEl?.scrollIntoView?.({ block: "nearest" });
-  }, [clampedIndex, listboxId]);
+  }, [activeIndex, listboxId]);
 
   const armedEntry =
     armedStop === null
@@ -2022,14 +2137,17 @@ export function CommandPalette({
   const respondInline = (entry: ApprovalResultEntry, approve: boolean) => {
     if (entry.inline === null || respondingKeys.has(entry.id)) return;
     const store = useCockpitStore.getState();
-    const verified = resolveInlineApproval(entry.row, [
+    const liveRow = deriveAttentionInbox(store.shell).find((row) => row.key === entry.row.key);
+    if (liveRow === undefined) return;
+    const verified = resolveInlineApproval(liveRow, [
       store.activeThread.projection,
       store.inspectedChild.activeThread.projection,
     ]);
     if (
       verified === null ||
       verified.threadId !== entry.inline.threadId ||
-      verified.requestId !== entry.inline.requestId
+      verified.requestId !== entry.inline.requestId ||
+      verified.payloadKey !== entry.inline.payloadKey
     ) {
       return;
     }
@@ -2061,9 +2179,65 @@ export function CommandPalette({
       );
   };
 
+  const anchorApprovalEntry = (entry: ApprovalResultEntry) => {
+    setApprovalAnchor({
+      intentId: filterIntentId,
+      entryId: entry.id,
+      payloadKey: entry.inline?.payloadKey ?? null,
+      stale: false,
+    });
+  };
+
+  const selectEntryAt = (flatIndex: number, entry: PaletteEntry) => {
+    setSelectedIndex(flatIndex);
+    if (mode === "approvals" && entry.kind === "approval") {
+      anchorApprovalEntry(entry);
+    }
+  };
+
+  const markApprovalPress = (entry: ApprovalResultEntry, approve: boolean) => {
+    if (entry.inline === null) return;
+    pressedApprovalRef.current = {
+      entryId: entry.id,
+      payloadKey: entry.inline.payloadKey,
+      approve,
+    };
+  };
+
+  const handleApprovalControlFocus = (
+    flatIndex: number,
+    entry: ApprovalResultEntry,
+    approve?: boolean,
+  ) => {
+    if (
+      pressedApprovalRef.current !== null &&
+      (pressedApprovalRef.current.entryId !== entry.id ||
+        pressedApprovalRef.current.approve !== approve)
+    ) {
+      pressedApprovalRef.current = null;
+    }
+    selectEntryAt(flatIndex, entry);
+  };
+
+  const handleApprovalButtonClick = (entry: ApprovalResultEntry, approve: boolean) => {
+    const pressed = pressedApprovalRef.current;
+    pressedApprovalRef.current = null;
+    if (
+      pressed !== null &&
+      (pressed.entryId !== entry.id ||
+        pressed.payloadKey !== entry.inline?.payloadKey ||
+        pressed.approve !== approve)
+    ) {
+      return;
+    }
+    respondInline(entry, approve);
+  };
+
   const changeQuery = (nextValue: string) => {
+    pressedApprovalRef.current = null;
     setQuery(nextValue);
     setSelectedIndex(0);
+    setFilterIntentId((n) => n + 1);
     setArmedStop(null);
     setRosterLaunch((current) => (current?.status === "failed" ? null : current));
   };
@@ -2080,7 +2254,32 @@ export function CommandPalette({
 
   const moveSelection = (delta: 1 | -1) => {
     if (allEntries.length === 0) return;
+    pressedApprovalRef.current = null;
     setArmedStop(null);
+    if (mode === "approvals") {
+      setApprovalAnchor((current) => {
+        const resolved = resolveApprovalAnchor(current, filterIntentId, approvalEntries);
+        const currentIdx =
+          resolved.entryId === null
+            ? -1
+            : approvalEntries.findIndex((entry) => entry.id === resolved.entryId);
+        const nextIndex =
+          currentIdx === -1
+            ? delta === 1
+              ? 0
+              : approvalEntries.length - 1
+            : (currentIdx + delta + approvalEntries.length) % approvalEntries.length;
+        const nextEntry = approvalEntries[nextIndex];
+        if (!nextEntry) return resolved;
+        return {
+          intentId: filterIntentId,
+          entryId: nextEntry.id,
+          payloadKey: nextEntry.inline?.payloadKey ?? null,
+          stale: false,
+        };
+      });
+      return;
+    }
     setSelectedIndex((prev) => {
       const bounded = Math.min(prev, allEntries.length - 1);
       const start = isEntryDisabled(allEntries[bounded]!) ? firstEnabledIndex : bounded;
@@ -2132,18 +2331,27 @@ export function CommandPalette({
     }
     const approve = command === "approve";
     if (approve || command === "deny") {
-      const entry = allEntries[clampedIndex];
+      const entry = highlighted;
       const active = globalThis.document?.activeElement ?? null;
       const hasFocusedApprovalControl =
         approvalRowIdFrom(event.target) !== null ||
         (active instanceof Element &&
           dialogRef.current?.contains(active) === true &&
           approvalRowIdFrom(active) !== null);
-      if ((entry?.kind === "approval" && entry.inline !== null) || hasFocusedApprovalControl) {
+      const hasInlineApproval =
+        mode === "approvals" &&
+        (effectiveApprovalAnchor?.stale === true ||
+          approvalEntries.some((candidate) => candidate.inline !== null));
+      if (
+        (entry?.kind === "approval" && entry.inline !== null) ||
+        hasFocusedApprovalControl ||
+        hasInlineApproval
+      ) {
         event.preventDefault();
         event.stopPropagation();
         if (
           !event.repeat &&
+          canDecideHighlightedApproval &&
           entry?.kind === "approval" &&
           entry.inline !== null &&
           approvalShortcutTargetMatches(event, entry.id, inputRef.current, dialogRef.current)
@@ -2179,7 +2387,7 @@ export function CommandPalette({
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      const entry = allEntries[clampedIndex];
+      const entry = highlighted;
       if (event.repeat) return;
       if (event.altKey !== event.ctrlKey && !event.metaKey && !event.shiftKey && hasAltRun(entry)) {
         entry.altRun();
@@ -2200,7 +2408,7 @@ export function CommandPalette({
   );
 
   const renderActionRow = (action: QuickActionEntry, flatIndex: number) => {
-    const isActive = flatIndex === clampedIndex && !action.disabled;
+    const isActive = flatIndex === activeIndex && !action.disabled;
     return (
       <button
         key={action.id}
@@ -2243,7 +2451,7 @@ export function CommandPalette({
   };
 
   const renderThreadRow = (entry: ThreadResultEntry, flatIndex: number) => {
-    const isActive = flatIndex === clampedIndex;
+    const isActive = flatIndex === activeIndex;
     const isCurrent = entry.threadId === activeThreadId;
     const badgeClass = isActive
       ? "bg-[var(--surface-kbd)] text-[var(--ink-secondary)]"
@@ -2330,13 +2538,13 @@ export function CommandPalette({
   };
 
   const operatorOptionProps = (entry: OperatorEntry, flatIndex: number) => {
-    const isActive = flatIndex === clampedIndex;
+    const isActive = flatIndex === activeIndex;
     return {
       id: `${listboxId}-${flatIndex}`,
       role: "option",
       "aria-selected": isActive,
       "data-palette-kind": entry.kind,
-      onMouseEnter: () => setSelectedIndex(flatIndex),
+      onMouseEnter: () => selectEntryAt(flatIndex, entry),
       onClick: () => executeEntry(entry),
       className: `${ROW_BASE_CLASS} ${isActive ? ROW_ACTIVE_CLASS : ROW_IDLE_CLASS}`,
     } as const;
@@ -2399,7 +2607,7 @@ export function CommandPalette({
           type="button"
           tabIndex={-1}
           {...props}
-          onFocus={() => setSelectedIndex(flatIndex)}
+          onFocus={() => handleApprovalControlFocus(flatIndex, entry)}
           className={`${props.className} ghost-cmd-hazard`}
           data-tone={entry.critical ? "critical" : undefined}
           aria-keyshortcuts={
@@ -2424,7 +2632,7 @@ export function CommandPalette({
           </span>
         </button>
         {inline === null ? null : (
-          <span className="ghost-cmd-approval-acts">
+          <span key={inline.payloadKey} className="ghost-cmd-approval-acts">
             <button
               type="button"
               className="ghost-cmd-act"
@@ -2432,10 +2640,11 @@ export function CommandPalette({
               disabled={busy}
               aria-label={t("Approve {label}", { label: entry.label })}
               aria-keyshortcuts="Control+Shift+A Alt+Y"
-              onMouseEnter={() => setSelectedIndex(flatIndex)}
-              onFocus={() => setSelectedIndex(flatIndex)}
+              onMouseEnter={() => selectEntryAt(flatIndex, entry)}
+              onMouseDown={() => markApprovalPress(entry, true)}
+              onFocus={() => handleApprovalControlFocus(flatIndex, entry, true)}
               onKeyDown={stopKeys}
-              onClick={() => respondInline(entry, true)}
+              onClick={() => handleApprovalButtonClick(entry, true)}
             >
               <kbd className="ghost-cmd-act-key">[ {SHORTCUT.approve} ]</kbd> {t("Approve")}
             </button>
@@ -2446,10 +2655,11 @@ export function CommandPalette({
               disabled={busy}
               aria-label={t("Deny {label}", { label: entry.label })}
               aria-keyshortcuts="Control+Shift+D Alt+D"
-              onMouseEnter={() => setSelectedIndex(flatIndex)}
-              onFocus={() => setSelectedIndex(flatIndex)}
+              onMouseEnter={() => selectEntryAt(flatIndex, entry)}
+              onMouseDown={() => markApprovalPress(entry, false)}
+              onFocus={() => handleApprovalControlFocus(flatIndex, entry, false)}
               onKeyDown={stopKeys}
-              onClick={() => respondInline(entry, false)}
+              onClick={() => handleApprovalButtonClick(entry, false)}
             >
               <kbd className="ghost-cmd-act-key">[ {SHORTCUT.deny} ]</kbd> {t("Deny")}
             </button>
@@ -2599,7 +2809,6 @@ export function CommandPalette({
     }
   };
 
-  const highlighted = allEntries[clampedIndex];
   const modeStamp =
     mode === "default" ? { ...MODE_STAMPS.default, label: t("READY") } : MODE_STAMPS[mode];
 
@@ -2641,7 +2850,9 @@ export function CommandPalette({
             aria-controls={listboxId}
             aria-autocomplete="list"
             aria-activedescendant={
-              allEntries.length > 0 ? `${listboxId}-${clampedIndex}` : undefined
+              activeIndex !== null && allEntries.length > 0
+                ? `${listboxId}-${activeIndex}`
+                : undefined
             }
             className="min-w-0 flex-1 bg-transparent text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
@@ -2672,6 +2883,18 @@ export function CommandPalette({
             </button>
           ))}
         </div>
+
+        {approvalQueueChanged ? (
+          <div role="status" className="ghost-cmd-notice">
+            <AlertTriangle
+              className="h-3.5 w-3.5 shrink-0 text-[var(--status-needs-you)]"
+              aria-hidden="true"
+            />
+            <span className="ghost-cmd-notice-copy">
+              {t("Approval list changed. Navigate to select a request before deciding.")}
+            </span>
+          </div>
+        ) : null}
 
         {armedEntry ? (
           <div role="alert" className="ghost-cmd-notice" data-tone="critical">
@@ -2798,7 +3021,7 @@ export function CommandPalette({
               <kbd className="cockpit-kbd">Enter</kbd>
               <span>{t("Run")}</span>
             </span>
-            {highlighted?.kind === "approval" && highlighted.inline !== null ? (
+            {canDecideHighlightedApproval ? (
               <span className="inline-flex items-center gap-1">
                 <kbd className="cockpit-kbd">{SHORTCUT.approve}</kbd>
                 <kbd className="cockpit-kbd">{SHORTCUT.deny}</kbd>

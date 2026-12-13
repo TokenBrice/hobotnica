@@ -1651,6 +1651,373 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(spies.dispatchCommand).toHaveBeenCalledTimes(6);
   });
 
+  it("!ap anchors inline highlight across insertion above and suppresses chords on external removal or payload drift until deliberate navigation", async () => {
+    const spies = operatorSpies();
+    const CHILD_ID = "thread-child";
+    const T_EARLY = "2026-11-27T09:59:00.000Z";
+    const makeLiveRequest = (
+      id: string,
+      createdAt: string,
+      kind: "command" | "file-change",
+    ): WireOrchestrationV2RuntimeRequest => ({
+      kind,
+      id,
+      createdAt,
+      status: "pending",
+      nodeId: `node-${id}`,
+      providerTurnId: null,
+      nativeRequestRef: null,
+      responseCapability: { type: "live", providerSessionId: `session-${id}` },
+      resolvedAt: null,
+    });
+    const makeApprovalItem = (
+      threadId: string,
+      requestId: string,
+      title: string,
+      requestKind: "command" | "file-change",
+    ): WireOrchestrationV2ApprovalRequestTurnItem => ({
+      type: "approval_request",
+      id: `item-${requestId}`,
+      runId: null,
+      status: "waiting",
+      startedAt: FIXTURE_T0,
+      updatedAt: FIXTURE_T0,
+      threadId,
+      title,
+      requestId,
+      nodeId: `node-${requestId}`,
+      providerTurnId: null,
+      providerThreadId: null,
+      completedAt: null,
+      ordinal: 1,
+      nativeItemRef: null,
+      parentItemId: null,
+      requestKind,
+      options: [
+        { decision: "accept", label: "Approve" },
+        { decision: "decline", label: "Deny" },
+      ],
+    });
+    const reqX = makeLiveRequest("req-x", T_EARLY, "command");
+    const reqA = makeLiveRequest("req-a", FIXTURE_T0, "command");
+    const reqB = makeLiveRequest("req-b", T1, "file-change");
+    const itemX = makeApprovalItem(THREAD_ID, "req-x", "Deploy prod build", "command");
+    const itemA = makeApprovalItem(THREAD_ID, "req-a", "Run unit tests", "command");
+    const itemB = makeApprovalItem(CHILD_ID, "req-b", "Edit auth config", "file-change");
+
+    const setQueue = (
+      mainActions: ReadonlyArray<{
+        readonly id: string;
+        readonly summary: string;
+        readonly createdAt: string;
+        readonly kind: "command" | "file-change";
+      }>,
+      childActions: ReadonlyArray<{
+        readonly id: string;
+        readonly summary: string;
+        readonly createdAt: string;
+        readonly kind: "command" | "file-change";
+      }>,
+      mainRequests: ReadonlyArray<WireOrchestrationV2RuntimeRequest>,
+      mainItems: ReadonlyArray<WireOrchestrationV2ApprovalRequestTurnItem>,
+      childRequests: ReadonlyArray<WireOrchestrationV2RuntimeRequest>,
+      childItems: ReadonlyArray<WireOrchestrationV2ApprovalRequestTurnItem>,
+    ) => {
+      const firstMain = mainActions[0];
+      const firstChild = childActions[0];
+      const current = useCockpitStore.getState();
+      useCockpitStore.setState({
+        shell: {
+          ...current.shell,
+          threadsById: {
+            [THREAD_ID]: makeThreadShell(THREAD_ID, {
+              title: "Ops mission",
+              pendingOperatorActionCount: mainActions.length,
+              pendingOperatorActions: mainActions.map((a) => ({
+                kind: "approval",
+                id: a.id,
+                summary: a.summary,
+                createdAt: a.createdAt,
+              })),
+              pendingRuntimeRequest: firstMain
+                ? { kind: firstMain.kind, id: firstMain.id, createdAt: firstMain.createdAt }
+                : null,
+            }),
+            [CHILD_ID]: makeThreadShell(CHILD_ID, {
+              title: "Auth worker",
+              pendingOperatorActionCount: childActions.length,
+              pendingOperatorActions: childActions.map((a) => ({
+                kind: "approval",
+                id: a.id,
+                summary: a.summary,
+                createdAt: a.createdAt,
+              })),
+              pendingRuntimeRequest: firstChild
+                ? { kind: firstChild.kind, id: firstChild.id, createdAt: firstChild.createdAt }
+                : null,
+            }),
+          },
+        },
+        activeThread: {
+          ...current.activeThread,
+          projection: makeProjection(THREAD_ID, {
+            runtimeRequests: mainRequests,
+            turnItems: mainItems,
+          }),
+        },
+        inspectedChild: {
+          ...current.inspectedChild,
+          activeThread: {
+            ...current.inspectedChild.activeThread,
+            projection: makeProjection(CHILD_ID, {
+              runtimeRequests: childRequests,
+              turnItems: childItems,
+            }),
+          },
+        },
+      });
+    };
+
+    seed({
+      threads: [
+        makeThreadShell(THREAD_ID, {
+          title: "Ops mission",
+          pendingOperatorActionCount: 1,
+          pendingOperatorActions: [
+            { kind: "approval", id: "req-a", summary: "Run unit tests", createdAt: FIXTURE_T0 },
+          ],
+          pendingRuntimeRequest: { kind: "command", id: "req-a", createdAt: FIXTURE_T0 },
+        }),
+        makeThreadShell(CHILD_ID, {
+          title: "Auth worker",
+          pendingOperatorActionCount: 1,
+          pendingOperatorActions: [
+            { kind: "approval", id: "req-b", summary: "Edit auth config", createdAt: T1 },
+          ],
+          pendingRuntimeRequest: { kind: "file-change", id: "req-b", createdAt: T1 },
+        }),
+      ],
+      projection: makeProjection(THREAD_ID, { runtimeRequests: [reqA], turnItems: [itemA] }),
+      inspectedProjection: makeProjection(CHILD_ID, {
+        runtimeRequests: [reqB],
+        turnItems: [itemB],
+      }),
+    });
+    mount();
+
+    type("!ap");
+    expect(document.activeElement).toBe(input());
+    expect(options().map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Run unit tests"),
+      expect.stringContaining("Edit auth config"),
+    ]);
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
+
+    // 1. External insertion ABOVE the highlighted index keeps highlight anchored to req-a (now index 1).
+    act(() => {
+      setQueue(
+        [
+          { id: "req-x", summary: "Deploy prod build", createdAt: T_EARLY, kind: "command" },
+          { id: "req-a", summary: "Run unit tests", createdAt: FIXTURE_T0, kind: "command" },
+        ],
+        [{ id: "req-b", summary: "Edit auth config", createdAt: T1, kind: "file-change" }],
+        [reqX, reqA],
+        [itemX, itemA],
+        [reqB],
+        [itemB],
+      );
+    });
+    expect(options()).toHaveLength(3);
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("false");
+    expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(input().getAttribute("aria-activedescendant")).toBe(options()[1]?.id);
+
+    // Decision chord still answers the originally reviewed req-a, never the newly inserted req-x.
+    press("A", { ctrlKey: true, shiftKey: true, code: "KeyA" });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(1);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: THREAD_ID, requestId: "req-a", decision: "accept" }),
+    );
+
+    // Deliberate ArrowUp moves from anchored index 1 (req-a) to index 0 (req-x), arming req-x.
+    press("ArrowUp");
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(input().getAttribute("aria-activedescendant")).toBe(options()[0]?.id);
+    press("D", { ctrlKey: true, shiftKey: true, code: "KeyD" });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(2);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: THREAD_ID, requestId: "req-x", decision: "decline" }),
+    );
+
+    // 2. External removal AT the highlighted index (req-x and req-a resolve, leaving successor req-b).
+    act(() => {
+      setQueue(
+        [],
+        [{ id: "req-b", summary: "Edit auth config", createdAt: T1, kind: "file-change" }],
+        [],
+        [],
+        [reqB],
+        [itemB],
+      );
+    });
+    expect(options()).toHaveLength(1);
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("false");
+    expect(input().getAttribute("aria-activedescendant")).toBeNull();
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      "Approval list changed",
+    );
+
+    // All decision chords (Latin & Cyrillic) are suppressed until deliberate navigation.
+    for (const [key, init] of [
+      ["A", { ctrlKey: true, shiftKey: true, code: "KeyA" }],
+      ["а", { ctrlKey: true, shiftKey: true, code: "KeyA" }],
+      ["D", { ctrlKey: true, shiftKey: true, code: "KeyD" }],
+      ["д", { ctrlKey: true, shiftKey: true, code: "KeyD" }],
+      ["y", { altKey: true, code: "KeyY" }],
+      ["з", { altKey: true, code: "KeyY" }],
+      ["d", { altKey: true, code: "KeyD" }],
+      ["д", { altKey: true, code: "KeyD" }],
+    ] as const) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+      act(() => {
+        input().dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(true);
+    }
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(2);
+
+    // Alt+A (Latin & Cyrillic) still routes to Triage without dispatching any decision.
+    press("a", { altKey: true, code: "KeyA" });
+    press("а", { altKey: true, code: "KeyA" });
+    expect(spies.setActiveLens).toHaveBeenCalledTimes(2);
+    expect(spies.setActiveLens).toHaveBeenLastCalledWith("triage");
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(2);
+
+    // Deliberate ArrowDown selects the successor req-b and re-arms decision chords.
+    press("ArrowDown");
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(input().getAttribute("aria-activedescendant")).toBe(options()[0]?.id);
+    press("A", { ctrlKey: true, shiftKey: true, code: "KeyA" });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(3);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: CHILD_ID, requestId: "req-b", decision: "accept" }),
+    );
+
+    // 3. In-place payload drift on req-b suppresses keyboard chords until deliberate reselection or typed filter.
+    const itemBDrifted = makeApprovalItem(CHILD_ID, "req-b", "Drop auth tables", "file-change");
+    act(() => {
+      setQueue(
+        [],
+        [{ id: "req-b", summary: "Drop auth tables", createdAt: T1, kind: "file-change" }],
+        [],
+        [],
+        [reqB],
+        [itemBDrifted],
+      );
+    });
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("false");
+    press("A", { ctrlKey: true, shiftKey: true, code: "KeyA" });
+    press("D", { ctrlKey: true, shiftKey: true, code: "KeyD" });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(3);
+
+    // Typed filter entry counts as deliberate selection of the newly filtered payload.
+    type("!ap drop");
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
+    press("D", { ctrlKey: true, shiftKey: true, code: "KeyD" });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(4);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: CHILD_ID, requestId: "req-b", decision: "decline" }),
+    );
+
+    // 4. Pointer live-check: mousedown on one payload followed by click after replacement refuses,
+    // and a stale click after synchronous shell removal never dispatches.
+    type("!ap");
+    const approveBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Approve Drop auth tables"]',
+    )!;
+    expect(approveBtn).not.toBeNull();
+    act(() => {
+      approveBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    const itemBThird = makeApprovalItem(CHILD_ID, "req-b", "Rewrite prod keys", "file-change");
+    act(() => {
+      setQueue(
+        [],
+        [{ id: "req-b", summary: "Rewrite prod keys", createdAt: T1, kind: "file-change" }],
+        [],
+        [],
+        [reqB],
+        [itemBThird],
+      );
+    });
+    const nextApproveBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Approve Rewrite prod keys"]',
+    )!;
+    expect(nextApproveBtn).not.toBeNull();
+    // Payload drift remounts inline controls and refuses a click paired with the stale mousedown.
+    expect(nextApproveBtn).not.toBe(approveBtn);
+    act(() => {
+      nextApproveBtn.click();
+    });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(4);
+
+    // Deliberate pointer hover after external change re-anchors the row so keyboard chords resume.
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("false");
+    act(() => {
+      options()[0]!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
+    press("A", { ctrlKey: true, shiftKey: true, code: "KeyA" });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(5);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: CHILD_ID, requestId: "req-b", decision: "accept" }),
+    );
+
+    // Stale closure click when shell removed req-b before React re-rendered must fail live check.
+    act(() => {
+      setQueue([], [], [], [], [reqB], [itemBThird]);
+      nextApproveBtn.click();
+    });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(5);
+
+    // 5. External arrival into an empty !ap queue stays unhighlighted and localizes the status notice in Serbian.
+    await act(async () => setLanguage("sr-Cyrl"));
+    try {
+      type("!ap");
+      expect(options()).toHaveLength(0);
+      act(() => {
+        setQueue(
+          [],
+          [{ id: "req-b", summary: "Rewrite prod keys", createdAt: T1, kind: "file-change" }],
+          [],
+          [],
+          [reqB],
+          [itemBThird],
+        );
+      });
+      expect(options()).toHaveLength(1);
+      expect(options()[0]?.getAttribute("aria-selected")).toBe("false");
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        "Листа одобрења се променила. Изаберите захтев пре одлуке.",
+      );
+      expect(options()[0]?.textContent).toContain("Rewrite prod keys");
+      press("а", { ctrlKey: true, shiftKey: true, code: "KeyA" });
+      await flush();
+      expect(spies.dispatchCommand).toHaveBeenCalledTimes(5);
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
+  });
+
   it(">roster keeps the palette, prompt, and an inline error when the launch is rejected", async () => {
     const spies = operatorSpies();
     let rejectLaunch: (error: Error) => void = () => undefined;
