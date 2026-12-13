@@ -1,6 +1,6 @@
 /* Orbital instrument (lazy, Constellation only): canvas material, SVG trace, semantic marks. */
 
-/* Tokens and state tones serve the plot, index and inspector, and never leave the Constellation. */
+/* Tokens and state tones serve the plot and inspector, and never leave the Constellation. */
 :where(.syn-const-root, .syn-orbit-instrument) {
   --orbit-cyan: var(--syn-cyan);
   --orbit-violet: color-mix(in oklab, var(--accent-brand) 78%, var(--ink-primary));
@@ -38,30 +38,18 @@
 }
 
 .syn-orbit-instrument {
-  display: grid;
+  display: flex;
   flex: 1 1 auto;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
 }
 
-.syn-orbit-instrument[data-index="shown"] {
-  grid-template-columns: 260px minmax(0, 1fr);
-}
-
-.syn-orbit-index-rail {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
 .syn-orbit-stage {
   position: relative;
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: center;
   min-width: 0;
@@ -97,13 +85,11 @@
   overflow: visible;
 }
 
-.syn-orbit-svg path,
-.syn-orbit-svg polygon,
-.syn-orbit-svg circle {
+.syn-orbit-svg :is(path, polygon, polyline, circle, ellipse, rect) {
   vector-effect: non-scaling-stroke;
 }
 
-/* Flat SVG tier: functional geometry when canvas, acceleration or detail is unavailable. */
+/* SVG tier: the same geometry when canvas, acceleration or detail is unavailable. */
 .syn-orbit-ring {
   fill: none;
   stroke: color-mix(in oklab, var(--orbit-cyan) 32%, transparent);
@@ -161,6 +147,88 @@
   fill: none;
   stroke: var(--orbit-amber);
   stroke-width: 1.5;
+}
+
+/* Crest glyph: the favicon octopus on its disc, flat fills in the canvas crest's voices. */
+.syn-orbit-crest-glyph {
+  --orbit-signal: var(--orbit-cyan);
+  --orbit-glyph: var(--orbit-violet);
+}
+
+.syn-orbit-crest-glyph[data-posture="attention"] {
+  --orbit-signal: var(--orbit-amber);
+}
+
+.syn-orbit-crest-glyph[data-posture="failed"] {
+  --orbit-signal: var(--orbit-rose);
+}
+
+.syn-orbit-crest-rim {
+  fill: none;
+  stroke: color-mix(in oklab, var(--orbit-blue) 60%, transparent);
+  stroke-width: 2.5;
+  stroke-dasharray: 2.5 1.5;
+}
+
+.syn-orbit-crest-disc {
+  fill: color-mix(in oklab, var(--orbit-ink) 70%, black);
+  stroke: color-mix(in oklab, var(--orbit-violet) 35%, transparent);
+  stroke-width: 1;
+}
+
+.syn-orbit-crest-ring {
+  fill: none;
+  stroke: var(--orbit-violet);
+  stroke-width: 1.6;
+}
+
+.syn-orbit-crest-ring[data-signal="true"] {
+  stroke: var(--orbit-signal);
+}
+
+.syn-orbit-crest-glyph [data-cell="crown"] {
+  --orbit-glyph: color-mix(in oklab, var(--orbit-violet) 40%, var(--ink-primary));
+}
+
+.syn-orbit-crest-glyph [data-cell="eye"] {
+  --orbit-glyph: var(--ink-primary);
+}
+
+.syn-orbit-crest-glyph :is([data-cell="cursor"], [data-arm="0"], [data-arm="4"]) {
+  --orbit-glyph: var(--orbit-cyan);
+}
+
+.syn-orbit-crest-glyph [data-arm="2"] {
+  --orbit-glyph: color-mix(in oklab, var(--orbit-cyan) 35%, var(--ink-primary));
+}
+
+.syn-orbit-crest-glyph rect {
+  fill: var(--orbit-glyph);
+}
+
+.syn-orbit-crest-glyph rect[data-cell="dome"] {
+  fill: color-mix(in oklab, var(--orbit-ink) 55%, black);
+  stroke: color-mix(in oklab, var(--orbit-violet) 28%, transparent);
+  stroke-width: 0.6;
+}
+
+.syn-orbit-crest-joint {
+  fill: none;
+  stroke: var(--orbit-glyph);
+  stroke-width: 1.2;
+  stroke-opacity: 0.55;
+}
+
+.syn-orbit-crest-prompt {
+  fill: none;
+  stroke: var(--ink-primary);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.syn-orbit-crest-prompt[data-prompt="cursor"] {
+  stroke: var(--orbit-cyan);
 }
 
 /* Trace: hover previews, a click locks. */
@@ -446,11 +514,6 @@
   transform: translate(-50%, -50%);
 }
 
-.syn-orbit-crest-mark {
-  width: 56%;
-  height: auto;
-}
-
 .syn-orbit-legend {
   position: absolute;
   right: 3%;
@@ -500,131 +563,13 @@
 .syn-orbit-badge:focus-visible,
 .syn-orbit-label:focus-visible,
 .syn-orbit-crest:focus-visible,
-.syn-orbit-index-row:focus-visible,
+.syn-orbit-more:focus-visible,
 .syn-orbit-action:focus-visible,
 .syn-orbit-seat-row:focus-visible,
 .syn-orbit-provider:focus-visible {
   outline: 2px solid var(--orbit-focus);
   outline-offset: 2px;
   box-shadow: 0 0 0 4px var(--surface-rail);
-}
-
-/* Index: complete and keyboard-searchable regardless of map density. */
-.syn-orbit-index {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  border: 1px solid var(--hairline-subtle);
-  background-color: color-mix(in oklab, var(--surface-rail) 92%, transparent);
-}
-
-.syn-orbit-index[data-variant="full"] {
-  width: 100%;
-  max-width: 960px;
-  margin: 0 auto;
-}
-
-.syn-orbit-index-head {
-  padding: 10px;
-  border-bottom: 1px solid var(--hairline-subtle);
-}
-
-.syn-orbit-index-search {
-  width: 100%;
-}
-
-.syn-orbit-index-count {
-  margin: 6px 0 0;
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-.syn-orbit-index-empty {
-  padding: 12px;
-  color: var(--ink-muted);
-  font-size: 13px;
-}
-
-.syn-orbit-index-list {
-  flex: 1 1 auto;
-  min-height: 0;
-  margin: 0;
-  padding: 4px 0;
-  overflow-y: auto;
-  list-style: none;
-}
-
-.syn-orbit-index-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px 8px;
-  width: 100%;
-  min-height: 32px;
-  padding: 6px 10px;
-  border: 0;
-  border-left: 2px solid transparent;
-  background: transparent;
-  color: var(--ink-secondary);
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.syn-orbit-index-row[data-level="0"] {
-  color: var(--ink-primary);
-  font-weight: 600;
-}
-
-.syn-orbit-index-row[data-level="1"] {
-  padding-left: 24px;
-}
-
-.syn-orbit-index-row[data-level="2"] {
-  padding-left: 38px;
-}
-
-.syn-orbit-index-row:hover {
-  background-color: var(--surface-hover);
-}
-
-.syn-orbit-index-row[aria-current="true"] {
-  border-left-color: var(--orbit-cyan);
-  background-color: color-mix(in oklab, var(--orbit-cyan) 10%, transparent);
-  color: var(--ink-primary);
-}
-
-.syn-orbit-index-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.syn-orbit-index-meta {
-  grid-column: 1 / -1;
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 400;
-  line-height: 1.3;
-}
-
-.syn-orbit-index-row:is([data-severity="attention"], [data-severity="failed"])
-  .syn-orbit-index-meta {
-  color: var(--orbit-tone);
-}
-
-.syn-orbit-index-current {
-  grid-row: 1;
-  grid-column: 2;
-  color: var(--orbit-cyan);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 
 /* Inspector: the rail's first section, above counts and launch affordances. */
@@ -813,6 +758,24 @@
   font-size: 11px;
 }
 
+.syn-orbit-more {
+  width: 100%;
+  min-height: 32px;
+  padding: 0 4px;
+  border: 0;
+  border-bottom: 1px dashed var(--hairline-strong);
+  background: transparent;
+  color: var(--orbit-cyan);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.syn-orbit-more:hover {
+  background-color: var(--surface-hover);
+}
+
 .syn-orbit-provider {
   display: inline-flex;
   align-items: center;
@@ -854,12 +817,27 @@ button.syn-orbit-provider {
     box-shadow: inset 0 0 0 1px CanvasText;
   }
 
-  .syn-orbit-svg :is(path, polygon, circle) {
+  .syn-orbit-svg :is(path, polygon, polyline, circle, ellipse) {
     stroke: CanvasText;
   }
 
-  .syn-orbit-seat-shape circle {
+  .syn-orbit-seat-shape circle,
+  .syn-orbit-crest-glyph rect {
     fill: CanvasText;
+  }
+
+  .syn-orbit-crest-disc,
+  .syn-orbit-crest-glyph rect[data-cell="dome"] {
+    fill: Canvas;
+    stroke: CanvasText;
+  }
+
+  .syn-orbit-crest-glyph rect:is([data-cell="eye"], [data-cell="cursor"]) {
+    fill: Highlight;
+  }
+
+  .syn-orbit-crest-prompt {
+    stroke: Highlight;
   }
 
   .syn-orbit-trace[data-trace="selected"] path,

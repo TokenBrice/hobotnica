@@ -13,9 +13,8 @@ export const ORBIT_H = 740;
 export const ORBIT_CX = ORBIT_W / 2;
 export const ORBIT_CY = ORBIT_H / 2;
 
-export type OrbitVariant = "holo" | "flat";
-
-export const ORBIT_TILT: Readonly<Record<OrbitVariant, number>> = { holo: 0.685, flat: 0.785 };
+/** Vertical squash of the projected rings. */
+export const ORBIT_TILT = 0.685;
 
 export const ORBIT_RADIUS = {
   project: 320,
@@ -24,7 +23,7 @@ export const ORBIT_RADIUS = {
   seat: 169,
 } as const;
 
-/** Holo plane offsets: projects sit on the floor, seats float above the crest. */
+/** Plane offsets: projects sit on the floor, seats float above the crest. */
 export const ORBIT_DROP = 29;
 export const ORBIT_LIFT = 46;
 
@@ -62,26 +61,21 @@ const round2 = (value: number) => Math.round(value * 100) / 100;
 const toRad = (degrees: number) => (degrees * Math.PI) / 180;
 const toDeg = (radians: number) => (radians * 180) / Math.PI;
 
-export function planeOffset(variant: OrbitVariant, plane: OrbitPlane): number {
-  return variant === "holo" ? PLANE_OFFSET[plane] : 0;
+export function planeOffset(plane: OrbitPlane): number {
+  return PLANE_OFFSET[plane];
 }
 
 /** x = cx + r cos(theta), y = cy + k r sin(theta) + plane offset. */
-function projectOrbit(
-  variant: OrbitVariant,
-  radius: number,
-  degrees: number,
-  offset = 0,
-): OrbitPoint {
+function projectOrbit(radius: number, degrees: number, offset = 0): OrbitPoint {
   const rad = toRad(degrees);
   return {
     x: round2(ORBIT_CX + radius * Math.cos(rad)),
-    y: round2(ORBIT_CY + ORBIT_TILT[variant] * radius * Math.sin(rad) + offset),
+    y: round2(ORBIT_CY + ORBIT_TILT * radius * Math.sin(rad) + offset),
   };
 }
 
-function onPlane(variant: OrbitVariant, plane: OrbitPlane, degrees: number): OrbitPoint {
-  return projectOrbit(variant, ORBIT_RADIUS[plane], degrees, planeOffset(variant, plane));
+function onPlane(plane: OrbitPlane, degrees: number): OrbitPoint {
+  return projectOrbit(ORBIT_RADIUS[plane], degrees, PLANE_OFFSET[plane]);
 }
 
 export function curvePath({ p0, p1, p2, p3 }: OrbitCurve): string {
@@ -113,7 +107,7 @@ const SEVERITY_RANK: Readonly<Record<OrbitSeverity, number>> = {
   quiet: 3,
 };
 
-export function moreSevere(left: OrbitSeverity, right: OrbitSeverity): OrbitSeverity {
+function moreSevere(left: OrbitSeverity, right: OrbitSeverity): OrbitSeverity {
   return SEVERITY_RANK[left] <= SEVERITY_RANK[right] ? left : right;
 }
 
@@ -214,7 +208,7 @@ export function orbitSelectionId(selection: OrbitSelection): string {
   }
 }
 
-export function seatMarkId(taskId: string): string {
+function seatMarkId(taskId: string): string {
   return `seat:${taskId}`;
 }
 
@@ -234,7 +228,7 @@ export interface OrbitSeatMark {
   readonly severity: OrbitSeverity;
   readonly angle: number;
   readonly point: OrbitPoint;
-  /** Registration mark on the floor; equals `point` in Flat. */
+  /** Registration mark on the floor below the floating seat. */
   readonly ground: OrbitPoint;
   readonly link: OrbitCurve;
   readonly fiber: OrbitCurve;
@@ -342,7 +336,6 @@ export interface OrbitSceneTotals {
 }
 
 export interface OrbitScene {
-  readonly variant: OrbitVariant;
   readonly projects: ReadonlyArray<OrbitProjectMark>;
   readonly threads: ReadonlyArray<OrbitThreadMark>;
   readonly threadAggregates: ReadonlyArray<OrbitThreadAggregate>;
@@ -355,7 +348,6 @@ export interface OrbitScene {
 }
 
 export interface OrbitSceneOptions {
-  readonly variant: OrbitVariant;
   /** Maximum individual seat marks before aggregation. */
   readonly seatBudget: number;
   /** CSS px per artboard unit, from the measured plot. */
@@ -395,7 +387,7 @@ function sectorFor(index: number, count: number) {
 
 /** Slot count for a ring given the minimum pitch in CSS px, measured where the ellipse is tightest. */
 function slotCapacity(usableDeg: number, radius: number, pitchPx: number, scale: number) {
-  const pitchDeg = toDeg(pitchPx / (ORBIT_TILT.holo * radius * Math.max(0.05, scale)));
+  const pitchDeg = toDeg(pitchPx / (ORBIT_TILT * radius * Math.max(0.05, scale)));
   return { pitchDeg, capacity: Math.max(1, Math.floor(usableDeg / pitchDeg) + 1) };
 }
 
@@ -418,9 +410,9 @@ const DIRECTIONS = Array.from({ length: 16 }, (_, i) => {
   return { x: Math.cos(angle), y: Math.sin(angle) };
 });
 
-function createHitLayout(scale: number, variant: OrbitVariant) {
+function createHitLayout(scale: number) {
   const unit = 1 / Math.max(0.05, scale);
-  const occupied = [{ x: ORBIT_CX, y: ORBIT_CY - 8 + planeOffset(variant, "seat"), radius: 82 }];
+  const occupied = [{ x: ORBIT_CX, y: ORBIT_CY - 8 + PLANE_OFFSET.seat, radius: 82 }];
   const reserve = (point: OrbitPoint, px: number) => {
     occupied.push({ ...point, radius: px * unit });
     return point;
@@ -494,7 +486,7 @@ export function buildOrbitScene(
   clusters: ReadonlyArray<ConstellationCluster>,
   options: OrbitSceneOptions,
 ): OrbitScene {
-  const { variant, selection } = options;
+  const { selection } = options;
   const ordered = clusters.toSorted((left, right) => compareIds(left.projectId, right.projectId));
 
   const seatSeverityByTask = new Map<string, OrbitSeverity>();
@@ -636,14 +628,14 @@ export function buildOrbitScene(
   const paths: OrbitPathMark[] = [];
   const links: OrbitLink[] = [];
   let aggregatedSeats = 0;
-  const hit = createHitLayout(options.scale, variant);
+  const hit = createHitLayout(options.scale);
   const threadPointById = new Map<string, { angle: number; point: OrbitPoint }>();
-  for (const { sector } of plans) hit.reserve(onPlane(variant, "project", sector.center), 18);
+  for (const { sector } of plans) hit.reserve(onPlane("project", sector.center), 18);
 
   for (const plan of plans) {
     const { cluster, sector } = plan;
     const projectId = cluster.projectId;
-    const projectPoint = onPlane(variant, "project", sector.center);
+    const projectPoint = onPlane("project", sector.center);
     const projectMarkId = `project:${projectId}`;
 
     const threadSlots: Array<
@@ -667,13 +659,8 @@ export function buildOrbitScene(
 
     threadSlots.forEach((slot, index) => {
       const angle = threadAngles[index] ?? sector.center;
-      const point = hit.place(onPlane(variant, "thread", angle), 16);
-      const ground = projectOrbit(
-        variant,
-        ORBIT_RADIUS.thread,
-        angle,
-        planeOffset(variant, "project"),
-      );
+      const point = hit.place(onPlane("thread", angle), 16);
+      const ground = projectOrbit(ORBIT_RADIUS.thread, angle, PLANE_OFFSET.project);
       if (slot.kind === "aggregate") {
         const seatNodes = plan.hiddenThreads.flatMap(
           (node) => plan.seatsByThread.get(node.thread.id) ?? [],
@@ -799,11 +786,11 @@ export function buildOrbitScene(
       const owner = threadPointById.get(node.owningThreadId);
       // Owners are always visible here: hidden threads never contribute candidate seats.
       if (owner === undefined) return;
-      const point = hit.place(onPlane(variant, "seat", angle), 14);
+      const point = hit.place(onPlane("seat", angle), 14);
       const state = classifySeat(node.agent);
       const id = seatMarkId(node.taskId);
       seatIdByTask.set(node.taskId, id);
-      const seatOffset = planeOffset(variant, "seat");
+      const seatOffset = PLANE_OFFSET.seat;
       seats.push({
         id,
         selection: seatSelection(node),
@@ -814,17 +801,17 @@ export function buildOrbitScene(
         severity: seatSeverity(state),
         angle: round2(angle),
         point,
-        ground: projectOrbit(variant, ORBIT_RADIUS.seat, angle, planeOffset(variant, "project")),
+        ground: projectOrbit(ORBIT_RADIUS.seat, angle, PLANE_OFFSET.project),
         link: {
           p0: owner.point,
-          p1: projectOrbit(variant, 207, owner.angle, 0),
-          p2: projectOrbit(variant, 202, angle, seatOffset),
+          p1: projectOrbit(207, owner.angle, 0),
+          p2: projectOrbit(202, angle, seatOffset),
           p3: point,
         },
         fiber: {
-          p0: projectOrbit(variant, 49, angle + 26, -8 + seatOffset),
-          p1: projectOrbit(variant, 93, angle - 27, seatOffset),
-          p2: projectOrbit(variant, 115, angle + 15, seatOffset),
+          p0: projectOrbit(49, angle + 26, -8 + seatOffset),
+          p1: projectOrbit(93, angle - 27, seatOffset),
+          p2: projectOrbit(115, angle + 15, seatOffset),
           p3: point,
         },
         label: seatLabel(node),
@@ -848,7 +835,7 @@ export function buildOrbitScene(
       if (visibleSeatIds.length === 0) continue;
       const members = seats.filter((seat) => visibleSeatIds.includes(seat.id));
       const meanAngle = members.reduce((sum, seat) => sum + seat.angle, 0) / members.length;
-      const point = hit.place(onPlane(variant, "path", meanAngle), 12);
+      const point = hit.place(onPlane("path", meanAngle), 12);
       const id = `path:${collision.threadId}:${collision.path}`;
       paths.push({
         id,
@@ -881,7 +868,7 @@ export function buildOrbitScene(
     };
   }
 
-  const laidOut = layoutProjectLabels(projects, variant, options.scale, selection, hit.labelWidth);
+  const laidOut = layoutProjectLabels(projects, options.scale, selection, hit.labelWidth);
   const seatCounts = countSeverities([...seatSeverityByTask.values()]);
   const overall = plans.reduce(
     (worst, plan) =>
@@ -903,7 +890,6 @@ export function buildOrbitScene(
   };
 
   return {
-    variant,
     projects: laidOut,
     threads,
     threadAggregates,
@@ -999,15 +985,14 @@ function selectionProjectId(
 /** Horizontal labels in the side gutters; lower-priority labels drop before any overlap. */
 function layoutProjectLabels(
   projects: ReadonlyArray<OrbitProjectMark>,
-  variant: OrbitVariant,
   scale: number,
   selection: OrbitSelection | null,
   labelWidth: (side: OrbitProjectLabel["side"], y: number) => number,
 ): ReadonlyArray<OrbitProjectMark> {
   const pitch = LABEL_PITCH_PX / Math.max(0.05, scale);
   const selectedProjectId = selectionProjectId(projects, selection);
-  const rise = variant === "holo" ? 1.48 : 1.29;
-  const offset = planeOffset(variant, "project");
+  const rise = 1.48;
+  const offset = PLANE_OFFSET.project;
   const placed = new Map<string, OrbitProjectLabel>();
   for (const side of ["left", "right"] as const) {
     const members = projects.filter((project) => {
@@ -1130,7 +1115,6 @@ export function orbitPaintKey(
   const pt = (point: OrbitPoint) => `${point.x},${point.y}`;
   const curve = (c: OrbitCurve) => `${pt(c.p0)};${pt(c.p1)};${pt(c.p2)};${pt(c.p3)}`;
   return JSON.stringify([
-    scene.variant,
     scene.severity,
     selectedId,
     [...trace].toSorted(),

@@ -21,6 +21,7 @@ import {
   makeTelemetryEntry,
   useCockpitTestRoot,
 } from "../../../testUtils/cockpitFixtures.ts";
+import { HOBOTNICA_GLYPH } from "./hobotnicaGlyph.ts";
 import { OrbitalInstrument, type OrbitalInstrumentProps } from "./OrbitalInstrument.tsx";
 import {
   paintOrbitCrestLayer,
@@ -220,13 +221,11 @@ describe("OrbitalInstrument", () => {
 
   function render(overrides: Partial<OrbitalInstrumentProps> = {}) {
     const props: OrbitalInstrumentProps = {
-      variant: "holo",
       clusters: fleet(),
       selection: null,
       onSelect: () => {},
       heading: "All projects / Live",
       title: "Fleet",
-      showIndex: false,
       ...overrides,
     };
     act(() => root.render(<OrbitalInstrument {...props} />));
@@ -234,8 +233,14 @@ describe("OrbitalInstrument", () => {
   }
 
   it("repaints the material on canvases remounted after Stealth", () => {
+    const glyphCells = (kind?: string) =>
+      container.querySelectorAll(
+        `[data-slot="constellation-crest-glyph"] rect${kind === undefined ? "" : `[data-cell="${kind}"]`}`,
+      ).length;
     render();
     flushFrames();
+    // The canvas crest carries the glyph; the SVG tier only draws it when the canvas is gone.
+    expect(glyphCells()).toBe(0);
     const [firstShell] = surfaces(container);
     expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(1);
     expect(shellCanvasOf(vi.mocked(paintOrbitShell).mock.calls[0]!)).toBe(firstShell);
@@ -244,8 +249,10 @@ describe("OrbitalInstrument", () => {
 
     act(() => useCockpitStore.setState({ hudIntensity: "stealth" }));
     flushFrames();
-    expect(container.querySelector<HTMLElement>(".syn-orbit-plot")?.dataset.material).toBe("flat");
+    expect(container.querySelector<HTMLElement>(".syn-orbit-plot")?.dataset.material).toBe("svg");
     expect(surfaces(container)).toEqual([]);
+    expect(glyphCells()).toBe(HOBOTNICA_GLYPH.length);
+    expect([glyphCells("eye"), glyphCells("cursor"), glyphCells("arm")]).toEqual([3, 3, 18]);
 
     act(() => useCockpitStore.setState({ hudIntensity: "tactical" }));
     flushFrames();
@@ -371,7 +378,6 @@ describe("OrbitalInstrument", () => {
     expect(beacon.getAttribute("aria-hidden")).toBe("true");
     expect(beacon.hasAttribute("tabindex")).toBe(false);
     const scene = buildOrbitScene(fleet(), {
-      variant: "holo",
       seatBudget: 24,
       scale: 1,
       selection: null,
@@ -392,7 +398,6 @@ describe("OrbitalInstrument", () => {
       [awaiting("s1", "alpha"), seat("s2", "beta")],
     );
     const totals = buildOrbitScene(clusters, {
-      variant: "holo",
       seatBudget: 24,
       scale: 1,
       selection: null,

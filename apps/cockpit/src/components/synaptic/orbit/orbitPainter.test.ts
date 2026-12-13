@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  ORBIT_CREST_LAYERS,
   createOrbitPalette,
   orbitCrestFrame,
-  orbitCrestLayers,
   paintOrbitCrestLayer,
   paintOrbitLive,
   type OrbitCrestImage,
   type OrbitPaintOptions,
 } from "./orbitPainter.ts";
-import { buildOrbitScene, type OrbitSeverity, type OrbitVariant } from "./orbitScene.ts";
+import { buildOrbitScene, type OrbitSeverity } from "./orbitScene.ts";
 
 type Matrix = [number, number, number, number, number, number];
 
@@ -180,39 +180,38 @@ function recordingContext(width: number, height: number): Recording {
 }
 
 const palette = createOrbitPalette();
-const emptyScene = (variant: OrbitVariant, severity: OrbitSeverity) => ({
-  ...buildOrbitScene([], { variant, seatBudget: 24, scale: 1, selection: null }),
+const emptyScene = (severity: OrbitSeverity) => ({
+  ...buildOrbitScene([], { seatBudget: 24, scale: 1, selection: null }),
   severity,
 });
-const options = (variant: OrbitVariant, rich: boolean, pixelScale = 1): OrbitPaintOptions => ({
-  variant,
+const options = (rich: boolean, pixelScale = 1): OrbitPaintOptions => ({
   palette,
   pixelScale,
   rich,
 });
 
 describe("orbit crest layers", () => {
-  const cases: ReadonlyArray<[OrbitVariant, boolean, OrbitSeverity]> = [
-    ["holo", false, "attention"],
-    ["holo", true, "failed"],
-    ["flat", false, "quiet"],
-    ["flat", true, "active"],
+  const cases: ReadonlyArray<[boolean, OrbitSeverity]> = [
+    [false, "attention"],
+    [true, "failed"],
+    [false, "quiet"],
+    [true, "active"],
   ];
 
   it.each(cases)(
-    "%s (rich %s) layers repeat the inline crest stroke for stroke",
-    (variant, rich, severity) => {
+    "rich %s layers repeat the inline %s crest stroke for stroke",
+    (rich, severity) => {
       const inline = recordingContext(1000, 740);
-      paintOrbitLive(inline.ctx, emptyScene(variant, severity), {
-        ...options(variant, rich),
+      paintOrbitLive(inline.ctx, emptyScene(severity), {
+        ...options(rich),
         selectedId: null,
         trace: new Set(),
       });
       const layered: Array<unknown> = [];
-      for (const { layer } of orbitCrestLayers(variant)) {
+      for (const { layer } of ORBIT_CREST_LAYERS) {
         const frame = orbitCrestFrame(1);
         const surface = recordingContext(frame.width, frame.height);
-        paintOrbitCrestLayer(surface.ctx, layer, severity, options(variant, rich));
+        paintOrbitCrestLayer(surface.ctx, layer, severity, options(rich));
         layered.push(...surface.ops);
       }
       expect(inline.ops.length).toBeGreaterThan(500);
@@ -220,17 +219,12 @@ describe("orbit crest layers", () => {
     },
   );
 
-  it.each([
-    ["holo", 1],
-    ["holo", 1.7],
-    ["flat", 1],
-    ["flat", 2],
-  ] as const)("%s crest at scale %s stays inside its integral frame", (variant, pixelScale) => {
+  it.each([1, 1.7, 2])("crest at scale %s stays inside its integral frame", (pixelScale) => {
     const frame = orbitCrestFrame(pixelScale);
     expect([frame.x, frame.y, frame.width, frame.height].every(Number.isInteger)).toBe(true);
-    for (const { layer } of orbitCrestLayers(variant)) {
+    for (const { layer } of ORBIT_CREST_LAYERS) {
       const surface = recordingContext(frame.width, frame.height);
-      paintOrbitCrestLayer(surface.ctx, layer, "attention", options(variant, true, pixelScale));
+      paintOrbitCrestLayer(surface.ctx, layer, "attention", options(true, pixelScale));
       expect(surface.extents.length).toBeGreaterThan(0);
       for (const extent of surface.extents) {
         expect(extent.minX).toBeGreaterThanOrEqual(0);
@@ -241,27 +235,18 @@ describe("orbit crest layers", () => {
     }
   });
 
-  it("only the holo dial carries additive layers around the body", () => {
-    expect(orbitCrestLayers("holo").map((spec) => [spec.layer, spec.composite])).toEqual([
-      ["under", "lighter"],
-      ["body", "source-over"],
-      ["over", "lighter"],
-    ]);
-    expect(orbitCrestLayers("flat").map((spec) => spec.layer)).toEqual(["body"]);
-  });
-
   it("a live repaint blits cached layers 1:1 instead of redrawing the crest", () => {
     const frame = orbitCrestFrame(1.25);
     const crest: OrbitCrestImage = {
       frame,
-      layers: orbitCrestLayers("holo").map(({ layer, composite }) => ({
+      layers: ORBIT_CREST_LAYERS.map(({ layer, composite }) => ({
         image: { layer } as unknown as CanvasImageSource,
         composite,
       })),
     };
     const live = recordingContext(1250, 925);
-    paintOrbitLive(live.ctx, emptyScene("holo", "active"), {
-      ...options("holo", false, 1.25),
+    paintOrbitLive(live.ctx, emptyScene("active"), {
+      ...options(false, 1.25),
       selectedId: null,
       trace: new Set(),
       crest,

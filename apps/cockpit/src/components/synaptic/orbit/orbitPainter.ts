@@ -1,4 +1,16 @@
 import {
+  CREST_DISC,
+  GLYPH_ARMS,
+  GLYPH_COLUMNS,
+  GLYPH_PROMPT,
+  GLYPH_ROWS,
+  HOBOTNICA_GLYPH,
+  glyphArmAlpha,
+  glyphCellBox,
+  glyphCellCenter,
+  type GlyphCell,
+} from "./hobotnicaGlyph.ts";
+import {
   ORBIT_CX,
   ORBIT_CY,
   ORBIT_DROP,
@@ -10,7 +22,6 @@ import {
   type OrbitScene,
   type OrbitSeatMark,
   type OrbitSeverity,
-  type OrbitVariant,
 } from "./orbitScene.ts";
 
 /* Canvas 2D port of the Nightrunner depth study. Every stroke is seeded and procedural, so a
@@ -181,7 +192,6 @@ const DEG = Math.PI / 180;
 type Vec = readonly [number, number];
 
 export interface OrbitPaintOptions {
-  readonly variant: OrbitVariant;
   readonly palette: OrbitPalette;
   /** Backing-store pixels per artboard unit. */
   readonly pixelScale: number;
@@ -191,8 +201,7 @@ export interface OrbitPaintOptions {
 
 function createPen(ctx: CanvasRenderingContext2D, options: OrbitPaintOptions, seed: number) {
   const { palette, pixelScale } = options;
-  const depth = options.variant === "holo";
-  const tilt = ORBIT_TILT[options.variant];
+  const tilt = ORBIT_TILT;
   const glowScale = (options.rich ? 1.6 : 1) * pixelScale;
   let state = seed;
   const rand = () => {
@@ -278,15 +287,8 @@ function createPen(ctx: CanvasRenderingContext2D, options: OrbitPaintOptions, se
     dot(0, 0, r * 0.34, color);
     ctx.restore();
   };
-  const label = (text: string, x: number, y: number, color: string, size = 10) => {
-    ctx.font = `${size}px ui-monospace, monospace`;
-    ctx.textAlign = "center";
-    ctx.fillStyle = palette.css(color);
-    ctx.fillText(text, x, y);
-  };
   return {
     ctx,
-    depth,
     tilt,
     rand,
     pt,
@@ -298,7 +300,6 @@ function createPen(ctx: CanvasRenderingContext2D, options: OrbitPaintOptions, se
     line,
     curve,
     node,
-    label,
     css: palette.css,
     glow: glowScale,
   };
@@ -331,116 +332,91 @@ function begin(
 export function paintOrbitShell(ctx: CanvasRenderingContext2D, options: OrbitPaintOptions): void {
   begin(ctx, options.pixelScale);
   const pen = createPen(ctx, options, 730127);
-  const { depth, rand, pt, path, arc, dot, flare, line, label, curve } = pen;
-  const lift = depth ? ORBIT_LIFT : 0;
-  const drop = depth ? ORBIT_DROP : 0;
+  const { rand, pt, path, arc, dot, flare, line } = pen;
+  const lift = ORBIT_LIFT;
+  const drop = ORBIT_DROP;
   const rich = options.rich;
 
   flare(-110, 0, 570, 420, "#133983", 0.5);
   flare(170, 25, 470, 355, "#350879", 0.43);
   ctx.globalCompositeOperation = "lighter";
-  if (depth) {
-    for (let i = -22; i <= 22; i += 1)
-      path(
-        [
-          [i * 13, -220],
-          [i * 87, 390],
-        ],
-        "#163785",
-        1,
-        0.33,
-      );
-    for (let i = 0; i < 32; i += 1) {
-      const y = -220 + Math.pow(i / 31, 1.6) * 600;
-      path(
-        [
-          [-500, y],
-          [500, y],
-        ],
-        "#184285",
-        1,
-        0.26,
-      );
+  for (let i = -22; i <= 22; i += 1)
+    path(
+      [
+        [i * 13, -220],
+        [i * 87, 390],
+      ],
+      "#163785",
+      1,
+      0.33,
+    );
+  for (let i = 0; i < 32; i += 1) {
+    const y = -220 + Math.pow(i / 31, 1.6) * 600;
+    path(
+      [
+        [-500, y],
+        [500, y],
+      ],
+      "#184285",
+      1,
+      0.26,
+    );
+  }
+  flare(0, 88, 476, 320, "#25169e", 0.36);
+  for (let i = 0; i < 52; i += 1) {
+    const y = i / 52;
+    const strip: Vec[] = [];
+    for (let j = -131; j <= 131; j += 1) {
+      const x = j * 4;
+      const t = x / 500;
+      const t2 = Math.abs(t);
+      const height =
+        Math.sin(t * 13 + y * 3) * 21 +
+        Math.cos(t * 7 - y * 5) * 48 +
+        Math.sin(t * 27 + y * 5) * 10;
+      const z = 78 + y * 50 + height * Math.pow(t2, 1.6) - 90 * t2;
+      strip.push([x, z]);
+      if (i % 3 === 0 && j % 2 === 0)
+        dot(x, z, 0.48 + rand() * 0.6, j < 0 ? C : V, 0.15 + t2 * 0.27);
     }
-    flare(0, 88, 476, 320, "#25169e", 0.36);
-    for (let i = 0; i < 52; i += 1) {
-      const y = i / 52;
-      const strip: Vec[] = [];
-      for (let j = -131; j <= 131; j += 1) {
-        const x = j * 4;
-        const t = x / 500;
-        const t2 = Math.abs(t);
-        const height =
-          Math.sin(t * 13 + y * 3) * 21 +
-          Math.cos(t * 7 - y * 5) * 48 +
-          Math.sin(t * 27 + y * 5) * 10;
-        const z = 78 + y * 50 + height * Math.pow(t2, 1.6) - 90 * t2;
-        strip.push([x, z]);
-        if (i % 3 === 0 && j % 2 === 0)
-          dot(x, z, 0.48 + rand() * 0.6, j < 0 ? C : V, 0.15 + t2 * 0.27);
-      }
-      path(strip, i % 2 ? V : C, 0.46, 0.095);
-    }
-    for (let i = 0; i < 88; i += 1) {
-      const x = rand() * 1000 - 500;
-      const y = 30 + rand() * 210;
-      if (Math.abs(x) < 342) continue;
-      const length = rand() ** 3 * 170 + 5;
-      path(
-        [
-          [x, y],
-          [x, y - length],
-        ],
-        i % 2 ? C : V,
-        0.6,
-        rand() * 0.46,
-      );
-      dot(x, y - length, rand() * 1.6, i % 2 ? C : V, 0.54);
-    }
-  } else {
-    for (let x = -500; x <= 500; x += 25)
-      path(
-        [
-          [x, -370],
-          [x, 370],
-        ],
-        "#3973af",
-        0.6,
-        x % 100 ? 0.11 : 0.2,
-      );
-    for (let y = -375; y <= 375; y += 25)
-      path(
-        [
-          [-500, y],
-          [500, y],
-        ],
-        "#3973af",
-        0.6,
-        y % 100 ? 0.11 : 0.2,
-      );
+    path(strip, i % 2 ? V : C, 0.46, 0.095);
+  }
+  for (let i = 0; i < 88; i += 1) {
+    const x = rand() * 1000 - 500;
+    const y = 30 + rand() * 210;
+    if (Math.abs(x) < 342) continue;
+    const length = rand() ** 3 * 170 + 5;
+    path(
+      [
+        [x, y],
+        [x, y - length],
+      ],
+      i % 2 ? C : V,
+      0.6,
+      rand() * 0.46,
+    );
+    dot(x, y - length, rand() * 1.6, i % 2 ? C : V, 0.54);
   }
   for (let i = 0; i < 2100; i += 1) {
     const x = rand() * 1000 - 500;
     const y = rand() * 740 - 370;
     dot(x, y, 0.18 + rand() ** 6 * 1.2, i % 3 ? B : V, rand() * 0.45);
   }
-  if (depth) {
-    ctx.save();
-    ctx.translate(0, drop);
-    for (let j = 0; j < 18; j += 1) arc(345, 0, 180, j % 5 ? V : B, 1.3, 0.12, 0, 1.3 * j);
-    const ribs = rich ? 480 : 320;
-    for (let j = 0; j < ribs; j += 1) {
-      const a = 180 * rand();
-      const h = rand() * 20;
-      path([pt(345, a, 1), pt(345, a, h)], j % 5 ? B : V, rand() * 1.9, rand() * 0.55);
-    }
-    arc(345, 0, 180, V, 1.4, 0.7, 10, 23);
-    arc(345, 32, 148, C, 2.4, 0.68, 16, 18);
-    for (let j = 0; j < 12; j += 1) {
-      const a = j * 30;
-      arc(381, a + 2, a + 13, B, 2, 0.55, 4);
-      arc(388, a + 1, a + 6, V, 5, 0.55, 8);
-    }
+  ctx.save();
+  ctx.translate(0, drop);
+  for (let j = 0; j < 18; j += 1) arc(345, 0, 180, j % 5 ? V : B, 1.3, 0.12, 0, 1.3 * j);
+  const ribs = rich ? 480 : 320;
+  for (let j = 0; j < ribs; j += 1) {
+    const a = 180 * rand();
+    const h = rand() * 20;
+    path([pt(345, a, 1), pt(345, a, h)], j % 5 ? B : V, rand() * 1.9, rand() * 0.55);
+  }
+  arc(345, 0, 180, V, 1.4, 0.7, 10, 23);
+  arc(345, 32, 148, C, 2.4, 0.68, 16, 18);
+  for (let j = 0; j < 12; j += 1) {
+    const a = j * 30;
+    arc(381, a + 2, a + 13, B, 2, 0.55, 4);
+    arc(388, a + 1, a + 6, V, 5, 0.55, 8);
   }
   for (const s of [-1, 1]) {
     flare(s * 318, 0, 185, 3, "#277dff", 0.27);
@@ -475,10 +451,6 @@ export function paintOrbitShell(ctx: CanvasRenderingContext2D, options: OrbitPai
       major ? 1.5 : 0.9,
       major ? 0.86 : mid ? 0.65 : 0.36,
     );
-    if (major && i % 60 === 0 && !depth) {
-      const [x, y] = pt(384, a, 3);
-      label(`${String(i / 2).padStart(3, "0")}°`, x, y, "#6583ad", 11);
-    }
   }
   for (let i = 0; i < 48; i += 1) line(88, 339, i * 7.5, "#4379ce", 0.8, i % 6 ? 0.13 : 0.43);
   for (const r of [
@@ -510,38 +482,36 @@ export function paintOrbitShell(ctx: CanvasRenderingContext2D, options: OrbitPai
     const r = 125 + rand() * 199;
     arc(r, a, a + rand() * 16, j % 3 ? B : V, 0.7, rand() * 0.39);
   }
-  if (depth) {
-    ctx.restore();
-    for (let j = 0; j < 240; j += 1) {
-      const a = j * 1.5;
-      if (j % 3 === 0)
-        path(
-          [pt(ORBIT_RADIUS.thread, a, 0), pt(ORBIT_RADIUS.thread, a, drop)],
-          C,
-          0.9,
-          j % 6 ? 0.1 : 0.28,
-        );
-      if (j % 6 === 0)
-        path([pt(ORBIT_RADIUS.seat, a, -lift), pt(ORBIT_RADIUS.seat, a, drop)], B, 1, 0.22);
-    }
-    arc(ORBIT_RADIUS.thread, 0, 360, C, 1, 0.65, 8);
-    for (let j = 0; j < 8; j += 1) {
-      arc(242, j * 45 + 2, j * 45 + 24, C, 2, 0.62, 6);
-      arc(ORBIT_RADIUS.seat, j * 45 + 1, j * 45 + 43, V, 1.25, 0.65, 5, -lift);
-      arc(174, j * 45 + 1, j * 45 + 43, V, 0.8, 0.5, 0, -lift + 4);
-    }
-    for (let j = 0; j < 192; j += 1) {
-      const a = (j * 360) / 192;
-      line(175, j % 4 ? 179 : 184, a, V, 1.4, j % 4 ? 0.39 : 0.8, -lift);
-    }
-    for (let i = 0; i < 1150; i += 1) {
-      const a = 360 * rand();
-      const [x, y] = pt(95 + rand() ** 2 * 80, a, -lift * rand());
-      dot(x, y, 0.25 + rand() * 0.95, i % 3 ? C : V, 0.06 + rand() * 0.39);
-    }
-    flare(0, -60, 211, 143, "#0665dd", 0.38);
-    flare(0, 52, 260, 120, "#5923d6", 0.33);
+  ctx.restore();
+  for (let j = 0; j < 240; j += 1) {
+    const a = j * 1.5;
+    if (j % 3 === 0)
+      path(
+        [pt(ORBIT_RADIUS.thread, a, 0), pt(ORBIT_RADIUS.thread, a, drop)],
+        C,
+        0.9,
+        j % 6 ? 0.1 : 0.28,
+      );
+    if (j % 6 === 0)
+      path([pt(ORBIT_RADIUS.seat, a, -lift), pt(ORBIT_RADIUS.seat, a, drop)], B, 1, 0.22);
   }
+  arc(ORBIT_RADIUS.thread, 0, 360, C, 1, 0.65, 8);
+  for (let j = 0; j < 8; j += 1) {
+    arc(242, j * 45 + 2, j * 45 + 24, C, 2, 0.62, 6);
+    arc(ORBIT_RADIUS.seat, j * 45 + 1, j * 45 + 43, V, 1.25, 0.65, 5, -lift);
+    arc(174, j * 45 + 1, j * 45 + 43, V, 0.8, 0.5, 0, -lift + 4);
+  }
+  for (let j = 0; j < 192; j += 1) {
+    const a = (j * 360) / 192;
+    line(175, j % 4 ? 179 : 184, a, V, 1.4, j % 4 ? 0.39 : 0.8, -lift);
+  }
+  for (let i = 0; i < 1150; i += 1) {
+    const a = 360 * rand();
+    const [x, y] = pt(95 + rand() ** 2 * 80, a, -lift * rand());
+    dot(x, y, 0.25 + rand() * 0.95, i % 3 ? C : V, 0.06 + rand() * 0.39);
+  }
+  flare(0, -60, 211, 143, "#0665dd", 0.38);
+  flare(0, 52, 260, 120, "#5923d6", 0.33);
   for (let j = 0; j < 360; j += 1)
     line(226, j % 5 ? 230 : 235, j, C, j % 5 ? 0.8 : 1.5, j % 5 ? 0.28 : 0.65);
   for (let j = 0; j < 4; j += 1) {
@@ -554,23 +524,6 @@ export function paintOrbitShell(ctx: CanvasRenderingContext2D, options: OrbitPai
   for (let i = 0; i < 1800; i += 1) {
     const [x, y] = pt(309 + rand() ** 3 * 40, rand() * 360, rand() * 9);
     dot(x, y, rand() * 0.95, i % 2 ? V : B, rand() * 0.65);
-  }
-  if (!depth) {
-    for (const s of [-1, 1]) {
-      for (let j = 0; j < 125; j += 1) {
-        const a = rand();
-        const y = 223 + rand() * 20;
-        curve(
-          [s * 460, -2 - j * 0.3],
-          [s * 205, -45 * a],
-          [s * 220, y + a * 86],
-          [s * 25, 243 + rand() * 26],
-          j % 2 ? B : V,
-          0.63,
-          0.025 + rand() * 0.035,
-        );
-      }
-    }
   }
   ctx.globalCompositeOperation = "source-over";
 }
@@ -604,7 +557,7 @@ function seatColor(seat: Pick<OrbitSeatMark, "state">): string {
 /* The live layer draws no random strokes before its crest, so a crest layer seeded alike matches. */
 const CREST_SEED = 194023;
 
-/* Crest extent around the dial centre in artboard units, bloom included, for both variants. */
+/* Crest extent around the dial centre in artboard units, bloom included. */
 const CREST_BOUNDS = { left: -186, top: -184, right: 186, bottom: 142 } as const;
 
 /** Device-pixel rectangle of the crest on a live surface; integral so cached layers blit 1:1. */
@@ -634,16 +587,12 @@ export interface OrbitCrestLayerSpec {
   readonly composite: GlobalCompositeOperation;
 }
 
-const CREST_LAYERS: ReadonlyArray<OrbitCrestLayerSpec> = [
+/** Projection cone under the glyph, the glyph itself, then its additive glints. */
+export const ORBIT_CREST_LAYERS: ReadonlyArray<OrbitCrestLayerSpec> = [
   { layer: "under", composite: "lighter" },
   { layer: "body", composite: "source-over" },
   { layer: "over", composite: "lighter" },
 ];
-
-/** The flat dial has no additive halo, so only its body layer carries pixels. */
-export function orbitCrestLayers(variant: OrbitVariant): ReadonlyArray<OrbitCrestLayerSpec> {
-  return variant === "holo" ? CREST_LAYERS : CREST_LAYERS.filter((spec) => spec.layer === "body");
-}
 
 /** Pre-rendered crest layers, blitted in order onto the live surface. */
 export interface OrbitCrestImage {
@@ -663,7 +612,7 @@ export function paintOrbitCrestLayer(
 ): void {
   begin(ctx, options.pixelScale, orbitCrestFrame(options.pixelScale));
   const pen = createPen(ctx, options, CREST_SEED);
-  paintCrest(pen, severity, options.rich, pen.depth ? ORBIT_LIFT : 0, pen.rand, layer);
+  paintCrest(pen, severity, options.rich, layer);
   ctx.globalCompositeOperation = "source-over";
 }
 
@@ -686,9 +635,9 @@ function drawFleet(
   options: OrbitLivePaintOptions,
 ) {
   const pen = createPen(ctx, options, CREST_SEED);
-  const { depth, tilt, pt, path, arc, dot, flare, line, curve, node, stroke } = pen;
-  const lift = depth ? ORBIT_LIFT : 0;
-  const drop = depth ? ORBIT_DROP : 0;
+  const { tilt, pt, path, arc, dot, flare, line, curve, node, stroke } = pen;
+  const lift = ORBIT_LIFT;
+  const drop = ORBIT_DROP;
   const { trace, selectedId } = options;
   const hasTrace = trace.size > 0;
 
@@ -750,11 +699,8 @@ function drawFleet(
     const hot = trace.has(thread.id);
     const mission = rel(thread.point);
     path([rel(project.point), mission], col, 2, hasTrace && !hot ? 0.35 : 0.93, 8);
-    if (depth) {
-      const ground = rel(thread.ground);
-      path([mission, ground], col, 2, 0.66, 6);
-      arc(ORBIT_RADIUS.thread, thread.angle - 5, thread.angle + 5, col, 3, 0.96, 12, drop);
-    }
+    path([mission, rel(thread.ground)], col, 2, 0.66, 6);
+    arc(ORBIT_RADIUS.thread, thread.angle - 5, thread.angle + 5, col, 3, 0.96, 12, drop);
   }
   for (const aggregate of scene.threadAggregates) {
     if (options.fleet && !trace.has(aggregate.id)) continue;
@@ -804,25 +750,23 @@ function drawFleet(
         z ? 0 : 6,
       );
     }
-    if (depth) {
-      const anchor = rel(seat.ground);
-      path([p, anchor], color, 1.1, active ? 0.82 : 0.32, 5);
-      ctx.beginPath();
-      ctx.ellipse(anchor[0], anchor[1], 7, 3.5, 0, 0, TAU);
-      stroke(color, 1.4, active ? 0.92 : 0.52, 4);
-      dot(anchor[0], anchor[1], 2.6, color, 0.72);
-      flare(
-        p[0],
-        p[1] + lift * 0.76,
-        7,
-        lift * 1.12,
-        color,
-        active ? 0.26 : options.rich ? 0.2 : 0.15,
-      );
-      if (active) {
-        flare(p[0], p[1] - 25, 5, 110, color, 0.65);
-        flare(p[0], p[1] - 66, 2, 89, color, 0.64);
-      }
+    const anchor = rel(seat.ground);
+    path([p, anchor], color, 1.1, active ? 0.82 : 0.32, 5);
+    ctx.beginPath();
+    ctx.ellipse(anchor[0], anchor[1], 7, 3.5, 0, 0, TAU);
+    stroke(color, 1.4, active ? 0.92 : 0.52, 4);
+    dot(anchor[0], anchor[1], 2.6, color, 0.72);
+    flare(
+      p[0],
+      p[1] + lift * 0.76,
+      7,
+      lift * 1.12,
+      color,
+      active ? 0.26 : options.rich ? 0.2 : 0.15,
+    );
+    if (active) {
+      flare(p[0], p[1] - 25, 5, 110, color, 0.65);
+      flare(p[0], p[1] - 66, 2, 89, color, 0.64);
     }
     flare(p[0], p[1], 22, 22, color, (active ? 0.55 : 0.28) * dim);
     if (seat.state === "failed") {
@@ -938,8 +882,7 @@ export function paintOrbitLive(
   if (!options.fleet || options.trace.size > 0) drawFleet(ctx, scene, options);
   const crest = options.crest;
   if (crest === undefined) {
-    const pen = createPen(ctx, options, CREST_SEED);
-    paintCrest(pen, scene.severity, options.rich, pen.depth ? ORBIT_LIFT : 0, pen.rand);
+    paintCrest(createPen(ctx, options, CREST_SEED), scene.severity, options.rich);
     return;
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -950,24 +893,17 @@ export function paintOrbitLive(
   ctx.globalCompositeOperation = "source-over";
 }
 
-function paintCrest(
-  pen: Pen,
-  severity: OrbitSeverity,
-  rich: boolean,
-  lift: number,
-  rand: () => number,
-  only?: OrbitCrestLayer,
-) {
-  const { ctx, depth, pt, path, arc, dot, flare } = pen;
+function paintCrest(pen: Pen, severity: OrbitSeverity, rich: boolean, only?: OrbitCrestLayer) {
+  const { ctx, rand, pt, path, arc, dot, flare } = pen;
   const signal = severity === "failed" ? RO : severity === "attention" ? A : C;
   const draws = (layer: OrbitCrestLayer) => only === undefined || only === layer;
-  if (depth && draws("under")) {
+  if (draws("under")) {
     ctx.globalCompositeOperation = "lighter";
     for (let i = 0; i < 9; i += 1) arc(85 + i * 3, 0, 360, i % 3 ? B : C, 1, 0.27, 3, 48);
     for (let i = 0; i < 155; i += 1) {
       const angle = rand() * 360;
       const p = pt(89, angle, 46);
-      const q = pt(50 + rand() * 24, angle, -lift);
+      const q = pt(50 + rand() * 24, angle, -ORBIT_LIFT);
       path([p, q], i % 3 ? V : C, rand() * 1.5, 0.06 + 0.18 * rand());
       dot(p[0], p[1], rand() * 1.4, C, 0.64);
     }
@@ -976,106 +912,254 @@ function paintCrest(
     ctx.globalCompositeOperation = "source-over";
   }
   if (only === "under") return;
-  if (depth) ctx.translate(0, -lift);
-  if (draws("body")) paintCrestBody(pen, signal, depth);
-  if (depth && draws("over")) {
-    ctx.globalCompositeOperation = "lighter";
-    flare(0, -16, 158, 6, C, 0.25);
-    flare(0, -8, 46, 18, C, 0.35);
-    flare(0, -60, 19, 44, V, 0.4);
-    ctx.globalCompositeOperation = "source-over";
+  ctx.translate(0, -ORBIT_LIFT);
+  if (draws("body")) paintCrestBody(pen, signal);
+  if (draws("over")) paintCrestGlints(pen);
+}
+
+/* The glyph's study voices: lilac mantle, pale crown, cyan cursor, and cyan/lilac arms. */
+const CROWN = "#e4dcff";
+const DOME = "#0a0a26";
+const ARM_COLORS = [C, V, "#cdfbff", V, C] as const;
+
+function glyphCellColor(cell: GlyphCell): string {
+  switch (cell.kind) {
+    case "crown":
+      return CROWN;
+    case "rim":
+      return V;
+    case "dome":
+      return DOME;
+    case "eye":
+      return W;
+    case "cursor":
+      return C;
+    case "arm":
+      return ARM_COLORS[cell.arm ?? 0] ?? C;
   }
 }
 
-function paintCrestBody(pen: Pen, signal: string, depth: boolean) {
-  const { ctx, path, arc, dot, flare, curve } = pen;
+const GLYPH_GLOW: Readonly<Record<GlyphCell["kind"], number>> = {
+  crown: 7,
+  rim: 5,
+  dome: 0,
+  eye: 8,
+  cursor: 9,
+  arm: 4,
+};
+
+function roundedCell(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, r: number) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + size - r, y);
+  ctx.quadraticCurveTo(x + size, y, x + size, y + r);
+  ctx.lineTo(x + size, y + size - r);
+  ctx.quadraticCurveTo(x + size, y + size, x + size - r, y + size);
+  ctx.lineTo(x + r, y + size);
+  ctx.quadraticCurveTo(x, y + size, x, y + size - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+/** Draws no random strokes, so a cached body layer and an inline crest paint alike. */
+function paintCrestBody(pen: Pen, signal: string) {
+  const { ctx, path, arc, dot, flare } = pen;
   for (let i = 0; i < 90; i += 1)
     arc(112, i * 4, i * 4 + 2.5, i % 5 ? B : C, i % 5 ? 3 : 8, i % 5 ? 0.6 : 1);
   flare(0, -9, 118, 110, "#090721", 1);
   for (let i = 0; i < 3; i += 1) arc(96 + i * 3, 4, 176, V, 1.2, 0.84, 6, i * 3);
-  dot(0, -8, 76, "#040920");
-  if (depth) {
-    flare(0, -15, 77, 88, "#3243ac", 0.72);
-    flare(-37, -44, 27, 23, "#1bedfb", 0.36);
-  }
-  flare(0, -14, 100, 98, "#4324bc", 0.65);
+  const { cx, cy, r } = CREST_DISC;
+  dot(cx, cy, r, "#040920");
+  flare(cx, cy - 7, 77, 88, "#3243ac", 0.6);
+  flare(cx, cy - 6, 100, 98, "#4324bc", 0.5);
   for (let i = 0; i < 8; i += 1) {
     ctx.beginPath();
-    ctx.arc(0, -8, 77, (i * TAU) / 8 + 0.04, ((i + 1) * TAU) / 8 - 0.04);
+    ctx.arc(cx, cy, r + 1, (i * TAU) / 8 + 0.04, ((i + 1) * TAU) / 8 - 0.04);
     pen.stroke(i % 2 ? V : signal, 1.6, 0.86, 7);
   }
-  for (const side of [-1, 1]) {
-    for (let j = 0; j < 4; j += 1) {
-      const x = side * (10 + j * 7);
-      const u = side * (18 + j * 18);
-      const y = 54 - j * 9;
-      curve([x, 2], [x, 25], [u, 21], [u, y], V, 4, 0.9, 7);
-      curve([x, 2], [x, 25], [u, 21], [u, y], C, 1, 0.92, 3);
-      dot(u, y, 2.8, C);
-    }
-  }
-  const mantle = () => {
-    ctx.beginPath();
-    ctx.moveTo(-38, -16);
-    ctx.lineTo(-34, -39);
-    ctx.quadraticCurveTo(-28, -58, 0, -60);
-    ctx.quadraticCurveTo(28, -58, 34, -39);
-    ctx.lineTo(38, -16);
-    ctx.lineTo(29, 4);
-    ctx.lineTo(12, 13);
-    ctx.lineTo(-12, 13);
-    ctx.lineTo(-29, 4);
-    ctx.closePath();
-  };
-  mantle();
-  ctx.fillStyle = pen.css("#0f0e30");
-  ctx.fill();
-  ctx.strokeStyle = pen.css(V);
-  ctx.lineWidth = 2.6;
-  ctx.shadowBlur = 23 * pen.glow;
-  ctx.shadowColor = pen.css(V);
-  ctx.stroke();
-  ctx.shadowBlur = 0;
-  ctx.save();
-  mantle();
-  ctx.clip();
-  for (let j = 0; j < 19; j += 1)
-    curve(
-      [-42, -8 - j * 2.4],
-      [-12, -55 - j * 2],
-      [12, -55 - j * 2],
-      [42, -8 - j * 2.4],
-      V,
-      1.2,
-      0.8,
-    );
-  for (let j = -5; j <= 5; j += 1)
-    curve([j * 9, -24], [j * 7, -32], [j * 3, -51], [j * 2, -59], C, 0.7, 0.72);
-  path(
-    [
-      [-38, -20],
-      [0, -8],
-      [38, -20],
-    ],
-    "#010411",
-    14,
-    1,
-  );
-  for (const s of [-1, 1])
+  for (let i = 0; i < 96; i += 1) {
+    const a = (i * TAU) / 96;
+    const inner = r - (i % 4 ? 3 : 6);
     path(
       [
-        [s * 31, -16],
-        [s * 18, -10],
-        [s * 7, -10],
+        [cx + inner * Math.cos(a), cy + inner * Math.sin(a)],
+        [cx + (r - 1) * Math.cos(a), cy + (r - 1) * Math.sin(a)],
+      ],
+      i % 4 ? B : C,
+      0.7,
+      i % 4 ? 0.3 : 0.62,
+    );
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 7, 0, TAU);
+  ctx.clip();
+  // Projection lattice on the cell boundaries, so every pixel sits in a lit grid.
+  for (let col = -1; col <= GLYPH_COLUMNS; col += 1) {
+    const x = glyphCellCenter(col + 0.5, 0).x;
+    path(
+      [
+        [x, cy - r],
+        [x, cy + r],
       ],
       C,
-      5,
-      1,
-      9,
+      0.5,
+      0.07,
     );
+  }
+  for (let row = -1; row <= GLYPH_ROWS; row += 1) {
+    const y = glyphCellCenter(0, row + 0.5).y;
+    path(
+      [
+        [cx - r, y],
+        [cx + r, y],
+      ],
+      C,
+      0.5,
+      0.07,
+    );
+  }
+
+  ctx.globalCompositeOperation = "lighter";
+  for (const [armIndex, arm] of GLYPH_ARMS.entries()) {
+    const color = ARM_COLORS[armIndex] ?? C;
+    for (let index = 1; index < arm.length; index += 1) {
+      const from = glyphCellCenter(arm[index - 1]!.col, arm[index - 1]!.row);
+      const to = glyphCellCenter(arm[index]!.col, arm[index]!.row);
+      path(
+        [
+          [from.x, from.y],
+          [to.x, to.y],
+        ],
+        color,
+        1.7 - index * 0.25,
+        0.5 - index * 0.06,
+        4,
+      );
+    }
+  }
+  for (const cell of HOBOTNICA_GLYPH) {
+    const glow = GLYPH_GLOW[cell.kind];
+    if (glow === 0) continue;
+    const box = glyphCellBox(cell);
+    flare(
+      box.x + box.size / 2,
+      box.y + box.size / 2,
+      box.size,
+      box.size,
+      glyphCellColor(cell),
+      0.18,
+    );
+  }
+  ctx.globalCompositeOperation = "source-over";
+
+  for (const cell of HOBOTNICA_GLYPH) paintGlyphCell(pen, cell);
+
+  // The prompt reads as `> _` even where a cell is a few device pixels wide.
+  ctx.globalCompositeOperation = "lighter";
+  path(
+    GLYPH_PROMPT.chevron.map(({ col, row }): Vec => {
+      const { x, y } = glyphCellCenter(col, row);
+      return [x, y];
+    }),
+    W,
+    1.6,
+    0.92,
+    8,
+  );
+  const first = glyphCellBox(GLYPH_PROMPT.cursor[0]!);
+  const last = glyphCellBox(GLYPH_PROMPT.cursor.at(-1)!);
+  path(
+    [
+      [first.x, first.y + first.size + 1.8],
+      [last.x + last.size, last.y + last.size + 1.8],
+    ],
+    C,
+    1.6,
+    0.95,
+    9,
+  );
+  // Fine scanlines across the projection; static, never animated.
+  for (let y = cy - r; y <= cy + r; y += 3) {
+    path(
+      [
+        [cx - r, y],
+        [cx + r, y],
+      ],
+      W,
+      0.45,
+      0.035,
+    );
+  }
+  ctx.globalCompositeOperation = "source-over";
   ctx.restore();
-  flare(0, -11, 116, 2, C, 0.52);
-  flare(0, -59, 75, 2, V, 0.62);
+  dot(cx, cy - r + 3, 1.6, C, 0.9);
+}
+
+function paintGlyphCell(pen: Pen, cell: GlyphCell) {
+  const { ctx, path, dot } = pen;
+  const { x, y, size, radius } = glyphCellBox(cell);
+  const color = glyphCellColor(cell);
+  roundedCell(ctx, x, y, size, radius);
+  if (cell.kind === "dome") {
+    ctx.globalAlpha = 0.94;
+    ctx.fillStyle = pen.css(color);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    pen.stroke(V, 0.6, 0.24);
+    dot(x + size / 2, y + size / 2, 0.8, C, 0.18);
+    return;
+  }
+  const alpha = cell.kind === "arm" ? glyphArmAlpha(cell.segment ?? 0) : 1;
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = pen.css(color);
+  ctx.shadowBlur = GLYPH_GLOW[cell.kind] * pen.glow;
+  ctx.shadowColor = pen.css(color);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = 1;
+  // Emissive core, lit top bevel and shaded lower edge give each pixel a physical face.
+  roundedCell(ctx, x + 2.2, y + 2.2, size - 4.4, Math.max(0.5, radius - 1.4));
+  ctx.globalAlpha = 0.22 * alpha;
+  ctx.fillStyle = pen.css(W);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  path(
+    [
+      [x + radius, y + 0.7],
+      [x + size - radius, y + 0.7],
+    ],
+    W,
+    0.7,
+    0.6 * alpha,
+  );
+  path(
+    [
+      [x + radius, y + size - 0.6],
+      [x + size - radius, y + size - 0.6],
+    ],
+    "#05061a",
+    0.9,
+    0.45,
+  );
+  if (cell.kind === "arm") dot(x + size / 2, y + size * 0.72, 0.75, W, 0.55 * alpha);
+}
+
+/** Additive glints over the glyph: crown beacon, prompt glow and the projection's lens line. */
+function paintCrestGlints(pen: Pen) {
+  const { ctx, flare } = pen;
+  ctx.globalCompositeOperation = "lighter";
+  const chevron = glyphCellCenter(3.4, 3);
+  const cursor = glyphCellCenter(7, 4);
+  const crown = glyphCellCenter(5, 0);
+  flare(0, CREST_DISC.cy - 8, 158, 5, C, 0.18);
+  flare(chevron.x, chevron.y, 16, 20, W, 0.2);
+  flare(cursor.x, cursor.y + 2, 24, 8, C, 0.38);
+  flare(crown.x, crown.y - 6, 30, 10, CROWN, 0.32);
+  flare(crown.x, crown.y - 18, 14, 36, V, 0.32);
+  ctx.globalCompositeOperation = "source-over";
 }
 
 /** Backing store: at most 2 device px per CSS px and 4 million pixels per surface. */

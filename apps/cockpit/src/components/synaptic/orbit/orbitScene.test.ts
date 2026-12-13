@@ -98,7 +98,6 @@ function scene(
   options: Partial<OrbitSceneOptions> = {},
 ) {
   return buildOrbitScene(clusters, {
-    variant: "holo",
     seatBudget: 24,
     scale: 1,
     selection: null,
@@ -537,65 +536,53 @@ describe("buildOrbitScene", () => {
 
   it("lays project labels out in side gutters without overlap", () => {
     const threads = PROJECTS.map((project) => running(`${project.id}-run`, project.id));
-    const clusters = clustersOf(threads, []);
-    for (const variant of ["holo", "flat"] as const) {
-      const built = scene(clusters, { variant });
-      const shown = built.projects.filter((mark) => mark.label.shown);
-      expect(shown).toHaveLength(3);
-      for (const side of ["left", "right"] as const) {
-        const ys = shown
-          .filter((mark) => mark.label.side === side)
-          .map((mark) => mark.label.y)
-          .toSorted((left, right) => left - right);
-        for (let index = 1; index < ys.length; index += 1) {
-          expect(ys[index]! - ys[index - 1]!).toBeGreaterThanOrEqual(46);
-        }
+    const built = scene(clustersOf(threads, []));
+    const shown = built.projects.filter((mark) => mark.label.shown);
+    expect(shown).toHaveLength(3);
+    for (const side of ["left", "right"] as const) {
+      const ys = shown
+        .filter((mark) => mark.label.side === side)
+        .map((mark) => mark.label.y)
+        .toSorted((left, right) => left - right);
+      for (let index = 1; index < ys.length; index += 1) {
+        expect(ys[index]! - ys[index - 1]!).toBeGreaterThanOrEqual(46);
       }
     }
   });
 
-  it.each(["holo", "flat"] as const)(
-    "keeps every hit centre reachable across projected planes on a dense %s dial",
-    (variant) => {
-      const threads = Array.from({ length: 20 }, (_, i) => running("t" + i, "p" + i));
-      const telemetry = Array.from({ length: 100 }, (_, i) =>
-        seat("s" + i, "t" + (i < 55 ? 0 : 1 + (i % 19)), {
-          workingSet: i < 3 ? [{ path: "src/App.tsx", op: "edit", at: T0_MS, source: "push" }] : [],
-        }),
+  it("keeps every hit centre reachable across projected planes on a dense dial", () => {
+    const threads = Array.from({ length: 20 }, (_, i) => running("t" + i, "p" + i));
+    const telemetry = Array.from({ length: 100 }, (_, i) =>
+      seat("s" + i, "t" + (i < 55 ? 0 : 1 + (i % 19)), {
+        workingSet: i < 3 ? [{ path: "src/App.tsx", op: "edit", at: T0_MS, source: "push" }] : [],
+      }),
+    );
+    const clusters = clustersOf(threads, telemetry);
+    for (const width of [610, 764, 816, 1107]) {
+      const scale = width / ORBIT_W;
+      const built = scene(clusters, { scale, seatBudget: seatBudgetForPlotWidth(width) });
+      expectEverySeatOnce(built, clusters);
+      expectOwnedLinks(built);
+      const hits = [
+        ...built.projects.map((m) => ({ ...m, radius: 18 })),
+        ...built.threads.map((m) => ({ ...m, radius: 16 })),
+        ...built.seats.map((m) => ({ ...m, radius: 14 })),
+        ...built.paths.map((m) => ({ ...m, radius: 12 })),
+        ...built.threads.flatMap((m) => (m.hiddenSeats ? [{ ...m.hiddenSeats, radius: 16 }] : [])),
+      ];
+      const covered = hits.flatMap((a, i) =>
+        hits
+          .slice(i + 1)
+          .filter(
+            (b) =>
+              Math.hypot(a.point.x - b.point.x, a.point.y - b.point.y) * scale <
+              Math.max(a.radius, b.radius) + 3,
+          )
+          .map((b) => [a.id, b.id]),
       );
-      const clusters = clustersOf(threads, telemetry);
-      for (const width of [610, 764, 816, 1107]) {
-        const scale = width / ORBIT_W;
-        const built = scene(clusters, {
-          variant,
-          scale,
-          seatBudget: seatBudgetForPlotWidth(width),
-        });
-        expectEverySeatOnce(built, clusters);
-        expectOwnedLinks(built);
-        const hits = [
-          ...built.projects.map((m) => ({ ...m, radius: 18 })),
-          ...built.threads.map((m) => ({ ...m, radius: 16 })),
-          ...built.seats.map((m) => ({ ...m, radius: 14 })),
-          ...built.paths.map((m) => ({ ...m, radius: 12 })),
-          ...built.threads.flatMap((m) =>
-            m.hiddenSeats ? [{ ...m.hiddenSeats, radius: 16 }] : [],
-          ),
-        ];
-        const covered = hits.flatMap((a, i) =>
-          hits
-            .slice(i + 1)
-            .filter(
-              (b) =>
-                Math.hypot(a.point.x - b.point.x, a.point.y - b.point.y) * scale <
-                Math.max(a.radius, b.radius) + 3,
-            )
-            .map((b) => [a.id, b.id]),
-        );
-        expect(covered, "Overlapping mark centres at " + width + "px").toEqual([]);
-      }
-    },
-  );
+      expect(covered, "Overlapping mark centres at " + width + "px").toEqual([]);
+    }
+  });
 
   it("makes a selected shared path visible even when no editor fit the ordinary seat budget", () => {
     const threads = [running("a", "proj-a")];

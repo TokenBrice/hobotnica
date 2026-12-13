@@ -26,17 +26,39 @@
   background-color: color-mix(in oklab, var(--surface-canvas) 82%, transparent);
 }
 
+/* All, a few recent chips and one chooser: wraps rather than scrolls at any project count. */
 .syn-const-projects {
   display: flex;
-  flex: 1 1 180px;
+  flex: 1 1 320px;
+  flex-wrap: wrap;
   align-items: center;
   min-width: 0;
   gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: thin;
 }
-.syn-const-projects .syn-const-chip {
+
+.syn-const-projects > :is(.syn-const-chip, .syn-const-select) {
+  height: 28px;
+}
+
+.syn-const-projects > .syn-const-chip:first-child {
   flex-shrink: 0;
+}
+
+.syn-const-project-chip {
+  flex: 0 1 auto;
+  min-width: 4.5rem;
+  max-width: 11rem;
+}
+
+.syn-const-projects > .syn-const-project-select {
+  flex: 0 1 12rem;
+  min-width: 9rem;
+  max-width: 14rem;
+}
+
+.syn-const-project-select:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
 }
 .syn-const-chip {
   display: inline-flex;
@@ -532,25 +554,15 @@
   outline-offset: 1px;
 }
 
-/* Orbit modes widen the rail: the inspector leads it, above pulse and provider pools. */
-.syn-const-body[data-mode="holo"],
-.syn-const-body[data-mode="flat"],
-.syn-const-body[data-mode="index"] {
-  --syn-const-hud-w: 340px;
+/* Holo widens the rail: the inspector leads it, above pulse and provider pools. */
+.syn-const-body[data-mode="holo"] {
+  --syn-const-hud-w: clamp(340px, 25vw, 400px);
 }
 
-.syn-const-body:is([data-mode="holo"], [data-mode="flat"]) .syn-const-field {
+.syn-const-body[data-mode="holo"] .syn-const-field {
   display: flex;
   overflow: hidden;
-  padding: 12px 8px 4px 24px;
-}
-
-.syn-const-index-view {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  height: 100%;
-  min-height: 0;
+  padding: 12px 8px 4px 16px;
 }
 
 .syn-const-review {
@@ -614,7 +626,7 @@
   }
 
   .syn-const-field,
-  .syn-const-body:is([data-mode="holo"], [data-mode="flat"]) .syn-const-field {
+  .syn-const-body[data-mode="holo"] .syn-const-field {
     display: block;
     overflow: visible;
     padding: 20px 0 0;
@@ -624,9 +636,6 @@
     padding-left: 0;
   }
 
-  .syn-const-index-view {
-    height: clamp(280px, 48vh, 520px);
-  }
   .syn-const-hud {
     margin-top: 0;
     overflow: visible;
@@ -658,19 +667,12 @@
     padding-inline: 7px;
     font-size: 11px;
   }
-  .syn-const-mode {
-    max-width: 100%;
-    overflow-x: auto;
-  }
   .syn-const-body {
     grid-template-areas: "field" "hud" "dock";
   }
-  .syn-const-index-view {
-    height: clamp(250px, 43vh, 410px);
-  }
 }
 @media (min-width: 1181px) and (max-height: 700px) {
-  .syn-const-body:is([data-mode="holo"], [data-mode="flat"]) .syn-const-field {
+  .syn-const-body[data-mode="holo"] .syn-const-field {
     overflow-y: auto;
   }
   .syn-const-field .syn-orbit-instrument {

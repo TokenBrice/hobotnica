@@ -6,19 +6,18 @@ import {
   useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent,
-  type ReactNode,
   type RefObject,
 } from "react";
 
 import "../../../styles/synaptic-orbit.css";
 import type { ConstellationCluster } from "../../../state/constellationSelectors.ts";
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
-import { SynapticOctopusMark } from "../SynapticOctopusMark.tsx";
+import { OrbitCrestGlyph } from "./OrbitCrestGlyph.tsx";
 import {
   DEFAULT_ORBIT_TOKENS,
+  ORBIT_CREST_LAYERS,
   createOrbitPalette,
   orbitCrestFrame,
-  orbitCrestLayers,
   paintOrbitCrestLayer,
   paintOrbitLive,
   paintOrbitFleet,
@@ -54,10 +53,9 @@ import {
   type OrbitScene,
   type OrbitSelection,
   type OrbitSeverity,
-  type OrbitVariant,
 } from "./orbitScene.ts";
 
-export interface ElementSize {
+interface ElementSize {
   readonly width: number;
   readonly height: number;
 }
@@ -65,7 +63,7 @@ export interface ElementSize {
 const ZERO_SIZE: ElementSize = { width: 0, height: 0 };
 
 /** Content-box size from a ResizeObserver; zero until measured or where observers are missing. */
-export function useElementSize(ref: RefObject<HTMLElement | null>): ElementSize {
+function useElementSize(ref: RefObject<HTMLElement | null>): ElementSize {
   const [size, setSize] = useState<ElementSize>(ZERO_SIZE);
   useEffect(() => {
     const el = ref.current;
@@ -191,7 +189,6 @@ interface OrbitPaintRequest {
   readonly live: HTMLCanvasElement;
   readonly plotWidth: number;
   readonly plotHeight: number;
-  readonly variant: OrbitVariant;
   readonly rich: boolean;
   readonly themeKey: string;
   readonly painted: PaintedScene;
@@ -237,11 +234,11 @@ function crestImage(
   tokenKey: string,
   severity: OrbitSeverity,
 ): OrbitCrestImage | undefined {
-  const key = `${options.pixelScale}:${options.variant}:${options.rich}:${severity}:${tokenKey}`;
+  const key = `${options.pixelScale}:${options.rich}:${severity}:${tokenKey}`;
   if (cache.crest?.key === key) return cache.crest.image;
   const frame = orbitCrestFrame(options.pixelScale);
   const layers: Array<OrbitCrestImage["layers"][number]> = [];
-  for (const { layer, composite } of orbitCrestLayers(options.variant)) {
+  for (const { layer, composite } of ORBIT_CREST_LAYERS) {
     const surface = cache.crestSurfaces.get(layer) ?? document.createElement("canvas");
     cache.crestSurfaces.set(layer, surface);
     fitCanvas(surface, frame.width, frame.height);
@@ -260,7 +257,7 @@ function crestImage(
 
 /** Repaints only the surfaces whose inputs changed; false when a 2D context is unavailable. */
 function paintOrbitFrame(cache: OrbitPaintCache, request: OrbitPaintRequest): boolean {
-  const { plot, shell, live, plotWidth, plotHeight, variant, rich, themeKey, painted } = request;
+  const { plot, shell, live, plotWidth, plotHeight, rich, themeKey, painted } = request;
   const shellCtx = shell.getContext("2d");
   const liveCtx = live.getContext("2d");
   if (shellCtx === null || liveCtx === null) return false;
@@ -275,8 +272,8 @@ function paintOrbitFrame(cache: OrbitPaintCache, request: OrbitPaintRequest): bo
     cache.tokens = { themeKey, plot, key, palette };
   }
   const tokenKey = cache.tokens.key;
-  const options: OrbitPaintOptions = { variant, palette: cache.tokens.palette, pixelScale, rich };
-  const surfaceKey = `${width}x${height}:${variant}:${rich}:${tokenKey}`;
+  const options: OrbitPaintOptions = { palette: cache.tokens.palette, pixelScale, rich };
+  const surfaceKey = `${width}x${height}:${rich}:${tokenKey}`;
   const shellResized = fitCanvas(shell, width, height);
   if (shellResized || cache.shell?.canvas !== shell || cache.shell.key !== surfaceKey) {
     paintOrbitShell(shellCtx, options);
@@ -339,8 +336,8 @@ function bracketPath(center: OrbitPoint, half: number): string {
   ].join(" ");
 }
 
-function ringPath(variant: OrbitVariant, radius: number, offset: number): string {
-  const ry = radius * ORBIT_TILT[variant];
+function ringPath(radius: number, offset: number): string {
+  const ry = radius * ORBIT_TILT;
   const cy = ORBIT_CY + offset;
   return `M ${ORBIT_CX - radius} ${cy} A ${radius} ${ry} 0 1 0 ${ORBIT_CX + radius} ${cy} A ${radius} ${ry} 0 1 0 ${ORBIT_CX - radius} ${cy}`;
 }
@@ -360,13 +357,11 @@ function traceSegments(scene: OrbitScene, id: string | null): ReadonlyArray<Trac
   const seat = scene.seats.find((mark) => mark.id === id);
   if (seat !== undefined) {
     segments.push({ key: `fiber:${seat.id}`, d: curvePath(seat.fiber), kind: "fiber" });
-    if (scene.variant === "holo") {
-      segments.push({
-        key: `beam:${seat.id}`,
-        d: polylinePath([seat.point, seat.ground]),
-        kind: "beam",
-      });
-    }
+    segments.push({
+      key: `beam:${seat.id}`,
+      d: polylinePath([seat.point, seat.ground]),
+      kind: "beam",
+    });
   }
   for (const project of scene.projects) {
     if (trace.has(project.id) && project.label.shown && project.label.leader.length > 0) {
@@ -426,29 +421,22 @@ function nextFocusId(order: ReadonlyArray<OrbitFocusItem>, currentId: string, ke
 }
 
 export interface OrbitalInstrumentProps {
-  readonly variant: OrbitVariant;
   readonly clusters: ReadonlyArray<ConstellationCluster>;
   readonly selection: OrbitSelection | null;
   readonly onSelect: (selection: OrbitSelection | null) => void;
   /** Scope line above the title, such as "All projects / Live". */
   readonly heading: string;
   readonly title: string;
-  /** Searchable index rail, shown beside the plot when the plot keeps at least 720 px. */
-  readonly index?: ReactNode;
-  readonly showIndex: boolean;
   /** Deduplicated count of requests waiting on the operator in this scope. */
   readonly attentionCount?: number;
 }
 
 export function OrbitalInstrument({
-  variant,
   clusters,
   selection,
   onSelect,
   heading,
   title,
-  index,
-  showIndex,
   attentionCount: suppliedAttentionCount,
 }: OrbitalInstrumentProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -484,12 +472,11 @@ export function OrbitalInstrument({
   const scene = useMemo(
     () =>
       buildOrbitScene(clusters, {
-        variant,
         seatBudget: seatBudgetForPlotWidth(plotWidth),
         scale,
         selection,
       }),
-    [clusters, plotWidth, scale, selection, variant],
+    [clusters, plotWidth, scale, selection],
   );
   const selectedId = resolveSceneMarkId(scene, selection);
   const trace = useMemo(() => traceIds(scene, selectedId), [scene, selectedId]);
@@ -521,7 +508,7 @@ export function OrbitalInstrument({
     const plot = plotRef.current;
     if (!material || !measured || !visible || shell === null || live === null || plot === null) {
       paintRequestRef.current = null;
-      // Flat tiers unmount the canvases; drop their backing stores and crest layers with them.
+      // The SVG tier unmounts the canvases; drop their backing stores and crest layers with them.
       if (!material) paintCacheRef.current = null;
       return;
     }
@@ -531,7 +518,6 @@ export function OrbitalInstrument({
       live,
       plotWidth,
       plotHeight,
-      variant,
       rich,
       themeKey,
       painted,
@@ -544,7 +530,7 @@ export function OrbitalInstrument({
       paintCacheRef.current ??= createPaintCache();
       if (!paintOrbitFrame(paintCacheRef.current, request)) setContextLost(true);
     });
-  }, [material, measured, visible, plotWidth, plotHeight, variant, rich, painted, themeKey]);
+  }, [material, measured, visible, plotWidth, plotHeight, rich, painted, themeKey]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- releases the pending canvas frame on unmount
   useEffect(
@@ -555,7 +541,7 @@ export function OrbitalInstrument({
     [],
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- drops to the flat SVG tier when WebKit discards the canvas context
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- drops to the SVG tier when WebKit discards the canvas context
   useEffect(() => {
     if (!material) return;
     const canvases = [shellRef.current, liveRef.current].filter(
@@ -619,10 +605,7 @@ export function OrbitalInstrument({
   const threadTitle = (threadId: string) =>
     clusters.flatMap((cluster) => cluster.threads).find((node) => node.thread.id === threadId)
       ?.thread.title ?? "thread";
-  const crestCenter: OrbitPoint = {
-    x: ORBIT_CX,
-    y: ORBIT_CY - 8 - (variant === "holo" ? ORBIT_LIFT : 0),
-  };
+  const crestCenter: OrbitPoint = { x: ORBIT_CX, y: ORBIT_CY - 8 - ORBIT_LIFT };
   // A waiting seat usually also flags its thread, so the fallback never adds the two.
   const attentionCount =
     suppliedAttentionCount ??
@@ -633,21 +616,13 @@ export function OrbitalInstrument({
     : undefined;
 
   return (
-    <div
-      className="syn-orbit-instrument"
-      data-slot="constellation-radar"
-      data-variant={variant}
-      data-index={showIndex && index !== undefined ? "shown" : "collapsed"}
-    >
-      {showIndex && index !== undefined ? (
-        <div className="syn-orbit-index-rail">{index}</div>
-      ) : null}
+    <div className="syn-orbit-instrument" data-slot="constellation-radar">
       <div ref={stageRef} className="syn-orbit-stage">
         <div
           ref={plotRef}
           className="syn-orbit-plot"
           style={plotStyle}
-          data-material={material ? "canvas" : "flat"}
+          data-material={material ? "canvas" : "svg"}
           data-severity={scene.severity}
         >
           {material ? (
@@ -668,17 +643,17 @@ export function OrbitalInstrument({
                 <path
                   className="syn-orbit-ring"
                   data-orbit-ring="project"
-                  d={ringPath(variant, ORBIT_RADIUS.project, planeOffset(variant, "project"))}
+                  d={ringPath(ORBIT_RADIUS.project, planeOffset("project"))}
                 />
                 <path
                   className="syn-orbit-ring"
                   data-orbit-ring="thread"
-                  d={ringPath(variant, ORBIT_RADIUS.thread, 0)}
+                  d={ringPath(ORBIT_RADIUS.thread, 0)}
                 />
                 <path
                   className="syn-orbit-ring"
                   data-orbit-ring="seat"
-                  d={ringPath(variant, ORBIT_RADIUS.seat, planeOffset(variant, "seat"))}
+                  d={ringPath(ORBIT_RADIUS.seat, planeOffset("seat"))}
                 />
                 {scene.links.map((link) => (
                   <path
@@ -764,6 +739,8 @@ export function OrbitalInstrument({
                 />
               ) : null}
             </g>
+            {/* Like the canvas crest, the glyph covers the inner reach of the traced fibers. */}
+            {material ? null : <OrbitCrestGlyph severity={scene.severity} />}
             {bracket !== null ? (
               <path
                 className="syn-orbit-bracket"
@@ -953,22 +930,7 @@ export function OrbitalInstrument({
             onClick={() => onSelect(null)}
             aria-label="Fleet overview"
             title="Fleet overview"
-          >
-            {material ? null : (
-              <SynapticOctopusMark
-                className="syn-orbit-crest-mark"
-                posture={
-                  scene.severity === "failed"
-                    ? "collision"
-                    : scene.severity === "attention"
-                      ? "hazard"
-                      : scene.severity === "active"
-                        ? "working"
-                        : "nominal"
-                }
-              />
-            )}
-          </button>
+          />
 
           <div className="syn-orbit-legend" data-slot="constellation-radar-legend">
             <span>

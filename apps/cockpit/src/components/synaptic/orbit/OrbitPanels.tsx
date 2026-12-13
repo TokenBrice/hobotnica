@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 
 import type { AttentionInboxRow } from "../../../state/attentionInbox.ts";
 import { formatCompactTokens } from "../../../state/cockpitHelpers.ts";
@@ -16,10 +16,8 @@ import { NeuralTapeSpark } from "../SynapticMeters.tsx";
 import {
   SEAT_STATE_LABEL,
   classifySeat,
-  moreSevere,
   orbitSelectionId,
   seatLabel,
-  seatMarkId,
   seatSelection,
   seatSeverity,
   type OrbitSelection,
@@ -59,209 +57,49 @@ function seatsOfThread(cluster: ConstellationCluster, threadId: string) {
     );
 }
 
-/* Index: every project, thread, seat and shared path in the current data, searchable. */
-
-interface IndexRow {
-  readonly id: string;
-  readonly selection: OrbitSelection;
-  readonly level: 0 | 1 | 2;
-  readonly title: string;
-  readonly meta: string;
-  readonly severity: OrbitSeverity;
-  readonly search: string;
-  readonly ancestors: ReadonlyArray<string>;
+/** Failures, then requests, then the rest; working and idle churn never reorders a list. */
+function urgency(severity: OrbitSeverity): number {
+  return severity === "failed" ? 0 : severity === "attention" ? 1 : 2;
 }
 
-function buildIndexRows(clusters: ReadonlyArray<ConstellationCluster>): ReadonlyArray<IndexRow> {
-  const rows: IndexRow[] = [];
-  for (const cluster of clusters.toSorted((left, right) => compareText(left.title, right.title))) {
-    const projectId = `project:${cluster.projectId}`;
-    const seatStates = cluster.agents.map((node) => classifySeat(node.agent));
-    const needs = seatStates.filter((state) => seatSeverity(state) === "attention").length;
-    const failed = seatStates.filter((state) => state === "failed").length;
-    rows.push({
-      id: projectId,
-      selection: { kind: "project", projectId: cluster.projectId },
-      level: 0,
-      title: cluster.title,
-      meta: [
-        countWord(cluster.threads.length, "thread"),
-        countWord(cluster.agents.length, "seat"),
-        needs > 0 ? `${needs} needs you` : null,
-        failed > 0 ? `${failed} failed` : null,
-      ]
-        .filter((part): part is string => part !== null)
-        .join(" · "),
-      severity: cluster.threads.reduce<OrbitSeverity>(
-        (worst, node) => moreSevere(worst, threadSeverity(node)),
-        failed > 0 ? "failed" : needs > 0 ? "attention" : "quiet",
-      ),
-      search: cluster.title.toLowerCase(),
-      ancestors: [],
-    });
-    const threads = cluster.threads.toSorted(
-      (left, right) =>
-        compareText(left.thread.title, right.thread.title) ||
-        compareText(left.thread.id, right.thread.id),
-    );
-    for (const thread of threads) {
-      const threadId = `thread:${thread.thread.id}`;
-      const seats = seatsOfThread(cluster, thread.thread.id);
-      rows.push({
-        id: threadId,
-        selection: { kind: "thread", threadId: thread.thread.id },
-        level: 1,
-        title: thread.thread.title,
-        meta: `${threadStatusWord(thread)} · ${countWord(seats.length, "seat")}`,
-        severity: threadSeverity(thread),
-        search: `${thread.thread.title} ${thread.thread.branch ?? ""}`.toLowerCase(),
-        ancestors: [projectId],
-      });
-      for (const seat of seats) {
-        const state = classifySeat(seat.agent);
-        const identity = resolveProviderIdentityMeta(
-          seat.agent.providerDriver,
-          seat.agent.providerInstanceId,
-        );
-        rows.push({
-          id: seatMarkId(seat.taskId),
-          selection: seatSelection(seat),
-          level: 2,
-          title: seatLabel(seat),
-          meta: `${SEAT_STATE_LABEL[state]} · ${identity.label}`,
-          severity: seatSeverity(state),
-          search: `${seatLabel(seat)} ${seat.cwd ?? ""} ${identity.label}`.toLowerCase(),
-          ancestors: [projectId, threadId],
-        });
-      }
-      for (const collision of cluster.collisions.filter(
-        (entry) => entry.threadId === thread.thread.id,
-      )) {
-        rows.push({
-          id: `path:${collision.threadId}:${collision.path}`,
-          selection: { kind: "path", threadId: collision.threadId, path: collision.path },
-          level: 2,
-          title: collision.path,
-          meta: `Shared edit path · ${countWord(collision.taskIds.length, "editor")}`,
-          severity: "attention",
-          search: collision.path.toLowerCase(),
-          ancestors: [projectId, threadId],
-        });
-      }
-    }
-  }
-  return rows;
-}
+const LIST_PREVIEW = 12;
 
-export interface OrbitIndexProps {
-  readonly clusters: ReadonlyArray<ConstellationCluster>;
-  readonly selection: OrbitSelection | null;
-  readonly onSelect: (selection: OrbitSelection) => void;
-  readonly variant: "rail" | "full";
-  /** Older settled history has not been paged in, so counts are partial. */
-  readonly partial: boolean;
-}
-
-export function OrbitIndex({ clusters, selection, onSelect, variant, partial }: OrbitIndexProps) {
-  const [query, setQuery] = useState("");
-  const [focusId, setFocusId] = useState<string | null>(null);
-  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
-  const rows = useMemo(() => buildIndexRows(clusters), [clusters]);
-  const needle = query.trim().toLowerCase();
-  const visibleRows = useMemo(() => {
-    if (needle.length === 0) return rows;
-    const keep = new Set<string>();
-    for (const row of rows) {
-      if (!row.search.includes(needle)) continue;
-      keep.add(row.id);
-      for (const ancestor of row.ancestors) keep.add(ancestor);
-    }
-    return rows.filter((row) => keep.has(row.id));
-  }, [needle, rows]);
-  const selectedId = selection === null ? null : orbitSelectionId(selection);
-  const rovingId =
-    (focusId !== null && visibleRows.some((row) => row.id === focusId) ? focusId : null) ??
-    (selectedId !== null && visibleRows.some((row) => row.id === selectedId) ? selectedId : null) ??
-    visibleRows[0]?.id ??
-    null;
-
-  const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
-    const index = visibleRows.findIndex((row) => row.id === rovingId);
-    const target =
-      event.key === "ArrowDown"
-        ? visibleRows[Math.min(visibleRows.length - 1, index + 1)]
-        : event.key === "ArrowUp"
-          ? visibleRows[Math.max(0, index - 1)]
-          : event.key === "Home"
-            ? visibleRows[0]
-            : event.key === "End"
-              ? visibleRows.at(-1)
-              : undefined;
-    if (target === undefined) return;
-    event.preventDefault();
-    setFocusId(target.id);
-    rowRefs.current.get(target.id)?.focus();
-  };
-
-  const seatTotal = clusters.reduce((sum, cluster) => sum + cluster.agents.length, 0);
-  const threadTotal = clusters.reduce((sum, cluster) => sum + cluster.threads.length, 0);
-
+/** A scoped list that opens on its most urgent rows; every row stays one action away. */
+function CappedList<T>({
+  items,
+  label,
+  noun,
+  expandedByDefault,
+  itemKey,
+  renderItem,
+}: {
+  readonly items: ReadonlyArray<T>;
+  readonly label: string;
+  readonly noun: string;
+  readonly expandedByDefault: boolean;
+  readonly itemKey: (item: T) => string;
+  readonly renderItem: (item: T, index: number) => ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(expandedByDefault);
+  const shown = expanded ? items : items.slice(0, LIST_PREVIEW);
   return (
-    <nav
-      className="syn-orbit-index"
-      data-slot="constellation-index"
-      data-variant={variant}
-      aria-label="Constellation index"
-    >
-      <div className="syn-orbit-index-head">
-        <input
-          type="search"
-          className="syn-const-input syn-orbit-index-search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search projects, threads, seats, paths"
-          aria-label="Search the constellation index"
-        />
-        <p className="syn-orbit-index-count" aria-live="polite">
-          {countWord(clusters.length, "project")} · {countWord(threadTotal, "thread")} ·{" "}
-          {countWord(seatTotal, "seat")}
-          {partial ? " · older settled history not loaded" : ""}
-        </p>
-      </div>
-      {visibleRows.length === 0 ? (
-        <p className="syn-orbit-index-empty">
-          {rows.length === 0 ? "Nothing in this view." : `No match for “${query.trim()}”.`}
-        </p>
-      ) : (
-        <ul className="syn-orbit-index-list" onKeyDown={onKeyDown}>
-          {visibleRows.map((row) => (
-            <li key={row.id}>
-              <button
-                ref={(element) => {
-                  if (element === null) rowRefs.current.delete(row.id);
-                  else rowRefs.current.set(row.id, element);
-                }}
-                type="button"
-                className="syn-orbit-index-row"
-                data-index-id={row.id}
-                data-level={row.level}
-                data-severity={row.severity}
-                tabIndex={rovingId === row.id ? 0 : -1}
-                aria-current={selectedId === row.id ? "true" : undefined}
-                onFocus={() => setFocusId(row.id)}
-                onClick={() => onSelect(row.selection)}
-              >
-                <span className="syn-orbit-index-title">{row.title}</span>
-                <span className="syn-orbit-index-meta">{row.meta}</span>
-                {selectedId === row.id ? (
-                  <span className="syn-orbit-index-current">Selected</span>
-                ) : null}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </nav>
+    <>
+      <ul className="syn-orbit-seat-list" aria-label={label}>
+        {shown.map((item, index) => (
+          <li key={itemKey(item)}>{renderItem(item, index)}</li>
+        ))}
+      </ul>
+      {items.length > LIST_PREVIEW ? (
+        <button
+          type="button"
+          className="syn-orbit-more"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((current) => !current)}
+        >
+          {expanded ? `Show first ${LIST_PREVIEW}` : `Show all ${items.length} ${noun}`}
+        </button>
+      ) : null}
+    </>
   );
 }
 
@@ -434,31 +272,39 @@ function ThreadActions({
 function SeatList({
   seats,
   onSelect,
+  expanded,
 }: {
   readonly seats: ReadonlyArray<ConstellationAgentNode>;
   readonly onSelect: (selection: OrbitSelection) => void;
+  readonly expanded: boolean;
 }) {
   if (seats.length === 0) return <p className="syn-orbit-muted">No child seats in this view.</p>;
+  const rows = seats
+    .map((seat) => ({ seat, state: classifySeat(seat.agent) }))
+    .toSorted(
+      (left, right) => urgency(seatSeverity(left.state)) - urgency(seatSeverity(right.state)),
+    );
   return (
-    <ul className="syn-orbit-seat-list">
-      {seats.map((seat, index) => {
-        const state = classifySeat(seat.agent);
-        return (
-          <li key={seat.taskId}>
-            <button
-              type="button"
-              className="syn-orbit-seat-row"
-              data-state={state}
-              onClick={() => onSelect(seatSelection(seat))}
-            >
-              <small>{String(index + 1).padStart(2, "0")}</small>
-              <span>{seatLabel(seat)}</span>
-              <span className="syn-orbit-seat-state">{SEAT_STATE_LABEL[state]}</span>
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+    <CappedList
+      items={rows}
+      label="Seats"
+      noun="seats"
+      expandedByDefault={expanded}
+      itemKey={(row) => row.seat.taskId}
+      renderItem={({ seat, state }, index) => (
+        <button
+          type="button"
+          className="syn-orbit-seat-row"
+          data-state={state}
+          data-seat-row={seat.taskId}
+          onClick={() => onSelect(seatSelection(seat))}
+        >
+          <small>{String(index + 1).padStart(2, "0")}</small>
+          <span>{seatLabel(seat)}</span>
+          <span className="syn-orbit-seat-state">{SEAT_STATE_LABEL[state]}</span>
+        </button>
+      )}
+    />
   );
 }
 
@@ -739,23 +585,34 @@ function InspectorBody({
             New thread here
           </button>
         </div>
-        <ul className="syn-orbit-seat-list" aria-label="Threads">
-          {cluster.threads
-            .toSorted((left, right) => compareText(left.thread.title, right.thread.title))
-            .map((node) => (
-              <li key={node.thread.id}>
-                <button
-                  type="button"
-                  className="syn-orbit-seat-row"
-                  data-severity={threadSeverity(node)}
-                  onClick={() => onSelect({ kind: "thread", threadId: node.thread.id })}
-                >
-                  <span>{node.thread.title}</span>
-                  <span className="syn-orbit-seat-state">{threadStatusWord(node)}</span>
-                </button>
-              </li>
-            ))}
-        </ul>
+        {selection.kind === "threads" ? (
+          <p className="syn-orbit-muted">
+            The map counts some threads in a +N mark. Select one to place it on the map.
+          </p>
+        ) : null}
+        <CappedList
+          items={cluster.threads.toSorted(
+            (left, right) =>
+              urgency(threadSeverity(left)) - urgency(threadSeverity(right)) ||
+              compareText(left.thread.title, right.thread.title),
+          )}
+          label="Threads"
+          noun="threads"
+          expandedByDefault={selection.kind === "threads"}
+          itemKey={(node) => node.thread.id}
+          renderItem={(node) => (
+            <button
+              type="button"
+              className="syn-orbit-seat-row"
+              data-severity={threadSeverity(node)}
+              data-thread-row={node.thread.id}
+              onClick={() => onSelect({ kind: "thread", threadId: node.thread.id })}
+            >
+              <span>{node.thread.title}</span>
+              <span className="syn-orbit-seat-state">{threadStatusWord(node)}</span>
+            </button>
+          )}
+        />
       </>
     );
   }
@@ -833,7 +690,12 @@ function InspectorBody({
         canLocateWave={canLocateWave(thread.thread.id)}
         onOpenBeside={onOpenBeside}
       />
-      <SeatList seats={threadSeats} onSelect={onSelect} />
+      {selection.kind === "seats" ? (
+        <p className="syn-orbit-muted">
+          The map counts some seats in a +N mark. Select one to place it on the map.
+        </p>
+      ) : null}
+      <SeatList seats={threadSeats} onSelect={onSelect} expanded={selection.kind === "seats"} />
     </>
   );
 }

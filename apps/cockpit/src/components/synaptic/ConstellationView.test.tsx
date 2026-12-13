@@ -217,7 +217,7 @@ describe("ConstellationView", () => {
     return onStartDraft;
   }
 
-  function chooseMode(label: "HOLO" | "FLAT" | "INDEX" | "CARDS") {
+  function chooseMode(label: "HOLO" | "CARDS") {
     const mode = container.querySelector<HTMLElement>('[data-slot="constellation-mode"]')!;
     act(() => findButtonByText(mode, label)!.click());
   }
@@ -758,34 +758,38 @@ describe("ConstellationView", () => {
 
     const mode = container.querySelector<HTMLElement>('[data-slot="constellation-mode"]')!;
     const pressed = () =>
-      Array.from(mode.querySelectorAll<HTMLButtonElement>("button")).map((button) => [
-        button.textContent,
-        button.getAttribute("aria-pressed"),
-      ]);
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[data-slot="constellation-mode"] button'),
+      ).map((button) => [button.textContent, button.getAttribute("aria-pressed")]);
     expect(pressed()).toEqual([
       ["HOLO", "true"],
-      ["FLAT", "false"],
-      ["INDEX", "false"],
       ["CARDS", "false"],
     ]);
     const radar = container.querySelector<HTMLElement>('[data-slot="constellation-radar"]')!;
-    expect(radar.dataset.variant).toBe("holo");
-    // No 2D canvas in this environment: the functional flat SVG tier draws instead.
-    expect(radar.querySelector<HTMLElement>(".syn-orbit-plot")?.dataset.material).toBe("flat");
+    // No 2D canvas in this environment: the SVG tier draws the same geometry and crest glyph.
+    expect(radar.querySelector<HTMLElement>(".syn-orbit-plot")?.dataset.material).toBe("svg");
+    expect(radar.querySelector('[data-slot="constellation-crest-glyph"]')).not.toBeNull();
     expect(container.querySelector('[data-slot="constellation-cluster"]')).toBeNull();
 
-    chooseMode("FLAT");
-    expect(
-      container.querySelector<HTMLElement>('[data-slot="constellation-radar"]')?.dataset.variant,
-    ).toBe("flat");
-    expect(localStorage.getItem("hobotnica.cockpit.v1.constellationView")).toBe("flat");
+    act(() => findButtonByText(mode, "CARDS")!.click());
+    expect(container.querySelector('[data-slot="constellation-radar"]')).toBeNull();
+    expect(localStorage.getItem("hobotnica.cockpit.v1.constellationView")).toBe("cards");
 
     act(() => root.render(<div />));
     render();
-    expect(
-      container.querySelector('[data-slot="constellation-mode"] [aria-pressed="true"]')
-        ?.textContent,
-    ).toBe("FLAT");
+    expect(pressed()).toEqual([
+      ["HOLO", "false"],
+      ["CARDS", "true"],
+    ]);
+  });
+
+  it.each(["flat", "index"])("migrates a stored %s view to Holo", (stored) => {
+    localStorage.setItem("hobotnica.cockpit.v1.constellationView", stored);
+    seed();
+    render();
+    expect(container.querySelector('[data-slot="constellation-radar"]')).not.toBeNull();
+    expect(localStorage.getItem("hobotnica.cockpit.v1.constellationView")).toBe("holo");
+    expect(container.querySelector('[data-slot="constellation-index"]')).toBeNull();
   });
 
   it("compares the returning fleet once and drops the visit baseline on disconnect", () => {
@@ -1014,39 +1018,80 @@ describe("ConstellationView", () => {
     expect(stops()).toHaveLength(1);
   });
 
-  it("lists every project, thread, seat and path in a searchable index", () => {
-    seed();
+  it("filters a dozen projects through recent chips and one chooser without reshuffling", () => {
+    const pad = (index: number) => String(index).padStart(2, "0");
+    const projects = Array.from({ length: 12 }, (_, index) =>
+      makeProject({ id: `p${pad(index)}`, title: `Project ${pad(index)}` }),
+    );
+    // Newest activity first: p07, p03, p11, then the rest.
+    const stamp = (minute: number) => `2026-11-28T00:${pad(minute)}:00.000Z`;
+    const updated: Readonly<Record<string, string>> = {
+      p07: stamp(9),
+      p03: stamp(8),
+      p11: stamp(7),
+    };
+    const threads = projects.map((project) =>
+      makeNavThread(`${project.id}-run`, project.id, {
+        status: "running",
+        activityRunStatus: "running",
+        activeRunId: `run-${project.id}`,
+        updatedAt: updated[project.id] ?? stamp(1),
+      }),
+    );
+    const seedTwelve = (touched?: string) =>
+      useCockpitStore.setState({
+        shell: {
+          ...createInitialShellState(),
+          projectsById: Object.fromEntries(projects.map((project) => [project.id, project])),
+          threadsById: Object.fromEntries(
+            threads.map((thread) => [
+              thread.id,
+              thread.projectId === touched ? { ...thread, updatedAt: stamp(30) } : thread,
+            ]),
+          ),
+        },
+        subagentTelemetryByKey: {},
+      });
+    seedTwelve();
     render();
-    chooseMode("INDEX");
 
-    const index = container.querySelector<HTMLElement>('[data-slot="constellation-index"]')!;
-    const rows = () =>
-      Array.from(index.querySelectorAll<HTMLElement>("[data-index-id]")).map(
-        (row) => row.dataset.indexId,
+    const filter = () =>
+      container.querySelector<HTMLElement>('[data-slot="constellation-project-filter"]')!;
+    const chips = () =>
+      Array.from(filter().querySelectorAll<HTMLElement>("[data-project-chip]")).map(
+        (chip) => chip.dataset.projectChip,
       );
-    expect(rows()).toEqual([
-      "project:proj-a",
-      "thread:alpha-side",
-      "thread:alpha-run",
-      "seat:alpha-run/seat-claude",
-      "seat:alpha-run/seat-codex",
-      "path:alpha-run:src/app.ts",
-      "project:proj-b",
-      "thread:beta-ask",
-    ]);
+    const chooser = () => filter().querySelector<HTMLSelectElement>("select")!;
+    const options = () => Array.from(chooser().options).map((option) => option.value);
+    expect(chips()).toEqual(["p07", "p03", "p11"]);
+    expect(chooser().getAttribute("aria-label")).toBe("More projects");
+    expect(chooser().options[0]!.textContent).toBe("More projects (9)");
+    expect(options()).toHaveLength(10);
 
-    const search = index.querySelector<HTMLInputElement>(
-      'input[aria-label="Search the constellation index"]',
-    )!;
-    act(() => setNativeValue(search, "codex"));
-    expect(rows()).toEqual(["project:proj-a", "thread:alpha-run", "seat:alpha-run/seat-codex"]);
+    // Live activity elsewhere never moves a chip under the pointer.
+    act(() => seedTwelve("p05"));
+    expect(chips()).toEqual(["p07", "p03", "p11"]);
 
-    const row = index.querySelector<HTMLButtonElement>(
-      '[data-index-id="seat:alpha-run/seat-codex"]',
-    )!;
-    act(() => row.click());
-    expect(row.getAttribute("aria-current")).toBe("true");
-    expect(inspector().dataset.selection).toBe("seat:alpha-run/seat-codex");
+    // A chip click filters in place.
+    act(() => filter().querySelector<HTMLButtonElement>('[data-project-chip="p03"]')!.click());
+    expect(useCockpitStore.getState().selectedProjectFilterId).toBe("p03");
+    expect(chips()).toEqual(["p07", "p03", "p11"]);
+
+    // The chooser promotes its pick to a pressed chip and hands the oldest chip back.
+    act(() => setSelectValue(chooser(), "p10"));
+    expect(useCockpitStore.getState().selectedProjectFilterId).toBe("p10");
+    expect(chips()).toEqual(["p10", "p07", "p03"]);
+    expect(filter().querySelector('[data-project-chip="p10"]')!.getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(chooser().value).toBe("");
+    expect(options()).toContain("p11");
+    expect(options()).not.toContain("p10");
+
+    // Recents survive leaving and returning within the session.
+    act(() => root.render(<div />));
+    render();
+    expect(chips()).toEqual(["p10", "p07", "p03"]);
   });
 
   it("reviews a four-seat completed wave in a 44-seat thread and returns to live", () => {
@@ -1115,9 +1160,19 @@ describe("ConstellationView", () => {
     // The map draws a budget of marks; the legend accounts for the rest.
     const overflow = container.querySelector<HTMLElement>("[data-orbit-overflow]")!;
     expect(overflow.textContent).toContain(`${seatMarks().length} of 40 seats drawn`);
-    // The index still reaches every live seat.
-    chooseMode("INDEX");
-    expect(container.querySelectorAll('[data-index-id^="seat:alpha-run/live-"]')).toHaveLength(40);
+    // The +N mark opens every live seat in the inspector; picking one draws it on the map.
+    const drawn = new Set(seatMarks());
+    act(() => mark("seats:alpha-run").click());
+    const rows = () =>
+      Array.from(inspector().querySelectorAll<HTMLElement>("[data-seat-row]")).map(
+        (row) => row.dataset.seatRow,
+      );
+    expect(rows()).toHaveLength(40);
+    const hidden = rows().find((taskId) => !drawn.has(`seat:${taskId}`))!;
+    expect(hidden).toBeDefined();
+    act(() => inspector().querySelector<HTMLButtonElement>(`[data-seat-row="${hidden}"]`)!.click());
+    expect(mark(`seat:${hidden}`).getAttribute("aria-pressed")).toBe("true");
+    expect(inspector().dataset.selection).toBe(`seat:${hidden}`);
   });
 
   it("keeps five owners distinct and every seat reachable when the map aggregates", () => {
@@ -1147,8 +1202,12 @@ describe("ConstellationView", () => {
       expect(key!.startsWith(`${owner}-`)).toBe(true);
     }
     expect(mark("seat:t5/t5-s3").dataset.state).toBe("needs_you");
-    chooseMode("INDEX");
-    expect(container.querySelectorAll('[data-index-id^="seat:"]')).toHaveLength(15);
+    expect(container.querySelectorAll('[data-kind="seat"]')).toHaveLength(15);
+    // A thread's seat list leads with the request waiting on the operator.
+    act(() => mark("thread:t5").click());
+    expect(inspector().querySelector<HTMLElement>("[data-seat-row]")?.dataset.seatRow).toBe(
+      "t5/t5-s3",
+    );
   });
 
   it("lays the orbital instrument out identically on every render", () => {
@@ -1164,12 +1223,12 @@ describe("ConstellationView", () => {
   it("fits the instrument to the field track with scoped, loop-free styles", () => {
     const rule = (css: string, selector: string) =>
       css.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
-    const field = rule(
-      CONSTELLATION_CSS,
-      '.syn-const-body:is([data-mode="holo"], [data-mode="flat"]) .syn-const-field',
-    );
+    const field = rule(CONSTELLATION_CSS, '.syn-const-body[data-mode="holo"] .syn-const-field');
     expect(field).toContain("display: flex");
     expect(field).toContain("overflow: hidden");
+    // The project filter wraps; no scrollbar ever sits over the controls.
+    expect(rule(CONSTELLATION_CSS, ".syn-const-projects")).toContain("flex-wrap: wrap");
+    expect(CONSTELLATION_CSS).not.toMatch(/overflow-x:\s*auto|scrollbar-width/u);
     expect(rule(ORBIT_CSS, ".syn-orbit-plot")).toContain("aspect-ratio: 1000 / 740");
     expect(ORBIT_CSS).not.toMatch(/@keyframes|infinite|backdrop-filter/u);
     expect(ORBIT_CSS).toContain("@media (forced-colors: active)");

@@ -2,6 +2,7 @@ import { attributeProvider } from "../../state/fleetIndex.ts";
 import type {
   WireOrchestrationProjectShell,
   WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
+  WireOrchestrationV2ThreadShell,
   WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { matchRosters, resolveRosters } from "@hobotnica/shared/rosterMatch";
@@ -11,7 +12,6 @@ import {
   GitBranch,
   GitPullRequest,
   LayoutGrid,
-  ListTree,
   Orbit,
   Plus,
   Radar,
@@ -23,7 +23,6 @@ import {
   memo,
   useCallback,
   useMemo,
-  useRef,
   useState,
   type CSSProperties,
   type FormEvent,
@@ -67,8 +66,8 @@ import {
 } from "../../state/subagentFormat.ts";
 import { ElapsedTimer } from "../ElapsedTimer.tsx";
 import { ProjectFavicon } from "../ProjectFavicon.tsx";
-import { OrbitInspector, OrbitIndex } from "./orbit/OrbitPanels.tsx";
-import { OrbitalInstrument, useElementSize } from "./orbit/OrbitalInstrument.tsx";
+import { OrbitInspector } from "./orbit/OrbitPanels.tsx";
+import { OrbitalInstrument } from "./orbit/OrbitalInstrument.tsx";
 import { classifySeat, seatSeverity, type OrbitSelection } from "./orbit/orbitScene.ts";
 import { DualTrackQuotaDial, type HudMeterTone } from "./SynapticMeters.tsx";
 import { FiberTelemetryMarks } from "./SynapticWaveGraph.tsx";
@@ -89,12 +88,10 @@ export interface ConstellationViewProps {
 }
 
 type SettledScope = "live" | "all" | "settled";
-type ConstellationMode = "holo" | "flat" | "index" | "cards";
+type ConstellationMode = "holo" | "cards";
 
 const MODE_OPTIONS: ReadonlyArray<{ readonly id: ConstellationMode; readonly label: string }> = [
   { id: "holo", label: "HOLO" },
-  { id: "flat", label: "FLAT" },
-  { id: "index", label: "INDEX" },
   { id: "cards", label: "CARDS" },
 ];
 
@@ -106,17 +103,17 @@ const SCOPE_OPTIONS: ReadonlyArray<{ readonly id: SettledScope; readonly label: 
 
 const VIEW_STORAGE_KEY = "hobotnica.cockpit.v1.constellationView";
 
-function isConstellationMode(value: unknown): value is ConstellationMode {
-  return value === "holo" || value === "flat" || value === "index" || value === "cards";
-}
-
-function readPersistedView(): ConstellationMode | null {
+/** Flat and Index were retired; a stored choice of either migrates to Holo. */
+function readPersistedView(): ConstellationMode {
   try {
-    const value = resolveStorage()?.getItem(VIEW_STORAGE_KEY) ?? null;
-    return isConstellationMode(value) ? value : null;
+    const storage = resolveStorage();
+    const value = storage?.getItem(VIEW_STORAGE_KEY) ?? null;
+    if (value === "cards") return "cards";
+    if (value === "flat" || value === "index") storage?.setItem(VIEW_STORAGE_KEY, "holo");
   } catch {
-    return null;
+    // Unreadable storage opens the default view.
   }
+  return "holo";
 }
 
 function writePersistedView(view: ConstellationMode): void {
@@ -1046,6 +1043,8 @@ let visitDelta: VisitDiff | null = null;
 /* Return restores the same selection and filters within one auth session. */
 let rememberedSelection: OrbitSelection | null = null;
 let rememberedScope: SettledScope = "live";
+/** Project filters chosen this session, most recent first; null until the first choice. */
+let rememberedRecentProjects: ReadonlyArray<string> | null = null;
 
 useCockpitStore.subscribe((state, previous) => {
   const sessionChanged =
@@ -1053,6 +1052,7 @@ useCockpitStore.subscribe((state, previous) => {
   if (sessionChanged) {
     rememberedSelection = null;
     rememberedScope = "live";
+    rememberedRecentProjects = null;
   }
   if (sessionChanged || state.connectionState !== "connected") {
     lastVisitBaseline = null;
@@ -1099,6 +1099,119 @@ function diffVisit(baseline: VisitBaseline, current: VisitBaseline): VisitDiff {
   };
 }
 
+/* Project filter: All, a few recent projects as chips, and one chooser for the rest. */
+
+const RECENT_PROJECT_CHIPS = 3;
+const MAX_REMEMBERED_PROJECTS = 8;
+
+/** Projects by their newest live thread update, newest first. */
+function seedRecentProjects(
+  projects: ReadonlyArray<WireOrchestrationProjectShell>,
+  threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
+): ReadonlyArray<string> {
+  const latest = new Map<string, string>();
+  for (const thread of Object.values(threadsById)) {
+    if (thread.archivedAt != null || thread.deletedAt != null) continue;
+    const current = latest.get(thread.projectId);
+    if (current === undefined || thread.updatedAt > current) {
+      latest.set(thread.projectId, thread.updatedAt);
+    }
+  }
+  const stamp = (project: WireOrchestrationProjectShell) => latest.get(project.id) ?? "";
+  return projects
+    .filter((project) => latest.has(project.id))
+    .toSorted((left, right) =>
+      stamp(left) < stamp(right) ? 1 : stamp(left) > stamp(right) ? -1 : 0,
+    )
+    .slice(0, MAX_REMEMBERED_PROJECTS)
+    .map((project) => project.id);
+}
+
+/** A few projects fit as chips; past that, recents become chips and the rest go to the chooser. */
+function splitProjectChips(
+  projects: ReadonlyArray<WireOrchestrationProjectShell>,
+  recents: ReadonlyArray<string>,
+  selectedId: string | null,
+) {
+  if (projects.length <= RECENT_PROJECT_CHIPS + 1) return { chips: projects, overflow: [] };
+  const byId = new Map(projects.map((project) => [project.id, project]));
+  const ordered = [
+    ...new Set([...recents.filter((id) => byId.has(id)), ...projects.map((project) => project.id)]),
+  ];
+  let ids = ordered.slice(0, RECENT_PROJECT_CHIPS);
+  // The active filter is always visible as a pressed chip.
+  if (selectedId !== null && byId.has(selectedId) && !ids.includes(selectedId)) {
+    ids = [selectedId, ...ids.slice(0, RECENT_PROJECT_CHIPS - 1)];
+  }
+  const shown = new Set(ids);
+  return {
+    chips: ids.map((id) => byId.get(id)!),
+    overflow: projects.filter((project) => !shown.has(project.id)),
+  };
+}
+
+interface ProjectFilterProps {
+  readonly projects: ReadonlyArray<WireOrchestrationProjectShell>;
+  readonly recents: ReadonlyArray<string>;
+  readonly selectedId: string | null;
+  /** `promote` moves the project to the front of the recent chips. */
+  readonly onChoose: (projectId: string | null, promote: boolean) => void;
+}
+
+function ProjectFilter({ projects, recents, selectedId, onChoose }: ProjectFilterProps) {
+  const { chips, overflow } = splitProjectChips(projects, recents, selectedId);
+  return (
+    <div
+      className="syn-const-projects"
+      role="group"
+      aria-label="Project filter"
+      data-slot="constellation-project-filter"
+    >
+      <button
+        type="button"
+        className="syn-const-chip"
+        data-active={selectedId === null ? "true" : "false"}
+        aria-pressed={selectedId === null}
+        onClick={() => onChoose(null, false)}
+      >
+        All projects
+      </button>
+      {chips.map((project) => (
+        <button
+          key={project.id}
+          type="button"
+          className="syn-const-chip syn-const-project-chip"
+          data-project-chip={project.id}
+          data-active={selectedId === project.id ? "true" : "false"}
+          aria-pressed={selectedId === project.id}
+          title={project.title}
+          onClick={() => onChoose(selectedId === project.id ? null : project.id, false)}
+        >
+          <ProjectFavicon project={project} size="xs" />
+          <span className="truncate">{project.title}</span>
+        </button>
+      ))}
+      {overflow.length > 0 ? (
+        <select
+          className="syn-const-select syn-const-project-select"
+          aria-label="More projects"
+          value=""
+          onChange={(event) => {
+            if (event.target.value !== "") onChoose(event.target.value, true);
+          }}
+        >
+          <option value="">{`More projects (${overflow.length})`}</option>
+          {overflow.map((project) => (
+            <option key={project.id} value={project.id}>
+              {project.title}
+            </option>
+          ))}
+        </select>
+      ) : null}
+    </div>
+  );
+}
+
 type ReviewTarget = ConstellationLocateWave;
 
 function reviewKey(target: ReviewTarget | null | undefined): string | null {
@@ -1121,11 +1234,10 @@ export function ConstellationView({
   const selectedWaveIdByThreadId = useCockpitStore((state) => state.selectedWaveIdByThreadId);
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
   const setSelectedProjectFilterId = useCockpitStore((state) => state.setSelectedProjectFilterId);
-  const fieldRef = useRef<HTMLDivElement | null>(null);
-  const field = useElementSize(fieldRef);
 
   const [scope, setScopeState] = useState<SettledScope>(rememberedScope);
-  const [persistedView, setPersistedView] = useState<ConstellationMode | null>(readPersistedView);
+  const [view, setView] = useState<ConstellationMode>(readPersistedView);
+  const [recentProjectIds, setRecentProjectIds] = useState(rememberedRecentProjects);
   const [review, setReview] = useState<ReviewTarget | null>(locateWave);
   const [appliedLocate, setAppliedLocate] = useState<string | null>(reviewKey(locateWave));
   const [selection, setSelectionState] = useState<OrbitSelection | null>(
@@ -1152,17 +1264,32 @@ export function ConstellationView({
     }
   }
 
-  const narrow = field.width > 0 && field.width < 600;
-  const view: ConstellationMode = persistedView ?? (narrow ? "index" : "holo");
   const chooseView = (next: ConstellationMode) => {
     writePersistedView(next);
-    setPersistedView(next);
+    setView(next);
   };
 
   const projects = useMemo(() => selectConstellationProjects({ shell }), [shell]);
   const projectId = projects.some((project) => project.id === selectedProjectFilterId)
     ? selectedProjectFilterId
     : null;
+  let recentProjects = recentProjectIds;
+  if (recentProjects === null && projects.length > 0) {
+    // Seeded once per visit, so live activity never reshuffles chips under the pointer.
+    recentProjects = seedRecentProjects(projects, shell.threadsById);
+    setRecentProjectIds(recentProjects);
+  }
+  const chooseProject = (id: string | null, promote: boolean) => {
+    setReview(null);
+    setSelectedProjectFilterId(id);
+    if (!promote || id === null) return;
+    const next = [id, ...(recentProjects ?? []).filter((other) => other !== id)].slice(
+      0,
+      MAX_REMEMBERED_PROJECTS,
+    );
+    rememberedRecentProjects = next;
+    setRecentProjectIds(next);
+  };
   const source = useMemo(
     () => ({
       shell,
@@ -1296,7 +1423,6 @@ export function ConstellationView({
   const partial =
     scope !== "live" && !inReview && selectOlderSettledCursorForScope(shell, projectId) !== null;
   const loadOlder = useCockpitStore((state) => state.loadOlderSettledThreads);
-  const showIndexRail = field.width === 0 || field.width - 276 >= 720;
   const seatStates = shownClusters.flatMap((cluster) =>
     cluster.agents.map((node) => classifySeat(node.agent)),
   );
@@ -1307,16 +1433,6 @@ export function ConstellationView({
     needsYou: shownClusters.reduce((count, cluster) => count + cluster.needsYouCount, 0),
     failed: seatStates.filter((state) => state === "failed").length,
   };
-
-  const index = (variant: "rail" | "full") => (
-    <OrbitIndex
-      clusters={shownClusters}
-      selection={selection}
-      onSelect={setSelection}
-      variant={variant}
-      partial={partial}
-    />
-  );
 
   const renderField = () => {
     if (reviewState !== null && reviewState.cluster === null) {
@@ -1360,30 +1476,14 @@ export function ConstellationView({
         </div>
       );
     }
-    if (view === "index") {
-      return (
-        <div className="syn-const-index-view">
-          {narrow ? (
-            <button type="button" className="syn-const-chip" onClick={() => chooseView("holo")}>
-              <Orbit className="h-3 w-3" aria-hidden="true" />
-              Show overview
-            </button>
-          ) : null}
-          {index("full")}
-        </div>
-      );
-    }
     return (
       <OrbitalInstrument
-        variant={view}
         clusters={shownClusters}
         selection={selection}
         onSelect={setSelection}
         heading={heading}
         title={plotTitle}
         attentionCount={overview.needsYou}
-        index={index("rail")}
-        showIndex={showIndexRail}
       />
     );
   };
@@ -1397,36 +1497,12 @@ export function ConstellationView({
       aria-label="Constellation mission control"
     >
       <div className="syn-const-filterbar" role="toolbar" aria-label="Constellation filters">
-        <div className="syn-const-projects" role="group" aria-label="Project filter">
-          <button
-            type="button"
-            className="syn-const-chip"
-            data-active={projectId === null ? "true" : "false"}
-            aria-pressed={projectId === null}
-            onClick={() => {
-              setReview(null);
-              setSelectedProjectFilterId(null);
-            }}
-          >
-            All projects
-          </button>
-          {projects.map((project) => (
-            <button
-              key={project.id}
-              type="button"
-              className="syn-const-chip"
-              data-active={projectId === project.id ? "true" : "false"}
-              aria-pressed={projectId === project.id}
-              onClick={() => {
-                setReview(null);
-                setSelectedProjectFilterId(projectId === project.id ? null : project.id);
-              }}
-            >
-              <ProjectFavicon project={project} size="xs" />
-              <span className="truncate">{project.title}</span>
-            </button>
-          ))}
-        </div>
+        <ProjectFilter
+          projects={projects}
+          recents={recentProjects ?? []}
+          selectedId={projectId}
+          onChoose={chooseProject}
+        />
         <div
           className="syn-const-seg syn-const-mode"
           role="group"
@@ -1445,8 +1521,6 @@ export function ConstellationView({
             >
               {option.id === "cards" ? (
                 <LayoutGrid className="h-3 w-3" aria-hidden="true" />
-              ) : option.id === "index" ? (
-                <ListTree className="h-3 w-3" aria-hidden="true" />
               ) : (
                 <Orbit className="h-3 w-3" aria-hidden="true" />
               )}
@@ -1532,9 +1606,7 @@ export function ConstellationView({
       ) : null}
 
       <div className="syn-const-body" data-slot="constellation-body" data-mode={view}>
-        <div ref={fieldRef} className="syn-const-field">
-          {renderField()}
-        </div>
+        <div className="syn-const-field">{renderField()}</div>
 
         <div className="syn-const-dock-row">
           <AttentionStream rows={attentionRows} />
@@ -1551,10 +1623,7 @@ export function ConstellationView({
               selection={selection}
               onSelect={setSelection}
               attentionRows={attentionRows}
-              onFilterProject={(id) => {
-                setReview(null);
-                setSelectedProjectFilterId(id);
-              }}
+              onFilterProject={(id) => chooseProject(id, true)}
               onLocateWave={locate}
               canLocateWave={(threadId) => waveFor(threadId) !== null}
               onOpenProvider={openProvider}
