@@ -1,6 +1,7 @@
 import { hudSelectOwnsEscape } from "./components/hudSelectModel.ts";
 import { useT } from "./i18n/index.ts";
 import {
+  dismissFocusPanel,
   resolveCurrentSynapsePanels,
   toggleThreadLibrary,
   toggleFleetPanel,
@@ -701,8 +702,7 @@ function CockpitWorkspace() {
           if (currentState.inspectedChild.target !== null) {
             const revealFocusStage =
               currentState.workspace.focus && !currentState.workspace.focusStageOpen;
-            if (revealFocusStage && currentThreadId)
-              currentState.setFleetRailOpen(currentThreadId, true);
+            if (revealFocusStage) currentState.revealFocusInspector();
             if (currentState.activeLens !== "synapse" || revealFocusStage) {
               currentState.setActiveLens("synapse");
               if (isHalfTileNow) {
@@ -877,12 +877,7 @@ function CockpitWorkspace() {
         return false;
       }
       if (currentState.workspace.focus) {
-        if (currentState.workspace.focusStageOpen && currentState.activeThreadId !== null) {
-          if (currentState.inspectedChild.target !== null) currentState.inspectSubagent(null);
-          else currentState.setFleetRailOpen(currentState.activeThreadId, false);
-          return true;
-        }
-        currentState.toggleFocus();
+        if (!dismissFocusPanel(currentState)) currentState.toggleFocus();
         return true;
       }
       if (currentState.inspectedChild.target !== null) {
@@ -1709,7 +1704,7 @@ function CockpitWorkspace() {
                   backLabel={
                     (
                       focusing
-                        ? workspace.focusStageOpen
+                        ? workspace.focusFleetOpen
                         : split
                           ? workspace.fleetDrawer
                           : fleetVisible
