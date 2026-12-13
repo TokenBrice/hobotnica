@@ -1,3 +1,4 @@
+import { rootSession } from "../state/chatWorkspace.ts";
 import type {
   WireChatAttachment,
   WireOrchestrationV2Run,
@@ -52,7 +53,7 @@ function formatDispatchError(error: unknown): string {
 }
 
 export function QueueTray({ threadId }: QueueTrayProps) {
-  const projection = useCockpitStore((state) => state.activeThread.projection);
+  const projection = useCockpitStore((state) => rootSession(state, threadId).projection);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
 
   const [editingRunId, setEditingRunId] = useState<string | null>(null);

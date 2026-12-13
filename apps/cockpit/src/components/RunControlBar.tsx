@@ -1,3 +1,4 @@
+import { rootSession } from "../state/chatWorkspace.ts";
 import type { WireOrchestrationV2PlanStep } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertCircle,
@@ -130,7 +131,7 @@ export const RunControlBar = memo(function RunControlBar({
   fleetAgents: providedFleetAgents,
   fleetWaves: providedFleetWaves,
 }: RunControlBarProps) {
-  const projection = useCockpitStore((state) => state.activeThread.projection);
+  const projection = useCockpitStore((state) => rootSession(state, threadId).projection);
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagentsEntries = useCockpitStore(

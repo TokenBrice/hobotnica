@@ -1,3 +1,4 @@
+import { rootSession } from "../state/chatWorkspace.ts";
 import type {
   WireChatAttachment,
   WireSendableChatAttachment,
@@ -1580,7 +1581,7 @@ export function NeedsYouTray({
   activeRequestKey,
   onActiveRequestChange,
 }: NeedsYouTrayProps) {
-  const projection = useCockpitStore((state) => state.activeThread.projection);
+  const projection = useCockpitStore((state) => rootSession(state, threadId).projection);
   const shell = useCockpitStore((state) => state.shell);
   const providers = useCockpitStore((state) => state.providers);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
@@ -1957,7 +1958,12 @@ export function NeedsYouTray({
   };
 
   const totalActions = trayCards.length;
-  const effectiveFocusNonce = Math.max(focusNeedsYouTarget.nonce, focusNeedsYouNonce);
+  const ownsFocus = useCockpitStore(
+    (state) => state.activeThreadId === threadId || state.workspace.order.length === 1,
+  );
+  const effectiveFocusNonce = ownsFocus
+    ? Math.max(focusNeedsYouTarget.nonce, focusNeedsYouNonce)
+    : 0;
   const collapsed = collapsedState.collapsed && collapsedState.atFocusNonce === effectiveFocusNonce;
 
   const { requestId, childKey, pausedSubagentId, sourceAction } = focusNeedsYouTarget;

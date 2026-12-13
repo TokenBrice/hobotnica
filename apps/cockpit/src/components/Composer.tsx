@@ -1,3 +1,4 @@
+import { rootSession } from "../state/chatWorkspace.ts";
 import type {
   WireChatAttachment,
   WireModelSelection,
@@ -476,7 +477,7 @@ export const Composer = memo(function Composer({
     threadId !== null ? (state.shell.threadsById[threadId] ?? null) : null,
   );
   const projectedThreadProjectId = useCockpitStore((state) => {
-    const thread = state.activeThread.projection?.thread;
+    const thread = rootSession(state, threadId).projection?.thread;
     return thread && thread.id === threadId ? thread.projectId : null;
   });
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
@@ -499,8 +500,8 @@ export const Composer = memo(function Composer({
   );
   const [sentMessageId, setSentMessageId] = useState<string | null>(null);
   const receipt = useCockpitStore((state) =>
-    sentMessageId !== null && state.activeThread.threadId === threadId
-      ? deliveryReceipt(state.activeThread.projection, sentMessageId)
+    sentMessageId !== null && rootSession(state, threadId).threadId === threadId
+      ? deliveryReceipt(rootSession(state, threadId).projection, sentMessageId)
       : null,
   );
   const [composerError, setComposerError] = useState<string | null>(null);
@@ -551,7 +552,9 @@ export const Composer = memo(function Composer({
     [activeProvider, modelSelection?.model],
   );
   const contextAlert = useCockpitStore(
-    useShallow((state) => selectComposerContextAlert(state.activeThread.projection, threadId)),
+    useShallow((state) =>
+      selectComposerContextAlert(rootSession(state, threadId).projection, threadId),
+    ),
   );
 
   const fleetSummary = useMemo(
@@ -561,14 +564,14 @@ export const Composer = memo(function Composer({
 
   const { activeRun, label } = useCockpitStore(
     useShallow((state) => {
-      const projection = state.activeThread.projection;
+      const projection = rootSession(state, threadId).projection;
       return hasActiveRun && projection !== null && projection.thread.id === threadId
         ? selectRunActivity(projection)
         : EMPTY_RUN_ACTIVITY;
     }),
   );
   const stopStatus = useCockpitStore((state) =>
-    selectStopStatus(state, state.activeThread.projection, activeRun),
+    selectStopStatus(state, rootSession(state, threadId).projection, activeRun),
   );
   const forceNotice =
     stopReceipt &&
@@ -583,7 +586,7 @@ export const Composer = memo(function Composer({
   const activeAction = useCockpitStore((state) =>
     serverDraining || stopStatus
       ? "queue"
-      : activeMessageAction(state.activeThread.projection, activeRun, {
+      : activeMessageAction(rootSession(state, threadId).projection, activeRun, {
           text: storedDraft.text,
           attachments: storedDraft.attachments,
           modelSelection,

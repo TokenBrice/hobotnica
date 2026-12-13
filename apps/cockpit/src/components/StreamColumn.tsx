@@ -1,3 +1,4 @@
+import { rootSession } from "../state/chatWorkspace.ts";
 import type { WireSubagentActivityPhase } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   Suspense,
@@ -34,7 +35,7 @@ const SynapticPlanStrip = retryableLazy(() =>
   import("./synaptic/SynapticPlanStrip.tsx").then((mod) => ({ default: mod.SynapticPlanStrip })),
 );
 
-interface StreamColumnProps extends TimelineProps {
+export interface StreamColumnProps extends TimelineProps {
   readonly errorBanner: ReactNode;
   readonly hasNeedsYou: boolean;
   readonly fleetVisible: boolean;
@@ -123,7 +124,7 @@ export function StreamColumn({
 }: StreamColumnProps) {
   const snapshot = useCockpitStore((state) => state.worktreeSetupByThreadId[threadId]);
   const worktreePath = useCockpitStore(
-    (state) => state.activeThread.projection?.thread.worktreePath,
+    (state) => rootSession(state, threadId).projection?.thread.worktreePath,
   );
   const worktreeSetup =
     snapshot?.worktreePath && worktreePath && snapshot.worktreePath !== worktreePath
@@ -136,14 +137,15 @@ export function StreamColumn({
   }, [subscribeWorktreeSetup, threadId, worktreePath]);
   const retryableRun = useCockpitStore(
     (state) =>
-      state.activeThread.projection?.runs.find(
+      rootSession(state, threadId).projection?.runs.find(
         (run) =>
           run.workspacePreparation !== undefined &&
           (run.status === "failed" || run.status === "cancelled" || run.status === "preparing"),
       ) ?? null,
   );
   const hasQueuedRuns = useCockpitStore(
-    (state) => state.activeThread.projection?.runs.some((run) => run.status === "queued") ?? false,
+    (state) =>
+      rootSession(state, threadId).projection?.runs.some((run) => run.status === "queued") ?? false,
   );
   const limited = useCockpitStore((state) => {
     const thread = state.shell.threadsById[threadId];
@@ -154,13 +156,15 @@ export function StreamColumn({
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores requested composer focus once the lazy stream commits its textarea
   useLayoutEffect(() => {
     const targetThreadId = pendingComposerFocusRef.current;
-    pendingComposerFocusRef.current = null;
-    if (targetThreadId === threadId) textareaRef.current?.focus();
+    if (targetThreadId === threadId) {
+      pendingComposerFocusRef.current = null;
+      textareaRef.current?.focus();
+    }
   }, [pendingComposerFocusRef, textareaRef, threadId]);
 
   return (
     <>
-      <StreamHeader fleetVisible={fleetVisible} {...header} />
+      <StreamHeader threadId={threadId} fleetVisible={fleetVisible} {...header} />
       {errorBanner}
       {worktreeSetup && (limited === null || worktreeSetup.phase === "running") ? (
         <PanelErrorBoundary panelName="Worktree Setup" inline={true}>

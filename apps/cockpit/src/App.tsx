@@ -1,15 +1,11 @@
-import type {
-  WireModelSelection,
-  WireProviderInteractionMode,
-  WireRuntimeMode,
-} from "@hobotnica/contracts/cockpitWireTypes";
+import { BoardFeedbackRoutingContext } from "./state/boardFeedbackRouting.ts";
+import { useThreadDispatch, reportCommandFailure } from "./state/useThreadDispatch.ts";
 import { AlertTriangle, PanelLeft, PanelLeftOpen, X } from "lucide-react";
 import {
   Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -26,11 +22,8 @@ import {
   retryableLazy,
 } from "./components/PanelErrorBoundary.tsx";
 import {
-  buildMessageDispatch,
-  type ComposerSubmitPayload,
   isEditableElement,
   matchesLetterShortcut,
-  newClientId,
   resolvePreferredEditor,
   type ForwardedShortcutEvent,
   type LightboxImage,
@@ -45,20 +38,11 @@ import { handleModalFocusTrap, useRestoreFocus } from "./state/modalFocusTrap.ts
 import { deriveShellPosture } from "./state/neuralTape.ts";
 import { indexChildNeedsYouCounts } from "./state/shellReducer.ts";
 import { resolveCouncilSeatKeys } from "./state/store/uiSlice.ts";
-import {
-  hasPendingOperatorActions,
-  selectVisibleStickyTodoPlan,
-  selectActiveRun,
-} from "./state/threadSync.ts";
-
-function reportCommandFailure(action: string, error: unknown): void {
-  const message = error instanceof Error ? error.message : String(error);
-  useCockpitStore.getState().setLastError(`Could not ${action}. ${message}`);
-}
+import { hasPendingOperatorActions, selectVisibleStickyTodoPlan } from "./state/threadSync.ts";
 
 const loadStreamColumn = () =>
-  import("./components/StreamColumn.tsx").then((mod) => ({ default: mod.StreamColumn }));
-const StreamColumn = retryableLazy(loadStreamColumn);
+  import("./components/ChatPane.tsx").then((mod) => ({ default: mod.ChatPane }));
+const ChatPane = retryableLazy(loadStreamColumn);
 
 const AddProjectModal = retryableLazy(() =>
   import("./components/AddProjectModal.tsx").then((mod) => ({ default: mod.AddProjectModal })),
@@ -125,13 +109,6 @@ const CouncilLensPicker = retryableLazy(() =>
     default: mod.CouncilLensPicker,
   })),
 );
-import {
-  BoardFeedbackRoutingContext,
-  beginDraftSubmission,
-  endDraftSubmission,
-  hasBlockingDraftUploads,
-  type BoardFeedbackRouting,
-} from "./state/boardFeedbackRouting.ts";
 import {
   useCockpitStore,
   type CockpitStoreState,
@@ -252,10 +229,6 @@ function CockpitWorkspace() {
   const unavailable = useCockpitStore((state) => state.activeThread.unavailable);
   const threadError = useCockpitStore((state) => state.activeThread.error);
   const synchronized = useCockpitStore((state) => state.activeThread.synchronized);
-  const activeRunId = useCockpitStore(
-    (state) => selectActiveRun(state.activeThread.projection)?.id ?? null,
-  );
-  const providers = useCockpitStore((state) => state.providers);
   const cwd = useCockpitStore((state) =>
     thread
       ? (thread.worktreePath ?? state.shell.projectsById[thread.projectId]?.workspaceRoot ?? null)
@@ -298,7 +271,7 @@ function CockpitWorkspace() {
   );
   const setLastError = useCockpitStore((state) => state.setLastError);
   const selectThread = useCockpitStore((state) => state.selectThread);
-  const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
+
   const openInEditor = useCockpitStore((state) => state.openInEditor);
   const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
   const setSidebarCollapsed = useCockpitStore((state) => state.setSidebarCollapsed);
@@ -1010,99 +983,7 @@ function CockpitWorkspace() {
     [activeThreadId, focusComposerAfterRender, setCompareOpen, updateThreadDraft],
   );
 
-  const handleActiveThreadSubmit = useCallback(
-    async (payload: ComposerSubmitPayload) => {
-      if (!activeThreadId) return;
-      const command = buildMessageDispatch(activeThreadId, activeRunId, payload);
-      await dispatchCommand(command);
-      return command.messageId;
-    },
-    [activeRunId, activeThreadId, dispatchCommand],
-  );
-
-  const hasActiveRun = activeRunId !== null;
-  const boardRouting = useMemo<BoardFeedbackRouting | null>(() => {
-    if (!activeThreadId) return null;
-    return {
-      threadId: activeThreadId,
-      insert: (markdown) => {
-        updateThreadDraft(activeThreadId, (current) => {
-          const existing = current.text.trimEnd();
-          return {
-            ...current,
-            text: existing.length > 0 ? `${existing}\n\n${markdown}` : markdown,
-          };
-        });
-        focusComposerAfterRender(activeThreadId);
-      },
-      send: async (markdown) => {
-        if (hasBlockingDraftUploads(activeThreadId)) {
-          throw new Error("Wait for composer attachments to finish uploading before sending");
-        }
-        if (!beginDraftSubmission(activeThreadId)) {
-          throw new Error("A message is already sending for this thread");
-        }
-        try {
-          await handleActiveThreadSubmit({
-            text: markdown,
-            attachments: [],
-            intent: hasActiveRun ? "queue" : "send",
-            modelSelection: null,
-            freshContext: false,
-          });
-        } finally {
-          endDraftSubmission(activeThreadId);
-        }
-      },
-    };
-  }, [
-    activeThreadId,
-    focusComposerAfterRender,
-    handleActiveThreadSubmit,
-    hasActiveRun,
-    updateThreadDraft,
-  ]);
-
-  const handleModelSelectionChange = useCallback(
-    (next: WireModelSelection) => {
-      if (!activeThreadId || !thread) return;
-      const switchingProvider = next.instanceId !== thread.modelSelection.instanceId;
-      void dispatchCommand({
-        type: switchingProvider ? "provider.switch" : "thread.model-selection.set",
-        commandId: newClientId("cmd"),
-        threadId: activeThreadId,
-        modelSelection: next,
-      }).catch((error) => reportCommandFailure("change model", error));
-    },
-    [activeThreadId, dispatchCommand, thread],
-  );
-
-  const handleInteractionModeChange = useCallback(
-    (mode: WireProviderInteractionMode) => {
-      if (!activeThreadId) return;
-      void dispatchCommand({
-        type: "thread.interaction-mode.set",
-        commandId: newClientId("cmd"),
-        threadId: activeThreadId,
-        interactionMode: mode,
-      }).catch((error) => reportCommandFailure("change interaction mode", error));
-    },
-    [activeThreadId, dispatchCommand],
-  );
-
-  const handleRuntimeModeChange = useCallback(
-    (mode: WireRuntimeMode) => {
-      if (!activeThreadId) return;
-      void dispatchCommand({
-        type: "thread.runtime-mode.set",
-        commandId: newClientId("cmd"),
-        threadId: activeThreadId,
-        runtimeMode: mode,
-      }).catch((error) => reportCommandFailure("change permissions", error));
-    },
-    [activeThreadId, dispatchCommand],
-  );
-
+  const { boardRouting } = useThreadDispatch(activeThreadId, focusComposerAfterRender);
   const handleOpenNav = useCallback(() => {
     if (
       readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX &&
@@ -1114,37 +995,6 @@ function CockpitWorkspace() {
     }
     setNavOverlayOpen(true);
   }, [setNavOverlayOpen, setSidebarCollapsed]);
-
-  const stopRun = useCockpitStore((state) => state.stopRun);
-  const handleStopActiveRun = useCallback(() => {
-    if (!activeThreadId || activeRunId === null) return;
-    void stopRun(activeThreadId, activeRunId);
-  }, [activeRunId, activeThreadId, stopRun]);
-
-  const handleForkThread = useCallback(() => {
-    if (!activeThreadId) return;
-    const targetThreadId = newClientId("thread");
-    void dispatchCommand({
-      type: "thread.fork",
-      createdBy: "user",
-      creationSource: "web",
-      commandId: newClientId("cmd"),
-      sourceThreadId: activeThreadId,
-      targetThreadId,
-      sourcePoint: { type: "latest_stable" },
-    })
-      .then(() => selectThread(targetThreadId))
-      .catch((error) => reportCommandFailure("fork thread", error));
-  }, [activeThreadId, dispatchCommand, selectThread]);
-
-  const handleSettleThread = useCallback(() => {
-    if (!activeThreadId) return;
-    void dispatchCommand({
-      type: "thread.settle",
-      commandId: newClientId("cmd"),
-      threadId: activeThreadId,
-    }).catch((error) => reportCommandFailure("settle thread", error));
-  }, [activeThreadId, dispatchCommand]);
 
   const handleToggleNavFromDock = useCallback(() => {
     const state = useCockpitStore.getState();
@@ -1407,12 +1257,10 @@ function CockpitWorkspace() {
                           <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--surface-canvas)]" />
                         }
                       >
-                        <StreamColumn
+                        <ChatPane
                           threadId={activeThreadId}
+                          active={true}
                           errorBanner={topBanners}
-                          hasNeedsYou={hasNeedsYou || attentionFocusPending}
-                          fleetVisible={showInlineSynapseStage || layout.showFleet}
-                          showSynapticPlanStrip={true}
                           pendingComposerFocusRef={pendingComposerFocusRef}
                           header={{
                             isHalfTile: layout.isHalfTile,
@@ -1423,27 +1271,14 @@ function CockpitWorkspace() {
                             onOpenNav: handleOpenNav,
                             topbarSlot: streamFused ? topbarStreamSlot : undefined,
                           }}
+                          fleetVisible={showInlineSynapseStage || layout.showFleet}
                           onOpenCompactStage={showCompactMonitor ? handleOpenStage : undefined}
                           rightColumnVisible={layout.showRightColumn}
                           onOpenImage={handleOpenImage}
                           onForwardedShortcut={handleForwardedShortcut}
-                          composer={{
-                            providers,
-                            modelSelection: thread.modelSelection,
-                            interactionMode: thread.interactionMode,
-                            runtimeMode: thread.runtimeMode,
-                            cwd,
-                            hasActiveRun: activeRunId !== null,
-                            textareaRef: composerTextareaRef,
-                            modelPickerOpenNonce,
-                            onChangeModelSelection: handleModelSelectionChange,
-                            onChangeInteractionMode: handleInteractionModeChange,
-                            onChangeRuntimeMode: handleRuntimeModeChange,
-                            onSubmitMessage: handleActiveThreadSubmit,
-                            onStopActiveRun: handleStopActiveRun,
-                            onForkThread: handleForkThread,
-                            onSettleThread: handleSettleThread,
-                          }}
+                          focusComposer={focusComposerAfterRender}
+                          activeRef={composerTextareaRef}
+                          modelPickerOpenNonce={modelPickerOpenNonce}
                         />
                       </Suspense>
                     </PanelErrorBoundary>

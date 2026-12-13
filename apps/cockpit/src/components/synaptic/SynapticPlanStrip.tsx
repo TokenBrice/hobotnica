@@ -1,3 +1,4 @@
+import { rootSession } from "../../state/chatWorkspace.ts";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { memo, useId, useMemo, useRef, type KeyboardEvent } from "react";
 
@@ -143,7 +144,9 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
   threadId,
 }: SynapticPlanStripProps) {
   const projection = useCockpitStore((state) =>
-    state.activeThread.projection?.thread.id === threadId ? state.activeThread.projection : null,
+    rootSession(state, threadId).projection?.thread.id === threadId
+      ? rootSession(state, threadId).projection
+      : null,
   );
   const dismissedPlanKey = useCockpitStore(
     (state) => state.dismissedCompletedPlanKeyByThreadId[threadId] ?? null,

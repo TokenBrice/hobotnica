@@ -1494,7 +1494,7 @@ describe("StreamHeader fused instrument header and context instrument", () => {
       "hud-hdr-tight",
     );
     expect(button("Toggle Council Compare (Alt+C)").className).toContain("hud-hdr-fold");
-    expect(button("Narrative focus: fold low-level tool rows").className).toContain("hud-hdr-fold");
+    expect(button("Summarize routine tools").className).toContain("hud-hdr-fold");
     expect(button("Toggle Fleet Rail (Alt+3)").className).toContain("hud-hdr-tight");
     const forceStop = button("Force stop thread");
     expect(forceStop.querySelector(".hud-hdr-stop-label")?.textContent).toBe("Force stop");
@@ -1542,7 +1542,11 @@ describe("StreamHeader fused instrument header and context instrument", () => {
       )
         .filter((span) => span.className.includes("truncate"))
         .map((span) => span.textContent);
-      expect(labels.slice(0, 3)).toEqual(["Hide Fleet", "Council Compare", "Show all tool rows"]);
+      expect(labels.slice(0, 3)).toEqual([
+        "Hide Fleet",
+        "Council Compare",
+        "Show individual routine tools",
+      ]);
       expect(labels).toContain("Rename thread");
       expect(labels).toContain("Force stop");
 

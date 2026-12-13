@@ -1,3 +1,4 @@
+import { rootSession } from "../state/chatWorkspace.ts";
 import { newClientId, resolvePreferredEditor } from "../state/cockpitHelpers.ts";
 import { stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -112,8 +113,7 @@ function buildThreadMenu(
 ): { readonly label: string; readonly items: ReadonlyArray<ContextMenuItem> } {
   const { threadId, reorder } = options;
   const shellThread = state.shell.threadsById[threadId] ?? null;
-  const projection =
-    state.activeThread.projection?.thread.id === threadId ? state.activeThread.projection : null;
+  const projection = rootSession(state, threadId).projection;
   const thread = shellThread ?? projection?.thread ?? null;
   if (!thread) return EMPTY_THREAD_MENU;
 

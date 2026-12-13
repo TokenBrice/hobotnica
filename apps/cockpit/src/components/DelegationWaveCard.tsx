@@ -1,3 +1,4 @@
+import { rootSession } from "../state/chatWorkspace.ts";
 import type {
   WireOrchestrationV2DynamicToolTurnItem,
   WireOrchestrationV2ThreadShell,
@@ -577,8 +578,9 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
   );
   const parentCwd = useCockpitStore((state) => {
     const parent =
-      (state.activeThread.threadId === threadId ? state.activeThread.projection?.thread : null) ??
-      state.shell.threadsById[threadId];
+      (rootSession(state, threadId).threadId === threadId
+        ? rootSession(state, threadId).projection?.thread
+        : null) ?? state.shell.threadsById[threadId];
     return (
       parent?.worktreePath ??
       (parent && state.shell.projectsById[parent.projectId]?.workspaceRoot) ??
@@ -677,8 +679,8 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
 
   const ledgerText = useCockpitStore((state) =>
     formatRunLedger(
-      state.activeThread.threadId === threadId
-        ? state.activeThread.projection?.waveRunLedgers?.[wave.waveId]
+      rootSession(state, threadId).threadId === threadId
+        ? rootSession(state, threadId).projection?.waveRunLedgers?.[wave.waveId]
         : undefined,
     ),
   );

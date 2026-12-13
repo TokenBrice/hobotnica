@@ -1,0 +1,175 @@
+import type {
+  WireModelSelection,
+  WireProviderInteractionMode,
+  WireRuntimeMode,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { useCallback, useRef } from "react";
+import { rootSession } from "../state/chatWorkspace.ts";
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { newClientId } from "../state/cockpitHelpers.ts";
+import { useThreadDispatch, reportCommandFailure } from "../state/useThreadDispatch.ts";
+import { BoardFeedbackRoutingContext } from "../state/boardFeedbackRouting.ts";
+import { hasPendingOperatorActions } from "../state/threadSync.ts";
+import { hasPausedDelegatedTask } from "../state/fleetReducer.ts";
+import { indexChildNeedsYouCounts } from "../state/shellReducer.ts";
+import { StreamColumn, type StreamColumnProps } from "./StreamColumn.tsx";
+
+interface ChatPaneProps extends Omit<StreamColumnProps, "hasNeedsYou" | "composer"> {
+  readonly active: boolean;
+  readonly activeRef: StreamColumnProps["composer"]["textareaRef"];
+  readonly focusComposer: (id: string | null) => void;
+  readonly modelPickerOpenNonce: number;
+}
+
+export function ChatPane({
+  active,
+  activeRef,
+  focusComposer,
+  modelPickerOpenNonce,
+  threadId: activeThreadId,
+  ...props
+}: ChatPaneProps) {
+  const localRef = useRef<HTMLTextAreaElement>(null);
+  const { boardRouting, activeRunId, handleActiveThreadSubmit } = useThreadDispatch(
+    activeThreadId,
+    focusComposer,
+  );
+  const providers = useCockpitStore((state) => state.providers);
+  const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
+  const thread = useCockpitStore(
+    (state) =>
+      rootSession(state, activeThreadId).projection?.thread ??
+      state.shell.threadsById[activeThreadId],
+  );
+  const unavailable = useCockpitStore((state) => rootSession(state, activeThreadId).unavailable);
+  const error = useCockpitStore((state) => rootSession(state, activeThreadId).error);
+  const cwd = useCockpitStore(
+    (state) =>
+      thread?.worktreePath ?? (thread && state.shell.projectsById[thread.projectId]?.workspaceRoot),
+  );
+  const hasNeedsYou = useCockpitStore(
+    (state) =>
+      indexChildNeedsYouCounts(state.shell.threadsById).has(activeThreadId) ||
+      hasPendingOperatorActions(rootSession(state, activeThreadId).projection) ||
+      hasPausedDelegatedTask(state, activeThreadId) ||
+      (active && state.focusNeedsYouTarget.nonce > state.consumedFocusNeedsYouNonce),
+  );
+  const selectThread = useCockpitStore((state) => state.selectThread);
+  const handleModelSelectionChange = useCallback(
+    (next: WireModelSelection) => {
+      if (!activeThreadId || !thread) return;
+      const switchingProvider = next.instanceId !== thread.modelSelection.instanceId;
+      void dispatchCommand({
+        type: switchingProvider ? "provider.switch" : "thread.model-selection.set",
+        commandId: newClientId("cmd"),
+        threadId: activeThreadId,
+        modelSelection: next,
+      }).catch((error) => reportCommandFailure("change model", error));
+    },
+    [activeThreadId, dispatchCommand, thread],
+  );
+
+  const handleInteractionModeChange = useCallback(
+    (mode: WireProviderInteractionMode) => {
+      if (!activeThreadId) return;
+      void dispatchCommand({
+        type: "thread.interaction-mode.set",
+        commandId: newClientId("cmd"),
+        threadId: activeThreadId,
+        interactionMode: mode,
+      }).catch((error) => reportCommandFailure("change interaction mode", error));
+    },
+    [activeThreadId, dispatchCommand],
+  );
+
+  const handleRuntimeModeChange = useCallback(
+    (mode: WireRuntimeMode) => {
+      if (!activeThreadId) return;
+      void dispatchCommand({
+        type: "thread.runtime-mode.set",
+        commandId: newClientId("cmd"),
+        threadId: activeThreadId,
+        runtimeMode: mode,
+      }).catch((error) => reportCommandFailure("change permissions", error));
+    },
+    [activeThreadId, dispatchCommand],
+  );
+
+  const stopRun = useCockpitStore((state) => state.stopRun);
+  const handleStopActiveRun = useCallback(() => {
+    if (!activeThreadId || activeRunId === null) return;
+    void stopRun(activeThreadId, activeRunId);
+  }, [activeRunId, activeThreadId, stopRun]);
+
+  const handleForkThread = useCallback(() => {
+    if (!activeThreadId) return;
+    const targetThreadId = newClientId("thread");
+    void dispatchCommand({
+      type: "thread.fork",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: newClientId("cmd"),
+      sourceThreadId: activeThreadId,
+      targetThreadId,
+      sourcePoint: { type: "latest_stable" },
+    })
+      .then(() => {
+        const state = useCockpitStore.getState();
+        if (state.activeThreadId === activeThreadId) selectThread(targetThreadId);
+        else state.openThreadBeside(targetThreadId);
+      })
+      .catch((error) => reportCommandFailure("fork thread", error));
+  }, [activeThreadId, dispatchCommand, selectThread]);
+
+  const handleSettleThread = useCallback(() => {
+    if (!activeThreadId) return;
+    void dispatchCommand({
+      type: "thread.settle",
+      commandId: newClientId("cmd"),
+      threadId: activeThreadId,
+    }).catch((error) => reportCommandFailure("settle thread", error));
+  }, [activeThreadId, dispatchCommand]);
+
+  if (!thread || unavailable)
+    return (
+      <div className="m-auto space-y-3 p-4" role="status">
+        {error ?? "Loading thread..."}
+        {error ? (
+          <button
+            type="button"
+            className="block cursor-pointer text-[var(--accent-primary)]"
+            onClick={() => selectThread(activeThreadId)}
+          >
+            Retry
+          </button>
+        ) : null}
+      </div>
+    );
+  return (
+    <BoardFeedbackRoutingContext.Provider value={boardRouting}>
+      <StreamColumn
+        {...props}
+        threadId={activeThreadId}
+        showSynapticPlanStrip={true}
+        hasNeedsYou={hasNeedsYou}
+        composer={{
+          providers,
+          modelSelection: thread.modelSelection,
+          interactionMode: thread.interactionMode,
+          runtimeMode: thread.runtimeMode,
+          cwd,
+          hasActiveRun: activeRunId !== null,
+          textareaRef: active ? activeRef : localRef,
+          modelPickerOpenNonce: active ? modelPickerOpenNonce : 0,
+          onChangeModelSelection: handleModelSelectionChange,
+          onChangeInteractionMode: handleInteractionModeChange,
+          onChangeRuntimeMode: handleRuntimeModeChange,
+          onSubmitMessage: handleActiveThreadSubmit,
+          onStopActiveRun: handleStopActiveRun,
+          onForkThread: handleForkThread,
+          onSettleThread: handleSettleThread,
+        }}
+      />
+    </BoardFeedbackRoutingContext.Provider>
+  );
+}

@@ -1,3 +1,4 @@
+import { rootSession } from "../state/chatWorkspace.ts";
 import {
   AlertTriangle,
   Archive,
@@ -75,6 +76,7 @@ const ContextBreakdownPopover = retryableLazy(() =>
 const OVERFLOW_MENU_LABEL = "Thread actions";
 
 export interface StreamHeaderProps {
+  readonly threadId?: string;
   readonly isHalfTile?: boolean | undefined;
   readonly fleetVisible?: boolean | undefined;
   readonly inspectorVisible?: boolean | undefined;
@@ -123,6 +125,7 @@ function formatContextBreakdownTitle(usage: ThreadContextWindowUsage): string {
 }
 
 export const StreamHeader = memo(function StreamHeader({
+  threadId,
   fleetVisible,
   inspectorVisible,
   synapseStageInline = false,
@@ -134,26 +137,32 @@ export const StreamHeader = memo(function StreamHeader({
   const connectionState = useCockpitStore((state) => state.connectionState);
   const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
-  const activeThreadId = useCockpitStore((state) => state.activeThreadId);
+  const activeThreadId = useCockpitStore((state) => threadId ?? state.activeThreadId);
   const shellThread = useCockpitStore((state) =>
-    state.activeThreadId ? (state.shell.threadsById[state.activeThreadId] ?? null) : null,
+    activeThreadId ? (state.shell.threadsById[activeThreadId] ?? null) : null,
   );
-  const projectedThread = useCockpitStore((state) => state.activeThread.projection?.thread ?? null);
+  const projectedThread = useCockpitStore(
+    (state) => rootSession(state, activeThreadId).projection?.thread ?? null,
+  );
   const thread = projectedThread ?? shellThread;
   const project = useCockpitStore((state) =>
     thread ? (state.shell.projectsById[thread.projectId] ?? null) : null,
   );
-  const activeRun = useCockpitStore((state) => selectActiveRun(state.activeThread.projection));
-  const runLedger = useCockpitStore((state) => state.activeThread.projection?.runLedger);
-  const contextUsage = useCockpitStore(
-    useShallow((state) => selectContextWindowUsage(state.activeThread.projection)),
+  const activeRun = useCockpitStore((state) =>
+    selectActiveRun(rootSession(state, activeThreadId).projection),
   );
-  const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, state.activeThreadId));
+  const runLedger = useCockpitStore(
+    (state) => rootSession(state, activeThreadId).projection?.runLedger,
+  );
+  const contextUsage = useCockpitStore(
+    useShallow((state) => selectContextWindowUsage(rootSession(state, activeThreadId).projection)),
+  );
+  const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, activeThreadId));
   const compareCandidateCount = useCockpitStore((state) =>
-    state.activeThreadId ? resolveCouncilSeatKeys(state, state.activeThreadId).length : 0,
+    activeThreadId ? resolveCouncilSeatKeys(state, activeThreadId).length : 0,
   );
   const fleetOpen = useCockpitStore((state) =>
-    state.activeThreadId === null ? undefined : state.fleetOpenByThreadId[state.activeThreadId],
+    activeThreadId === null ? undefined : state.fleetOpenByThreadId[activeThreadId],
   );
   const inspectedChildTarget = useCockpitStore((state) => state.inspectedChild.target);
   const compareOpen = useCockpitStore((state) => state.compareOpen);
@@ -172,7 +181,7 @@ export const StreamHeader = memo(function StreamHeader({
   const setAttentionInboxOpen = useCockpitStore((state) => state.setAttentionInboxOpen);
   const returnToInterruptedWork = useCockpitStore((state) => state.returnToInterruptedWork);
   const returnLabel = useCockpitStore((state) => {
-    const point = state.attentionReturnPoint;
+    const point = state.activeThreadId === activeThreadId ? state.attentionReturnPoint : null;
     if (point === null) return null;
     if (point.threadId === null) return "Return to draft";
     return `Return to ${state.shell.threadsById[point.threadId]?.title || "interrupted thread"}`;
@@ -430,7 +439,7 @@ export const StreamHeader = memo(function StreamHeader({
       items.push({
         kind: "action",
         id: "header-narrative-focus",
-        label: synapseNarrativeFocus ? "Show all tool rows" : "Fold low-level tool rows",
+        label: synapseNarrativeFocus ? "Show individual routine tools" : "Summarize routine tools",
         onSelect: () => setSynapseNarrativeFocus(!synapseNarrativeFocus),
       });
     }
@@ -784,15 +793,17 @@ export const StreamHeader = memo(function StreamHeader({
           </div>
         ) : null}
 
-        {fleetVisible === true && !showRawDelegationTools ? (
+        {!showRawDelegationTools ? (
           <button
             ref={narrativeToggleRef}
             type="button"
             data-narrative-focus-toggle=""
             onClick={() => setSynapseNarrativeFocus(!synapseNarrativeFocus)}
             aria-pressed={synapseNarrativeFocus}
-            aria-label="Narrative focus: fold low-level tool rows"
-            title={synapseNarrativeFocus ? "Show all tool rows" : "Fold low-level tool rows"}
+            aria-label="Summarize routine tools"
+            title={
+              synapseNarrativeFocus ? "Show individual routine tools" : "Summarize routine tools"
+            }
             className={`hud-hdr-bracket hud-hdr-fold inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 font-mono text-2xs transition-colors ${
               synapseNarrativeFocus
                 ? "bg-[var(--syn-cyan-surface)] text-[var(--syn-cyan)]"
@@ -801,7 +812,7 @@ export const StreamHeader = memo(function StreamHeader({
           >
             <ListCollapse className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span className="hud-hdr-label hidden @[560px]/header:inline">
-              {synapseNarrativeFocus ? "Focus" : "All tools"}
+              {synapseNarrativeFocus ? "Grouped" : "Tools"}
             </span>
           </button>
         ) : null}
@@ -812,6 +823,7 @@ export const StreamHeader = memo(function StreamHeader({
             type="button"
             onClick={handleToggleFleet}
             aria-label="Toggle Fleet Rail (Alt+3)"
+            title={`${totalAgentCount} total in thread, ${activeAgentCount} active (Alt+3)`}
             aria-pressed={effectiveFleetVisible}
             className={`hud-hdr-bracket hud-hdr-tight inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] text-xs transition-colors ${
               totalAgentCount > 0 ? "px-2" : "w-7"
@@ -843,7 +855,7 @@ export const StreamHeader = memo(function StreamHeader({
           </button>
         ) : null}
 
-        {compareCandidateCount >= 2 || compareOpen ? (
+        {!synapseStageInline && (compareCandidateCount >= 2 || compareOpen) ? (
           <button
             ref={compareToggleRef}
             type="button"
