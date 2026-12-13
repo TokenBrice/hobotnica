@@ -1,12 +1,17 @@
 import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import {
   COUNCIL_PICKS_TOUCHED_KEY,
   buildCouncilConsensusRadar,
   buildCouncilMatrix,
   buildPickedSynthesisDigest,
   councilSeverityPips,
+  formatCouncilCellLabel,
+  formatCouncilSeatBandLabel,
+  formatCouncilSeverityLabel,
+  formatCouncilTopicLabel,
   readPersistedCouncilPicks,
   buildRemediationWaveDirective,
   selectDefaultCouncilRow,
@@ -460,5 +465,53 @@ describe("severity pips and persisted picks", () => {
         "seat-codex::error paths": "seat-codex",
       }),
     ).toEqual(["seat-codex::error paths"]);
+  });
+
+  it("localizes built-in matrix display labels in Serbian without altering agent topics or generated synthesis", async () => {
+    try {
+      await setLanguage("sr-Cyrl");
+      expect(formatCouncilSeverityLabel("blocker")).toBe("БЛОКЕР");
+      expect(formatCouncilSeverityLabel("na")).toBe("Н/П");
+      expect(formatCouncilSeatBandLabel("pending")).toBe("НА ЧЕКАЊУ");
+      expect(formatCouncilTopicLabel("bucket:blockers", "Blockers")).toBe("Блокери");
+      expect(formatCouncilTopicLabel("auth token handling", "Auth token handling")).toBe(
+        "Auth token handling",
+      );
+      expect(
+        formatCouncilCellLabel(
+          {
+            seatKey: "a",
+            severity: "na",
+            label: "Still running",
+            excerpt: "",
+            codeSnippet: null,
+            findingId: "a::t",
+          },
+          "t",
+        ),
+      ).toBe("Још ради");
+      expect(
+        formatCouncilCellLabel(
+          {
+            seatKey: "a",
+            severity: "blocker",
+            label: "Still running",
+            excerpt: "Agent prose",
+            codeSnippet: null,
+            findingId: "a::t",
+          },
+          "t",
+        ),
+      ).toBe("Still running");
+
+      const matrix = alignedCouncil();
+      const picks = selectDefaultSynthesisPicks(matrix);
+      expect(buildPickedSynthesisDigest(picks, matrix)).toContain("## Council Synthesis");
+      expect(buildRemediationWaveDirective(picks, "Auth")).toContain("1. [BLOCKER]");
+    } finally {
+      await setLanguage("en");
+    }
+    expect(formatCouncilSeverityLabel("blocker")).toBe("BLOCKER");
+    expect(formatCouncilTopicLabel("bucket:blockers", "Blockers")).toBe("Blockers");
   });
 });

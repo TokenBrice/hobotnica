@@ -8,6 +8,7 @@ import { useId, useMemo, useState, type FormEvent } from "react";
 
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-council.css";
+import { useT } from "../../i18n/index.ts";
 import { useCockpitStore, type SynapticLens } from "../../state/cockpitStore.ts";
 import {
   openMissionDraft,
@@ -57,6 +58,7 @@ function ReviewWaveBuilder({
 }: {
   readonly projects: ReadonlyArray<WireOrchestrationProjectShell>;
 }) {
+  const t = useT("council");
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
@@ -116,21 +118,21 @@ function ReviewWaveBuilder({
 
   return (
     <form
-      aria-label="Prefilled review wave builder"
+      aria-label={t("Prefilled review wave builder")}
       data-review-wave-builder=""
       onSubmit={handleSubmit}
       className="syn-council-builder hud-chamfer"
     >
       <div className="syn-council-builder-head">
         <Waves className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>Review wave builder</span>
+        <span>{t("Review wave builder")}</span>
         <span className="syn-council-builder-branch" data-review-branch={branch ?? ""}>
           <GitBranch className="h-3 w-3" aria-hidden="true" />
-          {branch ?? "current branch"}
+          {branch ?? t("current branch")}
         </span>
       </div>
       <div className="syn-council-builder-grid">
-        <label htmlFor={`${idBase}-project`}>Project</label>
+        <label htmlFor={`${idBase}-project`}>{t("Project")}</label>
         <select
           id={`${idBase}-project`}
           value={project?.id ?? ""}
@@ -142,14 +144,14 @@ function ReviewWaveBuilder({
           }}
           className="syn-council-builder-field"
         >
-          {projects.length === 0 ? <option value="">No projects</option> : null}
+          {projects.length === 0 ? <option value="">{t("No projects")}</option> : null}
           {projects.map((candidate) => (
             <option key={candidate.id} value={candidate.id}>
               {candidate.title}
             </option>
           ))}
         </select>
-        <label htmlFor={`${idBase}-roster`}>Roster</label>
+        <label htmlFor={`${idBase}-roster`}>{t("Roster")}</label>
         <select
           id={`${idBase}-roster`}
           value={roster?.id ?? ""}
@@ -159,14 +161,17 @@ function ReviewWaveBuilder({
           }}
           className="syn-council-builder-field"
         >
-          <option value="">{rosters.length === 0 ? "No saved rosters" : "No roster"}</option>
+          <option value="">{rosters.length === 0 ? t("No saved rosters") : t("No roster")}</option>
           {rosters.map((candidate) => (
             <option key={candidate.id} value={candidate.id}>
-              {candidate.name} · {rosterSeatCount(candidate)} seats
+              {t("{name} · {count} seats", {
+                name: candidate.name,
+                count: rosterSeatCount(candidate),
+              })}
             </option>
           ))}
         </select>
-        <label htmlFor={`${idBase}-seats`}>Seats</label>
+        <label htmlFor={`${idBase}-seats`}>{t("Seats")}</label>
         <span className="syn-council-builder-seats">
           <input
             id={`${idBase}-seats`}
@@ -187,7 +192,7 @@ function ReviewWaveBuilder({
       </div>
       <button type="submit" data-review-wave-draft="" className="syn-council-builder-cta">
         <Users className="h-3.5 w-3.5" aria-hidden="true" />
-        Draft {seatCount}-seat review wave
+        {t("Draft {count}-seat review wave", { count: seatCount })}
       </button>
     </form>
   );
@@ -200,6 +205,7 @@ export function CouncilLensPicker({
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenLens: (lens: SynapticLens) => void;
 }) {
+  const t = useT("council");
   const shell = useCockpitStore((state) => state.shell);
   const activeThread = useCockpitStore((state) => state.activeThread);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
@@ -235,19 +241,20 @@ export function CouncilLensPicker({
       <section className="syn-surface-rim flex max-h-full w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-[var(--radius-shell)] p-6">
         <div className="space-y-1">
           <p className="font-mono text-2xs tracking-wider text-[var(--syn-cyan)] uppercase">
-            Council Verdict Matrix
+            {t("Council Verdict Matrix")}
           </p>
           <h1 className="text-base font-semibold text-[var(--ink-primary)]">
-            Select a multi-seat mission to compare
+            {t("Select a multi-seat mission to compare")}
           </h1>
           <p className="text-xs text-[var(--ink-secondary)]">
-            Open any thread with two or more parallel subagent seats to compare verdicts, inspect
-            divergences, and synthesize a remediation wave.
+            {t(
+              "Open any thread with two or more parallel subagent seats to compare verdicts, inspect divergences, and synthesize a remediation wave.",
+            )}
           </p>
         </div>
         {candidates.length > 0 ? (
           <div
-            aria-label="Council candidates"
+            aria-label={t("Council candidates")}
             className="min-h-0 space-y-1.5 overflow-x-hidden overflow-y-auto"
           >
             {candidates.map((candidate) => (
@@ -259,10 +266,10 @@ export function CouncilLensPicker({
                 className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3 py-2 text-left text-xs transition-colors hover:border-[var(--syn-cyan-border)]"
               >
                 <span className="truncate font-medium text-[var(--ink-primary)]">
-                  {candidate.title || "Untitled mission"}
+                  {candidate.title || t("Untitled mission")}
                 </span>
                 <span className="shrink-0 font-mono text-2xs text-[var(--syn-cyan)]">
-                  {candidate.seatCount} seats
+                  {t("{count} seats", { count: candidate.seatCount })}
                 </span>
               </button>
             ))}
@@ -275,14 +282,14 @@ export function CouncilLensPicker({
             onClick={() => onOpenLens("constellation")}
             className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] hover:bg-[var(--accent-primary-hover)]"
           >
-            Open Constellation
+            {t("Open Constellation")}
           </button>
           <button
             type="button"
             onClick={() => onOpenLens("synapse")}
             className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           >
-            Return to Synapse
+            {t("Return to Synapse")}
           </button>
         </div>
       </section>

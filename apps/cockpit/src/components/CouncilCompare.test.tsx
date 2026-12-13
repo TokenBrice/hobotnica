@@ -10,6 +10,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
 import { useCockpitStore, createCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
@@ -663,6 +664,125 @@ describe("CouncilCompare matrix hydration and scope", () => {
     const scope = container.querySelector<HTMLElement>("[data-compare-scope]")!;
     expect(scope.dataset.compareScope).toBe("pinned");
     expect(scope.textContent).toBe("Pinned · 2 seats · 1 missing");
+  });
+
+  it("switches UI copy live between English and Serbian Cyrillic while keeping digests and report content intact", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 1000,
+      configurable: true,
+      writable: true,
+    });
+    const ids = SEAT_IDS.slice(0, 3);
+    const subagents = ids.map((id, index) =>
+      makeSubagent(id, index === 0 ? "## Blockers\n- Guard queued draft." : seatMarkdown(id)),
+    );
+    const items = subagents.map((agent, index) => ({
+      ...makeTurnItem(agent),
+      id: `sr-item-${index}`,
+      status: "completed" as const,
+      completedAt: T0,
+      result: agent.result,
+      structuredVerdict:
+        index === 0
+          ? {
+              verdict: "block" as const,
+              summary: "Draft at risk",
+              blockersCount: 1,
+              majorsCount: 1,
+              minorsCount: 1,
+            }
+          : { verdict: "approve" as const },
+    }));
+    const getTurnItem = vi.fn((_threadId: string, itemId: string) =>
+      Promise.resolve({
+        item: items.find((item) => item.id === itemId)!,
+        ...(itemId === "sr-item-0"
+          ? {
+              structuredResult: {
+                status: "accepted" as const,
+                sourceRunId: "run-sr",
+                value: {
+                  verdict: "block",
+                  findings: [
+                    {
+                      priority: "blocker",
+                      issue: "Draft lost on retry",
+                      file: "send.ts",
+                      line: 42,
+                      fix: "Preserve the queue.",
+                    },
+                  ],
+                },
+              },
+            }
+          : {}),
+      }),
+    );
+
+    useCockpitStore.setState({
+      getTurnItem,
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: [...ids, "seat-gone"] },
+      pinnedCompareKeysByThreadId: { [THREAD_ID]: [...ids] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: { ...makeRoundProjection(subagents), turnItems: items },
+      },
+    });
+
+    try {
+      await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+      // Trigger the column-limit notice so we verify live re-translation of notice copy too.
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-verdict-seat-key="seat-3"]')!.click(),
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toContain(
+        "Showing 2 of 3: replaced oldest column",
+      );
+
+      await act(async () => setLanguage("sr-Cyrl"));
+      expect(container.querySelector("h2")?.textContent).toBe("Поређење већа");
+      expect(container.querySelector("[data-compare-scope]")?.textContent).toBe(
+        "Закачено · 3 места · 1 недостаје",
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toContain(
+        "Приказано 2 од 3: замењена најстарија колона",
+      );
+      expect(container.querySelector('[data-verdict-seat-key="seat-1"]')?.textContent).toContain(
+        "БЛОКИРАЈ",
+      );
+      expect(container.querySelector('[data-verdict-seat-key="seat-1"]')?.textContent).toContain(
+        "Б:1 К:1 с:1",
+      );
+      const seat1Col = container.querySelector('[data-compare-column-key="seat-1"]');
+      if (seat1Col) {
+        expect(seat1Col.textContent).toContain("Комплетан преглед");
+        expect(seat1Col.textContent).toContain("Исправка: Preserve the queue.");
+        expect(seat1Col.textContent).toContain("Draft lost on retry");
+      }
+      expect(findButtonByText(container, "Убаци резиме (4 места)")).toBeDefined();
+
+      await act(async () => setLanguage("en"));
+      expect(container.querySelector("h2")?.textContent).toBe("Council Compare");
+      expect(container.querySelector("[data-compare-scope]")?.textContent).toBe(
+        "Pinned · 3 seats · 1 missing",
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toContain(
+        "Showing 2 of 3: replaced oldest column",
+      );
+
+      await act(async () => setLanguage("sr-Cyrl"));
+      act(() => findButtonByText(container, "Убаци резиме (4 места)")!.click());
+      const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]!.text;
+      expect(digest).toContain("## Council Compare Digest");
+      expect(digest).toContain("**Coverage:** 4 seats");
+      expect(digest).toContain("Draft lost on retry (send.ts:42) · Fix: Preserve the queue.");
+      expect(digest).toContain("seat-gone (not found)");
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
   });
 });
 

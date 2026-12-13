@@ -2,6 +2,7 @@ import type {
   WireDelegatedStructuredResult,
   WireDelegatedVerdict,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { getT, type Translator } from "../i18n/index.ts";
 import { formatElapsedDuration } from "./elapsedTimer.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
 import { resolveProviderIdentityMeta } from "./providerOptions.ts";
@@ -642,6 +643,35 @@ export function parseCouncilVerdict(markdown: string | null | undefined): Counci
     majorsCount: sections.majorsCount,
     minorsCount: sections.minorsCount,
   };
+}
+
+export function formatCouncilVerdictLabel(label: string, t: Translator = getT("council")): string {
+  switch (label) {
+    case "APPROVE":
+      return t("APPROVE");
+    case "APPROVE WITH NITS":
+      return t("APPROVE WITH NITS");
+    case "BLOCK":
+      return t("BLOCK");
+    case "CHANGES REQUESTED":
+      return t("CHANGES REQUESTED");
+    case "Done":
+      return t("Done");
+    case "FAIL":
+      return t("FAIL");
+    case "NEUTRAL":
+      return t("NEUTRAL");
+    case "PASS":
+      return t("PASS");
+    case "Pending":
+      return t("Pending");
+    case "READY":
+      return t("READY");
+    case "WARNING":
+      return t("WARNING");
+    default:
+      return label;
+  }
 }
 
 function escapeMarkdownTableCell(value: string): string {

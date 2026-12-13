@@ -4,6 +4,7 @@ import { useMemo, type CSSProperties, type ReactNode } from "react";
 
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-council.css";
+import { useT, type Translator } from "../../i18n/index.ts";
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
@@ -12,8 +13,11 @@ import {
   buildPickedSynthesisDigest,
   buildRemediationWaveDirective,
   COUNCIL_PICKS_TOUCHED_KEY,
-  COUNCIL_SEVERITY_LABELS,
   councilSeverityPips,
+  formatCouncilCellLabel,
+  formatCouncilSeatBandLabel,
+  formatCouncilSeverityLabel,
+  formatCouncilTopicLabel,
   indexCouncilFindings,
   isPickableCell,
   readPersistedCouncilPicks,
@@ -95,24 +99,28 @@ function seatColorStyle(colorVar: string): CSSProperties {
 function resolveSeatPill(
   seat: CouncilMatrixSeat,
   input: CouncilVerdictMatrixSeatInput | undefined,
+  t: Translator,
 ): { readonly label: string; readonly tone: SeatPillTone } {
-  if (input?.agent.isActive || input?.isLoading) return { label: "WORKING", tone: "working" };
-  if (input?.agent.isFailed) return { label: "FAILED", tone: "block" };
+  if (input?.agent.isActive || input?.isLoading) return { label: t("WORKING"), tone: "working" };
+  if (input?.agent.isFailed) return { label: t("FAILED"), tone: "block" };
   const { verdict } = seat;
   switch (verdict.kind) {
     case "block":
       return {
-        label: verdict.blockersCount > 0 ? `BLOCK (${verdict.blockersCount})` : "BLOCK",
+        label:
+          verdict.blockersCount > 0
+            ? t("BLOCK ({count})", { count: verdict.blockersCount })
+            : t("BLOCK"),
         tone: "block",
       };
     case "changes":
-      return { label: "CHANGES", tone: "changes" };
+      return { label: t("CHANGES"), tone: "changes" };
     case "warning":
-      return { label: "WARNING", tone: "changes" };
+      return { label: t("WARNING"), tone: "changes" };
     case "approve":
-      return { label: "APPROVE", tone: "approve" };
+      return { label: t("APPROVE"), tone: "approve" };
     case "neutral":
-      return { label: input?.agent.isStopped ? "STOPPED" : "DONE", tone: "neutral" };
+      return { label: input?.agent.isStopped ? t("STOPPED") : t("DONE"), tone: "neutral" };
   }
 }
 
@@ -123,6 +131,7 @@ function SeverityPill({
   readonly severity: CouncilCellSeverity;
   readonly title?: string | undefined;
 }) {
+  const t = useT("council");
   const pips = councilSeverityPips(severity);
   return (
     <span className="syn-sev" data-sev={severity} data-pips={pips} title={title}>
@@ -133,7 +142,7 @@ function SeverityPill({
           ))}
         </span>
       ) : null}
-      {COUNCIL_SEVERITY_LABELS[severity]}
+      {formatCouncilSeverityLabel(severity, t)}
     </span>
   );
 }
@@ -147,13 +156,16 @@ function SeatVerdictCard({
   readonly input: CouncilVerdictMatrixSeatInput | undefined;
   readonly onInspectSeat: (agent: FleetAgentEntry) => void;
 }) {
-  const pill = resolveSeatPill(seat, input);
+  const t = useT("council");
+  const pill = resolveSeatPill(seat, input, t);
   const report = seatReportState(input);
   const workspace = input?.agent.workspace?.status === "ready" ? input.agent.workspace : null;
   const diffStat = workspace === null ? null : parseWorkspaceDiffStat(workspace.diffStat);
   const meta = [
     seat.modelLabel,
-    seat.tokenCount === null ? null : `${formatCompactTokens(seat.tokenCount)} tok`,
+    seat.tokenCount === null
+      ? null
+      : t("{tokens} tok", { tokens: formatCompactTokens(seat.tokenCount) }),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -165,7 +177,7 @@ function SeatVerdictCard({
       data-provider={seat.providerKey}
       data-seat-key={seat.key}
       data-report={report}
-      title={`Inspect ${seat.title}`}
+      title={t("Inspect {title}", { title: seat.title })}
       onClick={() => {
         if (input) onInspectSeat(input.agent);
       }}
@@ -177,7 +189,7 @@ function SeatVerdictCard({
           {pill.label}
         </span>
         {report === "missing" ? (
-          <span className="syn-council-report-missing">No report yet</span>
+          <span className="syn-council-report-missing">{t("No report yet")}</span>
         ) : null}
         {workspace !== null && (diffStat !== null || workspace.commitCount > 0) ? (
           <DiffTapeBar
@@ -202,6 +214,7 @@ function SeatScope({
   readonly seats: ReadonlyArray<CouncilVerdictMatrixSeatInput>;
   readonly divergenceCount: number;
 }) {
+  const t = useT("council");
   const states = seats.map(seatReportState);
   const count = (state: SeatReportState) => states.filter((value) => value === state).length;
   const working = count("working");
@@ -211,24 +224,37 @@ function SeatScope({
     readonly text: string;
     readonly tone?: string;
   }> = [
-    { key: "seats", text: `${seats.length} ${seats.length === 1 ? "seat" : "seats"}` },
-    { key: "reported", text: `${count("ready")} reported`, tone: "done" },
-    ...(working > 0 ? [{ key: "working", text: `${working} working`, tone: "working" }] : []),
-    ...(missing > 0 ? [{ key: "missing", text: `${missing} no report`, tone: "attention" }] : []),
+    {
+      key: "seats",
+      text:
+        seats.length === 1
+          ? t("{count} seat", { count: seats.length })
+          : t("{count} seats", { count: seats.length }),
+    },
+    { key: "reported", text: t("{count} reported", { count: count("ready") }), tone: "done" },
+    ...(working > 0
+      ? [{ key: "working", text: t("{count} working", { count: working }), tone: "working" }]
+      : []),
+    ...(missing > 0
+      ? [{ key: "missing", text: t("{count} no report", { count: missing }), tone: "attention" }]
+      : []),
     ...(divergenceCount > 0
       ? [
           {
             key: "divergent",
-            text: `${divergenceCount} unresolved ${divergenceCount === 1 ? "topic" : "topics"}`,
+            text:
+              divergenceCount === 1
+                ? t("{count} unresolved topic", { count: divergenceCount })
+                : t("{count} unresolved topics", { count: divergenceCount }),
             tone: "attention",
           },
         ]
       : []),
   ];
   return (
-    <div className="syn-council-scope" role="group" aria-label="Seat scope">
-      <span className="syn-council-mono syn-council-scope-label">Scope</span>
-      <span className="syn-council-scope-thread">{threadTitle ?? "This thread"}</span>
+    <div className="syn-council-scope" role="group" aria-label={t("Seat scope")}>
+      <span className="syn-council-mono syn-council-scope-label">{t("Scope")}</span>
+      <span className="syn-council-scope-thread">{threadTitle ?? t("This thread")}</span>
       <ul className="syn-council-scope-facts">
         {facts.map((fact) => (
           <li key={fact.key} data-scope-fact={fact.key} data-tone={fact.tone}>
@@ -247,6 +273,7 @@ function ConsensusGauge({
   readonly matrix: CouncilMatrixData;
   readonly pendingSeatKeys: ReadonlySet<string>;
 }) {
+  const t = useT("council");
   const percent = matrix.alignedPercent;
   const radar = buildCouncilConsensusRadar(matrix, pendingSeatKeys);
   const blockerDivergence = matrix.rows.filter(
@@ -254,10 +281,12 @@ function ConsensusGauge({
   ).length;
   const caption =
     blockerDivergence > 0
-      ? `${blockerDivergence} BLOCKER DIVERGENCE`
+      ? t("{count} BLOCKER DIVERGENCE", { count: blockerDivergence })
       : matrix.divergenceCount > 0
-        ? `${matrix.divergenceCount} DIVERGENT ${matrix.divergenceCount === 1 ? "TOPIC" : "TOPICS"}`
-        : "FULL CONSENSUS";
+        ? matrix.divergenceCount === 1
+          ? t("{count} DIVERGENT TOPIC", { count: matrix.divergenceCount })
+          : t("{count} DIVERGENT TOPICS", { count: matrix.divergenceCount })
+        : t("FULL CONSENSUS");
   const cellSpan = 1 / radar.totalCells;
   return (
     <div
@@ -269,7 +298,7 @@ function ConsensusGauge({
         width={160}
         height={86}
         role="img"
-        aria-label={`Consensus ${percent}% aligned`}
+        aria-label={t("Consensus {percent}% aligned", { percent })}
         data-consensus-radar=""
       >
         <path
@@ -280,7 +309,7 @@ function ConsensusGauge({
         <g data-radar-arcs="">
           {radar.arcs.map((arc) => (
             <g key={arc.seatKey} data-radar-arc={arc.seatKey} data-band={arc.band}>
-              <title>{`${arc.title} · ${arc.band.toUpperCase()}`}</title>
+              <title>{`${arc.title} · ${formatCouncilSeatBandLabel(arc.band, t)}`}</title>
               <path
                 d={radarArcPath(RADAR_OUTER_R, arc.startFraction, arc.endFraction, 1)}
                 fill="none"
@@ -321,7 +350,7 @@ function ConsensusGauge({
                 points={`${left.x},${left.y} ${tip.x},${tip.y} ${right.x},${right.y}`}
                 fill={spike.tone === "blocker" ? "var(--status-failed)" : "var(--status-needs-you)"}
               >
-                <title>{spike.topicLabel}</title>
+                <title>{formatCouncilTopicLabel(spike.topicKey, spike.topicLabel, t)}</title>
               </polygon>
             );
           })}
@@ -331,9 +360,11 @@ function ConsensusGauge({
         </text>
       </svg>
       <div className="syn-council-gauge-copy">
-        <span className="syn-council-mono">{`${percent}% ALIGNED · ${caption}`}</span>
+        <span className="syn-council-mono">
+          {t("{percent}% ALIGNED · {caption}", { percent, caption })}
+        </span>
         {matrix.splitVerdict ? (
-          <span className="syn-council-mono syn-council-split-badge">SPLIT VERDICT</span>
+          <span className="syn-council-mono syn-council-split-badge">{t("SPLIT VERDICT")}</span>
         ) : null}
       </div>
     </div>
@@ -349,21 +380,26 @@ function AlignmentMatrix({
   readonly selectedKey: string | null;
   readonly onSelect: (topicKey: string) => void;
 }) {
+  const t = useT("council");
   const gridStyle = {
     "--syn-council-seats": String(Math.max(1, matrix.seats.length)),
   } as CSSProperties;
   return (
     <section
-      aria-label="Alignment matrix"
+      aria-label={t("Alignment matrix")}
       className="syn-council-panel syn-council-matrix syn-surface"
     >
       <div className="syn-council-panel-head syn-council-mono">
-        <span>Alignment matrix</span>
-        <span>{`· ${matrix.rows.length} ${matrix.rows.length === 1 ? "topic" : "topics"}`}</span>
+        <span>{t("Alignment matrix")}</span>
+        <span>
+          {matrix.rows.length === 1
+            ? t("· {count} topic", { count: matrix.rows.length })
+            : t("· {count} topics", { count: matrix.rows.length })}
+        </span>
       </div>
       <div className="syn-council-matrix-scroll" style={gridStyle}>
         <div className="syn-council-matrix-row syn-council-matrix-head syn-council-mono">
-          <span>Topic</span>
+          <span>{t("Topic")}</span>
           {matrix.seats.map((seat) => (
             <span
               key={seat.key}
@@ -376,7 +412,7 @@ function AlignmentMatrix({
           ))}
         </div>
         {matrix.rows.length === 0 ? (
-          <p className="syn-council-empty">No findings to align yet.</p>
+          <p className="syn-council-empty">{t("No findings to align yet.")}</p>
         ) : (
           matrix.rows.map((row) => (
             <button
@@ -391,9 +427,12 @@ function AlignmentMatrix({
             >
               <span className="syn-council-topic">
                 {row.hasDivergence ? (
-                  <span className="syn-council-divergence" title="Seats diverge on this topic" />
+                  <span
+                    className="syn-council-divergence"
+                    title={t("Seats diverge on this topic")}
+                  />
                 ) : null}
-                <span>{row.topicLabel}</span>
+                <span>{formatCouncilTopicLabel(row.topicKey, row.topicLabel, t)}</span>
               </span>
               {matrix.seats.map((seat) => {
                 const cell = row.cellsBySeatKey[seat.key];
@@ -401,7 +440,11 @@ function AlignmentMatrix({
                   <SeverityPill
                     key={seat.key}
                     severity={cell?.severity ?? "na"}
-                    title={cell ? `${seat.title}: ${cell.label}` : undefined}
+                    title={
+                      cell
+                        ? `${seat.title}: ${formatCouncilCellLabel(cell, row.topicKey, t)}`
+                        : undefined
+                    }
                   />
                 );
               })}
@@ -475,27 +518,29 @@ function EvidenceDrawer({
   readonly onTogglePick: (findingId: string) => void;
   readonly onInspectSeat: (agent: FleetAgentEntry) => void;
 }) {
+  const t = useT("council");
+  const displayTopic = row ? formatCouncilTopicLabel(row.topicKey, row.topicLabel, t) : null;
   return (
     <section
-      aria-label="Evidence and divergence"
+      aria-label={t("Evidence and divergence")}
       className="syn-council-panel syn-council-drawer syn-surface-rim"
     >
       <div className="syn-council-panel-head syn-council-mono">
-        <span>Evidence</span>
+        <span>{t("Evidence")}</span>
         {row ? (
           <>
-            <span className="syn-council-drawer-title">{row.topicLabel}</span>
+            <span className="syn-council-drawer-title">{displayTopic}</span>
             <SeverityPill severity={row.highestSeverity} />
             {row.hasDivergence ? (
-              <span className="syn-council-split-badge">DIVERGENT</span>
+              <span className="syn-council-split-badge">{t("DIVERGENT")}</span>
             ) : (
-              <span>ALIGNED</span>
+              <span>{t("ALIGNED")}</span>
             )}
           </>
         ) : null}
       </div>
       {row === null ? (
-        <p className="syn-council-empty">Select a topic to compare seat evidence.</p>
+        <p className="syn-council-empty">{t("Select a topic to compare seat evidence.")}</p>
       ) : (
         <div className="syn-council-evidence-grid">
           {seats.map((seat) => {
@@ -508,7 +553,10 @@ function EvidenceDrawer({
                 key={seat.key}
                 className="syn-council-evidence"
                 style={seatColorStyle(seat.providerColorVar)}
-                aria-label={`${seat.title} on ${row.topicLabel}`}
+                aria-label={t("{seat} on {topic}", {
+                  seat: seat.title,
+                  topic: displayTopic ?? row.topicLabel,
+                })}
               >
                 <div className="syn-council-evidence-head">
                   <span className="syn-council-dot" aria-hidden="true" />
@@ -516,19 +564,23 @@ function EvidenceDrawer({
                   <SeverityPill severity={cell.severity} />
                 </div>
                 <div className="syn-council-evidence-source">
-                  <span>{`Source · ${seat.modelLabel ?? seat.providerKey}`}</span>
+                  <span>
+                    {t("Source · {source}", { source: seat.modelLabel ?? seat.providerKey })}
+                  </span>
                   {input ? (
                     <button
                       type="button"
                       className="syn-council-link-btn"
-                      aria-label={`Open ${seat.title} report`}
+                      aria-label={t("Open {seat} report", { seat: seat.title })}
                       onClick={() => onInspectSeat(input.agent)}
                     >
-                      Open report
+                      {t("Open report")}
                     </button>
                   ) : null}
                 </div>
-                <p className="syn-council-evidence-label">{cell.label}</p>
+                <p className="syn-council-evidence-label">
+                  {formatCouncilCellLabel(cell, row.topicKey, t)}
+                </p>
                 {cell.excerpt.length > 0 && cell.excerpt !== cell.label ? (
                   <p className="syn-council-evidence-text">{cell.excerpt}</p>
                 ) : null}
@@ -547,10 +599,10 @@ function EvidenceDrawer({
                     {isPicked ? (
                       <>
                         <Check size={ICON_SIZE} aria-hidden="true" />
-                        Added
+                        {t("Added")}
                       </>
                     ) : (
-                      "+ Add to Synthesis"
+                      t("+ Add to Synthesis")
                     )}
                   </button>
                 ) : null}
@@ -657,21 +709,26 @@ function SynthesisBuffer({
   readonly onSpawnWave: () => void;
   readonly onInsertDigest: () => void;
 }) {
+  const t = useT("council");
   const hasPicks = picks.length > 0;
   return (
     <aside
-      aria-label="Synthesis buffer"
+      aria-label={t("Synthesis buffer")}
       className="syn-council-panel syn-council-buffer syn-surface-brand"
     >
       <div className="syn-council-panel-head syn-council-buffer-head syn-council-mono">
         <SynthesisFunnel picks={picks} seats={seats} />
-        <span>{`SYNTHESIS BUFFER · ${picks.length} PICKED ${picks.length === 1 ? "FINDING" : "FINDINGS"}`}</span>
+        <span>
+          {picks.length === 1
+            ? t("SYNTHESIS BUFFER · {count} PICKED FINDING", { count: picks.length })
+            : t("SYNTHESIS BUFFER · {count} PICKED FINDINGS", { count: picks.length })}
+        </span>
       </div>
       <div className="syn-council-auto">
         <span>
           {isAutoPicked && hasPicks
-            ? "Auto-picked top blockers and majors"
-            : "Your picked findings"}
+            ? t("Auto-picked top blockers and majors")
+            : t("Your picked findings")}
         </span>
         <button
           type="button"
@@ -679,47 +736,58 @@ function SynthesisBuffer({
           disabled={!hasPicks}
           onClick={onClear}
         >
-          Clear
+          {t("Clear")}
         </button>
       </div>
-      <ul className="syn-council-buffer-list" aria-label="Picked findings">
+      <ul className="syn-council-buffer-list" aria-label={t("Picked findings")}>
         {hasPicks ? (
-          picks.map((pick) => (
-            <li
-              key={pick.id}
-              className="syn-council-pick"
-              style={seatColorStyle(pick.providerColorVar)}
-            >
-              <span className="syn-council-pick-rail" aria-hidden="true" />
-              <div className="syn-council-pick-body">
-                <div className="syn-council-pick-meta">
-                  <SeverityPill severity={pick.severity} />
-                  <span>{`${pick.topicLabel} · ${pick.seatTitle}`}</span>
-                </div>
-                <p className="syn-council-pick-summary">{pick.summary}</p>
-              </div>
-              <button
-                type="button"
-                className="syn-council-icon-btn"
-                aria-label={`Remove ${pick.topicLabel} from ${pick.seatTitle}`}
-                onClick={() => onRemove(pick.id)}
+          picks.map((pick) => {
+            const topicKey = pick.id.startsWith(`${pick.seatKey}::`)
+              ? pick.id.slice(pick.seatKey.length + 2)
+              : "";
+            const displayTopic = formatCouncilTopicLabel(topicKey, pick.topicLabel, t);
+            return (
+              <li
+                key={pick.id}
+                className="syn-council-pick"
+                style={seatColorStyle(pick.providerColorVar)}
               >
-                <X size={ICON_SIZE} aria-hidden="true" />
-              </button>
-            </li>
-          ))
+                <span className="syn-council-pick-rail" aria-hidden="true" />
+                <div className="syn-council-pick-body">
+                  <div className="syn-council-pick-meta">
+                    <SeverityPill severity={pick.severity} />
+                    <span>{`${displayTopic} · ${pick.seatTitle}`}</span>
+                  </div>
+                  <p className="syn-council-pick-summary">{pick.summary}</p>
+                </div>
+                <button
+                  type="button"
+                  className="syn-council-icon-btn"
+                  aria-label={t("Remove {topic} from {seat}", {
+                    topic: displayTopic,
+                    seat: pick.seatTitle,
+                  })}
+                  onClick={() => onRemove(pick.id)}
+                >
+                  <X size={ICON_SIZE} aria-hidden="true" />
+                </button>
+              </li>
+            );
+          })
         ) : (
-          <li className="syn-council-empty">Add findings from the evidence drawer.</li>
+          <li className="syn-council-empty">{t("Add findings from the evidence drawer.")}</li>
         )}
       </ul>
-      <div className="syn-council-preview-label syn-council-mono">Generated digest preview</div>
-      <pre className="syn-council-preview" aria-label="Generated digest preview">
+      <div className="syn-council-preview-label syn-council-mono">
+        {t("Generated digest preview")}
+      </div>
+      <pre className="syn-council-preview" aria-label={t("Generated digest preview")}>
         {digest}
       </pre>
       <div className="syn-council-actions">
         <p className="syn-council-destination" data-digest-destination="">
-          <span className="syn-council-mono">Lands in</span>
-          <span>{`${threadTitle ?? "This thread"} draft`}</span>
+          <span className="syn-council-mono">{t("Lands in")}</span>
+          <span>{t("{thread} draft", { thread: threadTitle ?? t("This thread") })}</span>
         </p>
         <button
           type="button"
@@ -728,7 +796,7 @@ function SynthesisBuffer({
           onClick={onSpawnWave}
         >
           <Waves size={ICON_SIZE} aria-hidden="true" />
-          Draft remediation wave
+          {t("Draft remediation wave")}
         </button>
         <button
           type="button"
@@ -737,7 +805,7 @@ function SynthesisBuffer({
           onClick={onInsertDigest}
         >
           <ArrowDownToLine size={ICON_SIZE} aria-hidden="true" />
-          Insert into owning draft
+          {t("Insert into owning draft")}
         </button>
       </div>
     </aside>
@@ -752,6 +820,7 @@ export function CouncilVerdictMatrix({
   onInsertDigest,
   onSwitchToRawColumns,
 }: CouncilVerdictMatrixProps) {
+  const t = useT("council");
   const matrix = useMemo(() => buildCouncilMatrix(seats), [seats]);
   const findingIndex = useMemo(() => indexCouncilFindings(matrix), [matrix]);
   const autoPicks = useMemo(() => selectDefaultSynthesisPicks(matrix), [matrix]);
@@ -808,7 +877,7 @@ export function CouncilVerdictMatrix({
 
   return (
     <section
-      aria-label="Council verdict matrix"
+      aria-label={t("Council verdict matrix")}
       className="syn-council syn-topo-canvas"
       data-thread-id={threadId}
     >
@@ -828,7 +897,7 @@ export function CouncilVerdictMatrix({
         {onSwitchToRawColumns ? (
           <button type="button" className="syn-council-ghost-btn" onClick={onSwitchToRawColumns}>
             <Columns2 size={ICON_SIZE} aria-hidden="true" />
-            Raw Columns
+            {t("Raw Columns")}
           </button>
         ) : null}
       </header>

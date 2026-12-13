@@ -1,8 +1,10 @@
 import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { getT, type Translator } from "../i18n/index.ts";
 import {
   extractMarkdownHeadings,
   findMatchingHeadingKey,
+  formatCouncilVerdictLabel,
   hasSplitVerdicts,
   parseCouncilVerdict,
   readCouncilReview,
@@ -79,7 +81,7 @@ const COUNCIL_SEVERITY_ORDER: ReadonlyArray<CouncilCellSeverity> = [
   "na",
 ];
 
-export const COUNCIL_SEVERITY_LABELS: Readonly<Record<CouncilCellSeverity, string>> = {
+const COUNCIL_SEVERITY_LABELS: Readonly<Record<CouncilCellSeverity, string>> = {
   blocker: "BLOCKER",
   major: "MAJOR",
   risk: "RISK",
@@ -88,6 +90,77 @@ export const COUNCIL_SEVERITY_LABELS: Readonly<Record<CouncilCellSeverity, strin
   pass: "PASS",
   na: "N/A",
 };
+
+export function formatCouncilSeverityLabel(
+  severity: CouncilCellSeverity,
+  t: Translator = getT("council"),
+): string {
+  switch (severity) {
+    case "blocker":
+      return t("BLOCKER");
+    case "major":
+      return t("MAJOR");
+    case "risk":
+      return t("RISK");
+    case "minor":
+      return t("MINOR");
+    case "note":
+      return t("NOTE");
+    case "pass":
+      return t("PASS");
+    case "na":
+      return t("N/A");
+  }
+}
+
+export function formatCouncilTopicLabel(
+  topicKey: string,
+  topicLabel: string,
+  t: Translator = getT("council"),
+): string {
+  switch (topicKey) {
+    case "bucket:blockers":
+      return t("Blockers");
+    case "bucket:majors":
+      return t("Major Findings");
+    case "bucket:minor-risks":
+      return t("Minor & Risks");
+    case "bucket:summary":
+      return t("Summary");
+    default:
+      return topicLabel;
+  }
+}
+
+export function formatCouncilCellLabel(
+  cell: CouncilMatrixCell,
+  rowTopicKey: string,
+  t: Translator = getT("council"),
+): string {
+  if (cell.severity === "na") {
+    switch (cell.label) {
+      case "Still running":
+        return t("Still running");
+      case "Loading report":
+        return t("Loading report");
+      case "Seat failed":
+        return t("Seat failed");
+      case "No report":
+        return t("No report");
+      case "Not raised":
+        return t("Not raised");
+      default:
+        return cell.label;
+    }
+  }
+  if (cell.severity === "pass" && cell.excerpt.length === 0 && cell.label === "None found") {
+    return t("None found");
+  }
+  if (rowTopicKey === "bucket:summary") {
+    return formatCouncilVerdictLabel(cell.label, t);
+  }
+  return cell.label;
+}
 
 function councilSeverityRank(severity: CouncilCellSeverity): number {
   return COUNCIL_SEVERITY_ORDER.indexOf(severity);
@@ -1217,6 +1290,22 @@ export function buildRemediationWaveDirective(
 }
 
 export type CouncilSeatBand = "approve" | "changes" | "block" | "pending";
+
+export function formatCouncilSeatBandLabel(
+  band: CouncilSeatBand,
+  t: Translator = getT("council"),
+): string {
+  switch (band) {
+    case "approve":
+      return t("APPROVE");
+    case "changes":
+      return t("CHANGES");
+    case "block":
+      return t("BLOCK");
+    case "pending":
+      return t("PENDING");
+  }
+}
 
 export interface CouncilRadarArc {
   readonly seatKey: string;

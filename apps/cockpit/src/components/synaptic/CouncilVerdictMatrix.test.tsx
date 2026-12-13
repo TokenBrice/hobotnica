@@ -2,6 +2,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { COUNCIL_PICKS_TOUCHED_KEY } from "../../state/councilMatrix.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
@@ -405,6 +406,65 @@ describe("CouncilVerdictMatrix", () => {
 
     expect(findButtonByText(container, "Raw Columns")).toBeUndefined();
   });
+
+  it("switches matrix copy live to Serbian Cyrillic and back without altering digests or directives", async () => {
+    const props = render();
+
+    try {
+      await act(async () => setLanguage("sr-Cyrl"));
+
+      expect(container.querySelector('section[aria-label="Матрица одлука већа"]')).not.toBeNull();
+      expect(text(".syn-council-gauge-copy")).toContain("50% УСКЛАЂЕНО · 1 БЛОКИРАЈУЋЕ РАЗИЛАЖЕЊЕ");
+      expect(text(".syn-council-gauge-copy")).toContain("ПОДЕЉЕНА ОДЛУКА");
+      expect(
+        Array.from(container.querySelectorAll(".syn-council-verdict"), (el) => el.textContent),
+      ).toEqual(["БЛОКИРАЈ (1)", "ОДОБРИ", "РАДИ"]);
+      expect(
+        Array.from(container.querySelectorAll<HTMLElement>("[data-scope-fact]"), (el) => [
+          el.dataset.scopeFact,
+          el.textContent,
+        ]),
+      ).toEqual([
+        ["seats", "3 места"],
+        ["reported", "2 извештаја"],
+        ["working", "1 ради"],
+        ["divergent", "2 нерешене теме"],
+      ]);
+
+      const auth = matrixRow("Auth token handling")!;
+      expect(Array.from(auth.querySelectorAll(".syn-sev"), (el) => el.textContent)).toEqual([
+        "БЛОКЕР",
+        "ПРОЛАЗИ",
+        "Н/П",
+      ]);
+      const drawer = container.querySelector('section[aria-label="Докази и разилажења"]')!;
+      expect(drawer.textContent).toContain("The refresh token is written to logs in plain text.");
+      expect(drawer.textContent).toContain("Још ради");
+      expect(text(".syn-council-buffer-head")).toBe("БАФЕР СИНТЕЗЕ · 2 ИЗАБРАНА НАЛАЗА");
+      expect(text("[data-digest-destination]")).toBe("ОдредиштеНацрт · Harden auth refresh");
+
+      click(findButtonByText(container, "Убаци у нацрт матичне нити"));
+      const digest = props.onInsertDigest.mock.calls[0]![0];
+      expect(digest.startsWith("## Council Synthesis")).toBe(true);
+      expect(digest).toContain("**Picked:** 2 findings");
+
+      click(findButtonByText(container, "Нацрт таласа исправки"));
+      const directive = props.onInsertDigest.mock.calls[1]![0];
+      expect(directive).toContain(
+        'Spawn a remediation wave to fix the council findings below for "Harden auth refresh".',
+      );
+      expect(directive).toContain("1. [BLOCKER] Auth token handling:");
+
+      await act(async () => setLanguage("en"));
+      expect(
+        container.querySelector('section[aria-label="Council verdict matrix"]'),
+      ).not.toBeNull();
+      expect(text(".syn-council-buffer-head")).toBe("SYNTHESIS BUFFER · 2 PICKED FINDINGS");
+      expect(text(".syn-council-gauge-copy")).toContain("50% ALIGNED · 1 BLOCKER DIVERGENCE");
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
+  });
 });
 
 describe("CouncilLensPicker review wave builder", () => {
@@ -468,5 +528,72 @@ describe("CouncilLensPicker review wave builder", () => {
     expect(draft).toContain("Do not edit files");
     expect(useCockpitStore.getState().selectedProjectFilterId).toBe("proj-a");
     expect(selectThread).toHaveBeenCalledWith(null);
+  });
+
+  it("localizes CouncilLensPicker live to Serbian Cyrillic while preserving English review wave directives", async () => {
+    useCockpitStore.setState((state) => ({
+      activeThreadId: "alpha-run",
+      settings: {
+        ...state.settings,
+        teamRosters: [
+          {
+            id: "review-council",
+            name: "Review Council",
+            keywords: ["review council"],
+            seats: [{ id: "s1", count: 2 }, { id: "s2" }],
+          },
+        ],
+      } as never,
+      shell: {
+        ...state.shell,
+        projectsById: {
+          "proj-a": makeProject({ id: "proj-a", title: "Alpha", workspaceRoot: "/repo/alpha" }),
+        },
+        threadsById: {
+          "alpha-run": makeNavThread("alpha-run", "proj-a", {
+            title: "Ship alpha",
+            status: "running",
+            branch: "feat/review",
+            activeSubagentCount: 3,
+          }),
+        },
+      },
+    }));
+
+    try {
+      act(() => root.render(<CouncilLensPicker onOpenThread={vi.fn()} onOpenLens={vi.fn()} />));
+      await act(async () => setLanguage("sr-Cyrl"));
+
+      expect(container.querySelector("h1")?.textContent).toBe(
+        "Изаберите мисију са више места за поређење",
+      );
+      expect(
+        container.querySelector('[data-council-candidate="alpha-run"]')?.textContent,
+      ).toContain("Ship alpha");
+      expect(
+        container.querySelector('[data-council-candidate="alpha-run"]')?.textContent,
+      ).toContain("3 места");
+      expect(container.querySelector("[data-review-wave-draft]")?.textContent).toBe(
+        "Нацрт таласа прегледа са 3 места",
+      );
+      expect(findButtonByText(container, "Отвори Сазвежђе")).toBeDefined();
+      expect(findButtonByText(container, "Назад у Синапсу")).toBeDefined();
+
+      act(() => container.querySelector<HTMLButtonElement>("[data-review-wave-draft]")!.click());
+      const draft = useCockpitStore.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]?.text ?? "";
+      expect(draft.split("\n")[0]).toBe(
+        "review council: Run a council review wave on branch `feat/review` in Alpha with 3 parallel review seats from the Review Council roster.",
+      );
+
+      await act(async () => setLanguage("en"));
+      expect(container.querySelector("h1")?.textContent).toBe(
+        "Select a multi-seat mission to compare",
+      );
+      expect(container.querySelector("[data-review-wave-draft]")?.textContent).toBe(
+        "Draft 3-seat review wave",
+      );
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
   });
 });

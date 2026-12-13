@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import {
   buildCouncilCompareDigest,
+  formatCouncilVerdictLabel,
   parseCouncilVerdict,
   readCouncilReview,
   type CouncilDigestSeat,
@@ -268,5 +270,24 @@ describe("buildCouncilCompareDigest whole-round coverage", () => {
     expect(digest.length).toBeGreaterThan(DIGEST_MAX_CHARS - 600);
     expect(digest.endsWith(" |")).toBe(true);
     expect(digest.split("\n").at(-1)).toMatch(/^\| Seat \d+ \| .* \| 10s \|$/u);
+  });
+
+  it("localizes known verdict display labels in Serbian while keeping parsing and digests invariant", async () => {
+    try {
+      await setLanguage("sr-Cyrl");
+      expect(formatCouncilVerdictLabel("BLOCK")).toBe("БЛОКИРАЈ");
+      expect(formatCouncilVerdictLabel("CHANGES REQUESTED")).toBe("ТРАЖЕНЕ ИЗМЕНЕ");
+      expect(formatCouncilVerdictLabel("Pending")).toBe("На чекању");
+      expect(formatCouncilVerdictLabel("Custom agent text")).toBe("Custom agent text");
+
+      const verdict = parseCouncilVerdict("## Verdict\nCHANGES REQUESTED");
+      expect(verdict.label).toBe("CHANGES REQUESTED");
+      const digest = buildCouncilCompareDigest([makeSeat("Seat 1", "## Verdict\nAPPROVE")]);
+      expect(digest).toContain("## Council Compare Digest");
+      expect(digest).toContain("| Seat 1 |");
+    } finally {
+      await setLanguage("en");
+    }
+    expect(formatCouncilVerdictLabel("BLOCK")).toBe("BLOCK");
   });
 });
