@@ -1,3 +1,4 @@
+import { useGridProviders } from "./gridDashboard.ts";
 import { HudSelect } from "../HudSelect.tsx";
 import { attributeProvider } from "../../state/fleetIndex.ts";
 import type {
@@ -1313,7 +1314,7 @@ export function ConstellationView({
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
-  const providers = useCockpitStore((state) => state.providers);
+  const providers = useGridProviders(useCockpitStore((state) => state.providers));
   const selectedWaveIdByThreadId = useCockpitStore((state) => state.selectedWaveIdByThreadId);
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
   const setSelectedProjectFilterId = useCockpitStore((state) => state.setSelectedProjectFilterId);

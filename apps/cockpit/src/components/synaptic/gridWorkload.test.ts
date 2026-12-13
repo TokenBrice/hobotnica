@@ -5,7 +5,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
-import { dashboardSnapshot } from "./gridDashboard.ts";
+import { dashboardSnapshot } from "../../state/quotaDisplay.ts";
 import { selectFleetIndex, selectFleetScope } from "../../state/fleetIndex.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../../state/threadSync.ts";

@@ -16,12 +16,10 @@ import {
 } from "../../state/fleetIndex.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
 import {
-  evaluateQuotaWindow,
-  resolveQuotaShortLabel,
   resolveProviderIdentityMeta,
-  selectProviderQuotaWindows,
   type QuotaMicroBarWindow,
 } from "../../state/providerOptions.ts";
+import { displayQuotaWindows } from "../../state/quotaDisplay.ts";
 import { parseIsoMs } from "../../state/valueHelpers.ts";
 
 /* Pure Neural Grid model: provider sources, owning root consumers and the routes between them. */
@@ -447,29 +445,8 @@ function tightestQuotaWindow(
   return tightest;
 }
 
-// Gemini and Claude/GPT spend separate Antigravity allowances. A single dial must
-// never pair a 5h reading from one family with a weekly reading from the other.
-function familyWindows(windows: ReadonlyArray<QuotaMicroBarWindow>, model?: string) {
-  const gemini = windows.filter((window) => window.id.startsWith("gemini-"));
-  const thirdParty = windows.filter((window) => window.id.startsWith("third-party-"));
-  if (!model) return gemini.length > 0 ? gemini : thirdParty;
-  if (/gemini/i.test(model)) return gemini;
-  if (/claude|gpt/i.test(model)) return thirdParty;
-  return [];
-}
-
 export function readQuota(provider: WireProviderStatus | null, model?: string): QuotaReadout {
-  const native = selectProviderQuotaWindows(provider, model);
-  const dashboard = native.length === 0 ? provider?.dashboardUsageLimits : undefined;
-  const limits = dashboard ?? provider?.usageLimits;
-  const windows = dashboard
-    ? dashboard.windows.map((window) => {
-        const value = evaluateQuotaWindow(window, Date.parse(dashboard.checkedAt));
-        return { ...value, shortLabel: resolveQuotaShortLabel(value) };
-      })
-    : native;
-  const dialWindows =
-    dashboard && provider?.driver === "antigravity" ? familyWindows(windows, model) : windows;
+  const { windows, dialWindows, limits, dashboard } = displayQuotaWindows(provider, model);
   const tightest = tightestQuotaWindow(dialWindows);
   const state: QuotaReadoutState =
     provider?.auth.status === "unauthenticated"

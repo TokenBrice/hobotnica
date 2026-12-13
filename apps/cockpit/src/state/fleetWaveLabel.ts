@@ -54,8 +54,10 @@ function humanRoleLabel(role: WaveRole, t: Translator): string {
 }
 
 /** Display form of `wave.label`: the generic `Wave N` the reducer assigns is translated. */
-export function formatWaveLabel(wave: Pick<FleetWaveGroup, "label" | "waveNumber">): string {
-  return wave.label === `Wave ${wave.waveNumber}`
+export function formatWaveLabel(
+  wave: Pick<FleetWaveGroup, "label" | "waveNumber" | "rosterName">,
+): string {
+  return wave.rosterName === undefined && wave.label === `Wave ${wave.waveNumber}`
     ? getT("fleet")("Wave {number}", { number: wave.waveNumber })
     : wave.label;
 }
@@ -175,7 +177,8 @@ export function deriveWaveDisplayLabel(
     }
   }
 
-  return existing === null || existing === `Wave ${wave.waveNumber}`
+  return existing === null ||
+    (wave.rosterName === undefined && existing === `Wave ${wave.waveNumber}`)
     ? t("Wave {number}", { number: wave.waveNumber })
     : existing;
 }

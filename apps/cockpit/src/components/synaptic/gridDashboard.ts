@@ -1,35 +1,7 @@
 import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
 import { useEffect, useMemo, useState } from "react";
 
-const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
-
-// A dashboard reading may outlive the socket that delivered it. Match the local cache's
-// expiry even if the dashboard stops updating or the app is disconnected.
-export function dashboardSnapshot(providers: ReadonlyArray<WireProviderStatus>, now: number) {
-  let deadline = Infinity;
-  const currentProviders = providers.map<WireProviderStatus>((provider) => {
-    const limits = provider.dashboardUsageLimits;
-    if (!limits) return provider;
-    const checked = Date.parse(limits.checkedAt);
-    const windows = limits.windows.filter((window) => {
-      const reset = window.resetsAt
-        ? Date.parse(window.resetsAt)
-        : checked + (window.windowDurationMins ?? 0) * 60_000;
-      const expiry = Math.min(checked + MAX_AGE_MS, reset);
-      if (!(expiry > now) || checked > now + 5 * 60_000) return false;
-      deadline = Math.min(deadline, expiry);
-      return true;
-    });
-    if (!windows.length) {
-      const { dashboardUsageLimits: _expired, ...rest } = provider;
-      return rest;
-    }
-    if (windows.length === limits.windows.length) return provider;
-    return { ...provider, dashboardUsageLimits: { ...limits, windows } };
-  });
-  return { providers: currentProviders, deadline };
-}
-
+import { dashboardSnapshot } from "../../state/quotaDisplay.ts";
 export function useGridProviders(reported: ReadonlyArray<WireProviderStatus>) {
   const [epoch, setEpoch] = useState(Date.now);
   const { providers, deadline } = useMemo(

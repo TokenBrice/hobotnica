@@ -49,7 +49,6 @@
     "apps/cockpit/src/state/projectFaviconCache.ts:getProjectFaviconEntry",
     "apps/cockpit/src/state/projectFaviconCache.ts:resetProjectFaviconCache",
     "apps/cockpit/src/state/providerOptions.ts:BUILTIN_SLASH_COMMANDS",
-    "apps/cockpit/src/state/providerOptions.ts:evaluateQuotaWindow",
     "apps/cockpit/src/state/serverConfigReducer.ts:applyProviderStatusDeltas",
     "apps/cockpit/src/state/shellReducer.ts:olderSettledScopeKey",
     "apps/cockpit/src/state/themeSync.ts:resetThemeSyncForTest",

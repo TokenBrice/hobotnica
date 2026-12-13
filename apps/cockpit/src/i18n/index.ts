@@ -21,7 +21,7 @@ let translations: Readonly<Record<string, Messages>> = {};
 const functions = new Map<string, Translator>();
 let plurals: Intl.PluralRules | undefined;
 
-export function getLanguage(): Language {
+function getLanguage(): Language {
   return language;
 }
 export function useLanguage(): Language {

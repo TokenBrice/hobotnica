@@ -32,8 +32,8 @@ describe("fleet labels across interface languages", () => {
     expect(deriveWaveDisplayLabel(generic)).toBe("Талас 3");
     expect(formatWaveLabel(named)).toBe("Night shift");
     expect(deriveWaveDisplayLabel(named)).toBe("Night shift");
-    // A roster literally named like a generated label still reads as the reducer's label.
-    expect(deriveWaveDisplayLabel(roster)).toBe("Талас 4");
+    expect(deriveWaveDisplayLabel(roster)).toBe("Wave 4");
+    expect(formatWaveLabel(roster)).toBe("Wave 4");
     expect(formatRunLedger(LEDGER)).toBe("5 покретања · 9s · 900 токена (делимично) · 2 паузирана");
 
     await setLanguage("en");

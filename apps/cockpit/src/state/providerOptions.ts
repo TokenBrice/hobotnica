@@ -623,17 +623,6 @@ export function selectProviderQuotaWindows(
   }));
 }
 
-export function selectPrimaryWarningQuotaWindow(
-  provider: WireProviderStatus | null,
-  model?: string,
-): QuotaMicroBarWindow | null {
-  const warnings = selectProviderQuotaWindows(provider, model).filter((win) => win.isWarning);
-  if (warnings.length === 0) return null;
-  return warnings.reduce((lowest, candidate) =>
-    candidate.remainingPercent < lowest.remainingPercent ? candidate : lowest,
-  );
-}
-
 export interface CockpitSlashCommandDefinition {
   readonly name: string;
   readonly description: string;

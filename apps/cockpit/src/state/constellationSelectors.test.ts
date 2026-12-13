@@ -317,6 +317,25 @@ describe("selectConstellationFleetPulse", () => {
     expect(pulse.activeTokenTotal).toBe(100);
   });
 
+  it("matches the Grid's Gemini allowance without mixing third-party quota into the dial", () => {
+    const provider = makeProvider({
+      driver: "antigravity",
+      instanceId: "antigravity",
+      dashboardUsageLimits: {
+        checkedAt: T0,
+        windows: [
+          { kind: "session", id: "gemini-5h", label: "Gemini 5h", usedPercent: 3 },
+          { kind: "weekly", id: "gemini-weekly", label: "Gemini weekly", usedPercent: 10 },
+          { kind: "weekly", id: "third-party-weekly", label: "Claude/GPT weekly", usedPercent: 95 },
+        ],
+      },
+    });
+    const [pool] = selectConstellationFleetPulse(buildSource([], [], [provider])).providerPools;
+    expect(pool?.remainingPercent).toBe(90);
+    expect(pool?.windows.map((w) => w.id)).toEqual(["gemini-5h", "gemini-weekly"]);
+    expect(provider.usageLimits).toBeUndefined();
+  });
+
   it("reports provider pool health from quota windows and provider status", () => {
     const pools = selectConstellationFleetPulse(
       buildSource(ALL_THREADS, ALL_SEATS, [claude, codex, disabled]),

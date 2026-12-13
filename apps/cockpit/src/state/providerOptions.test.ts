@@ -26,7 +26,6 @@ import {
   resolveProviderIdentityMeta,
   resolveProviderVisualMeta,
   setOptionValue,
-  selectPrimaryWarningQuotaWindow,
   selectProviderQuotaWindows,
 } from "./providerOptions.ts";
 
@@ -264,9 +263,13 @@ describe("providerOptions", () => {
       },
     });
     expect(selectProviderQuotaWindows(provider, "claude-sonnet-5")[0]?.remainingPercent).toBe(75);
-    expect(selectPrimaryWarningQuotaWindow(provider, "claude-sonnet-5")).toBeNull();
-    expect(selectPrimaryWarningQuotaWindow(provider, "Fable")?.id).toBe("seven_day_fable");
-    expect(selectPrimaryWarningQuotaWindow(provider)).toBeNull();
+    expect(
+      selectProviderQuotaWindows(provider, "claude-sonnet-5").some((win) => win.isWarning),
+    ).toBe(false);
+    expect(selectProviderQuotaWindows(provider, "Fable").find((win) => win.isWarning)?.id).toBe(
+      "seven_day_fable",
+    );
+    expect(selectProviderQuotaWindows(provider).some((win) => win.isWarning)).toBe(false);
   });
 
   it("evaluates 5h/7d quota windows, pace tick ratio, reset countdown, and amber warning threshold", () => {

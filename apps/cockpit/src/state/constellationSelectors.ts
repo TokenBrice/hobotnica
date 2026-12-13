@@ -19,10 +19,10 @@ import {
   type FleetSharedEditPath,
 } from "./fleetIndex.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
+import { displayQuotaWindows } from "./quotaDisplay.ts";
 import { resolveLegacyPullRequestLink } from "./legacyPullRequestLink.ts";
 import {
   resolveProviderIdentityMeta,
-  selectProviderQuotaWindows,
   type CanonicalProviderKey,
   type QuotaMicroBarWindow,
 } from "./providerOptions.ts";
@@ -296,7 +296,7 @@ function selectConstellationProviderPools(
     .filter((provider) => provider.enabled)
     .map((provider) => {
       const identity = resolveProviderIdentityMeta(provider.driver, provider.instanceId);
-      const windows = selectProviderQuotaWindows(provider);
+      const { dialWindows: windows } = displayQuotaWindows(provider);
       const load = scope.providerLoad.get(provider.instanceId);
       return {
         instanceId: provider.instanceId,
