@@ -638,7 +638,7 @@ function ThreadRowActions({
           onFocusChange(false);
         }
       }}
-      className={`pointer-events-none absolute z-10 flex h-5 items-center gap-0.5 rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS} ${positionClassName}`}
+      className={`pointer-events-none absolute z-10 flex h-6 items-center gap-0.5 rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS} ${positionClassName}`}
     >
       {onOpenBeside ? (
         <button
@@ -650,7 +650,7 @@ function ThreadRowActions({
           }}
           aria-label={t("Open beside")}
           title={t("Open beside")}
-          className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--syn-cyan)]"
+          className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--syn-cyan)]"
         >
           <Columns2 className="h-3 w-3" />
         </button>
@@ -662,7 +662,7 @@ function ThreadRowActions({
           onToggleSettle(threadId, settled);
         }}
         aria-label={settled ? t("Move thread to active") : t("Settle thread")}
-        className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+        className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
       >
         {settled ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
       </button>
@@ -675,7 +675,7 @@ function ThreadRowActions({
           onConfirmDeleteChange(threadId, true);
         }}
         aria-label={t("Delete thread")}
-        className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
+        className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
       >
         <Trash2 className="h-3 w-3" />
       </button>

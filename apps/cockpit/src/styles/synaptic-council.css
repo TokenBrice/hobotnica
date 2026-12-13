@@ -1,7 +1,7 @@
 /* Council Verdict Matrix (Synaptic Ghost 2.0 screen 3). Lazy: imported only by CouncilVerdictMatrix. */
 
 .syn-council {
-  --syn-sev-blocker: var(--status-failed);
+  --syn-sev-blocker: color-mix(in oklab, var(--status-failed) 66%, var(--ink-primary));
   --syn-sev-major: color-mix(in oklab, var(--status-failed) 42%, var(--status-needs-you));
   --syn-sev-risk: var(--status-needs-you);
   --syn-sev-minor: color-mix(in oklab, var(--status-needs-you) 45%, var(--ink-secondary));
@@ -205,7 +205,7 @@
 }
 
 .syn-council-verdict[data-tone="block"] {
-  --syn-tone: var(--status-failed);
+  --syn-tone: color-mix(in oklab, var(--status-failed) 72%, var(--ink-primary));
 }
 
 .syn-council-verdict[data-tone="changes"] {
@@ -675,7 +675,7 @@
 }
 
 .syn-tok-del {
-  color: var(--status-failed);
+  color: color-mix(in oklab, var(--status-failed) 76%, var(--ink-primary));
 }
 
 .syn-council-add {
@@ -1146,7 +1146,7 @@
 }
 
 .syn-council-verdict[data-tone="failed"] {
-  --syn-tone: var(--status-failed);
+  --syn-tone: color-mix(in oklab, var(--status-failed) 72%, var(--ink-primary));
   border-style: dashed;
   background-color: color-mix(in oklab, var(--status-failed) 8%, transparent);
 }
@@ -1207,12 +1207,12 @@
 }
 
 .syn-council-mark[data-mark-kind="blocking"] {
-  color: var(--status-failed);
+  color: color-mix(in oklab, var(--status-failed) 76%, var(--ink-primary));
   background-color: color-mix(in oklab, var(--status-failed) 14%, transparent);
 }
 
 .syn-council-mark[data-mark-kind="failed"] {
-  color: var(--status-failed);
+  color: color-mix(in oklab, var(--status-failed) 76%, var(--ink-primary));
   border: 1px dashed color-mix(in oklab, var(--status-failed) 55%, transparent);
 }
 
@@ -1268,13 +1268,13 @@
 }
 
 .syn-council-state-chip[data-overview-stat="blocking"] {
-  color: var(--status-failed);
+  color: color-mix(in oklab, var(--status-failed) 76%, var(--ink-primary));
   border: 1px solid color-mix(in oklab, var(--status-failed) 42%, transparent);
   background-color: color-mix(in oklab, var(--status-failed) 14%, transparent);
 }
 
 .syn-council-state-chip[data-overview-stat="failed"] {
-  color: var(--status-failed);
+  color: color-mix(in oklab, var(--status-failed) 76%, var(--ink-primary));
   border: 1px dashed color-mix(in oklab, var(--status-failed) 52%, transparent);
   background-color: color-mix(in oklab, var(--status-failed) 7%, transparent);
 }
@@ -1345,7 +1345,7 @@
 }
 
 .syn-council-blocker-chip .syn-council-state-glyph {
-  color: var(--status-failed);
+  color: color-mix(in oklab, var(--status-failed) 76%, var(--ink-primary));
 }
 
 .syn-council-blocker-num {

@@ -19,7 +19,7 @@
 [data-exception="blocking-verdict"] .syn-seat-index {
   border-color: color-mix(in oklab, var(--status-failed) 52%, transparent);
   background: var(--status-failed-surface);
-  color: var(--status-failed);
+  color: color-mix(in oklab, var(--status-failed) 74%, var(--ink-primary));
 }
 
 [data-exception="needs-you"] .hud-seat-index,
@@ -32,7 +32,7 @@
 [data-exception="failed"] .hud-seat-index,
 [data-exception="failed"] .syn-seat-index {
   border-color: color-mix(in oklab, var(--status-failed) 52%, transparent);
-  color: var(--status-failed);
+  color: color-mix(in oklab, var(--status-failed) 74%, var(--ink-primary));
 }
 
 .wave-exception-glyph {
@@ -53,7 +53,7 @@
   font: 600 0.5625rem / 1rem var(--font-mono);
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--status-failed);
+  color: color-mix(in oklab, var(--status-failed) 74%, var(--ink-primary));
   white-space: nowrap;
 }
 

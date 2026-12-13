@@ -723,8 +723,8 @@
 }
 
 .syn-graph-tab-count {
-  font: 0.625rem var(--font-mono);
-  opacity: 0.75;
+  font: 0.6875rem var(--font-mono);
+  color: var(--ink-secondary);
 }
 
 .syn-graph-confirm {
@@ -1013,9 +1013,9 @@
   border: 1px solid color-mix(in oklab, var(--syn-stamp-c) 55%, transparent);
   border-radius: var(--radius-chip);
   background: color-mix(in oklab, var(--syn-stamp-c) 12%, transparent);
-  font: 600 0.5625rem / 0.95rem var(--font-mono);
+  font: 600 0.625rem / 1rem var(--font-mono);
   letter-spacing: 0.1em;
-  color: var(--syn-stamp-c);
+  color: color-mix(in oklab, var(--syn-stamp-c) 74%, var(--ink-primary));
   text-overflow: ellipsis;
   white-space: nowrap;
   text-shadow: 0 0 calc(6px * var(--hud-glow-scale))
