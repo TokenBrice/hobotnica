@@ -4,9 +4,7 @@ import * as NodePath from "node:path";
 import type {
   WireOrchestrationV2ThreadShell,
   WireProviderStatus,
-  WireServerSettings,
   WireSubagentTelemetryEntry,
-  WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
@@ -15,12 +13,10 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
-import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
 import {
   T0,
   T0_MS,
   findButtonByText,
-  flushMicrotasks,
   makeClaudeProvider,
   makeNavThread,
   makeProject,
@@ -29,8 +25,6 @@ import {
   makeProvider,
   makeTelemetryEntry,
   makeThreadShell,
-  refsResult,
-  setNativeValue,
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
 import { ConstellationView, type ConstellationViewProps } from "./ConstellationView.tsx";
@@ -134,7 +128,6 @@ interface SeedOptions {
   readonly threads?: ReadonlyArray<WireOrchestrationV2ThreadShell>;
   readonly telemetry?: ReadonlyArray<WireSubagentTelemetryEntry>;
   readonly providers?: ReadonlyArray<WireProviderStatus>;
-  readonly rosters?: ReadonlyArray<WireTeamRoster>;
   readonly projects?: boolean;
 }
 
@@ -142,7 +135,6 @@ function seed({
   threads = [alphaRun, alphaSide, betaAsk, betaDone],
   telemetry = [seatClaude, seatCodex],
   providers = [CLAUDE, CODEX],
-  rosters = [],
   projects = true,
 }: SeedOptions = {}) {
   useCockpitStore.setState({
@@ -153,10 +145,6 @@ function seed({
     },
     subagentTelemetryByKey: Object.fromEntries(telemetry.map((entry) => [entry.key, entry])),
     providers,
-    settings: {
-      defaultRuntimeMode: "auto",
-      teamRosters: rosters,
-    } as unknown as WireServerSettings,
   });
 }
 
@@ -169,21 +157,6 @@ function spyStore() {
     jumpToAttention: vi.fn(),
     togglePinForCompare: vi.fn(),
     openAddProjectModal: vi.fn(),
-    launchThread: vi.fn(async () => ({}) as never),
-    listVcsRefs: vi.fn(async () =>
-      refsResult({
-        refs: [
-          { name: "main", isDefault: true, current: true, worktreePath: null },
-          {
-            name: "origin/main",
-            isDefault: true,
-            current: false,
-            worktreePath: null,
-            isRemote: true,
-          },
-        ],
-      }),
-    ),
   };
   useCockpitStore.setState(spies);
   return spies;
@@ -397,24 +370,19 @@ describe("ConstellationView", () => {
     expect(spies.setActiveLens).toHaveBeenLastCalledWith("synapse");
   });
 
-  it("streams pending attention with working Review and Triage actions", () => {
+  it("routes a waiting mark's Review request action from the inspector without a bottom attention dock", () => {
     seed();
     const spies = spyStore();
     render();
 
-    const stream = container.querySelector<HTMLElement>('[data-slot="constellation-attention"]')!;
-    expect(stream.textContent).toContain("Approval");
-    expect(stream.textContent).toContain("Approve deploy");
-    expect(stream.textContent).toContain("Beta · Beta needs approval");
-
-    act(() => findButtonByText(stream, "Review")!.click());
+    expect(container.querySelector('[data-slot="constellation-attention"]')).toBeNull();
+    expect(container.querySelector('[data-slot="constellation-launcher"]')).toBeNull();
+    act(() => mark("thread:beta-ask").click());
+    act(() => exactButton(inspector(), "Review request")!.click());
     expect(spies.jumpToAttention).toHaveBeenCalledWith(
       "beta-ask",
       expect.objectContaining({ requestId: "req-1" }),
     );
-
-    act(() => findButtonByText(stream, "Open Triage Deck")!.click());
-    expect(spies.setActiveLens).toHaveBeenLastCalledWith("triage");
   });
 
   it("shows fleet pulse totals and provider quota rings that open the Neural Grid", () => {
@@ -642,155 +610,6 @@ describe("ConstellationView", () => {
     expect(container.querySelector('[data-slot="constellation-radar"]')).toBeNull();
   });
 
-  it("launches a real mission from the omni-directive bar", async () => {
-    seed();
-    const spies = spyStore();
-    render();
-
-    const launcher = container.querySelector<HTMLFormElement>(
-      '[data-slot="constellation-launcher"]',
-    )!;
-    const input = launcher.querySelector<HTMLInputElement>(
-      'input[placeholder="Launch mission, steer fleet, or pick a roster..."]',
-    )!;
-    act(() => setNativeValue(input, "Audit the alpha auth flow"));
-    await act(async () => findButtonByText(launcher, "Launch")!.click());
-    await flushMicrotasks();
-
-    expect(spies.launchThread).toHaveBeenCalledTimes(1);
-    expect(spies.launchThread).toHaveBeenCalledWith(
-      expect.objectContaining({
-        projectId: "proj-a",
-        title: "Audit the alpha auth flow",
-        modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-        runtimeMode: "auto",
-        workspaceStrategy: { type: "root" },
-        initialMessage: { text: "Audit the alpha auth flow", attachments: [] },
-      }),
-      expect.objectContaining({
-        activeLens: expect.any(String),
-        activeThreadId: useCockpitStore.getState().activeThreadId,
-      }),
-    );
-    expect(input.value).toBe("");
-  });
-
-  it("launches into a new worktree with a saved roster keyword", async () => {
-    const roster: WireTeamRoster = {
-      id: "council",
-      name: "Review council",
-      keywords: ["review council"],
-      seats: [],
-    };
-    seed({ rosters: [roster] });
-    const spies = spyStore();
-    render();
-
-    const launcher = container.querySelector<HTMLFormElement>(
-      '[data-slot="constellation-launcher"]',
-    )!;
-    act(() =>
-      setSelectValue(
-        launcher.querySelector<HTMLSelectElement>('select[aria-label="Saved roster"]')!,
-        "council",
-      ),
-    );
-    act(() => findButtonByText(launcher, "Project root")!.click());
-    act(() => setNativeValue(launcher.querySelector("input")!, "Check the release"));
-    await act(async () => findButtonByText(launcher, "Launch")!.click());
-    await flushMicrotasks();
-
-    expect(spies.listVcsRefs).toHaveBeenCalledWith("/repo/alpha", {
-      includeMatchingRemoteRefs: true,
-      limit: 60,
-    });
-    expect(spies.launchThread).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true },
-        initialMessage: { text: "review council: Check the release", attachments: [] },
-      }),
-      expect.objectContaining({
-        activeLens: expect.any(String),
-        activeThreadId: useCockpitStore.getState().activeThreadId,
-      }),
-    );
-  });
-
-  it("falls back to the full draft when no provider can launch", async () => {
-    seed({ providers: [] });
-    const spies = spyStore();
-    const onStartDraft = render();
-
-    const launcher = container.querySelector<HTMLFormElement>(
-      '[data-slot="constellation-launcher"]',
-    )!;
-    act(() =>
-      setSelectValue(
-        launcher.querySelector<HTMLSelectElement>('select[aria-label="Mission project"]')!,
-        "proj-b",
-      ),
-    );
-    act(() => setNativeValue(launcher.querySelector("input")!, "Plan beta"));
-    await act(async () => findButtonByText(launcher, "Launch")!.click());
-
-    expect(spies.launchThread).not.toHaveBeenCalled();
-    expect(onStartDraft).toHaveBeenCalledWith("proj-b");
-    expect(useCockpitStore.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]?.text).toBe(
-      "Plan beta",
-    );
-  });
-
-  it("keeps typed text inline while settings are still loading", async () => {
-    seed();
-    useCockpitStore.setState({ settings: null });
-    const spies = spyStore();
-    const onStartDraft = render();
-
-    const launcher = container.querySelector<HTMLFormElement>(
-      '[data-slot="constellation-launcher"]',
-    )!;
-    const input = launcher.querySelector("input")!;
-    act(() => setNativeValue(input, "Audit the alpha auth flow"));
-    await act(async () => findButtonByText(launcher, "Launch")!.click());
-    await flushMicrotasks();
-
-    expect(spies.launchThread).not.toHaveBeenCalled();
-    expect(onStartDraft).not.toHaveBeenCalled();
-    expect(input.value).toBe("Audit the alpha auth flow");
-    expect(launcher.querySelector('[role="alert"]')?.textContent).toContain(
-      "Settings are still loading",
-    );
-    expect(useCockpitStore.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]).toBeUndefined();
-  });
-
-  it("appends typed text to an existing new-thread draft when no model is selected", async () => {
-    seed({ providers: [] });
-    useCockpitStore.getState().updateThreadDraft(NEW_THREAD_DRAFT_KEY, (current) => ({
-      ...current,
-      text: "Earlier notes",
-    }));
-    const spies = spyStore();
-    const onStartDraft = render();
-
-    const launcher = container.querySelector<HTMLFormElement>(
-      '[data-slot="constellation-launcher"]',
-    )!;
-    act(() =>
-      setSelectValue(
-        launcher.querySelector<HTMLSelectElement>('select[aria-label="Mission project"]')!,
-        "proj-b",
-      ),
-    );
-    act(() => setNativeValue(launcher.querySelector("input")!, "Plan beta"));
-    await act(async () => findButtonByText(launcher, "Launch")!.click());
-
-    expect(spies.launchThread).not.toHaveBeenCalled();
-    expect(onStartDraft).toHaveBeenCalledWith("proj-b");
-    expect(useCockpitStore.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]?.text).toBe(
-      "Earlier notes\n\nPlan beta",
-    );
-  });
-
   it("opens on the Holo instrument and persists the last explicit view", () => {
     seed();
     render();
@@ -843,29 +662,6 @@ describe("ConstellationView", () => {
     expect(container.textContent).toContain("1 new · 1 left live");
     act(() => useCockpitStore.setState({ connectionState: "idle" }));
     expect(container.textContent).not.toContain("Since your visit");
-  });
-
-  it("keeps a mission in place when its project disappears until a destination is chosen", () => {
-    seed();
-    const spies = spyStore();
-    render();
-    const launcher = container.querySelector<HTMLFormElement>(
-      '[data-slot="constellation-launcher"]',
-    )!;
-    const input = launcher.querySelector<HTMLInputElement>("input")!;
-    act(() => setNativeValue(input, "Keep with Alpha"));
-    act(() =>
-      useCockpitStore.setState(({ shell }) => ({
-        shell: { ...shell, projectsById: { "proj-b": BETA } },
-      })),
-    );
-    expect(
-      launcher.querySelector<HTMLSelectElement>('select[aria-label="Mission project"]')!.value,
-    ).toBe("");
-    expect(launcher.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
-    act(() => launcher.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-    expect(spies.launchThread).not.toHaveBeenCalled();
-    expect(input.value).toBe("Keep with Alpha");
   });
 
   it("restores the last selection and scope on return within one auth session", () => {
@@ -1353,16 +1149,22 @@ describe("ConstellationView", () => {
     expect(container.querySelector('[data-slot="constellation-radar"]')!.outerHTML).toBe(first);
   });
 
-  it("fits the instrument to the field track with scoped, loop-free styles", () => {
+  it("fits the instrument full-bleed to the field track with scoped, loop-free styles", () => {
     const rule = (css: string, selector: string) =>
       css.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
     const field = rule(CONSTELLATION_CSS, '.syn-const-body[data-mode="holo"] .syn-const-field');
     expect(field).toContain("display: flex");
     expect(field).toContain("overflow: hidden");
+    expect(field).toContain("padding: 0");
     // The project filter wraps; no scrollbar ever sits over the controls.
     expect(rule(CONSTELLATION_CSS, ".syn-const-projects")).toContain("flex-wrap: wrap");
     expect(CONSTELLATION_CSS).not.toMatch(/overflow-x:\s*auto|scrollbar-width/u);
-    expect(rule(ORBIT_CSS, ".syn-orbit-plot")).toContain("aspect-ratio: 1000 / 740");
+    const plot = rule(ORBIT_CSS, ".syn-orbit-plot");
+    expect(plot).toContain("aspect-ratio: 1000 / 740");
+    expect(plot).toContain("background-color: transparent");
+    expect(plot).toContain("box-shadow: none");
+    expect(rule(ORBIT_CSS, ".syn-orbit-stage")).toContain("background-color: var(--orbit-ink)");
+    expect(rule(ORBIT_CSS, ".syn-orbit-canvas:first-of-type")).toContain("mask-image:");
     expect(ORBIT_CSS).not.toMatch(/@keyframes|infinite|backdrop-filter/u);
     expect(ORBIT_CSS).toContain("@media (forced-colors: active)");
     expect(ORBIT_CSS).toContain("@media (prefers-reduced-motion: reduce)");
@@ -1371,70 +1173,52 @@ describe("ConstellationView", () => {
     render();
     const body = container.querySelector<HTMLElement>('[data-slot="constellation-body"]')!;
     expect(body.dataset.mode).toBe("holo");
-    // Field and dock are sibling grid tracks, so the legend can never sit under the stream.
     const legend = body.querySelector('[data-slot="constellation-radar-legend"]')!;
     expect(legend.closest(".syn-const-field")).not.toBeNull();
-    expect(legend.closest(".syn-const-dock-row")).toBeNull();
+    expect(body.querySelector(".syn-const-dock-row")).toBeNull();
     // The inspector leads the rail, above pulse and provider pools.
     const hud = body.querySelector<HTMLElement>('[data-slot="constellation-hud"]')!;
     expect(hud.firstElementChild?.getAttribute("data-slot")).toBe("constellation-inspector");
   });
 
-  it("keeps the launcher, attention stream and HUD in grid tracks instead of overlays", () => {
+  it("keeps the full-height field and right rail in two grid tracks without bottom docks", () => {
     const rule = (selector: string) =>
       CONSTELLATION_CSS.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
     expect(CONSTELLATION_CSS).not.toContain("260px");
-    expect(rule(".syn-const-body")).toContain("grid-template-areas");
+    expect(rule(".syn-const-body")).toContain('grid-template-areas: "field hud"');
+    expect(rule(".syn-const-body")).toContain("grid-template-rows: minmax(0, 1fr)");
     expect(rule(".syn-const-field")).toContain("grid-area: field");
-    expect(rule(".syn-const-dock-row")).toContain("grid-area: dock");
     expect(rule(".syn-const-hud")).toContain("grid-area: hud");
+    expect(CONSTELLATION_CSS).not.toMatch(
+      /syn-const-dock-row|syn-const-attention|syn-const-launch|syn-const-input/u,
+    );
     expect(CONSTELLATION_CSS).not.toMatch(/position:\s*absolute/u);
     expect(CONSTELLATION_CSS).not.toMatch(/@keyframes|infinite|backdrop-filter/u);
   });
 
-  it("docks the HUD and launcher below the filter bar", () => {
+  it("docks the field and right rail below the filter bar without launcher or attention stream", () => {
     seed();
-    render();
+    const onStartDraft = render();
 
-    const filterbar = container.querySelector('[role="toolbar"]')!;
+    const filterbar = container.querySelector<HTMLElement>('[role="toolbar"]')!;
     const body = filterbar.nextElementSibling as HTMLElement;
     expect(body.dataset.slot).toBe("constellation-body");
     expect(body.querySelector('[data-slot="constellation-hud"]')).not.toBeNull();
-    expect(body.querySelector('[data-slot="constellation-launcher"]')).not.toBeNull();
-    expect(body.querySelector('[data-slot="constellation-attention"]')).not.toBeNull();
-    const dockRow = body.querySelector<HTMLElement>(".syn-const-dock-row")!;
-    expect(dockRow.querySelector('[data-slot="constellation-launcher"]')).not.toBeNull();
-    expect(dockRow.querySelector('[data-slot="constellation-attention"]')).not.toBeNull();
+    expect(body.querySelector('[data-slot="constellation-launcher"]')).toBeNull();
+    expect(body.querySelector('[data-slot="constellation-attention"]')).toBeNull();
+    expect(body.querySelector(".syn-const-dock-row")).toBeNull();
     expect(body.querySelector(".syn-const-dock-layer")).toBeNull();
+
+    act(() => findButtonByText(filterbar, "New thread")!.click());
+    expect(onStartDraft).toHaveBeenCalledWith(null);
   });
 
-  it("switches Constellation UI and attention inbox copy live between English and Serbian Cyrillic while preserving user data", async () => {
-    const betaUnrepresented = makeNavThread("beta-req", "proj-b", {
-      title: "Beta deploy gate",
-      pendingRuntimeRequest: {
-        id: "req-live",
-        kind: "command",
-        createdAt: T0,
-      },
-      pendingOperatorActionCount: 3,
-      pendingOperatorActions: [],
-    });
-    seed({
-      threads: [alphaRun, alphaSide, betaUnrepresented, betaDone],
-      telemetry: [seatClaude, seatCodex],
-      providers: [CLAUDE, CODEX],
-    });
+  it("switches Constellation UI live between English and Serbian Cyrillic while preserving user data", async () => {
+    seed();
     spyStore();
     render();
 
     try {
-      expect(
-        container.querySelector('[data-slot="constellation-attention"]')?.textContent,
-      ).toContain("Approval required");
-      expect(
-        container.querySelector('[data-slot="constellation-attention"]')?.textContent,
-      ).toContain("2 more in this thread");
-
       await act(async () => setLanguage("sr-Cyrl"));
 
       // Toolbar, mode/scope controls, and project names stay intact.
@@ -1447,18 +1231,11 @@ describe("ConstellationView", () => {
       expect(findButtonByText(container, "Нова нит")).toBeDefined();
       expect(findButtonByText(container, "Alpha")).toBeDefined();
 
-      // deriveAttentionInbox(shell, tApprovals) refreshes synthesized rows while mounted.
-      const attentionText =
-        container.querySelector('[data-slot="constellation-attention"]')?.textContent ?? "";
-      expect(attentionText).toContain("Ток пажње");
-      expect(attentionText).toContain("Потребно одобрење");
-      expect(attentionText).toContain("Још 2 у овој нити");
-      expect(attentionText).toContain("Beta deploy gate");
-      expect(attentionText).toContain("Отвори Тријажу");
-
-      // OrbitInspector overview + shared edit path detail translate while keeping path/titles verbatim.
+      // OrbitInspector overview, waiting review action, and shared edit path detail translate verbatim.
       expect(inspector().textContent).toContain("Преглед Флоте");
       expect(inspector().textContent).toContain("2 пројекта · 3 нити · 2 места");
+      act(() => mark("thread:beta-ask").click());
+      expect(exactButton(inspector(), "Прегледај захтев")).toBeDefined();
       act(() => mark("path:alpha-run:src/app.ts").click());
       expect(inspector().textContent).toContain("Заједничка путања измене");
       expect(inspector().textContent).toContain("src/app.ts");
@@ -1486,32 +1263,13 @@ describe("ConstellationView", () => {
       expect(clusterText).toContain("ЗАЈЕДНИЧКА ПУТАЊА ИЗМЕНЕ · src/app.ts");
       expect(clusterText).toContain("ток.");
 
-      // OmniLauncher translates labels and keeps settings-loading error live across language switches.
-      act(() => useCockpitStore.setState({ settings: null }));
-      const input = container.querySelector<HTMLInputElement>("input.syn-const-input")!;
-      act(() => setNativeValue(input, "Check deploy"));
-      await act(async () => {
-        container
-          .querySelector<HTMLFormElement>('[data-slot="constellation-launcher"]')!
-          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      });
-      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-        "Подешавања се још учитавају. Ваше упутство је сачувано; покрените поново за тренутак.",
-      );
-
       // Switching back to English restores original copy across all mounted surfaces.
       await act(async () => setLanguage("en"));
       expect(findButtonByText(container, "HOLO")).toBeDefined();
       expect(findButtonByText(container, "CARDS")).toBeDefined();
-      expect(
-        container.querySelector('[data-slot="constellation-attention"]')?.textContent,
-      ).toContain("Approval required");
-      expect(
-        container.querySelector('[data-slot="constellation-attention"]')?.textContent,
-      ).toContain("2 more in this thread");
-      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-        "Settings are still loading. Your directive is kept; launch again in a moment.",
-      );
+      act(() => findButtonByText(container, "HOLO")!.click());
+      act(() => mark("thread:beta-ask").click());
+      expect(exactButton(inspector(), "Review request")).toBeDefined();
     } finally {
       await act(async () => setLanguage("en"));
     }

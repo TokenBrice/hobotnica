@@ -98,8 +98,6 @@ export default {
 
   // Status labels (thread, seat, agent, PR, provider)
   Approval: "Одобрење",
-  Question: "Питање",
-  Secret: "Тајна",
   Input: "Унос",
   Preparing: "Припрема",
   Goal: "Циљ",
@@ -159,34 +157,6 @@ export default {
     few: "+још {count} заједничке путање измене",
     other: "+још {count} заједничких путања измене",
   },
-
-  // Attention stream dock
-  "Live attention signal stream": "Ток сигнала пажње уживо",
-  "Attention stream": "Ток пажње",
-  "No pending signals. Fleet is clear.": "Нема сигнала на чекању. Флота је мирна.",
-  More: "Још",
-  Action: "Радња",
-  "Review {label}": "Прегледај: {label}",
-  Review: "Прегледај",
-  "Open Triage Deck": "Отвори Тријажу",
-
-  // Omni launcher dock
-  "Settings are still loading. Your directive is kept; launch again in a moment.":
-    "Подешавања се још учитавају. Ваше упутство је сачувано; покрените поново за тренутак.",
-  "Omni-directive quick launcher": "Брзи покретач мисија",
-  "Launch mission, steer fleet, or pick a roster...":
-    "Покрените мисију, усмерите Флоту или изаберите састав...",
-  "Mission directive": "Упутство мисије",
-  Launching: "Покретање",
-  Launch: "Покрени",
-  "Mission project": "Пројекат мисије",
-  "Project unavailable · choose another": "Пројекат није доступан · изаберите други",
-  "No projects": "Нема пројеката",
-  "New worktree": "Ново радно стабло",
-  "Project root": "Корен пројекта",
-  "Saved roster": "Сачувани састав",
-  "No saved rosters": "Нема сачуваних састава",
-  "No roster": "Без састава",
 
   // Fleet pulse HUD and provider quota dials
   "Selection, fleet pulse and provider pools": "Избор, пулс Флоте и скупови провајдера",
@@ -327,6 +297,7 @@ export default {
   "directory unknown": "непознат директоријум",
   "Threads not drawn": "Нити које нису нацртане",
   "Project actions": "Радње пројекта",
+  "Project root": "Корен пројекта",
   "Filter to project": "Филтрирај на пројекат",
   "New thread here": "Нова нит овде",
   "The map counts some threads in a +N mark. Select one to place it on the map.":

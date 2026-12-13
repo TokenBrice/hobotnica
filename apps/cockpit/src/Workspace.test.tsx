@@ -547,18 +547,25 @@ describe("independent conversation workspace", () => {
     expect(name().value).toBe("Ship review");
     expect(store.getState().activeThreadId).toBe("alpha");
   });
-  it("keeps a mission and its project when tracing a provider to Grid and back", async () => {
+  it("keeps Constellation selection and filters when tracing a provider to Grid and back", async () => {
     seed();
     await import("./components/synaptic/ConstellationView.tsx");
     await import("./components/synaptic/NeuralGridView.tsx");
     store.setState({ activeLens: "constellation", selectedProjectFilterId: "beta" });
     await mount();
-    const field = (name: string) =>
-      container.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
-    const project = () =>
-      container.querySelector<HTMLSelectElement>('select[aria-label="Mission project"]')!;
-    act(() => setNativeValue(field("Mission directive"), "Inspect the beta branch"));
-    expect(project().value).toBe("beta");
+    const scope = () => container.querySelector<HTMLElement>('[data-slot="constellation-scope"]')!;
+    const inspector = () =>
+      container.querySelector<HTMLElement>('[data-slot="constellation-inspector"]')!;
+    const projectChip = (id: string) =>
+      container.querySelector<HTMLButtonElement>(`[data-project-chip="${id}"]`)!;
+    act(() => container.querySelector<HTMLButtonElement>('[data-orbit-id="thread:beta"]')!.click());
+    act(() =>
+      Array.from(scope().querySelectorAll("button"))
+        .find((b) => b.textContent?.trim() === "All")!
+        .click(),
+    );
+    expect(inspector().dataset.selection).toBe("thread:beta");
+    expect(projectChip("beta").getAttribute("aria-pressed")).toBe("true");
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-slot="constellation-provider-ring"]')!
@@ -566,10 +573,11 @@ describe("independent conversation workspace", () => {
       await vi.dynamicImportSettled();
     });
     expect(store.getState().activeLens).toBe("grid");
-    act(() => store.getState().setSelectedProjectFilterId("alpha"));
     act(() => store.getState().setActiveLens("constellation"));
-    expect(field("Mission directive").value).toBe("Inspect the beta branch");
-    expect(project().value).toBe("beta");
+    expect(store.getState().selectedProjectFilterId).toBe("beta");
+    expect(projectChip("beta").getAttribute("aria-pressed")).toBe("true");
+    expect(scope().querySelector('[aria-pressed="true"]')?.textContent).toBe("All");
+    expect(inspector().dataset.selection).toBe("thread:beta");
     expect(store.getState().activeThreadId).toBe("alpha");
   });
   it("does not activate an unrelated conversation when closing its pane", async () => {

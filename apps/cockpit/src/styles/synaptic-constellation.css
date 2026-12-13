@@ -1,10 +1,9 @@
-/* Constellation lens (lazy): spatial mission clusters, docked attention stream, launcher and fleet HUD. */
+/* Constellation lens (lazy): full-bleed spatial field, mission cards and docked right rail HUD. */
 
 .syn-const-root {
   --syn-const-rose: var(--status-failed);
   --syn-const-amber: var(--status-needs-you);
-  --syn-const-hud-w: 232px;
-  --syn-const-attention-w: 300px;
+  --syn-const-hud-w: 240px;
   --syn-const-sat-h: 64px;
   --syn-const-sat-gap: 10px;
   position: relative;
@@ -20,10 +19,11 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--hairline-subtle);
-  background-color: color-mix(in oklab, var(--surface-canvas) 82%, transparent);
+  gap: 6px 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid color-mix(in oklab, var(--syn-cyan) 14%, var(--hairline-subtle));
+  background-color: color-mix(in oklab, var(--surface-rail) 88%, var(--surface-canvas));
+  box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--syn-cyan) 8%, transparent);
 }
 
 /* All, a few recent chips and one chooser: wraps rather than scrolls at any project count. */
@@ -132,18 +132,16 @@
   opacity: 0.55;
 }
 
-/* Grid tracks keep the field, the dock row and the HUD apart, so nothing scrolls under a dock. */
+/* Two-track layout: full-height spatial field beside the docked right rail. */
 .syn-const-body {
   display: grid;
   flex: 1 1 auto;
-  grid-template-areas:
-    "field hud"
-    "dock hud";
+  grid-template-areas: "field hud";
   grid-template-columns: minmax(0, 1fr) var(--syn-const-hud-w);
-  grid-template-rows: minmax(0, 1fr) auto;
-  gap: 12px 16px;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
   min-height: 0;
-  padding: 0 16px 16px 0;
+  padding: 0;
 }
 
 .syn-const-field {
@@ -151,7 +149,7 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 24px 8px 8px 24px;
+  padding: 20px 24px 28px;
 }
 
 .syn-const-clusters {
@@ -415,55 +413,18 @@
   letter-spacing: 0.06em;
 }
 
-.syn-const-dock-row {
-  display: grid;
-  grid-area: dock;
-  grid-template-columns: var(--syn-const-attention-w) minmax(0, 1fr);
-  align-items: end;
-  gap: 16px;
-  min-width: 0;
-  padding-left: 16px;
-}
-
-.syn-const-dock {
-  min-width: 0;
-  border-radius: var(--radius-shell);
-}
-
-.syn-const-attention {
-  padding: 12px;
-}
-
-.syn-const-launch {
-  justify-self: center;
-  width: 100%;
-  max-width: 720px;
-  padding: 10px 12px;
-}
-
 .syn-const-hud {
   grid-area: hud;
-  min-height: 0;
-  margin-top: 16px;
-  padding: 12px;
-  overflow-y: auto;
-}
-
-.syn-const-input {
   min-width: 0;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--hairline-subtle);
-  border-radius: var(--radius-control);
-  background-color: var(--surface-rail);
-  color: var(--ink-primary);
-  font-size: 13px;
-}
-
-.syn-const-input:focus-visible {
-  border-color: var(--syn-cyan-border);
-  outline: none;
-  box-shadow: 0 0 0 2px var(--ring-focus);
+  min-height: 0;
+  padding: 12px;
+  border: 0;
+  border-left: 1px solid color-mix(in oklab, var(--syn-cyan) 18%, var(--hairline-subtle));
+  border-radius: 0;
+  background-color: color-mix(in oklab, var(--surface-rail) 88%, var(--surface-panel));
+  box-shadow: inset 1px 0 0 color-mix(in oklab, var(--syn-cyan) 8%, transparent);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .syn-const-select {
@@ -546,13 +507,18 @@
 
 /* Holo widens the rail: the inspector leads it, above pulse and provider pools. */
 .syn-const-body[data-mode="holo"] {
-  --syn-const-hud-w: clamp(340px, 25vw, 400px);
+  --syn-const-hud-w: clamp(328px, 24vw, 396px);
 }
 
 .syn-const-body[data-mode="holo"] .syn-const-field {
   display: flex;
   overflow: hidden;
-  padding: 12px 8px 4px 16px;
+  padding: 0;
+}
+
+.syn-const-body[data-mode="holo"] .syn-const-field > .syn-const-empty {
+  align-self: center;
+  margin: auto;
 }
 
 .syn-const-review {
@@ -560,11 +526,12 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 14px;
-  margin: 0 16px 0 24px;
-  padding: 8px 12px;
-  border: 1px solid var(--syn-cyan-border);
-  border-left-width: 3px;
-  border-radius: var(--radius-control);
+  margin: 0;
+  padding: 6px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--syn-cyan-border);
+  border-left: 3px solid var(--syn-cyan);
+  border-radius: 0;
   background-color: var(--syn-cyan-surface);
   font-size: 13px;
 }
@@ -614,30 +581,13 @@
   }
 }
 
-/* A half-desktop tile still fits the inspector beside the radar. The launcher spans both tracks. */
+/* A half-desktop tile keeps the inspector beside the full-height field without squeezing the radar. */
 @media (min-width: 900px) and (max-width: 1180px) {
   .syn-const-body[data-mode="holo"] {
-    --syn-const-hud-w: clamp(272px, 29vw, 330px);
-    --syn-const-attention-w: 240px;
-    grid-template-areas: "field hud" "dock dock";
-    gap: 8px;
-    padding-right: 10px;
-    padding-bottom: 10px;
-  }
-  .syn-const-body[data-mode="holo"] .syn-const-field {
-    padding: 8px 0 0 10px;
-  }
-  .syn-const-hud {
-    min-width: 0;
-    padding: 10px;
-    margin-top: 8px;
+    --syn-const-hud-w: clamp(276px, 28vw, 328px);
   }
   .syn-const-filterbar {
-    padding-block: 6px;
-  }
-  .syn-const-dock-row {
-    gap: 10px;
-    padding-left: 10px;
+    padding-block: 5px;
   }
 }
 
@@ -645,28 +595,28 @@
   .syn-const-body {
     grid-template-areas:
       "field"
-      "dock"
       "hud";
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: max-content max-content max-content;
+    grid-template-rows: max-content max-content;
     align-content: start;
-    padding: 0 16px 16px;
     overflow-y: auto;
   }
 
-  .syn-const-field,
+  .syn-const-field {
+    display: block;
+    overflow: visible;
+    padding: 16px;
+  }
+
   .syn-const-body[data-mode="holo"] .syn-const-field {
     display: block;
     overflow: visible;
-    padding: 20px 0 0;
-  }
-
-  .syn-const-dock-row {
-    padding-left: 0;
+    padding: 0;
   }
 
   .syn-const-hud {
-    margin-top: 0;
+    border-left: 0;
+    border-top: 1px solid color-mix(in oklab, var(--syn-cyan) 18%, var(--hairline-subtle));
     overflow: visible;
   }
 }
@@ -676,27 +626,37 @@
     flex-basis: 100%;
   }
   .syn-const-filterbar {
-    padding: 8px 12px;
-  }
-  .syn-const-body {
-    padding-inline: 12px;
+    padding: 6px 12px;
   }
 }
-@media (min-width: 900px) and (max-height: 720px) {
-  .syn-const-body[data-mode="holo"] {
-    --syn-const-attention-w: 228px;
-    grid-template-areas: "field hud" "dock dock";
+
+[data-hud="stealth"] .syn-const-filterbar {
+  border-bottom-color: var(--hairline-subtle);
+  box-shadow: none;
+}
+
+[data-hud="stealth"] .syn-const-hud {
+  border-left-color: var(--hairline-subtle);
+  background-color: var(--surface-panel);
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .syn-const-chip,
+  .syn-const-core,
+  .syn-const-sat {
+    transition: none;
   }
-  .syn-const-attention {
-    max-height: max(88px, 17vh);
-    overflow-y: auto;
-    overscroll-behavior: contain;
+}
+
+@media (forced-colors: active) {
+  .syn-const-filterbar {
+    border-bottom-color: CanvasText;
+    box-shadow: none;
   }
-  .syn-const-attention > p {
-    display: none;
-  }
-  .syn-const-attention,
-  .syn-const-launch {
-    padding-block: 6px;
+
+  .syn-const-hud {
+    border-color: CanvasText;
+    box-shadow: none;
   }
 }

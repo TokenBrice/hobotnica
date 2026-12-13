@@ -4,14 +4,10 @@ import { HudSelect } from "../HudSelect.tsx";
 import { attributeProvider } from "../../state/fleetIndex.ts";
 import type {
   WireOrchestrationProjectShell,
-  WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
   WireOrchestrationV2ThreadShell,
   WireServerProviderState,
-  WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { matchRosters, resolveRosters } from "@hobotnica/shared/rosterMatch";
 import {
-  BellRing,
   FolderGit2,
   GitBranch,
   GitPullRequest,
@@ -19,24 +15,15 @@ import {
   Orbit,
   Plus,
   Radar,
-  Rocket,
   TriangleAlert,
   Users,
 } from "lucide-react";
-import {
-  memo,
-  useCallback,
-  useMemo,
-  useState,
-  type CSSProperties,
-  type FormEvent,
-  type ReactNode,
-} from "react";
+import { memo, useCallback, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-constellation.css";
 import { useT } from "../../i18n/index.ts";
-import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attentionInbox.ts";
+import { deriveAttentionInbox } from "../../state/attentionInbox.ts";
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
@@ -56,11 +43,8 @@ import {
 import { groupFleetAgentsByWave, selectThreadFleet } from "../../state/fleetReducer.ts";
 import { selectOlderSettledCursorForScope } from "../../state/shellReducer.ts";
 import { resolveStorage } from "../../state/localPersistence.ts";
-import { pickDefaultModelSelection } from "../../state/modelSelection.ts";
-import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
 import {
   formatResetCountdown,
-  resolveEffectiveDefaultRuntimeMode,
   resolveProviderIdentityMeta,
   type QuotaMicroBarWindow,
 } from "../../state/providerOptions.ts";
@@ -138,18 +122,9 @@ function writePersistedView(view: ConstellationMode): void {
 const MAX_SATELLITES = 6;
 const MAX_MISSION_CHIPS = 4;
 const MAX_COLLISION_BANNERS = 3;
-const MAX_ATTENTION_ROWS = 3;
 const SAT_HEIGHT = 64;
 const SAT_GAP = 10;
 const TENTACLE_WIDTH = 84;
-const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
-
-const ATTENTION_KIND_LABELS: Readonly<Record<string, string>> = {
-  approval: "Approval",
-  question: "Question",
-  secret: "Secret",
-  paused_task: "Paused",
-};
 
 const PROVIDER_STATUS_LABEL: Readonly<Record<WireServerProviderState, string>> = {
   ready: "ready",
@@ -537,325 +512,6 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
   );
 });
 
-function AttentionStream({ rows }: { readonly rows: ReadonlyArray<AttentionInboxRow> }) {
-  const t = useT("constellation");
-  const projectsById = useCockpitStore((state) => state.shell.projectsById);
-  const threadsById = useCockpitStore((state) => state.shell.threadsById);
-  const top = rows.slice(0, MAX_ATTENTION_ROWS);
-  return (
-    <aside
-      className="syn-const-dock syn-const-attention syn-surface"
-      data-slot="constellation-attention"
-      aria-label={t("Live attention signal stream")}
-    >
-      <header className="mb-2 flex items-center gap-2">
-        <BellRing className="h-3.5 w-3.5 text-[var(--status-needs-you)]" aria-hidden="true" />
-        <span className="text-[11px] font-semibold tracking-wide text-[var(--ink-secondary)] uppercase">
-          {t("Attention stream")}
-        </span>
-        <span className="syn-const-pill ml-auto" data-tone={rows.length > 0 ? "needs_you" : ""}>
-          {rows.length}
-        </span>
-      </header>
-      {top.length === 0 ? (
-        <p className="py-2 text-xs text-[var(--ink-muted)]">
-          {t("No pending signals. Fleet is clear.")}
-        </p>
-      ) : (
-        <ul className="flex flex-col gap-1.5">
-          {top.map((row) => {
-            const destination = threadsById[row.destination] ?? row.thread;
-            const project = projectsById[row.thread.projectId];
-            return (
-              <li
-                key={row.key}
-                className="flex items-center gap-2 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] px-2 py-1.5"
-              >
-                <span className="syn-const-pill" data-tone="needs_you">
-                  {row.action === null
-                    ? t("More")
-                    : t(ATTENTION_KIND_LABELS[row.action.kind] ?? "Action")}
-                </span>
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-xs text-[var(--ink-primary)]">{row.label}</span>
-                  <span className="truncate text-[10px] text-[var(--ink-muted)]">
-                    {project?.title ?? t("Project")} · {destination.title}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  className="syn-const-chip"
-                  onClick={() =>
-                    useCockpitStore.getState().jumpToAttention(row.destination, row.focus)
-                  }
-                  aria-label={t("Review {label}", { label: row.label })}
-                >
-                  {t("Review")}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      <button
-        type="button"
-        className="syn-const-chip mt-2 w-full justify-center"
-        onClick={() => useCockpitStore.getState().setActiveLens("triage")}
-      >
-        {t("Open Triage Deck")}
-      </button>
-    </aside>
-  );
-}
-
-interface OmniLauncherProps {
-  readonly projects: ReadonlyArray<WireOrchestrationProjectShell>;
-  readonly preferredProjectId: string | null;
-  readonly onStartDraft: (projectId?: string | null) => void;
-}
-
-type LauncherError =
-  | { readonly kind: "settings_loading" }
-  | { readonly kind: "message"; readonly message: string };
-
-function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLauncherProps) {
-  const t = useT("constellation");
-  const providers = useCockpitStore((state) => state.providers);
-  const settings = useCockpitStore((state) => state.settings);
-  const launchingThreadId = useCockpitStore((state) => state.launchingThreadId);
-  const [projectChoice, setProjectChoice] = useState<string | null>(null);
-  const [text, setText] = useState("");
-  const [worktreeOverride, setWorktreeOverride] = useState<boolean | null>(null);
-  const [rosterId, setRosterId] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<LauncherError | null>(null);
-
-  const project =
-    projectChoice !== null
-      ? (projects.find((candidate) => candidate.id === projectChoice) ?? null)
-      : (projects.find((candidate) => candidate.id === preferredProjectId) ?? projects[0] ?? null);
-  const missingProject = projectChoice !== null && project === null;
-  const keepDestination = () => {
-    if (projectChoice === null && project !== null) setProjectChoice(project.id);
-  };
-  const overrides = project === null ? undefined : settings?.projectSettingsOverrides?.[project.id];
-  const defaultWorktree =
-    (overrides?.defaultThreadEnvMode ??
-      project?.defaultThreadEnvMode ??
-      settings?.defaultThreadEnvMode) === "worktree";
-  const useWorktree = worktreeOverride ?? defaultWorktree;
-  const localRosters = settings?.teamRosters ?? EMPTY_ROSTERS;
-  const rosters = useMemo(
-    () =>
-      resolveRosters(localRosters, project?.repoTeamRosters ?? EMPTY_ROSTERS).filter(
-        (roster) => roster.keywords.length > 0,
-      ),
-    [localRosters, project?.repoTeamRosters],
-  );
-  const roster = rosters.find((candidate) => candidate.id === rosterId) ?? null;
-  const busy = submitting || launchingThreadId !== null;
-
-  const resolveWorkspaceStrategy = async (
-    root: string,
-  ): Promise<WireOrchestrationV2ThreadLaunchWorkspaceStrategy> => {
-    if (!useWorktree) return { type: "root" };
-    const startFromOrigin =
-      overrides?.newWorktreesStartFromOrigin ?? settings?.newWorktreesStartFromOrigin ?? true;
-    let baseRef = "";
-    try {
-      const { refs } = await useCockpitStore
-        .getState()
-        .listVcsRefs(root, { includeMatchingRemoteRefs: true, limit: 60 });
-      baseRef =
-        refs.find((ref) => ref.isDefault && ref.isRemote === startFromOrigin)?.name ??
-        refs.find((ref) => ref.isDefault)?.name ??
-        refs[0]?.name ??
-        "";
-    } catch {
-      baseRef = "";
-    }
-    return { type: "worktree", baseRef: baseRef || "main", startFromOrigin };
-  };
-
-  const resolveDirective = (trimmed: string, repoRosters: ReadonlyArray<WireTeamRoster>) => {
-    const keyword = roster?.keywords[0];
-    const rosterMatched =
-      roster === null ||
-      matchRosters(trimmed, localRosters, repoRosters).some((matched) => matched.id === roster.id);
-    return rosterMatched || keyword === undefined ? trimmed : `${keyword}: ${trimmed}`;
-  };
-
-  // The draft composer replaces this lens, so typed text must move into the new-thread draft.
-  const continueInDraft = (projectId: string | null, directive: string) => {
-    if (directive.length > 0) {
-      useCockpitStore.getState().updateThreadDraft(NEW_THREAD_DRAFT_KEY, (current) => ({
-        ...current,
-        text:
-          current.text.trim().length === 0
-            ? directive
-            : `${current.text.trimEnd()}\n\n${directive}`,
-      }));
-      setText("");
-      setRosterId("");
-    }
-    onStartDraft(projectId);
-  };
-
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busy || missingProject) return;
-    const trimmed = text.trim();
-    if (trimmed.length > 0 && settings === null) {
-      setError({ kind: "settings_loading" });
-      return;
-    }
-    if (project === null) {
-      continueInDraft(null, trimmed.length === 0 ? "" : resolveDirective(trimmed, EMPTY_ROSTERS));
-      return;
-    }
-    if (trimmed.length === 0) {
-      onStartDraft(project.id);
-      return;
-    }
-    const message = resolveDirective(trimmed, project.repoTeamRosters ?? EMPTY_ROSTERS);
-    const modelSelection = pickDefaultModelSelection(
-      providers,
-      settings,
-      overrides?.defaultModelSelection ?? project.defaultModelSelection,
-    );
-    if (modelSelection === null) {
-      continueInDraft(project.id, message);
-      return;
-    }
-    const firstLine = trimmed.split("\n")[0]?.trim() ?? "";
-    setSubmitting(true);
-    setError(null);
-    try {
-      const { activeThreadId, activeLens } = useCockpitStore.getState();
-      const workspaceStrategy = await resolveWorkspaceStrategy(project.workspaceRoot);
-      await useCockpitStore.getState().launchThread(
-        {
-          creationSource: "web",
-          projectId: project.id,
-          title: firstLine.slice(0, 72) || "New mission",
-          generateTitle: true,
-          modelSelection,
-          selectionSource: "default",
-          runtimeMode: resolveEffectiveDefaultRuntimeMode({
-            projectDefaultRuntimeMode: overrides?.defaultRuntimeMode,
-            settingsDefaultRuntimeMode: settings?.defaultRuntimeMode,
-          }),
-          ...(overrides?.defaultInteractionMode === undefined
-            ? {}
-            : { interactionMode: overrides.defaultInteractionMode }),
-          workspaceStrategy,
-          initialMessage: { text: message, attachments: [] },
-        },
-        { activeThreadId, activeLens },
-      );
-      setText("");
-      setRosterId("");
-    } catch (launchError) {
-      setError({
-        kind: "message",
-        message: launchError instanceof Error ? launchError.message : String(launchError),
-      });
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <form
-      className="syn-const-dock syn-const-launch syn-surface-brand"
-      data-slot="constellation-launcher"
-      aria-label={t("Omni-directive quick launcher")}
-      onSubmit={(event) => void handleSubmit(event)}
-    >
-      <div className="flex items-center gap-2">
-        <Rocket className="h-4 w-4 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
-        <input
-          type="text"
-          className="syn-const-input flex-1"
-          value={text}
-          onChange={(event) => {
-            keepDestination();
-            setText(event.target.value);
-          }}
-          placeholder={t("Launch mission, steer fleet, or pick a roster...")}
-          aria-label={t("Mission directive")}
-          disabled={busy}
-        />
-        <button type="submit" className="syn-const-cta" disabled={busy || missingProject}>
-          {busy ? t("Launching") : t("Launch")}
-        </button>
-      </div>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <HudSelect
-          density="compact"
-          className="syn-const-select"
-          aria-label={t("Mission project")}
-          value={project?.id ?? ""}
-          onChange={(event) => setProjectChoice(event.target.value || null)}
-          disabled={busy || projects.length === 0}
-        >
-          {missingProject ? (
-            <option value="" disabled>
-              {t("Project unavailable · choose another")}
-            </option>
-          ) : projects.length === 0 ? (
-            <option value="">{t("No projects")}</option>
-          ) : null}
-          {projects.map((candidate) => (
-            <option key={candidate.id} value={candidate.id}>
-              {candidate.title}
-            </option>
-          ))}
-        </HudSelect>
-        <button
-          type="button"
-          className="syn-const-chip"
-          data-active={useWorktree ? "true" : "false"}
-          aria-pressed={useWorktree}
-          disabled={busy}
-          onClick={() => {
-            keepDestination();
-            setWorktreeOverride(!useWorktree);
-          }}
-        >
-          <GitBranch className="h-3 w-3" aria-hidden="true" />
-          {useWorktree ? t("New worktree") : t("Project root")}
-        </button>
-        <HudSelect
-          density="compact"
-          className="syn-const-select"
-          aria-label={t("Saved roster")}
-          value={roster?.id ?? ""}
-          onChange={(event) => {
-            keepDestination();
-            setRosterId(event.target.value);
-          }}
-          disabled={busy || rosters.length === 0}
-        >
-          <option value="">{rosters.length === 0 ? t("No saved rosters") : t("No roster")}</option>
-          {rosters.map((candidate) => (
-            <option key={candidate.id} value={candidate.id}>
-              {candidate.name}
-            </option>
-          ))}
-        </HudSelect>
-        {error !== null ? (
-          <span role="alert" className="min-w-0 truncate text-xs text-[var(--status-failed)]">
-            {error.kind === "settings_loading"
-              ? t("Settings are still loading. Your directive is kept; launch again in a moment.")
-              : error.message}
-          </span>
-        ) : null}
-      </div>
-    </form>
-  );
-}
-
 function splitPoolWindows(pool: ConstellationProviderPool) {
   const primary = pool.windows.find((window) => window.kind === "session") ?? pool.windows[0];
   const secondary =
@@ -970,7 +626,7 @@ interface FleetPulseHudProps {
   readonly pulse: ConstellationFleetPulse;
   readonly onOpenProvider: (instanceId: string) => void;
   readonly sinceLastVisit: VisitDiff | null;
-  /** Contextual detail for the current selection, kept above counts and launch affordances. */
+  /** Contextual detail for the current selection, kept above fleet pulse and provider pools. */
   readonly children?: ReactNode;
 }
 
@@ -988,7 +644,7 @@ function FleetPulseHud({ pulse, onOpenProvider, sinceLastVisit, children }: Flee
   ];
   return (
     <aside
-      className="syn-const-dock syn-const-hud syn-surface"
+      className="syn-const-hud syn-surface"
       data-slot="constellation-hud"
       aria-label={t("Selection, fleet pulse and provider pools")}
     >
@@ -1520,8 +1176,6 @@ export function ConstellationView({
       return null;
     return waveFor(activeThreadId, true);
   }, [activeThreadId, inReview, projectId, shell.threadsById, shownClusters.length, waveFor]);
-  const launchProjectId =
-    reviewState?.cluster?.projectId ?? projectId ?? clusters[0]?.projectId ?? null;
   const projectTitle =
     reviewState?.cluster?.title ??
     (projectId === null
@@ -1730,14 +1384,6 @@ export function ConstellationView({
       <div className="syn-const-body" data-slot="constellation-body" data-mode={view}>
         <div className="syn-const-field">{renderField()}</div>
 
-        <div className="syn-const-dock-row">
-          <AttentionStream rows={attentionRows} />
-          <OmniLauncher
-            projects={projects}
-            preferredProjectId={launchProjectId}
-            onStartDraft={onStartDraft}
-          />
-        </div>
         <FleetPulseHud pulse={pulse} onOpenProvider={openProvider} sinceLastVisit={visitDiff}>
           {view === "cards" ? null : (
             <OrbitInspector

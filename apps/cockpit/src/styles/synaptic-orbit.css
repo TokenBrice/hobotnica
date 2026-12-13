@@ -55,6 +55,52 @@
   min-width: 0;
   min-height: min(100%, 320px);
   overflow: hidden;
+  background-color: var(--orbit-ink);
+  background-image:
+    radial-gradient(
+      ellipse 64% 58% at 50% 50%,
+      color-mix(in oklab, var(--orbit-blue) 14%, transparent),
+      transparent 72%
+    ),
+    radial-gradient(
+      ellipse 48% 64% at 22% 46%,
+      color-mix(in oklab, var(--orbit-cyan) 8.5%, transparent),
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 48% 64% at 78% 54%,
+      color-mix(in oklab, var(--accent-brand) 10.5%, transparent),
+      transparent 68%
+    ),
+    linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in oklab, var(--orbit-cyan) 15%, transparent) 18%,
+      color-mix(in oklab, var(--orbit-violet) 15%, transparent) 82%,
+      transparent 100%
+    ),
+    linear-gradient(color-mix(in oklab, var(--orbit-blue) 5%, transparent) 1px, transparent 1px),
+    linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--orbit-blue) 5%, transparent) 1px,
+      transparent 1px
+    );
+  background-position:
+    center,
+    center,
+    center,
+    0 50%,
+    center,
+    center;
+  background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat, repeat;
+  background-size:
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    100% 1px,
+    48px 48px,
+    48px 48px;
+  box-shadow: inset 0 0 96px color-mix(in oklab, black 44%, transparent);
 }
 
 .syn-orbit-plot {
@@ -66,8 +112,8 @@
   overflow: hidden;
   isolation: isolate;
   container-type: inline-size;
-  background-color: var(--orbit-ink);
-  box-shadow: inset 0 0 0 1px var(--orbit-rim);
+  background-color: transparent;
+  box-shadow: none;
   font-size: 13px;
 }
 
@@ -79,6 +125,18 @@
   width: 100%;
   height: 100%;
   pointer-events: none;
+}
+
+/* Feather only the static shell canvas into the full-bleed stage; live marks and traces stay sharp. */
+.syn-orbit-canvas:first-of-type {
+  -webkit-mask-image:
+    linear-gradient(90deg, transparent 0%, #000 8%, #000 92%, transparent 100%),
+    linear-gradient(180deg, transparent 0%, #000 4%, #000 94%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(90deg, transparent 0%, #000 8%, #000 92%, transparent 100%),
+    linear-gradient(180deg, transparent 0%, #000 4%, #000 94%, transparent 100%);
+  mask-composite: intersect;
 }
 
 .syn-orbit-svg {
@@ -802,6 +860,44 @@ button.syn-orbit-provider {
   clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
 }
 
+[data-hud="stealth"] .syn-orbit-stage {
+  background-color: var(--surface-canvas);
+  background-image: none;
+  box-shadow: none;
+}
+
+[data-hud="overdrive"] .syn-orbit-stage {
+  background-image:
+    radial-gradient(
+      ellipse 66% 60% at 50% 50%,
+      color-mix(in oklab, var(--orbit-blue) 18%, transparent),
+      transparent 72%
+    ),
+    radial-gradient(
+      ellipse 50% 66% at 20% 46%,
+      color-mix(in oklab, var(--orbit-cyan) 12%, transparent),
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 50% 66% at 80% 54%,
+      color-mix(in oklab, var(--accent-brand) 14%, transparent),
+      transparent 68%
+    ),
+    linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in oklab, var(--orbit-cyan) 22%, transparent) 18%,
+      color-mix(in oklab, var(--orbit-violet) 22%, transparent) 82%,
+      transparent 100%
+    ),
+    linear-gradient(color-mix(in oklab, var(--orbit-blue) 6.5%, transparent) 1px, transparent 1px),
+    linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--orbit-blue) 6.5%, transparent) 1px,
+      transparent 1px
+    );
+}
+
 @media (prefers-reduced-motion: reduce) {
   .syn-orbit-inspector,
   .syn-orbit-hit,
@@ -812,9 +908,14 @@ button.syn-orbit-provider {
 }
 
 @media (forced-colors: active) {
-  .syn-orbit-plot {
+  .syn-orbit-stage {
     background: Canvas;
-    box-shadow: inset 0 0 0 1px CanvasText;
+    box-shadow: none;
+  }
+
+  .syn-orbit-plot {
+    background: transparent;
+    box-shadow: none;
   }
 
   .syn-orbit-svg :is(path, polygon, polyline, circle, ellipse) {
