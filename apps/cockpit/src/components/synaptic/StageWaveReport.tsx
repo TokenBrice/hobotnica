@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import type {
   WireDelegatedVerdict,
   WireOrchestrationV2ThreadShell,
@@ -269,7 +270,20 @@ function ReportBars({ report }: { readonly report: WaveReport }) {
     const showSparseLabels = report.total > 8;
     const lastIndex = report.seats.length - 1;
     return (
-      <div aria-hidden="true" className="syn-report-bars" data-overview-marks="">
+      <div
+        aria-hidden="true"
+        className="syn-report-bars"
+        data-overview-marks=""
+        style={
+          {
+            "--report-size": Math.max(1, report.total),
+            "--report-compact-size": Math.max(
+              1,
+              report.total > 24 ? Math.ceil(report.total / 2) : report.total,
+            ),
+          } as CSSProperties
+        }
+      >
         {report.seats.map((seat, position) => {
           const shape = markShapeOf(seat);
           const showLabel =

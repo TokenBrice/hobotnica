@@ -273,6 +273,9 @@ export function CouncilOverviewBar({
                 key={blocker.seatKey}
                 type="button"
                 className="syn-council-blocker-chip"
+                title={[seatBadge, blocker.seatTitle, blocker.findingLabel]
+                  .filter(Boolean)
+                  .join(" · ")}
                 data-council-blocker-jump={blocker.seatKey}
                 data-seat-index={blocker.seatIndex === null ? undefined : String(blocker.seatIndex)}
                 aria-pressed={blocker.selected}

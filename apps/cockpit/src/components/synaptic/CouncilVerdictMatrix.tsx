@@ -499,6 +499,7 @@ function AlignmentMatrix({
               <span
                 key={seat.key}
                 className="syn-council-head-seat"
+                title={seat.title}
                 style={seatColorStyle(seat.providerColorVar)}
                 data-seat-index={seat.seatIndex === null ? undefined : String(seat.seatIndex)}
               >

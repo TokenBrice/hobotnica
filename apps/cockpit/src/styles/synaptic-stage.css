@@ -387,11 +387,29 @@
 
 .syn-report-bars {
   display: flex;
-  flex-wrap: nowrap;
+  flex: none;
   align-items: flex-start;
   gap: 2px;
   margin: 0.625rem 0;
-  overflow-x: auto;
+}
+
+.syn-report-bars[data-overview-marks] {
+  display: grid;
+  grid-template-columns: repeat(var(--report-size), minmax(0, 22px));
+  justify-items: center;
+  gap: 5px 1px;
+}
+
+@container stage (width < 665px) {
+  .syn-report-bars[data-overview-marks] {
+    grid-template-columns: repeat(var(--report-compact-size), minmax(0, 22px));
+  }
+}
+
+@container stage (width < 350px) {
+  .syn-report-bars[data-overview-marks] {
+    grid-template-columns: repeat(auto-fit, minmax(12px, 1fr));
+  }
 }
 
 .syn-report-bars[data-aggregated="true"] > i {
@@ -406,7 +424,8 @@
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  min-width: 9px;
+  min-width: 0;
+  width: 100%;
   max-width: 22px;
   font-style: normal;
   color: var(--report-bar, var(--ink-faint));
@@ -422,7 +441,7 @@
 
 .syn-report-mark-svg {
   display: block;
-  width: 10px;
+  width: min(100%, 10px);
   height: 14px;
 }
 
