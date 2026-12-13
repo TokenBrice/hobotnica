@@ -518,6 +518,9 @@ export default {
 
   // Diagnostics drawer
   Diagnostics: "Дијагностика",
+  "Show Diagnostics for {instance}": "Прикажи дијагностику за {instance}",
+  "Check capacity": "Проверите капацитет",
+  "Limits & routing": "Ограничења и усмеравање",
   "No reported issues": "Нема пријављених проблема",
   "{count} issue": ISSUE_COUNT,
   "{count} issues": ISSUE_COUNT,

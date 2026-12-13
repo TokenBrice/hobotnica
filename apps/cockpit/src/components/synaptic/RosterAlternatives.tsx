@@ -33,6 +33,7 @@ import {
 } from "../../state/quotaDisplay.ts";
 import { nextSeatId, type RosterDraft, rosterFromDraft } from "../../state/teamRosters.ts";
 import "../../styles/synaptic-roster-alternatives.css";
+import { requestProviderSettings } from "../providerSettingsTarget.ts";
 import { HudSelect } from "../HudSelect.tsx";
 import { ProviderIcon } from "../ProviderIcons.tsx";
 import { CONNECTION_META } from "./NeuralGridDiagnostics.tsx";
@@ -1131,7 +1132,9 @@ export function RosterAlternatives({
                 <button
                   type="button"
                   className="syn-grid-btn"
-                  onClick={() => onOpenTab("providers")}
+                  onClick={() =>
+                    requestProviderSettings(candidate.provider.instanceId, "connections", onOpenTab)
+                  }
                 >
                   <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
                   {t("Provider settings")}

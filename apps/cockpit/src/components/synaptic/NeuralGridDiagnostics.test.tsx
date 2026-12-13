@@ -491,7 +491,7 @@ describe("GridDiagnostics control terminal", () => {
       "1 квота исцрпљена",
     );
     expect(terminal.querySelector("[data-capacity-other]")?.textContent).toBe(
-      "2 упозорења капацитета",
+      "2 упозорења о капацитету",
     );
     expect(claudeRow.textContent).toContain("Исцрпљено");
     expect(claudeRow.textContent).toContain("Недељно");

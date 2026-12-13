@@ -24,12 +24,16 @@ function emitTargetChange(): void {
  * Sets an ephemeral provider target and opens Settings on the Providers tab.
  * Pending intent clears on consumption; active highlight/section clears on manual change or close.
  */
-export function requestProviderSettings(instanceId: string, section: ProvidersSectionId): void {
+export function requestProviderSettings(
+  instanceId: string,
+  section: ProvidersSectionId,
+  openTab: (tab: "providers") => void = useCockpitStore.getState().openSettingsModal,
+): void {
   nextRequestId += 1;
   const target: ProviderSettingsTarget = { instanceId, section, requestId: nextRequestId };
   pendingTarget = target;
   activeTarget = target;
-  useCockpitStore.getState().openSettingsModal("providers");
+  openTab("providers");
   emitTargetChange();
 }
 

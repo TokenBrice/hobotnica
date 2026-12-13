@@ -5,6 +5,7 @@ import {
   balanceSummary,
 } from "../../state/quotaDisplay.ts";
 import { BalanceMark } from "./BalanceMark.tsx";
+import { requestProviderSettings } from "../providerSettingsTarget.ts";
 import { HudSelect } from "../HudSelect.tsx";
 import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
 import { ArrowUpRight, Columns2, Plus, SlidersHorizontal } from "lucide-react";
@@ -422,6 +423,73 @@ function resolveSourceNextStep({
     };
   }
   return null;
+}
+
+function DiagnosticsJump({ instanceId }: { readonly instanceId: string }) {
+  const t = useT("grid");
+  return (
+    <button
+      type="button"
+      className="syn-grid-btn"
+      data-show-diagnostics={instanceId}
+      aria-label={t("Show Diagnostics for {instance}", { instance: instanceId })}
+      onClick={(event) => {
+        const panel = event.currentTarget
+          .closest('[data-synaptic-screen="grid"]')
+          ?.querySelector<HTMLDetailsElement>("details[data-grid-diagnostics]");
+        if (!panel) return;
+        const row = Array.from(panel.querySelectorAll<HTMLElement>("[data-diag-provider]")).find(
+          (item) => item.dataset.diagProvider === instanceId,
+        );
+        if (!row) return;
+        panel.open = true;
+        const target =
+          row.querySelector<HTMLButtonElement>("[data-primary-step]") ??
+          row.querySelector<HTMLButtonElement>("[data-diag-nav]");
+        target?.focus({ preventScroll: true });
+        row.scrollIntoView?.({ block: "center", inline: "nearest" });
+      }}
+    >
+      {t("Diagnostics")}
+      <ArrowUpRight size={13} aria-hidden="true" />
+    </button>
+  );
+}
+
+function ProviderRoutes({
+  source,
+  quota,
+  onOpenTab,
+}: {
+  readonly source: GridSource;
+  readonly quota: QuotaReadout | null;
+  readonly onOpenTab: OpenSettingsTab;
+}) {
+  const t = useT("grid");
+  if (source.kind !== "instance" && source.kind !== "missing") return null;
+  const instanceId = source.kind === "instance" ? source.instanceId : null;
+  const section =
+    source.provider?.driver !== "deepseek" && (quota?.exhausted || quota?.tightest?.isWarning)
+      ? "limits"
+      : "connections";
+  return (
+    <div className="syn-grid-provider-actions">
+      {instanceId !== null ? <DiagnosticsJump instanceId={instanceId} /> : null}
+      <button
+        type="button"
+        className="syn-grid-btn"
+        data-open-provider-settings={source.instanceId ?? undefined}
+        onClick={() =>
+          instanceId !== null
+            ? requestProviderSettings(instanceId, section, onOpenTab)
+            : onOpenTab("providers")
+        }
+      >
+        <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+        {section === "limits" ? t("Limits & routing") : t("Provider settings")}
+      </button>
+    </div>
+  );
 }
 
 function NextStepNote({
@@ -978,17 +1046,7 @@ function SourceInspector({
           })}
         </ul>
       )}
-      {source.kind === "instance" || source.kind === "missing" ? (
-        <button
-          type="button"
-          className="syn-grid-btn"
-          data-open-provider-settings={source.instanceId ?? undefined}
-          onClick={() => onOpenTab("providers")}
-        >
-          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-          {t("Provider settings")}
-        </button>
-      ) : null}
+      <ProviderRoutes source={source} quota={quota} onOpenTab={onOpenTab} />
     </section>
   );
 }
@@ -1340,17 +1398,7 @@ function SlotInspector({
         <ArrowUpRight size={14} aria-hidden="true" />
         {t("Compare alternatives")}
       </button>
-      {source.kind === "instance" || source.kind === "missing" ? (
-        <button
-          type="button"
-          className="syn-grid-btn"
-          data-open-provider-settings={source.instanceId ?? undefined}
-          onClick={() => onOpenTab("providers")}
-        >
-          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-          {t("Provider settings")}
-        </button>
-      ) : null}
+      <ProviderRoutes source={source} quota={quota} onOpenTab={onOpenTab} />
     </section>
   );
 }
@@ -1475,17 +1523,7 @@ function PlanSourceInspector({
           ))}
         </ul>
       )}
-      {source.kind === "instance" || source.kind === "missing" ? (
-        <button
-          type="button"
-          className="syn-grid-btn"
-          data-open-provider-settings={source.instanceId ?? undefined}
-          onClick={() => onOpenTab("providers")}
-        >
-          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-          {t("Provider settings")}
-        </button>
-      ) : null}
+      <ProviderRoutes source={source} quota={quota} onOpenTab={onOpenTab} />
     </section>
   );
 }
@@ -2317,6 +2355,23 @@ export function NeuralGridView({
   const shownWarnings = dedupeWarnings(plan?.warnings ?? []);
   const checks = shownWarnings.filter((warning) => warning.level === "check");
   const notes = shownWarnings.filter((warning) => warning.level === "note");
+  const uncertainPlan =
+    notes.length > 0 ||
+    connectionState !== "connected" ||
+    plan?.slots.some((slot) => {
+      const provider = sourceByKey.get(slot.source.key)?.provider ?? null;
+      if (provider === null) return true;
+      const quota = readQuota(provider, slot.seat.target?.model);
+      const reading = provider.driver === "deepseek" ? provider.dashboardBalance : quota;
+      return (
+        quotaFreshness(
+          reading?.checkedAt ?? null,
+          connectionState,
+          reading?.lastProbeFailed === true,
+          now,
+        ) !== "fresh"
+      );
+    });
   const connectedCount = entries.filter((entry) => entry.health === "ok").length;
   const exhaustedCount = entries.filter((entry) => {
     if (entry.provider.driver === "deepseek") {
@@ -2614,10 +2669,16 @@ export function NeuralGridView({
                     {mode === "preview" && plan !== null && plan.totalSeats > 0 ? (
                       <span
                         className="syn-grid-posture-item"
-                        data-grid-roster-status={checks.length > 0 ? "blocked" : "ready"}
-                        data-tone={checks.length > 0 ? "warn" : "ok"}
+                        data-grid-roster-status={
+                          checks.length > 0 ? "blocked" : uncertainPlan ? "unknown" : "ready"
+                        }
+                        data-tone={checks.length > 0 || uncertainPlan ? "warn" : "ok"}
                       >
-                        {checks.length > 0 ? t("Cannot run as planned") : t("Can run this roster")}
+                        {checks.length > 0
+                          ? t("Cannot run as planned")
+                          : uncertainPlan
+                            ? t("Check capacity")
+                            : t("Can run this roster")}
                       </span>
                     ) : null}
                   </div>
@@ -2829,6 +2890,9 @@ function PlanReadiness({
                   {warning.message}
                   <ArrowUpRight size={13} aria-hidden="true" />
                 </button>
+                {trace.diagnosticsSection !== null && trace.providerId !== null ? (
+                  <DiagnosticsJump instanceId={trace.providerId} />
+                ) : null}
               </li>
             );
           })}

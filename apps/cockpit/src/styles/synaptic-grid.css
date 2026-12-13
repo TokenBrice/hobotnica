@@ -2068,3 +2068,22 @@ button.syn-grid-work-title:hover {
   outline: 2px solid var(--ink-primary);
   outline-offset: 1px;
 }
+
+.syn-grid-provider-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.syn-grid-warnings [data-show-diagnostics] {
+  min-height: 24px;
+  padding: 1px 5px;
+  margin-block: 2px;
+  font: 12px var(--font-mono);
+  color: var(--syn-cyan);
+}
+
+.syn-grid-root .syn-diag-provider-row:focus-within {
+  outline: 1px solid var(--syn-cyan);
+  outline-offset: -1px;
+}

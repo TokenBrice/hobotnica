@@ -603,6 +603,8 @@ export function warningTraceTarget(warning: PlanWarning): WarningTraceTarget {
     warning.kind === "unauthenticated" ||
     warning.kind === "disabled" ||
     warning.kind === "refresh-failed" ||
+    warning.kind === "balance-unavailable" ||
+    warning.kind === "quota-unknown" ||
     warning.kind === "quota-exhausted" ||
     warning.kind === "low-quota" ||
     warning.kind === "model-unknown"

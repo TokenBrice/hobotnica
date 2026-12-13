@@ -29,6 +29,10 @@ import {
   T0_MS,
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
+import {
+  getActiveProviderSettingsTarget,
+  clearProviderSettingsTarget,
+} from "../providerSettingsTarget.ts";
 import { NeuralGridView, type NeuralGridViewProps } from "./NeuralGridView.tsx";
 
 const REVIEW_COUNCIL: WireTeamRoster = {
@@ -140,6 +144,48 @@ describe("NeuralGridView", () => {
   const click = (element: Element | null | undefined) =>
     act(() => (element as HTMLElement).click());
   const preview = () => click(container.querySelector('[data-grid-mode-toggle="preview"]'));
+
+  it("routes the actual instance to Diagnostics and the correct Settings section without saving", () => {
+    const save = seedStore(makeSettings({ teamRosters: [REVIEW_COUNCIL] }));
+    const exhausted = makeProvider({
+      instanceId: "work-codex",
+      usageLimits: {
+        checkedAt: T0,
+        windows: [{ id: "7d", kind: "weekly", label: "Weekly", usedPercent: 100 }],
+      },
+    });
+    useCockpitStore.setState({
+      providers: [makeProvider(), exhausted],
+      connectionState: "connected",
+    });
+    render();
+    try {
+      click(port("work-codex"));
+      click(inspector().querySelector("[data-show-diagnostics]"));
+      expect(container.querySelector("details[data-grid-diagnostics]")?.hasAttribute("open")).toBe(
+        true,
+      );
+      expect(document.activeElement?.getAttribute("data-diag-nav-instance")).toBe("work-codex");
+      expect(document.activeElement?.getAttribute("data-diag-nav")).toBe("limits");
+      click(inspector().querySelector("[data-open-provider-settings]"));
+      expect(getActiveProviderSettingsTarget()).toMatchObject({
+        instanceId: "work-codex",
+        section: "limits",
+      });
+      act(() => {
+        useCockpitStore.setState({ settingsModalOpen: false });
+      });
+      click(port("codex"));
+      click(inspector().querySelector("[data-open-provider-settings]"));
+      expect(getActiveProviderSettingsTarget()).toMatchObject({
+        instanceId: "codex",
+        section: "connections",
+      });
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      clearProviderSettingsTarget();
+    }
+  });
 
   it("lists provider sources vertically with dual-track dials, failover markers and diagnostics", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -1129,7 +1175,7 @@ describe("NeuralGridView", () => {
     ]);
     expect(container.querySelector("[data-readiness]")?.textContent).toBe("Check 1 item");
     expect(
-      Array.from(container.querySelectorAll("[data-plan-warnings] li")).map(
+      Array.from(container.querySelectorAll("[data-plan-warnings] li [data-compare-warning]")).map(
         (item) => item.textContent,
       ),
     ).toEqual(["Codex is unavailable: binary missing"]);
@@ -2388,7 +2434,10 @@ describe("NeuralGridView", () => {
       expect(exhaustedWarning.dataset.warningDiagnostics).toBe("provider-health");
       expect(exhaustedWarning.dataset.warningSettingsTab).toBe("providers");
       const originalSettings = useCockpitStore.getState().settings;
-      click(exhaustedWarning.querySelector("button"));
+      click(exhaustedWarning.querySelector("[data-show-diagnostics]"));
+      expect(document.activeElement?.getAttribute("data-diag-nav-instance")).toBe("claudeAgent");
+      expect(document.activeElement?.getAttribute("data-diag-nav")).toBe("limits");
+      click(exhaustedWarning.querySelector("[data-compare-warning]"));
       expect(
         container.querySelector("[data-roster-alternatives]")?.getAttribute("data-slot-id"),
       ).toBe("writing");
