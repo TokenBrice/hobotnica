@@ -72,6 +72,13 @@ const GRID_CSS = NodeFS.readFileSync(
   "utf8",
 );
 
+/** Stroke colours of the lit segments on one dial track. */
+function litTrackStrokes(dial: Element, track: "primary" | "secondary"): ReadonlyArray<string> {
+  return Array.from(dial.querySelectorAll(`[data-track="${track}"] path`))
+    .filter((segment) => segment.getAttribute("stroke-opacity") === "1")
+    .map((segment) => segment.getAttribute("stroke") ?? "");
+}
+
 function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSettings {
   return {
     quotaFailoverMode: "cross-provider",
@@ -145,12 +152,15 @@ describe("NeuralGridView", () => {
     expect(dial.dataset.tone).toBe("warn");
     expect(dial.title).toBe("12% of 5h session quota remaining");
     const dialSvg = dial.querySelector("svg")!;
-    expect(dialSvg.getAttribute("aria-label")).toContain("5h used 88%");
-    expect(dialSvg.querySelector('[data-track="primary"]')).not.toBeNull();
+    // Remaining fuel, like the topbar and composer: 88% used reads as 12% left.
+    expect(dialSvg.getAttribute("aria-label")).toContain("5h left 12%");
+    expect(dialSvg.querySelector('[data-track="primary"]')?.getAttribute("data-lit")).toBe("3");
+    expect(litTrackStrokes(dialSvg, "primary")).toEqual(Array(3).fill("var(--status-needs-you)"));
     // A single reported window leaves the inner 7d track off.
     expect(dialSvg.querySelector('[data-track="secondary"]')).toBeNull();
-    expect(codexCard.textContent).toContain("88%");
-    expect(codexCard.textContent).toContain("5H USED");
+    expect(codexCard.textContent).toContain("12%");
+    expect(codexCard.textContent).not.toContain("88%");
+    expect(codexCard.textContent).toContain("5H LEFT");
     expect(codexCard.textContent).toContain("CLI OK");
     expect(codexCard.textContent).toContain("5h resets in 2h 10m");
     expect(codexCard.textContent).toContain("Primary");
@@ -475,9 +485,12 @@ describe("NeuralGridView", () => {
     expect(dial.title).toBe("5% of Weekly quota remaining");
     expect(dial.dataset.tone).toBe("fail");
     const label = dial.querySelector("svg")!.getAttribute("aria-label")!;
-    expect(label).toContain("5h used 40%");
-    expect(label).toContain("7d used 95%");
+    expect(label).toContain("5h left 60%");
+    expect(label).toContain("7d left 5%");
     expect(dial.querySelector('[data-track="secondary"]')).not.toBeNull();
+    // The tightest window tones both tracks, so the roomy 5h ring still reads critical.
+    expect(litTrackStrokes(dial, "primary")).toEqual(Array(14).fill("var(--status-failed)"));
+    expect(litTrackStrokes(dial, "secondary")).toEqual(["var(--status-failed)"]);
     expect(card("codex").textContent).toContain("5h resets in 2h 10m");
     expect(card("codex").textContent).toContain("7d resets in");
     expect(card("codex").querySelector("[data-model-refresh-error]")).toBeNull();
@@ -491,6 +504,38 @@ describe("NeuralGridView", () => {
     expect(container.querySelector('[aria-label="Provider neural mesh"]')?.textContent).toContain(
       "2 model refreshes failed",
     );
+  });
+
+  it("tones a behind-pace window amber in the dial, matching the topbar chip", () => {
+    // 73% used with 2h10m of the 5h window left is behind pace: the topbar shows 27% left in amber.
+    const claude = makeClaudeProvider({
+      usageLimits: {
+        checkedAt: T0,
+        windows: [
+          {
+            id: "5h",
+            kind: "session",
+            label: "5h session",
+            usedPercent: 73,
+            resetsAt: "2026-11-27T12:10:00.000Z",
+          },
+        ],
+      },
+    });
+    seedStore(makeSettings());
+    useCockpitStore.setState({ providers: [claude] });
+    render();
+
+    const dial = container.querySelector<HTMLElement>(
+      '[data-provider-card="claudeAgent"] .syn-mesh-dial',
+    )!;
+    expect(dial.title).toBe("27% of 5h session quota remaining");
+    expect(dial.dataset.tone).toBe("warn");
+    const svg = dial.querySelector("svg")!;
+    expect(svg.getAttribute("aria-label")).toContain("5h left 27%");
+    // Used-percent auto toning left 73% used cyan; the forwarded warning tone wins now.
+    expect(litTrackStrokes(svg, "primary")).toEqual(Array(6).fill("var(--status-needs-you)"));
+    expect(svg.textContent).toContain("27%");
   });
 
   it("lists repository rosters from hobotnica.json as read-only blueprints", () => {

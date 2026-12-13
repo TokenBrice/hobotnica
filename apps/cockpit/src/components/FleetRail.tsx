@@ -363,6 +363,10 @@ const FleetAgentRow = memo(function FleetAgentRow({
       agent={agent}
       isInspected={isInspected}
       rowAttributes={{ "data-fleet-agent-key": agent.key }}
+      status={status}
+      flatlined={waitState?.kind === "flatline"}
+      waitState={waitState}
+      hideTelemetry={true}
       footer={
         /* Tier 4: Live detail / Operator Needs You / Failure / Completed preview / Collisions */
         <>

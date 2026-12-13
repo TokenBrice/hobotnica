@@ -32,23 +32,29 @@ import {
   isEditableElement,
   newClientId,
 } from "../../state/cockpitHelpers.ts";
-import { useCockpitStore } from "../../state/cockpitStore.ts";
+import { useCockpitStore, type CockpitStoreState } from "../../state/cockpitStore.ts";
+import { getContextMenuState } from "../../state/contextMenu.ts";
 import type { NeuralTape } from "../../state/neuralTape.ts";
 import {
+  checkStalledSeatSteer,
   classifyApprovalStrike,
   countTriageCategories,
   deriveStalledSeats,
   deriveTriageBlastRadius,
+  fingerprintApprovalStrikes,
   formatFlatlineDuration,
   groupCommandApprovalBatches,
   isSyntheticRequestId,
   matchesTriageCategory,
   requiresBatchConfirm,
   TRIAGE_CATEGORIES,
+  trayCardKeyOfRow,
   type ApprovalStrikeBlock,
   type ApprovalStrikeCandidate,
   type ApprovalStrikeVerdict,
+  type CommandApprovalBatch,
   type StalledSeat,
+  type StalledSteerBlock,
   type TriageBlastScope,
   type TriageCategory,
 } from "../../state/triageBlastRadius.ts";
@@ -95,12 +101,21 @@ const BLAST_SCOPE_LABEL: Readonly<Record<TriageBlastScope, string>> = {
   "full-access": "FULL ACCESS BREACH",
 };
 
-const STRIKE_BLOCK_NOTICE: Readonly<Record<ApprovalStrikeBlock, string>> = {
+const STRIKE_BLOCK_NOTICE: Readonly<Record<ApprovalStrikeBlock | "deck_mismatch", string>> = {
   unverified: "Approval details are not loaded yet. Decide it in the deck below.",
   resolved: "That approval is already resolved.",
   escalated: "Escalated request (full access or push hook). Decide it in the deck below.",
   warned: "An option carries a warning. Decide it in the deck below.",
   no_accept: "This request has no single-turn approve option. Decide it in the deck below.",
+  deck_mismatch:
+    "A and D strike only while the deck below shows this exact request alone. Expand the deck or switch it to Single.",
+};
+
+const STEER_BLOCK_NOTICE: Readonly<Record<StalledSteerBlock, (title: string) => string>> = {
+  settled: (title) => `${title} already settled. Nothing to steer.`,
+  idle: (title) => `${title} has no live run to steer. Use Resume to start a new turn.`,
+  run_changed: (title) => `${title} moved to another run since it flatlined. Review it again.`,
+  waiting: (title) => `${title} is waiting on background work or another thread now.`,
 };
 
 /** Re-evaluates flatlines; the threshold is minutes, so a coarse tick is plenty. */
@@ -176,11 +191,75 @@ function scrollCardIntoView(list: HTMLOListElement | null, index: number): void 
     ?.scrollIntoView?.({ block: "nearest" });
 }
 
-function isInsideDialog(target: EventTarget | null): boolean {
+const TOPMOST_LAYER_SELECTOR = [
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '[aria-modal="true"]',
+  "[data-topmost-layer]",
+  '[aria-haspopup]:not([aria-haspopup="false"])[aria-expanded="true"]',
+].join(",");
+
+/**
+ * True while any dialog, menu, popover or overlay sits above the triage view. Store flags cover
+ * the app's modal layers; the DOM scan covers local popovers such as the Runtime status panel.
+ */
+function isTopmostLayerOpen(state: CockpitStoreState): boolean {
+  if (
+    state.attentionInboxOpen ||
+    state.commandPaletteOpen ||
+    state.settingsModalOpen ||
+    state.addProjectModalOpen ||
+    state.navOverlayOpen ||
+    state.saveRosterTarget !== null ||
+    getContextMenuState() !== null
+  ) {
+    return true;
+  }
+  const layers = globalThis.document?.querySelectorAll(TOPMOST_LAYER_SELECTOR) ?? [];
+  for (const layer of layers) {
+    if (layer.closest("[hidden],[inert]") === null) return true;
+  }
+  return false;
+}
+
+/** True when the deck shows exactly one Needs You card and it is the given request. */
+function deckShowsOnly(deck: HTMLElement | null, cardKey: string | null): boolean {
+  if (deck === null || cardKey === null) return false;
+  const cards = deck.querySelectorAll<HTMLElement>("[data-needs-you-card]");
+  const card = cards.length === 1 ? cards[0] : undefined;
   return (
-    target instanceof Element && target.closest('[role="dialog"],[aria-modal="true"]') !== null
+    card !== undefined &&
+    card.closest("[hidden]") === null &&
+    card.getAttribute("data-card-key") === cardKey
   );
 }
+
+/** Queue row an explicit Needs You focus request names, from the palette or another lens. */
+function findFocusedRow(
+  rows: ReadonlyArray<AttentionInboxRow>,
+  target: CockpitStoreState["focusNeedsYouTarget"],
+): AttentionInboxRow | null | undefined {
+  const wanted = target.pausedSubagentId ?? target.requestId;
+  if (!wanted) return undefined;
+  return (
+    rows.find(
+      (row) =>
+        row.action !== null &&
+        row.action.id === wanted &&
+        (target.pausedSubagentId === undefined || row.action.kind === "paused_task") &&
+        (target.sourceAction === undefined ||
+          (row.thread.id === target.sourceAction.threadId &&
+            row.action.kind === target.sourceAction.kind)),
+    ) ?? null
+  );
+}
+
+const RECOVERY_KEYS: Readonly<Record<string, "steer" | "stop" | "resume">> = {
+  s: "steer",
+  k: "stop",
+  r: "resume",
+};
 
 interface MetricCardProps {
   readonly tone: Tone;
@@ -225,11 +304,15 @@ interface StrikeTarget {
   readonly key: string;
   readonly threadId: string;
   readonly requestId: string;
+  readonly command: string | null;
 }
 
+/** A batch confirmation is bound to the exact approval set, filter and deck it was armed on. */
 interface ArmedStrike {
   readonly id: string;
-  readonly count: number;
+  readonly fingerprint: string;
+  readonly category: TriageCategory;
+  readonly destination: string | null;
 }
 
 export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) {
@@ -237,8 +320,11 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const telemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const neuralTapeBySeatKey = useCockpitStore((state) => state.neuralTapeBySeatKey);
   const projection = useCockpitStore((state) => state.activeThread.projection);
+  const activeThreadId = useCockpitStore((state) => state.activeThreadId);
+  const focusTarget = useCockpitStore((state) => state.focusNeedsYouTarget);
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const listRef = useRef<HTMLOListElement>(null);
+  const deckRef = useRef<HTMLDivElement>(null);
 
   const [nowMs, setNowMs] = useState(Date.now);
   useEffect(() => {
@@ -276,6 +362,25 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const [armed, setArmed] = useState<ArmedStrike | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
+  // Focus requests that were pending when Triage opened, or that arrive while it is open, pick
+  // their exact row instead of the oldest one.
+  const [seenFocusNonce, setSeenFocusNonce] = useState(
+    () => useCockpitStore.getState().consumedFocusNeedsYouNonce,
+  );
+  let focusJumped = false;
+  if (focusTarget.nonce > seenFocusNonce) {
+    setSeenFocusNonce(focusTarget.nonce);
+    const row = findFocusedRow(rows, focusTarget);
+    if (row === null) {
+      setNotice("The request you opened was already resolved.");
+    } else if (row !== undefined && row.key !== selection.key) {
+      const visible = matchesTriageCategory(row, category);
+      const queue = visible ? items.filter((item) => matchesItem(item, category)) : items;
+      if (!visible) setCategory("all");
+      setSelection({ key: row.key, index: queue.findIndex((item) => item.key === row.key) });
+      focusJumped = true;
+    }
+  }
   const filtered = useMemo(
     () => items.filter((item) => matchesItem(item, category)),
     [items, category],
@@ -293,6 +398,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                 threadId: row.thread.id,
                 requestId: row.action.id,
                 item: approvalItems.get(approvalKey(row.thread.id, row.action.id)) ?? null,
+                checkout: row.thread.worktreePath,
               },
             ]
           : [],
@@ -326,7 +432,9 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const selectedRow = selectedItem?.type === "inbox" ? selectedItem.row : null;
   const selectedSeat = selectedItem?.type === "stalled" ? selectedItem.seat : null;
   const selectedKey = selectedItem?.key ?? null;
+  // After a focus jump this render is replayed with the new selection, so it must not resync.
   if (
+    !focusJumped &&
     selectedItem !== null &&
     (selection.key !== selectedItem.key || selection.index !== selectedIndex)
   ) {
@@ -390,14 +498,27 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     const verdict = verdictByKey.get(key);
     const candidate = candidateByKey.get(key);
     if (!verdict?.safe || candidate === undefined) return null;
-    return { key, threadId: candidate.threadId, requestId: verdict.requestId };
+    return {
+      key,
+      threadId: candidate.threadId,
+      requestId: verdict.requestId,
+      command: verdict.command,
+    };
   };
+
+  const selectedCardKey = selectedRow === null ? null : trayCardKeyOfRow(selectedRow);
+  // One-key strikes act only on what the operator sees: the deck's single card, this request.
+  const deckShowsSelected = () => deckShowsOnly(deckRef.current, selectedCardKey);
 
   const approveSelected = () => {
     if (selectedRow?.action?.kind !== "approval") return;
     const verdict = verdictByKey.get(selectedRow.key);
     if (!verdict?.safe) {
       setNotice(STRIKE_BLOCK_NOTICE[verdict?.reason ?? "unverified"]);
+      return;
+    }
+    if (!deckShowsSelected()) {
+      setNotice(STRIKE_BLOCK_NOTICE.deck_mismatch);
       return;
     }
     const target = strikeTargetOf(selectedRow.key);
@@ -411,19 +532,64 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       setNotice(STRIKE_BLOCK_NOTICE.unverified);
       return;
     }
-    void respond([{ key: selectedRow.key, threadId: selectedRow.thread.id, requestId }], "decline");
+    if (!deckShowsSelected()) {
+      setNotice(STRIKE_BLOCK_NOTICE.deck_mismatch);
+      return;
+    }
+    void respond(
+      [{ key: selectedRow.key, threadId: selectedRow.thread.id, requestId, command: null }],
+      "decline",
+    );
   };
 
-  /** Approves a batch, asking for a second press when it is larger than the confirm threshold. */
+  const armFor = (id: string, targets: ReadonlyArray<StrikeTarget>): ArmedStrike => ({
+    id,
+    fingerprint: fingerprintApprovalStrikes(targets),
+    category,
+    destination: activeThreadId,
+  });
+  const isArmed = (id: string, targets: ReadonlyArray<StrikeTarget>) => {
+    if (armed?.id !== id) return false;
+    const current = armFor(id, targets);
+    return (
+      armed.fingerprint === current.fingerprint &&
+      armed.category === current.category &&
+      armed.destination === current.destination
+    );
+  };
+
+  /**
+   * Approves a batch, asking for a second press when it is larger than the confirm threshold. The
+   * second press fires only for the exact set that was armed, under the same filter and deck.
+   */
   const strikeBatch = (id: string, targets: ReadonlyArray<StrikeTarget>) => {
     if (targets.length === 0) return;
-    if (requiresBatchConfirm(targets.length)) {
-      if (armed?.id !== id || armed.count !== targets.length) {
-        setArmed({ id, count: targets.length });
-        return;
-      }
+    if (requiresBatchConfirm(targets.length) && !isArmed(id, targets)) {
+      setArmed(armFor(id, targets));
+      return;
     }
     void respond(targets, "accept");
+  };
+
+  /** Steps the queue to the row a tray card resolves, widening the filter when it hides it. */
+  const selectTrayCard = (cardKey: string) => {
+    const matches = (item: QueueItem) =>
+      item.type === "inbox" && trayCardKeyOfRow(item.row) === cardKey;
+    const index = filtered.findIndex(matches);
+    if (index >= 0) {
+      setNotice(null);
+      selectIndex(index);
+      return;
+    }
+    const allIndex = items.findIndex(matches);
+    if (allIndex < 0) {
+      setNotice("That card is not in the triage queue. Open it in Synapse to resolve it.");
+      return;
+    }
+    setNotice(null);
+    setCategory("all");
+    setSelection({ key: items[allIndex]!.key, index: allIndex });
+    scrollCardIntoView(listRef.current, allIndex);
   };
 
   const runRecovery = async (seat: StalledSeat, action: "steer" | "stop" | "resume") => {
@@ -431,6 +597,18 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     const state = useCockpitStore.getState();
     if (action !== "stop" && (seat.origin !== "app_owned" || seat.childThreadId === null)) {
       setNotice("Provider-native seats can only be stopped from the cockpit.");
+      return;
+    }
+    // Stale telemetry can outlive the child run: a steer must land on the same live run.
+    const steer =
+      action === "steer"
+        ? checkStalledSeatSteer(seat, {
+            telemetryByKey: state.subagentTelemetryByKey,
+            threadsById: state.shell.threadsById,
+          })
+        : null;
+    if (steer !== null && !steer.ok) {
+      setNotice(STEER_BLOCK_NOTICE[steer.reason](seat.title));
       return;
     }
     setRecoveryBusy(true);
@@ -445,7 +623,11 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
         setNotice(`Stop sent to ${seat.title}.`);
       } else {
         const childThreadId = seat.childThreadId!;
-        const activeRunId = state.shell.threadsById[childThreadId]?.activeRunId ?? null;
+        // Only an explicit Resume may start a new run; Steer targets the verified live run.
+        const activeRunId =
+          steer?.ok === true
+            ? steer.runId
+            : (state.shell.threadsById[childThreadId]?.activeRunId ?? null);
         await state.dispatchCommand(
           buildMessageDispatch(childThreadId, activeRunId, {
             text: action === "steer" ? STEER_STATUS_TEXT : RESUME_TEXT,
@@ -474,19 +656,12 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       event.ctrlKey ||
       event.metaKey ||
       isEditableElement(event.target) ||
-      isInsideDialog(event.target)
+      isTopmostLayerOpen(useCockpitStore.getState())
     ) {
       return;
     }
-    const state = useCockpitStore.getState();
-    if (
-      state.attentionInboxOpen ||
-      state.commandPaletteOpen ||
-      state.settingsModalOpen ||
-      state.addProjectModalOpen
-    ) {
-      return;
-    }
+    // Caps Lock reports `K` without Shift: letters compare lowercased and recovery needs Shift.
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     const strike: Readonly<Record<string, () => void>> = {
       a: approveSelected,
       d: denySelected,
@@ -494,27 +669,25 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
         if (selectedRow?.action?.kind === "approval") toggleChecked(selectedRow.key);
       },
     };
-    const recovery: Readonly<Record<string, "steer" | "stop" | "resume">> = {
-      S: "steer",
-      K: "stop",
-      R: "resume",
-    };
-    if (Object.hasOwn(strike, event.key)) {
-      if (selectedRow?.action?.kind !== "approval") return;
-      event.preventDefault();
-      strike[event.key]!();
-      return;
-    }
-    if (Object.hasOwn(recovery, event.key)) {
+    if (event.shiftKey && Object.hasOwn(RECOVERY_KEYS, key)) {
       if (selectedSeat === null) return;
       event.preventDefault();
-      void runRecovery(selectedSeat, recovery[event.key]!);
+      // A held key auto-repeats; mutating strikes fire once per physical press.
+      if (event.repeat) return;
+      void runRecovery(selectedSeat, RECOVERY_KEYS[key]!);
+      return;
+    }
+    if (!event.shiftKey && Object.hasOwn(strike, key)) {
+      if (selectedRow?.action?.kind !== "approval") return;
+      event.preventDefault();
+      if (event.repeat) return;
+      strike[key]!();
       return;
     }
     let next: number | null = null;
-    if (event.key === "j" || event.key === "ArrowDown") {
+    if ((key === "j" && !event.shiftKey) || key === "ArrowDown") {
       next = Math.min(selectedIndex + 1, filtered.length - 1);
-    } else if (event.key === "k" || event.key === "ArrowUp") {
+    } else if ((key === "k" && !event.shiftKey) || key === "ArrowUp") {
       next = Math.max(selectedIndex - 1, 0);
     } else if (/^[1-9]$/u.test(event.key)) {
       next = Number(event.key) - 1;
@@ -612,8 +785,28 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     return target === null ? [] : [target];
   });
   const heldCount = checked.length - checkedTargets.length;
-  const strikeLabel = (id: string, count: number) =>
-    armed?.id === id && armed.count === count ? `CONFIRM APPROVE ${count}` : `APPROVE ${count}`;
+  const batchTargets = (batch: CommandApprovalBatch): ReadonlyArray<StrikeTarget> =>
+    batch.strikes.map((strike) => ({
+      key: strike.key,
+      threadId: strike.threadId,
+      requestId: strike.requestId,
+      command: strike.command,
+    }));
+  const armedTargets =
+    armed === null
+      ? null
+      : armed.id === "selection"
+        ? checkedTargets
+        : (() => {
+            const batch = batches.find((candidate) => candidate.id === armed.id);
+            return batch?.kind === "identical" ? batchTargets(batch) : null;
+          })();
+  // Any change to the armed set, its eligibility, the filter or the deck disarms the confirmation.
+  if (armed !== null && (armedTargets === null || !isArmed(armed.id, armedTargets))) {
+    setArmed(null);
+  }
+  const strikeLabel = (id: string, targets: ReadonlyArray<StrikeTarget>) =>
+    isArmed(id, targets) ? `CONFIRM APPROVE ${targets.length}` : `APPROVE ${targets.length}`;
 
   const seatProject = (seat: StalledSeat) => {
     const owner = shell.threadsById[seat.owningThreadId];
@@ -650,31 +843,78 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
           {batches.length > 0 || checked.length > 0 ? (
             <section className="syn-triage-batches" aria-label="Batch strikes">
               {batches.map((batch) => {
-                const id = `batch:${batch.prefix}`;
-                const targets = batch.strikes.map((strike) => ({
-                  key: strike.key,
-                  threadId: strike.threadId,
-                  requestId: strike.requestId,
-                }));
+                if (batch.kind === "discovery") {
+                  return (
+                    <div
+                      key={batch.id}
+                      className="syn-triage-discovery"
+                      role="group"
+                      aria-label={`${batch.strikes.length} similar ${batch.prefix} commands to review`}
+                      data-discovery-prefix={batch.prefix}
+                    >
+                      <span className="syn-triage-batch-label" title={batch.prefix}>
+                        {batch.label}
+                      </span>
+                      <ul className="syn-triage-discovery-list">
+                        {batch.strikes.map((strike) => {
+                          const seat = shell.threadsById[strike.threadId]?.title ?? strike.threadId;
+                          const isChecked = checkedKeys.has(strike.key);
+                          return (
+                            <li
+                              key={strike.key}
+                              className="syn-triage-discovery-item"
+                              data-discovery-request={strike.requestId}
+                            >
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={isChecked}
+                                aria-label={`Select ${strike.command} from ${seat} for review`}
+                                className="syn-triage-check"
+                                onClick={() => toggleChecked(strike.key)}
+                              />
+                              <span className="syn-triage-discovery-body">
+                                <code className="syn-triage-cmd">{strike.command}</code>
+                                <span className="syn-triage-discovery-meta">
+                                  {`${seat} · ${strike.checkout ?? "main checkout"}`}
+                                </span>
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <p className="syn-triage-discovery-hint">
+                        Commands differ. Review each, select it, then approve the selection.
+                      </p>
+                    </div>
+                  );
+                }
+                const targets = batchTargets(batch);
+                const command = batch.strikes[0]!.command;
                 return (
                   <div
-                    key={batch.prefix}
+                    key={batch.id}
                     className="syn-triage-batch"
+                    data-batch-command={command}
                     data-batch-prefix={batch.prefix}
                   >
-                    <span className="syn-triage-batch-label" title={batch.prefix}>
-                      {batch.label}
+                    <span className="syn-triage-discovery-body">
+                      <span className="syn-triage-batch-label">{batch.label}</span>
+                      <code className="syn-triage-cmd">{command}</code>
+                      <span className="syn-triage-discovery-meta">
+                        {batch.strikes[0]!.checkout ?? "main checkout"}
+                      </span>
                     </span>
                     <button
                       type="button"
                       className="hud-strike-btn"
                       data-size="sm"
-                      data-variant={armed?.id === id ? "session" : "approve"}
-                      data-batch-strike={batch.prefix}
-                      aria-label={`${strikeLabel(id, targets.length)}: ${batch.prefix} commands`}
-                      onClick={() => strikeBatch(id, targets)}
+                      data-variant={isArmed(batch.id, targets) ? "session" : "approve"}
+                      data-batch-strike={command}
+                      aria-label={`${strikeLabel(batch.id, targets)}: ${command}`}
+                      onClick={() => strikeBatch(batch.id, targets)}
                     >
-                      {strikeLabel(id, targets.length)}
+                      {strikeLabel(batch.id, targets)}
                     </button>
                   </div>
                 );
@@ -691,11 +931,11 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                         type="button"
                         className="hud-strike-btn"
                         data-size="sm"
-                        data-variant={armed?.id === "selection" ? "session" : "approve"}
-                        aria-label={`${strikeLabel("selection", checkedTargets.length)}: selected approvals`}
+                        data-variant={isArmed("selection", checkedTargets) ? "session" : "approve"}
+                        aria-label={`${strikeLabel("selection", checkedTargets)}: selected approvals`}
                         onClick={() => strikeBatch("selection", checkedTargets)}
                       >
-                        {strikeLabel("selection", checkedTargets.length)}
+                        {strikeLabel("selection", checkedTargets)}
                       </button>
                     ) : null}
                     <button
@@ -710,6 +950,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                             key: candidate.key,
                             threadId: candidate.threadId,
                             requestId: candidate.requestId,
+                            command: null,
                           })),
                           "decline",
                         )
@@ -902,7 +1143,12 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                 </div>
               ) : null}
 
-              <div className="syn-triage-deck" role="group" aria-label="Resolution deck">
+              <div
+                ref={deckRef}
+                className="syn-triage-deck"
+                role="group"
+                aria-label="Resolution deck"
+              >
                 <span className="syn-triage-heading">Live resolution deck</span>
                 {hydrated ? (
                   <PanelErrorBoundary
@@ -911,7 +1157,11 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                     inline={true}
                   >
                     <Suspense fallback={<DeckPlaceholder />}>
-                      <NeedsYouTray threadId={selectedRow.destination} />
+                      <NeedsYouTray
+                        threadId={selectedRow.destination}
+                        activeRequestKey={selectedCardKey}
+                        onActiveRequestChange={selectTrayCard}
+                      />
                     </Suspense>
                   </PanelErrorBoundary>
                 ) : (

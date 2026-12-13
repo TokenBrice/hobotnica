@@ -683,6 +683,7 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
       inspectSubagent: vi.fn(),
       setActiveLens: vi.fn(),
       jumpToAttention: vi.fn(),
+      requestFocusNeedsYou: vi.fn(),
       setCommandPaletteOpen: vi.fn(),
       setSelectedWaveIdForThread: vi.fn(),
       updateThreadDraft: vi.fn(),
@@ -891,6 +892,17 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(rows.every((row) => row.className.includes("ghost-cmd-hazard"))).toBe(true);
     const approveButtons = container.querySelectorAll('button[aria-label^="Approve "]');
     expect(approveButtons).toHaveLength(1);
+    // Inline actions are siblings of the option, never interactive descendants of it.
+    expect(
+      container.querySelectorAll('[role="option"] button, [role="option"] [role="button"]'),
+    ).toHaveLength(0);
+    expect(approveButtons[0]!.closest('[role="option"]')).toBeNull();
+    expect(approveButtons[0]!.closest('[role="listbox"]')).not.toBeNull();
+    expect(approveButtons[0]!.textContent).toContain("[ Alt+A ]");
+    expect(container.querySelector('button[aria-label^="Deny "]')?.textContent).toContain(
+      "[ Alt+D ]",
+    );
+    expect(rows[0]?.getAttribute("aria-keyshortcuts")).toBe("Alt+A Alt+D");
     expect(rows[1]?.textContent).toContain("TRIAGE");
     expect(rows.find((row) => row.textContent?.includes("Needs API token"))?.dataset.tone).toBe(
       "critical",
@@ -913,8 +925,28 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     type("!ap token");
     expect(options()).toHaveLength(1);
     press("Enter");
+    // Triage must open on this exact secret, not the oldest item in the queue.
     expect(spies.setActiveLens).toHaveBeenCalledWith("triage");
+    expect(spies.selectThread).toHaveBeenCalledWith("thread-secret", { keepLens: true });
+    expect(spies.requestFocusNeedsYou).toHaveBeenCalledWith({
+      requestId: "sec-1",
+      childKey: null,
+      sourceAction: { threadId: "thread-secret", kind: "secret" },
+    });
+    const [lensOrder] = spies.setActiveLens.mock.invocationCallOrder;
+    const [selectOrder] = spies.selectThread.mock.invocationCallOrder;
+    const [focusOrder] = spies.requestFocusNeedsYou.mock.invocationCallOrder;
+    expect(lensOrder).toBeLessThan(selectOrder!);
+    expect(selectOrder).toBeLessThan(focusOrder!);
     expect(spies.jumpToAttention).not.toHaveBeenCalled();
+
+    // A non-inline approval on another thread hands off the same way.
+    type("!ap other");
+    press("Enter");
+    expect(spies.selectThread).toHaveBeenLastCalledWith("thread-other", { keepLens: true });
+    expect(spies.requestFocusNeedsYou).toHaveBeenLastCalledWith(
+      expect.objectContaining({ requestId: "req-2" }),
+    );
 
     // A warned option never gets inline controls.
     act(() => {
@@ -1038,7 +1070,312 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(spies.inspectSubagent).toHaveBeenCalledWith(expect.objectContaining({ key: "b" }));
   });
 
-  it(">stop wave and >draft review act on the active thread's waves, and # jumps to a wave", () => {
+  it("@ shares Triage's wait verdict: thread waits and background tasks never read as FLATLINE", () => {
+    operatorSpies();
+    const quietSince = NOW_MS - 5 * 60_000;
+    seed({
+      threads: [
+        makeThreadShell(THREAD_ID, { title: "Ops mission" }),
+        makeThreadShell("child-wait", { blockedOnThreadWait: true }),
+        makeThreadShell("child-bg", {
+          pendingBackgroundTasks: [
+            { taskId: "bg-1" } as unknown as NonNullable<
+              WireOrchestrationV2ThreadShell["pendingBackgroundTasks"]
+            >[number],
+          ],
+        }),
+      ],
+      telemetry: [
+        seat("wait", {
+          title: "Waiter",
+          childThreadId: "child-wait",
+          lastTurnActivityAtMs: quietSince,
+        }),
+        seat("bg", {
+          title: "Backgrounder",
+          childThreadId: "child-bg",
+          lastTurnActivityAtMs: quietSince,
+        }),
+        // Two quiet minutes is under the shared 180s threshold.
+        seat("short", { title: "Short pause", lastTurnActivityAtMs: NOW_MS - 120_000 }),
+        seat("hung", { title: "Hung seat", lastTurnActivityAtMs: quietSince }),
+      ],
+    });
+    mount();
+
+    type("@");
+    const rowText = (title: string) =>
+      options().find((row) => row.textContent?.includes(title))?.textContent ?? "";
+    expect(rowText("Waiter")).toContain("THREAD WAIT");
+    expect(rowText("Waiter")).not.toContain("FLATLINE");
+    expect(rowText("Backgrounder")).toContain("1 BG TASK");
+    expect(rowText("Backgrounder")).not.toContain("FLATLINE");
+    expect(rowText("Short pause")).not.toContain("FLATLINE");
+    expect(rowText("Hung seat")).toContain("FLATLINE 5m");
+    expect(container.querySelectorAll('svg[data-stalled="true"]')).toHaveLength(1);
+  });
+
+  it("ages flatline stamps on a coarse clock that runs only while the palette is open", () => {
+    vi.useFakeTimers({ now: NOW_MS });
+    operatorSpies();
+    seed({
+      telemetry: [
+        seat("edge", { title: "Edge seat", lastTurnActivityAtMs: NOW_MS - 170_000 }),
+        seat("late", { title: "Late seat", lastTurnActivityAtMs: NOW_MS - 100_000 }),
+      ],
+    });
+    mount();
+    const rowText = (title: string) =>
+      options().find((row) => row.textContent?.includes(title))?.textContent ?? "";
+
+    type("@");
+    expect(rowText("Edge seat")).not.toContain("FLATLINE");
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(rowText("Edge seat")).toContain("FLATLINE 3m");
+    expect(rowText("Late seat")).not.toContain("FLATLINE");
+
+    // Closed: the clock stops, so the late seat's stamp does not age.
+    act(() => useCockpitStore.setState({ commandPaletteOpen: false }));
+    act(() => {
+      vi.advanceTimersByTime(120_000);
+    });
+    expect(rowText("Late seat")).not.toContain("FLATLINE");
+
+    act(() => useCockpitStore.setState({ commandPaletteOpen: true }));
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(rowText("Late seat")).toContain("FLATLINE 4m");
+  });
+
+  it("/ keeps write evidence across later reads so two live editors in one checkout still collide", () => {
+    const spies = operatorSpies();
+    seed({
+      telemetry: [
+        seat("a", {
+          cwd: "/repo",
+          workingSet: [
+            { path: "src/auth.ts", op: "edit", at: T0_MS + 1, source: "push" },
+            { path: "src/auth.ts", op: "read", at: T0_MS + 5, source: "push" },
+          ],
+        }),
+        seat("b", {
+          cwd: "/repo",
+          workingSet: [
+            { path: "src/auth.ts", op: "write", at: T0_MS + 2, source: "push" },
+            { path: "src/auth.ts", op: "read", at: T0_MS + 6, source: "push" },
+          ],
+        }),
+        seat("c", {
+          cwd: "/elsewhere",
+          workingSet: [
+            { path: "src/other.ts", op: "edit", at: T0_MS + 1, source: "push" },
+            { path: "src/other.ts", op: "read", at: T0_MS + 3, source: "push" },
+          ],
+        }),
+        seat("d", {
+          cwd: "/repo",
+          workingSet: [{ path: "src/other.ts", op: "edit", at: T0_MS + 2, source: "push" }],
+        }),
+        seat("r", {
+          cwd: "/repo",
+          workingSet: [{ path: "src/auth.ts", op: "read", at: T0_MS + 9, source: "push" }],
+        }),
+      ],
+    });
+    mount();
+
+    type("/auth");
+    const auth = options()[0]!;
+    expect(auth.textContent).toContain("COLLISION");
+    // The display op is still the latest touch.
+    expect(auth.textContent).toContain("READ");
+    press("Enter");
+    // The latest toucher only read; the jump goes to a live writer.
+    expect(spies.inspectSubagent).toHaveBeenCalledWith(expect.objectContaining({ key: "b" }));
+
+    // Writers in different checkouts do not collide.
+    type("/other");
+    expect(options()[0]?.textContent).not.toContain("COLLISION");
+  });
+
+  it("!ap answers the highlighted inline approval with Alt+A and Alt+D, ignoring repeats and compositions", async () => {
+    const spies = operatorSpies();
+    const request: WireOrchestrationV2RuntimeRequest = {
+      kind: "command",
+      id: "req-1",
+      createdAt: FIXTURE_T0,
+      status: "pending",
+      nodeId: "node-1",
+      providerTurnId: null,
+      nativeRequestRef: null,
+      responseCapability: { type: "live", providerSessionId: "session-1" },
+      resolvedAt: null,
+    };
+    const item: WireOrchestrationV2ApprovalRequestTurnItem = {
+      type: "approval_request",
+      id: "item-1",
+      runId: null,
+      status: "waiting",
+      startedAt: FIXTURE_T0,
+      updatedAt: FIXTURE_T0,
+      threadId: THREAD_ID,
+      title: "Run npm test",
+      requestId: "req-1",
+      nodeId: "node-1",
+      providerTurnId: null,
+      providerThreadId: null,
+      completedAt: null,
+      ordinal: 1,
+      nativeItemRef: null,
+      parentItemId: null,
+      requestKind: "command",
+      options: [
+        { decision: "accept", label: "Approve" },
+        { decision: "decline", label: "Deny" },
+      ],
+    };
+    seed({
+      threads: [
+        makeThreadShell(THREAD_ID, {
+          title: "Ops mission",
+          pendingRuntimeRequest: { kind: "command", id: "req-1", createdAt: FIXTURE_T0 },
+        }),
+        makeThreadShell("thread-other", {
+          title: "Other mission",
+          pendingRuntimeRequest: { kind: "command", id: "req-2", createdAt: T1 },
+        }),
+      ],
+      projection: makeProjection(THREAD_ID, { runtimeRequests: [request], turnItems: [item] }),
+    });
+    mount();
+
+    type("!ap");
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(container.textContent).toContain("Approve / Deny");
+
+    press("a", { altKey: true, isComposing: true });
+    press("a", { altKey: true, repeat: true });
+    expect(spies.dispatchCommand).not.toHaveBeenCalled();
+
+    press("a", { altKey: true });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(1);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "runtime-request.respond",
+        threadId: THREAD_ID,
+        requestId: "req-1",
+        decision: "accept",
+      }),
+    );
+
+    press("D", { altKey: true });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(2);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ requestId: "req-1", decision: "decline" }),
+    );
+    expect(spies.setCommandPaletteOpen).not.toHaveBeenCalled();
+
+    // A Triage-only row has no inline answer, so Alt+A does nothing there.
+    press("ArrowDown");
+    press("a", { altKey: true });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(2);
+  });
+
+  it(">roster keeps the palette, prompt, and an inline error when the launch is rejected", async () => {
+    const spies = operatorSpies();
+    let rejectLaunch: (error: Error) => void = () => undefined;
+    spies.launchThread.mockImplementationOnce(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          rejectLaunch = reject;
+        }),
+    );
+    seed({
+      settings: {
+        defaultRuntimeMode: "auto",
+        teamRosters: [
+          { id: "review-squad", name: "Review Squad", keywords: ["review"], seats: [{ id: "s1" }] },
+        ],
+      } as unknown as WireServerSettings,
+    });
+    mount();
+
+    const prompt = ">roster review: fix the auth flow";
+    type(prompt);
+    press("Enter");
+    await flush();
+    expect(spies.launchThread).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      "Launching Review Squad mission",
+    );
+    // A second Enter while the launch is in flight does not dispatch again.
+    press("Enter");
+    await flush();
+    expect(spies.launchThread).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rejectLaunch(new Error("A thread launch is already in progress."));
+      for (let tick = 0; tick < 6; tick += 1) await Promise.resolve();
+    });
+    expect(spies.setCommandPaletteOpen).not.toHaveBeenCalled();
+    expect(input().value).toBe(prompt);
+    const alert = Array.from(container.querySelectorAll('[role="alert"]')).find((el) =>
+      el.textContent?.includes("Review Squad"),
+    );
+    expect(alert?.textContent).toContain("A thread launch is already in progress.");
+
+    // Retrying with the preserved prompt launches and only then closes the palette.
+    press("Enter");
+    await flush();
+    expect(spies.launchThread).toHaveBeenCalledTimes(2);
+    expect(spies.setCommandPaletteOpen).toHaveBeenCalledWith(false);
+  });
+
+  it(">stop wave arms an inline confirmation, Escape cancels it first, and only confirming stops", () => {
+    const spies = operatorSpies();
+    seed({
+      telemetry: [seat("a", { title: "Seat A" }), seat("b", { title: "Seat B" })],
+      projection: makeProjection(THREAD_ID),
+    });
+    mount();
+    const confirmStrip = () =>
+      Array.from(container.querySelectorAll('[role="alert"]')).find((el) =>
+        el.textContent?.includes("will be interrupted"),
+      );
+
+    type(">stop wave");
+    const stop = options().find((row) => row.textContent?.includes("Stop wave"));
+    expect(stop).toBeDefined();
+    act(() => stop!.click());
+    expect(spies.stopSubagentWave).not.toHaveBeenCalled();
+    expect(spies.setCommandPaletteOpen).not.toHaveBeenCalled();
+    expect(confirmStrip()?.textContent).toContain("2 live seats will be interrupted");
+    expect(stop!.textContent).toContain("CONFIRM");
+
+    // Escape drops the confirmation and leaves the palette open.
+    press("Escape");
+    expect(confirmStrip()).toBeUndefined();
+    expect(spies.setCommandPaletteOpen).not.toHaveBeenCalled();
+    expect(spies.stopSubagentWave).not.toHaveBeenCalled();
+
+    press("Enter");
+    expect(confirmStrip()).toBeDefined();
+    expect(spies.stopSubagentWave).not.toHaveBeenCalled();
+    press("Enter");
+    expect(spies.stopSubagentWave).toHaveBeenCalledWith(
+      THREAD_ID,
+      expect.arrayContaining(["sub-a", "sub-b"]),
+    );
+    expect(spies.setCommandPaletteOpen).toHaveBeenCalledWith(false);
+  });
+
+  it("never stops a live wave on > then Enter, and re-arms when the affected seat count drifts", () => {
     const spies = operatorSpies();
     seed({
       telemetry: [seat("a", { title: "Seat A" }), seat("b", { title: "Seat B" })],
@@ -1046,23 +1383,39 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     });
     mount();
 
-    type(">stop wave");
-    const stop = options().find((row) => row.textContent?.includes("Stop wave"));
-    expect(stop).toBeDefined();
-    act(() => stop!.click());
-    expect(spies.stopSubagentWave).toHaveBeenCalledWith(
-      THREAD_ID,
-      expect.arrayContaining(["sub-a", "sub-b"]),
-    );
-
-    type(">draft review");
-    const review = options().find((row) => row.textContent?.includes("Draft review"));
-    act(() => review!.click());
+    type(">");
+    const kinds = options().map((row) => row.textContent ?? "");
+    const firstStop = kinds.findIndex((text) => text.includes("Stop wave"));
+    expect(firstStop).toBeGreaterThan(0);
+    expect(kinds[0]).toContain("Draft review");
+    expect(input().getAttribute("aria-activedescendant")).toBe(options()[0]?.id);
+    press("Enter");
+    expect(spies.stopSubagentWave).not.toHaveBeenCalled();
     expect(spies.updateThreadDraft).toHaveBeenCalledWith(THREAD_ID, expect.any(Function));
     const updater = spies.updateThreadDraft.mock.lastCall?.[1] as (draft: {
       readonly text: string;
     }) => { readonly text: string };
     expect(updater({ text: "" }).text).toMatch(/^Review wave /u);
+
+    type(">stop");
+    press("Enter");
+    expect(spies.stopSubagentWave).not.toHaveBeenCalled();
+
+    // Seat B finishes while armed: the binding (thread, wave, 2 seats) no longer holds.
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          a: seat("a", { title: "Seat A" }),
+          b: seat("b", { title: "Seat B", phase: "completed", completedAtMs: NOW_MS - 1_000 }),
+        },
+      });
+    });
+    press("Enter");
+    expect(spies.stopSubagentWave).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("1 live seat will be interrupted");
+    press("Enter");
+    expect(spies.stopSubagentWave).toHaveBeenCalledTimes(1);
+    expect(spies.stopSubagentWave).toHaveBeenCalledWith(THREAD_ID, ["sub-a"]);
 
     type("#wave");
     expect(options()).toHaveLength(1);
@@ -1070,17 +1423,36 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(spies.setSelectedWaveIdForThread).toHaveBeenCalledWith(THREAD_ID, "run-1:wave-0");
   });
 
-  it("navigates with J/K only while the input is empty and fills verbs from the hint bar", () => {
+  it("types j and k into the search input instead of navigating, and ignores keys mid-composition", () => {
     operatorSpies();
     seed();
     mount();
 
     const first = input().getAttribute("aria-activedescendant");
-    press("j");
-    const second = input().getAttribute("aria-activedescendant");
-    expect(second).not.toBe(first);
-    press("k");
+    for (const key of ["j", "k"]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      act(() => {
+        input().dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+      expect(input().getAttribute("aria-activedescendant")).toBe(first);
+    }
+    type("j");
+    expect(input().value).toBe("j");
+    type("");
+    type("k");
+    expect(input().value).toBe("k");
+    type("");
+
+    // An IME composition owns arrows, Enter, and Escape until it commits.
+    press("ArrowDown", { isComposing: true });
     expect(input().getAttribute("aria-activedescendant")).toBe(first);
+    const setOpen = vi.fn();
+    act(() => useCockpitStore.setState({ setCommandPaletteOpen: setOpen }));
+    press("Escape", { isComposing: true });
+    expect(setOpen).not.toHaveBeenCalled();
+    press("ArrowDown");
+    expect(input().getAttribute("aria-activedescendant")).not.toBe(first);
 
     expect(container.textContent).toContain("GHOST//CMD");
     act(() => {
@@ -1090,13 +1462,5 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(container.querySelector('[role="dialog"]')?.getAttribute("data-palette-mode")).toBe(
       "seats",
     );
-
-    // Once text is typed, j and k are ordinary characters again.
-    type("kill");
-    const typed = new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true });
-    act(() => {
-      input().dispatchEvent(typed);
-    });
-    expect(typed.defaultPrevented).toBe(false);
   });
 });

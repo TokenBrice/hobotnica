@@ -9,6 +9,7 @@ import {
   resolveProviderIdentityMeta,
 } from "../state/providerOptions.ts";
 import { deriveAgentPortraitMood, type AgentStatusDescription } from "../state/subagentFormat.ts";
+import type { SeatWaitState } from "../state/triageBlastRadius.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import { AgentPortrait } from "./AgentPortrait.tsx";
@@ -152,6 +153,8 @@ export function AgentRow({
   rowAttributes,
   status,
   flatlined = false,
+  waitState = null,
+  hideTelemetry = false,
   laserStart,
   children,
   footer,
@@ -163,6 +166,10 @@ export function AgentRow({
   /** Tints the bottom laser; rows without it fall back to the agent's active flag. */
   readonly status?: AgentStatusDescription | undefined;
   readonly flatlined?: boolean | undefined;
+  /** Why an active seat is quiet; a flatline turns the laser to its failure tone. */
+  readonly waitState?: SeatWaitState | null | undefined;
+  /** Hosts that draw their own seat telemetry (the fleet rail) skip the row's tape and diff bar. */
+  readonly hideTelemetry?: boolean | undefined;
   /** CSS offset where an active seat's elapsed laser starts, such as its wave-relative start. */
   readonly laserStart?: string | undefined;
   /** Header rows rendered above the plan progress. */
@@ -177,6 +184,7 @@ export function AgentRow({
     agent.workspace?.status === "ready" ? parseWorkspaceDiffStat(agent.workspace.diffStat) : null;
   const plan = agent.planProgress;
   const active = status?.isActive ?? agent.isActive;
+  const stalled = flatlined || waitState?.kind === "flatline";
   const laser =
     plan && plan.total > 0
       ? {
@@ -206,12 +214,12 @@ export function AgentRow({
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         {children}
-        {tape.length > 0 || diffStat !== null ? (
+        {!hideTelemetry && (tape.length > 0 || diffStat !== null) ? (
           <div className="hud-agent-telemetry pl-8" data-agent-telemetry="">
             {tape.length > 0 ? (
               <NeuralTapeSpark
                 samples={tape}
-                stalled={flatlined}
+                stalled={stalled}
                 ariaLabel={`${agent.title} activity`}
               />
             ) : null}
@@ -232,7 +240,8 @@ export function AgentRow({
           aria-hidden="true"
           data-agent-laser={laser.mode}
           data-laser={laser.mode}
-          data-tone={resolveLaserTone(agent, status, flatlined)}
+          data-laser-wait={waitState?.kind}
+          data-tone={resolveLaserTone(agent, status, stalled)}
           className="hud-laser-track hud-agent-laser"
         >
           <span

@@ -1318,4 +1318,22 @@ describe("FleetRail laser bars and seat signals", () => {
     expect(signal?.querySelector('svg[aria-label="Seat seat-fresh activity tape"]')).not.toBeNull();
     expect(row("seat-flat")?.querySelector('[data-slot="diff-tape"]')).toBeNull();
   });
+
+  it("draws each seat's neural tape and diff tape once and tints the laser by wait state", () => {
+    renderFleet();
+    const fresh = row("seat-fresh");
+    // The rail's signal strip owns seat telemetry; the shared row chrome must not repeat it.
+    expect(fresh?.querySelector("[data-agent-telemetry]")).toBeNull();
+    expect(fresh?.querySelectorAll('[data-slot="diff-tape"]')).toHaveLength(1);
+    expect(fresh?.querySelectorAll('svg[aria-label^="Seat seat-fresh activity"]')).toHaveLength(1);
+
+    const laser = (key: string) => row(key)?.querySelector("[data-agent-laser]");
+    expect(laser("seat-flat")?.getAttribute("data-laser-wait")).toBe("flatline");
+    expect(laser("seat-flat")?.getAttribute("data-tone")).toBe("fail");
+    expect(laser("seat-bg")?.getAttribute("data-laser-wait")).toBe("background");
+    expect(laser("seat-bg")?.getAttribute("data-tone")).toBe("default");
+    expect(laser("seat-wait")?.getAttribute("data-laser-wait")).toBe("thread_wait");
+    expect(laser("seat-wait")?.getAttribute("data-tone")).toBe("default");
+    expect(laser("seat-fresh")?.hasAttribute("data-laser-wait")).toBe(false);
+  });
 });

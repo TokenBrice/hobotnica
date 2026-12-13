@@ -70,12 +70,17 @@ import {
 import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { pickDefaultModelSelection } from "../state/modelSelection.ts";
-import { computeSeatFlatlineMs, type NeuralTape } from "../state/neuralTape.ts";
+import type { NeuralTape } from "../state/neuralTape.ts";
 import { resolveEffectiveDefaultRuntimeMode } from "../state/providerOptions.ts";
 import { isListedOrchestratorThread, isThreadSettled } from "../state/shellReducer.ts";
 import { NEW_THREAD_DRAFT_KEY } from "../state/store/pendingLaunch.ts";
 import type { InspectedChildTarget } from "../state/store/types.ts";
 import { rosterSeatCount } from "../state/teamRosters.ts";
+import {
+  formatSeatWaitState,
+  resolveSeatWaitState,
+  type SeatWaitState,
+} from "../state/triageBlastRadius.ts";
 import {
   selectContextWindowUsage,
   selectVisibleStickyTodoPlan,
@@ -100,7 +105,7 @@ const FUZZY_SEAT_LIMIT = 6;
 const SEAT_RESULT_LIMIT = 40;
 const FILE_RESULT_LIMIT = 60;
 const RECENT_SEAT_WINDOW_MS = 30 * 60_000;
-const SEAT_FLATLINE_MS = 90_000;
+const SEAT_CLOCK_TICK_MS = 15_000;
 const EMPTY_SUBAGENTS: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 const EMPTY_PINNED_KEYS: ReadonlyArray<string> = [];
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
@@ -138,6 +143,14 @@ interface ParsedPaletteQuery {
   readonly rosterOnly: boolean;
 }
 
+/** What a destructive wave stop was armed against; any drift re-arms instead of stopping. */
+interface StopWaveBinding {
+  readonly threadId: string;
+  readonly waveId: string;
+  readonly seatCount: number;
+  readonly label: string;
+}
+
 interface QuickActionEntry {
   readonly kind: "action";
   readonly id: string;
@@ -147,8 +160,13 @@ interface QuickActionEntry {
   readonly disabled?: boolean;
   readonly disabledReason?: string;
   readonly icon: ReactNode;
+  readonly confirm?: StopWaveBinding;
   readonly run: () => void;
 }
+
+type RosterLaunchState =
+  | { readonly status: "launching"; readonly rosterName: string }
+  | { readonly status: "failed"; readonly message: string };
 
 interface ThreadResultEntry {
   readonly kind: "thread";
@@ -342,13 +360,46 @@ function isSeatLive(seat: WireSubagentTelemetryEntry): boolean {
   return seat.completedAtMs === null && !TERMINAL_SEAT_PHASES.has(seat.phase);
 }
 
-function isSeatFlatlined(seat: WireSubagentTelemetryEntry, nowMs: number): boolean {
-  if (!isSeatLive(seat) || seat.workState === "paused") return false;
-  const quietMs = computeSeatFlatlineMs(seat.lastTurnActivityAtMs, nowMs);
-  return quietMs !== null && quietMs >= SEAT_FLATLINE_MS;
+/** Same wait/flatline verdict as Fleet and Triage: the child shell explains a quiet seat. */
+function resolvePaletteSeatWait(
+  seat: WireSubagentTelemetryEntry,
+  threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
+  nowMs: number,
+): SeatWaitState | null {
+  const child = seat.childThreadId === null ? undefined : threadsById[seat.childThreadId];
+  const running =
+    isSeatLive(seat) &&
+    seat.workState !== "paused" &&
+    seat.phase !== "awaiting_approval" &&
+    seat.pendingActions.length === 0;
+  return resolveSeatWaitState(
+    {
+      lastTurnActivityAtMs: seat.lastTurnActivityAtMs,
+      pendingBackgroundTasks: child?.pendingBackgroundTasks?.length ?? 0,
+      blockedOnThreadWait: child?.blockedOnThreadWait === true,
+    },
+    running,
+    nowMs,
+  );
 }
 
-function describeSeatStamp(seat: WireSubagentTelemetryEntry, flatline: boolean): SeatStamp {
+function sameStopBinding(
+  left: StopWaveBinding | null | undefined,
+  right: StopWaveBinding | null | undefined,
+): boolean {
+  return (
+    left != null &&
+    right != null &&
+    left.threadId === right.threadId &&
+    left.waveId === right.waveId &&
+    left.seatCount === right.seatCount
+  );
+}
+
+function describeSeatStamp(
+  seat: WireSubagentTelemetryEntry,
+  wait: SeatWaitState | null,
+): SeatStamp {
   if (seat.workState === "paused") return { label: "PAUSED", tone: "warn" };
   if (seat.phase === "failed") return { label: "FAILED", tone: "critical" };
   if (seat.phase === "interrupted") return { label: "STOPPED", tone: "muted" };
@@ -358,7 +409,12 @@ function describeSeatStamp(seat: WireSubagentTelemetryEntry, flatline: boolean):
   if (seat.phase === "awaiting_approval" || seat.pendingActions.length > 0) {
     return { label: "GATE", tone: "warn" };
   }
-  if (flatline) return { label: "FLATLINE", tone: "critical" };
+  if (wait !== null) {
+    return {
+      label: formatSeatWaitState(wait),
+      tone: wait.kind === "flatline" ? "critical" : "cyan",
+    };
+  }
   if (seat.phase === "tool_running") {
     return {
       label: seat.activeToolName ? `TOOL_RUN · ${seat.activeToolName}` : "TOOL_RUN",
@@ -492,14 +548,19 @@ async function resolveLaunchWorkspaceStrategy(
   return { type: "worktree", baseRef: baseRef || "main", startFromOrigin };
 }
 
-/** Launches a roster mission like the Constellation launcher; falls back to a prefilled draft. */
+/**
+ * Launches a roster mission like the Constellation launcher; falls back to a prefilled draft.
+ * The palette closes only once the launch is accepted, so a rejected launch keeps the prompt.
+ */
 async function dispatchRosterMission(
   projectId: string | null,
   message: string,
   onStartDraft: (projectId?: string | null) => void,
+  close: () => void,
 ): Promise<void> {
   const store = useCockpitStore.getState();
   const continueInDraft = () => {
+    close();
     store.updateThreadDraft(NEW_THREAD_DRAFT_KEY, (current) => ({
       ...current,
       text: appendDraftText(current.text, message),
@@ -545,6 +606,7 @@ async function dispatchRosterMission(
     workspaceStrategy,
     initialMessage: { text: message, attachments: [] },
   });
+  close();
 }
 
 function isEntryDisabled(entry: PaletteEntry): boolean {
@@ -618,10 +680,13 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
       : (state.shell.projectsById[rosterProjectId]?.repoTeamRosters ?? EMPTY_ROSTERS),
   );
 
+  const paletteOpen = useCockpitStore((state) => state.commandPaletteOpen);
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [nowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(Date.now);
   const [respondingKeys, setRespondingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [armedStop, setArmedStop] = useState<StopWaveBinding | null>(null);
+  const [rosterLaunch, setRosterLaunch] = useState<RosterLaunchState | null>(null);
   const parsed = useMemo(() => parsePaletteQuery(query), [query]);
   const mode = parsed.mode;
   const {
@@ -636,6 +701,13 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useRestoreFocus(true, inputRef);
+
+  // One coarse clock while open, so flatline stamps age without per-frame renders.
+  useEffect(() => {
+    if (!paletteOpen) return;
+    const timer = setInterval(() => setNowMs(Date.now()), SEAT_CLOCK_TICK_MS);
+    return () => clearInterval(timer);
+  }, [paletteOpen]);
 
   const hasActiveThread = activeThreadId !== null;
   const hasVisiblePlan = useMemo(
@@ -1266,7 +1338,8 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         threadTitle,
       ];
       if (!matchesTerm(term, fields)) continue;
-      const flatline = isSeatFlatlined(seat, nowMs);
+      const wait = resolvePaletteSeatWait(seat, shell.threadsById, nowMs);
+      const flatline = wait?.kind === "flatline";
       const workspacePath =
         seat.cwd ??
         (seat.childThreadId === null
@@ -1278,7 +1351,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         seat,
         title,
         threadTitle,
-        stamp: describeSeatStamp(seat, flatline),
+        stamp: describeSeatStamp(seat, wait),
         tokens: seatTokenCount(seat),
         flatline,
         run: () => inspectSeatAndClose(seat, close),
@@ -1336,11 +1409,16 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         run: () => {
           setCommandPaletteOpen(false);
           const store = useCockpitStore.getState();
-          if (toTriage) {
-            store.setActiveLens("triage");
-          } else {
+          if (!toTriage) {
             store.jumpToAttention(row.destination, row.focus);
+            return;
           }
+          // Lens first so selectThread keeps Triage; focus last because switching threads clears it.
+          store.setActiveLens("triage");
+          if (row.destination !== store.activeThreadId) {
+            store.selectThread(row.destination, { keepLens: true });
+          }
+          store.requestFocusNeedsYou(row.focus);
         },
       });
     }
@@ -1411,6 +1489,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     setCommandPaletteOpen,
   ]);
 
+  const rosterLaunching = rosterLaunch?.status === "launching";
   const rosterEntries = useMemo<ReadonlyArray<RosterResultEntry>>(() => {
     if (mode !== "verbs") return [];
     const colon = parsed.term.indexOf(":");
@@ -1439,21 +1518,25 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
           recent: lastUsed(roster) > 0,
           prompt: prompt.length > 0 ? prompt : null,
           run: () => {
-            setCommandPaletteOpen(false);
             if (prompt.length > 0) {
+              if (rosterLaunching) return;
+              setRosterLaunch({ status: "launching", rosterName: roster.name });
               void dispatchRosterMission(
                 rosterProjectId,
                 `${keyword}: ${prompt}`,
                 onStartDraft,
-              ).catch((error: unknown) =>
-                useCockpitStore
-                  .getState()
-                  .setLastError(
-                    `Could not dispatch ${roster.name}: ${error instanceof Error ? error.message : String(error)}`,
-                  ),
-              );
+                () => setCommandPaletteOpen(false),
+              )
+                .then(() => setRosterLaunch(null))
+                .catch((error: unknown) => {
+                  const message = `Could not dispatch ${roster.name}: ${error instanceof Error ? error.message : String(error)}`;
+                  setRosterLaunch({ status: "failed", message });
+                  const store = useCockpitStore.getState();
+                  if (!store.commandPaletteOpen) store.setLastError(message);
+                });
               return;
             }
+            setCommandPaletteOpen(false);
             useCockpitStore.getState().updateThreadDraft(NEW_THREAD_DRAFT_KEY, (current) => ({
               ...current,
               text: appendDraftText(current.text, `${keyword}: `),
@@ -1468,6 +1551,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     onStartDraft,
     parsed.term,
     repoRosters,
+    rosterLaunching,
     rosterProjectId,
     setCommandPaletteOpen,
     subagentTelemetryByKey,
@@ -1494,20 +1578,24 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     threadSubagents,
   ]);
 
-  const waveVerbEntries = useMemo<ReadonlyArray<QuickActionEntry>>(() => {
-    if (activeThreadId === null || activeWaves.length === 0) return [];
+  const waveVerbEntries = useMemo<{
+    readonly reviews: ReadonlyArray<QuickActionEntry>;
+    readonly stops: ReadonlyArray<QuickActionEntry>;
+  }>(() => {
+    if (activeThreadId === null || activeWaves.length === 0) return { reviews: [], stops: [] };
     const threadId = activeThreadId;
-    const verbs: Array<QuickActionEntry> = [];
+    const stops: Array<QuickActionEntry> = [];
     for (const wave of activeWaves) {
       const label = deriveWaveDisplayLabel(wave);
       const stoppable = wave.agents.filter((agent) => agent.isActive || agent.isPaused);
       if (stoppable.length === 0) continue;
-      verbs.push({
+      stops.push({
         kind: "action",
         id: `wave-stop:${wave.waveId}`,
         label: `Stop wave · ${label}`,
         keywords: `stop wave halt cancel kill ${stoppable.length} active`,
         icon: <OctagonX className="h-3.5 w-3.5 text-[var(--status-failed)]" />,
+        confirm: { threadId, waveId: wave.waveId, seatCount: stoppable.length, label },
         run: () => {
           setCommandPaletteOpen(false);
           const store = useCockpitStore.getState();
@@ -1533,9 +1621,10 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         },
       });
     }
+    const reviews: Array<QuickActionEntry> = [];
     for (const wave of activeWaves.slice(0, 3)) {
       const label = deriveWaveDisplayLabel(wave);
-      verbs.push({
+      reviews.push({
         kind: "action",
         id: `wave-review:${wave.waveId}`,
         label: `Draft review · ${label}`,
@@ -1554,7 +1643,9 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         },
       });
     }
-    return verbs.filter((verb) => matchesTerm(parsed.term, [verb.label, verb.keywords]));
+    const matches = (verb: QuickActionEntry) =>
+      matchesTerm(parsed.term, [verb.label, verb.keywords]);
+    return { reviews: reviews.filter(matches), stops: stops.filter(matches) };
   }, [activeThreadId, activeWaves, parsed.term, setCommandPaletteOpen]);
 
   const waveEntries = useMemo<ReadonlyArray<WaveResultEntry>>(() => {
@@ -1609,10 +1700,12 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
 
   const fileEntries = useMemo<ReadonlyArray<FileResultEntry>>(() => {
     if (mode !== "files") return [];
+    // The latest op drives the display; writer presence survives later reads of the same path.
     interface Touch {
       readonly seat: InspectableSeat;
       readonly op: WireSubagentWorkingSetEntry["op"];
       readonly at: number;
+      readonly hasWrite: boolean;
     }
     const touchesByPath = new Map<string, Map<string, Touch>>();
     for (const seat of indexedSeats) {
@@ -1621,9 +1714,14 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         if (path.length === 0) continue;
         const bySeat = touchesByPath.get(path) ?? new Map<string, Touch>();
         const previous = bySeat.get(seat.key);
-        if (previous === undefined || item.at >= previous.at) {
-          bySeat.set(seat.key, { seat, op: item.op, at: item.at });
-        }
+        const wrote = item.op === "edit" || item.op === "write";
+        const latest = previous === undefined || item.at >= previous.at;
+        bySeat.set(seat.key, {
+          seat,
+          op: latest ? item.op : previous.op,
+          at: latest ? item.at : previous.at,
+          hasWrite: wrote || previous?.hasWrite === true,
+        });
         touchesByPath.set(path, bySeat);
       }
     }
@@ -1635,12 +1733,15 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
       // Two live seats writing the same path in one checkout (cwd, else mission) collide.
       const writersByScope = new Map<string, number>();
       for (const touch of touches) {
-        if (!isSeatLive(touch.seat) || (touch.op !== "edit" && touch.op !== "write")) continue;
+        if (!isSeatLive(touch.seat) || !touch.hasWrite) continue;
         const scope = touch.seat.cwd ?? touch.seat.owningThreadId;
         writersByScope.set(scope, (writersByScope.get(scope) ?? 0) + 1);
       }
       const collision = [...writersByScope.values()].some((count) => count > 1);
-      const target = touches.find((touch) => isSeatLive(touch.seat)) ?? latest;
+      const target =
+        touches.find((touch) => isSeatLive(touch.seat) && touch.hasWrite) ??
+        touches.find((touch) => isSeatLive(touch.seat)) ??
+        latest;
       rows.push({
         kind: "file",
         id: `file:${path}`,
@@ -1670,9 +1771,11 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         case "context":
           return [{ label: "Context Pressure", entries: contextEntries }];
         case "verbs":
+          // Destructive stops come last so a bare `>` never highlights one by default.
           return [
-            { label: "Wave Actions", entries: waveVerbEntries },
+            { label: "Wave Actions", entries: waveVerbEntries.reviews },
             { label: "Rosters", entries: rosterEntries },
+            { label: "Stop Waves", entries: waveVerbEntries.stops },
           ];
         case "waves":
           return [{ label: "Waves", entries: waveEntries }];
@@ -1741,8 +1844,23 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     activeEl?.scrollIntoView?.({ block: "nearest" });
   }, [clampedIndex, listboxId]);
 
+  const armedEntry =
+    armedStop === null
+      ? undefined
+      : allEntries.find(
+          (entry): entry is QuickActionEntry & { readonly confirm: StopWaveBinding } =>
+            entry.kind === "action" && sameStopBinding(entry.confirm, armedStop),
+        );
+
   const executeEntry = (entry: PaletteEntry | undefined) => {
     if (!entry || isEntryDisabled(entry)) return;
+    if (entry.kind === "action" && entry.confirm !== undefined) {
+      if (!sameStopBinding(armedStop, entry.confirm)) {
+        setArmedStop(entry.confirm);
+        return;
+      }
+      setArmedStop(null);
+    }
     if (entry.kind === "thread") {
       selectThread(entry.threadId);
       setCommandPaletteOpen(false);
@@ -1777,14 +1895,26 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
       );
   };
 
-  const applyVerbHint = (insert: string) => {
-    setQuery(insert);
+  const changeQuery = (nextValue: string) => {
+    setQuery(nextValue);
     setSelectedIndex(0);
+    setArmedStop(null);
+    setRosterLaunch((current) => (current?.status === "failed" ? null : current));
+  };
+
+  const applyVerbHint = (insert: string) => {
+    changeQuery(insert);
+    inputRef.current?.focus();
+  };
+
+  const cancelArmedStop = () => {
+    setArmedStop(null);
     inputRef.current?.focus();
   };
 
   const moveSelection = (delta: 1 | -1) => {
     if (allEntries.length === 0) return;
+    setArmedStop(null);
     setSelectedIndex((prev) => {
       const bounded = Math.min(prev, allEntries.length - 1);
       const start = isEntryDisabled(allEntries[bounded]!) ? firstEnabledIndex : bounded;
@@ -1799,6 +1929,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Tab") {
       handleModalFocusTrap(event, dialogRef.current);
       return;
@@ -1806,13 +1937,28 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (armedEntry !== undefined) {
+        cancelArmedStop();
+        return;
+      }
       setCommandPaletteOpen(false);
       return;
     }
+    const plainAlt = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    const inlineKey = event.key.toLowerCase();
+    if (plainAlt && (inlineKey === "a" || inlineKey === "d")) {
+      const entry = allEntries[clampedIndex];
+      if (entry?.kind === "approval" && entry.inline !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) respondInline(entry.id, entry.inline, inlineKey === "a");
+        return;
+      }
+    }
+    // Bare j/k are query text in the search input; they navigate only from other palette controls.
     if (
       (event.key === "j" || event.key === "k") &&
-      query.length === 0 &&
-      event.target === inputRef.current &&
+      event.target !== inputRef.current &&
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey
@@ -1832,7 +1978,6 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
       return;
     }
     if (event.key === "Enter") {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       const entry = allEntries[clampedIndex];
       if (event.altKey && hasAltRun(entry)) {
@@ -1842,6 +1987,12 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
       executeEntry(entry);
     }
   };
+
+  const renderStamp = (stamp: SeatStamp) => (
+    <span className="hud-stamp ghost-cmd-stamp" data-tone={stamp.tone}>
+      {stamp.label}
+    </span>
+  );
 
   const renderActionRow = (action: QuickActionEntry, flatIndex: number) => {
     const isActive = flatIndex === clampedIndex && !action.disabled;
@@ -1872,6 +2023,9 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
           <span className="truncate font-medium">{action.label}</span>
         </span>
         <span className="flex shrink-0 items-center gap-1.5">
+          {sameStopBinding(armedStop, action.confirm)
+            ? renderStamp({ label: "CONFIRM", tone: "critical" })
+            : null}
           {action.disabled && action.disabledReason ? (
             <span className="rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)]">
               {action.disabledReason}
@@ -1958,12 +2112,6 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     } as const;
   };
 
-  const renderStamp = (stamp: SeatStamp) => (
-    <span className="hud-stamp ghost-cmd-stamp" data-tone={stamp.tone}>
-      {stamp.label}
-    </span>
-  );
-
   const renderSeatRow = (entry: SeatResultEntry, flatIndex: number) => {
     const { seat } = entry;
     const subline = [
@@ -2009,58 +2157,62 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
       if (event.key === "Enter" || event.key === " ") event.stopPropagation();
     };
     const props = operatorOptionProps(entry, flatIndex);
+    // Inline actions sit beside the option, never inside it: an option may not own controls.
     return (
-      <div
-        key={entry.id}
-        {...props}
-        className={`${props.className} ghost-cmd-hazard`}
-        data-tone={entry.critical ? "critical" : undefined}
-      >
-        <span className="ghost-cmd-line">
-          <span className="ghost-cmd-cluster">
-            {renderStamp({ label: entry.kindLabel, tone: entry.critical ? "critical" : "warn" })}
-            <span className="truncate font-medium text-[var(--ink-primary)]">{entry.label}</span>
-          </span>
-          <span className="ghost-cmd-meta">
+      <div key={entry.id} role="none" className="ghost-cmd-approval">
+        <button
+          type="button"
+          tabIndex={-1}
+          {...props}
+          className={`${props.className} ghost-cmd-hazard`}
+          data-tone={entry.critical ? "critical" : undefined}
+          aria-keyshortcuts={inline === null ? undefined : "Alt+A Alt+D"}
+        >
+          <span className="ghost-cmd-line">
+            <span className="ghost-cmd-cluster">
+              {renderStamp({ label: entry.kindLabel, tone: entry.critical ? "critical" : "warn" })}
+              <span className="truncate font-medium text-[var(--ink-primary)]">{entry.label}</span>
+            </span>
             {inline === null ? (
-              renderStamp({ label: "TRIAGE", tone: "muted" })
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="ghost-cmd-act"
-                  data-tone="approve"
-                  disabled={busy}
-                  aria-label={`Approve ${entry.label}`}
-                  onKeyDown={stopKeys}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    respondInline(entry.id, inline, true);
-                  }}
-                >
-                  [ A ] Approve
-                </button>
-                <button
-                  type="button"
-                  className="ghost-cmd-act"
-                  data-tone="deny"
-                  disabled={busy}
-                  aria-label={`Deny ${entry.label}`}
-                  onKeyDown={stopKeys}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    respondInline(entry.id, inline, false);
-                  }}
-                >
-                  [ D ] Deny
-                </button>
-              </>
-            )}
+              <span className="ghost-cmd-meta">
+                {renderStamp({ label: "TRIAGE", tone: "muted" })}
+              </span>
+            ) : null}
           </span>
-        </span>
-        <span className="ghost-cmd-sub">
-          {entry.projectTitle ? `${entry.projectTitle} · ${entry.threadTitle}` : entry.threadTitle}
-        </span>
+          <span className="ghost-cmd-sub">
+            {entry.projectTitle
+              ? `${entry.projectTitle} · ${entry.threadTitle}`
+              : entry.threadTitle}
+          </span>
+        </button>
+        {inline === null ? null : (
+          <span className="ghost-cmd-approval-acts">
+            <button
+              type="button"
+              className="ghost-cmd-act"
+              data-tone="approve"
+              disabled={busy}
+              aria-label={`Approve ${entry.label}`}
+              aria-keyshortcuts="Alt+A"
+              onKeyDown={stopKeys}
+              onClick={() => respondInline(entry.id, inline, true)}
+            >
+              <kbd className="ghost-cmd-act-key">[ Alt+A ]</kbd> Approve
+            </button>
+            <button
+              type="button"
+              className="ghost-cmd-act"
+              data-tone="deny"
+              disabled={busy}
+              aria-label={`Deny ${entry.label}`}
+              aria-keyshortcuts="Alt+D"
+              onKeyDown={stopKeys}
+              onClick={() => respondInline(entry.id, inline, false)}
+            >
+              <kbd className="ghost-cmd-act-key">[ Alt+D ]</kbd> Deny
+            </button>
+          </span>
+        )}
       </div>
     );
   };
@@ -2226,11 +2378,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
             ref={inputRef}
             type="text"
             value={query}
-            onChange={(event) => {
-              const nextValue = event.target.value;
-              setQuery(nextValue);
-              setSelectedIndex(0);
-            }}
+            onChange={(event) => changeQuery(event.target.value)}
             placeholder="Search fleet, threads, or spawn wave..."
             aria-label="Search commands and threads"
             role="combobox"
@@ -2269,6 +2417,52 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
             </button>
           ))}
         </div>
+
+        {armedEntry ? (
+          <div role="alert" className="ghost-cmd-notice" data-tone="critical">
+            <OctagonX className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="ghost-cmd-notice-copy">
+              Stop {armedEntry.confirm.label}? {armedEntry.confirm.seatCount} live{" "}
+              {armedEntry.confirm.seatCount === 1 ? "seat" : "seats"} will be interrupted. Enter
+              confirms, Esc cancels.
+            </span>
+            <button
+              type="button"
+              className="ghost-cmd-act"
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+              }}
+              onClick={cancelArmedStop}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="ghost-cmd-act"
+              data-tone="deny"
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+              }}
+              onClick={() => executeEntry(armedEntry)}
+            >
+              Stop {armedEntry.confirm.seatCount}{" "}
+              {armedEntry.confirm.seatCount === 1 ? "seat" : "seats"}
+            </button>
+          </div>
+        ) : null}
+
+        {rosterLaunch?.status === "launching" ? (
+          <div role="status" className="ghost-cmd-notice" data-tone="working">
+            <span className="ghost-cmd-notice-copy">
+              Launching {rosterLaunch.rosterName} mission...
+            </span>
+          </div>
+        ) : rosterLaunch?.status === "failed" ? (
+          <div role="alert" className="ghost-cmd-notice" data-tone="critical">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="ghost-cmd-notice-copy">{rosterLaunch.message}</span>
+          </div>
+        ) : null}
 
         {activeRemoteError ? (
           <div
@@ -2336,13 +2530,19 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
             <Command className="h-3 w-3 shrink-0" />
             <span className="inline-flex items-center gap-1">
               <kbd className="cockpit-kbd">↑↓</kbd>
-              <kbd className="cockpit-kbd">J K</kbd>
               <span>Navigate</span>
             </span>
             <span className="inline-flex items-center gap-1">
               <kbd className="cockpit-kbd">Enter</kbd>
               <span>Run</span>
             </span>
+            {highlighted?.kind === "approval" && highlighted.inline !== null ? (
+              <span className="inline-flex items-center gap-1">
+                <kbd className="cockpit-kbd">Alt+A</kbd>
+                <kbd className="cockpit-kbd">Alt+D</kbd>
+                <span>Approve / Deny</span>
+              </span>
+            ) : null}
             {hasAltRun(highlighted) ? (
               <span className="inline-flex items-center gap-1">
                 <kbd className="cockpit-kbd">Alt+Enter</kbd>

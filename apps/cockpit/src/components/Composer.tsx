@@ -1565,12 +1565,12 @@ export const Composer = memo(function Composer({
                       >
                         <span>{window.shortLabel}</span>{" "}
                         <HudLedMeter
-                          percent={used}
+                          percent={remaining}
                           segments={8}
                           tone={tone}
                           width={30}
                           height={6}
-                          ariaLabel={`${window.label} used`}
+                          ariaLabel={`${window.label}: ${remaining}% remaining`}
                         />
                         {window.id === warningQuotaWindowId ? <span>{remaining}%</span> : null}
                       </span>

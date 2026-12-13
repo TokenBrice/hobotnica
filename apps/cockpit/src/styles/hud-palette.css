@@ -201,7 +201,28 @@
   );
 }
 
-/* Inline [ A ] Approve / [ D ] Deny controls; unclipped so focus rings stay visible. */
+/* Approval row: the option and its inline actions are siblings, so no control nests in an option. */
+.ghost-cmd-approval {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ghost-cmd-approval > [role="option"] {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.ghost-cmd-approval-acts {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  padding-right: 6px;
+}
+
+/* Inline [ Alt+A ] Approve / [ Alt+D ] Deny controls; unclipped so focus rings stay visible. */
 .ghost-cmd-act {
   --ghost-act-c: var(--ink-secondary);
   display: inline-flex;
@@ -235,6 +256,38 @@
 .ghost-cmd-act:disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+
+.ghost-cmd-act-key {
+  font-family: inherit;
+  opacity: 0.8;
+}
+
+/* Inline confirm and launch notices between the hint bar and the results. */
+.ghost-cmd-notice {
+  --ghost-notice-c: var(--ink-secondary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid color-mix(in oklab, var(--ghost-notice-c) 35%, transparent);
+  background-color: color-mix(in oklab, var(--ghost-notice-c) 9%, var(--surface-popover));
+  color: var(--ghost-notice-c);
+  font-size: 11px;
+}
+
+.ghost-cmd-notice[data-tone="critical"] {
+  --ghost-notice-c: var(--status-failed);
+}
+
+.ghost-cmd-notice[data-tone="working"] {
+  --ghost-notice-c: var(--status-working);
+}
+
+.ghost-cmd-notice-copy {
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--ink-primary);
 }
 
 .ghost-cmd-readout {

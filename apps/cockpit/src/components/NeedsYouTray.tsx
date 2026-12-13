@@ -69,13 +69,24 @@ import {
   selectPendingOperatorActions,
   type ThreadPendingOperatorAction,
 } from "../state/threadSync.ts";
-import { deriveTrayProvenance, type TrayProvenance } from "../state/triageBlastRadius.ts";
+import {
+  deriveTrayProvenance,
+  trayCardKey,
+  type TrayProvenance,
+} from "../state/triageBlastRadius.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { PausedTaskContinue } from "./PausedTaskContinue.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 
 export interface NeedsYouTrayProps {
   readonly threadId: string;
+  /**
+   * Controlled card, as a `trayCardKey`. While it names a card in the tray, the tray shows
+   * exactly that card, so a host's keyboard strikes act on what the operator sees.
+   */
+  readonly activeRequestKey?: string | null | undefined;
+  /** Called with the next card's key when the operator steps the tray to another card. */
+  readonly onActiveRequestChange?: ((key: string) => void) | undefined;
 }
 
 type ItemLoadState = "ready" | "loading" | "unavailable";
@@ -97,6 +108,8 @@ type TrayCardKind = "approval" | "question" | "secret" | "paused";
 
 interface TrayCardDescriptor {
   readonly cardId: string;
+  /** `trayCardKey` identity shared with the triage queue. */
+  readonly refKey: string;
   readonly renderKey: string;
   readonly kind: TrayCardKind;
   readonly requestId: string;
@@ -1562,7 +1575,11 @@ interface MissingItemTarget {
   readonly isChild: boolean;
 }
 
-export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
+export function NeedsYouTray({
+  threadId,
+  activeRequestKey,
+  onActiveRequestChange,
+}: NeedsYouTrayProps) {
   const projection = useCockpitStore((state) => state.activeThread.projection);
   const shell = useCockpitStore((state) => state.shell);
   const providers = useCockpitStore((state) => state.providers);
@@ -1585,6 +1602,8 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     readonly cardId: string | null;
     readonly atFocusNonce: number;
     readonly showAll: boolean;
+    /** The controlled card Show all was toggled for; a new controlled card returns to Single. */
+    readonly showAllKey?: string | null;
   }>({ cardId: null, atFocusNonce: 0, showAll: false });
   const [showAllPageState, setShowAllPageState] = useState({ page: 0, atFocusNonce: 0 });
   const [childItemsByKey, setChildItemsByKey] = useState<
@@ -1759,6 +1778,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
         action.kind === "question" ? `${action.id}:${action.item?.id ?? "pending"}` : action.id;
       cards.push({
         cardId: action.id,
+        refKey: trayCardKey({ kind: action.kind, threadId, requestId }),
         renderKey,
         kind: action.kind,
         requestId,
@@ -1781,6 +1801,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
           : cardId;
       cards.push({
         cardId,
+        refKey: trayCardKey({ kind: child.kind, threadId: child.threadId, requestId: child.id }),
         renderKey,
         kind: child.kind,
         requestId: child.id,
@@ -1798,6 +1819,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
       const pause = agent.pause;
       cards.push({
         cardId: `paused:${agent.subagentId}:${pause.sourceRunId}`,
+        refKey: trayCardKey({ kind: "paused", subagentId: agent.subagentId }),
         renderKey: `paused:${agent.subagentId}:${pause.sourceRunId}`,
         kind: "paused",
         requestId: pause.sourceRunId,
@@ -1821,6 +1843,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     childItemsByKey,
     childPendingActions,
     childProvenanceByThreadId,
+    threadId,
   ]);
 
   const ownMissingTargets: ReadonlyArray<MissingItemTarget> = useMemo(
@@ -1970,17 +1993,24 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
         : sourceThread.pendingRuntimeRequest?.id !== focusActionId &&
           (sourceThread.pendingOperatorActionCount ?? 0) === 0));
 
+  const controlledCard =
+    activeRequestKey == null
+      ? undefined
+      : trayCards.find((card) => card.refKey === activeRequestKey);
   const preferredCardId =
-    effectiveFocusNonce > consumedFocusNeedsYouNonce && focusMatchedCard
+    controlledCard?.cardId ??
+    (effectiveFocusNonce > consumedFocusNeedsYouNonce && focusMatchedCard
       ? focusMatchedCard.cardId
-      : stepperState.cardId;
+      : stepperState.cardId);
 
   const resolvedIndex = preferredCardId
     ? trayCards.findIndex((card) => card.cardId === preferredCardId)
     : -1;
   const activeIndex = resolvedIndex >= 0 ? resolvedIndex : 0;
   const activeCardId = trayCards[activeIndex]?.cardId ?? null;
-  const showAll = stepperState.showAll;
+  const showAll =
+    stepperState.showAll &&
+    (activeRequestKey === undefined || stepperState.showAllKey === activeRequestKey);
 
   // Pin the displayed cardId immediately during render so newly prepended root requests never swap Approve under the pointer.
   if (
@@ -2067,6 +2097,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
       cardId: nextCard.cardId,
       atFocusNonce: effectiveFocusNonce,
     }));
+    if (nextCard.cardId !== activeCardId) onActiveRequestChange?.(nextCard.refKey);
   };
 
   const trailFor = (
@@ -2295,7 +2326,8 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
                     });
                     setStepperState((prev) => ({
                       ...prev,
-                      showAll: !prev.showAll,
+                      showAll: !showAll,
+                      showAllKey: activeRequestKey ?? null,
                       atFocusNonce: effectiveFocusNonce,
                     }));
                   }}
@@ -2410,6 +2442,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
                   data-needs-you-card="true"
                   data-action-kind={card.kind}
                   data-request-id={card.requestId}
+                  data-card-key={card.refKey}
                   data-child-thread-id={card.childThreadId ?? undefined}
                   className={isHidden ? "hidden" : CARD_FOCUS_RING_CLASS}
                 >

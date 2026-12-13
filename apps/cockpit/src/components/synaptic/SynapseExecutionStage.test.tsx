@@ -1,6 +1,7 @@
 import type {
   WireOrchestrationV2PlanStep,
   WireOrchestrationV2ThreadProjection,
+  WirePublicMessageDispatchCommand,
   WireSubagentTelemetryEntry,
   WireSubagentWorkingSetEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -26,6 +27,7 @@ import {
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
 import { mockResizeObserver } from "../../testUtils/mockResizeObserver.ts";
+import { CockpitRpcError } from "../../wire/rpcClient.ts";
 import { SynapseExecutionStage } from "./SynapseExecutionStage.tsx";
 import { SynapticPlanStrip } from "./SynapticPlanStrip.tsx";
 import { SynapticWaveGraph } from "./SynapticWaveGraph.tsx";
@@ -131,6 +133,36 @@ function GraphHarness({
       onSelectSeat={onSelectSeat}
     />
   );
+}
+
+/** Child shells keyed by thread id; a null run id is a seat whose run has settled. */
+function setChildRuns(runs: Readonly<Record<string, string | null>>) {
+  useCockpitStore.setState((state) => ({
+    shell: {
+      ...state.shell,
+      threadsById: Object.fromEntries(
+        Object.entries(runs).map(([childThreadId, activeRunId]) => [
+          childThreadId,
+          makeNavThread(childThreadId, "proj-1", { activeRunId }),
+        ]),
+      ),
+    },
+  }));
+}
+
+function typeSteer(bar: HTMLElement, text: string): HTMLInputElement {
+  const input = bar.querySelector<HTMLInputElement>('input[aria-label="Wave steer message"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return input;
+}
+
+function steerCalls(
+  dispatchCommand: ReturnType<typeof vi.fn>,
+): ReadonlyArray<WirePublicMessageDispatchCommand> {
+  return dispatchCommand.mock.calls.map((call) => call[0] as WirePublicMessageDispatchCommand);
 }
 
 function selectWave(select: HTMLSelectElement, value: string) {
@@ -393,7 +425,78 @@ describe("SynapticWaveGraph", () => {
     ).toEqual(["passed", "passed", "current", "", ""]);
     expect(card("gated").querySelector("[data-seat-status]")?.textContent).toMatch(/^GATE/u);
     expect(card("gated").dataset.phaseTone).toBe("gate");
-    expect(card("broken").querySelector("[data-seat-status]")?.textContent).toBe("FLATLINE");
+    // A failed seat is a FAULT; FLATLINE is reserved for the shared silent-seat verdict.
+    expect(card("broken").querySelector("[data-seat-status]")?.textContent).toBe("FAULT");
+    expect(card("broken").dataset.seatWait).toBeUndefined();
+  });
+
+  it("flatlines a seat only past the shared 180s silence and spares background and thread waits", () => {
+    const NOW = T0_MS + 30 * 60_000;
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(NOW);
+    const silentFor = (ms: number) => ({ lastTurnActivityAtMs: NOW - ms });
+    seedStore([
+      seat("quiet", silentFor(170_000)),
+      seat("bg", {
+        startedAtMs: T0_MS + 60_001,
+        childThreadId: "child-bg",
+        ...silentFor(10 * 60_000),
+      }),
+      seat("waiting", {
+        startedAtMs: T0_MS + 60_002,
+        childThreadId: "child-wait",
+        ...silentFor(10 * 60_000),
+      }),
+      seat("gated", {
+        startedAtMs: T0_MS + 60_003,
+        phase: "awaiting_approval",
+        ...silentFor(10 * 60_000),
+      }),
+    ]);
+    useCockpitStore.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: {
+          "child-bg": makeNavThread("child-bg", "proj-1", {
+            activeRunId: "run-bg",
+            pendingBackgroundTasks: [{ kind: "background_task", taskId: "bg-0" }],
+          }),
+          "child-wait": makeNavThread("child-wait", "proj-1", {
+            activeRunId: "run-wait",
+            blockedOnThreadWait: true,
+          }),
+        },
+      },
+    }));
+    act(() => root.render(<GraphHarness inspectedKey={null} onSelectSeat={vi.fn()} />));
+    // App-owned seats with a child thread are keyed by that thread.
+    const card = (key: string) =>
+      container.querySelector<HTMLElement>(`li[data-seat-key="${key}"]`)!;
+    const stamp = (key: string) => card(key).querySelector<HTMLElement>("[data-seat-status]")!;
+
+    // 170s of silence is under the shared threshold.
+    expect(stamp("quiet").textContent).toBe("THINKING");
+    expect(card("quiet").dataset.seatWait).toBeUndefined();
+    // Ten silent minutes explained by a background task or a thread wait are not a flatline.
+    expect(stamp("child-bg").textContent).toBe("THINKING");
+    expect(card("child-bg").dataset.seatWait).toBe("background");
+    expect(stamp("child-bg").title).toContain("⧗ WAITING · 1 BG TASK");
+    expect(stamp("child-wait").textContent).toBe("THINKING");
+    expect(card("child-wait").dataset.seatWait).toBe("thread_wait");
+    // A gated seat already sits in the approval queue.
+    expect(stamp("gated").textContent).toMatch(/^GATE/u);
+    expect(card("gated").dataset.seatWait).toBeUndefined();
+
+    // One clock tick later the quiet seat crosses 180s and flatlines like the triage deck.
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(stamp("quiet").textContent).toBe("FLATLINE 3m");
+    expect(card("quiet").dataset.seatWait).toBe("flatline");
+    expect(card("quiet").dataset.phaseTone).toBe("failed");
+    expect(card("quiet").querySelector("svg[data-stalled]")?.getAttribute("data-stalled")).toBe(
+      "true",
+    );
+    expect(stamp("child-bg").textContent).toBe("THINKING");
+    expect(stamp("child-wait").textContent).toBe("THINKING");
   });
 
   it("switches waves, filters seats and pins seats without a duplicate Compare button", () => {
@@ -743,7 +846,7 @@ describe("SynapseExecutionStage", () => {
     ]);
   });
 
-  it("fans a STEER WAVE message out to every live app-owned seat of the active wave", async () => {
+  it("fans a STEER WAVE message out as steer_active to every live app-owned seat", async () => {
     const dispatchCommand = vi.fn().mockResolvedValue(undefined);
     seedStore([
       seat("alpha", { childThreadId: "child-alpha" }),
@@ -756,15 +859,8 @@ describe("SynapseExecutionStage", () => {
         completedAtMs: T0_MS + 70_000,
       }),
     ]);
-    useCockpitStore.setState((state) => ({
-      dispatchCommand,
-      shell: {
-        ...state.shell,
-        threadsById: {
-          "child-alpha": makeNavThread("child-alpha", "proj-1", { activeRunId: "run-alpha" }),
-        },
-      },
-    }));
+    useCockpitStore.setState({ dispatchCommand });
+    setChildRuns({ "child-alpha": "run-alpha", "child-beta": "run-beta" });
     act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
     const bar = container.querySelector<HTMLFormElement>("[data-stage-wave-steer]")!;
     expect(bar.dataset.stageWaveSteer).toBe(WAVE_NEW);
@@ -774,62 +870,187 @@ describe("SynapseExecutionStage", () => {
     expect(send.disabled).toBe(true);
     expect(send.textContent).toBe("Steer 2");
 
-    const input = bar.querySelector<HTMLInputElement>('input[aria-label="Wave steer message"]')!;
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
-        input,
-        "  Focus on the failing test  ",
-      );
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    const input = typeSteer(bar, "  Focus on the failing test  ");
     expect(send.disabled).toBe(false);
     await act(async () => send.click());
     await flushMicrotasks();
 
-    expect(dispatchCommand).toHaveBeenCalledTimes(2);
-    const commands = dispatchCommand.mock.calls.map(([command]) => command);
     expect(
-      commands.map((command) => [command.threadId, command.text, command.dispatchMode]),
+      steerCalls(dispatchCommand).map((command) => [
+        command.threadId,
+        command.text,
+        command.dispatchMode,
+      ]),
     ).toEqual([
       [
         "child-alpha",
         "Focus on the failing test",
         { type: "steer_active", targetRunId: "run-alpha" },
       ],
-      ["child-beta", "Focus on the failing test", { type: "start_immediately" }],
+      [
+        "child-beta",
+        "Focus on the failing test",
+        { type: "steer_active", targetRunId: "run-beta" },
+      ],
     ]);
     expect(bar.querySelector('[data-steer-outcome="ok"]')?.textContent).toBe("Steered 2 seats");
     expect(input.value).toBe("");
   });
 
-  it("reports partial steer delivery and hides the bar on settled waves", async () => {
-    const dispatchCommand = vi
-      .fn()
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error("thread busy"));
+  it("skips a seat that settled between selection and dispatch instead of starting a run", async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue(undefined);
     seedStore([
       seat("alpha", { childThreadId: "child-alpha" }),
       seat("beta", { startedAtMs: T0_MS + 60_001, childThreadId: "child-beta" }),
     ]);
     useCockpitStore.setState({ dispatchCommand });
+    setChildRuns({ "child-alpha": "run-alpha", "child-beta": "run-beta" });
     act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
     const bar = container.querySelector<HTMLFormElement>("[data-stage-wave-steer]")!;
-    const input = bar.querySelector<HTMLInputElement>("input")!;
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
-        input,
-        "Rebase first",
-      );
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+    typeSteer(bar, "Rebase first");
+    const send = bar.querySelector<HTMLButtonElement>("[data-stage-wave-steer-send]")!;
+    // Both seats were live when the operator picked the wave.
+    expect(send.textContent).toBe("Steer 2");
+
+    // Beta's run ends before Send; its telemetry still reads live, so it stays in the fan-out.
+    setChildRuns({ "child-alpha": "run-alpha", "child-beta": null });
+    expect(send.textContent).toBe("Steer 2");
+    await act(async () => send.click());
+    await flushMicrotasks();
+
+    const commands = steerCalls(dispatchCommand);
+    expect(commands.map((command) => [command.threadId, command.dispatchMode])).toEqual([
+      ["child-alpha", { type: "steer_active", targetRunId: "run-alpha" }],
+    ]);
+    expect(commands.some((command) => command.dispatchMode.type === "start_immediately")).toBe(
+      false,
+    );
+    const outcome = bar.querySelector<HTMLElement>("[data-steer-outcome]")!;
+    expect(outcome.dataset.steerOutcome).toBe("partial");
+    expect(outcome.getAttribute("role")).toBe("status");
+    expect(outcome.textContent).toBe("Steered 1 of 2 · skipped Seat beta (settled)");
+    // Nothing failed, so nothing is left to retry and the draft clears.
+    expect(bar.querySelector("[data-stage-wave-steer-retry]")).toBeNull();
+    expect(bar.querySelector<HTMLInputElement>("input")!.value).toBe("");
+  });
+
+  it("retries only the failed seats and never re-sends to a seat that already took the steer", async () => {
+    const attempts = new Map<string, number>();
+    const dispatchCommand = vi.fn();
+    dispatchCommand.mockImplementation(async (command: WirePublicMessageDispatchCommand) => {
+      const attempt = (attempts.get(command.threadId) ?? 0) + 1;
+      attempts.set(command.threadId, attempt);
+      if (attempt > 1 || command.threadId === "child-alpha") return undefined;
+      throw command.threadId === "child-beta"
+        ? new CockpitRpcError({ kind: "timeout", message: "socket timed out" })
+        : new CockpitRpcError({ kind: "fail", message: "thread busy" });
     });
+    seedStore([
+      seat("alpha", { childThreadId: "child-alpha" }),
+      seat("beta", { startedAtMs: T0_MS + 60_001, childThreadId: "child-beta" }),
+      seat("gamma", { startedAtMs: T0_MS + 60_002, childThreadId: "child-gamma" }),
+    ]);
+    useCockpitStore.setState({ dispatchCommand });
+    setChildRuns({ "child-alpha": "run-a", "child-beta": "run-b", "child-gamma": "run-g" });
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    const bar = container.querySelector<HTMLFormElement>("[data-stage-wave-steer]")!;
+    const input = typeSteer(bar, "Rebase first");
     await act(async () => bar.querySelector<HTMLButtonElement>("button[type=submit]")!.click());
     await flushMicrotasks();
+
+    const first = steerCalls(dispatchCommand);
+    expect(first.map((command) => command.threadId)).toEqual([
+      "child-alpha",
+      "child-beta",
+      "child-gamma",
+    ]);
     const outcome = bar.querySelector<HTMLElement>("[data-steer-outcome]")!;
     expect(outcome.dataset.steerOutcome).toBe("partial");
     expect(outcome.getAttribute("role")).toBe("alert");
-    expect(outcome.textContent).toBe("Steered 1 of 2 · thread busy");
-    // The draft stays so the operator can retry the seat that missed it.
+    expect(outcome.textContent).toBe(
+      "Steered 1 of 3 · failed Seat beta, Seat gamma (socket timed out)",
+    );
+    // The message is pinned so a retry sends exactly what alpha already received.
+    expect(bar.dataset.steerLocked).toBe("true");
+    expect(input.readOnly).toBe(true);
     expect(input.value).toBe("Rebase first");
+    expect(bar.querySelector("[data-stage-wave-steer-send]")).toBeNull();
+    const retry = bar.querySelector<HTMLButtonElement>("[data-stage-wave-steer-retry]")!;
+    expect(retry.textContent).toBe("Retry failed (2)");
+    expect(retry.getAttribute("aria-label")).toBe("Retry the steer on Seat beta, Seat gamma");
+
+    await act(async () => retry.click());
+    await flushMicrotasks();
+
+    const retried = steerCalls(dispatchCommand).slice(3);
+    expect(
+      retried.map((command) => [command.threadId, command.text, command.dispatchMode]),
+    ).toEqual([
+      ["child-beta", "Rebase first", { type: "steer_active", targetRunId: "run-b" }],
+      ["child-gamma", "Rebase first", { type: "steer_active", targetRunId: "run-g" }],
+    ]);
+    expect(attempts.get("child-alpha")).toBe(1);
+    // Beta's timeout may have landed, so its retry reuses the ids and the server dedupes it.
+    expect([retried[0]!.commandId, retried[0]!.messageId]).toEqual([
+      first[1]!.commandId,
+      first[1]!.messageId,
+    ]);
+    // Gamma was definitively rejected; that receipt would replay, so it gets a fresh id.
+    expect(retried[1]!.commandId).not.toBe(first[2]!.commandId);
+    expect(new Set(steerCalls(dispatchCommand).map((command) => command.commandId)).size).toBe(4);
+
+    expect(bar.querySelector('[data-steer-outcome="ok"]')?.textContent).toBe("Steered 3 seats");
+    expect(bar.dataset.steerLocked).toBeUndefined();
+    expect(input.readOnly).toBe(false);
+    expect(input.value).toBe("");
+  });
+
+  it("skips a retry whose seat settled, discards a failed steer, and hides the bar on settled waves", async () => {
+    const dispatchCommand = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new CockpitRpcError({ kind: "disconnected", message: "offline" }));
+    seedStore([
+      seat("alpha", { childThreadId: "child-alpha" }),
+      seat("beta", { startedAtMs: T0_MS + 60_001, childThreadId: "child-beta" }),
+    ]);
+    useCockpitStore.setState({ dispatchCommand });
+    setChildRuns({ "child-alpha": "run-a", "child-beta": "run-b" });
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    const bar = container.querySelector<HTMLFormElement>("[data-stage-wave-steer]")!;
+    typeSteer(bar, "Rebase first");
+    await act(async () => bar.querySelector<HTMLButtonElement>("button[type=submit]")!.click());
+    await flushMicrotasks();
+    expect(bar.querySelector("[data-steer-outcome]")?.textContent).toBe(
+      "Steered 1 of 2 · failed Seat beta (offline)",
+    );
+
+    // Beta's run ends before the retry: the retry never reaches a settled seat.
+    setChildRuns({ "child-alpha": "run-a", "child-beta": null });
+    await act(async () =>
+      bar.querySelector<HTMLButtonElement>("[data-stage-wave-steer-retry]")!.click(),
+    );
+    await flushMicrotasks();
+    expect(dispatchCommand).toHaveBeenCalledTimes(2);
+    const outcome = bar.querySelector<HTMLElement>("[data-steer-outcome]")!;
+    expect(outcome.textContent).toBe("Steered 1 of 2 · skipped Seat beta (settled)");
+    expect(outcome.getAttribute("role")).toBe("status");
+    expect(bar.querySelector("[data-stage-wave-steer-retry]")).toBeNull();
+
+    // A failed steer can be discarded instead, which unpins the draft.
+    dispatchCommand.mockRejectedValueOnce(new CockpitRpcError({ kind: "fail", message: "nope" }));
+    dispatchCommand.mockRejectedValueOnce(new CockpitRpcError({ kind: "fail", message: "nope" }));
+    setChildRuns({ "child-alpha": "run-a", "child-beta": "run-b" });
+    typeSteer(bar, "Second try");
+    await act(async () => bar.querySelector<HTMLButtonElement>("button[type=submit]")!.click());
+    await flushMicrotasks();
+    expect(bar.querySelector("[data-steer-outcome]")?.getAttribute("data-steer-outcome")).toBe(
+      "fail",
+    );
+    act(() => bar.querySelector<HTMLButtonElement>("[data-stage-wave-steer-discard]")!.click());
+    expect(bar.dataset.steerLocked).toBeUndefined();
+    expect(bar.querySelector("[data-steer-outcome]")).toBeNull();
+    expect(bar.querySelector<HTMLInputElement>("input")!.value).toBe("Second try");
 
     act(() => root.render(<div />));
     seedStore([

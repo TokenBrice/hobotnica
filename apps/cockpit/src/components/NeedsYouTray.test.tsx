@@ -34,6 +34,7 @@ import {
   selectGlobalNeedsYouCount,
 } from "../state/shellReducer.ts";
 import { describeAgentStatus } from "../state/subagentFormat.ts";
+import { trayCardKey } from "../state/triageBlastRadius.ts";
 import { DelegationWaveCard } from "./DelegationWaveCard.tsx";
 import { FleetRail } from "./FleetRail.tsx";
 import { LiveChildInspector } from "./LiveChildInspector.tsx";
@@ -1010,6 +1011,78 @@ function makeStrikeApproval(
     { title: "Ship Synaptic", runtimeMode: "approval-required", branch: "main" },
   );
 }
+
+describe("NeedsYouTray controlled card", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  const KEY_A = trayCardKey({ kind: "approval", threadId: "thread-1", requestId: "req-a" });
+  const KEY_B = trayCardKey({ kind: "approval", threadId: "thread-1", requestId: "req-b" });
+
+  function seedTwoApprovals() {
+    const strike = makeStrikeApproval("command");
+    const [request] = strike.runtimeRequests;
+    const [item] = strike.turnItems;
+    const projection = {
+      ...strike,
+      runtimeRequests: ["req-a", "req-b"].map((id) => ({ ...request!, id })),
+      turnItems: ["req-a", "req-b"].map((id) => ({
+        ...(item as WireOrchestrationV2ApprovalRequestTurnItem),
+        id: `item-${id}`,
+        requestId: id,
+      })),
+    };
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: { ...createInitialActiveThreadState(), threadId: "thread-1", projection },
+    });
+  }
+
+  const cards = () =>
+    [...container.querySelectorAll<HTMLElement>('[data-needs-you-card="true"]')].map((card) => [
+      card.getAttribute("data-request-id"),
+      card.getAttribute("data-card-key"),
+    ]);
+  const button = (label: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (candidate) =>
+        candidate.textContent === label || candidate.getAttribute("aria-label") === label,
+    )!;
+
+  it("shows exactly the host's card and reports stepping instead of drifting away from it", () => {
+    seedTwoApprovals();
+    const onActiveRequestChange = vi.fn();
+    const renderTray = (activeRequestKey: string | null) =>
+      act(() => {
+        root.render(
+          <NeedsYouTray
+            threadId="thread-1"
+            activeRequestKey={activeRequestKey}
+            onActiveRequestChange={onActiveRequestChange}
+          />,
+        );
+      });
+
+    renderTray(KEY_B);
+    expect(cards()).toEqual([["req-b", KEY_B]]);
+    expect(container.textContent).toContain("2 of 2");
+
+    // Stepping asks the host to move; until it does, the tray keeps the host's card.
+    act(() => button("Previous pending action").click());
+    expect(onActiveRequestChange).toHaveBeenCalledWith(KEY_A);
+    expect(cards()).toEqual([["req-b", KEY_B]]);
+    renderTray(KEY_A);
+    expect(cards()).toEqual([["req-a", KEY_A]]);
+
+    // Show all lasts only for the card it was opened on.
+    act(() => button("Show all").click());
+    expect(cards()).toHaveLength(2);
+    renderTray(KEY_B);
+    expect(cards()).toEqual([["req-b", KEY_B]]);
+  });
+});
 
 describe("NeedsYouTray hazard strike deck", () => {
   let container: HTMLDivElement;

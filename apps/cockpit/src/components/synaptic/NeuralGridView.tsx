@@ -250,25 +250,20 @@ function QuotaDial({ entry }: { readonly entry: MeshEntry }) {
   const { quota, primary, secondary, health } = entry;
   const state =
     quota !== null ? "quota" : health === "ok" ? "ready" : health === "auth" ? "auth" : "off";
-  // Live windows tone each track from its own used percent; only status-only states force one.
-  const statusTone: HudMeterTone | undefined =
+  // Same polarity and thresholds as the topbar chips: fuel left, amber once the tightest window warns.
+  const dialTone: HudMeterTone =
     quota !== null
-      ? undefined
+      ? quota.remainingPercent < 10
+        ? "critical"
+        : quota.isWarning
+          ? "warn"
+          : "default"
       : health === "auth"
         ? "warn"
         : health === "unavailable"
           ? "critical"
-          : undefined;
-  const ringTone =
-    quota !== null
-      ? quota.remainingPercent < 10
-        ? "fail"
-        : quota.isWarning
-          ? "warn"
-          : undefined
-      : statusTone === "critical"
-        ? "fail"
-        : statusTone;
+          : "default";
+  const ringTone = dialTone === "critical" ? "fail" : dialTone === "warn" ? "warn" : undefined;
   const label =
     quota !== null
       ? `${Math.round(quota.remainingPercent)}% of ${quota.label} quota remaining`
@@ -277,16 +272,16 @@ function QuotaDial({ entry }: { readonly entry: MeshEntry }) {
     <span className="syn-mesh-dial" data-quota-ring={state} data-tone={ringTone} title={label}>
       <DualTrackQuotaDial
         primaryWindow={{
-          percent: primary?.usedPercent ?? null,
-          label: `${primary?.shortLabel ?? "Quota"} used`,
+          percent: primary?.remainingPercent ?? null,
+          label: `${primary?.shortLabel ?? "Quota"} left`,
         }}
         secondaryWindow={
           secondary === null
             ? null
-            : { percent: secondary.usedPercent, label: `${secondary.shortLabel} used` }
+            : { percent: secondary.remainingPercent, label: `${secondary.shortLabel} left` }
         }
-        status={primary !== null ? `${primary.shortLabel} used` : state}
-        {...(statusTone === undefined ? {} : { tone: statusTone })}
+        status={primary !== null ? `${primary.shortLabel} left` : state}
+        tone={dialTone}
         size={64}
         ariaLabel={label}
       />

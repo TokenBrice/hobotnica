@@ -52,11 +52,12 @@ import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
 import {
   resolveEffectiveDefaultRuntimeMode,
   resolveProviderIdentityMeta,
+  type QuotaMicroBarWindow,
 } from "../../state/providerOptions.ts";
 import { describeAgentStatus } from "../../state/subagentFormat.ts";
 import { ElapsedTimer } from "../ElapsedTimer.tsx";
 import { ProjectFavicon } from "../ProjectFavicon.tsx";
-import { DualTrackQuotaDial } from "./SynapticMeters.tsx";
+import { DualTrackQuotaDial, type HudMeterTone } from "./SynapticMeters.tsx";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 import { FiberTelemetryMarks } from "./SynapticWaveGraph.tsx";
 
@@ -745,17 +746,28 @@ function splitPoolWindows(pool: ConstellationProviderPool) {
   return { primary, secondary };
 }
 
+/** Same polarity and thresholds as the topbar chips and QuotaMicroBars: fuel left, amber on warning. */
+function quotaWindowTone(window: QuotaMicroBarWindow): HudMeterTone {
+  if (window.remainingPercent < 10) return "critical";
+  return window.isWarning ? "warn" : "default";
+}
+
+function poolDialTone(pool: ConstellationProviderPool): HudMeterTone {
+  if (pool.health === "down") return "critical";
+  const tightest = pool.windows.reduce<QuotaMicroBarWindow | null>(
+    (current, window) =>
+      current === null || window.remainingPercent < current.remainingPercent ? window : current,
+    null,
+  );
+  if (tightest !== null) return quotaWindowTone(tightest);
+  return pool.health === "strained" ? "warn" : "default";
+}
+
 function ProviderQuotaDial({ pool }: { readonly pool: ConstellationProviderPool }) {
   const remaining = pool.remainingPercent;
   const { primary, secondary } = splitPoolWindows(pool);
-  const readout = remaining === null ? "n/a" : `${Math.round(remaining)}%`;
-  // Reported windows tone each track themselves; only a status-only pool forces one tone.
-  const tone =
-    pool.health === "down"
-      ? "critical"
-      : pool.health === "strained" && pool.windows.length === 0
-        ? "warn"
-        : undefined;
+  const readout = remaining === null ? "n/a" : `${Math.round(remaining)}% left`;
+  const tone = poolDialTone(pool);
   const resets = [primary, secondary]
     .filter((window) => window?.resetCountdown != null)
     .map((window) => `${window!.shortLabel} ${window!.resetCountdown}`);
@@ -767,19 +779,20 @@ function ProviderQuotaDial({ pool }: { readonly pool: ConstellationProviderPool 
       data-health={pool.health}
       style={{ "--syn-seat-color": pool.colorVar } as CSSProperties}
       onClick={() => useCockpitStore.getState().setActiveLens("grid")}
-      aria-label={`${pool.label} quota ${remaining === null ? "unreported" : `${readout} remaining`} · ${pool.status}`}
+      data-quota-tone={tone}
+      aria-label={`${pool.label} quota ${remaining === null ? "unreported" : `${Math.round(remaining)}% remaining`} · ${pool.status}`}
     >
       <DualTrackQuotaDial
         primaryWindow={{
-          percent: primary?.usedPercent ?? null,
-          label: `${primary?.shortLabel ?? "Quota"} used`,
+          percent: primary?.remainingPercent ?? null,
+          label: `${primary?.shortLabel ?? "Quota"} left`,
         }}
         secondaryWindow={
           secondary === undefined
             ? null
-            : { percent: secondary.usedPercent, label: `${secondary.shortLabel} used` }
+            : { percent: secondary.remainingPercent, label: `${secondary.shortLabel} left` }
         }
-        {...(tone === undefined ? {} : { tone })}
+        tone={tone}
         size={40}
         ariaLabel={`${pool.label} quota dial`}
         className="syn-const-dial"
@@ -848,6 +861,8 @@ function FleetPulseHud({ pulse }: { readonly pulse: ConstellationFleetPulse }) {
 
 const ORBIT_W = 760;
 const ORBIT_H = 480;
+// Headroom above and below the ring so top and bottom repo labels never clip the viewBox.
+const ORBIT_PAD_Y = 24;
 const ORBIT_CX = ORBIT_W / 2;
 const ORBIT_CY = ORBIT_H / 2;
 const ORBIT_INNER_R = 84;
@@ -868,9 +883,19 @@ const ORBIT_RINGS = [
   { id: "outer", radius: ORBIT_OUTER_R, label: "OUTER: REPOS & SHARED FILES" },
 ] as const;
 
-const ORBIT_RETICLES = [0, 90, 180, 270] as const;
+// Degree reticles sit on the roomy intercardinals; the cardinal axes keep only the crosshair.
+const ORBIT_RETICLES = [45, 135, 225, 315] as const;
+// A reticle closer than this to a repo or file label is dropped instead of overprinting it.
+const ORBIT_RETICLE_CLEARANCE_DEG = 18;
+// Sector 0 centres midway between the 000° crosshair and the 045° reticle.
+const ORBIT_SECTOR_OFFSET_DEG = 22.5;
 
 const roundOrbit = (value: number) => Math.round(value * 100) / 100;
+
+function angularDistance(a: number, b: number): number {
+  const delta = Math.abs((((a - b) % 360) + 360) % 360);
+  return Math.min(delta, 360 - delta);
+}
 
 function polarPoint(radius: number, degrees: number): FiberPoint {
   const rad = (degrees * Math.PI) / 180;
@@ -935,6 +960,7 @@ interface OrbitMission {
 
 interface OrbitRepo {
   readonly cluster: ConstellationCluster;
+  readonly angle: number;
   readonly point: FiberPoint;
   readonly labelPoint: FiberPoint;
 }
@@ -942,6 +968,7 @@ interface OrbitRepo {
 interface OrbitFile {
   readonly cluster: ConstellationCluster;
   readonly collision: ConstellationCollision;
+  readonly angle: number;
   readonly point: FiberPoint;
   readonly labelPoint: FiberPoint;
 }
@@ -966,6 +993,7 @@ interface OrbitalLayout {
   readonly files: ReadonlyArray<OrbitFile>;
   readonly chords: ReadonlyArray<OrbitChord>;
   readonly links: ReadonlyArray<OrbitLink>;
+  readonly reticles: ReadonlyArray<number>;
   readonly hiddenSeatCount: number;
 }
 
@@ -997,8 +1025,8 @@ function layoutOrbitalRadar(clusters: ReadonlyArray<ConstellationCluster>): Orbi
   const repos: OrbitRepo[] = [];
   const files: OrbitFile[] = [];
   const links: OrbitLink[] = [];
-  // The first sector straddles 000° so a single project reads top-centre.
-  let cursor = -(360 * (plans[0]?.weight ?? 1)) / totalWeight / 2;
+  // Sector 0 centres off the cardinal axes, where a wide viewBox has the least vertical room.
+  let cursor = ORBIT_SECTOR_OFFSET_DEG - (360 * (plans[0]?.weight ?? 1)) / totalWeight / 2;
   for (const plan of plans) {
     const span = (360 * plan.weight) / totalWeight;
     const start = cursor;
@@ -1007,7 +1035,12 @@ function layoutOrbitalRadar(clusters: ReadonlyArray<ConstellationCluster>): Orbi
     const { cluster } = plan;
 
     const repoPoint = polarPoint(ORBIT_OUTER_R, centre);
-    repos.push({ cluster, point: repoPoint, labelPoint: polarPoint(ORBIT_OUTER_R + 18, centre) });
+    repos.push({
+      cluster,
+      angle: roundOrbit(centre),
+      point: repoPoint,
+      labelPoint: polarPoint(ORBIT_OUTER_R + 18, centre),
+    });
     plan.files.forEach((collision, index) => {
       // Shared files flank their repo on the outer ring, alternating sides.
       const step = Math.min(span / (plan.files.length + 1), 22);
@@ -1015,6 +1048,7 @@ function layoutOrbitalRadar(clusters: ReadonlyArray<ConstellationCluster>): Orbi
       files.push({
         cluster,
         collision,
+        angle: roundOrbit(centre + offset),
         point: polarPoint(ORBIT_OUTER_R, centre + offset),
         labelPoint: polarPoint(ORBIT_OUTER_R + 14, centre + offset),
       });
@@ -1090,7 +1124,12 @@ function layoutOrbitalRadar(clusters: ReadonlyArray<ConstellationCluster>): Orbi
     }),
   );
 
-  return { seats, missions, repos, files, chords, links, hiddenSeatCount };
+  const labelAngles = [...repos, ...files].map((node) => node.angle);
+  const reticles = ORBIT_RETICLES.filter((degrees) =>
+    labelAngles.every((angle) => angularDistance(angle, degrees) >= ORBIT_RETICLE_CLEARANCE_DEG),
+  );
+
+  return { seats, missions, repos, files, chords, links, reticles, hiddenSeatCount };
 }
 
 function activationProps(label: string, onActivate: () => void) {
@@ -1114,7 +1153,7 @@ function OrbitalRadar({ clusters }: { readonly clusters: ReadonlyArray<Constella
     <div className="syn-orbit-wrap" data-slot="constellation-radar">
       <svg
         className="syn-orbit"
-        viewBox={`0 0 ${ORBIT_W} ${ORBIT_H}`}
+        viewBox={`0 ${-ORBIT_PAD_Y} ${ORBIT_W} ${ORBIT_H + 2 * ORBIT_PAD_Y}`}
         preserveAspectRatio="xMidYMid meet"
         role="group"
         aria-label="Cephalopod orbital map"
@@ -1134,7 +1173,7 @@ function OrbitalRadar({ clusters }: { readonly clusters: ReadonlyArray<Constella
             className="syn-orbit-crosshair"
             d={`M ${ORBIT_CX} ${ORBIT_CY - ORBIT_OUTER_R} V ${ORBIT_CY + ORBIT_OUTER_R} M ${ORBIT_CX - ORBIT_OUTER_R} ${ORBIT_CY} H ${ORBIT_CX + ORBIT_OUTER_R}`}
           />
-          {ORBIT_RETICLES.map((degrees) => {
+          {layout.reticles.map((degrees) => {
             const inner = polarPoint(ORBIT_OUTER_R + 3, degrees);
             const outer = polarPoint(ORBIT_OUTER_R + 11, degrees);
             const label = polarPoint(ORBIT_OUTER_R + 22, degrees);
@@ -1151,30 +1190,13 @@ function OrbitalRadar({ clusters }: { readonly clusters: ReadonlyArray<Constella
                   className="syn-orbit-reticle-label"
                   x={label.x}
                   y={label.y + 3}
-                  textAnchor={degrees === 90 ? "start" : degrees === 270 ? "end" : "middle"}
+                  textAnchor={outwardAnchor(label)}
                 >
                   {`${String(degrees).padStart(3, "0")}°`}
                 </text>
               </g>
             );
           })}
-          <g className="syn-orbit-legend">
-            {ORBIT_RINGS.map((ring, index) => (
-              <g key={ring.id} transform={`translate(14 ${ORBIT_H - 52 + index * 16})`}>
-                <line
-                  className="syn-orbit-ring"
-                  data-orbit-ring={ring.id}
-                  x1={0}
-                  y1={0}
-                  x2={14}
-                  y2={0}
-                />
-                <text className="syn-orbit-ring-label" x={20} y={3}>
-                  {ring.label}
-                </text>
-              </g>
-            ))}
-          </g>
         </g>
 
         <g className="syn-orbit-links" aria-hidden="true">
@@ -1288,6 +1310,7 @@ function OrbitalRadar({ clusters }: { readonly clusters: ReadonlyArray<Constella
             className="syn-orbit-node"
             data-orbit-node="repo"
             data-orbit-repo={repo.cluster.projectId}
+            data-orbit-angle={repo.angle}
             data-collision={repo.cluster.collisions.length > 0 ? "true" : "false"}
             {...activationProps(
               `Open ${repo.cluster.title} mission ${repo.cluster.featured.thread.title}`,
@@ -1320,6 +1343,7 @@ function OrbitalRadar({ clusters }: { readonly clusters: ReadonlyArray<Constella
             className="syn-orbit-node"
             data-orbit-node="file"
             data-orbit-file={file.collision.path}
+            data-orbit-angle={file.angle}
             {...activationProps(`Resolve collision on ${file.collision.path}`, () =>
               openCollision(file.cluster, file.collision),
             )}
@@ -1393,19 +1417,27 @@ function OrbitalRadar({ clusters }: { readonly clusters: ReadonlyArray<Constella
             }
           />
         </g>
-
+      </svg>
+      <div className="syn-orbit-legend" data-slot="constellation-radar-legend">
+        {ORBIT_RINGS.map((ring) => (
+          <span key={ring.id} className="syn-orbit-legend-item">
+            <span
+              aria-hidden="true"
+              className="syn-orbit-legend-swatch"
+              data-orbit-legend={ring.id}
+            />
+            {ring.label}
+          </span>
+        ))}
         {layout.hiddenSeatCount > 0 ? (
-          <text
-            className="syn-orbit-ring-label"
+          <span
+            className="syn-orbit-legend-item syn-orbit-legend-overflow"
             data-orbit-overflow={layout.hiddenSeatCount}
-            x={ORBIT_W - 14}
-            y={ORBIT_H - 14}
-            textAnchor="end"
           >
             {`+${layout.hiddenSeatCount} SEATS OFF-RADAR`}
-          </text>
+          </span>
         ) : null}
-      </svg>
+      </div>
     </div>
   );
 }

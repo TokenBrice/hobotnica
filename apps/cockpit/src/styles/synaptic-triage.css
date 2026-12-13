@@ -234,6 +234,65 @@
   color: var(--triage-gold);
 }
 
+/* Discovery groups list similar but differing commands in full for review before a selection strike. */
+.syn-triage-discovery {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px dashed color-mix(in oklab, var(--triage-gold) 45%, var(--hairline-strong));
+}
+
+.syn-triage-discovery-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 168px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.syn-triage-discovery-item {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.syn-triage-discovery-item .syn-triage-check {
+  margin-top: 1px;
+}
+
+.syn-triage-discovery-body {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.syn-triage-cmd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.syn-triage-discovery-meta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.syn-triage-discovery-hint {
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+}
+
 .syn-triage-notice {
   padding: 6px 10px;
   border: 1px solid color-mix(in oklab, var(--triage-gold) 40%, transparent);
