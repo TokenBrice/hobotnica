@@ -3,6 +3,7 @@ import { Children, Fragment, isValidElement, type ReactNode } from "react";
 export interface HudSelectItem {
   readonly value: string;
   readonly label: string;
+  readonly title?: string;
   readonly disabled: boolean;
   /** Index into `groups`, or -1 outside any `<optgroup>`. */
   readonly group: number;
@@ -16,6 +17,7 @@ export interface HudSelectModel {
 interface OptionLikeProps {
   readonly value?: unknown;
   readonly label?: unknown;
+  readonly title?: unknown;
   readonly disabled?: unknown;
   readonly children?: ReactNode;
 }
@@ -53,6 +55,7 @@ export function collectHudSelectOptions(children: ReactNode): HudSelectModel {
         items.push({
           value: props.value === undefined ? text : String(props.value),
           label: label === "" ? text : label,
+          ...(typeof props.title === "string" ? { title: props.title } : {}),
           disabled: groupDisabled || Boolean(props.disabled),
           group,
         });

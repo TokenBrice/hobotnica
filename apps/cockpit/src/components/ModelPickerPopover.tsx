@@ -29,6 +29,7 @@ import {
 import {
   applyUltrathinkOption,
   CANONICAL_PROVIDER_META,
+  findEffortDescriptor,
   formatModelEffortLabel,
   getOptionValue,
   INTERACTION_MODE_OPTIONS,
@@ -227,11 +228,10 @@ function EffortDial({
   options,
 }: {
   readonly row: PickerModelRow;
-  readonly descriptor: WireProviderOptionDescriptor;
+  readonly descriptor: Extract<WireProviderOptionDescriptor, { readonly type: "select" }>;
   readonly options: ReadonlyArray<WireProviderOptionSelection> | undefined;
 }) {
   const t = useT("composer");
-  if (descriptor.type !== "select") return null;
   const { visibleChoices, activeChoice } = selectChoices(
     descriptor,
     getOptionValue(options, descriptor.id),
@@ -1093,9 +1093,7 @@ export function ModelPickerPopover({
       )
     : null;
 
-  const effortDescriptor = previewOptionDescriptors.find(
-    (d) => d.type === "select" && d.role === "reasoning",
-  );
+  const effortDescriptor = findEffortDescriptor(previewOptionDescriptors);
   const renderDescriptor = (descriptor: WireProviderOptionDescriptor) => {
     const currentValue = getOptionValue(previewResolvedOptions, descriptor.id);
     const descriptorLabel = localizeOptionLabel(descriptor.label, t);
@@ -1126,7 +1124,7 @@ export function ModelPickerPopover({
     );
     if (!activeChoice) return null;
     const activeChoiceId = activeChoice.id;
-    const isLadder = descriptor.role === "reasoning";
+    const isLadder = descriptor === effortDescriptor;
 
     return (
       <div key={descriptor.id} role="group" aria-label={descriptorLabel} className="mp-field">

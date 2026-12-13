@@ -1,7 +1,10 @@
 import { BalanceMark } from "./BalanceMark.tsx";
-import { balanceSummary } from "../../state/quotaDisplay.ts";
 import { useQuotaProviders, useQuotaClock } from "./useQuotaProviders.ts";
-import { formatQuotaWindowLabel, formatResetDuration } from "../../state/quotaDisplay.ts";
+import {
+  balanceSummary,
+  formatQuotaWindowLabel,
+  formatResetDuration,
+} from "../../state/quotaDisplay.ts";
 import { HudSelect } from "../HudSelect.tsx";
 import { attributeProvider } from "../../state/fleetIndex.ts";
 import type {
@@ -549,13 +552,17 @@ function ProviderQuotaDial({
   readonly onOpenProvider: (instanceId: string) => void;
 }) {
   const t = useT("constellation");
+  const gridT = useT("grid");
+  const account = pool.identityKey === "deepseek";
   const remaining = pool.remainingPercent;
   const { primary, secondary } = splitPoolWindows(pool);
   const readout = pool.balance
-    ? balanceSummary(pool.balance)
-    : remaining === null
-      ? t("n/a")
-      : t("{percent}% left", { percent: Math.round(remaining) });
+    ? balanceSummary(pool.balance, gridT)
+    : account
+      ? gridT("Balance unavailable")
+      : remaining === null
+        ? t("n/a")
+        : t("{percent}% left", { percent: Math.round(remaining) });
   const statusLabel = t(PROVIDER_STATUS_LABEL[pool.status]);
   const tone = poolDialTone(pool);
   const resets = [primary, secondary].flatMap((window) => {
@@ -575,7 +582,7 @@ function ProviderQuotaDial({
       onClick={() => onOpenProvider(pool.instanceId)}
       data-quota-tone={tone}
       aria-label={
-        pool.balance
+        account
           ? `${pool.label} · ${readout} · ${statusLabel}`
           : remaining === null
             ? t("{label} quota unreported · {status}", { label: pool.label, status: statusLabel })
@@ -586,7 +593,7 @@ function ProviderQuotaDial({
               })
       }
     >
-      {pool.identityKey === "deepseek" ? (
+      {account ? (
         <BalanceMark available={!!pool.balance} size={40} />
       ) : (
         <DualTrackQuotaDial

@@ -20,7 +20,7 @@ import { type ReactNode, useState } from "react";
 
 import { useT } from "../../i18n/index.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
-import { formatDashboardMoney, balanceSummary } from "../../state/quotaDisplay.ts";
+import { balanceSummary } from "../../state/quotaDisplay.ts";
 import { ReleaseStack } from "./ReleaseStack.tsx";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import type { CockpitRpcConnectionState } from "../../wire/rpcClient.ts";
@@ -363,11 +363,8 @@ function ProviderControls({
                   ) : null}
                   <span className="syn-diag-provider-end">
                     {entry.provider.dashboardBalance ? (
-                      <span
-                        className="syn-diag-provider-cash"
-                        title={balanceSummary(entry.provider.dashboardBalance, t)}
-                      >
-                        {formatDashboardMoney(entry.provider.dashboardBalance.balance)}
+                      <span className="syn-diag-provider-cash">
+                        {balanceSummary(entry.provider.dashboardBalance, t)}
                       </span>
                     ) : quotaPercent !== null ? (
                       <span className="syn-diag-gauge" data-tone={quotaTone} aria-hidden="true">

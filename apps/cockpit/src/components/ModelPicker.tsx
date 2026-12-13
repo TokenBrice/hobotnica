@@ -137,6 +137,8 @@ export function ModelPicker({
       )
         handleClose();
     });
+    // Moving into a render iframe can blur the window without a parent focusin or mousedown.
+    const onWindowBlur = () => handleClose();
     const handleOutside = (event: MouseEvent | FocusEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         handleClose();
@@ -159,11 +161,13 @@ export function ModelPicker({
     };
     globalThis.document?.addEventListener("mousedown", handleOutside);
     globalThis.document?.addEventListener("focusin", handleOutside);
+    globalThis.window?.addEventListener("blur", onWindowBlur);
     globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => {
       unsubscribe();
       globalThis.document?.removeEventListener("mousedown", handleOutside);
       globalThis.document?.removeEventListener("focusin", handleOutside);
+      globalThis.window?.removeEventListener("blur", onWindowBlur);
       globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [handleClose, isOpen]);

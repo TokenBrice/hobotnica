@@ -181,6 +181,23 @@ describe("split workspace HTML board shortcuts", () => {
     });
   }
 
+  it("releases the picker before a board takes keyboard ownership without a parent pointer event", async () => {
+    seed();
+    await mount();
+    const frame = frames().get("alpha")!;
+    await act(async () => {
+      pane("alpha").querySelector<HTMLButtonElement>("[data-model-trigger]")!.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(container.querySelector("[data-model-picker-popover]")).not.toBeNull();
+    focusFrameSilently(frame.iframe);
+    act(() => {
+      window.dispatchEvent(new FocusEvent("blur"));
+    });
+    expect(container.querySelector("[data-model-picker-popover]")).toBeNull();
+    expect(document.activeElement).toBe(frame.iframe);
+  });
+
   it("targets the board's own chat when Ctrl+Space or Alt+2 is forwarded from a frame in an inactive split pane", async () => {
     const dispatch = seed();
     await mount();

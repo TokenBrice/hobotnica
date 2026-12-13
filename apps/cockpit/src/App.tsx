@@ -586,6 +586,13 @@ function CockpitWorkspace() {
           return false;
         }
         if (currentState.settingsModalOpen) {
+          // A habitual save chord must never start a discard flow. Escape and Ctrl+, still close.
+          if (
+            currentState.settingsDirty &&
+            shortcut.ctrlKey &&
+            matchesLetterShortcut(shortcut, "s", "KeyS")
+          )
+            return true;
           currentState.closeSettingsModal();
         } else {
           currentState.openSettingsModal();

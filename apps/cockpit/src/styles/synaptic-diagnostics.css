@@ -725,11 +725,11 @@
 
 @container (min-width: 860px) {
   .syn-diag-deck {
-    grid-template-columns: minmax(0, 1.32fr) minmax(300px, 1fr);
-    grid-template-rows: auto 1fr;
+    grid-template-columns: minmax(0, 1.14fr) minmax(360px, 1fr);
+    grid-template-rows: auto auto;
     grid-template-areas:
       "guard providers"
-      "guard release";
+      "release release";
     align-items: stretch;
   }
 
@@ -737,9 +737,20 @@
     border-top: 0;
     border-left: 1px solid var(--diag-bulkhead);
   }
-
+}
+@container (860px <= width < 1480px) {
   .syn-diag-bay-release {
-    border-left: 1px solid var(--diag-bulkhead);
+    display: grid;
+    grid-template-columns: minmax(300px, 0.84fr) minmax(0, 1.16fr);
+    grid-template-rows: auto auto 1fr;
+    column-gap: 24px;
+  }
+  .syn-diag-bay-release .syn-build-stack {
+    grid-area: 1 / 1 / 4 / 2;
+  }
+  .syn-diag-bay-release .syn-diag-actions {
+    margin-top: 0;
+    align-self: start;
   }
 }
 
@@ -790,6 +801,9 @@
 }
 
 .syn-diag-provider-cash {
+  max-width: 40cqw;
+  text-align: right;
+  overflow-wrap: anywhere;
   color: var(--syn-cyan);
   font: 600 12px/1.25 var(--font-mono);
 }

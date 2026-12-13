@@ -794,7 +794,22 @@ describe("App topmost-layer Escape arbiter", () => {
     });
     expect(useCockpitStore.getState().settingsDirty).toBe(true);
     const prompt = () => container.querySelector('[role="alertdialog"]');
-
+    const field = container.querySelector<HTMLInputElement>('[aria-label="Roster name"]')!;
+    const save = new KeyboardEvent("keydown", {
+      key: "s",
+      code: "KeyS",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      field.focus();
+      field.dispatchEvent(save);
+    });
+    expect(save.defaultPrevented).toBe(true);
+    expect(prompt()).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("Review Council");
     pressEscape();
     expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
     expect(prompt()?.textContent).toContain("Discard unsaved edits?");

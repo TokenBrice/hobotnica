@@ -41,7 +41,7 @@ describe("ModelPickerPopover", () => {
                 id: "reasoningEffort",
                 label: "Reasoning",
                 type: "select",
-                role: "reasoning",
+
                 options: [
                   { id: "low", label: "Low" },
                   { id: "medium", label: "Medium", isDefault: true },
@@ -115,6 +115,9 @@ describe("ModelPickerPopover", () => {
       ),
     ).toEqual(["Подразумевано", "План"]);
 
+    expect(
+      container.querySelector('[data-ladder="true"] button[aria-pressed="true"]')?.textContent,
+    ).toBe("Истрајно");
     expect(container.querySelector(".mp-dial-value")?.textContent).toBe("Истрајно 7/7");
     const search = container.querySelector<HTMLInputElement>(
       'input[aria-label="Претражи моделе"]',

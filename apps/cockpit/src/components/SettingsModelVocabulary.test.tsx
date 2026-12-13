@@ -167,6 +167,13 @@ describe("Settings model vocabulary in Serbian Cyrillic", () => {
     ]);
     expect(trigger(effort).textContent).toContain("Истрајно");
     expect(trigger(effort).title).toBe("Persistent");
+    act(() => trigger(effort).click());
+    const visibleOption = container.querySelector<HTMLElement>(
+      '[role="listbox"] [role="option"][aria-selected="true"]',
+    );
+    expect(visibleOption?.textContent).toContain("Истрајно");
+    expect(visibleOption?.title).toBe("Persistent");
+    act(() => trigger(effort).click());
     expect(container.textContent).toContain("Ниво расуђивања");
 
     await act(async () => {

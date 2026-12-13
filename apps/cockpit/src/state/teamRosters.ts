@@ -8,7 +8,7 @@ import type {
 
 import type { FleetWaveGroup } from "./fleetReducer.ts";
 import { getT } from "../i18n/index.ts";
-import { EFFORT_OPTION_IDS, resolveModelOptionDescriptors } from "./providerOptions.ts";
+import { findEffortDescriptor, resolveModelOptionDescriptors } from "./providerOptions.ts";
 
 // Mirrors MAX_WAVE_SEATS in @hobotnica/contracts (cockpit imports contracts as types only).
 export const MAX_ROSTER_SEATS = 100;
@@ -139,14 +139,7 @@ export function reasoningDescriptorFor(
   model: string | undefined,
 ): WireSelectProviderOptionDescriptor | null {
   if (provider === null) return null;
-  const selects = resolveModelOptionDescriptors(provider, model).filter(
-    (descriptor): descriptor is WireSelectProviderOptionDescriptor => descriptor.type === "select",
-  );
-  return (
-    selects.find((descriptor) => descriptor.role === "reasoning") ??
-    selects.find((descriptor) => EFFORT_OPTION_IDS.has(descriptor.id)) ??
-    null
-  );
+  return findEffortDescriptor(resolveModelOptionDescriptors(provider, model)) ?? null;
 }
 
 export interface RosterSourceAgent {

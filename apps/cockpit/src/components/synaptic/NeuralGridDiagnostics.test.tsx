@@ -50,6 +50,32 @@ describe("GridDiagnostics control terminal", () => {
     });
   });
 
+  it("puts both DeepSeek amounts in the provider row, including a zero-spend day", () => {
+    const provider = makeProvider({
+      driver: "deepseek",
+      instanceId: "deepseek",
+      displayName: "DeepSeek",
+      dashboardBalance: {
+        balance: 34.73,
+        currency: "USD",
+        checkedAt: "2026-12-12T12:00:00.000Z",
+        since: "2026-12-12T00:00:00.000Z",
+        spentToday: 0,
+      },
+    });
+    act(() =>
+      root.render(
+        <GridDiagnostics
+          entries={buildMeshEntries([provider], makeSettings(), {})}
+          onOpenTab={vi.fn()}
+        />,
+      ),
+    );
+    const row = container.querySelector('[data-diag-provider="deepseek"]');
+    expect(row?.textContent).toContain("$34.73");
+    expect(row?.textContent).toContain("$0.00 today");
+  });
+
   it("distinguishes measured probes from enforced policies and renders real telemetry without fake data", () => {
     const settings = makeSettings();
     const providers = [

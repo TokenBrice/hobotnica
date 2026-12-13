@@ -13,7 +13,7 @@ Open **Settings → Keybindings** with `Ctrl+S` for the in-app reference. The fi
 | `Ctrl+5`         | Open Neural Grid                                                                                  |
 | `Ctrl+B`         | Show or hide Threads                                                                              |
 | `Ctrl+E`         | Open or close the Command Palette                                                                 |
-| `Ctrl+S`         | Open or close Settings                                                                            |
+| `Ctrl+S`         | Open or close Settings. With unsaved edits, use `Esc` to review the discard prompt                |
 | `Ctrl+F`         | Focus Threads search, or toggle the library in a narrow window                                    |
 | `Ctrl+Space`     | Focus the selected conversation’s composer                                                        |
 | `Ctrl+D`         | Toggle Fleet for the selected conversation                                                        |

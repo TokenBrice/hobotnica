@@ -235,6 +235,7 @@ export function HudSelect({
         key={item.value}
         id={optionId(index)}
         role="option"
+        title={item.title}
         aria-selected={selected}
         aria-disabled={item.disabled || undefined}
         data-index={index}

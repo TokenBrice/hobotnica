@@ -5,6 +5,7 @@ import type {
   WireProviderOptionSelectionValue,
   WireProviderStatus,
   WireRuntimeMode,
+  WireSelectProviderOptionDescriptor,
   WireServerProviderSlashCommand,
   WireServerProviderUsageWindow,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -335,6 +336,22 @@ export function resolveModelOptionDescriptors(
   return [];
 }
 
+/** Some native providers report the effort id without a semantic role. Prefer explicit roles. */
+export function findEffortDescriptor(
+  descriptors: ReadonlyArray<WireProviderOptionDescriptor>,
+): WireSelectProviderOptionDescriptor | undefined {
+  return (
+    descriptors.find(
+      (descriptor): descriptor is WireSelectProviderOptionDescriptor =>
+        descriptor.type === "select" && descriptor.role === "reasoning",
+    ) ??
+    descriptors.find(
+      (descriptor): descriptor is WireSelectProviderOptionDescriptor =>
+        descriptor.type === "select" && EFFORT_OPTION_IDS.has(descriptor.id),
+    )
+  );
+}
+
 export function formatModelEffortLabel(
   provider:
     | Pick<WireProviderStatus, "driver" | "instanceId" | "models" | "workspaceSnapshots">
@@ -347,17 +364,7 @@ export function formatModelEffortLabel(
   if (!options || options.length === 0) return null;
 
   const descriptors = resolveModelOptionDescriptors(provider ?? null, modelSlug, cwd);
-  const selectDescriptors = descriptors.filter(
-    (
-      descriptor,
-    ): descriptor is Extract<WireProviderOptionDescriptor, { readonly type: "select" }> =>
-      descriptor.type === "select",
-  );
-
-  const reasoningDescriptor =
-    selectDescriptors.find((descriptor) => descriptor.role === "reasoning") ??
-    selectDescriptors.find((descriptor) => EFFORT_OPTION_IDS.has(descriptor.id));
-
+  const reasoningDescriptor = findEffortDescriptor(descriptors);
   let matchedDescriptor = reasoningDescriptor;
   let rawValue: string | undefined;
 
@@ -373,7 +380,10 @@ export function formatModelEffortLabel(
       if (typeof entry.value !== "string" || !EFFORT_OPTION_IDS.has(entry.id)) continue;
       rawValue = entry.value;
       matchedDescriptor =
-        selectDescriptors.find((descriptor) => descriptor.id === entry.id) ?? matchedDescriptor;
+        descriptors.find(
+          (descriptor): descriptor is WireSelectProviderOptionDescriptor =>
+            descriptor.type === "select" && descriptor.id === entry.id,
+        ) ?? matchedDescriptor;
       break;
     }
   }

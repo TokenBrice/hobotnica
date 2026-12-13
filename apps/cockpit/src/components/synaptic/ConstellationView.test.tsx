@@ -385,6 +385,24 @@ describe("ConstellationView", () => {
     );
   });
 
+  it("describes an unavailable DeepSeek balance without inventing a quota", async () => {
+    seed({
+      providers: [
+        makeProvider({ driver: "deepseek", instanceId: "deepseek", displayName: "DeepSeek" }),
+      ],
+    });
+    render();
+    const ring = container.querySelector('[data-slot="constellation-provider-ring"]')!;
+    expect(ring.getAttribute("aria-label")).toContain("Balance unavailable");
+    expect(ring.textContent).toContain("Balance unavailable");
+    try {
+      await act(async () => setLanguage("sr-Cyrl"));
+      expect(ring.getAttribute("aria-label")).toContain("Стање није доступно");
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
+  });
+
   it("shows fleet pulse totals and provider quota rings that open the Neural Grid", () => {
     seed();
     const spies = spyStore();
@@ -410,7 +428,7 @@ describe("ConstellationView", () => {
     expect(rings[0]!.textContent).toContain("8% left");
     expect(rings[0]!.dataset.quotaTone).toBe("critical");
     const dial = rings[0]!.querySelector<SVGSVGElement>("svg.syn-const-dial")!;
-    // Remaining fuel, like the topbar: 92% used reads as 8% left on two lit cells.
+    // Remaining fuel: 92% used reads as 8% left on two lit cells.
     expect(dial.getAttribute("aria-label")).toContain("5h left 8%");
     expect(dial.querySelector('[data-track="primary"]')?.getAttribute("data-lit")).toBe("2");
     expect(litTrackStrokes(dial, "primary")).toEqual(Array(2).fill("var(--status-failed)"));
