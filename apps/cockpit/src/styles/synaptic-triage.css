@@ -761,3 +761,78 @@
   text-shadow: 0 0 calc(8px * var(--hud-glow-scale))
     color-mix(in oklab, var(--tone) 55%, transparent);
 }
+
+/* Detached replacement state: pauses one-key strikes and deck actions until deliberate selection. */
+.syn-triage-detached {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border: 1px solid color-mix(in oklab, var(--triage-gold) 44%, var(--hairline-subtle));
+  border-left: 3px solid var(--triage-gold);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-panel);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--triage-gold) 7%, transparent),
+    transparent 65%
+  );
+}
+
+.syn-triage-detached-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.syn-triage-detached-card {
+  --tone: var(--ink-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline-subtle);
+  border-left: 2px solid color-mix(in oklab, var(--tone) 70%, transparent);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-rail);
+}
+
+.syn-triage-footer[data-triage-hint="selection-required"] {
+  color: var(--triage-gold);
+}
+
+[data-hud="stealth"] .syn-triage-card[aria-current="true"],
+[data-chat-focus] .syn-triage-card[aria-current="true"] {
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--tone) 24%, transparent);
+}
+
+[data-hud="stealth"] .syn-triage-detached,
+[data-chat-focus] .syn-triage-detached {
+  background-image: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .syn-triage-tab,
+  .syn-triage-card {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .syn-triage-card[aria-current="true"] {
+    border-color: Highlight;
+    box-shadow: none;
+  }
+
+  .syn-triage-card[aria-current="true"]::before,
+  .syn-triage-card[aria-current="true"]::after {
+    border-color: Highlight;
+  }
+
+  .syn-triage-tab[aria-selected="true"],
+  .syn-triage-check[aria-checked="true"],
+  .syn-triage-detached {
+    border-color: Highlight;
+  }
+}

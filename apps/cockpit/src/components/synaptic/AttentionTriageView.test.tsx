@@ -1211,6 +1211,467 @@ describe("AttentionTriageView", () => {
     act(() => findButtonByText(container, "Return to Synapse")?.click());
     expect(useCockpitStore.getState().activeLens).toBe("synapse");
   });
+  it("blocks successor keyboard and click authorization after external removal across projects, filters and refreshed IDs", async () => {
+    trayMode.real = true;
+    const hobItem = approvalItem("req-hob", "Run pnpm install", { threadId: "thread-1" });
+    const villeItem = approvalItem("req-ville", "Run pnpm install", { threadId: "thread-2" });
+    const hobThread = makeThreadShell("thread-1", {
+      projectId: "proj-1",
+      title: "Ship Synaptic",
+      worktreePath: null,
+      runtimeMode: "approval-required",
+      pendingOperatorActions: [pending("approval", "req-hob", "Run pnpm install", at(0))],
+      pendingOperatorActionCount: 1,
+    });
+    const villeThread = makeThreadShell("thread-2", {
+      projectId: "proj-2",
+      title: "Ship Synaptic",
+      worktreePath: null,
+      runtimeMode: "approval-required",
+      pendingOperatorActions: [pending("approval", "req-ville", "Run pnpm install", at(1))],
+      pendingOperatorActionCount: 1,
+    });
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+    const seedTwo = (
+      threads: ReadonlyArray<WireOrchestrationV2ThreadShell>,
+      projectionThreadId?: string,
+      projectionItems?: ReadonlyArray<WireOrchestrationV2ApprovalRequestTurnItem>,
+    ) => {
+      useCockpitStore.setState((state) => ({
+        activeLens: "triage",
+        dispatchCommand,
+        shell: {
+          ...createInitialShellState(),
+          synchronized: true,
+          projectsById: {
+            "proj-1": makeProject({ id: "proj-1", title: "Hobotnica" }),
+            "proj-2": makeProject({ id: "proj-2", title: "Ville" }),
+          },
+          threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+        },
+        ...(projectionThreadId === undefined
+          ? {}
+          : {
+              activeThread: {
+                ...state.activeThread,
+                threadId: projectionThreadId,
+                projection: makeProjection(
+                  projectionThreadId,
+                  {
+                    runtimeRequests: (projectionItems ?? []).map((item) => ({
+                      id: item.requestId,
+                      nodeId: "node-1",
+                      providerTurnId: null,
+                      nativeRequestRef: null,
+                      kind: "command" as const,
+                      status: "pending" as const,
+                      responseCapability: { type: "live" as const, providerSessionId: "sess-1" },
+                      createdAt: T0,
+                      resolvedAt: null,
+                    })),
+                    turnItems: [...(projectionItems ?? [])],
+                  },
+                  { title: "Ship Synaptic", runtimeMode: "approval-required" },
+                ),
+              },
+            }),
+      }));
+    };
+
+    seedTwo([hobThread, villeThread]);
+    render();
+    act(() => seedTwo([hobThread, villeThread], "thread-1", [hobItem]));
+    await settleDeck();
+
+    expect(selectedText()).toContain("Hobotnica › Ship Synaptic");
+    expect(container.querySelector('[aria-label="Resolution deck"]')).not.toBeNull();
+    expect(container.querySelector(".syn-triage-footer")?.getAttribute("data-triage-hint")).toBe(
+      "active",
+    );
+
+    // External update removes Hobotnica's request; same-title Ville duplicate slides to index 0.
+    act(() => seedTwo([villeThread], "thread-1", []));
+    expect(container.querySelector('.syn-triage-card[aria-current="true"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Resolution deck"]')).toBeNull();
+    expect(stage()?.querySelector('[data-triage-replacement="removed"]')).not.toBeNull();
+    expect(
+      stage()
+        ?.querySelector("[data-triage-departed] [data-owner-trail]")
+        ?.getAttribute("data-owner-trail"),
+    ).toBe("Hobotnica › Ship Synaptic");
+    expect(
+      stage()
+        ?.querySelector("[data-triage-successor] [data-owner-trail]")
+        ?.getAttribute("data-owner-trail"),
+    ).toBe("Ville › Ship Synaptic");
+    expect(container.querySelector(".syn-triage-footer")?.getAttribute("data-triage-hint")).toBe(
+      "selection-required",
+    );
+    expect(useCockpitStore.getState().activeThreadId).toBe("thread-1");
+
+    // Keyboard strikes (Latin and Serbian physical), filter toggles and auto-repeated navigation
+    // must not authorize or silently select the successor.
+    const aEvent = press("a");
+    press("d");
+    press("x");
+    press("а", window, { code: "KeyA" });
+    press("д", window, { code: "KeyD" });
+    press("џ", window, { code: "KeyX" });
+    press("j", window, { code: "KeyJ", repeat: true });
+    await flush();
+    expect(aEvent.defaultPrevented).toBe(true);
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="checkbox"]')?.getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    expect(stage()?.textContent).toContain("Select a request before deciding.");
+
+    const tab = (category: string) =>
+      container.querySelector<HTMLButtonElement>(`[role="tab"][data-category="${category}"]`);
+    act(() => tab("approval")?.click());
+    act(() => tab("all")?.click());
+    expect(container.querySelector('.syn-triage-card[aria-current="true"]')).toBeNull();
+    press("a");
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+
+    // Serbian translation updates detached stage & active hint while preserving dynamic titles.
+    await act(() => setLanguage("sr-Cyrl"));
+    const srStage = container.querySelector(".syn-triage-stage")?.textContent;
+    expect(srStage).toContain("ПОТРЕБАН ИЗБОР");
+    expect(srStage).toContain("Hobotnica › Ship Synaptic");
+    expect(srStage).toContain("Ville › Ship Synaptic");
+    expect(container.querySelector(".syn-triage-footer")?.textContent).toContain(
+      "Изаберите захтев пре притиска на A, D, X",
+    );
+    await act(() => setLanguage("en"));
+
+    // Deliberate selection restores normal navigation, deck hydration and safe shortcuts.
+    act(() => container.querySelector<HTMLButtonElement>("[data-triage-select-next]")?.click());
+    expect(selectedText()).toContain("Ville › Ship Synaptic");
+    expect(container.querySelector(".syn-triage-footer")?.getAttribute("data-triage-hint")).toBe(
+      "active",
+    );
+    act(() => seedTwo([villeThread], "thread-2", [villeItem]));
+    await settleDeck();
+    press("a");
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-2", "req-ville", "accept"],
+    ]);
+
+    // A refreshed ID on the same thread (even across an empty-queue tick) also needs deliberate
+    // selection before a one-key strike fires.
+    dispatchCommand.mockClear();
+    const refreshedItem = approvalItem("req-ville-v2", "Run pnpm install", {
+      threadId: "thread-2",
+    });
+    const refreshedThread = makeThreadShell("thread-2", {
+      projectId: "proj-2",
+      title: "Ship Synaptic",
+      worktreePath: null,
+      runtimeMode: "approval-required",
+      pendingOperatorActions: [pending("approval", "req-ville-v2", "Run pnpm install", at(2))],
+      pendingOperatorActionCount: 1,
+    });
+    act(() => seedTwo([], "thread-2", []));
+    act(() => seedTwo([refreshedThread], "thread-2", [refreshedItem]));
+    await settleDeck();
+    expect(container.querySelector('.syn-triage-card[aria-current="true"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Resolution deck"]')).toBeNull();
+    press("a");
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+
+    press("j");
+    await settleDeck();
+    expect(selectedText()).toContain("Run pnpm install");
+    press("a");
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-2", "req-ville-v2", "accept"],
+    ]);
+  });
+
+  it("detaches selection and clears stale batch checks on in-place request replacement", async () => {
+    const { dispatchCommand, hydrate, replace } = seedApprovals([
+      approvalItem("req-a", "vp test run"),
+      approvalItem("req-b", "pnpm lint"),
+    ]);
+    render();
+    await hydrate();
+
+    press("x");
+    expect(container.querySelector('[role="checkbox"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(container.querySelector("[data-selection-strike]")).not.toBeNull();
+
+    // Same requestId now carries a different command.
+    await replace([
+      approvalItem("req-a", "vp test run --update"),
+      approvalItem("req-b", "pnpm lint"),
+    ]);
+    expect(stage()?.querySelector('[data-triage-replacement="changed"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="Resolution deck"]')).toBeNull();
+    expect(container.querySelector('[role="checkbox"]')?.getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    expect(container.querySelector("[data-selection-strike]")).toBeNull();
+
+    press("a");
+    press("d");
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+
+    // Deliberately reviewing the updated request re-enables one-key strikes.
+    act(() => container.querySelector<HTMLButtonElement>("[data-triage-select-next]")?.click());
+    await settleDeck();
+    expect(selectedText()).toContain("vp test run --update");
+    press("a");
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-1", "req-a", "accept"],
+    ]);
+  });
+
+  it("blocks stalled-seat recovery shortcuts and clicks when the selected seat is replaced", async () => {
+    const NOW = T0_MS + 30 * 60_000;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    const stopSubagent = vi.fn().mockResolvedValue(undefined);
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+    const makeSeat = (key: string, minutesAgo: number) =>
+      makeTelemetryEntry({
+        key,
+        subagentId: `sub-${key}`,
+        owningThreadId: "thread-1",
+        childThreadId: key,
+        title: `Seat ${key}`,
+        waveId: "run-7:wave-0",
+        lastTurnActivityAtMs: NOW - minutesAgo * 60_000,
+      });
+
+    seedShell([
+      makeThreadShell("thread-1", { title: "Ship Synaptic" }),
+      makeChildShell("hung-1", { title: "Seat hung-1", activeRunId: "child-run-1" }),
+      makeChildShell("hung-2", { title: "Seat hung-2", activeRunId: "child-run-2" }),
+    ]);
+    useCockpitStore.setState({
+      stopSubagent,
+      dispatchCommand,
+      subagentTelemetryByKey: {
+        "hung-1": makeSeat("hung-1", 6),
+        "hung-2": makeSeat("hung-2", 4),
+      },
+    });
+    render();
+    expect(selectedText()).toContain("Seat hung-1");
+    expect(container.querySelector('[aria-label="Flatline seat"]')).not.toBeNull();
+
+    // External update removes hung-1; hung-2 slides into index 0.
+    act(() =>
+      useCockpitStore.setState({
+        subagentTelemetryByKey: { "hung-2": makeSeat("hung-2", 4) },
+      }),
+    );
+    expect(container.querySelector('[aria-label="Flatline seat"]')).toBeNull();
+    expect(container.querySelector('[data-recovery="stop"]')).toBeNull();
+    expect(stage()?.querySelector('[data-triage-replacement="removed"]')).not.toBeNull();
+
+    press("S", window, { shiftKey: true, code: "KeyS" });
+    press("K", window, { shiftKey: true, code: "KeyK" });
+    press("R", window, { shiftKey: true, code: "KeyR" });
+    press("К", window, { shiftKey: true, code: "KeyK" });
+    await flush();
+    expect(stopSubagent).not.toHaveBeenCalled();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+
+    // Deliberate selection of hung-2 restores recovery shortcuts.
+    press("1", window, { code: "Digit1" });
+    expect(selectedText()).toContain("Seat hung-2");
+    press("К", window, { shiftKey: true, code: "KeyK" });
+    await flush();
+    expect(stopSubagent).toHaveBeenCalledWith("thread-1", {
+      subagentId: "sub-hung-2",
+      childThreadId: "hung-2",
+      runId: "run-7",
+    });
+
+    // Changing the selected stalled seat's activeRunId in place detaches recovery until re-selected.
+    stopSubagent.mockClear();
+    act(() =>
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: {
+            ...state.shell.threadsById,
+            "hung-2": makeChildShell("hung-2", {
+              title: "Seat hung-2",
+              activeRunId: "child-run-3",
+            }),
+          },
+        },
+      })),
+    );
+    expect(stage()?.querySelector('[data-triage-replacement="changed"]')).not.toBeNull();
+    press("K", window, { shiftKey: true, code: "KeyK" });
+    await flush();
+    expect(stopSubagent).not.toHaveBeenCalled();
+  });
+
+  it("supports Serbian Cyrillic physical keys while ignoring IME, editable fields and repeat events", async () => {
+    const NOW = T0_MS + 30 * 60_000;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    const stopSubagent = vi.fn().mockResolvedValue(undefined);
+    const { dispatchCommand, hydrate } = seedApprovals([
+      approvalItem("req-a", "vp test run a.test.ts"),
+      approvalItem("req-b", "vp test run b.test.ts"),
+    ]);
+    useCockpitStore.setState((state) => ({
+      stopSubagent,
+      shell: {
+        ...state.shell,
+        threadsById: {
+          ...state.shell.threadsById,
+          hung: makeChildShell("hung", { title: "Seat hung", activeRunId: "child-run-1" }),
+        },
+      },
+      subagentTelemetryByKey: {
+        hung: makeTelemetryEntry({
+          key: "hung",
+          subagentId: "sub-hung",
+          owningThreadId: "thread-1",
+          childThreadId: "hung",
+          title: "Seat hung",
+          waveId: "run-7:wave-0",
+          lastTurnActivityAtMs: NOW - 5 * 60_000,
+        }),
+      },
+    }));
+    render();
+    await hydrate();
+
+    // IME composition, Process/Dead keys, and auto-repeat on Serbian physical keys never fire.
+    press("а", window, { code: "KeyA", isComposing: true });
+    press("Process", window, { code: "KeyA", keyCode: 229 });
+    press("Dead", window, { code: "KeyA" });
+    press("а", window, { code: "KeyA", repeat: true });
+    press("д", window, { code: "KeyD", repeat: true });
+    press("џ", window, { code: "KeyX", repeat: true });
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+
+    // Editable controls (textarea, contenteditable descendant, focused input as activeElement)
+    // swallow Serbian physical shortcuts.
+    const textarea = document.createElement("textarea");
+    const editableHost = document.createElement("div");
+    editableHost.setAttribute("contenteditable", "true");
+    const editableChild = document.createElement("span");
+    editableHost.appendChild(editableChild);
+    const focusedInput = document.createElement("input");
+    container.append(textarea, editableHost, focusedInput);
+    press("а", textarea, { code: "KeyA" });
+    press("ј", editableChild, { code: "KeyJ" });
+    focusedInput.focus();
+    press("а", window, { code: "KeyA" });
+    focusedInput.blur();
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    expect(selectedText()).toContain("vp test run a.test.ts");
+
+    // Serbian Cyrillic physical navigation (ј/к), physical digit jumps, and strike keys (џ/а/д).
+    press("ј", window, { code: "KeyJ" });
+    expect(selectedText()).toContain("vp test run b.test.ts");
+    press("к", window, { code: "KeyK" });
+    expect(selectedText()).toContain("vp test run a.test.ts");
+    // Shift+Digit2 produces punctuation and must not jump.
+    press('"', window, { code: "Digit2", shiftKey: true });
+    expect(selectedText()).toContain("vp test run a.test.ts");
+    press("2", window, { code: "Digit2" });
+    expect(selectedText()).toContain("vp test run b.test.ts");
+
+    press("џ", window, { code: "KeyX" });
+    expect(
+      [...container.querySelectorAll('.syn-triage-list [role="checkbox"]')].map((el) =>
+        el.getAttribute("aria-checked"),
+      ),
+    ).toEqual(["false", "true"]);
+    press("а", window, { code: "KeyA" });
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-1", "req-b", "accept"],
+    ]);
+
+    dispatchCommand.mockClear();
+    press("1", window, { code: "Digit1" });
+    press("д", window, { code: "KeyD" });
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-1", "req-a", "decline"],
+    ]);
+
+    // Jump to stalled seat (item 4): Caps Lock Cyrillic К without Shift navigates up, never stops.
+    dispatchCommand.mockClear();
+    press("4", window, { code: "Digit4" });
+    expect(selectedText()).toContain("Seat hung");
+    press("К", window, { code: "KeyK", shiftKey: false });
+    expect(selectedText()).toContain("Provide GITHUB_TOKEN");
+    expect(stopSubagent).not.toHaveBeenCalled();
+
+    press("4", window, { code: "Digit4" });
+    press("С", window, { code: "KeyS", shiftKey: true });
+    await flush();
+    expect(dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: "hung", text: "status?" }),
+    );
+    press("Р", window, { code: "KeyR", shiftKey: true });
+    await flush();
+    expect(dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        threadId: "hung",
+        text: "Continue the task from where you stopped.",
+      }),
+    );
+    press("К", window, { code: "KeyK", shiftKey: true, repeat: true });
+    await flush();
+    expect(stopSubagent).not.toHaveBeenCalled();
+    press("К", window, { code: "KeyK", shiftKey: true });
+    await flush();
+    expect(stopSubagent).toHaveBeenCalledWith("thread-1", {
+      subagentId: "sub-hung",
+      childThreadId: "hung",
+      runId: "run-7",
+    });
+  });
+
+  it("refuses a strike if live store state replaced the approval before React re-rendered", async () => {
+    const { dispatchCommand, hydrate } = seedApprovals([approvalItem("req-a", "vp test run")]);
+    render();
+    await hydrate();
+
+    // Mutate the store and fire the keypress in the same act tick so the listener still holds the
+    // previous render closure while live store state already carries a replacement request.
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: {
+            "thread-1": approvalRoot([approvalItem("req-b", "rm -rf build")]),
+          },
+        },
+        activeThread: {
+          ...state.activeThread,
+          projection: approvalProjection([approvalItem("req-b", "rm -rf build")]),
+        },
+      }));
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true }),
+      );
+    });
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+  });
+
   it("lays the deck, telemetry and stacked queue out without centering or early collapse", () => {
     const rule = (selector: string) => TRIAGE_CSS.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
     expect(rule(".syn-triage-telemetry")).toContain(
