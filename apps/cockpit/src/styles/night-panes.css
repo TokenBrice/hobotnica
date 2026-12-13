@@ -193,13 +193,16 @@
 [data-chat-focus] .hud-operator-frame {
   border: 0;
   border-left: 2px solid var(--ink-muted);
-  background: none;
-  padding: 6px 16px;
-  border-radius: 0;
+  background: color-mix(in oklab, var(--ink-primary) 5%, var(--surface-canvas));
+  padding: 10px 16px;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
   box-shadow: none;
 }
+[data-chat-focus] .hud-turn-assistant {
+  padding-left: 0;
+}
 [data-chat-focus] .hud-turn-assistant::before {
-  background: var(--hairline-strong);
+  display: none;
 }
 [data-chat-focus] .syn-crest-mark {
   filter: none;

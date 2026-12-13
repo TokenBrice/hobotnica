@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App.tsx";
 import { PanelErrorBoundary } from "./components/PanelErrorBoundary.tsx";
 import { useCockpitStore } from "./state/cockpitStore.ts";
+import { soloWorkspace } from "./state/chatWorkspace.ts";
 import { createInitialShellState } from "./state/shellReducer.ts";
 import { createInitialActiveThreadState } from "./state/threadSync.ts";
 import {
@@ -81,6 +82,7 @@ describe("App spatial presets and keyboard shortcuts", () => {
       initialize,
       shell,
       activeThreadId: "thread-1",
+      workspace: soloWorkspace("thread-1"),
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId: "thread-1",
@@ -124,6 +126,16 @@ describe("App spatial presets and keyboard shortcuts", () => {
     act(() => {
       window.dispatchEvent(
         new KeyboardEvent("keydown", { code: "Digit4", key: "'", altKey: true, cancelable: true }),
+      );
+    });
+    expect(getWorkspaceRoot()?.getAttribute("data-spatial-preset")).toBe("inspect");
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("child-1");
+
+    act(() => useCockpitStore.getState().toggleFocus());
+    expect(getWorkspaceRoot()?.getAttribute("data-spatial-preset")).toBe("solo");
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "Digit4", key: "4", altKey: true, cancelable: true }),
       );
     });
     expect(getWorkspaceRoot()?.getAttribute("data-spatial-preset")).toBe("inspect");

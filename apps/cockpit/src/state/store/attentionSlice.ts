@@ -228,14 +228,16 @@ export function createAttentionSlice(
           compareSeatKeysByThreadId: {},
           navOverlayOpen: false,
           ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
-          ...(dismissRightOverlay && state.activeThreadId !== null
-            ? {
-                fleetOpenByThreadId: {
-                  ...state.fleetOpenByThreadId,
-                  [state.activeThreadId]: false,
-                },
-              }
-            : {}),
+          ...(state.workspace.order.length > 1
+            ? { workspace: { ...state.workspace, fleetDrawer: false } }
+            : dismissRightOverlay && state.activeThreadId !== null
+              ? {
+                  fleetOpenByThreadId: {
+                    ...state.fleetOpenByThreadId,
+                    [state.activeThreadId]: false,
+                  },
+                }
+              : {}),
         };
       });
     },

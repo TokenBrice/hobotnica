@@ -125,6 +125,42 @@ describe("independent conversation workspace", () => {
     expect(input("gamma").value).toBe("message to gamma");
     expect(input("beta").value).toBe("");
   });
+  it("chooses both additional projects after one Three command and ignores duplicate picks", async () => {
+    seed();
+    store.getState().closePane("gamma");
+    store.getState().closePane("beta");
+    await import("./components/NavRail.tsx");
+    await mount();
+    await act(async () => {
+      button("Show three panes").click();
+      await vi.dynamicImportSettled();
+    });
+    const nav = () => container.querySelector<HTMLElement>("[data-nav-overlay]");
+    const pick = (id: string) =>
+      act(() =>
+        nav()!.querySelector<HTMLButtonElement>(`[data-thread-card="${id}"] > button`)!.click(),
+      );
+    expect(nav()?.textContent).toContain("Choose pane 2 of 3");
+    pick("alpha");
+    expect(store.getState().workspace.order).toEqual(["alpha"]);
+    pick("beta");
+    expect(nav()?.textContent).toContain("Choose pane 3 of 3");
+    expect(store.getState().workspace.order).toEqual(["alpha", "beta"]);
+    pick("gamma");
+    expect(nav()).toBeNull();
+    expect(store.getState().workspace.order).toEqual(["alpha", "beta", "gamma"]);
+    expect(store.getState().activeThreadId).toBe("gamma");
+    expect(count()).toBe("3");
+  });
+
+  it("closes a split Stage drawer for a same-pane request and restores it on return", () => {
+    seed();
+    store.getState().setFleetRailOpen("alpha", true);
+    store.getState().jumpToAttention("alpha");
+    expect(store.getState().workspace.fleetDrawer).toBe(false);
+    store.getState().returnToInterruptedWork();
+    expect(store.getState().workspace.fleetDrawer).toBe(true);
+  });
   it("retains the original three chats on cancelled replacement, then replaces only the explicitly chosen pane", async () => {
     seed();
     await mount();
@@ -191,6 +227,45 @@ describe("independent conversation workspace", () => {
     expect(store.getState().attentionReturnPoint).toBeNull();
     expect(store.getState().lastError).toContain("no longer available");
   });
+  it("uses the same drawer policy for the palette and physical shortcuts in a split", async () => {
+    seed();
+    await import("./components/CommandPalette.tsx");
+    await import("./components/NavRail.tsx");
+    await import("./components/FleetRail.tsx");
+    await mount();
+    act(() => setWindowWidth(1472));
+    const choose = async (name: string) => {
+      await act(async () => {
+        store.getState().setCommandPaletteOpen(true);
+        await vi.dynamicImportSettled();
+      });
+      const option = Array.from(container.querySelectorAll<HTMLElement>('[role="option"]')).find(
+        (item) => item.textContent?.includes(name),
+      );
+      expect(option).toBeDefined();
+      await act(async () => {
+        option!.click();
+        await vi.dynamicImportSettled();
+      });
+    };
+    await choose("Toggle Navigation Rail");
+    expect(store.getState().navOverlayOpen).toBe(true);
+    act(() =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { ctrlKey: true, code: "KeyB", key: "b", cancelable: true }),
+      ),
+    );
+    expect(store.getState().navOverlayOpen).toBe(false);
+    await choose("Toggle Fleet Rail");
+    expect(store.getState().workspace.fleetDrawer).toBe(true);
+    act(() =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { altKey: true, code: "Digit3", key: "3", cancelable: true }),
+      ),
+    );
+    expect(store.getState().workspace.fleetDrawer).toBe(false);
+    expect(count()).toBe("3");
+  });
   it("binds a completed draft to the original slot while another conversation has focus", () => {
     seed();
     const { selectThread, completeDraftLaunch } = store.getState();
@@ -223,6 +298,36 @@ describe("independent conversation workspace", () => {
     expect(count()).toBe("3");
     act(() => store.getState().setActiveLens("grid"));
     expect(name().value).toBe("Ship review");
+    expect(store.getState().activeThreadId).toBe("alpha");
+  });
+  it("keeps a mission, its project and index search when tracing a provider to Grid and back", async () => {
+    seed();
+    await import("./components/synaptic/ConstellationView.tsx");
+    await import("./components/synaptic/NeuralGridView.tsx");
+    store.setState({ activeLens: "constellation", selectedProjectFilterId: "beta" });
+    await mount();
+    const field = (name: string) =>
+      container.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
+    const project = () =>
+      container.querySelector<HTMLSelectElement>('select[aria-label="Mission project"]')!;
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-mode="index"][type="button"]')!.click(),
+    );
+    act(() => setNativeValue(field("Mission directive"), "Inspect the beta branch"));
+    act(() => setNativeValue(field("Search the constellation index"), "review"));
+    expect(project().value).toBe("beta");
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-slot="constellation-provider-ring"]')!
+        .click();
+      await vi.dynamicImportSettled();
+    });
+    expect(store.getState().activeLens).toBe("grid");
+    act(() => store.getState().setSelectedProjectFilterId("alpha"));
+    act(() => store.getState().setActiveLens("constellation"));
+    expect(field("Mission directive").value).toBe("Inspect the beta branch");
+    expect(project().value).toBe("beta");
+    expect(field("Search the constellation index").value).toBe("review");
     expect(store.getState().activeThreadId).toBe("alpha");
   });
   it("does not activate an unrelated conversation when closing its pane", async () => {

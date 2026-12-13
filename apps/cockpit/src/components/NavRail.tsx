@@ -751,6 +751,11 @@ const ThreadCard = memo(function ThreadCard({
   const [actionsFocused, setActionsFocused] = useState(false);
 
   const { thread, project, settled, activeSubagentCount, primaryPullRequest } = summary;
+  const paneNumber = useCockpitStore((state) =>
+    state.workspace.order.length > 1 || state.workspace.count > 1
+      ? state.workspace.order.indexOf(thread.id) + 1
+      : 0,
+  );
   const effectiveActiveChildCount = Math.max(
     activeSubagentCount,
     telemetrySummary?.activeCount ?? 0,
@@ -858,6 +863,15 @@ const ThreadCard = memo(function ThreadCard({
     <>
       <div className="flex h-5 items-center gap-1.5">
         <ProjectFavicon project={project} title={project?.title ?? "Scratch"} size="xs" />
+        {paneNumber > 0 ? (
+          <span
+            data-open-pane={paneNumber}
+            className="font-mono text-2xs font-medium text-[var(--syn-cyan)]"
+            title={`Open in pane ${paneNumber}`}
+          >
+            <span className="sr-only">Pane </span>0{paneNumber}
+          </span>
+        ) : null}
         {hideProjectLabel ? null : (
           <span className="min-w-0 flex-1 truncate text-2xs text-[var(--ink-muted)]">
             {project?.title ?? "No project"}
@@ -1278,6 +1292,7 @@ export const NavRail = memo(function NavRail({
 }: NavRailProps) {
   const shell = useCockpitStore((state) => state.shell);
   const providers = useCockpitStore((state) => state.providers);
+  const paneChoice = useCockpitStore((state) => (choosingPane ? state.workspace : null));
   const globalNeedsYouCount = useCockpitStore((state) => state.globalNeedsYouCount);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const activeProjectionThread = useCockpitStore((state) => {
@@ -1509,8 +1524,12 @@ export const NavRail = memo(function NavRail({
 
   const handleSelectThread = useCallback(
     (threadId: string) => {
-      if (choosingPane && onOpenBeside) onOpenBeside(threadId);
-      else selectThread(threadId);
+      if (choosingPane && onOpenBeside) {
+        setQuery("");
+        onOpenBeside(threadId);
+        return;
+      }
+      selectThread(threadId);
       if (isOverlay) onCloseOverlay?.();
     },
     [selectThread, isOverlay, onCloseOverlay, choosingPane, onOpenBeside],
@@ -1518,7 +1537,7 @@ export const NavRail = memo(function NavRail({
 
   const handleStartDraftFromNav = (projectId?: string | null) => {
     onStartDraft(projectId);
-    if (isOverlay) onCloseOverlay?.();
+    if (isOverlay && !choosingPane) onCloseOverlay?.();
   };
 
   const handleOpenAddProject = () => {
@@ -2279,7 +2298,14 @@ export const NavRail = memo(function NavRail({
       {compactShellHeader ? (
         <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 pt-2 pb-1.5">
           <span className="font-mono text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-            {choosingPane ? "Open beside" : "Threads"}
+            {paneChoice ? (
+              <span role="status" className="text-[var(--syn-cyan)]">
+                Choose pane {Math.min(paneChoice.order.length + 1, paneChoice.count)} of{" "}
+                {paneChoice.count}
+              </span>
+            ) : (
+              "Threads"
+            )}
           </span>
           {isOverlay && onCloseOverlay ? (
             <button

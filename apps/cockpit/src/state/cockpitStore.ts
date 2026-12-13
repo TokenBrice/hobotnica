@@ -944,16 +944,15 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           rootStreams.delete(id);
         }
       }
-      const retained = workspace.order.some(
-        (id) => id !== null && before.workspace.order.includes(id),
-      );
-      if (!retained) outputs.unsubscribeAllCommandOutputs(true);
+      // A fork can keep the same parent command expanded across a root switch. Each surface
+      // releases its own (source thread, item) reference on collapse, hide or unmount.
       const rootThreadsById: Record<string, ActiveThreadState> = Object.create(null);
       const hydrate: string[] = [];
       let activeThread = before.activeThread;
       for (const id of workspace.order) {
         const current = rootSession(before, id);
         const retry =
+          !options?.workspace &&
           id === threadId &&
           !switchingRootThread &&
           (current.unavailable || current.error !== null);
@@ -986,7 +985,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           workspace,
           activeThread,
           rootThreadsById,
-          ...(!retained ? { commandOutputsByItemId: {} } : {}),
           lastVisitedAtByThreadId:
             previousThreadId === null && threadId === null
               ? state.lastVisitedAtByThreadId

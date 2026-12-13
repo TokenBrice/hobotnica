@@ -92,13 +92,7 @@ import {
   selectVisibleStickyTodoPlan,
   type ThreadContextWindowUsage,
 } from "../state/threadSync.ts";
-import {
-  RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
-  SIDEBAR_OVERLAY_BREAKPOINT_PX,
-  SYNAPSE_STAGE_WITH_NAV_MIN_PX,
-  readViewportWidth,
-  resolveEffectiveFleetOpen,
-} from "../state/workspaceLayout.ts";
+import { toggleFleetPanel, toggleThreadLibrary } from "../state/workspaceCommands.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
@@ -672,7 +666,6 @@ export function CommandPalette({
   );
   const selectThread = useCockpitStore((state) => state.selectThread);
   const setCommandPaletteOpen = useCockpitStore((state) => state.setCommandPaletteOpen);
-  const setFleetRailOpen = useCockpitStore((state) => state.setFleetRailOpen);
   const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
   const setHalfTileMode = useCockpitStore((state) => state.setHalfTileMode);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
@@ -783,20 +776,7 @@ export function CommandPalette({
         shortcut: "Ctrl+B",
         icon: <LayoutPanelLeft className={ICON_CLASS} />,
         run: () => {
-          const state = useCockpitStore.getState();
-          if (readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX) {
-            if (state.activeLens !== "synapse") {
-              state.setActiveLens("synapse");
-              if (state.uiPrefs.sidebarCollapsed) state.setSidebarCollapsed(false);
-            } else {
-              if (state.uiPrefs.sidebarCollapsed && state.navOverlayOpen) {
-                state.setNavOverlayOpen(false);
-              }
-              state.toggleSidebarCollapsed();
-            }
-          } else {
-            state.setNavOverlayOpen(!state.navOverlayOpen);
-          }
+          toggleThreadLibrary(useCockpitStore.getState());
           close();
         },
       },
@@ -810,45 +790,7 @@ export function CommandPalette({
         disabledReason: "No active thread",
         icon: <PanelRight className={ICON_CLASS} />,
         run: () => {
-          const state = useCockpitStore.getState();
-          if (state.activeThreadId) {
-            const width = readViewportWidth();
-            const agents = selectFleetAgentsForThread({
-              threadId: state.activeThreadId,
-              telemetryByKey: subagentTelemetryByKey,
-              summaries: threadSubagents,
-              projection: activeProjection,
-            });
-            const visible = resolveEffectiveFleetOpen(
-              width,
-              agents.length,
-              state.fleetOpenByThreadId[state.activeThreadId],
-            );
-            const showNavInline =
-              width >= SIDEBAR_OVERLAY_BREAKPOINT_PX && !state.uiPrefs.sidebarCollapsed;
-            const inlineStageCapable =
-              width > RIGHT_PANEL_OVERLAY_BREAKPOINT_PX &&
-              (!showNavInline || width >= SYNAPSE_STAGE_WITH_NAV_MIN_PX);
-            const inspectorOverlayVisible =
-              !inlineStageCapable &&
-              state.inspectedChild.target !== null &&
-              (width > RIGHT_PANEL_OVERLAY_BREAKPOINT_PX || state.halfTileMode === "inspect");
-            if (state.activeLens !== "synapse") {
-              state.setActiveLens("synapse");
-              setFleetRailOpen(state.activeThreadId, true);
-            } else if (inlineStageCapable && (visible || state.inspectedChild.target !== null)) {
-              setFleetRailOpen(state.activeThreadId, false);
-              inspectSubagent(null);
-            } else if (inspectorOverlayVisible) {
-              inspectSubagent(null);
-              if (state.halfTileMode === "inspect") {
-                setHalfTileMode("orchestrate");
-              }
-              setFleetRailOpen(state.activeThreadId, true);
-            } else {
-              setFleetRailOpen(state.activeThreadId, !visible);
-            }
-          }
+          toggleFleetPanel(useCockpitStore.getState());
           close();
         },
       },
@@ -1100,7 +1042,6 @@ export function CommandPalette({
     hasReturnPoint,
     setCommandPaletteOpen,
     setCompareOpen,
-    setFleetRailOpen,
     setHalfTileMode,
     subagentTelemetryByKey,
     threadSubagents,

@@ -1271,7 +1271,7 @@ describe("cockpitStore", () => {
       view: "work",
     });
 
-    // Live command output subscription replaces + appends and clears on thread switch.
+    // Live command output follows expanded surfaces, including a shared parent row across forks.
     store.getState().subscribeCommandOutput("thread-1", "cmd-anchor");
     const cmdOutReq = ws.findRequests("orchestration.subscribeCommandOutput")[0]!;
     ws.receiveJson({
@@ -1344,6 +1344,10 @@ describe("cockpitStore", () => {
     });
     await launchPromise;
     expect(store.getState().activeThreadId).toBe("thread-wt-2");
+    expect(
+      store.getState().commandOutputsByItemId[commandOutputKey("thread-1", "cmd-anchor")]?.text,
+    ).toBe("line 1\nline 2\n");
+    store.getState().unsubscribeCommandOutput("thread-1", "cmd-anchor");
     expect(store.getState().commandOutputsByItemId).toEqual({});
     const wtReq = ws.findRequests("orchestration.subscribeWorktreeSetup")[0]!;
     expect(wtReq.payload).toEqual({ threadId: "thread-wt-2" });

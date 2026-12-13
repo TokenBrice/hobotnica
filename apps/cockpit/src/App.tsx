@@ -1,3 +1,8 @@
+import {
+  resolveCurrentSynapsePanels,
+  toggleThreadLibrary,
+  toggleFleetPanel,
+} from "./state/workspaceCommands.ts";
 import { canPinLibrary, soloWorkspace, visiblePanes } from "./state/chatWorkspace.ts";
 import { PaneSwitcher, ReplacePaneDialog } from "./components/PaneSwitcher.tsx";
 import { BoardFeedbackRoutingContext } from "./state/boardFeedbackRouting.ts";
@@ -116,7 +121,6 @@ const CouncilLensPicker = retryableLazy(() =>
 );
 import {
   useCockpitStore,
-  type CockpitStoreState,
   type InspectedChildTarget,
   type SynapticLens,
 } from "./state/cockpitStore.ts";
@@ -196,33 +200,6 @@ function pickDefaultInspectTarget(
     childThreadId: chosen.childThreadId,
     origin: chosen.origin,
   };
-}
-
-function resolveCurrentSynapsePanels(state: CockpitStoreState, viewportWidth: number) {
-  const threadId = state.activeThreadId;
-  const fleetVisible =
-    threadId !== null &&
-    resolveEffectiveFleetOpen(
-      viewportWidth,
-      selectThreadFleet(state, threadId).length,
-      state.fleetOpenByThreadId[threadId],
-    );
-  const layout = resolveSpatialGridPreset({
-    viewportWidth,
-    hasActiveThread: threadId !== null,
-    workspace: state.workspace,
-    fleetVisible,
-    hasInspectedChild: state.inspectedChild.target !== null,
-    compareOpen: state.compareOpen,
-    halfTileMode: state.halfTileMode,
-    navOverlayOpen: state.navOverlayOpen,
-    sidebarCollapsed: state.uiPrefs.sidebarCollapsed ?? false,
-  });
-  const panels = resolveSynapseRightPanels(
-    layout,
-    state.activeLens === "synapse" && threadId !== null,
-  );
-  return { layout, fleetVisible: layout.showFleet, panels };
 }
 
 // Keep an edited roster and spatial selection across detours. Hidden activities drop their subscriptions.
@@ -606,20 +583,7 @@ function CockpitWorkspace() {
         !shortcut.shiftKey &&
         matchesLetterShortcut(shortcut, "b", "KeyB")
       ) {
-        if (canPinLibrary(readViewportWidth(), currentState.workspace)) {
-          if (currentState.activeLens !== "synapse") {
-            // The thread sidebar lives in Synapse, so the shortcut reveals it there.
-            currentState.setActiveLens("synapse");
-            currentState.setSidebarCollapsed(false);
-            return true;
-          }
-          if (currentState.uiPrefs.sidebarCollapsed && currentState.navOverlayOpen) {
-            currentState.setNavOverlayOpen(false);
-          }
-          currentState.toggleSidebarCollapsed();
-        } else {
-          currentState.setNavOverlayOpen(!currentState.navOverlayOpen);
-        }
+        toggleThreadLibrary(currentState);
         return true;
       }
 
@@ -704,41 +668,15 @@ function CockpitWorkspace() {
 
         if (shortcut.code === "Digit3") {
           pendingComposerFocusRef.current = null;
-          if (currentThreadId) {
-            const {
-              layout: currentLayout,
-              fleetVisible: currentlyVisible,
-              panels: currentPanels,
-            } = resolveCurrentSynapsePanels(currentState, viewportWidthNow);
-            if (currentState.activeLens !== "synapse") {
-              currentState.setActiveLens("synapse");
-              currentState.setFleetRailOpen(currentThreadId, true);
-              focusPanelWhenMounted(fleetRailRef);
-            } else if (currentPanels.inlineStage) {
-              // The inline Stage hosts Fleet and Inspector together, so one toggle closes both.
-              currentState.setFleetRailOpen(currentThreadId, false);
-              currentState.inspectSubagent(null);
-            } else if (!currentLayout.showFleet && currentLayout.showInspector) {
-              currentState.inspectSubagent(null);
-              if (currentState.halfTileMode === "inspect") {
-                currentState.setHalfTileMode("orchestrate");
-              }
-              currentState.setFleetRailOpen(currentThreadId, true);
-              focusPanelWhenMounted(fleetRailRef);
-            } else {
-              currentState.setFleetRailOpen(currentThreadId, !currentlyVisible);
-              if (!currentlyVisible) {
-                focusPanelWhenMounted(fleetRailRef);
-              }
-            }
-          }
+          if (toggleFleetPanel(currentState)) focusPanelWhenMounted(fleetRailRef);
           return true;
         }
 
         if (shortcut.code === "Digit4") {
           pendingComposerFocusRef.current = null;
           if (currentState.inspectedChild.target !== null) {
-            if (currentState.activeLens !== "synapse") {
+            if (currentState.workspace.focus) currentState.toggleFocus();
+            if (currentState.activeLens !== "synapse" || currentState.workspace.focus) {
               currentState.setActiveLens("synapse");
               if (isHalfTileNow) {
                 currentState.setHalfTileMode("inspect");
@@ -789,6 +727,12 @@ function CockpitWorkspace() {
               currentState.inspectSubagent(target);
             }
           }
+          if (
+            nextMode === "inspect" &&
+            useCockpitStore.getState().workspace.focus &&
+            useCockpitStore.getState().inspectedChild.target
+          )
+            currentState.toggleFocus();
           currentState.setHalfTileMode(nextMode);
           return true;
         }
@@ -1072,19 +1016,23 @@ function CockpitWorkspace() {
     else state.setNavOverlayOpen(true);
   }, []);
   const handleToggleNavFromDock = useCallback(() => {
-    const state = useCockpitStore.getState();
     setAdding(false);
-    if (state.activeLens !== "synapse") {
-      state.setActiveLens("synapse");
-      handleOpenNav();
-    } else if (state.navOverlayOpen) state.setNavOverlayOpen(false);
-    else if (canPinLibrary(readViewportWidth(), state.workspace)) state.toggleSidebarCollapsed();
-    else state.setNavOverlayOpen(true);
-  }, [handleOpenNav]);
+    toggleThreadLibrary(useCockpitStore.getState());
+  }, []);
   const handleCloseNav = useCallback(() => {
     setAdding(false);
     setNavOverlayOpen(false);
   }, [setNavOverlayOpen]);
+  const pickPane = useCallback(
+    (id: string | null) => {
+      const state = useCockpitStore.getState();
+      if (!state.workspace.order.includes(id)) state.openThreadBeside(id);
+      const { order, count } = useCockpitStore.getState().workspace;
+      if (order.length >= count) handleCloseNav();
+      else focusPanelWhenMounted(navSearchRef, true);
+    },
+    [handleCloseNav],
+  );
   const showPanes = useCallback((count: 2 | 3) => {
     const state = useCockpitStore.getState();
     state.setActiveLens("synapse");
@@ -1292,7 +1240,7 @@ function CockpitWorkspace() {
             compact={viewportWidth < TOPBAR_COMPACT_BREAKPOINT_PX}
           />
 
-          {activeLens === "constellation" ? (
+          <VisitedLens visible={activeLens === "constellation"}>
             <div
               data-spatial-preset="constellation"
               data-half-tile={layout.isHalfTile ? "true" : "false"}
@@ -1316,7 +1264,7 @@ function CockpitWorkspace() {
                 </Suspense>
               </PanelErrorBoundary>
             </div>
-          ) : null}
+          </VisitedLens>
           <VisitedLens visible={activeLens === "grid"}>
             <div
               data-spatial-preset="grid"
@@ -1333,6 +1281,7 @@ function CockpitWorkspace() {
                   }
                 >
                   <NeuralGridView
+                    onStartDraft={handleStartDraft}
                     initialProviderId={gridProvider?.id ?? null}
                     providerRequest={gridProvider}
                     onOpenBeside={openBeside}
@@ -1630,15 +1579,17 @@ function CockpitWorkspace() {
           >
             <Suspense fallback={null}>
               <NavRail
-                onOpenBeside={openBeside}
+                onOpenBeside={adding ? pickPane : openBeside}
                 choosingPane={adding}
                 searchInputRef={navSearchRef}
                 onStartDraft={
                   adding
                     ? (projectId) => {
-                        setDraftProjectId(projectId ?? null);
-                        setDraftSelectionNonce((n) => n + 1);
-                        openBeside(null);
+                        if (!workspace.order.includes(null)) {
+                          setDraftProjectId(projectId ?? null);
+                          setDraftSelectionNonce((n) => n + 1);
+                        }
+                        pickPane(null);
                       }
                     : handleStartDraft
                 }

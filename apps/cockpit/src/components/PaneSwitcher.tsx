@@ -89,7 +89,7 @@ export function PaneSwitcher({
         <button
           type="button"
           className="syn-strip-btn"
-          aria-pressed={workspace.count === 2}
+          aria-pressed={workspace.count === 2 && workspace.order.length >= 2}
           aria-label="Show two panes"
           title="Show two panes"
           onClick={() => onCount(2)}
@@ -100,7 +100,7 @@ export function PaneSwitcher({
         <button
           type="button"
           className="syn-strip-btn"
-          aria-pressed={workspace.count === 3}
+          aria-pressed={workspace.count === 3 && workspace.order.length >= 3}
           aria-label="Show three panes"
           title="Show three panes"
           onClick={() => onCount(3)}
