@@ -266,6 +266,7 @@ describe("localPersistence", () => {
       sidebarCollapsed: false,
       settledShelfExpanded: false,
       showClaudeVillePortraits: true,
+      hudIntensity: "tactical",
     });
 
     expect(
@@ -285,6 +286,7 @@ describe("localPersistence", () => {
       sidebarCollapsed: true,
       settledShelfExpanded: true,
       showClaudeVillePortraits: true,
+      hudIntensity: "tactical",
     });
 
     expect(
@@ -323,6 +325,7 @@ describe("localPersistence", () => {
       sidebarCollapsed: false,
       settledShelfExpanded: false,
       showClaudeVillePortraits: false,
+      hudIntensity: "tactical",
     });
     expect(readCockpitUiPrefs(storage).showClaudeVillePortraits).toBe(false);
 
@@ -343,8 +346,18 @@ describe("localPersistence", () => {
       sidebarCollapsed: false,
       settledShelfExpanded: false,
       showClaudeVillePortraits: true,
+      hudIntensity: "tactical",
     });
     expect(resolveCockpitUiPrefs(null)).toEqual(DEFAULT_PERSISTED_UI_PREFS);
+
+    expect(
+      writeCockpitUiPrefs({ showRawDelegationTools: false, hudIntensity: "overdrive" }, storage),
+    ).toBe(true);
+    expect(readCockpitUiPrefs(storage).hudIntensity).toBe("overdrive");
+    expect(readPersistedUiPrefs(storage).hudIntensity).toBe("overdrive");
+    storage.data.set(PERSISTENCE_KEYS.prefs, JSON.stringify({ hudIntensity: "max" }));
+    expect(readCockpitUiPrefs(storage).hudIntensity).toBeUndefined();
+    expect(readPersistedUiPrefs(storage).hudIntensity).toBe("tactical");
   });
 
   it("persists, validates, and LRU-prunes host-only board operator notes", () => {

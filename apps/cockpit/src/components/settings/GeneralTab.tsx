@@ -3,7 +3,7 @@ import { Check, FileCode2, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { resolvePreferredEditor } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
-import type { CockpitStreamWidth } from "../../state/localPersistence.ts";
+import type { CockpitStreamWidth, HudIntensity } from "../../state/localPersistence.ts";
 import { projectRemovalBlock } from "../../state/projectRemoval.ts";
 import { RUNTIME_MODE_OPTIONS } from "../../state/providerOptions.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
@@ -31,6 +31,21 @@ const STREAM_WIDTH_OPTIONS: ReadonlyArray<{
   { id: "full", label: "Full", hint: "100%" },
 ];
 
+const THEME_OPTIONS = [
+  { id: "nightrunner", label: "Nightrunner (default)" },
+  { id: "obsidian", label: "Obsidian" },
+  { id: "caelestia", label: "Caelestia M3 (live)" },
+] as const;
+
+const HUD_INTENSITY_OPTIONS: ReadonlyArray<{
+  readonly id: HudIntensity;
+  readonly label: string;
+}> = [
+  { id: "stealth", label: "Stealth" },
+  { id: "tactical", label: "Tactical" },
+  { id: "overdrive", label: "Overdrive" },
+];
+
 interface GeneralTabProps {
   readonly onActionError: (message: string | null) => void;
   readonly focusIntegrations: boolean;
@@ -46,6 +61,8 @@ export function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps
   const updateSettings = useCockpitStore((state) => state.updateSettings);
   const setShowRawDelegationTools = useCockpitStore((state) => state.setShowRawDelegationTools);
   const setStreamWidth = useCockpitStore((state) => state.setStreamWidth);
+  const hudIntensity = useCockpitStore((state) => state.hudIntensity);
+  const setHudIntensity = useCockpitStore((state) => state.setHudIntensity);
   const openInEditor = useCockpitStore((state) => state.openInEditor);
 
   const [baseDirDraft, setBaseDirDraft] = useState<string | null>(null);
@@ -117,7 +134,7 @@ export function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps
   const currentEnvMode: WireThreadEnvMode = settings?.defaultThreadEnvMode ?? "local";
   const currentInteractionMode = settings?.defaultInteractionMode ?? "default";
   const currentStreamWidth: CockpitStreamWidth = uiPrefs.streamWidth ?? "comfortable";
-  const currentThemePreference = settings?.themePreference ?? "obsidian";
+  const currentThemePreference = settings?.themePreference ?? "nightrunner";
   const newWorktreesStartFromOrigin = settings?.newWorktreesStartFromOrigin ?? true;
   const sidebarAutoSettleOnMerge = settings?.sidebarAutoSettleOnMerge ?? false;
   const savedBaseDir = settings?.addProjectBaseDirectory ?? "";
@@ -561,8 +578,8 @@ export function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps
               <div>
                 <div className="font-medium text-[var(--ink-primary)]">Theme</div>
                 <div className="text-2xs text-[var(--ink-muted)]">
-                  Use the default Obsidian palette or live-sync dark Material 3 tokens from
-                  Caelestia.
+                  Nightrunner navy HUD, the neutral Obsidian charcoal, or live dark Material 3
+                  tokens from Caelestia.
                 </div>
               </div>
               <div
@@ -570,12 +587,7 @@ export function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps
                 aria-label="Theme"
                 className="inline-flex rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-0.5"
               >
-                {(
-                  [
-                    { id: "obsidian", label: "Obsidian (default)" },
-                    { id: "caelestia", label: "Caelestia M3 (live)" },
-                  ] as const
-                ).map((option) => {
+                {THEME_OPTIONS.map((option) => {
                   const selected = currentThemePreference === option.id;
                   return (
                     <button
@@ -612,15 +624,49 @@ export function GeneralTab({ onActionError, focusIntegrations }: GeneralTabProps
                   ? `Active scheme: ${serverTheme.schemeName}`
                   : "Active scheme: Caelestia M3"}
               </p>
-            ) : serverTheme?.active === "obsidian" && serverTheme.fallbackReason ? (
+            ) : serverTheme?.fallbackReason ? (
               <p
                 role="status"
                 data-theme-status="fallback"
                 className="text-2xs text-[var(--status-needs-you)]"
               >
-                Fallback to Obsidian: {serverTheme.fallbackReason}
+                Fallback to {serverTheme.active === "obsidian" ? "Obsidian" : "Nightrunner"}:{" "}
+                {serverTheme.fallbackReason}
               </p>
             ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-3">
+            <div>
+              <div className="font-medium text-[var(--ink-primary)]">HUD intensity</div>
+              <div className="text-2xs text-[var(--ink-muted)]">
+                How loud the HUD chrome is: quiet edges, balanced, or sharp luminous trims.
+              </div>
+            </div>
+            <div
+              role="group"
+              aria-label="HUD intensity"
+              className="inline-flex rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-0.5"
+            >
+              {HUD_INTENSITY_OPTIONS.map((option) => {
+                const selected = hudIntensity === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setHudIntensity(option.id)}
+                    className={`cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-2xs font-medium transition-colors ${
+                      selected
+                        ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-3">

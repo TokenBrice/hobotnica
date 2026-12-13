@@ -652,7 +652,7 @@ export const PersistedTeamRoster = TeamRosterFields.check(withinWaveSeats).pipe(
   ),
 );
 
-export const ThemePreference = Schema.Literals(["obsidian", "caelestia"]);
+export const ThemePreference = Schema.Literals(["nightrunner", "obsidian", "caelestia"]);
 const DesktopNotificationMode = Schema.Literals(["off", "needs-you", "all"]);
 
 const QuotaFailoverMode = Schema.Literals(["manual", "same-driver", "cross-provider"]);
@@ -668,7 +668,7 @@ export const ServerSettings = Schema.Struct({
   desktopNotifications: DesktopNotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
-  themePreference: ThemePreference.pipe(Schema.withDecodingDefault(Effect.succeed("obsidian"))),
+  themePreference: ThemePreference.pipe(Schema.withDecodingDefault(Effect.succeed("nightrunner"))),
   teamRosters: Schema.Array(TeamRoster).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   delegationGuidance: DelegationGuidance.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.

@@ -1,0 +1,11 @@
+/* Timeline rows, split from the entry stylesheet because the stream column is lazy. */
+
+.timeline-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
+}
+
+.timeline-item-message {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 140px;
+}

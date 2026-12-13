@@ -14,6 +14,7 @@ import { memo } from "react";
 import "../../styles/synaptic.css";
 import { IS_MAC } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore, type SynapticLens } from "../../state/cockpitStore.ts";
+import { deriveShellPosture } from "../../state/neuralTape.ts";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 
 export interface SynapticDockProps {
@@ -65,6 +66,7 @@ export const SynapticDock = memo(function SynapticDock({
   const activeLens = useCockpitStore((state) => state.activeLens);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const globalNeedsYouCount = useCockpitStore((state) => state.globalNeedsYouCount);
+  const posture = useCockpitStore(deriveShellPosture);
   const providers = useCockpitStore((state) => state.providers);
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const setCommandPaletteOpen = useCockpitStore((state) => state.setCommandPaletteOpen);
@@ -97,7 +99,7 @@ export const SynapticDock = memo(function SynapticDock({
           aria-label="Hobotnica Constellation"
           className="inline-flex size-9 cursor-pointer items-center justify-center rounded-[var(--radius-card)] transition-colors hover:bg-[var(--surface-rail-hover)]"
         >
-          <SynapticOctopusMark className="h-7 w-7" />
+          <SynapticOctopusMark className="h-7 w-7" posture={posture} />
         </button>
 
         <div className="h-px w-6 bg-[var(--hairline-subtle)]" aria-hidden="true" />

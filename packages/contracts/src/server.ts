@@ -496,6 +496,10 @@ export class ServerDrainError extends Schema.TaggedError<ServerDrainError>()("Se
 
 export const ServerThemeState = Schema.Union([
   Schema.Struct({
+    active: Schema.Literal("nightrunner"),
+    fallbackReason: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
     active: Schema.Literal("obsidian"),
     fallbackReason: Schema.optionalKey(Schema.String),
   }),

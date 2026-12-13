@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { memo, useId, useMemo, useRef, type KeyboardEvent } from "react";
 
-import "../../styles/synaptic.css";
+import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-plan.css";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { selectVisibleStickyTodoPlan, type StickyTodoPlan } from "../../state/threadSync.ts";

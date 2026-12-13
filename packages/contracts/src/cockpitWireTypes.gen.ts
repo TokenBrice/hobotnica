@@ -5435,7 +5435,7 @@ export interface WireServerSettings {
   readonly projectSettingsFolded: boolean;
   readonly waylandPresence?: boolean;
   readonly desktopNotifications?: "all" | "needs-you" | "off";
-  readonly themePreference?: "caelestia" | "obsidian";
+  readonly themePreference?: "caelestia" | "nightrunner" | "obsidian";
   readonly teamRosters?: ReadonlyArray<WireTeamRoster>;
   readonly delegationGuidance?: string;
   readonly defaultInteractionMode?: WireProviderInteractionMode;
@@ -5446,7 +5446,7 @@ export interface WireClientServerSettingsPatch {
   readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
   readonly waylandPresence?: boolean;
   readonly desktopNotifications?: "all" | "needs-you" | "off";
-  readonly themePreference?: "caelestia" | "obsidian";
+  readonly themePreference?: "caelestia" | "nightrunner" | "obsidian";
   readonly teamRosters?: ReadonlyArray<{
     readonly id: string;
     readonly name: string;
@@ -5673,6 +5673,10 @@ export interface WireServerDrainState {
 }
 
 export type WireServerTheme =
+  | {
+      readonly active: "nightrunner";
+      readonly fallbackReason?: string;
+    }
   | {
       readonly active: "obsidian";
       readonly fallbackReason?: string;

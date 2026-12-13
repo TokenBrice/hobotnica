@@ -217,7 +217,7 @@ The status file is removed when presence is disabled or the server shuts down.
 Choose **Caelestia** as the theme preference to follow the local dark scheme in
 `${XDG_STATE_HOME:-$HOME/.local/state}/caelestia/scheme.json`. If the scheme is
 unavailable or fails contrast validation, the Cockpit and native startup background
-fall back to Obsidian.
+fall back to Nightrunner, the default theme.
 
 The Linux editor picker discovers the `githobotnica` executable on the server's PATH.
 GitHobotnica receives the selected worktree and any branch, pull request, or thread

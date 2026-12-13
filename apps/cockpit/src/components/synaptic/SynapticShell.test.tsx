@@ -113,6 +113,7 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
   async function preloadLenses() {
     await Promise.all([
       import("./ConstellationView.tsx"),
+      import("./CouncilLensPicker.tsx"),
       import("./SynapseExecutionStage.tsx"),
       import("./AttentionTriageView.tsx"),
       import("./NeuralGridView.tsx"),

@@ -6398,7 +6398,7 @@
         "settings": {
           "waylandPresence": false,
           "desktopNotifications": "off",
-          "themePreference": "obsidian",
+          "themePreference": "nightrunner",
           "teamRosters": [
             {
               "id": "schema-review",
@@ -6572,7 +6572,7 @@
         "settings": {
           "waylandPresence": false,
           "desktopNotifications": "off",
-          "themePreference": "obsidian",
+          "themePreference": "nightrunner",
           "teamRosters": [],
           "delegationGuidance": "",
           "favorites": null,

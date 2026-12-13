@@ -1,6 +1,17 @@
 import type { WireServerTheme } from "@hobotnica/contracts/cockpitWireTypes";
 
-import { PERSISTENCE_KEYS, type StorageLike, resolveStorage } from "./localPersistence.ts";
+import {
+  type HudIntensity,
+  PERSISTENCE_KEYS,
+  readPersistedUiPrefs,
+  type StorageLike,
+  resolveStorage,
+} from "./localPersistence.ts";
+
+/** Mirrored to `data-theme` on the document root; Nightrunner is the default palette. */
+export type CockpitThemeName = WireServerTheme["active"];
+
+const DEFAULT_COCKPIT_THEME: CockpitThemeName = "nightrunner";
 
 const THEME_TOKEN_KEY_RE = /^--[a-z0-9-]+$/;
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
@@ -94,6 +105,34 @@ function applyRootThemeTokens(
   return sanitized;
 }
 
+let obsidianStylesheet: Promise<void> | null = null;
+
+/** Obsidian is a lazy stylesheet so the entry CSS only carries the Nightrunner default. */
+export function loadObsidianStylesheet(): Promise<void> {
+  obsidianStylesheet ??= import("../styles/theme-obsidian.css").then(
+    () => undefined,
+    () => {
+      obsidianStylesheet = null;
+    },
+  );
+  return obsidianStylesheet;
+}
+
+function applyRootThemeName(name: CockpitThemeName, rootOverride?: HTMLElement | null): void {
+  const root = resolveDocumentRoot(rootOverride);
+  if (root === null) return;
+  if (name === "obsidian") void loadObsidianStylesheet();
+  root.dataset.theme = name;
+}
+
+export function applyHudIntensity(
+  intensity: HudIntensity,
+  rootOverride?: HTMLElement | null,
+): void {
+  const root = resolveDocumentRoot(rootOverride);
+  if (root !== null) root.dataset.hud = intensity;
+}
+
 export function clearRootThemeTokens(rootOverride?: HTMLElement | null): void {
   const root = resolveDocumentRoot(rootOverride);
   if (root !== null) {
@@ -104,9 +143,9 @@ export function clearRootThemeTokens(rootOverride?: HTMLElement | null): void {
   appliedRootThemeKeys.clear();
 }
 
-function readCachedCaelestiaTheme(
+function readCachedThemeRecord(
   storageOverride?: StorageLike | null,
-): CachedCaelestiaTheme | null {
+): Readonly<Record<string, unknown>> | null {
   const storage = resolveStorage(storageOverride);
   if (storage === null) return null;
   let parsed: unknown;
@@ -118,8 +157,13 @@ function readCachedCaelestiaTheme(
     return null;
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
-  const record = parsed as Readonly<Record<string, unknown>>;
-  if (record.active !== "caelestia") return null;
+  return parsed as Readonly<Record<string, unknown>>;
+}
+
+function parseCachedCaelestiaTheme(
+  record: Readonly<Record<string, unknown>> | null,
+): CachedCaelestiaTheme | null {
+  if (record?.active !== "caelestia") return null;
   const tokens = sanitizeThemeTokenMap(record.tokens);
   if (!hasRequiredThemeTokens(tokens)) return null;
   const htmlRenderTheme = sanitizeThemeTokenMap(record.htmlRenderTheme);
@@ -135,7 +179,16 @@ function readCachedCaelestiaTheme(
   };
 }
 
-function clearCachedCaelestiaTheme(storageOverride?: StorageLike | null): void {
+function writeCachedThemeRecord(storage: StorageLike | null, payload: unknown): void {
+  if (storage === null) return;
+  try {
+    storage.setItem(PERSISTENCE_KEYS.themeCache, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or security failures.
+  }
+}
+
+function clearCachedTheme(storageOverride?: StorageLike | null): void {
   const storage = resolveStorage(storageOverride);
   if (storage === null) return;
   try {
@@ -145,13 +198,23 @@ function clearCachedCaelestiaTheme(storageOverride?: StorageLike | null): void {
   }
 }
 
+/** Applies `data-hud`, `data-theme`, and any cached Caelestia tokens before the first paint. */
 export function applyCachedThemeBeforeMount(options?: {
   readonly storage?: StorageLike | null | undefined;
   readonly root?: HTMLElement | null | undefined;
 }): CachedCaelestiaTheme | null {
-  const cached = readCachedCaelestiaTheme(options?.storage);
-  if (cached === null) return null;
+  applyHudIntensity(readPersistedUiPrefs(options?.storage).hudIntensity, options?.root);
+  const record = readCachedThemeRecord(options?.storage);
+  const cached = parseCachedCaelestiaTheme(record);
+  if (cached === null) {
+    applyRootThemeName(
+      record?.active === "obsidian" ? "obsidian" : DEFAULT_COCKPIT_THEME,
+      options?.root,
+    );
+    return null;
+  }
   applyRootThemeTokens(cached.tokens, options?.root);
+  applyRootThemeName("caelestia", options?.root);
   return cached;
 }
 
@@ -165,30 +228,26 @@ export function syncServerTheme(
   const storage = resolveStorage(options?.storage);
   if (theme?.active === "caelestia") {
     const sanitized = sanitizeThemeTokenMap(theme.tokens);
-    if (!hasRequiredThemeTokens(sanitized)) {
-      clearRootThemeTokens(options?.root);
-      clearCachedCaelestiaTheme(storage);
+    if (hasRequiredThemeTokens(sanitized)) {
+      const tokens = applyRootThemeTokens(sanitized, options?.root);
+      const htmlRenderTheme = sanitizeThemeTokenMap(theme.htmlRenderTheme);
+      const payload: CachedCaelestiaTheme = {
+        active: "caelestia",
+        ...(theme.schemeName ? { schemeName: theme.schemeName } : {}),
+        tokens,
+        ...(Object.keys(htmlRenderTheme).length > 0 ? { htmlRenderTheme } : {}),
+      };
+      writeCachedThemeRecord(storage, payload);
+      applyRootThemeName("caelestia", options?.root);
       return;
     }
-    const tokens = applyRootThemeTokens(sanitized, options?.root);
-    const htmlRenderTheme = sanitizeThemeTokenMap(theme.htmlRenderTheme);
-    if (storage !== null) {
-      try {
-        const payload: CachedCaelestiaTheme = {
-          active: "caelestia",
-          ...(theme.schemeName ? { schemeName: theme.schemeName } : {}),
-          tokens,
-          ...(Object.keys(htmlRenderTheme).length > 0 ? { htmlRenderTheme } : {}),
-        };
-        storage.setItem(PERSISTENCE_KEYS.themeCache, JSON.stringify(payload));
-      } catch {
-        // Ignore storage quota or security failures.
-      }
-    }
-    return;
   }
   clearRootThemeTokens(options?.root);
-  clearCachedCaelestiaTheme(storage);
+  const active = theme?.active === "obsidian" ? "obsidian" : DEFAULT_COCKPIT_THEME;
+  applyRootThemeName(active, options?.root);
+  // Nightrunner is the stylesheet default, so only Obsidian needs a pre-mount cache entry.
+  if (active === "obsidian") writeCachedThemeRecord(storage, { active });
+  else clearCachedTheme(storage);
 }
 
 export function mergeHtmlRenderThemeVariables(
@@ -209,5 +268,10 @@ export function resetThemeSyncForTest(options?: {
   readonly root?: HTMLElement | null | undefined;
 }): void {
   clearRootThemeTokens(options?.root);
-  clearCachedCaelestiaTheme(options?.storage);
+  clearCachedTheme(options?.storage);
+  const root = resolveDocumentRoot(options?.root);
+  if (root !== null) {
+    delete root.dataset.theme;
+    delete root.dataset.hud;
+  }
 }

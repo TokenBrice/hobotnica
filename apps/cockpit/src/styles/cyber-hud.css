@@ -1,0 +1,209 @@
+/*
+ * Nightrunner HUD kit. Only lazy lens chunks import this file, so it adds zero entry CSS.
+ * Colors derive from tokens through color-mix; no animations, keyframes, or backdrop blur.
+ * Glow strength follows --hud-glow-scale and corner cuts follow --hud-chamfer (see tokens.css).
+ */
+
+/* Lens spatial surfaces. */
+.syn-topo-canvas {
+  background-color: var(--surface-canvas);
+  background-image:
+    radial-gradient(
+      circle at 22% 18%,
+      color-mix(in oklab, var(--syn-cyan) 5.5%, transparent),
+      transparent 44%
+    ),
+    radial-gradient(
+      circle at 78% 72%,
+      color-mix(in oklab, var(--accent-brand) 6%, transparent),
+      transparent 48%
+    ),
+    linear-gradient(
+      color-mix(in oklab, var(--ink-secondary) 3.2%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--ink-secondary) 3.2%, transparent) 1px,
+      transparent 1px
+    );
+  background-size:
+    100% 100%,
+    100% 100%,
+    32px 32px,
+    32px 32px;
+}
+
+.syn-surface {
+  background-color: var(--surface-panel);
+  border: 1px solid var(--hairline-subtle);
+  box-shadow: var(--edge-light);
+}
+
+.syn-surface-rim {
+  background-color: var(--surface-panel);
+  border: 1px solid var(--syn-cyan-border);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 18%, transparent),
+    0 12px 32px -18px rgba(0, 0, 0, 0.85);
+}
+
+.syn-surface-brand {
+  background-color: var(--surface-panel);
+  border: 1px solid var(--syn-brand-border);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--accent-brand) 22%, transparent),
+    0 12px 32px -18px rgba(0, 0, 0, 0.85);
+}
+
+/* Chamfered corners. Stealth drops the cut; focus rings move inside so clip-path cannot hide them. */
+.hud-chamfer,
+.hud-chamfer-sm {
+  clip-path: polygon(
+    var(--hud-cut) 0,
+    100% 0,
+    100% calc(100% - var(--hud-cut)),
+    calc(100% - var(--hud-cut)) 100%,
+    0 100%,
+    0 var(--hud-cut)
+  );
+}
+
+.hud-chamfer {
+  --hud-cut: var(--hud-chamfer);
+}
+
+.hud-chamfer-sm {
+  --hud-cut: calc(var(--hud-chamfer) / 2);
+}
+
+[data-hud="stealth"] :is(.hud-chamfer, .hud-chamfer-sm) {
+  clip-path: none;
+}
+
+:is(.hud-chamfer, .hud-chamfer-sm):focus-visible {
+  outline-offset: -2px;
+}
+
+/* Dual-tone rim: cyan to violet gradient border over a solid fill (--hud-rim-fill). */
+.hud-rim-dual {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(
+        var(--hud-rim-fill, var(--surface-panel)),
+        var(--hud-rim-fill, var(--surface-panel))
+      )
+      padding-box,
+    linear-gradient(
+        135deg,
+        color-mix(in oklab, var(--syn-cyan) 62%, transparent),
+        color-mix(in oklab, var(--accent-brand) 62%, transparent)
+      )
+      border-box;
+}
+
+/* Four L-shaped corner ticks painted as backgrounds, so they need no extra DOM. */
+.hud-bracket {
+  --hud-tick: 8px;
+  --hud-tick-c: color-mix(in oklab, var(--posture-accent) 70%, transparent);
+  --hud-tick-h: linear-gradient(var(--hud-tick-c), var(--hud-tick-c)) no-repeat;
+  background:
+    var(--hud-tick-h) 0 0 / var(--hud-tick) 1px,
+    var(--hud-tick-h) 0 0 / 1px var(--hud-tick),
+    var(--hud-tick-h) 100% 0 / var(--hud-tick) 1px,
+    var(--hud-tick-h) 100% 0 / 1px var(--hud-tick),
+    var(--hud-tick-h) 0 100% / var(--hud-tick) 1px,
+    var(--hud-tick-h) 0 100% / 1px var(--hud-tick),
+    var(--hud-tick-h) 100% 100% / var(--hud-tick) 1px,
+    var(--hud-tick-h) 100% 100% / 1px var(--hud-tick);
+}
+
+/* Hazard stripes: amber by default, rose when escalated to a fault. */
+.hud-hazard,
+.hud-hazard-rail {
+  --hud-hazard-c: color-mix(in oklab, var(--status-needs-you) 82%, transparent);
+  --hud-hazard-stripes: repeating-linear-gradient(
+    -45deg,
+    var(--hud-hazard-c) 0 4px,
+    transparent 4px 8px
+  );
+}
+
+.hud-hazard {
+  background-image: var(--hud-hazard-stripes);
+}
+
+.hud-hazard-rail {
+  background: var(--hud-hazard-stripes) 0 0 / 100% 3px no-repeat;
+}
+
+.hud-hazard-critical {
+  --hud-hazard-c: color-mix(in oklab, var(--status-failed) 88%, transparent);
+}
+
+/* Mono labels: stamp (boxed status), index (seat ordinal), readout (glowing figure). */
+.hud-stamp {
+  --hud-stamp-c: var(--posture-accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in oklab, var(--hud-stamp-c) 55%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--hud-stamp-c) 10%, transparent);
+  color: var(--hud-stamp-c);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 16px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.hud-index {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+}
+
+.hud-readout {
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 calc(6px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--posture-accent) 45%, transparent);
+}
+
+/* Laser track: a hairline rail; each segment spans --hud-seg-start..+--hud-seg-size. */
+.hud-laser-track {
+  position: relative;
+  height: 2px;
+  overflow: hidden;
+  background-color: color-mix(in oklab, var(--ink-secondary) 14%, transparent);
+}
+
+.hud-laser-seg {
+  position: absolute;
+  inset-block: 0;
+  left: var(--hud-seg-start, 0%);
+  width: var(--hud-seg-size, 100%);
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--syn-cyan) 88%, transparent),
+    color-mix(in oklab, var(--accent-brand) 88%, transparent)
+  );
+  box-shadow: 0 0 calc(6px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--syn-cyan) 50%, transparent);
+}
+
+/* Reticle: cardinal ticks on the element edges, tinted by the shell posture. */
+.hud-reticle {
+  --hud-reticle-c: color-mix(in oklab, var(--posture-accent) 72%, transparent);
+  --hud-reticle-g: linear-gradient(var(--hud-reticle-c), var(--hud-reticle-c)) no-repeat;
+  background:
+    var(--hud-reticle-g) 50% 0 / 1px 5px,
+    var(--hud-reticle-g) 50% 100% / 1px 5px,
+    var(--hud-reticle-g) 0 50% / 5px 1px,
+    var(--hud-reticle-g) 100% 50% / 5px 1px;
+}

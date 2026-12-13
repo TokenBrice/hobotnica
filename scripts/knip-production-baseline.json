@@ -42,6 +42,12 @@
     "apps/cockpit/src/state/htmlRenderBridge.ts:isForwardedCockpitShortcut",
     "apps/cockpit/src/state/localPersistence.ts:DEFAULT_COCKPIT_UI_PREFS",
     "apps/cockpit/src/state/localPersistence.ts:readCockpitUiPrefs",
+    "apps/cockpit/src/state/neuralTape.ts:NEURAL_TAPE_CAPACITY",
+    "apps/cockpit/src/state/neuralTape.ts:appendNeuralTapeSample",
+    "apps/cockpit/src/state/neuralTape.ts:computeSeatFlatlineMs",
+    "apps/cockpit/src/state/neuralTape.ts:neuralTapeSampleFromTelemetry",
+    "apps/cockpit/src/state/neuralTape.ts:parseWorkspaceDiffStat",
+    "apps/cockpit/src/state/neuralTape.ts:seedNeuralTapeFromWorkingSet",
     "apps/cockpit/src/state/projectFaviconCache.ts:getProjectFaviconEntry",
     "apps/cockpit/src/state/projectFaviconCache.ts:resetProjectFaviconCache",
     "apps/cockpit/src/state/providerOptions.ts:BUILTIN_SLASH_COMMANDS",
@@ -495,5 +501,5 @@
     "packages/source-control-github/src/server/GitHubSourceControlProvider.ts:pullRequestCheckoutBranchName",
     "packages/source-control-github/src/server/gitHubRepositoryResolution.ts:selectGitHubBaseRepository"
   ],
-  "files": []
+  "files": ["apps/cockpit/src/components/synaptic/SynapticMeters.tsx"]
 }

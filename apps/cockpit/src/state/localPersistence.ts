@@ -42,12 +42,18 @@ export interface ThreadScrollPosition {
 
 export type CockpitStreamWidth = "comfortable" | "wide" | "full";
 
+/** How loud the Nightrunner HUD chrome is; mirrored to `data-hud` on the document root. */
+export type HudIntensity = "stealth" | "tactical" | "overdrive";
+
+const DEFAULT_HUD_INTENSITY: HudIntensity = "tactical";
+
 export interface CockpitUiPrefs {
   readonly showRawDelegationTools: boolean;
   readonly streamWidth?: CockpitStreamWidth;
   readonly sidebarCollapsed?: boolean;
   readonly settledShelfExpanded?: boolean;
   readonly showClaudeVillePortraits?: boolean;
+  readonly hudIntensity?: HudIntensity;
 }
 
 export interface PersistedUiPrefs {
@@ -56,6 +62,7 @@ export interface PersistedUiPrefs {
   readonly sidebarCollapsed: boolean;
   readonly settledShelfExpanded: boolean;
   readonly showClaudeVillePortraits: boolean;
+  readonly hudIntensity: HudIntensity;
 }
 
 export const DEFAULT_COCKPIT_UI_PREFS: CockpitUiPrefs = {
@@ -68,6 +75,7 @@ export const DEFAULT_PERSISTED_UI_PREFS: PersistedUiPrefs = {
   sidebarCollapsed: false,
   settledShelfExpanded: false,
   showClaudeVillePortraits: true,
+  hudIntensity: DEFAULT_HUD_INTENSITY,
 };
 
 export const PERSISTENCE_KEYS = {
@@ -484,6 +492,10 @@ function isValidStreamWidth(value: unknown): value is CockpitStreamWidth {
   return value === "comfortable" || value === "wide" || value === "full";
 }
 
+export function isHudIntensity(value: unknown): value is HudIntensity {
+  return value === "stealth" || value === "tactical" || value === "overdrive";
+}
+
 export function resolveCockpitUiPrefs(
   prefs: Partial<CockpitUiPrefs> | null | undefined,
 ): PersistedUiPrefs {
@@ -493,6 +505,7 @@ export function resolveCockpitUiPrefs(
     sidebarCollapsed: prefs?.sidebarCollapsed === true,
     settledShelfExpanded: prefs?.settledShelfExpanded === true,
     showClaudeVillePortraits: prefs?.showClaudeVillePortraits !== false,
+    hudIntensity: isHudIntensity(prefs?.hudIntensity) ? prefs.hudIntensity : DEFAULT_HUD_INTENSITY,
   };
 }
 
@@ -514,6 +527,7 @@ export function readCockpitUiPrefs(storage?: StorageLike | null): CockpitUiPrefs
     ...(typeof record.showClaudeVillePortraits === "boolean"
       ? { showClaudeVillePortraits: record.showClaudeVillePortraits }
       : {}),
+    ...(isHudIntensity(record.hudIntensity) ? { hudIntensity: record.hudIntensity } : {}),
   };
 }
 
@@ -530,6 +544,7 @@ export function writeCockpitUiPrefs(prefs: CockpitUiPrefs, storage?: StorageLike
     ...(typeof prefs.showClaudeVillePortraits === "boolean"
       ? { showClaudeVillePortraits: prefs.showClaudeVillePortraits }
       : {}),
+    ...(isHudIntensity(prefs.hudIntensity) ? { hudIntensity: prefs.hudIntensity } : {}),
   });
 }
 

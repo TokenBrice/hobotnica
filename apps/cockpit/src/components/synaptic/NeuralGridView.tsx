@@ -33,7 +33,7 @@ import {
   useState,
 } from "react";
 
-import "../../styles/synaptic.css";
+import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-grid.css";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
 import {

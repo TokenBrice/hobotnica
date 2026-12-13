@@ -730,59 +730,62 @@ describe("cockpitHelpers", () => {
     outerWrapper.remove();
   });
 
-  it("guarantees WCAG AA (>= 4.5:1) relative luminance contrast for --ink-muted against all dark surface tokens", () => {
-    const tokensPath = NodePath.resolve(import.meta.dirname, "../styles/tokens.css");
-    const tokensCss = NodeFS.readFileSync(tokensPath, "utf8");
+  it.each(["tokens.css", "theme-obsidian.css"])(
+    "guarantees WCAG AA (>= 4.5:1) relative luminance contrast for --ink-muted against all dark surface tokens in %s",
+    (fileName) => {
+      const tokensPath = NodePath.resolve(import.meta.dirname, "../styles", fileName);
+      const tokensCss = NodeFS.readFileSync(tokensPath, "utf8");
 
-    const readHexToken = (name: string): string => {
-      const match = new RegExp(`${name}\\s*:\\s*(#[0-9a-f]{6})\\s*;`, "i").exec(tokensCss);
-      expect(match?.[1], `Expected CSS token ${name} in tokens.css`).toBeDefined();
-      return match![1]!;
-    };
+      const readHexToken = (name: string): string => {
+        const match = new RegExp(`${name}\\s*:\\s*(#[0-9a-f]{6})\\s*;`, "i").exec(tokensCss);
+        expect(match?.[1], `Expected CSS token ${name} in ${fileName}`).toBeDefined();
+        return match![1]!;
+      };
 
-    const relativeLuminance = (hex: string): number => {
-      const n = Number.parseInt(hex.slice(1), 16);
-      const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
-        const s = c / 255;
-        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-      });
-      return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
-    };
+      const relativeLuminance = (hex: string): number => {
+        const n = Number.parseInt(hex.slice(1), 16);
+        const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+          const s = c / 255;
+          return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        });
+        return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
+      };
 
-    const contrastRatio = (fgHex: string, bgHex: string): number => {
-      const l1 = relativeLuminance(fgHex);
-      const l2 = relativeLuminance(bgHex);
-      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-    };
+      const contrastRatio = (fgHex: string, bgHex: string): number => {
+        const l1 = relativeLuminance(fgHex);
+        const l2 = relativeLuminance(bgHex);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
 
-    const inkMuted = readHexToken("--ink-muted");
-    const inkSecondary = readHexToken("--ink-secondary");
-    const inkPrimary = readHexToken("--ink-primary");
+      const inkMuted = readHexToken("--ink-muted");
+      const inkSecondary = readHexToken("--ink-secondary");
+      const inkPrimary = readHexToken("--ink-primary");
 
-    const surfaces = [
-      "--surface-rail",
-      "--surface-canvas",
-      "--surface-panel",
-      "--surface-popover",
-      "--surface-elevated",
-    ] as const;
+      const surfaces = [
+        "--surface-rail",
+        "--surface-canvas",
+        "--surface-panel",
+        "--surface-popover",
+        "--surface-elevated",
+      ] as const;
 
-    for (const surfaceToken of surfaces) {
-      const surfaceHex = readHexToken(surfaceToken);
-      expect(
-        contrastRatio(inkMuted, surfaceHex),
-        `--ink-muted (${inkMuted}) vs ${surfaceToken} (${surfaceHex})`,
-      ).toBeGreaterThanOrEqual(4.5);
-      expect(
-        contrastRatio(inkSecondary, surfaceHex),
-        `--ink-secondary (${inkSecondary}) vs ${surfaceToken} (${surfaceHex})`,
-      ).toBeGreaterThanOrEqual(6.5);
-      expect(
-        contrastRatio(inkPrimary, surfaceHex),
-        `--ink-primary (${inkPrimary}) vs ${surfaceToken} (${surfaceHex})`,
-      ).toBeGreaterThanOrEqual(12);
-    }
-  });
+      for (const surfaceToken of surfaces) {
+        const surfaceHex = readHexToken(surfaceToken);
+        expect(
+          contrastRatio(inkMuted, surfaceHex),
+          `--ink-muted (${inkMuted}) vs ${surfaceToken} (${surfaceHex})`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(inkSecondary, surfaceHex),
+          `--ink-secondary (${inkSecondary}) vs ${surfaceToken} (${surfaceHex})`,
+        ).toBeGreaterThanOrEqual(6.5);
+        expect(
+          contrastRatio(inkPrimary, surfaceHex),
+          `--ink-primary (${inkPrimary}) vs ${surfaceToken} (${surfaceHex})`,
+        ).toBeGreaterThanOrEqual(12);
+      }
+    },
+  );
 });
 
 describe("matchesLetterShortcut physical-code fallback", () => {

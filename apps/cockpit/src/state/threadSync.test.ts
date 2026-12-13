@@ -675,6 +675,64 @@ describe("threadSync", () => {
       inputTokens: 40_000,
       outputTokens: 10_000,
     });
+
+    const providerThread = projection.providerThreads[0]!;
+    const turn = (ordinal: number, extra: object) =>
+      ({
+        id: `turn-${ordinal}`,
+        status: "completed",
+        nodeId: "node-1",
+        providerThreadId: providerThread.id,
+        ordinal,
+        runAttemptId: null,
+        nativeTurnRef: null,
+        startedAt: "2026-11-28T10:00:00.000Z",
+        completedAt: "2026-11-28T10:00:42.500Z",
+        ...extra,
+      }) as (typeof projection.providerTurns)[number];
+    const metered = {
+      ...projection,
+      providerThreads: [
+        {
+          ...providerThread,
+          contextUsage: {
+            ...providerThread.contextUsage!,
+            cost: { amount: 1.25, currency: "USD" },
+          },
+        },
+      ],
+      providerTurns: [
+        turn(1, { tokenUsage: { updatedAt: T0, usedTokens: 10, reasoningOutputTokens: 99 } }),
+        turn(2, {
+          tokenUsage: {
+            updatedAt: T0,
+            usedTokens: 50_000,
+            promptCacheExpiresAt: "2026-11-28T10:05:42.500Z",
+          },
+          turnTokenUsage: {
+            usageStatus: "complete",
+            usageScope: "main_agent",
+            hasSubagents: false,
+            inputTokens: 40_000,
+            outputTokens: 10_000,
+            reasoningTokens: 1_200,
+            cacheCreationTokens: 3_400,
+          },
+        }),
+      ],
+    };
+    expect(selectContextWindowUsage(metered)).toEqual({
+      usedTokens: 50_000,
+      maxTokens: 200_000,
+      percent: 25,
+      inputTokens: 40_000,
+      outputTokens: 10_000,
+      promptCacheExpiresAt: "2026-11-28T10:05:42.500Z",
+      cost: 1.25,
+      lastTurnDurationMs: 42_500,
+      reasoningTokens: 1_200,
+      cacheWriteTokens: 3_400,
+    });
   });
 
   it("merges expanded deferred work in true ordinal order across intervening visible items", () => {

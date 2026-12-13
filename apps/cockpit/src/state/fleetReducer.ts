@@ -82,6 +82,14 @@ export interface FleetAgentEntry {
   readonly startedAtMs: number;
   readonly updatedAtMs: number;
   readonly completedAtMs: number | null;
+  /** The child's checkout result (branch, commits, dirty files, diff stat) once it settles. */
+  readonly workspace?: WireOrchestrationV2Subagent["workspace"];
+  /** Last provider-turn activity the seat reported; feeds flatline detection. */
+  readonly lastTurnActivityAtMs?: number | null;
+  /** From the child thread shell via `selectThreadFleet`; absent when zero. */
+  readonly pendingBackgroundTasks?: number;
+  /** From the child thread shell via `selectThreadFleet`; absent when false. */
+  readonly blockedOnThreadWait?: boolean;
 }
 
 export interface FleetWaveGroup {
@@ -505,21 +513,66 @@ export function hasPausedDelegatedTask(
   return selectPausedTaskParentThreadIds(state.subagentTelemetryByKey).has(threadId);
 }
 
+type ShellThreadsById = Readonly<Record<string, WireOrchestrationV2ThreadShell>>;
+
+const childShellSignals = new WeakMap<
+  ReadonlyArray<FleetAgentEntry>,
+  { readonly signature: string; readonly agents: ReadonlyArray<FleetAgentEntry> }
+>();
+
+/**
+ * Copies each child thread's pending background tasks and thread-wait block onto its seat. The
+ * result keeps the input's identity while no seat carries a signal, and stays stable per signature.
+ */
+function attachChildShellSignals(
+  agents: ReadonlyArray<FleetAgentEntry>,
+  threadsById: ShellThreadsById | undefined,
+): ReadonlyArray<FleetAgentEntry> {
+  if (threadsById === undefined || agents.length === 0) return agents;
+  const signals = agents.map((agent) => {
+    const child = agent.childThreadId === null ? undefined : threadsById[agent.childThreadId];
+    return {
+      pending: child?.pendingBackgroundTasks?.length ?? 0,
+      blocked: child?.blockedOnThreadWait === true,
+    };
+  });
+  const signature = signals.map(({ pending, blocked }) => `${pending}${blocked ? "w" : ""}`).join();
+  const cached = childShellSignals.get(agents);
+  if (cached?.signature === signature) return cached.agents;
+  const enriched = signals.every(({ pending, blocked }) => pending === 0 && !blocked)
+    ? agents
+    : agents.map((agent, index) => {
+        const { pending, blocked } = signals[index]!;
+        return pending === 0 && !blocked
+          ? agent
+          : {
+              ...agent,
+              ...(pending === 0 ? {} : { pendingBackgroundTasks: pending }),
+              ...(blocked ? { blockedOnThreadWait: true } : {}),
+            };
+      });
+  childShellSignals.set(agents, { signature, agents: enriched });
+  return enriched;
+}
+
 export function selectThreadFleet(
   state: Pick<
     CockpitStoreState,
     "activeThread" | "subagentTelemetryByKey" | "threadSubagentsByThreadId"
-  >,
+  > & { readonly shell?: { readonly threadsById: ShellThreadsById } },
   threadId: string | null,
 ): ReadonlyArray<FleetAgentEntry> {
   return threadId === null
     ? EMPTY_FLEET_AGENTS
-    : selectFleetAgentsForThread({
-        threadId,
-        telemetryByKey: state.subagentTelemetryByKey,
-        summaries: state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_FLEET_INPUT,
-        projection: state.activeThread.projection,
-      });
+    : attachChildShellSignals(
+        selectFleetAgentsForThread({
+          threadId,
+          telemetryByKey: state.subagentTelemetryByKey,
+          summaries: state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_FLEET_INPUT,
+          projection: state.activeThread.projection,
+        }),
+        state.shell?.threadsById,
+      );
 }
 
 function deriveFleetAgents(
@@ -972,6 +1025,10 @@ function deriveFleetAgents(
       startedAtMs,
       updatedAtMs,
       completedAtMs,
+      ...(proj?.workspace === undefined ? {} : { workspace: proj.workspace }),
+      ...(telemetry?.lastTurnActivityAtMs === undefined
+        ? {}
+        : { lastTurnActivityAtMs: telemetry.lastTurnActivityAtMs }),
     } satisfies FleetAgentEntry;
   });
 

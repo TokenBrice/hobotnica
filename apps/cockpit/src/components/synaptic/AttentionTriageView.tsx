@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import "../../styles/synaptic.css";
+import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-triage.css";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attentionInbox.ts";
 import { isEditableElement } from "../../state/cockpitHelpers.ts";

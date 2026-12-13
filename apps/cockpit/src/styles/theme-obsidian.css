@@ -1,0 +1,48 @@
+/* Obsidian neutral charcoal palette, loaded on demand by themeSync so the entry CSS only carries Nightrunner. */
+
+:root[data-theme="obsidian"] {
+  --surface-rail: #08090a;
+  --surface-canvas: #0a0b0c;
+  --surface-code: #0d0f11;
+  --surface-panel: #101215;
+  --surface-popover: #16191e;
+  --surface-elevated: #1d2128;
+  --surface-subtle: rgba(255, 255, 255, 0.035);
+  --surface-hover: rgba(255, 255, 255, 0.048);
+  --surface-active: rgba(255, 255, 255, 0.085);
+  --surface-rail-hover: #12151a;
+  --surface-rail-active: #1a1f27;
+  --surface-chip: rgba(255, 255, 255, 0.06);
+  --surface-kbd: #232427;
+  --surface-scrim: rgba(0, 0, 0, 0.72);
+  --hairline-subtle: rgba(255, 255, 255, 0.065);
+  --hairline-composer: rgba(255, 255, 255, 0.095);
+  --hairline-strong: rgba(255, 255, 255, 0.14);
+  --hairline-focus: rgba(255, 255, 255, 0.26);
+  --edge-light: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --ink-primary: #eaebed;
+  --ink-prose: #d5d6d8;
+  --ink-secondary: #a8a9ac;
+  --ink-muted: #8a8b8f;
+  --ink-faint: #57585b;
+  --ink-link-underline: rgba(255, 255, 255, 0.26);
+  --accent-brand: #a28ee8;
+  --accent-primary: #eaebed;
+  --accent-primary-hover: #ffffff;
+  --accent-primary-foreground: #0a0b0c;
+  --ring-focus: color-mix(in oklab, var(--accent-brand) 85%, white);
+  --status-working: #6db0f4;
+  --status-working-surface: rgba(109, 176, 244, 0.13);
+  --status-success: #4cc98f;
+  --status-success-surface: rgba(76, 201, 143, 0.13);
+  --status-needs-you: #ebb353;
+  --status-needs-you-surface: rgba(235, 179, 83, 0.13);
+  --status-input: #a4aaf0;
+  --status-input-surface: rgba(164, 170, 240, 0.13);
+  --status-failed: #ed7473;
+  --status-failed-solid: #c93136;
+  --status-failed-surface: rgba(237, 116, 115, 0.13);
+  --surface-diff-add: rgba(76, 201, 143, 0.1);
+  --surface-diff-del: rgba(237, 116, 115, 0.1);
+  --surface-diff-hunk: rgba(255, 255, 255, 0.035);
+}

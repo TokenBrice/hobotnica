@@ -57,9 +57,11 @@ import type {
   CockpitStreamWidth,
   CockpitUiPrefs,
   ComposerDraft,
+  HudIntensity,
   StorageLike,
   ThreadScrollPosition,
 } from "../localPersistence.ts";
+import type { NeuralTapeBySeatKey } from "../neuralTape.ts";
 import type { ServerConfigState } from "../serverConfigReducer.ts";
 import type { ShellState } from "../shellReducer.ts";
 import type { ActiveThreadState } from "../threadSync.ts";
@@ -264,6 +266,8 @@ export interface CockpitStoreState {
   readonly commandOutputsByItemId: Readonly<Record<string, CommandOutputTail>>;
   readonly worktreeSetupByThreadId: Readonly<Record<string, WireWorktreeSetupSnapshot | null>>;
   readonly subagentTelemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>;
+  /** Bounded per-seat activity ring buffers fed by every telemetry frame. */
+  readonly neuralTapeBySeatKey: NeuralTapeBySeatKey;
   readonly threadSubagentsByThreadId: Readonly<Record<string, ThreadSubagentsCache>>;
   readonly inspectedChild: InspectedChildState;
   readonly fleetOpenByThreadId: Readonly<Record<string, boolean>>;
@@ -274,6 +278,11 @@ export interface CockpitStoreState {
   readonly compareOpen: boolean;
   readonly activeLens: SynapticLens;
   readonly synapseNarrativeFocus: boolean;
+  /** Mission continuity, keyed by thread id and bounded; cleared on session reset. */
+  readonly selectedWaveIdByThreadId: Readonly<Record<string, string>>;
+  readonly councilTopicKeyByThreadId: Readonly<Record<string, string>>;
+  /** Thread id, then council topic key, to the picked seat key. */
+  readonly councilPicksByThreadId: Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** Keyed by `${producingThreadId}::${attachmentId}`; persisted so selections survive reloads. */
   readonly boardSelectionsByKey: Readonly<Record<string, BoardSelectionEntry>>;
   /** Host-only operator feedback notes keyed by `${producingThreadId}::${attachmentId}`; never sent to iframes. */
@@ -303,6 +312,7 @@ export interface CockpitStoreState {
   readonly providerAuthByInstanceId: Readonly<Record<string, WireProviderAuthState | null>>;
   readonly projectClonesById: Readonly<Record<string, WireProjectCloneSnapshot>>;
   readonly uiPrefs: CockpitUiPrefs;
+  readonly hudIntensity: HudIntensity;
   readonly lastVisitedAtByThreadId: Readonly<Record<string, string>>;
   readonly focusNeedsYouNonce: number;
   readonly consumedFocusNeedsYouNonce: number;
@@ -372,6 +382,13 @@ export interface CockpitStoreState {
   readonly openCompareWithKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
   readonly setActiveLens: (lens: SynapticLens) => void;
   readonly setSynapseNarrativeFocus: (focus: boolean) => void;
+  readonly setSelectedWaveIdForThread: (threadId: string, waveId: string | null) => void;
+  readonly setCouncilTopicKeyForThread: (threadId: string, topicKey: string | null) => void;
+  readonly setCouncilPickForThread: (
+    threadId: string,
+    topicKey: string,
+    seatKey: string | null,
+  ) => void;
   readonly setBoardSelection: (key: string, items: ReadonlyArray<BoardSelectionItem>) => void;
   readonly setBoardOperatorNote: (key: string, note: string) => void;
   readonly clearBoardOperatorNote: (key: string, expectedNote: string) => void;
@@ -395,6 +412,7 @@ export interface CockpitStoreState {
   readonly openSaveRosterDialog: (target: SaveRosterTarget | null) => void;
   readonly setShowRawDelegationTools: (show: boolean) => void;
   readonly setStreamWidth: (width: CockpitStreamWidth) => void;
+  readonly setHudIntensity: (intensity: HudIntensity) => void;
   readonly setSidebarCollapsed: (collapsed: boolean) => void;
   readonly toggleSidebarCollapsed: () => void;
   readonly setSettledShelfExpanded: (expanded: boolean) => void;

@@ -14,13 +14,13 @@
 .cockpit-diff-add {
   background-color: var(--surface-diff-add);
   border-left-color: var(--status-success);
-  color: #c3e9d4;
+  color: color-mix(in oklab, var(--status-success) 26%, var(--ink-primary));
 }
 
 .cockpit-diff-del {
   background-color: var(--surface-diff-del);
   border-left-color: var(--status-failed);
-  color: #f2c6c5;
+  color: color-mix(in oklab, var(--status-failed) 26%, var(--ink-primary));
 }
 
 .cockpit-diff-hunk {

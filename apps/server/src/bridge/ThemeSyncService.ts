@@ -20,7 +20,10 @@ import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
 import { sanitizeExternalText } from "./externalText.ts";
 
 const SCHEME_MAX_BYTES = 64 * 1024;
+const NIGHTRUNNER: ServerThemeState = { active: "nightrunner" };
 const OBSIDIAN: ServerThemeState = { active: "obsidian" };
+// Matches the cockpit's Nightrunner `--surface-canvas` so the desktop shell paints it before load.
+const NIGHTRUNNER_BACKGROUND = "#060a14";
 const HEX = /^#?[0-9a-f]{6}$/i;
 
 function hex(value: unknown): string | undefined {
@@ -76,13 +79,22 @@ const decodeScheme = Schema.decodeUnknownOption(
 );
 
 type MappedTheme = Omit<Extract<ServerThemeState, { active: "caelestia" }>, "updatedAt">;
-type PaletteResult = MappedTheme | Extract<ServerThemeState, { active: "obsidian" }>;
+type FallbackTheme = Extract<ServerThemeState, { active: "nightrunner" }>;
+type PaletteResult =
+  | MappedTheme
+  | FallbackTheme
+  | Extract<ServerThemeState, { active: "obsidian" }>;
+
+const fallback = (fallbackReason: string): FallbackTheme => ({
+  active: "nightrunner",
+  fallbackReason,
+});
 
 export function mapCaelestiaScheme(body: string): PaletteResult {
   const decoded = decodeScheme(body);
-  if (decoded._tag === "None") return { active: "obsidian", fallbackReason: "invalid_scheme" };
+  if (decoded._tag === "None") return fallback("invalid_scheme");
   const { name, mode, colours } = decoded.value;
-  if (mode !== "dark") return { active: "obsidian", fallbackReason: "unsupported_mode" };
+  if (mode !== "dark") return fallback("unsupported_mode");
 
   const canvas = hex(colours.surface);
   const ink = hex(colours.onSurface);
@@ -96,10 +108,10 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
     luminance(canvas) >= 0.18 ||
     luminance(ink) <= luminance(canvas)
   ) {
-    return { active: "obsidian", fallbackReason: "invalid_palette" };
+    return fallback("invalid_palette");
   }
   if (!Object.values(colours).every((value) => hex(value) !== undefined)) {
-    return { active: "obsidian", fallbackReason: "invalid_palette" };
+    return fallback("invalid_palette");
   }
   const paletteColor = (key: string, fallback: string) => hex(colours[key]) ?? fallback;
   const rail = paletteColor("surfaceContainerLowest", mix("#000000", canvas, 0.15));
@@ -108,6 +120,9 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
   const elevated = paletteColor("surfaceContainerHigh", mix(ink, canvas, 0.08));
   const kbd = paletteColor("surfaceContainerHighest", mix(ink, canvas, 0.105));
   const muted = paletteColor("onSurfaceVariant", mix(ink, canvas, 0.8));
+  // Three distinct ink steps: secondary sits between ink and muted, faint recedes toward canvas.
+  const inkSecondary = mix(ink, muted, 0.5);
+  const inkFaint = mix(muted, canvas, 0.72);
   const outline = paletteColor("outline", muted);
   const secondary = paletteColor("secondary", "#a4aaf0");
   const tertiary = paletteColor("tertiary", "#ebb353");
@@ -126,6 +141,7 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
   const warningSurface = mix(tertiary, canvas, 0.1);
   const railHover = mix(ink, rail, 0.048);
   const railActive = mix(ink, rail, 0.085);
+  const codeSurface = mix("#000000", panel, 0.22);
 
   const containerSurfaces = [rail, canvas, panel, popover, elevated, railHover, railActive];
   const baseSurfaces = [...containerSurfaces, kbd];
@@ -151,6 +167,10 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
       [ink, surface],
       [muted, surface],
     ]),
+    ...baseSurfaces.map((surface) => [inkSecondary, surface]),
+    [ink, codeSurface],
+    [inkSecondary, codeSurface],
+    [muted, codeSurface],
     ...containerSurfaces.flatMap((surface) => [
       ...[primary, secondary, tertiary, danger, success, info].flatMap((color) => [
         [color, surface],
@@ -172,6 +192,7 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
   ] as const;
   const controlPairs = [
     ...baseSurfaces.map((surface) => [outline, surface]),
+    ...containerSurfaces.map((surface) => [inkFaint, surface]),
     [stop, rail],
     [stop, panel],
   ] as const;
@@ -180,7 +201,7 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
       ([fg, bg]) => fg !== undefined && bg !== undefined && meetsWcagAa(fg, bg, threshold),
     );
   if (!passes(bodyPairs, 4.5) || !passes(controlPairs, 3)) {
-    return { active: "obsidian", fallbackReason: "insufficient_contrast" };
+    return fallback("insufficient_contrast");
   }
 
   const tokens = {
@@ -190,7 +211,7 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
     "--surface-popover": popover,
     "--surface-elevated": elevated,
     "--surface-message": panel,
-    "--surface-code": panel,
+    "--surface-code": codeSurface,
     "--surface-subtle": alpha(ink, 0.035),
     "--surface-hover": alpha(ink, 0.048),
     "--surface-active": alpha(ink, 0.085),
@@ -205,11 +226,11 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
     "--hairline-focus": primary,
     "--ink-primary": ink,
     "--ink-prose": ink,
-    "--ink-secondary": muted,
+    "--ink-secondary": inkSecondary,
     "--ink-muted": muted,
-    "--ink-faint": muted,
+    "--ink-faint": inkFaint,
     "--ink-link-underline": outline,
-    "--accent-brand": primary,
+    "--accent-brand": secondary,
     "--accent-primary": primary,
     "--accent-primary-hover": hover,
     "--accent-primary-foreground": onPrimary,
@@ -271,7 +292,7 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
     "--success-foreground": onSuccess,
     "--info": info,
     "--info-foreground": onInfo,
-    "--code-background": panel,
+    "--code-background": codeSurface,
     "--code-foreground": ink,
     "--chart-1": primary,
     "--chart-2": success,
@@ -318,19 +339,22 @@ export const make = Effect.fn("ThemeSyncService.make")(function* (options?: {
     );
   const filename = path.join(directory, "scheme.json");
   const backgroundPath = path.join(config.baseDir, "theme-bg");
-  const state = yield* SubscriptionRef.make<ServerThemeState>(OBSIDIAN);
+  const state = yield* SubscriptionRef.make<ServerThemeState>(NIGHTRUNNER);
   const clearBackground = fs
     .remove(backgroundPath, { force: true })
     .pipe(Effect.ignore({ log: true }));
+  const persistBackground = (color: string) =>
+    writePrivateFileAtomically(backgroundPath, color).pipe(
+      Effect.as(true),
+      Effect.catch(() => clearBackground.pipe(Effect.as(false))),
+    );
 
   const reload = Effect.fn("ThemeSyncService.reload")(function* () {
-    if (uid === undefined)
-      return { active: "obsidian", fallbackReason: "unsupported_platform" } as const;
+    if (uid === undefined) return fallback("unsupported_platform");
     return yield* readOwnedFile(filename, uid, SCHEME_MAX_BYTES).pipe(
       Effect.map(mapCaelestiaScheme),
       Effect.catchTags({
-        PrivateFileError: ({ reason }) =>
-          Effect.succeed({ active: "obsidian", fallbackReason: reason } as const),
+        PrivateFileError: ({ reason }) => Effect.succeed(fallback(reason)),
       }),
     );
   });
@@ -356,13 +380,14 @@ export const make = Effect.fn("ThemeSyncService.make")(function* (options?: {
       yield* SubscriptionRef.set(state, theme);
       return;
     }
-    const persisted = yield* writePrivateFileAtomically(
-      backgroundPath,
-      theme.tokens["--surface-canvas"]!,
-    ).pipe(Effect.result);
-    if (persisted._tag === "Failure") {
-      yield* clearBackground;
-      yield* SubscriptionRef.set(state, { active: "obsidian", fallbackReason: "write_failed" });
+    if (theme.active === "nightrunner") {
+      // A failed write only costs the desktop its pre-paint color; the cockpit theme is unchanged.
+      yield* persistBackground(NIGHTRUNNER_BACKGROUND);
+      yield* SubscriptionRef.set(state, theme);
+      return;
+    }
+    if (!(yield* persistBackground(theme.tokens["--surface-canvas"]!))) {
+      yield* SubscriptionRef.set(state, fallback("write_failed"));
       return;
     }
     yield* SubscriptionRef.set(state, {
@@ -381,7 +406,7 @@ export const make = Effect.fn("ThemeSyncService.make")(function* (options?: {
         Stream.switchMap((preference) =>
           preference === "caelestia"
             ? watch.pipe(Stream.mapEffect(reload))
-            : Stream.succeed(OBSIDIAN),
+            : Stream.succeed(preference === "obsidian" ? OBSIDIAN : NIGHTRUNNER),
         ),
         Stream.changesWith((a, b) => JSON.stringify(a) === JSON.stringify(b)),
         Stream.runForEach(apply),

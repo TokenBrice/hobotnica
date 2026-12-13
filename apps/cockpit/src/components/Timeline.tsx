@@ -59,6 +59,7 @@ import {
   type PersistedScrollPosition,
   type ScrollAnchor,
 } from "../state/useFollowBottom.ts";
+import "../styles/timeline.css";
 import { CommandRow } from "./CommandRow.tsx";
 import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
 import { MessageAttachments } from "./MessageAttachments.tsx";

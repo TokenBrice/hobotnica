@@ -268,7 +268,7 @@ user messages, plans, and tool output in the ordinary sanitizer path.
   It opens the scheme with `O_NOFOLLOW`, requires a
   regular file owned by the server's uid, and caps the scheme data at 64 KiB.
   Invalid, unsafe, non-dark, or unreadable palettes and palettes that fail WCAG AA
-  contrast checks fall back to Obsidian. Only normalized CSS color values reach
+  contrast checks fall back to Nightrunner. Only normalized CSS color values reach
   the client. The desktop startup color is persisted via atomic rename in a
   `0600` `$HOBOTNICA_HOME/theme-bg` file. The desktop accepts a regular,
   non-symlink file containing exactly one lowercase RGB hex color.

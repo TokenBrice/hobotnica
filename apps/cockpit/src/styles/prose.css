@@ -1,3 +1,16 @@
+.cockpit-prose {
+  color: var(--prose-ink, var(--ink-prose));
+  font-size: var(--prose-size, 0.9375rem);
+  line-height: var(--prose-leading, 1.6);
+  overflow-wrap: anywhere;
+}
+
+.cockpit-prose-compact {
+  --prose-size: 0.8125rem;
+  --prose-leading: 1.55;
+  --prose-ink: var(--ink-secondary);
+}
+
 :root:is([data-stream-width="wide"], [data-stream-width="full"])
   .cockpit-prose
   > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6),
@@ -145,7 +158,7 @@
   display: inline-flex;
   align-items: center;
   border-radius: var(--radius-chip);
-  background-color: rgba(162, 142, 232, 0.14);
+  background-color: color-mix(in oklab, var(--accent-brand) 14%, transparent);
   padding: 0.05em 0.4em;
   color: var(--accent-brand);
   font-size: 0.875em;
@@ -153,12 +166,12 @@
 }
 
 .cockpit-prose a[href^="hobotnica-thread://"]:hover {
-  background-color: rgba(162, 142, 232, 0.22);
+  background-color: color-mix(in oklab, var(--accent-brand) 22%, transparent);
 }
 
 .cockpit-prose :not(pre) > code {
   border-radius: var(--radius-chip);
-  background-color: rgba(255, 255, 255, 0.055);
+  background-color: color-mix(in oklab, var(--ink-primary) 5.5%, transparent);
   border: 1px solid var(--hairline-subtle);
   color: var(--ink-primary);
   padding: 0.1em 0.34em;

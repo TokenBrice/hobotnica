@@ -80,6 +80,10 @@ export type ThreadPendingOperatorAction =
       readonly item: WireOrchestrationV2SecretRequestTurnItem;
     };
 
+/**
+ * Context-window occupancy (usedTokens, percent, token split) plus last-turn and session meters.
+ * Last-turn fields come from the newest provider turn; `cost` is the provider's session total.
+ */
 export interface ThreadContextWindowUsage {
   readonly usedTokens: number;
   readonly maxTokens: number | null;
@@ -88,6 +92,52 @@ export interface ThreadContextWindowUsage {
   readonly outputTokens?: number;
   readonly cachedInputTokens?: number;
   readonly autoCompactThreshold?: number;
+  /** When the provider's prompt cache for the newest turn lapses (ISO time). */
+  readonly promptCacheExpiresAt?: string | null;
+  /** Session cost the provider reported, in its own currency units. */
+  readonly cost?: number | null;
+  readonly lastTurnDurationMs?: number | null;
+  /** Reasoning tokens spent by the newest turn. */
+  readonly reasoningTokens?: number | null;
+  /** Prompt-cache write tokens spent by the newest turn. */
+  readonly cacheWriteTokens?: number | null;
+}
+
+type ProviderTurn = WireOrchestrationV2ThreadProjection["providerTurns"][number];
+
+function selectLatestUsageTurn(
+  projection: WireOrchestrationV2ThreadProjection,
+): ProviderTurn | null {
+  let latest: ProviderTurn | null = null;
+  for (const turn of projection.providerTurns) {
+    if (turn.tokenUsage === undefined && turn.turnTokenUsage === undefined) continue;
+    if (latest === null || turn.ordinal >= latest.ordinal) latest = turn;
+  }
+  return latest;
+}
+
+function selectTurnMeters(
+  turn: ProviderTurn | null,
+  costAmount: number | undefined,
+): Pick<
+  ThreadContextWindowUsage,
+  "promptCacheExpiresAt" | "cost" | "lastTurnDurationMs" | "reasoningTokens" | "cacheWriteTokens"
+> {
+  const startedMs = turn?.startedAt ? Date.parse(turn.startedAt) : Number.NaN;
+  const completedMs = turn?.completedAt ? Date.parse(turn.completedAt) : Number.NaN;
+  const durationMs = completedMs - startedMs;
+  const promptCacheExpiresAt = turn?.tokenUsage?.promptCacheExpiresAt;
+  const reasoningTokens =
+    turn?.turnTokenUsage?.reasoningTokens ?? turn?.tokenUsage?.reasoningOutputTokens;
+  const cacheWriteTokens = turn?.turnTokenUsage?.cacheCreationTokens;
+  // Absent meters stay absent so callers can tell "not reported" from a reported zero.
+  return {
+    ...(promptCacheExpiresAt === undefined ? {} : { promptCacheExpiresAt }),
+    ...(costAmount === undefined ? {} : { cost: costAmount }),
+    ...(Number.isFinite(durationMs) && durationMs >= 0 ? { lastTurnDurationMs: durationMs } : {}),
+    ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+    ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+  };
 }
 
 const ACTIVE_RUN_STATUSES = new Set<WireOrchestrationV2Run["status"]>([
@@ -996,6 +1046,7 @@ export function selectContextWindowUsage(
         );
 
   const contextUsage = activeProviderThread?.contextUsage;
+  const latestTurn = selectLatestUsageTurn(projection);
   if (contextUsage != null) {
     const maxTokens = contextUsage.maxTokens ?? null;
     const percent =
@@ -1016,6 +1067,7 @@ export function selectContextWindowUsage(
       ...(contextUsage.autoCompactThreshold === undefined
         ? {}
         : { autoCompactThreshold: contextUsage.autoCompactThreshold }),
+      ...selectTurnMeters(latestTurn, contextUsage.cost?.amount),
     };
   }
 
@@ -1053,5 +1105,6 @@ export function selectContextWindowUsage(
     ...(latestTurnUsage.autoCompactThreshold === undefined
       ? {}
       : { autoCompactThreshold: latestTurnUsage.autoCompactThreshold }),
+    ...selectTurnMeters(latestTurn, undefined),
   };
 }

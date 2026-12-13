@@ -56,26 +56,27 @@
 :root {
   color-scheme: dark;
 
-  --surface-rail: #04070e;
+  /* Nightrunner (default): 6-layer navy depth ramp, rail darkest to elevated brightest. */
+  --surface-rail: #03060c;
   --surface-canvas: #060a14;
-  --surface-panel: #0a101f;
-  --surface-popover: #0e1629;
-  --surface-elevated: #141f36;
+  --surface-code: #040812;
+  --surface-panel: #0b1224;
+  --surface-popover: #111b33;
+  --surface-elevated: #182647;
   --surface-message: var(--surface-panel);
-  --surface-code: #080d1a;
   --surface-subtle: rgba(148, 185, 255, 0.04);
-  --surface-hover: rgba(56, 242, 255, 0.06);
-  --surface-active: rgba(168, 107, 255, 0.13);
-  --surface-rail-hover: #0d1527;
-  --surface-rail-active: #15223b;
+  --surface-hover: rgba(46, 242, 255, 0.06);
+  --surface-active: rgba(196, 90, 255, 0.13);
+  --surface-rail-hover: #0c1428;
+  --surface-rail-active: #142240;
   --surface-chip: rgba(148, 185, 255, 0.075);
   --surface-kbd: #131d33;
   --surface-scrim: rgba(2, 5, 12, 0.78);
 
   --hairline-subtle: rgba(130, 170, 255, 0.1);
-  --hairline-composer: rgba(56, 242, 255, 0.22);
+  --hairline-composer: rgba(46, 242, 255, 0.22);
   --hairline-strong: rgba(130, 170, 255, 0.2);
-  --hairline-focus: rgba(56, 242, 255, 0.5);
+  --hairline-focus: rgba(46, 242, 255, 0.5);
 
   --edge-light: inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 11%, transparent);
   --shadow-composer:
@@ -88,36 +89,36 @@
   --ink-primary: #edf3ff;
   --ink-prose: #d6e0f2;
   --ink-secondary: #9fb0cc;
-  --ink-muted: #7c8da8;
+  --ink-muted: #8293ad;
   --ink-faint: #4b5a75;
-  --ink-link-underline: rgba(56, 242, 255, 0.36);
+  --ink-link-underline: rgba(46, 242, 255, 0.36);
 
-  /* Derived from status/brand tokens so Caelestia overrides re-tint every Synaptic surface. */
+  /* Four voices: cyan works, violet brands, amber needs you, rose fails. Derived so themes re-tint. */
   --syn-cyan: var(--status-working);
   --syn-cyan-surface: color-mix(in oklab, var(--syn-cyan) 12%, transparent);
   --syn-cyan-border: color-mix(in oklab, var(--syn-cyan) 34%, transparent);
   --syn-brand-surface: color-mix(in oklab, var(--accent-brand) 14%, transparent);
   --syn-brand-border: color-mix(in oklab, var(--accent-brand) 38%, transparent);
 
-  --accent-brand: #a86bff;
-  --accent-primary: #38f2ff;
-  --accent-primary-hover: #70f7ff;
+  --accent-brand: #c45aff;
+  --accent-primary: #2ef2ff;
+  --accent-primary-hover: #6ff6ff;
   --accent-primary-foreground: #041019;
   --ring-focus: color-mix(in oklab, var(--syn-cyan) 72%, var(--accent-brand));
 
-  --status-working: #38f2ff;
-  --status-working-surface: rgba(56, 242, 255, 0.13);
-  --status-success: #2af5a8;
-  --status-success-surface: rgba(42, 245, 168, 0.13);
+  --status-working: #2ef2ff;
+  --status-working-surface: rgba(46, 242, 255, 0.13);
+  --status-success: #28f5a3;
+  --status-success-surface: rgba(40, 245, 163, 0.13);
   --status-success-foreground: #031910;
   --status-needs-you: #ffc857;
   --status-needs-you-surface: rgba(255, 200, 87, 0.14);
   --status-needs-you-foreground: #1c1302;
   --status-input: #b894ff;
-  --status-input-surface: rgba(168, 107, 255, 0.14);
-  --status-failed: #ff4d7d;
+  --status-input-surface: rgba(196, 90, 255, 0.14);
+  --status-failed: #ff3b6b;
   --status-failed-solid: #d92659;
-  --status-failed-surface: rgba(255, 77, 125, 0.14);
+  --status-failed-surface: rgba(255, 59, 107, 0.14);
   --status-merged: var(--accent-brand);
 
   --provider-codex: #e6ecf5;
@@ -127,9 +128,9 @@
   --provider-grok: #2af5a8;
   --provider-deepseek: #5ca4ff;
 
-  --surface-diff-add: rgba(42, 245, 168, 0.11);
-  --surface-diff-del: rgba(255, 77, 125, 0.12);
-  --surface-diff-hunk: rgba(56, 242, 255, 0.045);
+  --surface-diff-add: rgba(40, 245, 163, 0.11);
+  --surface-diff-del: rgba(255, 59, 107, 0.12);
+  --surface-diff-hunk: rgba(46, 242, 255, 0.045);
 
   --radius-chip: 4px;
   --radius-control: 6px;
@@ -138,11 +139,48 @@
   --stream-measure: 744px;
   --topbar-height: 40px;
 
+  /* HUD axis (data-hud): these :root values are the default "tactical" intensity. */
+  --hud-glow-scale: 1;
+  --hud-chamfer: 8px;
+  /* Posture axis (data-posture): nominal shell; working, hazard, and collision re-tint below. */
+  --posture-accent: var(--syn-cyan);
+  --posture-glow: var(--syn-cyan-border);
+
   --z-sticky: 10;
   --z-popover: 20;
   --z-drawer: 30;
   --z-modal: 40;
   --z-critical: 50;
+}
+
+[data-hud="stealth"] {
+  --hud-glow-scale: 0;
+  --hud-chamfer: 0px;
+}
+
+[data-hud="overdrive"] {
+  --hud-glow-scale: 1.6;
+  --hud-chamfer: 10px;
+  --radius-chip: 2px;
+  --radius-control: 4px;
+  --radius-card: 6px;
+}
+
+[data-posture="working"] {
+  --posture-accent: var(--syn-cyan);
+}
+
+[data-posture="hazard"] {
+  --posture-accent: var(--status-needs-you);
+}
+
+[data-posture="collision"] {
+  --posture-accent: var(--status-failed);
+}
+
+/* Resolved per element, so each posture's own accent feeds the glow. */
+[data-posture]:not([data-posture="nominal"]) {
+  --posture-glow: color-mix(in oklab, var(--posture-accent) 55%, transparent);
 }
 
 :root[data-stream-width="wide"] {
@@ -241,24 +279,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.cockpit-brand-banner {
-  border: 1px solid color-mix(in oklab, var(--accent-brand) 22%, transparent);
-  border-radius: var(--radius-card);
-  background-color: color-mix(in oklab, var(--accent-brand) 5%, var(--surface-rail));
-  background-image:
-    radial-gradient(color-mix(in oklab, var(--accent-brand) 14%, transparent) 1px, transparent 1px),
-    linear-gradient(
-      132deg,
-      color-mix(in oklab, var(--accent-brand) 16%, transparent) 0%,
-      transparent 55%,
-      color-mix(in oklab, var(--provider-glm) 11%, transparent) 100%
-    );
-  background-size:
-    10px 10px,
-    100% 100%;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
 .cockpit-brand-wordmark {
   background-image: linear-gradient(
     96deg,
@@ -287,29 +307,6 @@
   box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.45);
 }
 
-.timeline-item {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 32px;
-}
-
-.timeline-item-message {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 140px;
-}
-
 .scrollbar-gutter-both {
   scrollbar-gutter: stable both-edges;
-}
-
-.cockpit-prose {
-  color: var(--prose-ink, var(--ink-prose));
-  font-size: var(--prose-size, 0.9375rem);
-  line-height: var(--prose-leading, 1.6);
-  overflow-wrap: anywhere;
-}
-
-.cockpit-prose-compact {
-  --prose-size: 0.8125rem;
-  --prose-leading: 1.55;
-  --prose-ink: var(--ink-secondary);
 }

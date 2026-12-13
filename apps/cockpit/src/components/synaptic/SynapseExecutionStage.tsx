@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from "react";
 
-import "../../styles/synaptic.css";
+import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-stage.css";
 import type { ForwardedShortcutEvent, LightboxImage } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";

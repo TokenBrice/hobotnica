@@ -78,6 +78,7 @@ import {
   planThreadReorder,
   type ThreadDropPlacement,
 } from "../state/threadOrder.ts";
+import "../styles/nav-rail.css";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";

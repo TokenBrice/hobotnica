@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { memo, useMemo, useState, type CSSProperties, type FormEvent } from "react";
 
-import "../../styles/synaptic.css";
+import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-constellation.css";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attentionInbox.ts";
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";

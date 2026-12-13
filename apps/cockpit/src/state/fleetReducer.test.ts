@@ -28,6 +28,7 @@ import {
   matchDelegationToolToWave,
   selectFleetAgentsForThread,
   selectPausedTaskParentThreadIds,
+  selectThreadFleet,
   resolveCompareCandidateKeys,
 } from "./fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "./fleetWaveLabel.ts";
@@ -43,6 +44,7 @@ import {
   makeLocalTurnItems,
   makeProjection,
   makeSubagentRecord,
+  makeThreadShell,
 } from "../testUtils/cockpitFixtures.ts";
 import { mergeSubagentSummaryPages } from "./store/storeHelpers.ts";
 
@@ -322,6 +324,60 @@ function makeFleetProjection(
 }
 
 describe("fleetReducer", () => {
+  it("exposes workspace results, flatline stamps, and child-shell wait signals on seats", () => {
+    const workspace = {
+      status: "ready" as const,
+      branch: "hobotnica/seat-a",
+      worktreePath: "/wt/seat-a",
+      baseCommitSha: "a".repeat(40),
+      headCommitSha: "b".repeat(40),
+      commitCount: 3,
+      dirtyFileCount: 2,
+      diffStat: " 3 files changed, 412 insertions(+), 88 deletions(-)",
+    };
+    const projection = makeFleetProjection("ws-root", [
+      makeSubagentRecord({
+        id: "seat-a",
+        threadId: "ws-root",
+        childThreadId: "child-a",
+        status: "running",
+        workspace,
+      }),
+    ]);
+    const telemetry = makeTelemetry({
+      key: "child-a",
+      subagentId: "seat-a",
+      owningThreadId: "ws-root",
+      childThreadId: "child-a",
+      lastTurnActivityAtMs: T0_MS + 5_000,
+    });
+    const state = {
+      activeThread: { ...createInitialActiveThreadState(), projection },
+      subagentTelemetryByKey: { [telemetry.key]: telemetry },
+      threadSubagentsByThreadId: {},
+    };
+    const [seat] = selectThreadFleet(state, "ws-root");
+    expect(seat?.workspace).toEqual(workspace);
+    expect(seat?.lastTurnActivityAtMs).toBe(T0_MS + 5_000);
+    expect(seat?.pendingBackgroundTasks).toBeUndefined();
+    expect(seat?.blockedOnThreadWait).toBeUndefined();
+
+    const quietShell = { threadsById: { "child-a": makeThreadShell("child-a") } };
+    const quiet = selectThreadFleet({ ...state, shell: quietShell }, "ws-root");
+    expect(quiet).toBe(selectThreadFleet(state, "ws-root"));
+
+    const childShell = makeThreadShell("child-a", {
+      blockedOnThreadWait: true,
+      pendingBackgroundTasks: [{ kind: "background_task", taskId: "task-1" }],
+    });
+    const shell = { threadsById: { "child-a": childShell } };
+    const waiting = selectThreadFleet({ ...state, shell }, "ws-root");
+    expect(waiting[0]).toMatchObject({ pendingBackgroundTasks: 1, blockedOnThreadWait: true });
+    expect(
+      selectThreadFleet({ ...state, shell: { threadsById: { ...shell.threadsById } } }, "ws-root"),
+    ).toBe(waiting);
+  });
+
   it("derives one fleet per input version and reuses unchanged agents across updates", () => {
     const workingSet: WireSubagentTelemetryEntry["workingSet"] = [];
     const readWorkingSet = vi.fn(() => workingSet);

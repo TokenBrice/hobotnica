@@ -3429,7 +3429,7 @@ describe("SettingsModal", () => {
     expect(resolvePreferredEditor(["githobotnica"])).toBe("file-manager");
 
     const settings = makeSettings({
-      themePreference: "obsidian",
+      themePreference: "nightrunner",
       waylandPresence: false,
     });
     const config = makeServerConfig(settings, [], {
@@ -3445,7 +3445,7 @@ describe("SettingsModal", () => {
         config,
         settings,
       },
-      serverTheme: { active: "obsidian", fallbackReason: "insufficient_contrast" },
+      serverTheme: { active: "nightrunner" },
       updateSettings,
       openInEditor,
     });
@@ -3454,9 +3454,23 @@ describe("SettingsModal", () => {
       root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
     });
 
-    expect(container.querySelector('[data-theme-status="fallback"]')?.textContent).toContain(
-      "insufficient_contrast",
-    );
+    const themeGroup = container.querySelector<HTMLElement>('[role="group"][aria-label="Theme"]')!;
+    expect(
+      Array.from(themeGroup.querySelectorAll("button")).map((button) => [
+        button.textContent,
+        button.getAttribute("aria-pressed"),
+      ]),
+    ).toEqual([
+      ["Nightrunner (default)", "true"],
+      ["Obsidian", "false"],
+      ["Caelestia M3 (live)", "false"],
+    ]);
+    expect(container.querySelector("[data-theme-status]")).toBeNull();
+
+    await act(async () => {
+      findButtonByText(themeGroup, "Obsidian")!.click();
+    });
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { themePreference: "obsidian" } });
 
     const caelestiaBtn = findButtonByText(container, "Caelestia M3 (live)")!;
     expect(caelestiaBtn).toBeDefined();
@@ -3466,6 +3480,32 @@ describe("SettingsModal", () => {
     expect(updateSettings).toHaveBeenCalledWith({
       patch: { themePreference: "caelestia" },
     });
+
+    act(() => {
+      useCockpitStore.setState({
+        settings: { ...settings, themePreference: "caelestia" },
+        serverTheme: { active: "nightrunner", fallbackReason: "insufficient_contrast" },
+      });
+    });
+    expect(container.querySelector('[data-theme-status="fallback"]')?.textContent).toBe(
+      "Fallback to Nightrunner: insufficient_contrast",
+    );
+
+    const hudGroup = container.querySelector<HTMLElement>(
+      '[role="group"][aria-label="HUD intensity"]',
+    )!;
+    expect(findButtonByText(hudGroup, "Tactical")?.getAttribute("aria-pressed")).toBe("true");
+    act(() => {
+      findButtonByText(hudGroup, "Overdrive")!.click();
+    });
+    expect(useCockpitStore.getState().hudIntensity).toBe("overdrive");
+    expect(useCockpitStore.getState().uiPrefs.hudIntensity).toBe("overdrive");
+    expect(document.documentElement.dataset.hud).toBe("overdrive");
+    expect(findButtonByText(hudGroup, "Overdrive")?.getAttribute("aria-pressed")).toBe("true");
+    act(() => {
+      findButtonByText(hudGroup, "Stealth")!.click();
+    });
+    expect(document.documentElement.dataset.hud).toBe("stealth");
 
     act(() => {
       useCockpitStore.setState({

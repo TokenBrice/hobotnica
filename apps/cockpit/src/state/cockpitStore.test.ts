@@ -2913,6 +2913,110 @@ describe("cockpitStore", () => {
     store.getState().reset();
   });
 
+  it("records bounded neural tape samples per seat from telemetry frames and prunes them on remove and reset", async () => {
+    const { createStore, initialize } = makeStoreHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    const telemetryReq = ws.findRequests("orchestration.subscribeSubagentTelemetry")[0]!;
+    const seat = (key: string, updatedAtMs: number, activeToolName: string | null = null) => ({
+      key,
+      subagentId: key,
+      owningThreadId: "thread-1",
+      parentThreadId: "thread-1",
+      childThreadId: key,
+      origin: "app_owned",
+      waveId: "run-1:wave-1",
+      role: "reviewer",
+      title: key,
+      providerDriver: "codex",
+      providerInstanceId: "codex",
+      model: "gpt-6.2-sol",
+      nativeSessionId: null,
+      cwd: "/repo",
+      projectName: "Repo",
+      phase: activeToolName === null ? "thinking" : "tool_running",
+      activeToolName,
+      currentActivityLabel: null,
+      latestSnippet: null,
+      workingSet: [{ path: "src/a.ts", op: "read", at: 50, source: "push" }],
+      planProgress: null,
+      tokenUsage: null,
+      pendingActions: [],
+      startedAtMs: 10,
+      updatedAtMs,
+      completedAtMs: null,
+    });
+    const send = (frame: object) =>
+      ws.receiveJson({ _tag: "Chunk", requestId: telemetryReq.id, values: [frame] });
+
+    send({
+      type: "upsert",
+      serverTimeMs: 100,
+      entries: [seat("seat-a", 100), seat("seat-b", 100)],
+    });
+    expect(store.getState().neuralTapeBySeatKey["seat-a"]?.map((sample) => sample.atMs)).toEqual([
+      50, 100,
+    ]);
+
+    for (let tick = 1; tick <= 30; tick += 1) {
+      send({
+        type: "upsert",
+        serverTimeMs: 100 + tick,
+        entries: [seat("seat-a", 100 + tick, "Edit")],
+      });
+    }
+    const tape = store.getState().neuralTapeBySeatKey["seat-a"]!;
+    expect(tape).toHaveLength(24);
+    expect(tape.at(-1)).toEqual({ kind: "edit", intensity: 0.9, atMs: 130 });
+
+    send({ type: "remove", serverTimeMs: 200, keys: ["seat-b"] });
+    expect(Object.keys(store.getState().neuralTapeBySeatKey)).toEqual(["seat-a"]);
+    expect(store.getState().subagentTelemetryByKey["seat-b"]).toBeUndefined();
+
+    store.getState().reset();
+    expect(store.getState().neuralTapeBySeatKey).toEqual({});
+  });
+
+  it("keeps bounded per-thread mission continuity for waves, council topics, and picks", () => {
+    const { createStore } = makeStoreHarness();
+    const store = createStore();
+    const state = () => store.getState();
+
+    state().setSelectedWaveIdForThread("thread-1", "wave-a");
+    const waves = state().selectedWaveIdByThreadId;
+    state().setSelectedWaveIdForThread("thread-1", "wave-a");
+    expect(state().selectedWaveIdByThreadId).toBe(waves);
+    for (let index = 0; index < 70; index += 1) {
+      state().setSelectedWaveIdForThread(`thread-${index + 2}`, `wave-${index}`);
+    }
+    expect(Object.keys(state().selectedWaveIdByThreadId)).toHaveLength(64);
+    expect(state().selectedWaveIdByThreadId["thread-1"]).toBeUndefined();
+    expect(state().selectedWaveIdByThreadId["thread-71"]).toBe("wave-69");
+    state().setSelectedWaveIdForThread("thread-71", null);
+    expect(state().selectedWaveIdByThreadId["thread-71"]).toBeUndefined();
+
+    state().setCouncilTopicKeyForThread("thread-1", "topic:verdict");
+    expect(state().councilTopicKeyByThreadId).toEqual({ "thread-1": "topic:verdict" });
+    state().setCouncilTopicKeyForThread("thread-1", null);
+    expect(state().councilTopicKeyByThreadId).toEqual({});
+
+    state().setCouncilPickForThread("thread-1", "topic:verdict", "seat-a");
+    state().setCouncilPickForThread("thread-1", "topic:risk", "seat-b");
+    expect(state().councilPicksByThreadId).toEqual({
+      "thread-1": { "topic:verdict": "seat-a", "topic:risk": "seat-b" },
+    });
+    state().setCouncilPickForThread("thread-1", "topic:verdict", null);
+    state().setCouncilPickForThread("thread-1", "topic:risk", null);
+    expect(state().councilPicksByThreadId).toEqual({});
+
+    state().setCouncilPickForThread("thread-1", "topic:verdict", "seat-a");
+    state().setSelectedWaveIdForThread("thread-1", "wave-a");
+    state().reset();
+    expect(state().councilPicksByThreadId).toEqual({});
+    expect(state().selectedWaveIdByThreadId).toEqual({});
+    expect(state().councilTopicKeyByThreadId).toEqual({});
+  });
+
   it("validates cockpit.subscribeUiCommands payloads and reconciles early focus commands once metadata arrives", async () => {
     const { createStore, initialize } = makeStoreHarness();
     const store = createStore();
@@ -4322,6 +4426,7 @@ describe("cockpitStore", () => {
       sidebarCollapsed: false,
       settledShelfExpanded: false,
       showClaudeVillePortraits: true,
+      hudIntensity: "tactical",
     });
 
     store.getState().setStreamWidth("wide");
@@ -4333,6 +4438,7 @@ describe("cockpitStore", () => {
       sidebarCollapsed: true,
       settledShelfExpanded: true,
       showClaudeVillePortraits: true,
+      hudIntensity: "tactical",
     });
 
     store.getState().toggleSidebarCollapsed();
@@ -4348,7 +4454,16 @@ describe("cockpitStore", () => {
       sidebarCollapsed: true,
       settledShelfExpanded: true,
       showClaudeVillePortraits: true,
+      hudIntensity: "tactical",
     });
+
+    store.getState().setHudIntensity("overdrive");
+    expect(store.getState().hudIntensity).toBe("overdrive");
+    expect(document.documentElement.dataset.hud).toBe("overdrive");
+    expect(createTestStore().getState().hudIntensity).toBe("overdrive");
+    store.getState().setHudIntensity("loud" as never);
+    expect(store.getState().hudIntensity).toBe("overdrive");
+    store.getState().setHudIntensity("tactical");
 
     // selectThread stamps lastVisitedAtByThreadId for both entered and left threads.
     expect(store.getState().lastVisitedAtByThreadId).toEqual({});
@@ -4376,6 +4491,7 @@ describe("cockpitStore", () => {
       sidebarCollapsed: false,
       settledShelfExpanded: false,
       showClaudeVillePortraits: true,
+      hudIntensity: "tactical",
     });
     expect(store.getState().lastVisitedAtByThreadId).toEqual({});
   });
@@ -5459,7 +5575,7 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     store.getState().reset();
   });
 
-  it("preserves active Caelestia root tokens and cache across transient WS disconnects, and clears them on explicit Obsidian or session expiry", async () => {
+  it("preserves active Caelestia root tokens and cache across transient WS disconnects, and clears them on explicit Nightrunner or session expiry", async () => {
     vi.useFakeTimers();
     const storage = makeMemoryStorage();
     resetThemeSyncForTest({ storage });
@@ -5525,7 +5641,7 @@ describe("cockpitStore drain, build and verification RPCs", () => {
       expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("#141218");
       expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toContain("Twilight");
 
-      // Explicit Obsidian resolution from server clears root tokens and localStorage cache.
+      // Explicit Nightrunner resolution from server clears root tokens and localStorage cache.
       const cfgReq2 = ws2.findRequests("subscribeServerConfig")[0]!;
       ws2.receiveJson({
         _tag: "Chunk",
@@ -5534,12 +5650,13 @@ describe("cockpitStore drain, build and verification RPCs", () => {
           {
             version: 1,
             type: "snapshot",
-            config: makeConfig({ theme: { active: "obsidian" } }),
+            config: makeConfig({ theme: { active: "nightrunner" } }),
           },
         ],
       });
-      expect(store.getState().serverTheme).toEqual({ active: "obsidian" });
+      expect(store.getState().serverTheme).toEqual({ active: "nightrunner" });
       expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("");
+      expect(document.documentElement.dataset.theme).toBe("nightrunner");
       expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toBeNull();
 
       // Re-apply Caelestia, then verify auth reset (unauthenticated WS close) clears tokens + cache.

@@ -1,4 +1,5 @@
 import {
+  isHudIntensity,
   pruneBoardOperatorNotesLru,
   pruneBoardSelectionsLru,
   resolveCockpitUiPrefs,
@@ -7,6 +8,7 @@ import {
   writePersistedBoardSelections,
   type PersistedUiPrefs,
 } from "../localPersistence.ts";
+import { applyHudIntensity } from "../themeSync.ts";
 import type { StoreContext } from "./context.ts";
 import {
   DRAFT_PERSIST_DEBOUNCE_MS,
@@ -25,6 +27,9 @@ type UiActionKeys =
   | "openCompareWithKeys"
   | "setActiveLens"
   | "setSynapseNarrativeFocus"
+  | "setSelectedWaveIdForThread"
+  | "setCouncilTopicKeyForThread"
+  | "setCouncilPickForThread"
   | "setBoardSelection"
   | "setBoardOperatorNote"
   | "clearBoardOperatorNote"
@@ -47,6 +52,7 @@ type UiActionKeys =
   | "openSaveRosterDialog"
   | "setShowRawDelegationTools"
   | "setStreamWidth"
+  | "setHudIntensity"
   | "setSidebarCollapsed"
   | "toggleSidebarCollapsed"
   | "setSettledShelfExpanded"
@@ -70,6 +76,20 @@ type EntryField =
 
 type EntryOf<K extends EntryField> =
   CockpitStoreState[K] extends Readonly<Record<string, infer V>> ? V : never;
+
+const MAX_CONTINUITY_ENTRIES = 64;
+
+/** Sets or clears one key, moving it to the newest slot and evicting the oldest past the cap. */
+function setBoundedEntry<V>(
+  record: Readonly<Record<string, V>>,
+  key: string,
+  value: V | null,
+): Readonly<Record<string, V>> {
+  if (value === null) return omitKey(record, key);
+  if (Object.hasOwn(record, key) && record[key] === value) return record;
+  const entries = Object.entries({ ...omitKey(record, key), [key]: value });
+  return Object.fromEntries(entries.slice(Math.max(0, entries.length - MAX_CONTINUITY_ENTRIES)));
+}
 
 /** Local layout, modal, preference, and board state; no RPC and no thread streams. */
 export function createUiSlice(ctx: StoreContext) {
@@ -186,6 +206,34 @@ export function createUiSlice(ctx: StoreContext) {
 
     setSynapseNarrativeFocus: (synapseNarrativeFocus) => set({ synapseNarrativeFocus }),
 
+    setSelectedWaveIdForThread: (threadId, waveId) =>
+      set((state) => {
+        const next = setBoundedEntry(state.selectedWaveIdByThreadId, threadId, waveId);
+        return next === state.selectedWaveIdByThreadId ? state : { selectedWaveIdByThreadId: next };
+      }),
+
+    setCouncilTopicKeyForThread: (threadId, topicKey) =>
+      set((state) => {
+        const next = setBoundedEntry(state.councilTopicKeyByThreadId, threadId, topicKey);
+        return next === state.councilTopicKeyByThreadId
+          ? state
+          : { councilTopicKeyByThreadId: next };
+      }),
+
+    setCouncilPickForThread: (threadId, topicKey, seatKey) =>
+      set((state) => {
+        const picks = state.councilPicksByThreadId[threadId] ?? {};
+        const nextPicks = setBoundedEntry(picks, topicKey, seatKey);
+        if (nextPicks === picks) return state;
+        return {
+          councilPicksByThreadId: setBoundedEntry(
+            state.councilPicksByThreadId,
+            threadId,
+            Object.keys(nextPicks).length === 0 ? null : nextPicks,
+          ),
+        };
+      }),
+
     setBoardSelection: (key, items) => {
       // A cleared board keeps an explicit [] entry so reload replays the clear over page defaults.
       if (items.length === 0 && !(key in get().boardSelectionsByKey)) return;
@@ -274,6 +322,11 @@ export function createUiSlice(ctx: StoreContext) {
     setShowRawDelegationTools: (showRawDelegationTools) =>
       updateUiPrefs({ showRawDelegationTools }),
     setStreamWidth: (streamWidth) => updateUiPrefs({ streamWidth }),
+    setHudIntensity: (hudIntensity) => {
+      if (!isHudIntensity(hudIntensity)) return;
+      updateUiPrefs({ hudIntensity }, { hudIntensity });
+      applyHudIntensity(hudIntensity);
+    },
     setSidebarCollapsed: (sidebarCollapsed) =>
       updateUiPrefs({ sidebarCollapsed }, { navOverlayOpen: false }),
     toggleSidebarCollapsed: () =>

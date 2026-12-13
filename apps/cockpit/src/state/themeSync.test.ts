@@ -8,6 +8,7 @@ import { useCockpitStore } from "./cockpitStore.ts";
 import { PERSISTENCE_KEYS, type StorageLike } from "./localPersistence.ts";
 import {
   applyCachedThemeBeforeMount,
+  loadObsidianStylesheet,
   mergeHtmlRenderThemeVariables,
   resetThemeSyncForTest,
   sanitizeThemeTokenMap,
@@ -112,7 +113,7 @@ describe("themeSync and live HtmlRenderFrame re-theming", () => {
     });
   });
 
-  it("rejects incomplete or corrupt cached palettes pre-mount and falls back cleanly to Obsidian", () => {
+  it("rejects incomplete or corrupt cached palettes pre-mount and falls back cleanly to Nightrunner", () => {
     const missingCoreKeyStorage = makeMemoryStorage({
       [PERSISTENCE_KEYS.themeCache]: JSON.stringify({
         active: "caelestia",
@@ -150,9 +151,47 @@ describe("themeSync and live HtmlRenderFrame re-theming", () => {
     expect(corruptResult).toBeNull();
     expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("");
     expect(document.documentElement.style.getPropertyValue("--ink-primary")).toBe("");
+    expect(document.documentElement.dataset.theme).toBe("nightrunner");
   });
 
-  it("applies live Caelestia tokens, removes stale keys on scheme updates, and clears DOM + cache on Obsidian", () => {
+  it("loads the lazy Obsidian palette stylesheet once", async () => {
+    const pending = loadObsidianStylesheet();
+    expect(loadObsidianStylesheet()).toBe(pending);
+    await expect(pending).resolves.toBeUndefined();
+  });
+
+  it("applies data-theme and the persisted data-hud intensity before mount", () => {
+    const root = document.documentElement;
+    expect(applyCachedThemeBeforeMount({ storage: makeMemoryStorage(), root })).toBeNull();
+    expect(root.dataset.theme).toBe("nightrunner");
+    expect(root.dataset.hud).toBe("tactical");
+
+    const obsidianStorage = makeMemoryStorage({
+      [PERSISTENCE_KEYS.themeCache]: JSON.stringify({ active: "obsidian" }),
+      [PERSISTENCE_KEYS.prefs]: JSON.stringify({
+        showRawDelegationTools: false,
+        hudIntensity: "overdrive",
+      }),
+    });
+    expect(applyCachedThemeBeforeMount({ storage: obsidianStorage, root })).toBeNull();
+    expect(root.dataset.theme).toBe("obsidian");
+    expect(root.dataset.hud).toBe("overdrive");
+
+    const caelestiaStorage = makeMemoryStorage({
+      [PERSISTENCE_KEYS.themeCache]: JSON.stringify({
+        active: "caelestia",
+        tokens: CORE_CAELESTIA_TOKENS,
+      }),
+      [PERSISTENCE_KEYS.prefs]: JSON.stringify({ hudIntensity: "warp-9" }),
+    });
+    expect(applyCachedThemeBeforeMount({ storage: caelestiaStorage, root })?.active).toBe(
+      "caelestia",
+    );
+    expect(root.dataset.theme).toBe("caelestia");
+    expect(root.dataset.hud).toBe("tactical");
+  });
+
+  it("applies live Caelestia tokens, removes stale keys on scheme updates, and clears DOM tokens on Obsidian and Nightrunner", () => {
     const storage = makeMemoryStorage();
     const schemeA: WireServerTheme = {
       active: "caelestia",
@@ -195,9 +234,21 @@ describe("themeSync and live HtmlRenderFrame re-theming", () => {
     expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("#121014");
     expect(document.documentElement.style.getPropertyValue("--only-in-a")).toBe("");
 
-    syncServerTheme({ active: "obsidian", fallbackReason: "insufficient_contrast" }, { storage });
+    expect(document.documentElement.dataset.theme).toBe("caelestia");
+
+    syncServerTheme({ active: "obsidian" }, { storage });
     expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("");
     expect(document.documentElement.style.getPropertyValue("--accent-brand")).toBe("");
+    expect(document.documentElement.dataset.theme).toBe("obsidian");
+    expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toBe('{"active":"obsidian"}');
+
+    syncServerTheme(schemeB, { storage, root: document.documentElement });
+    syncServerTheme(
+      { active: "nightrunner", fallbackReason: "insufficient_contrast" },
+      { storage },
+    );
+    expect(document.documentElement.style.getPropertyValue("--surface-canvas")).toBe("");
+    expect(document.documentElement.dataset.theme).toBe("nightrunner");
     expect(storage.getItem(PERSISTENCE_KEYS.themeCache)).toBeNull();
 
     expect(

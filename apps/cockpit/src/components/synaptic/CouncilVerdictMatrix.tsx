@@ -2,7 +2,7 @@ import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpit
 import { ArrowDownToLine, Check, Columns2, Waves, X } from "lucide-react";
 import { useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 
-import "../../styles/synaptic.css";
+import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-council.css";
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import {

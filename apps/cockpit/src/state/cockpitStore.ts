@@ -84,7 +84,8 @@ import type {
   InspectedChildTarget,
 } from "./store/types.ts";
 import { createUiSlice } from "./store/uiSlice.ts";
-import { clearRootThemeTokens, syncServerTheme } from "./themeSync.ts";
+import { applyNeuralTapeFrame } from "./neuralTape.ts";
+import { applyHudIntensity, clearRootThemeTokens, syncServerTheme } from "./themeSync.ts";
 import {
   applyFetchedTurnItem,
   createInitialActiveThreadState,
@@ -119,6 +120,7 @@ function createSessionResetState() {
     commandOutputsByItemId: {},
     worktreeSetupByThreadId: {},
     subagentTelemetryByKey: {},
+    neuralTapeBySeatKey: {},
     threadSubagentsByThreadId: {},
     fleetOpenByThreadId: {},
     fleetViewByThreadId: {},
@@ -128,6 +130,9 @@ function createSessionResetState() {
     compareOpen: false,
     activeLens: "synapse" as const,
     synapseNarrativeFocus: true,
+    selectedWaveIdByThreadId: {},
+    councilTopicKeyByThreadId: {},
+    councilPicksByThreadId: {},
     runControlBarExpandedByThreadId: {},
     dismissedCompletedPlanKeyByThreadId: {},
     waveExpandedOverrideByKey: {},
@@ -574,10 +579,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           onValue: (frame) => {
             let boundChild: InspectedChildTarget | null = null;
             set((state) => {
+              const neuralTapeBySeatKey = applyNeuralTapeFrame(state.neuralTapeBySeatKey, frame);
               if (frame.type === "remove") {
                 const next = { ...state.subagentTelemetryByKey };
                 for (const key of frame.keys) delete next[key];
-                return { subagentTelemetryByKey: next };
+                return { subagentTelemetryByKey: next, neuralTapeBySeatKey };
               }
               const nextMap: Record<string, WireSubagentTelemetryEntry> =
                 frame.type === "snapshot" ? {} : { ...state.subagentTelemetryByKey };
@@ -610,6 +616,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               );
               return {
                 subagentTelemetryByKey: nextMap,
+                neuralTapeBySeatKey,
                 ...(fleetOpenByThreadId !== state.fleetOpenByThreadId
                   ? { fleetOpenByThreadId }
                   : {}),
@@ -1029,6 +1036,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
     const initialActiveThreadId = persistedNav.activeThreadId;
     const pendingLaunch = launches.latestPendingLaunch();
+    const persistedUiPrefs = readPersistedUiPrefs(storage);
 
     return {
       authStatus: "unknown",
@@ -1046,7 +1054,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       inspectedChild: createInitialInspectedChildState(),
       boardSelectionsByKey: readPersistedBoardSelections(storage),
       boardOperatorNotesByKey: readPersistedBoardOperatorNotes(storage),
-      uiPrefs: readPersistedUiPrefs(storage),
+      uiPrefs: persistedUiPrefs,
+      hudIntensity: persistedUiPrefs.hudIntensity,
       lastVisitedAtByThreadId:
         initialActiveThreadId !== null ? { [initialActiveThreadId]: new Date().toISOString() } : {},
       draftsByThreadId: readPersistedDrafts(storage),
@@ -1366,6 +1375,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         unavailableThreadId = null;
         initializeInFlight = null;
         clearRootThemeTokens();
+        applyHudIntensity(DEFAULT_PERSISTED_UI_PREFS.hudIntensity);
         ui.cancelBoardNotesPersistTimer();
         if (typeof globalThis.window?.removeEventListener === "function") {
           globalThis.window.removeEventListener("pagehide", flushPersistedWorkOnPageHide);
@@ -1386,6 +1396,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           boardSelectionsByKey: {},
           boardOperatorNotesByKey: {},
           uiPrefs: DEFAULT_PERSISTED_UI_PREFS,
+          hudIntensity: DEFAULT_PERSISTED_UI_PREFS.hudIntensity,
           pendingLaunch: null,
           launchingThreadId: null,
           scrollByThreadId: {},

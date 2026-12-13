@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import type { ServerSettings } from "@hobotnica/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -45,15 +46,15 @@ it("normalizes Caelestia colors and requires AA contrast for text and controls",
     htmlRenderTheme: { "--background": "#121019", "--foreground": "#f2eff8" },
   });
   expect(mapCaelestiaScheme(scheme("121019", "light"))).toEqual({
-    active: "obsidian",
+    active: "nightrunner",
     fallbackReason: "unsupported_mode",
   });
   expect(mapCaelestiaScheme(scheme("575757"))).toEqual({
-    active: "obsidian",
+    active: "nightrunner",
     fallbackReason: "insufficient_contrast",
   });
   expect(mapCaelestiaScheme(scheme("url()"))).toEqual({
-    active: "obsidian",
+    active: "nightrunner",
     fallbackReason: "invalid_palette",
   });
 });
@@ -66,9 +67,29 @@ it("falls back when the input badge text fails AA over its tint", () => {
       scheme("#121019", "dark", { surfaceContainerLow: "#1a1821", secondary: "#808080" }),
     ),
   ).toEqual({
-    active: "obsidian",
+    active: "nightrunner",
     fallbackReason: "insufficient_contrast",
   });
+});
+
+it("keeps Caelestia dual-tone accents, a recessed code surface, and three distinct ink steps", () => {
+  const mapped = mapCaelestiaScheme(scheme("121019", "dark", { secondary: "c5c4e0" }));
+  if (mapped.active !== "caelestia") throw new Error(`expected caelestia, got ${mapped.active}`);
+  const { tokens } = mapped;
+  expect(tokens["--accent-brand"]).toBe("#c5c4e0");
+  expect(tokens["--accent-primary"]).toBe("#cbbbfa");
+  const lum = (color: string | undefined) =>
+    [1, 3, 5].reduce((sum, at) => sum + Number.parseInt(color!.slice(at, at + 2), 16), 0);
+  expect(lum(tokens["--surface-code"])).toBeLessThan(lum(tokens["--surface-panel"]));
+  expect(mapped.htmlRenderTheme["--code-background"]).toBe(tokens["--surface-code"]);
+  const inkSteps = ["--ink-primary", "--ink-secondary", "--ink-muted", "--ink-faint"].map((key) =>
+    lum(tokens[key]),
+  );
+  expect(new Set(inkSteps).size).toBe(4);
+  expect(inkSteps).toEqual(inkSteps.toSorted((a, b) => b - a));
+  for (const ink of ["--ink-primary", "--ink-secondary", "--ink-muted"]) {
+    expect(meetsWcagAa(tokens[ink]!, tokens["--surface-code"]!, 4.5)).toBe(true);
+  }
 });
 
 it("accepts standard Material 3 Caelestia dark schemes without an info role", () => {
@@ -183,11 +204,13 @@ it.effect(
       yield* Queue.take(changes);
       yield* TestClock.adjust("150 millis");
       const unsafe = yield* theme.changes.pipe(
-        Stream.filter((state) => state.active === "obsidian" && state.fallbackReason === "unsafe"),
+        Stream.filter(
+          (state) => state.active === "nightrunner" && state.fallbackReason === "unsafe",
+        ),
         Stream.runHead,
       );
       expect(Option.isSome(unsafe)).toBe(true);
-      expect(yield* fs.exists(background)).toBe(false);
+      expect(yield* fs.readFileString(background)).toBe("#060a14");
 
       yield* fs.writeFileString(replacement, " ".repeat(64 * 1024 + 1));
       yield* fs.rename(replacement, filename);
@@ -195,12 +218,12 @@ it.effect(
       yield* TestClock.adjust("150 millis");
       const oversized = yield* theme.changes.pipe(
         Stream.filter(
-          (state) => state.active === "obsidian" && state.fallbackReason === "too_large",
+          (state) => state.active === "nightrunner" && state.fallbackReason === "too_large",
         ),
         Stream.runHead,
       );
       expect(Option.isSome(oversized)).toBe(true);
-      expect(yield* fs.exists(background)).toBe(false);
+      expect(yield* fs.readFileString(background)).toBe("#060a14");
 
       const oldDirectory = path.join(root, "caelestia-old");
       const newDirectory = path.join(root, "caelestia-new");
@@ -227,4 +250,45 @@ it.effect(
       expect(yield* fs.exists(path.join(oldDirectory, "scheme.json"))).toBe(true);
       expect(yield* fs.readFileString(background)).toBe("#14111a");
     }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("writes the Nightrunner background by default and clears it for Obsidian", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-theme-sync-" });
+    const background = path.join(root, "theme-bg");
+    yield* Effect.gen(function* () {
+      const base = yield* Settings.ServerSettingsService;
+      const updates = yield* Queue.unbounded<ServerSettings>();
+      yield* fs.writeFileString(background, "#123456");
+      const theme = yield* make({ schemeDirectory: path.join(root, "caelestia") }).pipe(
+        Effect.provideService(Settings.ServerSettingsService, {
+          ...base,
+          subscribeChanges: Effect.succeed(Stream.fromQueue(updates)),
+        }),
+      );
+      yield* theme.changes.pipe(
+        Stream.filter((state) => state.active === "obsidian"),
+        Stream.runHead,
+      );
+      expect(yield* fs.exists(background)).toBe(false);
+
+      yield* Queue.offer(updates, { ...(yield* base.getSettings), themePreference: "nightrunner" });
+      const nightrunner = yield* theme.changes.pipe(
+        Stream.filter((state) => state.active === "nightrunner"),
+        Stream.runHead,
+      );
+      expect(Option.getOrUndefined(nightrunner)).toEqual({ active: "nightrunner" });
+      expect(yield* fs.readFileString(background)).toBe("#060a14");
+      expect((yield* fs.stat(background)).mode & 0o777).toBe(0o600);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          Settings.layerTest({ themePreference: "obsidian" }),
+          ServerConfig.layerTest(root, root),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
 );
