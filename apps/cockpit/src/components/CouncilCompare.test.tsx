@@ -2332,12 +2332,54 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
     expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toContain("replacement");
   });
 
+  function spyColumnRects(offsets: {
+    readonly headings?: Readonly<Record<string, number>> | undefined;
+    readonly blockerFinding?: number | undefined;
+  }) {
+    const makeRect = (top: number, height: number, width = 400): DOMRect =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: width,
+        width,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    return vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.hasAttribute("data-compare-scroll-key")) {
+        return makeRect(100, 400);
+      }
+      const scrollTop = this.closest<HTMLElement>("[data-compare-scroll-key]")?.scrollTop ?? 0;
+      if (
+        offsets.blockerFinding !== undefined &&
+        this.getAttribute("data-finding-priority") === "blocker"
+      ) {
+        return makeRect(100 + offsets.blockerFinding - scrollTop, 36);
+      }
+      if (/^H[1-4]$/u.test(this.tagName)) {
+        const offset = offsets.headings?.[(this.textContent ?? "").trim()];
+        if (offset !== undefined) {
+          return makeRect(100 + offset - scrollTop, 24);
+        }
+      }
+      return makeRect(0, 0, 0);
+    });
+  }
+
   it("reaches blockers 22, 31, and 38 directly via Next blocker in a 40-seat Raw Columns view and remembers columns/view across remounts", async () => {
     Object.defineProperty(window, "innerWidth", {
       value: 1000,
       configurable: true,
       writable: true,
     });
+    const longIntro = Array.from({ length: 12 }, (_, idx) => `Context paragraph ${idx + 1}.`).join(
+      "\n\n",
+    );
     const subagents = Array.from({ length: 40 }, (_, index) => {
       const num = index + 1;
       const isBlocker = num === 22 || num === 31 || num === 38;
@@ -2345,7 +2387,7 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
         ...makeSubagent(
           `seat-${num}`,
           isBlocker
-            ? `## Verdict\nBLOCK\n## Blockers\n- Blocker at seat ${num}`
+            ? `## Verdict\nBLOCK\n\n## Background\n${longIntro}\n\n## Blockers\n- Blocker at seat ${num}`
             : "## Verdict\nAPPROVE\n## Summary\nClean.",
         ),
         seatIndex: num,
@@ -2364,31 +2406,393 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
       },
     });
 
-    await act(async () =>
-      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="matrix" />),
+    const rectSpy = spyColumnRects({ headings: { Blockers: 540 } });
+
+    try {
+      await act(async () =>
+        root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="matrix" />),
+      );
+      await act(async () => findButtonByText(container, "Raw Columns")!.click());
+      await flushMarkdownRender();
+      const marks = container.querySelector('[data-council-seat-marks="true"]')!;
+      expect(marks.querySelectorAll("[data-mark-kind]")).toHaveLength(40);
+      expect(marks.querySelectorAll('[data-mark-kind="blocking"]')).toHaveLength(3);
+
+      const nextBlocker = container.querySelector<HTMLButtonElement>(
+        '[data-council-next-blocker="true"]',
+      )!;
+      act(() => nextBlocker.click());
+      await flushMarkdownRender();
+      expect(
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-22"]')?.scrollTop,
+      ).toBe(540);
+
+      act(() => nextBlocker.click());
+      await flushMarkdownRender();
+      expect(
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-31"]')?.scrollTop,
+      ).toBe(540);
+
+      act(() => nextBlocker.click());
+      await flushMarkdownRender();
+      expect(
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-38"]')?.scrollTop,
+      ).toBe(540);
+
+      // Unmount and remount -> remembers open column seat-38, its scrolled position, and Raw Columns view mode.
+      act(() => root.render(<div />));
+      await act(async () =>
+        root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="matrix" />),
+      );
+      await flushMarkdownRender();
+      expect(
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-38"]')?.scrollTop,
+      ).toBe(540);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it("queues blocker jumps over stale saved offsets and targets hydrated structured findings when present", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 1000,
+      configurable: true,
+      writable: true,
+    });
+    const subagents = [
+      makeSubagent("seat-1", "## Verdict\nAPPROVE\n## Summary\nClean 1."),
+      makeSubagent("seat-2", "## Verdict\nAPPROVE\n## Summary\nClean 2."),
+      makeSubagent(
+        "seat-md",
+        "## Verdict\nBLOCK\n\n## Intro\nLong narrative before blockers.\n\n## Blockers\n- Prose blocker finding",
+      ),
+      makeSubagent(
+        "seat-struct",
+        "## Verdict\nBLOCK\n\n## Intro\nLong narrative before prose blockers.\n\n## Blockers\n- Prose fallback",
+      ),
+    ];
+    const structItem = {
+      ...makeTurnItem(subagents[3]!),
+      id: "item-struct",
+      status: "completed" as const,
+      completedAt: T0,
+      result: subagents[3]!.result,
+      structuredVerdict: {
+        verdict: "block" as const,
+        summary: "Structured blocker",
+        blockersCount: 1,
+        majorsCount: 1,
+        minorsCount: 0,
+      },
+    };
+    const structDeferred = Promise.withResolvers<{
+      readonly item: WireOrchestrationV2SubagentTurnItem;
+      readonly structuredResult: {
+        readonly status: "accepted";
+        readonly sourceRunId: string;
+        readonly value: unknown;
+      };
+    }>();
+    const getTurnItem = vi.fn().mockImplementation((_threadId: string, itemId: string) => {
+      if (itemId === "item-struct") return structDeferred.promise;
+      return Promise.resolve({ item: null });
+    });
+
+    useCockpitStore.setState({
+      getTurnItem,
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-1", "seat-2", "seat-md", "seat-struct"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: { ...makeRoundProjection(subagents), turnItems: [structItem] },
+      },
+    });
+
+    const rectSpy = spyColumnRects({ headings: { Blockers: 560 }, blockerFinding: 85 });
+
+    try {
+      await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+      await flushMarkdownRender();
+
+      // Open seat-md, record a stale saved scroll offset (75), then replace open columns with seat-1 and seat-2.
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-verdict-seat-key="seat-2"]')!.click(),
+      );
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-verdict-seat-key="seat-md"]')!.click(),
+      );
+      await flushMarkdownRender();
+      const mdScrollBefore = container.querySelector<HTMLDivElement>(
+        '[data-compare-scroll-key="seat-md"]',
+      )!;
+      act(() => {
+        mdScrollBefore.scrollTop = 75;
+        mdScrollBefore.dispatchEvent(new Event("scroll"));
+      });
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-verdict-seat-key="seat-1"]')!.click(),
+      );
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-verdict-seat-key="seat-2"]')!.click(),
+      );
+      expect(container.querySelector('[data-compare-column-key="seat-md"]')).toBeNull();
+      expect(container.querySelector('[data-compare-column-key="seat-struct"]')).toBeNull();
+
+      // Explicit blocker jump opens seat-md and scrolls to ## Blockers (560), overriding stale offset 75.
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-council-blocker-jump="seat-md"]')!
+          .click(),
+      );
+      await flushMarkdownRender();
+      expect(
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-md"]')?.scrollTop,
+      ).toBe(560);
+
+      // Now jump to seat-struct while its detailed structured findings are still hydrating.
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-council-blocker-jump="seat-struct"]')!
+          .click(),
+      );
+      expect(getTurnItem).toHaveBeenCalledWith(THREAD_ID, "item-struct");
+      // While structured findings are pending, it does not jump prematurely to the prose heading.
+      expect(
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-struct"]')
+          ?.scrollTop,
+      ).toBe(0);
+
+      await act(async () => {
+        structDeferred.resolve({
+          item: structItem,
+          structuredResult: {
+            status: "accepted",
+            sourceRunId: "run-struct",
+            value: {
+              ...structItem.structuredVerdict,
+              findings: [
+                { priority: "major", issue: "Minor style drift" },
+                {
+                  priority: "blocker",
+                  issue: "Token check skipped",
+                  file: "auth.ts",
+                  line: 18,
+                  fix: "Verify signature before decode.",
+                },
+              ],
+            },
+          },
+        });
+        await Promise.resolve();
+      });
+      await flushMarkdownRender();
+
+      // Once structured findings commit, the queued jump targets the structured blocker finding (85), not prose (560).
+      expect(
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-struct"]')
+          ?.scrollTop,
+      ).toBe(85);
+      // Initial hydration completing must not emit a spurious report-changed notice.
+      expect(container.querySelector('[data-council-change-notice="changed"]')).toBeNull();
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it("keeps default open columns stable when a late projected blocking verdict arrives while reading", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 1000,
+      configurable: true,
+      writable: true,
+    });
+    const getTurnItem = vi.fn().mockResolvedValue({ item: null });
+    const initialSubagents = [
+      makeSubagent("seat-1", "## Verdict\nAPPROVE\n\n## Details\nSeat 1 prose."),
+      makeSubagent("seat-2", "## Verdict\nAPPROVE\n\n## Details\nSeat 2 prose."),
+      makeSubagent("seat-3", "## Verdict\nAPPROVE\n\n## Details\nSeat 3 prose."),
+      {
+        ...makeSubagent("seat-4", null),
+        status: "running" as const,
+        completedAt: null,
+      },
+    ];
+    useCockpitStore.setState({
+      getTurnItem,
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-1", "seat-2", "seat-3", "seat-4"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeRoundProjection(initialSubagents),
+      },
+    });
+
+    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    await flushMarkdownRender();
+
+    const openColumns = () =>
+      Array.from(container.querySelectorAll("article[data-compare-column-key]")).map((el) =>
+        el.getAttribute("data-compare-column-key"),
+      );
+    expect(openColumns()).toEqual(["seat-1", "seat-2"]);
+
+    // Read without toggling any seats: a late projected blocking verdict arrives for seat-4 (no getTurnItem fetch).
+    const lateBlocker = {
+      ...makeSubagent("seat-4", "## Verdict\nBLOCK\n\n## Blockers\n- Late projected auth bypass"),
+      updatedAt: new Date(T0_MS + 15_000).toISOString(),
+      completedAt: new Date(T0_MS + 15_000).toISOString(),
+    };
+    const lateBlockerItem = {
+      ...makeTurnItem(lateBlocker),
+      id: "item-seat-4",
+      status: "completed" as const,
+      completedAt: lateBlocker.completedAt,
+      updatedAt: lateBlocker.updatedAt,
+      result: lateBlocker.result,
+      structuredVerdict: {
+        verdict: "block" as const,
+        summary: "Late projected auth bypass",
+        blockersCount: 1,
+        majorsCount: 0,
+        minorsCount: 0,
+      },
+    };
+    await act(async () => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: {
+            ...makeRoundProjection([...initialSubagents.slice(0, 3), lateBlocker]),
+            turnItems: [lateBlockerItem],
+          },
+        },
+      }));
+    });
+
+    // Default columns stay open instead of evicting seat-2, while overview surfaces seat-4.
+    expect(openColumns()).toEqual(["seat-1", "seat-2"]);
+    expect(getTurnItem).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-overview-stat="blocking"]')?.textContent).toContain("1");
+    const jumpBtn = container.querySelector<HTMLButtonElement>(
+      '[data-council-blocker-jump="seat-4"]',
     );
-    await act(async () => findButtonByText(container, "Raw Columns")!.click());
-    const marks = container.querySelector('[data-council-seat-marks="true"]')!;
-    expect(marks.querySelectorAll("[data-mark-kind]")).toHaveLength(40);
-    expect(marks.querySelectorAll('[data-mark-kind="blocking"]')).toHaveLength(3);
+    expect(jumpBtn).not.toBeNull();
 
-    const nextBlocker = container.querySelector<HTMLButtonElement>(
-      '[data-council-next-blocker="true"]',
-    )!;
-    act(() => nextBlocker.click());
-    expect(container.querySelector('article[data-compare-column-key="seat-22"]')).not.toBeNull();
+    // Explicit jump changes columns to open seat-4.
+    await act(async () => jumpBtn!.click());
+    expect(openColumns()).toEqual(["seat-2", "seat-4"]);
+  });
 
-    act(() => nextBlocker.click());
-    expect(container.querySelector('article[data-compare-column-key="seat-31"]')).not.toBeNull();
+  it("restores focused real headings on remount and drops queued jumps on scope change", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 1000,
+      configurable: true,
+      writable: true,
+    });
+    const deferredBlocker = Promise.withResolvers<{
+      readonly item: WireOrchestrationV2SubagentTurnItem;
+    }>();
+    const subagents = [
+      makeSubagent(
+        "seat-a",
+        "## Verdict\nAPPROVE\n\n## Intro\nLong intro.\n\n## Recommendations\n- Keep invariant",
+      ),
+      makeSubagent("seat-b", "## Verdict\nAPPROVE\n## Summary\nClean."),
+      {
+        ...makeSubagent("seat-c", null),
+        resultOmitted: true as const,
+      },
+    ];
+    const blockerItem = {
+      ...makeTurnItem(subagents[2]!),
+      id: "item-seat-c",
+      status: "completed" as const,
+      completedAt: T0,
+      result: null,
+      resultOmitted: true as const,
+      structuredVerdict: {
+        verdict: "block" as const,
+        summary: "Deferred blocker",
+        blockersCount: 1,
+      },
+    };
+    const getTurnItem = vi.fn().mockImplementation((_threadId: string, itemId: string) => {
+      if (itemId === "item-seat-c") return deferredBlocker.promise;
+      return Promise.resolve({ item: null });
+    });
 
-    act(() => nextBlocker.click());
-    expect(container.querySelector('article[data-compare-column-key="seat-38"]')).not.toBeNull();
+    useCockpitStore.setState({
+      getTurnItem,
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-a", "seat-b"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: { ...makeRoundProjection(subagents), turnItems: [blockerItem] },
+      },
+    });
 
-    // Unmount and remount -> remembers open column seat-38 and Raw Columns view mode.
-    act(() => root.render(<div />));
-    await act(async () =>
-      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="matrix" />),
-    );
-    expect(container.querySelector('article[data-compare-column-key="seat-38"]')).not.toBeNull();
+    const rectSpy = spyColumnRects({ headings: { Recommendations: 390, Blockers: 520 } });
+
+    try {
+      await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+      await flushMarkdownRender();
+
+      // Select an outline heading in seat-a without firing a manual scroll event.
+      const seatACol = container.querySelector('article[data-compare-column-key="seat-a"]')!;
+      act(() => fixtureFindButtonByText(seatACol, "Outline (")!.click());
+      const recBtn = Array.from(
+        seatACol.querySelectorAll<HTMLButtonElement>("[data-compare-column-outline] button"),
+      ).find((btn) => (btn.textContent ?? "").trim() === "Recommendations")!;
+      act(() => recBtn.click());
+      expect(
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-a"]')?.scrollTop,
+      ).toBe(390);
+
+      // Unmount and remount -> restores the focused heading offset (390).
+      act(() => root.render(<div />));
+      await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+      await flushMarkdownRender();
+      expect(
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-a"]')?.scrollTop,
+      ).toBe(390);
+
+      // Switch to 3-seat scope, queue a blocker jump for seat-c while its report is pending,
+      // then switch scope before hydration resolves -> queued jump is dropped and never scrolls another scope.
+      await act(async () => {
+        useCockpitStore.setState({
+          compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-a", "seat-b", "seat-c"] },
+        });
+      });
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-council-blocker-jump="seat-c"]')!.click(),
+      );
+      await act(async () => {
+        useCockpitStore.setState({
+          compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-a", "seat-c"] },
+        });
+      });
+      const { resultOmitted: _omitted, ...resolvedBlockerItem } = blockerItem;
+      await act(async () => {
+        deferredBlocker.resolve({
+          item: {
+            ...resolvedBlockerItem,
+            result: "## Verdict\nBLOCK\n\n## Intro\nLong.\n\n## Blockers\n- Deferred finding",
+          },
+        });
+        await Promise.resolve();
+      });
+      await flushMarkdownRender();
+      // In the new scope ["seat-a", "seat-c"], seat-c was NOT explicitly jumped in this scope, so it remains at 0.
+      expect(
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-c"]')?.scrollTop,
+      ).toBe(0);
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 });
