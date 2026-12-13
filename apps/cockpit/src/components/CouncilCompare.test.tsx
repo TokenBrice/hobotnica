@@ -150,6 +150,12 @@ function findButtonByText(root: ParentNode, text: string): HTMLButtonElement | u
   );
 }
 
+function confirmDraftHandoff(root: ParentNode): void {
+  const confirm = root.querySelector<HTMLButtonElement>('[data-draft-handoff-confirm="true"]');
+  expect(confirm).not.toBeNull();
+  confirm!.click();
+}
+
 describe("CouncilCompare whole-round digest", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -222,6 +228,9 @@ describe("CouncilCompare whole-round digest", () => {
       act(() => {
         findButtonByText(container, "Insert Digest")!.click();
       });
+      act(() => {
+        confirmDraftHandoff(container);
+      });
       expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toContain(
         `- **[Major]** ${id} major finding`,
       );
@@ -269,6 +278,7 @@ describe("CouncilCompare whole-round digest", () => {
         expect(container.textContent).toContain("Checks passed");
         expect(container.textContent).toContain("Summary only");
         act(() => findButtonByText(container, "Insert Digest")!.click());
+        act(() => confirmDraftHandoff(container));
         const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text;
         expect(digest).toContain("0 full reports");
         expect(digest).toContain(`Summary only: ${seatTitle(id)}`);
@@ -308,6 +318,7 @@ describe("CouncilCompare whole-round digest", () => {
     });
     await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
     act(() => findButtonByText(container, "Insert Digest")!.click());
+    act(() => confirmDraftHandoff(container));
     const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]!.text;
     expect(digest).toContain("1 full report");
     expect(digest).not.toContain("Missing:");
@@ -398,6 +409,7 @@ describe("CouncilCompare whole-round digest", () => {
     );
     expect(container.textContent).toContain("Findings unavailable");
     act(() => findButtonByText(container, "Insert Digest")!.click());
+    act(() => confirmDraftHandoff(container));
     const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]!.text;
     expect(digest).toContain("1 full report");
     expect(digest).toContain("Round seat-2 (findings unavailable)");
@@ -478,6 +490,9 @@ describe("CouncilCompare whole-round digest", () => {
 
     act(() => {
       findButtonByText(container, "Insert Digest (7 seats)")!.click();
+    });
+    act(() => {
+      confirmDraftHandoff(container);
     });
     expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toBe(digest);
     expect(useCockpitStore.getState().compareOpen).toBe(false);
@@ -838,6 +853,10 @@ describe("CouncilCompare matrix hydration and scope", () => {
 
       await act(async () => setLanguage("sr-Cyrl"));
       act(() => findButtonByText(container, "Убаци резиме (4 места)")!.click());
+      expect(
+        container.querySelector('[data-draft-handoff-preview="digest"]')?.textContent,
+      ).toContain("Преглед нацрта налаза");
+      act(() => confirmDraftHandoff(container));
       const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]!.text;
       expect(digest).toContain("## Council Compare Digest");
       expect(digest).toContain("**Coverage:** 4 seats");
@@ -1128,6 +1147,9 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
     expect(insertButton).toBeDefined();
     act(() => {
       insertButton!.click();
+    });
+    act(() => {
+      confirmDraftHandoff(container);
     });
 
     const draft = useCockpitStore.getState().draftsByThreadId["thread-council"];
@@ -2064,5 +2086,209 @@ describe("paused seats in compare and store dispatch", () => {
         prompt: "go on",
       },
     ]);
+  });
+});
+
+describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff preview", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+  });
+
+  it("reuses unchanged reports across remounts, retires superseded results, and invalidates on auth reset", async () => {
+    const id = "seat-cache-1";
+    const subagentV1 = { ...makeSubagent(id, null), resultOmitted: true as const };
+    const itemV1 = {
+      ...makeTurnItem(subagentV1),
+      id: "cache-item-1",
+      status: "completed" as const,
+      resultOmitted: true as const,
+    };
+    let reportBody = "## Verdict\nAPPROVE\n## Summary\nFirst cached report.";
+    const { resultOmitted: _omitted, ...resolvedItemBase } = itemV1;
+    const getTurnItem = vi.fn(() =>
+      Promise.resolve({
+        item: { ...resolvedItemBase, result: reportBody },
+      }),
+    );
+
+    useCockpitStore.setState({
+      authStatus: "authenticated",
+      getTurnItem,
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: [id] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: { ...makeRoundProjection([subagentV1]), turnItems: [itemV1] },
+      },
+    });
+
+    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    expect(getTurnItem).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("First cached report.");
+
+    // Unmount and remount unchanged -> cache hit, 0 extra getTurnItem calls.
+    act(() => root.render(<div />));
+    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    expect(getTurnItem).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("First cached report.");
+
+    // Superseded result (updated completedAt) -> old cache retired, fresh report fetched.
+    reportBody = "## Verdict\nBLOCK\n## Blockers\n- Superseded blocker.";
+    const subagentV2 = {
+      ...subagentV1,
+      completedAt: "2026-11-27T10:05:00.000Z",
+      updatedAt: "2026-11-27T10:05:00.000Z",
+    };
+    const itemV2 = {
+      ...itemV1,
+      completedAt: "2026-11-27T10:05:00.000Z",
+      updatedAt: "2026-11-27T10:05:00.000Z",
+    };
+    await act(async () => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: { ...makeRoundProjection([subagentV2]), turnItems: [itemV2] },
+        },
+      }));
+    });
+    expect(getTurnItem).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Superseded blocker.");
+
+    // Auth reset clears cache and forces fresh fetch after re-auth.
+    act(() => root.render(<div />));
+    act(() => useCockpitStore.setState({ authStatus: "unauthenticated" }));
+    act(() => useCockpitStore.setState({ authStatus: "authenticated" }));
+    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    expect(getTurnItem).toHaveBeenCalledTimes(3);
+  });
+
+  it("previews destination and source in Raw Columns, preserves existing operator draft, cancels on Escape, and never auto-sends", async () => {
+    const dispatchCommand = vi.fn();
+    const subagents = ["seat-a", "seat-b"].map((id, index) => ({
+      ...makeSubagent(id, seatMarkdown(id)),
+      seatIndex: index,
+    }));
+    useCockpitStore.setState({
+      dispatchCommand,
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-a", "seat-b"] },
+      draftsByThreadId: {
+        [THREAD_ID]: {
+          text: "Existing operator notes",
+          attachments: [],
+          updatedAtMs: T0_MS,
+        },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeRoundProjection(subagents),
+      },
+    });
+
+    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    // Seat 0 renders verbatim.
+    expect(container.querySelector('[data-seat-index-badge="0"]')?.textContent).toBe("Seat 0");
+
+    // Clicking Insert Digest opens preview without modifying draft or closing Compare.
+    act(() => findButtonByText(container, "Insert Digest (2 seats)")!.click());
+    const preview = container.querySelector('[data-draft-handoff-preview="digest"]')!;
+    expect(preview).not.toBeNull();
+    expect(preview.querySelector("[data-handoff-destination]")?.textContent).toContain(
+      "Round thread draft",
+    );
+    expect(preview.querySelector("[data-handoff-source]")?.textContent).toContain("Wave 1");
+    expect(preview.querySelector("[data-draft-handoff-existing]")?.textContent).toContain(
+      "Existing operator notes",
+    );
+    expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toBe(
+      "Existing operator notes",
+    );
+    expect(useCockpitStore.getState().compareOpen).toBe(true);
+
+    // Escape cancels the preview first without closing Compare.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+    expect(container.querySelector("[data-draft-handoff-preview]")).toBeNull();
+    expect(useCockpitStore.getState().compareOpen).toBe(true);
+    expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toBe(
+      "Existing operator notes",
+    );
+
+    // Re-open preview and confirm -> preserves existing text verbatim, appends digest, never auto-sends.
+    act(() => findButtonByText(container, "Insert Digest (2 seats)")!.click());
+    act(() => confirmDraftHandoff(container));
+    const draftText = useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text ?? "";
+    expect(draftText.startsWith("Existing operator notes\n\n## Council Compare Digest")).toBe(true);
+    expect(dispatchCommand).not.toHaveBeenCalled();
+  });
+
+  it("reaches blockers 22, 31, and 38 directly via Next blocker in a 40-seat Raw Columns view and remembers columns/view across remounts", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 1000,
+      configurable: true,
+      writable: true,
+    });
+    const subagents = Array.from({ length: 40 }, (_, index) => {
+      const num = index + 1;
+      const isBlocker = num === 22 || num === 31 || num === 38;
+      return {
+        ...makeSubagent(
+          `seat-${num}`,
+          isBlocker
+            ? `## Verdict\nBLOCK\n## Blockers\n- Blocker at seat ${num}`
+            : "## Verdict\nAPPROVE\n## Summary\nClean.",
+        ),
+        seatIndex: num,
+        title: `Seat ${num} review`,
+      };
+    });
+    const keys = subagents.map((s) => s.id);
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: keys },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeRoundProjection(subagents),
+      },
+    });
+
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="matrix" />),
+    );
+    await act(async () => findButtonByText(container, "Raw Columns")!.click());
+    const marks = container.querySelector('[data-council-seat-marks="true"]')!;
+    expect(marks.querySelectorAll("[data-mark-kind]")).toHaveLength(40);
+    expect(marks.querySelectorAll('[data-mark-kind="blocking"]')).toHaveLength(3);
+
+    const nextBlocker = container.querySelector<HTMLButtonElement>(
+      '[data-council-next-blocker="true"]',
+    )!;
+    act(() => nextBlocker.click());
+    expect(container.querySelector('article[data-compare-column-key="seat-22"]')).not.toBeNull();
+
+    act(() => nextBlocker.click());
+    expect(container.querySelector('article[data-compare-column-key="seat-31"]')).not.toBeNull();
+
+    act(() => nextBlocker.click());
+    expect(container.querySelector('article[data-compare-column-key="seat-38"]')).not.toBeNull();
+
+    // Unmount and remount -> remembers open column seat-38 and Raw Columns view mode.
+    act(() => root.render(<div />));
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="matrix" />),
+    );
+    expect(container.querySelector('article[data-compare-column-key="seat-38"]')).not.toBeNull();
   });
 });

@@ -1,6 +1,15 @@
 import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpitWireTypes";
 import { ArrowDownToLine, Check, Columns2, Waves, X } from "lucide-react";
-import { useMemo, type CSSProperties, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-council.css";
@@ -21,16 +30,41 @@ import {
   indexCouncilFindings,
   isPickableCell,
   readPersistedCouncilPicks,
+  selectCappedCouncilSeatKeys,
+  selectCouncilBlockerTargets,
   selectDefaultCouncilRow,
   selectDefaultSynthesisPicks,
+  type CouncilBlockerTarget,
   type CouncilCellSeverity,
   type CouncilMatrixData,
   type CouncilMatrixSeat,
   type CouncilMatrixTopicRow,
   type CouncilPickedFinding,
 } from "../../state/councilMatrix.ts";
+import {
+  computeReportContentHash,
+  computeSeatMetaFingerprint,
+  formatSeatIdentityBadge,
+  isSeatResultSuperseded,
+  patchCouncilScopeMemory,
+  readCouncilScopeMemory,
+  resolveCouncilScopeKey,
+  subscribeCouncilScopeMemory,
+  type CouncilReportChangeNotice,
+  type SavedCouncilPassage,
+  type SavedCouncilPickMeta,
+  type SeatResultVersion,
+} from "../../state/councilSessionCache.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
 import { parseWorkspaceDiffStat } from "../../state/neuralTape.ts";
+import {
+  CouncilChangeNotices,
+  CouncilDraftHandoffPreview,
+  CouncilOverviewBar,
+  CouncilStateGlyph,
+  type CouncilOverviewMarkSeat,
+  type CouncilVisualStateKind,
+} from "./CouncilHandoffParts.tsx";
 import { DiffTapeBar } from "./SynapticMeters.tsx";
 
 export interface CouncilVerdictMatrixSeatInput {
@@ -38,19 +72,28 @@ export interface CouncilVerdictMatrixSeatInput {
   readonly reportMarkdown: string;
   readonly structuredResult: WireDelegatedStructuredResult | null;
   readonly isLoading?: boolean | undefined;
+  readonly needsOperatorAttention?: boolean | undefined;
 }
 
 export interface CouncilVerdictMatrixProps {
   readonly threadId: string;
   readonly threadTitle?: string | null | undefined;
   readonly seats: ReadonlyArray<CouncilVerdictMatrixSeatInput>;
+  readonly scopeKey?: string | null | undefined;
+  readonly sourceLabel?: string | null | undefined;
+  readonly seatVersionsByKey?: ReadonlyMap<string, SeatResultVersion> | undefined;
+  readonly externalChangeNotices?: ReadonlyArray<CouncilReportChangeNotice> | undefined;
+  readonly onDismissExternalNotices?: (() => void) | undefined;
   readonly onInspectSeat: (agent: FleetAgentEntry) => void;
   readonly onInsertDigest: (markdown: string) => void;
   readonly onSwitchToRawColumns?: (() => void) | undefined;
 }
 
-type SeatPillTone = "approve" | "block" | "changes" | "working" | "neutral";
+type SeatPillTone = "approve" | "block" | "failed" | "approval" | "changes" | "working" | "neutral";
 type SeatReportState = "working" | "missing" | "ready";
+
+const SEAT_STRIP_CAP = 16;
+const EVIDENCE_SEAT_CAP = 12;
 
 function seatReportState(input: CouncilVerdictMatrixSeatInput | undefined): SeatReportState {
   if (input === undefined) return "missing";
@@ -58,6 +101,14 @@ function seatReportState(input: CouncilVerdictMatrixSeatInput | undefined): Seat
   return input.reportMarkdown.trim().length === 0 && input.structuredResult === null
     ? "missing"
     : "ready";
+}
+
+function visualStateOfSeat(seat: CouncilMatrixSeat): CouncilVisualStateKind {
+  if (seat.exceptionKind === "approval") return "approval";
+  if (seat.exceptionKind === "failed") return "failed";
+  if (seat.exceptionKind === "blocking") return "blocking";
+  if (seat.reportState === "pending" || seat.reportState === "missing") return "pending";
+  return "completed";
 }
 
 const ICON_SIZE = 14;
@@ -100,9 +151,20 @@ function resolveSeatPill(
   seat: CouncilMatrixSeat,
   input: CouncilVerdictMatrixSeatInput | undefined,
   t: Translator,
-): { readonly label: string; readonly tone: SeatPillTone } {
-  if (input?.agent.isActive || input?.isLoading) return { label: t("WORKING"), tone: "working" };
-  if (input?.agent.isFailed) return { label: t("FAILED"), tone: "block" };
+): {
+  readonly label: string;
+  readonly tone: SeatPillTone;
+  readonly glyph: CouncilVisualStateKind | null;
+} {
+  if (seat.exceptionKind === "approval") {
+    return { label: t("NEEDS APPROVAL"), tone: "approval", glyph: "approval" };
+  }
+  if (input?.agent.isFailed) {
+    return { label: t("FAILED RUN"), tone: "failed", glyph: "failed" };
+  }
+  if (input?.agent.isActive || input?.isLoading) {
+    return { label: t("WORKING"), tone: "working", glyph: "pending" };
+  }
   const { verdict } = seat;
   switch (verdict.kind) {
     case "block":
@@ -112,15 +174,20 @@ function resolveSeatPill(
             ? t("BLOCK ({count})", { count: verdict.blockersCount })
             : t("BLOCK"),
         tone: "block",
+        glyph: "blocking",
       };
     case "changes":
-      return { label: t("CHANGES"), tone: "changes" };
+      return { label: t("CHANGES"), tone: "changes", glyph: null };
     case "warning":
-      return { label: t("WARNING"), tone: "changes" };
+      return { label: t("WARNING"), tone: "changes", glyph: null };
     case "approve":
-      return { label: t("APPROVE"), tone: "approve" };
+      return { label: t("APPROVE"), tone: "approve", glyph: "completed" };
     case "neutral":
-      return { label: input?.agent.isStopped ? t("STOPPED") : t("DONE"), tone: "neutral" };
+      return {
+        label: input?.agent.isStopped ? t("STOPPED") : t("DONE"),
+        tone: "neutral",
+        glyph: null,
+      };
   }
 }
 
@@ -150,15 +217,18 @@ function SeverityPill({
 function SeatVerdictCard({
   seat,
   input,
+  focused,
   onInspectSeat,
 }: {
   readonly seat: CouncilMatrixSeat;
   readonly input: CouncilVerdictMatrixSeatInput | undefined;
+  readonly focused: boolean;
   readonly onInspectSeat: (agent: FleetAgentEntry) => void;
 }) {
   const t = useT("council");
   const pill = resolveSeatPill(seat, input, t);
   const report = seatReportState(input);
+  const seatBadge = formatSeatIdentityBadge(seat.seatIndex, t);
   const workspace = input?.agent.workspace?.status === "ready" ? input.agent.workspace : null;
   const diffStat = workspace === null ? null : parseWorkspaceDiffStat(workspace.diffStat);
   const meta = [
@@ -176,16 +246,27 @@ function SeatVerdictCard({
       style={seatColorStyle(seat.providerColorVar)}
       data-provider={seat.providerKey}
       data-seat-key={seat.key}
+      data-seat-index={seat.seatIndex === null ? undefined : String(seat.seatIndex)}
+      data-seat-state={visualStateOfSeat(seat)}
+      data-focused-seat={focused ? "true" : undefined}
       data-report={report}
       title={t("Inspect {title}", { title: seat.title })}
       onClick={() => {
         if (input) onInspectSeat(input.agent);
       }}
     >
-      <span className="syn-council-seat-title">{seat.title}</span>
+      <span className="syn-council-seat-head">
+        {seatBadge !== null ? (
+          <span className="syn-council-seat-num" data-seat-index-badge={String(seat.seatIndex)}>
+            {seatBadge}
+          </span>
+        ) : null}
+        <span className="syn-council-seat-title">{seat.title}</span>
+      </span>
       <span className="syn-council-seat-meta">{meta || seat.providerKey}</span>
       <span className="syn-council-seat-foot">
-        <span className="syn-council-verdict" data-tone={pill.tone}>
+        <span className="syn-council-verdict" data-tone={pill.tone} data-seat-state={pill.glyph}>
+          {pill.glyph !== null ? <CouncilStateGlyph kind={pill.glyph} /> : null}
           {pill.label}
         </span>
         {report === "missing" ? (
@@ -373,16 +454,22 @@ function ConsensusGauge({
 
 function AlignmentMatrix({
   matrix,
+  visibleSeats,
   selectedKey,
+  scrollRef,
+  onScroll,
   onSelect,
 }: {
   readonly matrix: CouncilMatrixData;
+  readonly visibleSeats: ReadonlyArray<CouncilMatrixSeat>;
   readonly selectedKey: string | null;
+  readonly scrollRef: (el: HTMLDivElement | null) => void;
+  readonly onScroll: (scrollTop: number) => void;
   readonly onSelect: (topicKey: string) => void;
 }) {
   const t = useT("council");
   const gridStyle = {
-    "--syn-council-seats": String(Math.max(1, matrix.seats.length)),
+    "--syn-council-seats": String(Math.max(1, visibleSeats.length)),
   } as CSSProperties;
   return (
     <section
@@ -397,19 +484,31 @@ function AlignmentMatrix({
             : t("· {count} topics", { count: matrix.rows.length })}
         </span>
       </div>
-      <div className="syn-council-matrix-scroll" style={gridStyle}>
+      <div
+        ref={scrollRef}
+        className="syn-council-matrix-scroll"
+        style={gridStyle}
+        onScroll={(event) => onScroll(event.currentTarget.scrollTop)}
+      >
         <div className="syn-council-matrix-row syn-council-matrix-head syn-council-mono">
           <span>{t("Topic")}</span>
-          {matrix.seats.map((seat) => (
-            <span
-              key={seat.key}
-              className="syn-council-head-seat"
-              style={seatColorStyle(seat.providerColorVar)}
-            >
-              <span className="syn-council-dot" aria-hidden="true" />
-              <span>{seat.title}</span>
-            </span>
-          ))}
+          {visibleSeats.map((seat) => {
+            const seatBadge = formatSeatIdentityBadge(seat.seatIndex, t);
+            return (
+              <span
+                key={seat.key}
+                className="syn-council-head-seat"
+                style={seatColorStyle(seat.providerColorVar)}
+                data-seat-index={seat.seatIndex === null ? undefined : String(seat.seatIndex)}
+              >
+                <span className="syn-council-dot" aria-hidden="true" />
+                {seatBadge !== null ? (
+                  <span className="syn-council-seat-num">{seatBadge}</span>
+                ) : null}
+                <span>{seat.title}</span>
+              </span>
+            );
+          })}
         </div>
         {matrix.rows.length === 0 ? (
           <p className="syn-council-empty">{t("No findings to align yet.")}</p>
@@ -434,7 +533,7 @@ function AlignmentMatrix({
                 ) : null}
                 <span>{formatCouncilTopicLabel(row.topicKey, row.topicLabel, t)}</span>
               </span>
-              {matrix.seats.map((seat) => {
+              {visibleSeats.map((seat) => {
                 const cell = row.cellsBySeatKey[seat.key];
                 return (
                   <SeverityPill
@@ -506,20 +605,47 @@ function highlightSnippet(code: string): ReactNode[] {
 function EvidenceDrawer({
   row,
   seats,
+  focusedSeatKey,
   inputsByKey,
   pickedIds,
+  showAllEvidence,
+  onToggleShowAllEvidence,
+  scrollRef,
+  cardRefs,
+  onScroll,
+  onFocusPassage,
   onTogglePick,
   onInspectSeat,
 }: {
   readonly row: CouncilMatrixTopicRow | null;
   readonly seats: ReadonlyArray<CouncilMatrixSeat>;
+  readonly focusedSeatKey: string | null;
   readonly inputsByKey: ReadonlyMap<string, CouncilVerdictMatrixSeatInput>;
   readonly pickedIds: ReadonlySet<string>;
+  readonly showAllEvidence: boolean;
+  readonly onToggleShowAllEvidence: () => void;
+  readonly scrollRef: (el: HTMLDivElement | null) => void;
+  readonly cardRefs: React.MutableRefObject<Map<string, HTMLElement>>;
+  readonly onScroll: (scrollTop: number) => void;
+  readonly onFocusPassage: (seat: CouncilMatrixSeat) => void;
   readonly onTogglePick: (findingId: string) => void;
   readonly onInspectSeat: (agent: FleetAgentEntry) => void;
 }) {
   const t = useT("council");
   const displayTopic = row ? formatCouncilTopicLabel(row.topicKey, row.topicLabel, t) : null;
+  const displayedSeats = useMemo(() => {
+    if (row === null) return [];
+    if (seats.length <= EVIDENCE_SEAT_CAP || showAllEvidence) return seats;
+    const prioritized = seats.filter((seat) => {
+      if (seat.key === focusedSeatKey) return true;
+      if (seat.exceptionKind !== "none") return true;
+      const cell = row.cellsBySeatKey[seat.key];
+      return cell !== undefined && cell.severity !== "na";
+    });
+    return prioritized.length > 0 ? prioritized : seats.slice(0, EVIDENCE_SEAT_CAP);
+  }, [focusedSeatKey, row, seats, showAllEvidence]);
+  const hiddenCount = row === null ? 0 : Math.max(0, seats.length - displayedSeats.length);
+
   return (
     <section
       aria-label={t("Evidence and divergence")}
@@ -538,28 +664,58 @@ function EvidenceDrawer({
             )}
           </>
         ) : null}
+        {row !== null &&
+        (hiddenCount > 0 || (seats.length > EVIDENCE_SEAT_CAP && showAllEvidence)) ? (
+          <button
+            type="button"
+            className="syn-council-link-btn syn-council-head-toggle"
+            data-council-expand-evidence="true"
+            onClick={onToggleShowAllEvidence}
+          >
+            {showAllEvidence
+              ? t("Show findings only")
+              : t("Show all {count} seats", { count: seats.length })}
+          </button>
+        ) : null}
       </div>
       {row === null ? (
         <p className="syn-council-empty">{t("Select a topic to compare seat evidence.")}</p>
       ) : (
-        <div className="syn-council-evidence-grid">
-          {seats.map((seat) => {
+        <div
+          ref={scrollRef}
+          className="syn-council-evidence-grid"
+          onScroll={(event) => onScroll(event.currentTarget.scrollTop)}
+        >
+          {displayedSeats.map((seat) => {
             const cell = row.cellsBySeatKey[seat.key];
             if (!cell) return null;
             const isPicked = pickedIds.has(cell.findingId);
+            const isFocused = focusedSeatKey === seat.key;
             const input = inputsByKey.get(seat.key);
+            const seatBadge = formatSeatIdentityBadge(seat.seatIndex, t);
             return (
               <article
                 key={seat.key}
+                ref={(node) => {
+                  if (node) cardRefs.current.set(seat.key, node);
+                  else cardRefs.current.delete(seat.key);
+                }}
                 className="syn-council-evidence"
                 style={seatColorStyle(seat.providerColorVar)}
+                data-evidence-seat-key={seat.key}
+                data-seat-index={seat.seatIndex === null ? undefined : String(seat.seatIndex)}
+                data-focused-passage={isFocused ? "true" : undefined}
                 aria-label={t("{seat} on {topic}", {
                   seat: seat.title,
                   topic: displayTopic ?? row.topicLabel,
                 })}
+                onClick={() => onFocusPassage(seat)}
               >
                 <div className="syn-council-evidence-head">
                   <span className="syn-council-dot" aria-hidden="true" />
+                  {seatBadge !== null ? (
+                    <span className="syn-council-seat-num">{seatBadge}</span>
+                  ) : null}
                   <span>{seat.title}</span>
                   <SeverityPill severity={cell.severity} />
                 </div>
@@ -572,7 +728,11 @@ function EvidenceDrawer({
                       type="button"
                       className="syn-council-link-btn"
                       aria-label={t("Open {seat} report", { seat: seat.title })}
-                      onClick={() => onInspectSeat(input.agent)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onFocusPassage(seat);
+                        onInspectSeat(input.agent);
+                      }}
                     >
                       {t("Open report")}
                     </button>
@@ -594,7 +754,11 @@ function EvidenceDrawer({
                     type="button"
                     className="syn-council-add"
                     aria-pressed={isPicked}
-                    onClick={() => onTogglePick(cell.findingId)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onFocusPassage(seat);
+                      onTogglePick(cell.findingId);
+                    }}
                   >
                     {isPicked ? (
                       <>
@@ -692,22 +856,34 @@ function SynthesisBuffer({
   picks,
   seats,
   threadTitle,
+  paneNumber,
+  sourceLabel,
+  existingDraftText,
   isAutoPicked,
   digest,
+  remediationDirective,
+  pendingHandoff,
+  onRequestHandoff,
+  onConfirmHandoff,
+  onCancelHandoff,
   onRemove,
   onClear,
-  onSpawnWave,
-  onInsertDigest,
 }: {
   readonly picks: ReadonlyArray<CouncilPickedFinding>;
   readonly seats: ReadonlyArray<CouncilMatrixSeat>;
   readonly threadTitle: string | null | undefined;
+  readonly paneNumber: number | null;
+  readonly sourceLabel: string;
+  readonly existingDraftText: string;
   readonly isAutoPicked: boolean;
   readonly digest: string;
+  readonly remediationDirective: string;
+  readonly pendingHandoff: "digest" | "remediation" | null;
+  readonly onRequestHandoff: (kind: "digest" | "remediation") => void;
+  readonly onConfirmHandoff: () => void;
+  readonly onCancelHandoff: () => void;
   readonly onRemove: (findingId: string) => void;
   readonly onClear: () => void;
-  readonly onSpawnWave: () => void;
-  readonly onInsertDigest: () => void;
 }) {
   const t = useT("council");
   const hasPicks = picks.length > 0;
@@ -746,6 +922,7 @@ function SynthesisBuffer({
               ? pick.id.slice(pick.seatKey.length + 2)
               : "";
             const displayTopic = formatCouncilTopicLabel(topicKey, pick.topicLabel, t);
+            const seatBadge = formatSeatIdentityBadge(pick.seatIndex ?? null, t);
             return (
               <li
                 key={pick.id}
@@ -756,6 +933,9 @@ function SynthesisBuffer({
                 <div className="syn-council-pick-body">
                   <div className="syn-council-pick-meta">
                     <SeverityPill severity={pick.severity} />
+                    {seatBadge !== null ? (
+                      <span className="syn-council-seat-num">{seatBadge}</span>
+                    ) : null}
                     <span>{`${displayTopic} · ${pick.seatTitle}`}</span>
                   </div>
                   <p className="syn-council-pick-summary">{pick.summary}</p>
@@ -789,33 +969,72 @@ function SynthesisBuffer({
           <span className="syn-council-mono">{t("Lands in")}</span>
           <span>{t("{thread} draft", { thread: threadTitle ?? t("This thread") })}</span>
         </p>
-        <button
-          type="button"
-          className="syn-council-btn syn-council-btn-primary"
-          disabled={!hasPicks}
-          onClick={onSpawnWave}
-        >
-          <Waves size={ICON_SIZE} aria-hidden="true" />
-          {t("Draft remediation wave")}
-        </button>
-        <button
-          type="button"
-          className="syn-council-btn syn-council-btn-rim"
-          disabled={!hasPicks}
-          onClick={onInsertDigest}
-        >
-          <ArrowDownToLine size={ICON_SIZE} aria-hidden="true" />
-          {t("Insert into owning draft")}
-        </button>
+        <p className="syn-council-source-meta" data-digest-source="">
+          <span className="syn-council-mono">{t("Source")}</span>
+          <span>{sourceLabel}</span>
+        </p>
+        {pendingHandoff !== null && hasPicks ? (
+          <CouncilDraftHandoffPreview
+            kind={pendingHandoff}
+            threadTitle={threadTitle}
+            paneNumber={paneNumber}
+            sourceLabel={sourceLabel}
+            existingDraftText={existingDraftText}
+            payload={pendingHandoff === "remediation" ? remediationDirective : digest}
+            onConfirm={onConfirmHandoff}
+            onCancel={onCancelHandoff}
+          />
+        ) : (
+          <>
+            <button
+              type="button"
+              className="syn-council-btn syn-council-btn-primary"
+              disabled={!hasPicks}
+              onClick={() => onRequestHandoff("remediation")}
+            >
+              <Waves size={ICON_SIZE} aria-hidden="true" />
+              {t("Draft remediation wave")}
+            </button>
+            <button
+              type="button"
+              className="syn-council-btn syn-council-btn-rim"
+              disabled={!hasPicks}
+              onClick={() => onRequestHandoff("digest")}
+            >
+              <ArrowDownToLine size={ICON_SIZE} aria-hidden="true" />
+              {t("Insert into owning draft")}
+            </button>
+          </>
+        )}
       </div>
     </aside>
   );
+}
+
+function buildFallbackSourceLabel(
+  seats: ReadonlyArray<CouncilVerdictMatrixSeatInput>,
+  t: Translator,
+): string {
+  const countLabel =
+    seats.length === 1
+      ? t("{count} seat", { count: seats.length })
+      : t("{count} seats", { count: seats.length });
+  const waveIds = new Set(seats.map((seat) => seat.agent.waveId));
+  if (waveIds.size > 1) {
+    return `${countLabel} · ${t("{count} waves", { count: waveIds.size })}`;
+  }
+  return countLabel;
 }
 
 export function CouncilVerdictMatrix({
   threadId,
   threadTitle,
   seats,
+  scopeKey: explicitScopeKey,
+  sourceLabel,
+  seatVersionsByKey: explicitVersionsByKey,
+  externalChangeNotices,
+  onDismissExternalNotices,
   onInspectSeat,
   onInsertDigest,
   onSwitchToRawColumns,
@@ -824,74 +1043,491 @@ export function CouncilVerdictMatrix({
   const matrix = useMemo(() => buildCouncilMatrix(seats), [seats]);
   const findingIndex = useMemo(() => indexCouncilFindings(matrix), [matrix]);
   const autoPicks = useMemo(() => selectDefaultSynthesisPicks(matrix), [matrix]);
-  // Topic and picks live in the store per thread, so inspecting a seat (which closes Compare)
-  // or switching lenses never wipes the operator's synthesis.
+  const blockerTargets = useMemo(() => selectCouncilBlockerTargets(matrix), [matrix]);
+
   const storedTopicKey = useCockpitStore(
     (state) => state.councilTopicKeyByThreadId[threadId] ?? null,
   );
   const storedPicks = useCockpitStore((state) => state.councilPicksByThreadId[threadId]);
   const setCouncilTopicKeyForThread = useCockpitStore((state) => state.setCouncilTopicKeyForThread);
   const setCouncilPickForThread = useCockpitStore((state) => state.setCouncilPickForThread);
+  const existingDraftText = useCockpitStore(
+    (state) => state.draftsByThreadId[threadId]?.text ?? "",
+  );
+  const paneNumber = useCockpitStore((state) => {
+    if (state.workspace.order.length <= 1) return null;
+    const index = state.workspace.order.indexOf(threadId);
+    return index >= 0 ? index + 1 : null;
+  });
 
-  const selectedRow =
-    (storedTopicKey === null
-      ? undefined
-      : matrix.rows.find((row) => row.topicKey === storedTopicKey)) ??
-    selectDefaultCouncilRow(matrix.rows);
-  const userPickIds = readPersistedCouncilPicks(storedPicks);
-  const picks =
-    userPickIds === null
-      ? autoPicks
-      : userPickIds.flatMap((id) => {
-          const finding = findingIndex.get(id);
-          return finding ? [finding] : [];
-        });
-  const pickedIds = new Set(picks.map((pick) => pick.id));
-  const digest = buildPickedSynthesisDigest(picks, matrix);
-  const inputsByKey = new Map(seats.map((seat) => [seat.agent.key, seat]));
-  const pendingSeatKeys = new Set(
-    seats.filter((seat) => seat.agent.isActive || seat.isLoading).map((seat) => seat.agent.key),
+  const effectiveScopeKey = useMemo(() => {
+    if (explicitScopeKey !== undefined) return explicitScopeKey;
+    return (
+      resolveCouncilScopeKey({
+        threadId,
+        candidateEntries: seats.map((seat) => seat.agent),
+      })?.key ?? null
+    );
+  }, [explicitScopeKey, seats, threadId]);
+
+  const effectiveVersionsByKey = useMemo<ReadonlyMap<string, SeatResultVersion>>(() => {
+    if (explicitVersionsByKey !== undefined) return explicitVersionsByKey;
+    const map = new Map<string, SeatResultVersion>();
+    for (const seat of seats) {
+      const hasContent = seat.reportMarkdown.trim().length > 0 || seat.structuredResult !== null;
+      map.set(seat.agent.key, {
+        metaFp: computeSeatMetaFingerprint(seat.agent),
+        contentHash: hasContent
+          ? computeReportContentHash(seat.reportMarkdown, undefined, seat.structuredResult)
+          : null,
+      });
+    }
+    return map;
+  }, [explicitVersionsByKey, seats]);
+
+  const effectiveSourceLabel = sourceLabel ?? buildFallbackSourceLabel(seats, t);
+
+  const [showAllSeats, setShowAllSeats] = useState(false);
+  const [showAllEvidence, setShowAllEvidence] = useState(false);
+  const [pendingHandoff, setPendingHandoff] = useState<{
+    readonly kind: "digest" | "remediation";
+    readonly threadId: string;
+    readonly scopeKey: string | null;
+  } | null>(null);
+  const matrixScrollElRef = useRef<HTMLDivElement | null>(null);
+  const evidenceScrollElRef = useRef<HTMLDivElement | null>(null);
+  const evidenceCardRefs = useRef<Map<string, HTMLElement>>(new Map());
+
+  // Subscribe to scoped continuity memory under the exact durable wave or pinned seat set.
+  const scopeMemory = useSyncExternalStore(
+    subscribeCouncilScopeMemory,
+    () => readCouncilScopeMemory(effectiveScopeKey),
+    () => null,
   );
 
-  // The first edit copies the auto picks into the store so later toggles build on them.
-  const touchPicks = (): ReadonlyArray<string> => {
-    if (userPickIds !== null) return userPickIds;
+  const seatsBySubagentId = useMemo(
+    () => new Map(matrix.seats.map((seat) => [seat.subagentId, seat])),
+    [matrix.seats],
+  );
+
+  // Reconcile persisted picks and focused passage against current seat reports:
+  // discard stale picks from missing or superseded reports and identify changes explicitly.
+  const reconciliation = useMemo(() => {
+    const noticesBySeatId = new Map<string, CouncilReportChangeNotice>();
+    const addNotice = (
+      kind: "changed" | "missing",
+      seatId: string,
+      seatIndex: number | null,
+      seatTitle: string,
+      clearedPick: boolean,
+    ) => {
+      const existing = noticesBySeatId.get(seatId);
+      noticesBySeatId.set(seatId, {
+        kind: existing?.kind === "missing" ? "missing" : kind,
+        seatId,
+        seatIndex: existing?.seatIndex ?? seatIndex,
+        seatTitle: existing?.seatTitle ?? seatTitle,
+        clearedPicksCount: (existing?.clearedPicksCount ?? 0) + (clearedPick ? 1 : 0),
+      });
+    };
+
+    let survivingPassageSeatKey: string | null = null;
+    const savedPassage = scopeMemory?.passage ?? null;
+    if (savedPassage !== null) {
+      const currentSeat = seatsBySubagentId.get(savedPassage.seatId);
+      const currentVersion = currentSeat ? effectiveVersionsByKey.get(currentSeat.key) : undefined;
+      if (
+        currentSeat === undefined ||
+        (savedPassage.hadReport && currentSeat.reportState === "missing")
+      ) {
+        addNotice(
+          "missing",
+          savedPassage.seatId,
+          savedPassage.seatIndex,
+          savedPassage.seatTitle,
+          false,
+        );
+      } else if (
+        currentVersion !== undefined &&
+        isSeatResultSuperseded(savedPassage, currentVersion)
+      ) {
+        survivingPassageSeatKey = currentSeat.key;
+        addNotice("changed", savedPassage.seatId, currentSeat.seatIndex, currentSeat.title, false);
+      } else {
+        survivingPassageSeatKey = currentSeat.key;
+      }
+    }
+
+    const picksTouched = scopeMemory?.picksTouched === true;
+    const validPicks: CouncilPickedFinding[] = [];
+    const survivingPickMeta: SavedCouncilPickMeta[] = [];
+    const stalePickIds: string[] = [];
+
+    if (picksTouched) {
+      for (const savedPick of scopeMemory?.picks ?? []) {
+        const currentSeat = seatsBySubagentId.get(savedPick.seatId);
+        const currentVersion = currentSeat
+          ? effectiveVersionsByKey.get(currentSeat.key)
+          : undefined;
+        if (currentSeat === undefined || currentSeat.reportState === "missing") {
+          stalePickIds.push(savedPick.findingId);
+          addNotice("missing", savedPick.seatId, null, savedPick.seatId, true);
+          continue;
+        }
+        if (currentVersion !== undefined && isSeatResultSuperseded(savedPick, currentVersion)) {
+          stalePickIds.push(savedPick.findingId);
+          addNotice("changed", savedPick.seatId, currentSeat.seatIndex, currentSeat.title, true);
+          continue;
+        }
+        const topicSuffix = savedPick.findingId.includes("::")
+          ? savedPick.findingId.slice(savedPick.findingId.indexOf("::") + 2)
+          : "";
+        const resolvedFinding =
+          findingIndex.get(savedPick.findingId) ??
+          (topicSuffix ? findingIndex.get(`${currentSeat.key}::${topicSuffix}`) : undefined);
+        if (resolvedFinding !== undefined) {
+          validPicks.push(resolvedFinding);
+          survivingPickMeta.push({
+            findingId: resolvedFinding.id,
+            seatId: currentSeat.subagentId,
+            metaFp: currentVersion?.metaFp ?? savedPick.metaFp,
+            contentHash: currentVersion?.contentHash ?? savedPick.contentHash,
+          });
+        } else {
+          stalePickIds.push(savedPick.findingId);
+        }
+      }
+    }
+
+    const fallbackPickIds =
+      effectiveScopeKey === null ? readPersistedCouncilPicks(storedPicks) : null;
+    const fallbackPicks =
+      fallbackPickIds === null
+        ? autoPicks
+        : fallbackPickIds.flatMap((id) => {
+            const finding = findingIndex.get(id);
+            return finding ? [finding] : [];
+          });
+
+    return {
+      picksTouched: picksTouched || fallbackPickIds !== null,
+      picks: picksTouched ? validPicks : fallbackPicks,
+      survivingPickMeta,
+      stalePickIds,
+      focusedSeatKey: survivingPassageSeatKey,
+      notices: [...noticesBySeatId.values()],
+    };
+  }, [
+    autoPicks,
+    effectiveScopeKey,
+    effectiveVersionsByKey,
+    findingIndex,
+    scopeMemory,
+    seatsBySubagentId,
+    storedPicks,
+  ]);
+
+  const savedTopicKey =
+    scopeMemory?.topicKey ?? (effectiveScopeKey === null ? storedTopicKey : null);
+  const selectedRow =
+    (savedTopicKey === null
+      ? undefined
+      : matrix.rows.find((row) => row.topicKey === savedTopicKey)) ??
+    selectDefaultCouncilRow(matrix.rows);
+
+  const picks = reconciliation.picks;
+  const pickedIds = new Set(picks.map((pick) => pick.id));
+  const digest = buildPickedSynthesisDigest(picks, matrix);
+  const remediationDirective = buildRemediationWaveDirective(picks, threadTitle);
+  const inputsByKey = useMemo(() => new Map(seats.map((seat) => [seat.agent.key, seat])), [seats]);
+  const pendingSeatKeys = new Set(
+    seats
+      .filter((seat) => seat.agent.isActive || seat.isLoading || seat.needsOperatorAttention)
+      .map((seat) => seat.agent.key),
+  );
+
+  // Clear pending handoff automatically if scope or thread changes.
+  const activePendingHandoff =
+    pendingHandoff !== null &&
+    pendingHandoff.threadId === threadId &&
+    pendingHandoff.scopeKey === effectiveScopeKey
+      ? pendingHandoff.kind
+      : null;
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores saved DOM scrollTop on mounted matrix and evidence scrollers when switching scope
+  useEffect(() => {
+    const saved = readCouncilScopeMemory(effectiveScopeKey);
+    if (saved?.matrixScrollTop !== undefined && matrixScrollElRef.current) {
+      matrixScrollElRef.current.scrollTop = saved.matrixScrollTop;
+    }
+    if (saved?.evidenceScrollTop !== undefined && evidenceScrollElRef.current) {
+      evidenceScrollElRef.current.scrollTop = saved.evidenceScrollTop;
+    }
+  }, [effectiveScopeKey]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- retires stale thread-scoped picks in the Zustand store after a report changes or disappears
+  useEffect(() => {
+    if (reconciliation.stalePickIds.length === 0) return;
+    for (const staleId of reconciliation.stalePickIds) {
+      setCouncilPickForThread(threadId, staleId, null);
+    }
+  }, [reconciliation.stalePickIds, setCouncilPickForThread, threadId]);
+
+  const buildPickMeta = useCallback(
+    (finding: CouncilPickedFinding): SavedCouncilPickMeta => {
+      const seat = matrix.seats.find((candidate) => candidate.key === finding.seatKey);
+      const version = effectiveVersionsByKey.get(finding.seatKey);
+      return {
+        findingId: finding.id,
+        seatId: seat?.subagentId ?? finding.seatSubagentId ?? finding.seatKey,
+        metaFp: version?.metaFp ?? "",
+        contentHash: version?.contentHash ?? null,
+      };
+    },
+    [effectiveVersionsByKey, matrix.seats],
+  );
+
+  const commitScopePicks = useCallback(
+    (nextPicksMeta: ReadonlyArray<SavedCouncilPickMeta>) => {
+      patchCouncilScopeMemory(effectiveScopeKey, {
+        picksTouched: true,
+        picks: nextPicksMeta,
+      });
+    },
+    [effectiveScopeKey],
+  );
+
+  const touchPicks = (): ReadonlyArray<SavedCouncilPickMeta> => {
+    if (reconciliation.picksTouched) return reconciliation.survivingPickMeta;
+    const baseMeta = autoPicks.map(buildPickMeta);
     setCouncilPickForThread(threadId, COUNCIL_PICKS_TOUCHED_KEY, "1");
-    for (const pick of autoPicks) setCouncilPickForThread(threadId, pick.id, pick.seatKey);
-    return autoPicks.map((pick) => pick.id);
+    for (const pick of autoPicks) {
+      setCouncilPickForThread(threadId, pick.id, pick.seatKey);
+    }
+    commitScopePicks(baseMeta);
+    return baseMeta;
   };
 
   const togglePick = (findingId: string) => {
     const base = touchPicks();
-    setCouncilPickForThread(
-      threadId,
-      findingId,
-      base.includes(findingId) ? null : (findingIndex.get(findingId)?.seatKey ?? findingId),
-    );
+    const exists = base.some((item) => item.findingId === findingId);
+    if (exists) {
+      setCouncilPickForThread(threadId, findingId, null);
+      commitScopePicks(base.filter((item) => item.findingId !== findingId));
+      return;
+    }
+    const finding = findingIndex.get(findingId);
+    setCouncilPickForThread(threadId, findingId, finding?.seatKey ?? findingId);
+    const nextItem: SavedCouncilPickMeta = finding
+      ? buildPickMeta(finding)
+      : { findingId, seatId: findingId, metaFp: "", contentHash: null };
+    commitScopePicks([...base, nextItem]);
   };
 
   const clearPicks = () => {
     const base = touchPicks();
-    for (const id of base) setCouncilPickForThread(threadId, id, null);
+    for (const item of base) setCouncilPickForThread(threadId, item.findingId, null);
+    commitScopePicks([]);
   };
+
+  const recordPassage = useCallback(
+    (seat: CouncilMatrixSeat, topicKey?: string | null) => {
+      const version = effectiveVersionsByKey.get(seat.key);
+      const passage: SavedCouncilPassage = {
+        seatId: seat.subagentId,
+        seatIndex: seat.seatIndex,
+        seatTitle: seat.title,
+        metaFp: version?.metaFp ?? "",
+        contentHash: version?.contentHash ?? null,
+        hadReport: seat.reportState === "ready",
+      };
+      patchCouncilScopeMemory(effectiveScopeKey, {
+        passage,
+        ...(topicKey !== undefined ? { topicKey } : {}),
+      });
+      if (topicKey) {
+        setCouncilTopicKeyForThread(threadId, topicKey);
+      }
+    },
+    [effectiveScopeKey, effectiveVersionsByKey, setCouncilTopicKeyForThread, threadId],
+  );
+
+  const handleSelectTopic = (topicKey: string) => {
+    patchCouncilScopeMemory(effectiveScopeKey, { topicKey });
+    setCouncilTopicKeyForThread(threadId, topicKey);
+  };
+
+  const jumpToBlockerTarget = useCallback(
+    (target: CouncilBlockerTarget) => {
+      const seat = matrix.seats.find((candidate) => candidate.key === target.seatKey);
+      if (seat === undefined) return;
+      recordPassage(seat, target.topicKey);
+      const card = evidenceCardRefs.current.get(seat.key);
+      if (card && typeof card.scrollIntoView === "function") {
+        card.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    },
+    [matrix.seats, recordPassage],
+  );
+
+  const activeBlockerIndex = useMemo(() => {
+    if (reconciliation.focusedSeatKey === null) return -1;
+    return blockerTargets.findIndex((target) => target.seatKey === reconciliation.focusedSeatKey);
+  }, [blockerTargets, reconciliation.focusedSeatKey]);
+
+  const handleNextBlocker = () => {
+    if (blockerTargets.length === 0) return;
+    const nextIndex = activeBlockerIndex < 0 ? 0 : (activeBlockerIndex + 1) % blockerTargets.length;
+    jumpToBlockerTarget(blockerTargets[nextIndex]!);
+  };
+
+  const handleSelectBlockerByKey = (seatKey: string) => {
+    const target = blockerTargets.find((candidate) => candidate.seatKey === seatKey);
+    if (target) jumpToBlockerTarget(target);
+  };
+
+  const handleDismissNotices = () => {
+    // Refresh saved passage/picks metadata so the dismissed notice does not reappear for this version.
+    const nextPatch: {
+      passage?: SavedCouncilPassage | null;
+      picks?: ReadonlyArray<SavedCouncilPickMeta>;
+    } = {};
+    if (reconciliation.picksTouched) {
+      nextPatch.picks = reconciliation.survivingPickMeta;
+    }
+    const focused = reconciliation.focusedSeatKey
+      ? matrix.seats.find((seat) => seat.key === reconciliation.focusedSeatKey)
+      : undefined;
+    if (focused) {
+      const version = effectiveVersionsByKey.get(focused.key);
+      nextPatch.passage = {
+        seatId: focused.subagentId,
+        seatIndex: focused.seatIndex,
+        seatTitle: focused.title,
+        metaFp: version?.metaFp ?? "",
+        contentHash: version?.contentHash ?? null,
+        hadReport: focused.reportState === "ready",
+      };
+    } else if (scopeMemory?.passage) {
+      nextPatch.passage = null;
+    }
+    patchCouncilScopeMemory(effectiveScopeKey, nextPatch);
+    onDismissExternalNotices?.();
+  };
+
+  const handleConfirmHandoff = () => {
+    if (activePendingHandoff === null || picks.length === 0) return;
+    const payload = activePendingHandoff === "remediation" ? remediationDirective : digest;
+    setPendingHandoff(null);
+    if (payload.trim().length > 0) {
+      onInsertDigest(payload);
+    }
+  };
+
+  // Cap seat strip above 16 seats, ranking exceptions and the focused seat first while keeping visible seats stable.
+  const visibleSeatKeys = useMemo(() => {
+    if (showAllSeats || matrix.seats.length <= SEAT_STRIP_CAP) {
+      return matrix.seats.map((seat) => seat.key);
+    }
+    const seatBySubagentId = new Map(matrix.seats.map((seat) => [seat.subagentId, seat.key]));
+    const prevVisibleKeys = (scopeMemory?.visibleSeatIds ?? [])
+      .map((id) => seatBySubagentId.get(id))
+      .filter((key): key is string => key !== undefined);
+    return selectCappedCouncilSeatKeys(
+      matrix.seats,
+      SEAT_STRIP_CAP,
+      reconciliation.focusedSeatKey,
+      prevVisibleKeys,
+    );
+  }, [matrix.seats, reconciliation.focusedSeatKey, scopeMemory?.visibleSeatIds, showAllSeats]);
+
+  const visibleSeats = useMemo(() => {
+    const keySet = new Set(visibleSeatKeys);
+    return matrix.seats.filter((seat) => keySet.has(seat.key));
+  }, [matrix.seats, visibleSeatKeys]);
+
+  const overviewMarks = useMemo<ReadonlyArray<CouncilOverviewMarkSeat>>(
+    () =>
+      matrix.seats.map((seat) => ({
+        key: seat.key,
+        seatIndex: seat.seatIndex,
+        title: seat.title,
+        kind: visualStateOfSeat(seat),
+        selected: seat.key === reconciliation.focusedSeatKey,
+      })),
+    [matrix.seats, reconciliation.focusedSeatKey],
+  );
+
+  const blockerJumpItems = useMemo(
+    () =>
+      blockerTargets.map((target) => ({
+        seatKey: target.seatKey,
+        seatIndex: target.seatIndex,
+        seatTitle: target.seatTitle,
+        findingLabel: target.findingLabel,
+        selected: target.seatKey === reconciliation.focusedSeatKey,
+      })),
+    [blockerTargets, reconciliation.focusedSeatKey],
+  );
+
+  const failedCount = matrix.seats.filter((seat) => seat.exceptionKind === "failed").length;
+  const approvalCount = matrix.seats.filter((seat) => seat.exceptionKind === "approval").length;
+
+  const combinedNotices = useMemo(() => {
+    const map = new Map<string, CouncilReportChangeNotice>();
+    for (const notice of externalChangeNotices ?? []) {
+      map.set(`${notice.kind}:${notice.seatId}`, notice);
+    }
+    for (const notice of reconciliation.notices) {
+      map.set(`${notice.kind}:${notice.seatId}`, notice);
+    }
+    return [...map.values()];
+  }, [externalChangeNotices, reconciliation.notices]);
 
   return (
     <section
       aria-label={t("Council verdict matrix")}
       className="syn-council syn-topo-canvas"
       data-thread-id={threadId}
+      data-council-scope-key={effectiveScopeKey ?? undefined}
     >
       <SeatScope threadTitle={threadTitle} seats={seats} divergenceCount={matrix.divergenceCount} />
+      <CouncilOverviewBar
+        marks={overviewMarks}
+        blockers={blockerJumpItems}
+        failedCount={failedCount}
+        approvalCount={approvalCount}
+        activeBlockerIndex={activeBlockerIndex}
+        onNextBlocker={handleNextBlocker}
+        onSelectBlocker={handleSelectBlockerByKey}
+      />
+      <CouncilChangeNotices notices={combinedNotices} onDismiss={handleDismissNotices} />
       <header className="syn-council-telemetry">
         <div className="syn-council-seat-strip">
-          {matrix.seats.map((seat) => (
+          {visibleSeats.map((seat) => (
             <SeatVerdictCard
               key={seat.key}
               seat={seat}
               input={inputsByKey.get(seat.key)}
-              onInspectSeat={onInspectSeat}
+              focused={seat.key === reconciliation.focusedSeatKey}
+              onInspectSeat={(agent) => {
+                recordPassage(seat, selectedRow?.topicKey ?? null);
+                onInspectSeat(agent);
+              }}
             />
           ))}
+          {matrix.seats.length > SEAT_STRIP_CAP ? (
+            <button
+              type="button"
+              className="syn-council-ghost-btn syn-council-expand-btn"
+              data-council-expand-seats="true"
+              onClick={() => setShowAllSeats((prev) => !prev)}
+            >
+              {showAllSeats
+                ? t("Show exceptions & top {count}", { count: SEAT_STRIP_CAP })
+                : t("Show all {count} seats", { count: matrix.seats.length })}
+            </button>
+          ) : null}
         </div>
         <ConsensusGauge matrix={matrix} pendingSeatKeys={pendingSeatKeys} />
         {onSwitchToRawColumns ? (
@@ -905,14 +1541,32 @@ export function CouncilVerdictMatrix({
         <div className="syn-council-main">
           <AlignmentMatrix
             matrix={matrix}
+            visibleSeats={visibleSeats}
             selectedKey={selectedRow?.topicKey ?? null}
-            onSelect={(topicKey) => setCouncilTopicKeyForThread(threadId, topicKey)}
+            scrollRef={(el) => {
+              matrixScrollElRef.current = el;
+            }}
+            onScroll={(scrollTop) =>
+              patchCouncilScopeMemory(effectiveScopeKey, { matrixScrollTop: scrollTop })
+            }
+            onSelect={handleSelectTopic}
           />
           <EvidenceDrawer
             row={selectedRow}
             seats={matrix.seats}
+            focusedSeatKey={reconciliation.focusedSeatKey}
             inputsByKey={inputsByKey}
             pickedIds={pickedIds}
+            showAllEvidence={showAllEvidence}
+            onToggleShowAllEvidence={() => setShowAllEvidence((prev) => !prev)}
+            scrollRef={(el) => {
+              evidenceScrollElRef.current = el;
+            }}
+            cardRefs={evidenceCardRefs}
+            onScroll={(scrollTop) =>
+              patchCouncilScopeMemory(effectiveScopeKey, { evidenceScrollTop: scrollTop })
+            }
+            onFocusPassage={(seat) => recordPassage(seat, selectedRow?.topicKey ?? null)}
             onTogglePick={togglePick}
             onInspectSeat={onInspectSeat}
           />
@@ -921,12 +1575,20 @@ export function CouncilVerdictMatrix({
           picks={picks}
           seats={matrix.seats}
           threadTitle={threadTitle}
-          isAutoPicked={userPickIds === null}
+          paneNumber={paneNumber}
+          sourceLabel={effectiveSourceLabel}
+          existingDraftText={existingDraftText}
+          isAutoPicked={!reconciliation.picksTouched}
           digest={digest}
+          remediationDirective={remediationDirective}
+          pendingHandoff={activePendingHandoff}
+          onRequestHandoff={(kind) =>
+            setPendingHandoff({ kind, threadId, scopeKey: effectiveScopeKey })
+          }
+          onConfirmHandoff={handleConfirmHandoff}
+          onCancelHandoff={() => setPendingHandoff(null)}
           onRemove={togglePick}
           onClear={clearPicks}
-          onSpawnWave={() => onInsertDigest(buildRemediationWaveDirective(picks, threadTitle))}
-          onInsertDigest={() => onInsertDigest(digest)}
         />
       </div>
     </section>
