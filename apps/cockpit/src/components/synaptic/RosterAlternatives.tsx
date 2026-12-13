@@ -406,8 +406,8 @@ export function RosterAlternatives({
 
   const currentRoster = useMemo(() => rosterFromDraft(draft), [draft]);
   const currentPlan = useMemo(
-    () => planRoster(currentRoster, providers, t),
-    [currentRoster, providers, t],
+    () => planRoster(currentRoster, providers, t, modelRefreshErrors),
+    [currentRoster, providers, t, modelRefreshErrors],
   );
   const slotIndex = draft.seats.findIndex((entry) => entry.id === slotId);
   const seat = slotIndex === -1 ? null : draft.seats[slotIndex]!;
@@ -575,8 +575,10 @@ export function RosterAlternatives({
 
   const proposedPlan = useMemo(
     () =>
-      proposedDraft === null ? null : planRoster(rosterFromDraft(proposedDraft), providers, t),
-    [proposedDraft, providers, t],
+      proposedDraft === null
+        ? null
+        : planRoster(rosterFromDraft(proposedDraft), providers, t, modelRefreshErrors),
+    [proposedDraft, providers, t, modelRefreshErrors],
   );
 
   const seatDeltas = useMemo(

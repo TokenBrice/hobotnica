@@ -457,19 +457,25 @@ function DiagnosticsJump({ instanceId }: { readonly instanceId: string }) {
 }
 
 function ProviderRoutes({
+  entry,
   source,
   quota,
   onOpenTab,
 }: {
   readonly source: GridSource;
   readonly quota: QuotaReadout | null;
+  readonly entry: MeshEntry | null;
   readonly onOpenTab: OpenSettingsTab;
 }) {
   const t = useT("grid");
   if (source.kind !== "instance" && source.kind !== "missing") return null;
   const instanceId = source.kind === "instance" ? source.instanceId : null;
   const section =
-    source.provider?.driver !== "deepseek" && (quota?.exhausted || quota?.tightest?.isWarning)
+    entry?.health === "ok" &&
+    !entry.refreshError &&
+    !quota?.lastProbeFailed &&
+    source.provider?.driver !== "deepseek" &&
+    (quota?.exhausted || quota?.tightest?.isWarning)
       ? "limits"
       : "connections";
   return (
@@ -752,7 +758,7 @@ function QuotaReadoutBlock({
 }: {
   readonly source: GridSource;
   readonly now: number;
-  readonly applicableModels?: ReadonlyArray<string>;
+  readonly applicableModels?: ReadonlyArray<string | undefined>;
 }) {
   const t = useT("grid");
   const connectionState = useCockpitStore((state) => state.connectionState);
@@ -764,9 +770,13 @@ function QuotaReadoutBlock({
   const age = formatAge(checkedAt, now);
   const probeFailed = Boolean(account?.lastProbeFailed || quota.lastProbeFailed);
   const freshness = quotaFreshness(checkedAt, connectionState, probeFailed, now);
-  const stale = connectionState !== "connected";
+  const stale =
+    connectionState !== "connected" || freshness === "aged" || freshness === "probe-failed";
   const applicableIds = new Set(quota.dialWindows.map((window) => window.id));
   const multipleFamilies = !cash && quota.windows.length > quota.dialWindows.length;
+  const limitingModels = applicableModels
+    .filter((model) => readQuota(source.provider, model).family === quota.family)
+    .map((model) => model ?? t("Provider default"));
   const unmatchedModel =
     !cash &&
     applicableModels.length > 0 &&
@@ -782,14 +792,16 @@ function QuotaReadoutBlock({
       {!cash && quota.family !== null ? (
         <div className="syn-grid-family-line" data-quota-family={quota.family}>
           <span>{t("Model family · {family}", { family: quota.family })}</span>
-          {applicableModels.length > 0 ? (
-            <span className="syn-grid-minor">{applicableModels.join(", ")}</span>
+          {limitingModels.length > 0 ? (
+            <span className="syn-grid-minor">{limitingModels.join(", ")}</span>
           ) : null}
         </div>
       ) : null}
       {unmatchedModel ? (
         <p className="syn-grid-fine" data-quota-unmatched-model="">
-          {t("No allowance window matches model {model}.", { model: applicableModels[0]! })}
+          {t("No allowance window matches model {model}.", {
+            model: applicableModels[0] ?? t("Provider default"),
+          })}
         </p>
       ) : null}
       {account ? (
@@ -854,7 +866,7 @@ function QuotaReadoutBlock({
           data-quota-freshness={stale ? "stale" : "live"}
           data-probe-failed={probeFailed ? "" : undefined}
         >
-          {stale
+          {connectionState !== "connected"
             ? t("Last known value · connection {state}", {
                 state: t(CONNECTION_META[connectionState].label).toLowerCase(),
               })
@@ -862,7 +874,7 @@ function QuotaReadoutBlock({
                 age: age ?? t("at an unknown time"),
                 source: dashboard ? "Caelestia" : t("provider report"),
               })}
-          {stale && dashboard ? " · Caelestia" : ""}
+          {connectionState !== "connected" && dashboard ? " · Caelestia" : ""}
           {probeFailed ? ` · ${t("latest refresh failed")}` : ""}
         </span>
       ) : null}
@@ -910,7 +922,7 @@ function SourceInspector({
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly workload: GridWorkload;
   readonly now: number;
-  readonly applicableModels: ReadonlyArray<string>;
+  readonly applicableModels: ReadonlyArray<string | undefined>;
   readonly onOpenBeside: ((threadId: string) => void) | undefined;
   readonly onSelectConsumer: (threadId: string) => void;
   readonly onOpenTab: OpenSettingsTab;
@@ -962,7 +974,8 @@ function SourceInspector({
         <>
           <div className="flex flex-wrap gap-1.5">
             <Pill tone={HEALTH_PILL[entry.health].tone}>{t(HEALTH_PILL[entry.health].label)}</Pill>
-            {quota?.exhausted || (cash && (entry.provider.dashboardBalance?.balance ?? 1) <= 0) ? (
+            {entry.health === "ok" &&
+            (quota?.exhausted || (cash && (entry.provider.dashboardBalance?.balance ?? 1) <= 0)) ? (
               <Pill tone="warn">{t("Allowance exhausted")}</Pill>
             ) : null}
             {freshness === "disconnected" || freshness === "aged" ? (
@@ -1013,6 +1026,7 @@ function SourceInspector({
         </p>
       )}
       <NextStepNote step={nextStep} />
+      <ProviderRoutes entry={entry} source={source} quota={quota} onOpenTab={onOpenTab} />
       <div className="syn-grid-k">{t("Affected threads")}</div>
       {affected.length === 0 ? (
         <p className="syn-grid-fine">{t("No live work on this provider.")}</p>
@@ -1046,7 +1060,6 @@ function SourceInspector({
           })}
         </ul>
       )}
-      <ProviderRoutes source={source} quota={quota} onOpenTab={onOpenTab} />
     </section>
   );
 }
@@ -1398,7 +1411,7 @@ function SlotInspector({
         <ArrowUpRight size={14} aria-hidden="true" />
         {t("Compare alternatives")}
       </button>
-      <ProviderRoutes source={source} quota={quota} onOpenTab={onOpenTab} />
+      <ProviderRoutes entry={entry} source={source} quota={quota} onOpenTab={onOpenTab} />
     </section>
   );
 }
@@ -1419,7 +1432,7 @@ function PlanSourceInspector({
   readonly plan: RosterPlan;
   readonly workload: GridWorkload;
   readonly now: number;
-  readonly applicableModels: ReadonlyArray<string>;
+  readonly applicableModels: ReadonlyArray<string | undefined>;
   readonly onOpenTab: OpenSettingsTab;
 }) {
   const t = useT("grid");
@@ -1465,8 +1478,12 @@ function PlanSourceInspector({
         <>
           <div className="flex flex-wrap gap-1.5">
             <Pill tone={HEALTH_PILL[entry.health].tone}>{t(HEALTH_PILL[entry.health].label)}</Pill>
-            {quota?.exhausted || (cash && (entry.provider.dashboardBalance?.balance ?? 1) <= 0) ? (
+            {entry.health === "ok" &&
+            (quota?.exhausted || (cash && (entry.provider.dashboardBalance?.balance ?? 1) <= 0)) ? (
               <Pill tone="warn">{t("Allowance exhausted")}</Pill>
+            ) : null}
+            {freshness === "disconnected" || freshness === "aged" ? (
+              <Pill tone="warn">{t("Stale reading")}</Pill>
             ) : null}
             {entry.refreshError !== null || quota?.state === "refresh-failed" || probeFailed ? (
               <Pill tone="fail">{t("Refresh failed")}</Pill>
@@ -1481,6 +1498,11 @@ function PlanSourceInspector({
                   count: sameDriverCount,
                 },
               )}
+            </p>
+          ) : null}
+          {(entry.provider.unavailableReason ?? entry.provider.message) ? (
+            <p className="syn-grid-fine">
+              {entry.provider.unavailableReason ?? entry.provider.message}
             </p>
           ) : null}
           <QuotaReadoutBlock source={source} now={now} applicableModels={applicableModels} />
@@ -1523,7 +1545,7 @@ function PlanSourceInspector({
           ))}
         </ul>
       )}
-      <ProviderRoutes source={source} quota={quota} onOpenTab={onOpenTab} />
+      <ProviderRoutes entry={entry} source={source} quota={quota} onOpenTab={onOpenTab} />
     </section>
   );
 }
@@ -1626,12 +1648,12 @@ export function NeuralGridView({
   const { saved: savedRoster, draft: draftRoster } = previewRosters(workbench);
   const shownRoster = draftRoster ?? savedRoster;
   const plan = useMemo(
-    () => (shownRoster === null ? null : planRoster(shownRoster, providers, t)),
-    [shownRoster, providers, t],
+    () => (shownRoster === null ? null : planRoster(shownRoster, providers, t, modelRefreshErrors)),
+    [shownRoster, providers, t, modelRefreshErrors],
   );
   const savedPlan = useMemo(
-    () => (savedRoster === null ? null : planRoster(savedRoster, providers, t)),
-    [savedRoster, providers, t],
+    () => (savedRoster === null ? null : planRoster(savedRoster, providers, t, modelRefreshErrors)),
+    [savedRoster, providers, t, modelRefreshErrors],
   );
   const changes =
     plan !== null && savedPlan !== null && draftRoster !== null ? diffPlans(savedPlan, plan) : [];
@@ -1803,12 +1825,15 @@ export function NeuralGridView({
   const linkedRows = mode === "live" ? linkedAfter(rowSources) : new Set<string>();
   const linkedStandby = mode === "live" ? linkedAfter(standbySources) : new Set<string>();
 
-  const modelsForSource = (sourceKey: string, instanceId: string | null): ReadonlyArray<string> => {
+  const modelsForSource = (
+    sourceKey: string,
+    instanceId: string | null,
+  ): ReadonlyArray<string | undefined> => {
     if (mode === "preview" && plan !== null) {
-      const models: string[] = [];
+      const models: (string | undefined)[] = [];
       for (const slot of plan.slots) {
         const model = slot.seat.target?.model;
-        if (slot.source.key === sourceKey && model !== undefined && !models.includes(model)) {
+        if (slot.source.key === sourceKey && !models.includes(model)) {
           models.push(model);
         }
       }
@@ -1824,36 +1849,18 @@ export function NeuralGridView({
     return [];
   };
 
-  // One shared clock for the inspected provider and active rows keeps timers bounded to at most one.
-  const inspectedProvider: WireProviderStatus | null = (() => {
-    if (mode === "live" && live?.kind === "source") {
-      return sourceByKey.get(live.key)?.provider ?? null;
-    }
-    if (mode === "preview" && plan !== null && planned !== null) {
-      if (planned.kind === "source") return sourceByKey.get(planned.key)?.provider ?? null;
-      if (planned.kind === "slot") {
-        const slot = plan.slots[slotIndex.get(planned.id)!];
-        return slot === undefined ? null : (sourceByKey.get(slot.source.key)?.provider ?? null);
-      }
-    }
-    return null;
-  })();
-  const clockProviders: ReadonlyArray<WireProviderStatus> = [
-    ...(inspectedProvider !== null ? [inspectedProvider] : []),
-    ...rowSources
-      .map((source) => source.provider)
-      .filter(
-        (provider): provider is WireProviderStatus =>
-          provider !== null && provider !== inspectedProvider,
-      ),
-  ];
+  // Standby tiles can have the newest sample or the next reset.
   let clockCheckedAt: string | null = null;
   let clockCountdown = false;
-  for (const provider of clockProviders) {
+  for (const provider of providers) {
     const cash = provider.driver === "deepseek";
     const quota = readQuota(provider);
     const checked = cash ? (provider.dashboardBalance?.checkedAt ?? null) : quota.checkedAt;
-    if (clockCheckedAt === null && checked !== null) clockCheckedAt = checked;
+    if (
+      checked !== null &&
+      (clockCheckedAt === null || Date.parse(checked) > Date.parse(clockCheckedAt))
+    )
+      clockCheckedAt = checked;
     if (!cash && quota.windows.some((window) => window.resetsAt !== null)) clockCountdown = true;
   }
   const now = useQuotaClock(clockCheckedAt, clockCountdown);
@@ -1871,14 +1878,14 @@ export function NeuralGridView({
     const applicableModels = modelsForSource(source.key, source.instanceId);
     const quota = entry !== null ? selectApplicableQuota(entry.provider, applicableModels) : null;
     const cash = entry?.provider.driver === "deepseek";
-    const account = entry?.provider.dashboardBalance;
+    const account = entry?.health === "ok" ? entry.provider.dashboardBalance : undefined;
     const checkedAt = cash ? (account?.checkedAt ?? null) : (quota?.checkedAt ?? null);
     const probeFailed = Boolean(account?.lastProbeFailed || quota?.lastProbeFailed);
     const freshness =
       entry !== null ? quotaFreshness(checkedAt, connectionState, probeFailed, now) : "unknown";
-    const exhausted = cash
-      ? account !== undefined && account.balance <= 0
-      : Boolean(quota?.exhausted);
+    const exhausted =
+      entry?.health === "ok" &&
+      (cash ? account !== undefined && account.balance <= 0 : Boolean(quota?.exhausted));
     const stale =
       freshness === "disconnected" || freshness === "probe-failed" || freshness === "aged";
     const loadText =
@@ -1894,7 +1901,7 @@ export function NeuralGridView({
         .filter((part) => part !== null)
         .join(" · ") || t("Idle");
     const secondaryCaption =
-      entry !== null && !cash && quota !== null
+      entry?.health === "ok" && !cash && quota !== null
         ? secondaryWindowCaption(entry.provider, quota, t)
         : null;
     const exhaustedReset =
@@ -1905,7 +1912,7 @@ export function NeuralGridView({
       entry !== null
         ? [
             entry.health === "ok" ? null : t(HEALTH_PILL[entry.health].label),
-            quotaCaption(entry.provider, t, quota),
+            entry.health === "ok" ? quotaCaption(entry.provider, t, quota) : null,
             secondaryCaption,
           ]
             .filter((part) => part !== null)
@@ -1917,7 +1924,9 @@ export function NeuralGridView({
       entry !== null
         ? entry.health === "ok"
           ? quotaCaption(entry.provider, t, quota)
-          : `${t(HEALTH_PILL[entry.health].label)} · ${quotaCaption(entry.provider, t, quota)}`
+          : entry.health === "auth"
+            ? `${t(HEALTH_PILL[entry.health].label)} · ${t("Not authenticated")}`
+            : t(HEALTH_PILL[entry.health].label)
         : source.kind === "missing"
           ? t("Not configured")
           : source.kind === "inherited"
@@ -2015,7 +2024,7 @@ export function NeuralGridView({
                 )}
               </span>
             </span>
-            {entry !== null && cash ? (
+            {entry?.health === "ok" && cash ? (
               <RowBalanceReadout account={account} freshness={freshness} />
             ) : entry !== null &&
               entry.health === "ok" &&
@@ -2046,7 +2055,11 @@ export function NeuralGridView({
                     {t("Refresh failed")}
                   </span>
                 ) : null}
-                <span className="truncate">{statusText}</span>
+                <span className="truncate">
+                  {entry !== null && entry.health !== "ok"
+                    ? (entry.provider.unavailableReason ?? entry.provider.message)
+                    : statusText}
+                </span>
               </span>
             )}
           </span>
@@ -2075,7 +2088,7 @@ export function NeuralGridView({
         onSelect={() => select({ kind: "source", key: source.key })}
         data={rowData}
       >
-        {cash ? (
+        {cash && entry?.health === "ok" ? (
           <BalanceMark available={!!account} />
         ) : entry !== null ? (
           <QuotaDial entry={entry} />
@@ -2355,7 +2368,11 @@ export function NeuralGridView({
   const shownWarnings = dedupeWarnings(plan?.warnings ?? []);
   const checks = shownWarnings.filter((warning) => warning.level === "check");
   const notes = shownWarnings.filter((warning) => warning.level === "note");
+  const blockedPlan = checks.some(
+    (w) => w.kind !== "shared-checkout" && w.kind !== "low-quota" && w.kind !== "refresh-failed",
+  );
   const uncertainPlan =
+    checks.length > 0 ||
     notes.length > 0 ||
     connectionState !== "connected" ||
     plan?.slots.some((slot) => {
@@ -2374,6 +2391,7 @@ export function NeuralGridView({
     });
   const connectedCount = entries.filter((entry) => entry.health === "ok").length;
   const exhaustedCount = entries.filter((entry) => {
+    if (entry.health !== "ok") return false;
     if (entry.provider.driver === "deepseek") {
       return (
         entry.provider.dashboardBalance !== undefined &&
@@ -2580,6 +2598,7 @@ export function NeuralGridView({
         >
           {mode === "preview" ? (
             <RosterArchitectPanel
+              onCompareSlot={compareSlot}
               workbench={workbench}
               onOpenTab={openTab}
               onStartDraft={onStartDraft}
@@ -2670,11 +2689,11 @@ export function NeuralGridView({
                       <span
                         className="syn-grid-posture-item"
                         data-grid-roster-status={
-                          checks.length > 0 ? "blocked" : uncertainPlan ? "unknown" : "ready"
+                          blockedPlan ? "blocked" : uncertainPlan ? "unknown" : "ready"
                         }
                         data-tone={checks.length > 0 || uncertainPlan ? "warn" : "ok"}
                       >
-                        {checks.length > 0
+                        {blockedPlan
                           ? t("Cannot run as planned")
                           : uncertainPlan
                             ? t("Check capacity")

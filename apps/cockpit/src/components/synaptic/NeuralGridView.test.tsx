@@ -187,6 +187,154 @@ describe("NeuralGridView", () => {
     }
   });
 
+  it("prioritizes account health over cached readings and routes repair to Connections", () => {
+    const cache = {
+      checkedAt: T0,
+      windows: [
+        { id: "5h", kind: "session" as const, label: "5h", usedPercent: 100 },
+        { id: "7d", kind: "weekly" as const, label: "Weekly", usedPercent: 42 },
+      ],
+    };
+    const providers = [
+      makeProvider({ usageLimits: cache, auth: { status: "unauthenticated" } }),
+      makeProvider({
+        instanceId: "broken",
+        availability: "unavailable",
+        unavailableReason: "CLI missing",
+        usageLimits: cache,
+      }),
+    ];
+    seedStore(makeSettings());
+    useCockpitStore.setState({ providers });
+    render();
+    try {
+      for (const [id, ring] of [
+        ["codex", "auth"],
+        ["broken", "off"],
+      ] as const) {
+        const tile = port(id);
+        expect(tile.querySelector("[data-quota-ring]")?.getAttribute("data-quota-ring")).toBe(ring);
+        expect(tile.textContent).not.toContain("%");
+        expect(tile.querySelector("[data-quota-secondary]")).toBeNull();
+        expect(tile.hasAttribute("data-quota-exhausted")).toBe(false);
+        click(tile);
+        click(inspector().querySelector("[data-open-provider-settings]"));
+        expect(getActiveProviderSettingsTarget()).toMatchObject({
+          instanceId: id,
+          section: "connections",
+        });
+        act(() => {
+          useCockpitStore.setState({ settingsModalOpen: false });
+        });
+      }
+    } finally {
+      clearProviderSettingsTarget();
+    }
+  });
+
+  it("includes the provider default in a mixed Antigravity plan and names only the limiting family", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0_MS);
+    try {
+      const id = "antigravity";
+      const ag = makeProvider({
+        driver: id,
+        instanceId: id,
+        models: [],
+        dashboardUsageLimits: {
+          checkedAt: T0,
+          windows: [
+            {
+              id: "gemini-weekly",
+              label: "Gemini weekly",
+              kind: "weekly",
+              usedPercent: 100,
+              windowDurationMins: 10080,
+            },
+            {
+              id: "third-party-weekly",
+              label: "Claude/GPT weekly",
+              kind: "weekly",
+              usedPercent: 50,
+              windowDurationMins: 10080,
+            },
+          ],
+        },
+      });
+      seedStore(
+        makeSettings({
+          teamRosters: [
+            {
+              ...REVIEW_COUNCIL,
+              seats: [
+                { id: "explicit", target: { providerInstanceId: id, model: "claude-opus" } },
+                { id: "provider-default", target: { providerInstanceId: id } },
+              ],
+            },
+          ],
+        }),
+      );
+      useCockpitStore.setState({ providers: [ag], connectionState: "connected" });
+      render();
+      preview();
+      expect(port(id).dataset.modelFamily).toBe("Gemini");
+      expect(port(id).hasAttribute("data-quota-exhausted")).toBe(true);
+      expect(inspector().querySelector("[data-quota-family]")?.textContent).not.toContain(
+        "claude-opus",
+      );
+      expect(inspector().querySelector("[data-quota-family]")?.textContent).toContain(
+        "Provider default",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("distinguishes roster cautions from blockers and keeps probe and model warnings for each account", () => {
+    const providers = ["left", "right"].map((instanceId) =>
+      makeProvider({
+        instanceId,
+        displayName: "Codex",
+        usageLimits: {
+          checkedAt: T0,
+          lastProbeFailed: true,
+          windows: [{ id: "7d", label: "Weekly", kind: "weekly", usedPercent: 8 }],
+        },
+      }),
+    );
+    seedStore(
+      makeSettings({
+        teamRosters: [
+          {
+            ...REVIEW_COUNCIL,
+            seats: providers.map((p) => ({
+              id: p.instanceId,
+              isolation: "shared" as const,
+              target: { providerInstanceId: p.instanceId },
+            })),
+          },
+        ],
+      }),
+    );
+    useCockpitStore.setState({
+      providers,
+      connectionState: "connected",
+      modelRefreshErrors: { left: "Refresh interrupted" },
+    });
+    render();
+    preview();
+    expect(container.querySelector("[data-grid-roster-status]")?.textContent).toBe(
+      "Check capacity",
+    );
+    const warnings = container.querySelector("[data-plan-warnings]")!;
+    expect(warnings.querySelectorAll('[data-warning="refresh-failed"]')).toHaveLength(3);
+    for (const provider of providers)
+      expect(
+        warnings.querySelector('[data-show-diagnostics="' + provider.instanceId + '"]'),
+      ).not.toBeNull();
+    expect(warnings.textContent).toContain("model refresh failed");
+  });
+
   it("lists provider sources vertically with dual-track dials, failover markers and diagnostics", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(T0_MS);

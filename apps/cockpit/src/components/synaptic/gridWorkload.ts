@@ -533,7 +533,7 @@ export function readQuota(provider: WireProviderStatus | null, model?: string): 
  */
 export function selectApplicableQuota(
   provider: WireProviderStatus | null,
-  models: ReadonlyArray<string>,
+  models: ReadonlyArray<string | undefined>,
 ): QuotaReadout {
   if (models.length === 0) return readQuota(provider);
   let chosen = readQuota(provider, models[0]);
@@ -684,6 +684,7 @@ export function planRoster(
   roster: WireTeamRoster,
   providers: ReadonlyArray<WireProviderStatus>,
   t: Translator = getT("grid"),
+  modelRefreshErrors: Readonly<Record<string, string>> = {},
 ): RosterPlan {
   const total = roster.seats.reduce((sum, seat) => sum + Math.max(0, seat.count ?? 1), 0);
   const maxParallel =
@@ -793,7 +794,7 @@ export function planRoster(
       } else if (provider.auth.status === "unauthenticated") {
         warn("unauthenticated", t("{provider} is not authenticated", { provider: name }));
       } else {
-        if (provider.modelRefreshError) {
+        if (modelRefreshErrors[provider.instanceId] || provider.modelRefreshError) {
           warn("refresh-failed", t("{provider} model refresh failed", { provider: name }));
         }
         if (provider.driver === "deepseek") {
@@ -815,6 +816,13 @@ export function planRoster(
           }
         } else {
           const quota = readQuota(provider, model);
+          if (quota.lastProbeFailed) {
+            warn(
+              "refresh-failed",
+              t("{provider} quota refresh failed", { provider: name }),
+              "note",
+            );
+          }
           if (quota.exhausted && quota.tightest !== null) {
             warn(
               "quota-exhausted",
@@ -832,7 +840,7 @@ export function planRoster(
                 window: formatQuotaWindowLabel(quota.tightest.label, t),
               }),
             );
-          } else if (quota.state === "refresh-failed") {
+          } else if (quota.state === "refresh-failed" && !quota.lastProbeFailed) {
             warn("refresh-failed", t("{provider} quota refresh failed", { provider: name }));
           } else if (quota.tightest === null) {
             warn(
@@ -867,7 +875,7 @@ export function planRoster(
 export function dedupeWarnings(warnings: ReadonlyArray<PlanWarning>): ReadonlyArray<PlanWarning> {
   const seen = new Set<string>();
   return warnings.filter((warning) => {
-    const key = `${warning.level}\u0000${warning.kind}\u0000${warning.message}`;
+    const key = JSON.stringify([warning.sourceKey, warning.level, warning.kind, warning.message]);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

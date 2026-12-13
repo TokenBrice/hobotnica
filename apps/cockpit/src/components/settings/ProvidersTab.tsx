@@ -361,7 +361,7 @@ export function ProvidersTab({
   const resolveTargetCardKey = (instanceId: string): string | null => {
     const exactRow =
       allRows.find((row) => row.provider?.instanceId === instanceId) ??
-      allRows.find((row) => row.cardKey === instanceId) ??
+      allRows.find((row) => row.provider === null && row.cardKey === instanceId) ??
       allRows.find(
         (row) =>
           row.provider === null &&

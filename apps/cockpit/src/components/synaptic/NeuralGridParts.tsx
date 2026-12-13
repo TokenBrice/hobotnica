@@ -160,7 +160,9 @@ export function isFailoverLinked(
 
 export function QuotaDial({ entry }: { readonly entry: MeshEntry }) {
   const t = useT("grid");
-  const { quota, primary, secondary, health } = entry;
+  const { health } = entry;
+  const { quota, primary, secondary } =
+    health === "ok" ? entry : { quota: null, primary: null, secondary: null };
   const state =
     quota !== null ? "quota" : health === "ok" ? "ready" : health === "auth" ? "auth" : "off";
   const dialTone: HudMeterTone =
@@ -182,7 +184,9 @@ export function QuotaDial({ entry }: { readonly entry: MeshEntry }) {
           percent: Math.round(quota.remainingPercent),
           window: formatQuotaWindowLabel(quota.label, t),
         })
-      : t("{status}, no quota window reported", { status: t(HEALTH_PILL[health].label) });
+      : health !== "ok"
+        ? t(HEALTH_PILL[health].label)
+        : t("{status}, no quota window reported", { status: t(HEALTH_PILL[health].label) });
   const primaryShort = primary !== null ? formatQuotaWindowLabel(primary.shortLabel, t) : null;
   const secondaryShort =
     secondary !== null ? formatQuotaWindowLabel(secondary.shortLabel, t) : null;

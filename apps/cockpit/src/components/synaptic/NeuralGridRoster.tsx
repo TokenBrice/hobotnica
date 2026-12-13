@@ -679,6 +679,7 @@ export function RosterArchitectPanel({
     applyAlternativeDraft,
   } = workbench;
   const reportedProviders = useCockpitStore((state) => state.providers);
+  const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
   const providers = useQuotaProviders(reportedProviders);
   const keepEditingRef = useRef<HTMLButtonElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
@@ -700,10 +701,10 @@ export function RosterArchitectPanel({
 
   const defaultCompareSlotId = useMemo(() => {
     if (compareDraft === null || compareDraft.seats.length === 0) return null;
-    const plan = planRoster(rosterFromDraft(compareDraft), providers, t);
+    const plan = planRoster(rosterFromDraft(compareDraft), providers, t, modelRefreshErrors);
     const warned = plan.warnings.find((warning) => warning.level === "check");
     return warned?.slotId ?? compareDraft.seats[0]?.id ?? null;
-  }, [compareDraft, providers, t]);
+  }, [compareDraft, providers, t, modelRefreshErrors]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- prevents focus falling to body when the trigger that opened Compare unmounted
   useEffect(() => {
