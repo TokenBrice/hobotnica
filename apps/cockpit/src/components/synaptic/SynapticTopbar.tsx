@@ -97,7 +97,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
     if (fusedStream) return "";
     switch (activeLens) {
       case "constellation":
-        return t("CONSTELLATION // {projects} REPOS · {seats} ACTIVE SEATS", {
+        return t("CONSTELLATION // PROJECTS {projects} · ACTIVE SEATS {seats}", {
           projects: repoCount,
           seats: activeSeats,
         });

@@ -714,7 +714,7 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     await renderApp();
 
     const topbar = container.querySelector('[data-slot="synaptic-topbar"]');
-    expect(topbar?.textContent).toContain("CONSTELLATION // 1 REPOS · 2 ACTIVE SEATS");
+    expect(topbar?.textContent).toContain("CONSTELLATION // PROJECTS 1 · ACTIVE SEATS 2");
     expect(topbar?.querySelector('[data-slot="synaptic-quota-chips"]')).toBeNull();
     expect(topbar?.querySelector("[data-quota-chip]")).toBeNull();
     expect(topbar?.textContent).not.toContain("36%");

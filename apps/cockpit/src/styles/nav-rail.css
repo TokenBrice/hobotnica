@@ -18,10 +18,174 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
+[data-thread-library] {
+  --nav-etch: color-mix(in oklab, var(--syn-cyan) 17%, var(--hairline-subtle));
+  background-image: linear-gradient(
+    167deg,
+    color-mix(in oklab, var(--accent-brand) 10%, transparent),
+    transparent 176px
+  );
+}
+
+.nav-library-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 6px 8px 6px 13px;
+  color: var(--syn-cyan);
+  font: 600 12px/1.35 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.105em;
+}
+
+.nav-library-name {
+  color: var(--ink-primary);
+}
+.nav-library-count {
+  border-inline-start: 1px solid var(--nav-etch);
+  padding-inline-start: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.nav-library-head > button {
+  flex-shrink: 0;
+  margin-inline-start: auto;
+}
+
+.nav-library-traces {
+  width: 0;
+  min-width: 0;
+  height: 24px;
+  flex: 1;
+  mask-image: linear-gradient(90deg, transparent, #000 22%, #000 90%, transparent);
+  filter: drop-shadow(
+    0 0 calc(4px * var(--hud-glow-scale, 1)) color-mix(in oklab, var(--syn-cyan) 45%, transparent)
+  );
+}
+
+.nav-library-tools {
+  position: relative;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--nav-etch);
+}
+.nav-library-tools::after {
+  content: "";
+  position: absolute;
+  bottom: -1px;
+  left: 12px;
+  width: 52px;
+  height: 2px;
+  background: repeating-linear-gradient(115deg, var(--syn-cyan) 0 4px, transparent 4px 6px);
+  pointer-events: none;
+}
+
+.nav-library-search {
+  height: 33px;
+  border: 1px solid var(--hairline-strong);
+  background-color: var(--surface-code);
+  border-radius: 2px;
+  box-shadow: inset 2px 0 var(--nav-etch);
+}
+.nav-library-search > svg {
+  color: var(--syn-cyan);
+}
+.nav-library-search:focus-within {
+  border-color: var(--syn-cyan);
+  box-shadow:
+    inset 2px 0 var(--syn-cyan),
+    0 0 calc(8px * var(--hud-glow-scale)) var(--syn-cyan-surface);
+}
+.nav-library-search kbd {
+  color: var(--ink-secondary);
+  font: 500 10.5px/1.3 var(--font-mono);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.nav-library-search:focus-within kbd {
+  display: none;
+}
+.nav-library-tools > button:last-child {
+  border-radius: 2px;
+  background: var(--syn-brand-surface);
+  border-color: var(--syn-brand-border);
+  color: color-mix(in oklab, var(--accent-brand) 56%, var(--ink-primary));
+}
+.nav-library-tools > button:last-child:hover {
+  color: var(--ink-primary);
+  border-color: var(--accent-brand);
+}
+.nav-library-archive {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  font: 500 11.5px/1.3 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+.nav-library-archive svg {
+  color: var(--accent-brand);
+}
+
+.nav-thread[data-nav-pane] {
+  --nav-pane: var(--syn-cyan);
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--nav-pane) 16%, transparent);
+  background-image: linear-gradient(
+    106deg,
+    color-mix(in oklab, var(--nav-pane) 9%, transparent),
+    transparent 64%
+  );
+}
+.nav-thread[data-nav-pane="2"] {
+  --nav-pane: color-mix(in oklab, var(--accent-brand) 70%, var(--ink-primary));
+}
+.nav-thread[data-nav-pane="3"] {
+  --nav-pane: color-mix(in oklab, var(--provider-deepseek) 78%, var(--ink-primary));
+}
+.nav-thread[data-nav-pane] .nav-thread-project {
+  color: var(--nav-pane);
+}
+
+.nav-thread-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-height: 16px;
+  gap: 2px 7px;
+}
+.nav-thread-meta [data-thread-branch] {
+  flex: 1 1 42px;
+}
+.nav-thread-providers {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.nav-thread[data-thread-card] [data-thread-title] {
+  font-size: 13px;
+  line-height: 1.38;
+}
+
+[data-thread-section="active"] > .nav-thread {
+  margin-block: 4px;
+}
+[data-thread-section="active"] > .nav-thread:not([data-nav-pane], [data-selected]) {
+  box-shadow: inset 0 -1px color-mix(in oklab, var(--hairline-subtle) 58%, transparent);
+}
+[data-hud="stealth"] :is([data-thread-library], .nav-thread[data-nav-pane]),
+[data-hud="stealth"] .nav-library-traces {
+  background-image: none;
+  filter: none;
+}
+[data-hud="stealth"] .nav-library-traces {
+  visibility: hidden;
+}
+
 /* Bracketed mono status tags: [WORKING], [APPROVAL · 2]. The brackets stay out of textContent. */
 .hud-rail-tag {
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 10.5px;
   line-height: 14px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -171,7 +335,7 @@
   line-height: 16px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--syn-cyan);
+  color: var(--nav-pane, var(--syn-cyan));
 }
 
 .nav-pane-map {
@@ -181,18 +345,18 @@
   gap: 1px;
   height: 10px;
   padding: 1px;
-  border: 1px solid color-mix(in oklab, var(--syn-cyan) 46%, transparent);
+  border: 1px solid color-mix(in oklab, var(--nav-pane, var(--syn-cyan)) 46%, transparent);
   border-radius: 2px;
 }
 
 .nav-pane-map > span {
-  background-color: color-mix(in oklab, var(--syn-cyan) 14%, transparent);
+  background-color: color-mix(in oklab, var(--nav-pane, var(--syn-cyan)) 14%, transparent);
 }
 
 .nav-pane-map > span[data-lit] {
-  background-color: var(--syn-cyan);
+  background-color: var(--nav-pane, var(--syn-cyan));
   box-shadow: 0 0 calc(3px * var(--hud-glow-scale))
-    color-mix(in oklab, var(--syn-cyan) 70%, transparent);
+    color-mix(in oklab, var(--nav-pane, var(--syn-cyan)) 70%, transparent);
 }
 
 /* Label/value readouts on the meta line: "PLAN 3/7", "AGENTS 2". */
@@ -251,7 +415,8 @@
   right: 10px;
   bottom: 2px;
   left: 10px;
-  height: 2px;
+  height: 3px;
+  transform: skew(-16deg);
   background-image:
     linear-gradient(
       90deg,

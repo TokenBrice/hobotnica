@@ -142,10 +142,10 @@ describe("SynapticTopbar", () => {
     });
 
     const lens = container.querySelector('[data-slot="synaptic-topbar-lens"]')!;
-    expect(lens.textContent).toBe("CONSTELLATION // 1 REPOS · 0 ACTIVE SEATS");
+    expect(lens.textContent).toBe("CONSTELLATION // PROJECTS 1 · ACTIVE SEATS 0");
     expect(lens.querySelector(".syn-topbar-lens-name")?.textContent).toBe("CONSTELLATION");
     expect(lens.querySelector(".syn-topbar-lens-detail")?.textContent).toBe(
-      "1 REPOS · 0 ACTIVE SEATS",
+      "PROJECTS 1 · ACTIVE SEATS 0",
     );
 
     const needsYou = container.querySelector<HTMLButtonElement>(

@@ -1033,7 +1033,7 @@ const ThreadCard = memo(function ThreadCard({
       </div>
 
       {hasMetaRow ? (
-        <div className="mt-1 flex h-4 items-center gap-2 text-2xs">
+        <div className="nav-thread-meta mt-1 text-2xs">
           {hasGitHobotnicaDraft ? (
             <span
               data-githobotnica-draft-badge="true"
@@ -1084,7 +1084,7 @@ const ThreadCard = memo(function ThreadCard({
           ) : null}
 
           {showProviderIcons ? (
-            <span className="ml-auto flex shrink-0 items-center gap-1">
+            <span className="nav-thread-providers ml-auto flex items-center gap-1">
               {priorProviders.map((prior) => (
                 <ProviderIcon
                   key={prior}
@@ -1130,6 +1130,7 @@ const ThreadCard = memo(function ThreadCard({
   return (
     <div
       data-thread-card={thread.id}
+      data-nav-pane={paneNumber || undefined}
       data-thread-dragging={isDragging ? "true" : undefined}
       data-thread-drop-indicator={dropIndicator ?? undefined}
       data-selected={isSelected ? "true" : undefined}
@@ -2382,6 +2383,7 @@ export const NavRail = memo(function NavRail({
   const railContent = (
     <aside
       aria-label={t("Workspace navigation")}
+      data-thread-library=""
       className={`flex h-full min-h-0 flex-col border-r bg-[var(--surface-rail)] ${
         isOverlay
           ? "relative z-10 w-[264px] max-w-[85vw] border-[var(--hairline-strong)] shadow-[var(--shadow-dialog)]"
@@ -2389,8 +2391,8 @@ export const NavRail = memo(function NavRail({
       }`}
     >
       {compactShellHeader ? (
-        <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 pt-2 pb-1.5">
-          <span className="font-mono text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
+        <div className="nav-library-head">
+          <span className="nav-library-name">
             {paneChoice ? (
               <span role="status" className="text-[var(--syn-cyan)]">
                 {t("Choose pane {current} of {total}", {
@@ -2402,6 +2404,27 @@ export const NavRail = memo(function NavRail({
               t("Threads")
             )}
           </span>
+          {paneChoice ? null : (
+            <>
+              <span className="nav-library-count" title={t("Active threads in this view")}>
+                {String(flatThreads.active.length + remoteActiveSearchRows.length).padStart(2, "0")}
+              </span>
+              <svg
+                className="nav-library-traces"
+                viewBox="0 0 86 24"
+                fill="none"
+                stroke="currentColor"
+                aria-hidden="true"
+              >
+                <path d="M0 7H24L35 18H62L78 2" opacity=".42" />
+                <path d="M4 12H23L32 21H66L81 6" />
+                <path d="M23 3H41L48 10H61L65 6" stroke="var(--accent-brand)" />
+                <path d="M8 4h7m35 10h12m5 6 12-12" strokeWidth="2.5" opacity=".4" />
+                <circle cx="4" cy="12" r="2.5" fill="currentColor" />
+                <circle cx="65" cy="6" r="2.5" fill="var(--accent-brand)" stroke="none" />
+              </svg>
+            </>
+          )}
           {isOverlay && onCloseOverlay ? (
             <button
               type="button"
@@ -2514,8 +2537,8 @@ export const NavRail = memo(function NavRail({
         </div>
       )}
 
-      <div className="flex shrink-0 items-center gap-1 px-2 pb-1.5">
-        <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent bg-[var(--surface-subtle)] px-2 text-xs text-[var(--ink-primary)] transition-colors focus-within:border-[var(--ring-focus)] focus-within:bg-[var(--surface-hover)]">
+      <div className="nav-library-tools flex shrink-0 items-center gap-1 px-2 pb-1.5">
+        <div className="nav-library-search flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent bg-[var(--surface-subtle)] px-2 text-xs text-[var(--ink-primary)] transition-colors focus-within:border-[var(--ring-focus)] focus-within:bg-[var(--surface-hover)]">
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
           <input
             ref={searchInputRef}
@@ -2525,6 +2548,7 @@ export const NavRail = memo(function NavRail({
             onKeyDown={handleSearchKeyDown}
             placeholder={t("Search")}
             aria-label={t("Search threads")}
+            title={t("Search threads") + " (" + SHORTCUT.search + ")"}
             className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
           {query.length > 0 ? (
@@ -2539,7 +2563,9 @@ export const NavRail = memo(function NavRail({
             >
               <X className="h-3 w-3" />
             </button>
-          ) : null}
+          ) : (
+            <kbd aria-hidden="true">{SHORTCUT.search}</kbd>
+          )}
         </div>
 
         <PanelErrorBoundary panelName={t("Project filter")} inline={true}>
@@ -2764,7 +2790,10 @@ export const NavRail = memo(function NavRail({
           }}
           className="flex h-8 w-full cursor-pointer items-center justify-between rounded-[var(--radius-control)] px-2 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
-          <span>{t("Settled")}</span>
+          <span className="nav-library-archive">
+            <Archive size={13} aria-hidden="true" />
+            {t("Settled")}
+          </span>
           <span className="inline-flex items-center gap-1">
             <span className="tabular-nums">{displayedSettledCount}</span>
             <ChevronRight

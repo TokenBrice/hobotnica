@@ -140,6 +140,7 @@ export default {
   "Built-in workspace cannot be removed": "Уграђени радни простор не може бити уклоњен",
   "Remove project (loading settings)": "Уклони пројекат (учитавање подешавања)",
   "Remove project": "Уклони пројекат",
+  "Active threads in this view": "Активне нити у овом приказу",
   "Workspace navigation": "Навигација радног простора",
   "Choose pane {current} of {total}": "Изаберите окно {current} од {total}",
   "Close navigation": "Затвори навигацију",

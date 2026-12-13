@@ -2509,8 +2509,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const branchCard = container.querySelector<HTMLElement>('[data-thread-card="t-branch"]')!;
     expect(bareCard.querySelector("[data-agent-portrait]")).not.toBeNull();
     // Portrait cards with no branch / PR / agents / prior providers collapse to two lines.
-    expect(bareCard.querySelector(".mt-1.h-4")).toBeNull();
-    expect(branchCard.querySelector(".mt-1.h-4")?.textContent).toContain("main");
+    expect(bareCard.querySelector(".nav-thread-meta")).toBeNull();
+    expect(branchCard.querySelector(".nav-thread-meta")?.textContent).toContain("main");
 
     // Unscoped: project labels identify each row.
     expect(bareCard.textContent).toContain("Hobotnica");
