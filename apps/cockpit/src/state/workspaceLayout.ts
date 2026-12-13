@@ -10,7 +10,7 @@ export const HALF_TILE_BREAKPOINT_PX = 992;
 const SIDEBAR_OVERLAY_BREAKPOINT_PX = HALF_TILE_BREAKPOINT_PX + 1;
 /** Below this width an inline nav rail plus the Stage would squeeze the stream, so the Stage overlays. */
 export const SYNAPSE_STAGE_WITH_NAV_MIN_PX = 1200;
-/** Below this width the 44px topbar folds host and secondary quotas into its runtime popover. */
+/** Below this width the 44px topbar folds the host into the runtime popover. */
 export const TOPBAR_COMPACT_BREAKPOINT_PX = 1100;
 
 export function readViewportWidth(): number {

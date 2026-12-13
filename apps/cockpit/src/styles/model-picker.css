@@ -15,7 +15,7 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  width: min(728px, calc(100vw - 24px));
+  width: min(848px, calc(100vw - 24px));
   max-width: none;
   height: auto;
   margin: 0;
@@ -82,8 +82,8 @@
 .mp-body {
   display: grid;
   flex: 0 1 auto;
-  grid-template-columns: 200px minmax(0, 1fr) 232px;
-  height: 404px;
+  grid-template-columns: 214px minmax(0, 1fr) 248px;
+  height: clamp(404px, 42vh, 496px);
   min-height: 0;
 }
 
@@ -289,7 +289,7 @@
 
 .mp-segment {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(max-content, 3fr) minmax(0, 2fr);
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--hairline-strong);

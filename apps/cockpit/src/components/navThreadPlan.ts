@@ -40,7 +40,7 @@ function toReadout(plan: StickyTodoPlan | null): NavPlanReadout | null {
   };
 }
 
-export function readNavPlanReadout(
+function readNavPlanReadout(
   projection: WireOrchestrationV2ThreadProjection,
   dismissedKey: string | null,
 ): NavPlanReadout | null {
@@ -64,7 +64,7 @@ export function readNavPlanReadout(
  * Same plan, dismissal key, and completed/total as SynapticPlanStrip, read from whichever
  * pane session holds the thread. Threads with no mounted projection report nothing.
  */
-export function selectNavPlanReadout(state: PlanSessions, threadId: string): NavPlanReadout | null {
+function selectNavPlanReadout(state: PlanSessions, threadId: string): NavPlanReadout | null {
   const projection = rootSession(state, threadId).projection;
   if (projection === null || projection.thread.id !== threadId) return null;
   return readNavPlanReadout(

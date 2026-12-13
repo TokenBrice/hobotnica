@@ -40,7 +40,7 @@ import {
   setOptionValue,
   type CanonicalProviderKey,
 } from "../state/providerOptions.ts";
-import { placeModelPickerPanel } from "./modelPickerLayout.ts";
+import { modelPickerDigit, placeModelPickerPanel } from "./modelPickerLayout.ts";
 import { ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
 import { QuotaMicroBars } from "./QuotaMicroBars.tsx";
 import "../styles/model-picker.css";
@@ -719,14 +719,12 @@ export function ModelPickerPopover({
     // While open the picker owns every Ctrl+1–9, even past its rows, so pane shortcuts that listen
     // in the bubble phase never fire behind it.
     const handleQuickSelect = (event: KeyboardEvent) => {
-      if (event.isComposing || !event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
-        return;
-      }
-      const digitMatch = /^Digit([1-9])$/u.exec(event.code);
-      if (!digitMatch) return;
+      const digit = modelPickerDigit(event);
+      if (digit === null) return;
       event.preventDefault();
       event.stopPropagation();
-      const targetRow = visibleRows[Number(digitMatch[1]) - 1];
+      if (event.repeat) return;
+      const targetRow = visibleRows[digit - 1];
       if (targetRow) commitModelSelection(targetRow, { close: true });
     };
     globalThis.window?.addEventListener("keydown", handleQuickSelect, true);

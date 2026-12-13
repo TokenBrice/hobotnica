@@ -53,3 +53,17 @@ export function placeModelPickerPanel(
   const tetherX = Math.max(TETHER_INSET_PX, Math.min(width - TETHER_INSET_PX, centre));
   return { top, left, maxHeight, side, tetherX };
 }
+
+export function modelPickerDigit(event: KeyboardEvent): number | null {
+  if (
+    !event.ctrlKey ||
+    event.altKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.isComposing ||
+    event.keyCode === 229
+  )
+    return null;
+  const match = event.code ? /^Digit([1-9])$/u.exec(event.code) : /^([1-9])$/u.exec(event.key);
+  return match ? Number(match[1]) : null;
+}

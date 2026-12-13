@@ -17,7 +17,7 @@ import {
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
 import { NavRail } from "./NavRail.tsx";
-import { readNavPlanReadout, selectNavPlanReadout } from "./navThreadPlan.ts";
+import { selectNavPlanReadoutOrEmpty } from "./navThreadPlan.ts";
 
 const A = "thread-plan-a";
 const B = "thread-plan-b";
@@ -186,16 +186,15 @@ describe("NavRail plan readout", () => {
 
   it("caches readouts by plans and runs and ignores projections for another thread", () => {
     const projection = planProjection(A, steps("completed", "pending"));
-    const first = readNavPlanReadout(projection, null);
-    expect(first).toMatchObject({ completed: 1, total: 2, state: "pending" });
-    expect(readNavPlanReadout({ ...projection, turnItems: [] }, null)).toBe(first);
-
     const state = {
       activeThread: session(projection),
       rootThreadsById: {},
       dismissedCompletedPlanKeyByThreadId: {},
     };
-    expect(selectNavPlanReadout(state, A)).toBe(first);
-    expect(selectNavPlanReadout(state, B)).toBeNull();
+    const first = selectNavPlanReadoutOrEmpty(state, A);
+    expect(first).toMatchObject({ completed: 1, total: 2, state: "pending" });
+    const streamed = { ...state, activeThread: session({ ...projection, turnItems: [] }) };
+    expect(selectNavPlanReadoutOrEmpty(streamed, A)).toBe(first);
+    expect(selectNavPlanReadoutOrEmpty(state, B).total).toBe(0);
   });
 });

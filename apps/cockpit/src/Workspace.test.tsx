@@ -383,49 +383,73 @@ describe("independent conversation workspace", () => {
     expect(store.getState().workspace.focus).toBe(false);
   });
 
+  const pressCtrl = async (key: string, code: string, extra: KeyboardEventInit = {}) => {
+    const e = new KeyboardEvent("keydown", {
+      key,
+      code,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+      ...extra,
+    });
+    await act(async () => {
+      (document.activeElement ?? window).dispatchEvent(e);
+      await vi.dynamicImportSettled();
+    });
+    return e.defaultPrevented;
+  };
+
+  it("keeps Ctrl numbers in the selected pane's model picker until it closes", async () => {
+    seed();
+    await mount();
+    act(() => input("beta").focus());
+    expect(await pressCtrl("g", "KeyG")).toBe(true);
+    const picker = () =>
+      container.querySelector('[data-chat-pane="beta"] [data-model-picker-popover]');
+    expect(picker()?.querySelector("[data-model-index]")).toBeTruthy();
+    expect(container.querySelectorAll("[data-model-picker-popover]")).toHaveLength(1);
+    expect(await pressCtrl("5", "Digit5")).toBe(true);
+    expect(store.getState().activeLens).toBe("synapse");
+    expect(await pressCtrl("1", "Digit1", { repeat: true })).toBe(true);
+    expect(picker()).toBeTruthy();
+    expect(await pressCtrl("1", "Digit1", { isComposing: true })).toBe(false);
+    expect(picker()).toBeTruthy();
+    expect(await pressCtrl("&", "Digit1")).toBe(true);
+    expect(picker()).toBeNull();
+    expect(store.getState().activeLens).toBe("synapse");
+    expect(store.getState().activeThreadId).toBe("beta");
+    expect(await pressCtrl("5", "Digit5")).toBe(true);
+    expect(store.getState().activeLens).toBe("grid");
+  });
+
   it("uses the Ctrl number row in the selected pane and gives plain editing keys to the composer", async () => {
     seed();
     await mount();
     act(() => input("beta").focus());
     act(() => setNativeValue(input("beta"), "Do not move this"));
-    const press = async (key: string, code: string, extra: KeyboardEventInit = {}) => {
-      const e = new KeyboardEvent("keydown", {
-        key,
-        code,
-        ctrlKey: true,
-        bubbles: true,
-        cancelable: true,
-        ...extra,
-      });
-      await act(async () => {
-        (document.activeElement ?? window).dispatchEvent(e);
-        await vi.dynamicImportSettled();
-      });
-      return e.defaultPrevented;
-    };
     for (const key of ["a", "z", "x", "c", "v", "y"]) {
-      expect(await press(key, "Key" + key.toUpperCase())).toBe(false);
+      expect(await pressCtrl(key, "Key" + key.toUpperCase())).toBe(false);
     }
-    expect(await press("1", "Digit1", { altKey: true })).toBe(false);
-    expect(await press("1", "Digit1", { repeat: true })).toBe(false);
-    expect(await press("1", "Digit1", { isComposing: true })).toBe(false);
-    expect(await press("&", "Digit1")).toBe(true);
+    expect(await pressCtrl("1", "Digit1", { altKey: true })).toBe(false);
+    expect(await pressCtrl("1", "Digit1", { repeat: true })).toBe(false);
+    expect(await pressCtrl("1", "Digit1", { isComposing: true })).toBe(false);
+    expect(await pressCtrl("&", "Digit1")).toBe(true);
     expect(store.getState().activeLens).toBe("constellation");
-    expect(await press("2", "Digit2")).toBe(true);
+    expect(await pressCtrl("2", "Digit2")).toBe(true);
     expect(store.getState().activeLens).toBe("synapse");
-    expect(await press("3", "Digit3")).toBe(true);
+    expect(await pressCtrl("3", "Digit3")).toBe(true);
     expect(store.getState().activeLens).toBe("council");
-    expect(await press("4", "Digit4")).toBe(true);
+    expect(await pressCtrl("4", "Digit4")).toBe(true);
     expect(store.getState().activeLens).toBe("triage");
-    expect(await press("5", "Digit5")).toBe(true);
+    expect(await pressCtrl("5", "Digit5")).toBe(true);
     expect(store.getState().activeLens).toBe("grid");
-    expect(await press(" ", "Space")).toBe(true);
+    expect(await pressCtrl(" ", "Space")).toBe(true);
     expect(store.getState().activeLens).toBe("synapse");
     expect(store.getState().activeThreadId).toBe("beta");
     expect(input("beta").value).toBe("Do not move this");
-    expect(await press("ф", "KeyF", { shiftKey: true })).toBe(true);
+    expect(await pressCtrl("ф", "KeyF", { shiftKey: true })).toBe(true);
     expect(store.getState().workspace.focus).toBe(true);
-    expect(await press("b", "KeyB")).toBe(true);
+    expect(await pressCtrl("b", "KeyB")).toBe(true);
     expect(store.getState().navOverlayOpen).toBe(true);
   });
 

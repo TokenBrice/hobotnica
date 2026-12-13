@@ -15,6 +15,7 @@ import {
   formatModelEffortLabel,
   resolveProviderIdentityKey,
 } from "../state/providerOptions.ts";
+import { modelPickerDigit } from "./modelPickerLayout.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 
@@ -96,7 +97,7 @@ export function ModelPicker({
     }
   }
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- consumes external Alt+M open trigger across mount boundaries
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- consumes an external picker shortcut across mount boundaries
   useEffect(() => {
     if (hasPendingOpenTrigger) {
       consumeModelPickerOpenNonce(normalizedTriggerNonce);
@@ -129,6 +130,15 @@ export function ModelPicker({
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
+      // The lazy panel cannot claim its number keys while it is still loading.
+      if (
+        modelPickerDigit(event) !== null &&
+        !containerRef.current?.querySelector("[data-model-picker-popover]")
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();

@@ -1519,7 +1519,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           return;
         }
         // At half-tile widths Fleet and the Inspector are drawers, so the nav overlay hides them
-        // instead of stacking a second modal: the inspection survives for Alt+4 and Fleet falls
+        // instead of stacking a second modal: the inspection survives for the Inspector shortcut and Fleet falls
         // back to its width default. The overlay's scrim also covers the runtime popover.
         const halfTile = getViewportWidth() <= HALF_TILE_BREAKPOINT_PX;
         set((state) => {
