@@ -1,4 +1,32 @@
 // Shared by CommandRow and its lazily loaded CommandRowExpanded.
+import type { WireOrchestrationV2TurnItemStatus } from "@hobotnica/contracts/cockpitWireTypes";
+import type { Translator } from "../i18n/index.ts";
+
+export function translateTurnItemStatus(
+  status: WireOrchestrationV2TurnItemStatus,
+  t: Translator,
+): string {
+  switch (status) {
+    case "cancelled":
+      return t("cancelled");
+    case "completed":
+      return t("completed");
+    case "failed":
+      return t("failed");
+    case "idle":
+      return t("idle");
+    case "interrupted":
+      return t("interrupted");
+    case "pending":
+      return t("pending");
+    case "running":
+      return t("running");
+    case "waiting":
+      return t("waiting");
+    default:
+      return status;
+  }
+}
 
 export function computeItemDurationMs(item: {
   readonly startedAt: string | null;

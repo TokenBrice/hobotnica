@@ -1,6 +1,7 @@
 import { matchRosters } from "@hobotnica/shared/rosterMatch";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import { appendQuoteToDraft, buildQuoteBlock, collectQuoteExcerpts } from "./quoteExcerpt.ts";
 
 const sanitizeQuoteText = (text: string) => collectQuoteExcerpts(text, null)[0]?.text ?? "";
@@ -108,5 +109,62 @@ describe("quote excerpts", () => {
   it("appends after existing draft text and leaves a fresh paragraph for the operator", () => {
     expect(appendQuoteToDraft("", "> q")).toBe("> q\n\n");
     expect(appendQuoteToDraft("My notes  \n", "> q")).toBe("My notes\n\n> q\n\n");
+  });
+
+  describe("Serbian Cyrillic localization", () => {
+    afterEach(async () => {
+      await setLanguage("en");
+    });
+
+    it("localizes excerpt labels with Serbian plural forms while preserving excerpts, redactions, and provenance", async () => {
+      const fiveLines = ["a", "b", "c", "d", "e"].join("\n");
+      const markdown = [
+        "Use OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwx carefully.",
+        "",
+        "```ts",
+        "const a = 1;",
+        "const b = 2;",
+        "```",
+        "",
+        "```",
+        "single()",
+        "```",
+        "",
+        "```py",
+        fiveLines,
+        "```",
+      ].join("\n");
+
+      await setLanguage("sr-Cyrl");
+      const srExcerpts = collectQuoteExcerpts(markdown, "123456789012345678901");
+      expect(srExcerpts.map((excerpt) => excerpt.label)).toEqual([
+        "Избор · 21 знак",
+        "Цео одговор",
+        "Код · ts · 2 реда",
+        "Код · код · 1 ред",
+        "Код · py · 5 редова",
+      ]);
+      expect(srExcerpts[0]?.text).toBe("123456789012345678901");
+      expect(srExcerpts[1]?.text).toContain("OPENAI_API_KEY=[secret removed]");
+      expect(buildQuoteBlock(SOURCE, srExcerpts[2]!.text)).toBe(
+        [
+          "> From Alpha / Fix the parser (feat/parser)",
+          ">",
+          "> ```ts",
+          "> const a = 1;",
+          "> const b = 2;",
+          "> ```",
+        ].join("\n"),
+      );
+
+      await setLanguage("en");
+      expect(collectQuoteExcerpts(markdown, "123456789012345678901").map((e) => e.label)).toEqual([
+        "Selection · 21 chars",
+        "Whole reply",
+        "Code · ts · 2 lines",
+        "Code · code · 1 line",
+        "Code · py · 5 lines",
+      ]);
+    });
   });
 });

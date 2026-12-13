@@ -1,6 +1,7 @@
 import type {
   WireOrchestrationV2ErrorTurnItem,
   WireOrchestrationV2ProposedPlanTurnItem,
+  WireOrchestrationV2SecretRequestStatus,
   WireOrchestrationV2TurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -24,6 +25,7 @@ import {
 } from "lucide-react";
 import { Suspense, memo, useState, type ComponentProps, type ReactNode } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
+import { useT, type Translator } from "../i18n/index.ts";
 
 import {
   extractHtmlRenderMeta,
@@ -40,7 +42,12 @@ import {
 } from "../state/providerOptions.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
-import { computeItemDurationMs, relativizePath, SplitFilePath } from "./commandRowShared.tsx";
+import {
+  computeItemDurationMs,
+  relativizePath,
+  SplitFilePath,
+  translateTurnItemStatus,
+} from "./commandRowShared.tsx";
 import { resolveDynamicToolDisplayLabel } from "./dynamicToolDisplay.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
@@ -57,8 +64,9 @@ const LazyCommandRowExpanded = retryableLazy(() =>
 );
 
 function CommandRowExpanded(props: ComponentProps<typeof LazyCommandRowExpanded>) {
+  const t = useT("timeline");
   return (
-    <PanelErrorBoundary panelName="Tool details" inline={true}>
+    <PanelErrorBoundary panelName={t("Tool details")} inline={true}>
       <Suspense fallback={null}>
         <LazyCommandRowExpanded {...props} />
       </Suspense>
@@ -246,11 +254,36 @@ function workLogTriggerClass(options: {
 }
 
 function FailTag({ children }: { readonly children?: ReactNode }) {
+  const t = useT("timeline");
   return (
     <HudTag tone="fail" className="tabular-nums">
-      {children === undefined ? "Fail" : <>Fail · {children}</>}
+      {children === undefined ? (
+        t("Fail")
+      ) : (
+        <>
+          {t("Fail")} · {children}
+        </>
+      )}
     </HudTag>
   );
+}
+
+function translateSecretStatus(
+  status: WireOrchestrationV2SecretRequestStatus,
+  t: Translator,
+): string {
+  switch (status) {
+    case "cancelled":
+      return t("cancelled");
+    case "declined":
+      return t("declined");
+    case "pending":
+      return t("pending");
+    case "saved":
+      return t("saved");
+    default:
+      return status;
+  }
 }
 
 function stripReasoningMarkdown(text: string): string {
@@ -261,25 +294,28 @@ function stripReasoningMarkdown(text: string): string {
     .trim();
 }
 
-function formatResetAtHint(resetAt: string | null | undefined): string | null {
+function formatResetAtHint(resetAt: string | null | undefined, t: Translator): string | null {
   if (!resetAt) return null;
   const ms = Date.parse(resetAt);
-  if (!Number.isFinite(ms)) return `resets ${resetAt}`;
+  if (!Number.isFinite(ms)) return t("resets {time}", { time: resetAt });
   try {
-    return `resets ${new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    return t("resets {time}", {
+      time: new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    });
   } catch {
-    return `resets ${resetAt}`;
+    return t("resets {time}", { time: resetAt });
   }
 }
 
 function ErrorRow({ item }: { readonly item: WireOrchestrationV2ErrorTurnItem }) {
+  const t = useT("timeline");
   const { copied, copy } = useCopyFeedback();
-  const resetHint = formatResetAtHint(item.failure.resetAt);
+  const resetHint = formatResetAtHint(item.failure.resetAt, t);
   const retryDelayHint =
     item.retry?.retryDelayMs !== null &&
     item.retry?.retryDelayMs !== undefined &&
     item.retry.retryDelayMs > 0
-      ? `retrying in ${formatDurationMs(item.retry.retryDelayMs)}`
+      ? t("retrying in {duration}", { duration: formatDurationMs(item.retry.retryDelayMs) })
       : null;
 
   const copyPayload = [
@@ -306,8 +342,12 @@ function ErrorRow({ item }: { readonly item: WireOrchestrationV2ErrorTurnItem })
             ) : null}
             {item.retry ? (
               <span className="tabular-nums font-mono text-2xs text-[var(--ink-muted)]">
-                retry {item.retry.attempt}
-                {item.retry.maxAttempts !== null ? `/${item.retry.maxAttempts}` : ""}
+                {item.retry.maxAttempts !== null
+                  ? t("retry {attempt}/{max}", {
+                      attempt: item.retry.attempt,
+                      max: item.retry.maxAttempts,
+                    })
+                  : t("retry {attempt}", { attempt: item.retry.attempt })}
               </span>
             ) : null}
             {retryDelayHint ? (
@@ -333,7 +373,7 @@ function ErrorRow({ item }: { readonly item: WireOrchestrationV2ErrorTurnItem })
               }
               className="inline-flex cursor-pointer items-center gap-1 text-2xs text-[var(--ink-secondary)] underline hover:text-[var(--ink-primary)]"
             >
-              Verify account
+              {t("Verify account")}
               <ExternalLink className="h-3 w-3" />
             </button>
           ) : null}
@@ -341,7 +381,7 @@ function ErrorRow({ item }: { readonly item: WireOrchestrationV2ErrorTurnItem })
         <button
           type="button"
           onClick={() => copy(copyPayload)}
-          aria-label="Copy error"
+          aria-label={t("Copy error")}
           className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           {copied ? (
@@ -349,7 +389,7 @@ function ErrorRow({ item }: { readonly item: WireOrchestrationV2ErrorTurnItem })
           ) : (
             <Copy className="h-3 w-3" />
           )}
-          {copied ? "Copied" : "Copy"}
+          {copied ? t("Copied") : t("Copy")}
         </button>
       </div>
     </div>
@@ -365,6 +405,7 @@ function ProposedPlanCard({
   readonly projectRoot?: string | null | undefined;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
+  const t = useT("timeline");
   const [collapsed, setCollapsed] = useState(false);
   const { copied, copy } = useCopyFeedback();
 
@@ -378,21 +419,23 @@ function ProposedPlanCard({
         <div className="flex min-w-0 items-center gap-2">
           {item.streaming ? <RunningDot /> : null}
           <span className="truncate font-semibold text-[var(--ink-primary)]">
-            {item.title || "Proposed Plan"}
+            {item.title || t("Proposed Plan")}
           </span>
           {item.streaming ? (
-            <span className="font-mono text-2xs text-[var(--status-working)]">Drafting</span>
+            <span className="font-mono text-2xs text-[var(--status-working)]">{t("Drafting")}</span>
           ) : item.status === "failed" ? (
-            <HudTag tone="fail">{item.status}</HudTag>
+            <HudTag tone="fail">{translateTurnItemStatus(item.status, t)}</HudTag>
           ) : (
-            <span className="text-2xs text-[var(--ink-muted)]">{item.status}</span>
+            <span className="text-2xs text-[var(--ink-muted)]">
+              {translateTurnItemStatus(item.status, t)}
+            </span>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={() => copy(item.markdown)}
-            aria-label="Copy proposed plan"
+            aria-label={t("Copy proposed plan")}
             className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             {copied ? (
@@ -400,7 +443,7 @@ function ProposedPlanCard({
             ) : (
               <Copy className="h-3 w-3" />
             )}
-            {copied ? "Copied" : "Copy"}
+            {copied ? t("Copied") : t("Copy")}
           </button>
           <button
             type="button"
@@ -409,7 +452,7 @@ function ProposedPlanCard({
             className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             {collapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-            {collapsed ? "Expand" : "Collapse"}
+            {collapsed ? t("Expand") : t("Collapse")}
           </button>
         </div>
       </div>
@@ -438,6 +481,7 @@ function SentMessageCard({
   readonly onToggleInspect: () => void;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
+  const t = useT("timeline");
   const { copied, copy } = useCopyFeedback();
   return (
     <div className="group/sent relative rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3.5 py-2.5 shadow-[var(--edge-light)]">
@@ -451,7 +495,7 @@ function SentMessageCard({
         <button
           type="button"
           onClick={() => copy(markdown)}
-          aria-label="Copy sent message"
+          aria-label={t("Copy sent message")}
           className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--surface-popover)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)]"
         >
           {copied ? (
@@ -459,14 +503,14 @@ function SentMessageCard({
           ) : (
             <Copy className="h-3 w-3" />
           )}
-          {copied ? "Copied" : "Copy"}
+          {copied ? t("Copied") : t("Copy")}
         </button>
         <button
           type="button"
           onClick={onToggleInspect}
           aria-expanded={inspectOpen}
           aria-pressed={inspectOpen}
-          aria-label="Inspect tool call"
+          aria-label={t("Inspect tool call")}
           className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)] ${
             inspectOpen
               ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
@@ -502,6 +546,7 @@ export const CommandRow = memo(function CommandRow({
   onOpenImage,
   onForwardedShortcut,
 }: CommandRowProps) {
+  const t = useT("timeline");
   const targetThreadIdForLookup =
     item.type === "fork" || item.type === "thread_created" ? item.targetThreadId : null;
   const resolvedTargetThreadTitle = useCockpitStore((state) =>
@@ -532,7 +577,7 @@ export const CommandRow = memo(function CommandRow({
       <div className="flex items-center gap-3 py-1.5 text-2xs text-[var(--ink-muted)]">
         <div className="h-px flex-1 bg-[var(--hairline-subtle)]" />
         <span className="inline-flex shrink-0 items-center gap-1.5 font-mono">
-          <span>{item.summary || "Context compacted"}</span>
+          <span>{item.summary || t("Context compacted")}</span>
           {item.beforeTokenCount !== undefined && item.afterTokenCount !== undefined ? (
             <span className="tabular-nums text-[var(--ink-secondary)]">
               {formatCompactTokens(item.beforeTokenCount)} →{" "}
@@ -546,7 +591,7 @@ export const CommandRow = memo(function CommandRow({
   }
 
   if (item.type === "fork" || item.type === "thread_created") {
-    const prefix = item.type === "fork" ? "Forked thread" : "Created thread";
+    const prefix = item.type === "fork" ? t("Forked thread") : t("Created thread");
     const displayTitle = resolvedTargetThreadTitle || item.targetThreadId;
     return (
       <div className="flex min-h-[26px] items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-ui text-[var(--ink-muted)]">
@@ -605,7 +650,7 @@ export const CommandRow = memo(function CommandRow({
     return (
       <div className="space-y-1">
         {htmlMeta ? (
-          <PanelErrorBoundary panelName="HTML preview" inline={true}>
+          <PanelErrorBoundary panelName={t("HTML preview")} inline={true}>
             <Suspense fallback={null}>
               <HtmlRenderFrame
                 meta={htmlMeta}
@@ -646,7 +691,9 @@ export const CommandRow = memo(function CommandRow({
             )}
             <span className="min-w-0 flex-1 truncate">{summaryLabel}</span>
             {item.viewedImagePath ? (
-              <span className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]">image</span>
+              <span className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
+                {t("image")}
+              </span>
             ) : null}
             <ItemDurationMeta item={item} running={running} />
             {failed ? <FailTag /> : null}
@@ -669,7 +716,7 @@ export const CommandRow = memo(function CommandRow({
   if (item.type === "subagent") {
     const provider = resolveProviderIdentityKey(item.driver, item.providerInstanceId);
     const meta = resolveProviderIdentityMeta(item.driver, item.providerInstanceId);
-    const label = item.title || item.prompt.split("\n")[0] || "Subagent";
+    const label = item.title || item.prompt.split("\n")[0] || t("Subagent");
     const running = item.status === "running" || item.status === "pending";
     const failed = item.status === "failed";
     const handleOpenInspector = () => {
@@ -700,23 +747,27 @@ export const CommandRow = memo(function CommandRow({
               {label}
             </span>
             <ItemDurationMeta item={item} running={running} />
-            {failed ? <HudTag tone="fail">{item.status}</HudTag> : running ? <RunningDot /> : null}
+            {failed ? (
+              <HudTag tone="fail">{translateTurnItemStatus(item.status, t)}</HudTag>
+            ) : running ? (
+              <RunningDot />
+            ) : null}
           </button>
           {item.childThreadId ? (
             <button
               type="button"
               onClick={() => useCockpitStore.getState().selectThread(item.childThreadId)}
-              aria-label="Open subagent thread"
+              aria-label={t("Open subagent thread")}
               className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
             >
-              Open thread
+              {t("Open thread")}
             </button>
           ) : null}
           <button
             type="button"
             onClick={toggleExpanded}
             aria-expanded={expanded}
-            aria-label={expanded ? "Collapse subagent details" : "Expand subagent details"}
+            aria-label={expanded ? t("Collapse subagent details") : t("Expand subagent details")}
             className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-active)]"
           >
             <TrailingChevron expanded={expanded} />
@@ -777,7 +828,7 @@ export const CommandRow = memo(function CommandRow({
               </>
             ) : (
               <span className="min-w-0 flex-1 truncate font-mono text-xs">
-                {trimmedInput || trimmedTitle || "Command"}
+                {trimmedInput || trimmedTitle || t("Command")}
               </span>
             )}
           </span>
@@ -786,11 +837,11 @@ export const CommandRow = memo(function CommandRow({
           ) : null}
           <ItemDurationMeta item={item} running={running} />
           {isStopped ? (
-            <HudTag tone="muted">stopped</HudTag>
+            <HudTag tone="muted">{t("stopped")}</HudTag>
           ) : failed ? (
             <FailTag>
               {item.exitCode !== undefined && item.exitCode !== 0
-                ? `exit ${item.exitCode}`
+                ? t("exit {code}", { code: item.exitCode })
                 : undefined}
             </FailTag>
           ) : null}
@@ -826,7 +877,7 @@ export const CommandRow = memo(function CommandRow({
           )}
           {running ? (
             <span className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden">
-              <HudTag tone="brand">Thinking</HudTag>
+              <HudTag tone="brand">{t("Thinking")}</HudTag>
               <ItemDurationMeta item={item} running={true} />
               {tailSnippet ? (
                 <span className="min-w-0 truncate text-xs text-[var(--ink-muted)]">
@@ -837,14 +888,14 @@ export const CommandRow = memo(function CommandRow({
           ) : durationMs !== null && durationMs >= 1_000 ? (
             <span className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden">
               <span className="shrink-0 text-[var(--ink-secondary)]">
-                Thought for {formatDurationMs(durationMs)}
+                {t("Thought for {duration}", { duration: formatDurationMs(durationMs) })}
               </span>
               {headPreview ? (
                 <span className="min-w-0 truncate text-[var(--ink-muted)]">{headPreview}</span>
               ) : null}
             </span>
           ) : (
-            <span className="min-w-0 flex-1 truncate">{headPreview || "Reasoning"}</span>
+            <span className="min-w-0 flex-1 truncate">{headPreview || t("Reasoning")}</span>
           )}
           <TrailingChevron expanded={expanded} />
         </button>
@@ -887,7 +938,7 @@ export const CommandRow = memo(function CommandRow({
             {item.fileName ? (
               <SplitFilePath path={relPath} />
             ) : (
-              <span className="truncate">{item.title || "File change"}</span>
+              <span className="truncate">{item.title || t("File change")}</span>
             )}
           </span>
           <DiffStat additions={item.additions} deletions={item.deletions} />
@@ -929,12 +980,12 @@ export const CommandRow = memo(function CommandRow({
             ) : rawPattern ? (
               <span className="font-mono text-xs">{rawPattern}</span>
             ) : (
-              "File search"
+              t("File search")
             )}
           </span>
           {matchCount !== undefined ? (
             <span className="tabular-nums shrink-0 text-2xs text-[var(--ink-muted)]">
-              {matchCount} {matchCount === 1 ? "match" : "matches"}
+              {t(matchCount === 1 ? "{count} match" : "{count} matches", { count: matchCount })}
             </span>
           ) : null}
           <ItemDurationMeta item={item} running={running} />
@@ -969,11 +1020,11 @@ export const CommandRow = memo(function CommandRow({
             <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
           )}
           <span className="min-w-0 flex-1 truncate">
-            {item.title || item.patterns?.join(", ") || "Web search"}
+            {item.title || item.patterns?.join(", ") || t("Web search")}
           </span>
           {resultCount !== undefined ? (
             <span className="tabular-nums shrink-0 text-2xs text-[var(--ink-muted)]">
-              {resultCount} {resultCount === 1 ? "result" : "results"}
+              {t(resultCount === 1 ? "{count} result" : "{count} results", { count: resultCount })}
             </span>
           ) : null}
           <ItemDurationMeta item={item} running={running} />
@@ -992,7 +1043,7 @@ export const CommandRow = memo(function CommandRow({
     const hasRunning = item.steps.some((step) => step.status === "running");
     const allDone =
       item.steps.length > 0 && doneCount + skippedCount === item.steps.length && !hasFailed;
-    const displayLabel = planDeltaLabel || item.explanation || item.title || "Checklist update";
+    const displayLabel = planDeltaLabel || item.explanation || item.title || t("Checklist update");
 
     return (
       <div>
@@ -1039,24 +1090,39 @@ export const CommandRow = memo(function CommandRow({
       : [];
   let compactText = item.title || item.type;
   if (item.type === "notification") compactText = item.summary;
-  else if (item.type === "handoff") compactText = `Context handoff (${item.strategy})`;
+  else if (item.type === "handoff")
+    compactText = t("Context handoff ({strategy})", { strategy: item.strategy });
   else if (item.type === "run_interrupt_request") {
     compactText =
       item.status === "failed"
-        ? `Stop failed. ${item.message}`
+        ? t("Stop failed. {message}", { message: item.message })
         : item.unresponsiveAt
-          ? "Stop requested. Provider did not respond."
+          ? t("Stop requested. Provider did not respond.")
           : item.message === "Stopped by user"
-            ? "Stop requested"
-            : `Stop requested · ${item.message}`;
+            ? t("Stop requested")
+            : t("Stop requested · {message}", { message: item.message });
   } else if (item.type === "run_interrupt_result") {
-    compactText = item.status === "failed" ? `Stop failed. ${item.message}` : item.message;
+    compactText =
+      item.status === "failed"
+        ? t("Stop failed. {message}", { message: item.message })
+        : item.message;
   } else if (item.type === "approval_request") {
-    compactText = item.prompt || `Approval (${item.requestKind}): ${item.status}`;
+    compactText =
+      item.prompt ||
+      t("Approval ({kind}): {status}", {
+        kind: item.requestKind,
+        status: translateTurnItemStatus(item.status, t),
+      });
   } else if (item.type === "user_input_request") {
-    compactText = `Question (${item.questions.length}): ${item.status}`;
+    compactText = t("Question ({count}): {status}", {
+      count: item.questions.length,
+      status: translateTurnItemStatus(item.status, t),
+    });
   } else if (item.type === "secret_request") {
-    compactText = `Secret request (${item.label}): ${item.secretStatus}`;
+    compactText = t("Secret request ({label}): {status}", {
+      label: item.label,
+      status: translateSecretStatus(item.secretStatus, t),
+    });
   }
 
   const failed = item.status === "failed";
@@ -1083,7 +1149,7 @@ export const CommandRow = memo(function CommandRow({
         )}
         <span className="min-w-0 flex-1 truncate">{compactText}</span>
         <ItemDurationMeta item={item} running={running} />
-        {failed ? <HudTag tone="fail">{item.status}</HudTag> : null}
+        {failed ? <HudTag tone="fail">{translateTurnItemStatus(item.status, t)}</HudTag> : null}
       </div>
       {questionAttachments.length > 0 ? (
         <MessageAttachments

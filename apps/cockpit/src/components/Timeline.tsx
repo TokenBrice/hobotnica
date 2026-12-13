@@ -35,6 +35,7 @@ import {
   type ReactNode,
 } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
+import { useT, type Translator } from "../i18n/index.ts";
 
 import {
   extractHtmlRenderMeta,
@@ -118,6 +119,7 @@ function formatWallTime(iso: string | null | undefined): string | undefined {
 function formatWorkedDuration(
   item: WireOrchestrationV2AssistantMessageTurnItem,
   run: WireOrchestrationV2Run | null,
+  t: Translator,
 ): string | null {
   if (item.streaming) return null;
   const startIso = run?.startedAt ?? item.startedAt;
@@ -128,7 +130,7 @@ function formatWorkedDuration(
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs - startMs < 1_000) {
     return null;
   }
-  return `Worked ${formatElapsedDuration(startMs, endMs)}`;
+  return t("Worked {duration}", { duration: formatElapsedDuration(startMs, endMs) });
 }
 
 function truncatePlanSnippet(text: string, maxChars = 28): string {
@@ -140,9 +142,13 @@ function truncatePlanSnippet(text: string, maxChars = 28): string {
 function computePlanDeltaLabel(
   previousSteps: ReadonlyArray<WireOrchestrationV2PlanStep> | undefined,
   nextSteps: ReadonlyArray<WireOrchestrationV2PlanStep>,
+  t: Translator,
 ): string {
   if (previousSteps === undefined) {
-    return `Plan created · ${nextSteps.length} ${nextSteps.length === 1 ? "step" : "steps"}`;
+    return t(
+      nextSteps.length === 1 ? "Plan created · {count} step" : "Plan created · {count} steps",
+      { count: nextSteps.length },
+    );
   }
 
   const prevStatusById = new Map<string, WireOrchestrationV2PlanStep["status"]>();
@@ -163,24 +169,33 @@ function computePlanDeltaLabel(
   }
 
   if (newlyFailed.length > 0) {
-    return `Plan · ✕ ${truncatePlanSnippet(newlyFailed[0]!.text)}`;
+    return t("Plan · ✕ {text}", { text: truncatePlanSnippet(newlyFailed[0]!.text) });
   }
   if (newlyCompleted.length > 0 && newlyRunning.length > 0) {
-    return `Plan · ✓ ${truncatePlanSnippet(newlyCompleted[0]!.text)} → ◉ ${truncatePlanSnippet(newlyRunning[0]!.text)}`;
+    return t("Plan · ✓ {done} → ◉ {next}", {
+      done: truncatePlanSnippet(newlyCompleted[0]!.text),
+      next: truncatePlanSnippet(newlyRunning[0]!.text),
+    });
   }
   if (newlyCompleted.length > 0) {
     const allDone =
       nextSteps.length > 0 &&
       nextSteps.every((step) => step.status === "completed" || step.status === "skipped");
     if (allDone) {
-      return `Plan completed · ${nextSteps.length}/${nextSteps.length}`;
+      return t("Plan completed · {done}/{total}", {
+        done: nextSteps.length,
+        total: nextSteps.length,
+      });
     }
-    return `Plan · ✓ ${truncatePlanSnippet(newlyCompleted[0]!.text)}`;
+    return t("Plan · ✓ {text}", { text: truncatePlanSnippet(newlyCompleted[0]!.text) });
   }
   if (newlyRunning.length > 0) {
-    return `Plan · ◉ ${truncatePlanSnippet(newlyRunning[0]!.text)}`;
+    return t("Plan · ◉ {text}", { text: truncatePlanSnippet(newlyRunning[0]!.text) });
   }
-  return `Plan updated · ${nextSteps.length} ${nextSteps.length === 1 ? "step" : "steps"}`;
+  return t(
+    nextSteps.length === 1 ? "Plan updated · {count} step" : "Plan updated · {count} steps",
+    { count: nextSteps.length },
+  );
 }
 
 function formatContextPillLabel(record: WireComposerContextRecord): string {
@@ -290,6 +305,7 @@ const UserMessageRow = memo(function UserMessageRow({
   readonly item: WireOrchestrationV2UserMessageTurnItem;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
+  const t = useT("timeline");
   const selectThread = useCockpitStore((state) => state.selectThread);
   const senderThreadId = item.linkedSender?.threadId ?? item.senderThreadId ?? null;
   const senderTitleFromStore = useCockpitStore((state) =>
@@ -341,7 +357,7 @@ const UserMessageRow = memo(function UserMessageRow({
     <div data-message-role="user" data-message-item-id={item.id} className="group flex flex-col">
       <div className="hud-operator-frame hud-chamfer-sm relative rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] py-2.5 pr-3.5 pl-8 text-sm leading-[22px] text-[var(--ink-primary)] shadow-[var(--edge-light)]">
         <div aria-hidden="true" className="hud-operator-head">
-          Operator
+          {t("Operator")}
         </div>
         <span
           aria-hidden="true"
@@ -378,8 +394,13 @@ const UserMessageRow = memo(function UserMessageRow({
                 className="mt-1.5 inline-flex cursor-pointer items-center text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
               >
                 {expanded
-                  ? "Show less"
-                  : `Show full message (+${hiddenLines} ${hiddenLines === 1 ? "line" : "lines"})`}
+                  ? t("Show less")
+                  : t(
+                      hiddenLines === 1
+                        ? "Show full message (+{count} line)"
+                        : "Show full message (+{count} lines)",
+                      { count: hiddenLines },
+                    )}
               </button>
             ) : null}
           </div>
@@ -427,11 +448,11 @@ const UserMessageRow = memo(function UserMessageRow({
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {isSteer ? (
             <HudTag tone="cyan">
-              {item.providerTurnId === null ? "interrupt & restart" : "steer"}
+              {item.providerTurnId === null ? t("interrupt & restart") : t("steer")}
             </HudTag>
           ) : null}
-          {item.freshContext ? <HudTag tone="muted">fresh context</HudTag> : null}
-          {item.scheduledTaskId ? <HudTag tone="muted">scheduled</HudTag> : null}
+          {item.freshContext ? <HudTag tone="muted">{t("fresh context")}</HudTag> : null}
+          {item.scheduledTaskId ? <HudTag tone="muted">{t("scheduled")}</HudTag> : null}
           {senderThreadId !== null ? (
             <button
               type="button"
@@ -439,10 +460,10 @@ const UserMessageRow = memo(function UserMessageRow({
               onClick={() => selectThread(senderThreadId)}
               className="hud-stamp hud-tag"
             >
-              from {senderTitle || "thread"}
+              {senderTitle ? t("from {sender}", { sender: senderTitle }) : t("from thread")}
             </button>
           ) : null}
-          {item.workflowScript ? <HudTag tone="muted">workflow</HudTag> : null}
+          {item.workflowScript ? <HudTag tone="muted">{t("workflow")}</HudTag> : null}
           {item.modelSwitch ? <HudTag tone="brand">→ {item.modelSwitch.to.model}</HudTag> : null}
         </div>
 
@@ -457,7 +478,7 @@ const UserMessageRow = memo(function UserMessageRow({
             <button
               type="button"
               onClick={() => copy(item.text)}
-              aria-label="Copy user message"
+              aria-label={t("Copy user message")}
               className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               {copied ? (
@@ -465,7 +486,7 @@ const UserMessageRow = memo(function UserMessageRow({
               ) : (
                 <Copy className="h-3 w-3" />
               )}
-              {copied ? "Copied" : "Copy"}
+              {copied ? t("Copied") : t("Copy")}
             </button>
           ) : null}
           {relativeAge ? <RelativeAgeBadge iso={item.updatedAt} relativeAge={relativeAge} /> : null}
@@ -492,6 +513,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   readonly workedDuration: string | null;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
+  const t = useT("timeline");
   const { copied, copy } = useCopyFeedback();
   const proseRef = useRef<HTMLDivElement | null>(null);
   const quote = useQuoteIntoDraft({
@@ -549,7 +571,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
           <button
             type="button"
             onClick={() => copy(item.text)}
-            aria-label="Copy assistant response"
+            aria-label={t("Copy assistant response")}
             className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             {copied ? (
@@ -557,7 +579,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
             ) : (
               <Copy className="h-3 w-3" />
             )}
-            {copied ? "Copied" : "Copy"}
+            {copied ? t("Copied") : t("Copy")}
           </button>
           {quote.trigger}
           {relativeAge ? <RelativeAgeBadge iso={item.updatedAt} relativeAge={relativeAge} /> : null}
@@ -577,6 +599,7 @@ const DeferredWorkDivider = memo(function DeferredWorkDivider({
   readonly loading: boolean;
   readonly onExpand: () => void;
 }) {
+  const t = useT("timeline");
   return (
     <div className="flex items-center gap-3 py-1">
       <div className="h-px flex-1 bg-[var(--hairline-subtle)]" />
@@ -587,7 +610,9 @@ const DeferredWorkDivider = memo(function DeferredWorkDivider({
         className="tabular-nums inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-2xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-50"
       >
         <Layers className="h-3 w-3" />
-        {loading ? "Loading tool activity..." : `Show ${itemCount} collapsed work steps`}
+        {loading
+          ? t("Loading tool activity...")
+          : t("Show {count} collapsed work steps", { count: itemCount })}
       </button>
       <div className="h-px flex-1 bg-[var(--hairline-subtle)]" />
     </div>
@@ -682,7 +707,10 @@ const TimelineRow = memo(function TimelineRow({
   );
 });
 
-function summarizeToolGroup(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>): {
+function summarizeToolGroup(
+  rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
+  t: Translator,
+): {
   readonly label: string;
   readonly kind: "command" | "file_search" | "file_change" | "web_search" | "mixed";
   readonly editedFileCount: number;
@@ -726,7 +754,7 @@ function summarizeToolGroup(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurn
 
   if (homogeneous && firstType === "command_execution") {
     return {
-      label: `Ran ${count} ${count === 1 ? "command" : "commands"}`,
+      label: t(count === 1 ? "Ran {count} command" : "Ran {count} commands", { count }),
       kind: "command",
       editedFileCount,
       additions,
@@ -736,7 +764,7 @@ function summarizeToolGroup(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurn
   }
   if (homogeneous && firstType === "file_search") {
     return {
-      label: `Ran ${count} file ${count === 1 ? "search" : "searches"}`,
+      label: t(count === 1 ? "Ran {count} file search" : "Ran {count} file searches", { count }),
       kind: "file_search",
       editedFileCount,
       additions,
@@ -747,7 +775,9 @@ function summarizeToolGroup(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurn
   if (homogeneous && firstType === "file_change") {
     const fileLabelCount = editedFileCount > 0 ? editedFileCount : count;
     return {
-      label: `Edited ${fileLabelCount} ${fileLabelCount === 1 ? "file" : "files"}`,
+      label: t(fileLabelCount === 1 ? "Edited {count} file" : "Edited {count} files", {
+        count: fileLabelCount,
+      }),
       kind: "file_change",
       editedFileCount,
       additions,
@@ -757,7 +787,8 @@ function summarizeToolGroup(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurn
   }
   if (homogeneous && firstType === "web_search") {
     return {
-      label: count === 1 ? "Searched the web once" : `Searched the web ${count} times`,
+      label:
+        count === 1 ? t("Searched the web once") : t("Searched the web {count} times", { count }),
       kind: "web_search",
       editedFileCount,
       additions,
@@ -766,7 +797,7 @@ function summarizeToolGroup(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurn
     };
   }
   return {
-    label: `Ran ${count} ${count === 1 ? "action" : "actions"}`,
+    label: t(count === 1 ? "Ran {count} action" : "Ran {count} actions", { count }),
     kind: "mixed",
     editedFileCount,
     additions,
@@ -798,8 +829,9 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
 }) {
+  const t = useT("timeline");
   const [expanded, setExpanded] = useState(false);
-  const summary = useMemo(() => summarizeToolGroup(rows), [rows]);
+  const summary = useMemo(() => summarizeToolGroup(rows, t), [rows, t]);
 
   const GroupIcon =
     summary.kind === "command"
@@ -839,7 +871,9 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
         {summary.editedFileCount > 0 ? (
           <span className="tabular-nums inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs">
             <HudTag tone="success">
-              Edit · {summary.editedFileCount} {summary.editedFileCount === 1 ? "file" : "files"}
+              {t(summary.editedFileCount === 1 ? "Edit · {count} file" : "Edit · {count} files", {
+                count: summary.editedFileCount,
+              })}
             </HudTag>
             {summary.additions > 0 ? (
               <span className="text-[var(--status-success)]">+{summary.additions}</span>
@@ -1121,6 +1155,7 @@ export const Timeline = memo(function Timeline({
   quoteTargets,
   onQuoteTarget,
 }: TimelineProps) {
+  const t = useT("timeline");
   const scrollRestore = useCockpitStore((state) => state.attentionScrollRestores.timeline);
   const projection = useCockpitStore((state) => rootSession(state, threadId).projection);
   const hasMoreHistory = useCockpitStore((state) => rootSession(state, threadId).hasMoreHistory);
@@ -1230,11 +1265,11 @@ export const Timeline = memo(function Timeline({
       if (row.item.type !== "todo_list") continue;
       const key = `${row.sourceThreadId}:${row.sourceItemId}`;
       const previousSteps = lastStepsByPlanId.get(row.item.planId);
-      deltas.set(key, computePlanDeltaLabel(previousSteps, row.item.steps));
+      deltas.set(key, computePlanDeltaLabel(previousSteps, row.item.steps, t));
       lastStepsByPlanId.set(row.item.planId, row.item.steps);
     }
     return deltas;
-  }, [layoutRows]);
+  }, [layoutRows, t]);
 
   const narrationKeys = useMemo(() => classifyNarration(layoutRows), [layoutRows]);
 
@@ -1533,7 +1568,7 @@ export const Timeline = memo(function Timeline({
             data-scroll-anchor={entry.key}
             className={`timeline-item space-y-1.5 ${spacingClass}`.trim()}
           >
-            <PanelErrorBoundary panelName="Delegation Wave" inline={true}>
+            <PanelErrorBoundary panelName={t("Delegation Wave")} inline={true}>
               <Suspense fallback={null}>
                 <DelegationWaveCard
                   threadId={threadId}
@@ -1570,7 +1605,7 @@ export const Timeline = memo(function Timeline({
         return (
           <PanelErrorBoundary
             key={entry.key}
-            panelName="Tool group"
+            panelName={t("Tool group")}
             inline={true}
             resetKey={updatedAt}
           >
@@ -1599,13 +1634,14 @@ export const Timeline = memo(function Timeline({
           ? formatWorkedDuration(
               row.item,
               row.item.runId !== null ? (runsById.get(row.item.runId) ?? null) : null,
+              t,
             )
           : null;
 
       return (
         <PanelErrorBoundary
           key={entry.key}
-          panelName="Message"
+          panelName={t("Message")}
           inline={true}
           resetKey={row.item.updatedAt}
         >
@@ -1642,6 +1678,7 @@ export const Timeline = memo(function Timeline({
       providerColorVar,
       runsById,
       showRawDelegationTools,
+      t,
       threadId,
     ],
   );
@@ -1678,7 +1715,7 @@ export const Timeline = memo(function Timeline({
     <QuoteIntoContext.Provider value={quoteContext}>
       <div className="relative flex min-h-[min(160px,28vh)] flex-1 flex-col">
         {shouldMountRunControlBar ? (
-          <PanelErrorBoundary panelName="Run controls" inline={true}>
+          <PanelErrorBoundary panelName={t("Run controls")} inline={true}>
             <Suspense fallback={null}>
               <RunControlBar
                 threadId={threadId}
@@ -1695,7 +1732,7 @@ export const Timeline = memo(function Timeline({
           onKeyDown={handleKeyDown}
           tabIndex={0}
           role="region"
-          aria-label="Thread history"
+          aria-label={t("Thread history")}
           className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-gutter-both px-4 pt-4 pb-10"
         >
           <div ref={contentRef} className="mx-auto w-full max-w-[var(--stream-measure)]">
@@ -1708,7 +1745,9 @@ export const Timeline = memo(function Timeline({
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                 >
                   <History className="h-3.5 w-3.5" />
-                  {loadingOlderHistory ? "Loading earlier history..." : "Load earlier history"}
+                  {loadingOlderHistory
+                    ? t("Loading earlier history...")
+                    : t("Load earlier history")}
                 </button>
               </div>
             ) : null}
@@ -1721,7 +1760,12 @@ export const Timeline = memo(function Timeline({
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 >
                   <History className="h-3.5 w-3.5" />
-                  Show earlier {hiddenCount} {hiddenCount === 1 ? "item" : "items"}
+                  {t(
+                    hiddenCount === 1 ? "Show earlier {count} item" : "Show earlier {count} items",
+                    {
+                      count: hiddenCount,
+                    },
+                  )}
                 </button>
               </div>
             ) : null}
@@ -1737,12 +1781,12 @@ export const Timeline = memo(function Timeline({
             {projection === null ? (
               activeThreadError ? null : (
                 <p role="status" className="py-6 text-center text-xs text-[var(--ink-muted)]">
-                  Synchronizing thread stream...
+                  {t("Synchronizing thread stream...")}
                 </p>
               )
             ) : visibleRows.length === 0 ? (
               <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
-                No messages on this thread yet. Send a prompt below to start.
+                {t("No messages on this thread yet. Send a prompt below to start.")}
               </p>
             ) : (
               batches.map(({ key, entries, firstSpacing }) => (
@@ -1767,7 +1811,7 @@ export const Timeline = memo(function Timeline({
             <button
               type="button"
               onClick={jumpToLatest}
-              aria-label="Jump to latest"
+              aria-label={t("Jump to latest")}
               className="pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-popover)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] shadow-[var(--shadow-popover)] hover:bg-[var(--surface-elevated)]"
             >
               {hasNewActivity ? (
@@ -1779,7 +1823,7 @@ export const Timeline = memo(function Timeline({
               ) : (
                 <ArrowDown className="h-3.5 w-3.5" />
               )}
-              {hasNewActivity ? "New activity" : "Jump to latest"}
+              {hasNewActivity ? t("New activity") : t("Jump to latest")}
             </button>
           </div>
         ) : null}

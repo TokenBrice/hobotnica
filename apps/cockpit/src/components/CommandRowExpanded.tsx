@@ -18,6 +18,7 @@ import {
   useState,
 } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
+import { useT } from "../i18n/index.ts";
 
 import {
   getCachedAnsiRenderer,
@@ -29,7 +30,12 @@ import { resolvePreferredEditor, type LightboxImage } from "../state/cockpitHelp
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { commandOutputKey } from "../state/store/commandOutput.ts";
 import { formatDurationMs } from "../state/elapsedTimer.ts";
-import { computeItemDurationMs, relativizePath, SplitFilePath } from "./commandRowShared.tsx";
+import {
+  computeItemDurationMs,
+  relativizePath,
+  SplitFilePath,
+  translateTurnItemStatus,
+} from "./commandRowShared.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { PlanStepIcon } from "./PlanStepIcon.tsx";
@@ -135,6 +141,11 @@ function formatOperationBadge(operation: string): {
   };
 }
 
+type ImageLoadError =
+  | { readonly kind: "failed" }
+  | { readonly kind: "decode" }
+  | { readonly kind: "raw"; readonly message: string };
+
 function ViewedImagePreview({
   threadId,
   path,
@@ -144,9 +155,10 @@ function ViewedImagePreview({
   readonly path: string;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
+  const t = useT("timeline");
   const mintAssetUrl = useCockpitStore((state) => state.mintAssetUrl);
   const [url, setUrl] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<ImageLoadError | null>(null);
   const tokenRef = useRef(0);
   const fileName = path.split(/[\\/]/u).at(-1) || path;
 
@@ -168,7 +180,9 @@ function ViewedImagePreview({
       .catch((error: unknown) => {
         if (tokenRef.current === token) {
           setUrl(null);
-          setLoadError(error instanceof Error ? error.message : "Failed to load image");
+          setLoadError(
+            error instanceof Error ? { kind: "raw", message: error.message } : { kind: "failed" },
+          );
         }
       });
   }, [mintAssetUrl, path, threadId]);
@@ -182,13 +196,19 @@ function ViewedImagePreview({
   }, [fetchImageUrl]);
 
   if (loadError !== null) {
+    const errorDetail =
+      loadError.kind === "failed"
+        ? t("Failed to load image")
+        : loadError.kind === "decode"
+          ? t("Image failed to decode")
+          : loadError.message;
     return (
       <div
         role="alert"
         className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--status-failed)]/30 bg-[var(--status-failed-surface)]/40 px-2.5 py-1.5 text-2xs text-[var(--status-failed)]"
       >
         <span className="truncate">
-          Could not load {fileName}: {loadError}
+          {t("Could not load {fileName}: {error}", { fileName, error: errorDetail })}
         </span>
         <button
           type="button"
@@ -199,7 +219,7 @@ function ViewedImagePreview({
           className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-2xs text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
         >
           <RefreshCw className="h-3 w-3" />
-          Retry
+          {t("Retry")}
         </button>
       </div>
     );
@@ -207,7 +227,9 @@ function ViewedImagePreview({
 
   if (url === null) {
     return (
-      <p className="font-mono text-2xs text-[var(--ink-muted)]">Loading image {fileName}...</p>
+      <p className="font-mono text-2xs text-[var(--ink-muted)]">
+        {t("Loading image {fileName}...", { fileName })}
+      </p>
     );
   }
 
@@ -222,7 +244,7 @@ function ViewedImagePreview({
         alt={fileName}
         onError={() => {
           setUrl(null);
-          setLoadError("Image failed to decode");
+          setLoadError({ kind: "decode" });
         }}
         className="max-h-60 max-w-full object-contain"
       />
@@ -237,6 +259,7 @@ function CommandExecutionExpanded({
   readonly threadId: string;
   readonly item: WireOrchestrationV2CommandExecutionTurnItem;
 }) {
+  const t = useT("timeline");
   const subscribeCommandOutput = useCockpitStore((state) => state.subscribeCommandOutput);
   const unsubscribeCommandOutput = useCockpitStore((state) => state.unsubscribeCommandOutput);
   const liveOutput = useCockpitStore(
@@ -325,7 +348,7 @@ function CommandExecutionExpanded({
           <button
             type="button"
             onClick={() => cmdCopy.copy(item.input)}
-            aria-label="Copy command"
+            aria-label={t("Copy command")}
             className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             {cmdCopy.copied ? (
@@ -333,13 +356,13 @@ function CommandExecutionExpanded({
             ) : (
               <Copy className="h-3 w-3" />
             )}
-            {cmdCopy.copied ? "Copied" : "Copy cmd"}
+            {cmdCopy.copied ? t("Copied") : t("Copy cmd")}
           </button>
           <button
             type="button"
             onClick={() => setWrapped((prev) => !prev)}
             aria-pressed={wrapped}
-            aria-label="Toggle output wrap"
+            aria-label={t("Toggle output wrap")}
             className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
               wrapped
                 ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
@@ -347,13 +370,13 @@ function CommandExecutionExpanded({
             }`}
           >
             <WrapText className="h-3 w-3" />
-            Wrap
+            {t("Wrap")}
           </button>
           {text.length > 0 ? (
             <button
               type="button"
               onClick={() => outCopy.copy(text)}
-              aria-label="Copy command output"
+              aria-label={t("Copy command output")}
               className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               {outCopy.copied ? (
@@ -361,7 +384,7 @@ function CommandExecutionExpanded({
               ) : (
                 <Copy className="h-3 w-3" />
               )}
-              {outCopy.copied ? "Copied" : "Copy output"}
+              {outCopy.copied ? t("Copied") : t("Copy output")}
             </button>
           ) : null}
         </div>
@@ -370,8 +393,8 @@ function CommandExecutionExpanded({
       {isTruncated ? (
         <div className="border-b border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-3 py-1 font-mono text-2xs text-[var(--ink-muted)]">
           {droppedLines !== undefined && droppedLines > 0
-            ? `Earlier ${droppedLines} lines truncated · showing live tail`
-            : "Earlier output truncated · showing live tail"}
+            ? t("Earlier {count} lines truncated · showing live tail", { count: droppedLines })
+            : t("Earlier output truncated · showing live tail")}
         </div>
       ) : null}
 
@@ -400,10 +423,10 @@ function CommandExecutionExpanded({
         ) : (
           <p className="text-2xs text-[var(--ink-muted)]">
             {isLoadingOmitted
-              ? "Loading output..."
+              ? t("Loading output...")
               : isRunning
-                ? "Waiting for output..."
-                : "No output."}
+                ? t("Waiting for output...")
+                : t("No output.")}
           </p>
         )}
       </div>
@@ -413,16 +436,16 @@ function CommandExecutionExpanded({
           <span className="flex items-center gap-1.5">
             {isStopped ? (
               <span className="rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[var(--ink-secondary)]">
-                stopped
+                {t("stopped")}
               </span>
             ) : item.exitCode !== undefined ? (
               <span className={failed ? "text-[var(--status-failed)]" : "text-[var(--ink-muted)]"}>
-                exit {item.exitCode}
+                {t("exit {code}", { code: item.exitCode })}
               </span>
             ) : failed ? (
-              <span className="text-[var(--status-failed)]">failed</span>
+              <span className="text-[var(--status-failed)]">{t("failed")}</span>
             ) : (
-              <span>{item.status}</span>
+              <span>{translateTurnItemStatus(item.status, t)}</span>
             )}
             {durationMs !== null && durationMs >= 1_000 ? (
               <span className="tabular-nums">· {formatDurationMs(durationMs)}</span>
@@ -434,6 +457,10 @@ function CommandExecutionExpanded({
   );
 }
 
+type ToolHydrateError =
+  | { readonly kind: "failed" }
+  | { readonly kind: "raw"; readonly message: string };
+
 function DynamicToolExpanded({
   threadId,
   item,
@@ -443,8 +470,9 @@ function DynamicToolExpanded({
   readonly item: WireOrchestrationV2DynamicToolTurnItem;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
+  const t = useT("timeline");
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
-  const [hydrateError, setHydrateError] = useState<string | null>(null);
+  const [hydrateError, setHydrateError] = useState<ToolHydrateError | null>(null);
   const [hydratedOnce, setHydratedOnce] = useState(false);
   const tokenRef = useRef(0);
   const inputCopy = useCopyFeedback();
@@ -461,7 +489,9 @@ function DynamicToolExpanded({
       })
       .catch((error: unknown) => {
         if (tokenRef.current === token) {
-          setHydrateError(error instanceof Error ? error.message : "Failed to load tool output");
+          setHydrateError(
+            error instanceof Error ? { kind: "raw", message: error.message } : { kind: "failed" },
+          );
           setHydratedOnce(true);
         }
       });
@@ -497,12 +527,12 @@ function DynamicToolExpanded({
         >
           <div className="mb-1 flex items-center justify-between gap-2">
             <p className="text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-              Input
+              {t("Input")}
             </p>
             <button
               type="button"
               onClick={() => inputCopy.copy(formattedInput)}
-              aria-label="Copy tool input"
+              aria-label={t("Copy tool input")}
               className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               {inputCopy.copied ? (
@@ -510,7 +540,7 @@ function DynamicToolExpanded({
               ) : (
                 <Copy className="h-3 w-3" />
               )}
-              {inputCopy.copied ? "Copied" : "Copy"}
+              {inputCopy.copied ? t("Copied") : t("Copy")}
             </button>
           </div>
           <pre className="max-h-48 overflow-auto bg-transparent px-1 py-1 font-mono text-2xs text-[var(--ink-secondary)]">
@@ -519,13 +549,17 @@ function DynamicToolExpanded({
         </div>
       ) : null}
       {hydrating && !formattedOutput ? (
-        <p className="font-mono text-2xs text-[var(--ink-muted)]">Loading tool output...</p>
+        <p className="font-mono text-2xs text-[var(--ink-muted)]">{t("Loading tool output...")}</p>
       ) : hydrateError !== null && !formattedOutput ? (
         <div
           role="alert"
           className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--status-failed-surface)]/40 px-2.5 py-1.5 text-2xs text-[var(--status-failed)]"
         >
-          <span className="truncate">{hydrateError}</span>
+          <span className="truncate">
+            {hydrateError.kind === "failed"
+              ? t("Failed to load tool output")
+              : hydrateError.message}
+          </span>
           <button
             type="button"
             onClick={() => {
@@ -536,7 +570,7 @@ function DynamicToolExpanded({
             className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-2xs text-[var(--ink-primary)]"
           >
             <RefreshCw className="h-3 w-3" />
-            Retry
+            {t("Retry")}
           </button>
         </div>
       ) : formattedOutput ? (
@@ -549,12 +583,12 @@ function DynamicToolExpanded({
         >
           <div className="mb-1 flex items-center justify-between gap-2">
             <p className="text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-              Output
+              {t("Output")}
             </p>
             <button
               type="button"
               onClick={() => outputCopy.copy(formattedOutput)}
-              aria-label="Copy tool output"
+              aria-label={t("Copy tool output")}
               className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               {outputCopy.copied ? (
@@ -562,7 +596,7 @@ function DynamicToolExpanded({
               ) : (
                 <Copy className="h-3 w-3" />
               )}
-              {outputCopy.copied ? "Copied" : "Copy"}
+              {outputCopy.copied ? t("Copied") : t("Copy")}
             </button>
           </div>
           <pre className="max-h-56 overflow-auto bg-transparent px-1 py-1 font-mono text-2xs text-[var(--ink-secondary)]">
@@ -585,6 +619,7 @@ function SubagentExpanded({
   readonly projectRoot?: string | null | undefined;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
+  const t = useT("timeline");
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates omitted subagent prompt/result on demand when expanded
@@ -603,7 +638,7 @@ function SubagentExpanded({
           className={item.progress ? "border-t border-[var(--hairline-subtle)] pt-2" : undefined}
         >
           <p className="mb-1 text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-            Brief
+            {t("Brief")}
           </p>
           <div className="bg-transparent text-xs text-[var(--ink-secondary)]">
             <MarkdownContent
@@ -624,7 +659,7 @@ function SubagentExpanded({
           }
         >
           <p className="mb-1 text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-            Result
+            {t("Result")}
           </p>
           <div className="bg-transparent text-xs text-[var(--ink-primary)]">
             <MarkdownContent
@@ -647,6 +682,7 @@ function FileChangeExpanded({
   readonly item: WireOrchestrationV2FileChangeTurnItem;
   readonly projectRoot?: string | null | undefined;
 }) {
+  const t = useT("timeline");
   const openInEditor = useCockpitStore((state) => state.openInEditor);
   const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
 
@@ -709,11 +745,11 @@ function FileChangeExpanded({
       ) : null}
 
       {hasDiffPayload ? (
-        <PanelErrorBoundary panelName="Diff View" inline={true}>
+        <PanelErrorBoundary panelName={t("Diff View")} inline={true}>
           <Suspense
             fallback={
               <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 font-mono text-2xs text-[var(--ink-muted)]">
-                Loading diff...
+                {t("Loading diff...")}
               </div>
             }
           >
@@ -738,6 +774,7 @@ function FileSearchExpanded({
   readonly item: WireOrchestrationV2FileSearchTurnItem;
   readonly projectRoot?: string | null | undefined;
 }) {
+  const t = useT("timeline");
   const openInEditor = useCockpitStore((state) => state.openInEditor);
   const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
   const results = item.results ?? [];
@@ -748,7 +785,7 @@ function FileSearchExpanded({
       className={`${EXPANDED_PANEL_CLASS} max-h-72 space-y-0.5 overflow-x-hidden overflow-y-auto font-mono text-2xs`}
     >
       {visibleResults.length === 0 ? (
-        <p className="px-1.5 py-1 text-[var(--ink-muted)]">No matches found.</p>
+        <p className="px-1.5 py-1 text-[var(--ink-muted)]">{t("No matches found.")}</p>
       ) : (
         visibleResults.map((result) => {
           const relPath = relativizePath(result.fileName, projectRoot);
@@ -790,7 +827,7 @@ function FileSearchExpanded({
       )}
       {results.length > 40 ? (
         <p className="tabular-nums border-t border-[var(--hairline-subtle)] px-1.5 pt-1.5 text-2xs text-[var(--ink-muted)]">
-          Showing 40 of {results.length} matches
+          {t("Showing 40 of {count} matches", { count: results.length })}
         </p>
       ) : null}
     </div>
@@ -798,6 +835,7 @@ function FileSearchExpanded({
 }
 
 function WebSearchExpanded({ item }: { readonly item: WireOrchestrationV2WebSearchTurnItem }) {
+  const t = useT("timeline");
   const openExternal = useCockpitStore((state) => state.openExternal);
   const results = item.results ?? [];
 
@@ -806,7 +844,7 @@ function WebSearchExpanded({ item }: { readonly item: WireOrchestrationV2WebSear
       className={`${EXPANDED_PANEL_CLASS} max-h-72 divide-y divide-[var(--hairline-subtle)] overflow-x-hidden overflow-y-auto text-xs`}
     >
       {results.length === 0 ? (
-        <p className="px-1 py-0.5 text-2xs text-[var(--ink-muted)]">No web results.</p>
+        <p className="px-1 py-0.5 text-2xs text-[var(--ink-muted)]">{t("No web results.")}</p>
       ) : (
         results.map((result) => {
           const host = formatHostname(result.url);
@@ -852,6 +890,7 @@ function TodoListExpanded({
   readonly item: WireOrchestrationV2TodoListTurnItem;
   readonly onJumpToPlan?: (() => void) | undefined;
 }) {
+  const t = useT("timeline");
   return (
     <div className={`${EXPANDED_PANEL_CLASS} space-y-1.5 text-xs`}>
       <ul className="space-y-1">
@@ -883,7 +922,7 @@ function TodoListExpanded({
             onClick={onJumpToPlan}
             className="cursor-pointer text-2xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           >
-            Open live task list
+            {t("Open live task list")}
           </button>
         </div>
       ) : null}

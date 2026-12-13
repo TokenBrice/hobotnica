@@ -2,6 +2,7 @@ import DOMPurify, { type DOMPurify as DOMPurifyInstance } from "dompurify";
 import { Check, Code2, Copy, Eye, Maximize2, Minimize2 } from "lucide-react";
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
+import { useT } from "../i18n/index.ts";
 
 type PeleLazyModule = typeof import("pele/lazy");
 type PeleDiagramType = import("pele/lazy").DiagramType;
@@ -139,20 +140,27 @@ export function sanitizeDiagramSvg(svg: string): DocumentFragment {
   return fragment;
 }
 
-function formatRenderError(error: unknown): string {
+type MermaidRenderError =
+  | { readonly kind: "unrecognized" }
+  | { readonly kind: "unsupported"; readonly diagramType: string }
+  | { readonly kind: "unknown" }
+  | { readonly kind: "raw"; readonly message: string };
+
+function formatRenderError(error: unknown): MermaidRenderError {
   if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message.trim();
+    return { kind: "raw", message: error.message.trim() };
   }
   if (typeof error === "string" && error.trim().length > 0) {
-    return error.trim();
+    return { kind: "raw", message: error.trim() };
   }
-  return "Unable to render Mermaid diagram.";
+  return { kind: "unknown" };
 }
 
 export const MermaidDiagram = memo(function MermaidDiagram({
   source,
   streaming = false,
 }: MermaidDiagramProps) {
+  const t = useT("timeline");
   const hostRef = useRef<HTMLDivElement | null>(null);
   const hasValidRenderRef = useRef(false);
   const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -161,7 +169,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
   const { copied, copy } = useCopyFeedback(1_600);
   const [diagramType, setDiagramType] = useState<string | null>(null);
   const [renderState, setRenderState] = useState<"loading" | "ready" | "error">("loading");
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [renderError, setRenderError] = useState<MermaidRenderError | null>(null);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears mounted SVG nodes and pending timers when diagram unmounts
   useEffect(() => {
@@ -189,19 +197,18 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 
     if (!hasValidRenderRef.current) {
       setRenderState("loading");
-      setErrorMessage(null);
+      setRenderError(null);
       setDiagramType(null);
       host.replaceChildren();
     }
 
-    const surfaceError = (error: unknown) => {
+    const surfaceError = (formatted: MermaidRenderError) => {
       if (streaming) {
         return;
       }
-      const formatted = formatRenderError(error);
       if (!hasValidRenderRef.current) {
         host.replaceChildren();
-        setErrorMessage(formatted);
+        setRenderError(formatted);
         setRenderState("error");
         return;
       }
@@ -210,7 +217,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
         if (cancelled) return;
         hasValidRenderRef.current = false;
         host.replaceChildren();
-        setErrorMessage(formatted);
+        setRenderError(formatted);
         setRenderState("error");
       }, MERMAID_ERROR_SETTLE_MS);
     };
@@ -222,12 +229,14 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 
         const detected = pele.detectType(source);
         if (detected === null) {
-          throw new Error("Unrecognized Mermaid diagram syntax.");
+          surfaceError({ kind: "unrecognized" });
+          return;
         }
         const loaded = await loadPeleDiagram(pele, detected);
         if (cancelled) return;
         if (!loaded) {
-          throw new Error(`Unsupported Mermaid diagram type: ${detected}.`);
+          surfaceError({ kind: "unsupported", diagramType: detected });
+          return;
         }
 
         const staging = host.ownerDocument.createElement("div");
@@ -259,13 +268,13 @@ export const MermaidDiagram = memo(function MermaidDiagram({
         mounted = null;
         hasValidRenderRef.current = true;
         setDiagramType(detected);
-        setErrorMessage(null);
+        setRenderError(null);
         setRenderState("ready");
       } catch (error: unknown) {
         mounted?.destroy();
         mounted = null;
         if (cancelled) return;
-        surfaceError(error);
+        surfaceError(formatRenderError(error));
       }
     })();
 
@@ -280,6 +289,16 @@ export const MermaidDiagram = memo(function MermaidDiagram({
   }, [source, streaming]);
 
   const showingFallbackSource = showSource || renderState === "error";
+  const resolvedError =
+    renderError === null
+      ? null
+      : renderError.kind === "unrecognized"
+        ? t("Unrecognized Mermaid diagram syntax.")
+        : renderError.kind === "unsupported"
+          ? t("Unsupported Mermaid diagram type: {type}.", { type: renderError.diagramType })
+          : renderError.kind === "unknown"
+            ? t("Unable to render Mermaid diagram.")
+            : renderError.message;
 
   return (
     <div
@@ -294,7 +313,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
               type="button"
               onClick={() => setFitToWidth((prev) => !prev)}
               aria-pressed={!fitToWidth}
-              aria-label={fitToWidth ? "Show diagram at 100% scale" : "Fit diagram to width"}
+              aria-label={fitToWidth ? t("Show diagram at 100% scale") : t("Fit diagram to width")}
               className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)] ${
                 !fitToWidth
                   ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
@@ -302,7 +321,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
               }`}
             >
               {fitToWidth ? <Maximize2 className="h-3 w-3" /> : <Minimize2 className="h-3 w-3" />}
-              {fitToWidth ? "100%" : "Fit"}
+              {fitToWidth ? "100%" : t("Fit")}
             </button>
           ) : null}
           {renderState !== "error" ? (
@@ -310,7 +329,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
               type="button"
               onClick={() => setShowSource((prev) => !prev)}
               aria-pressed={showSource}
-              aria-label={showSource ? "Show rendered diagram" : "Show Mermaid source"}
+              aria-label={showSource ? t("Show rendered diagram") : t("Show Mermaid source")}
               className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)] ${
                 showSource
                   ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
@@ -318,13 +337,13 @@ export const MermaidDiagram = memo(function MermaidDiagram({
               }`}
             >
               {showSource ? <Eye className="h-3 w-3" /> : <Code2 className="h-3 w-3" />}
-              {showSource ? "Diagram" : "Source"}
+              {showSource ? t("Diagram") : t("Source")}
             </button>
           ) : null}
           <button
             type="button"
             onClick={() => copy(source)}
-            aria-label="Copy Mermaid source"
+            aria-label={t("Copy Mermaid source")}
             className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)]"
           >
             {copied ? (
@@ -332,17 +351,17 @@ export const MermaidDiagram = memo(function MermaidDiagram({
             ) : (
               <Copy className="h-3 w-3" />
             )}
-            {copied ? "Copied" : "Copy"}
+            {copied ? t("Copied") : t("Copy")}
           </button>
         </div>
       </div>
 
-      {renderState === "error" && errorMessage ? (
+      {renderState === "error" && resolvedError ? (
         <div
           role="alert"
           className="border-b border-[var(--status-failed)]/35 bg-[var(--surface-canvas)] px-3 py-1.5 text-[11px] text-[var(--status-failed)]"
         >
-          Mermaid render failed: {errorMessage}
+          {t("Mermaid render failed: {error}", { error: resolvedError })}
         </div>
       ) : null}
 
@@ -355,7 +374,9 @@ export const MermaidDiagram = memo(function MermaidDiagram({
       />
 
       {!showingFallbackSource && renderState === "loading" ? (
-        <div className="px-3.5 py-3 text-xs text-[var(--ink-muted)]">Rendering diagram...</div>
+        <div className="px-3.5 py-3 text-xs text-[var(--ink-muted)]">
+          {t("Rendering diagram...")}
+        </div>
       ) : null}
 
       {showingFallbackSource ? (

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { useT } from "../i18n/index.ts";
 import type { LocalMarkdownMedia } from "../markdown/sanitizeBridge.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 
@@ -78,6 +79,7 @@ export function LocalMediaEmbed({
   readonly messageId: string;
   readonly streaming: boolean;
 }) {
+  const t = useT("timeline");
   const [failure, setFailure] = useState<CacheEntry>();
   const [loaded, setLoaded] = useState<{ readonly entry: CacheEntry; readonly url: string }>();
   const [unavailable, setUnavailable] = useState(false);
@@ -122,7 +124,14 @@ export function LocalMediaEmbed({
   const src = loaded.url;
   if (mediaKind === "image") return <img src={src} alt={alt} onError={onError} />;
   const Tag = mediaKind;
+  const fallbackLabel = mediaKind === "video" ? t("video") : t("audio");
   return (
-    <Tag src={src} controls preload="metadata" aria-label={alt || mediaKind} onError={onError} />
+    <Tag
+      src={src}
+      controls
+      preload="metadata"
+      aria-label={alt || fallbackLabel}
+      onError={onError}
+    />
   );
 }

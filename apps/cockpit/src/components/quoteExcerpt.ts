@@ -1,3 +1,4 @@
+import { getT, type Translator } from "../i18n/index.ts";
 import { appendMarkdownToDraftText } from "../state/gitHobotnicaDraft.ts";
 
 export interface QuoteTarget {
@@ -119,6 +120,7 @@ function extractCodeBlocks(markdown: string): ReadonlyArray<CodeBlock> {
 export function collectQuoteExcerpts(
   markdown: string,
   selection: string | null,
+  t: Translator = getT("timeline"),
 ): ReadonlyArray<QuoteExcerpt> {
   const excerpts: QuoteExcerpt[] = [];
   const selected = selection === null ? "" : sanitizeQuoteText(selection);
@@ -126,22 +128,32 @@ export function collectQuoteExcerpts(
     excerpts.push({
       key: "selection",
       kind: "selection",
-      label: `Selection · ${selected.length} chars`,
+      label: t("Selection · {count} chars", { count: selected.length }),
       text: clampExcerpt(selected),
     });
   }
   const reply = sanitizeQuoteText(markdown);
   if (reply !== "") {
-    excerpts.push({ key: "reply", kind: "reply", label: "Whole reply", text: clampExcerpt(reply) });
+    excerpts.push({
+      key: "reply",
+      kind: "reply",
+      label: t("Whole reply"),
+      text: clampExcerpt(reply),
+    });
   }
   for (const [index, block] of extractCodeBlocks(markdown).entries()) {
     const text = sanitizeQuoteText(block.text);
     if (text === "") continue;
-    const language = block.language === "" ? "code" : block.language;
+    const language = block.language === "" ? t("code") : block.language;
     excerpts.push({
       key: `code-${index}`,
       kind: "code",
-      label: `Code · ${language} · ${block.lineCount} ${block.lineCount === 1 ? "line" : "lines"}`,
+      label: t(
+        block.lineCount === 1
+          ? "Code · {language} · {count} line"
+          : "Code · {language} · {count} lines",
+        { language, count: block.lineCount },
+      ),
       text: clampExcerpt(text),
     });
   }

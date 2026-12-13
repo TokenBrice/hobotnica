@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -11,13 +12,13 @@ import {
   type RefObject,
 } from "react";
 
+import { useT } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
   appendQuoteToDraft,
   buildQuoteBlock,
   collectQuoteExcerpts,
-  type QuoteExcerpt,
   type QuoteSource,
   type QuoteTarget,
 } from "./quoteExcerpt.ts";
@@ -32,7 +33,8 @@ export const QuoteIntoContext = createContext<QuoteIntoContextValue | null>(null
 
 interface OpenPicker {
   readonly source: QuoteSource & { readonly projectId: string | null };
-  readonly excerpts: ReadonlyArray<QuoteExcerpt>;
+  readonly markdown: string;
+  readonly selection: string | null;
 }
 
 interface QuoteReceipt {
@@ -41,8 +43,6 @@ interface QuoteReceipt {
   readonly previousText: string;
   readonly nextText: string;
 }
-
-const STALE_TARGET_MESSAGE = "That chat is no longer open. Pick another destination.";
 
 function readSelectionWithin(container: HTMLElement | null): string | null {
   const selection = globalThis.getSelection?.();
@@ -120,11 +120,12 @@ export function useQuoteIntoDraft({
   readonly proseRef: RefObject<HTMLElement | null>;
   readonly disabled: boolean;
 }): { readonly trigger: ReactNode; readonly panel: ReactNode } {
+  const t = useT("timeline");
   const context = useContext(QuoteIntoContext);
   const [picker, setPicker] = useState<OpenPicker | null>(null);
   const [excerptKey, setExcerptKey] = useState<string | null>(null);
   const [targetId, setTargetId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [staleTargetError, setStaleTargetError] = useState(false);
   const [receipt, setReceipt] = useState<QuoteReceipt | null>(null);
   const pointerSelection = useRef<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -139,6 +140,11 @@ export function useQuoteIntoDraft({
     if (picker !== null) panelRef.current?.querySelector<HTMLInputElement>("input")?.focus();
   }, [picker]);
 
+  const excerpts = useMemo(
+    () => (picker === null ? [] : collectQuoteExcerpts(picker.markdown, picker.selection, t)),
+    [picker, t],
+  );
+
   if (context === null || context.targets.length === 0) return { trigger: null, panel: null };
   const { sourceThreadId, targets, onQuoteTarget } = context;
   const destinations = targets.filter((target) => target.threadId !== sourceThreadId);
@@ -146,7 +152,7 @@ export function useQuoteIntoDraft({
 
   const close = (restoreFocus: boolean) => {
     setPicker(null);
-    setError(null);
+    setStaleTargetError(false);
     if (restoreFocus) triggerRef.current?.focus();
   };
 
@@ -157,14 +163,14 @@ export function useQuoteIntoDraft({
       close(false);
       return;
     }
-    const excerpts = collectQuoteExcerpts(markdown, selection);
-    setPicker({ source: readQuoteSource(sourceThreadId), excerpts });
-    setExcerptKey(excerpts[0]?.key ?? null);
+    const initialExcerpts = collectQuoteExcerpts(markdown, selection, t);
+    setPicker({ source: readQuoteSource(sourceThreadId), markdown, selection });
+    setExcerptKey(initialExcerpts[0]?.key ?? null);
     setTargetId(null);
-    setError(null);
+    setStaleTargetError(false);
   };
 
-  const excerpt = picker?.excerpts.find((candidate) => candidate.key === excerptKey) ?? null;
+  const excerpt = excerpts.find((candidate) => candidate.key === excerptKey) ?? null;
   const target = destinations.find((candidate) => candidate.threadId === targetId) ?? null;
   const block =
     picker !== null && excerpt !== null ? buildQuoteBlock(picker.source, excerpt.text) : "";
@@ -174,7 +180,7 @@ export function useQuoteIntoDraft({
     const live = isLiveDestination(targets, sourceThreadId, targetId);
     if (live === null) {
       setTargetId(null);
-      setError(STALE_TARGET_MESSAGE);
+      setStaleTargetError(true);
       return;
     }
     let previousText = "";
@@ -186,7 +192,7 @@ export function useQuoteIntoDraft({
     });
     setReceipt({ targetThreadId: live.threadId, targetTitle: live.title, previousText, nextText });
     setPicker(null);
-    setError(null);
+    setStaleTargetError(false);
     onQuoteTarget(live.threadId);
   };
 
@@ -218,11 +224,11 @@ export function useQuoteIntoDraft({
       onClick={open}
       aria-expanded={picker !== null}
       aria-controls={picker !== null ? panelId : undefined}
-      aria-label="Quote into another draft"
+      aria-label={t("Quote into another draft")}
       className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
     >
       <Quote className="h-3 w-3" />
-      Quote into…
+      {t("Quote into…")}
     </button>
   );
 
@@ -233,29 +239,29 @@ export function useQuoteIntoDraft({
       <section
         ref={panelRef}
         id={panelId}
-        aria-label="Quote into another draft"
+        aria-label={t("Quote into another draft")}
         className="quote-into"
         onKeyDown={handleKeyDown}
       >
         <div className="quote-into-head">
-          <span className="quote-into-legend">Quote into…</span>
+          <span className="quote-into-legend">{t("Quote into…")}</span>
           <button
             type="button"
             onClick={() => close(true)}
-            aria-label="Cancel quote"
+            aria-label={t("Cancel quote")}
             className="quote-into-icon"
           >
             <X className="h-3 w-3" />
           </button>
         </div>
 
-        {picker.excerpts.length === 0 ? (
-          <p className="quote-into-note">Nothing in this reply can be quoted.</p>
+        {excerpts.length === 0 ? (
+          <p className="quote-into-note">{t("Nothing in this reply can be quoted.")}</p>
         ) : (
           <fieldset className="quote-into-group">
-            <legend className="quote-into-legend">Excerpt</legend>
+            <legend className="quote-into-legend">{t("Excerpt")}</legend>
             <div className="quote-into-options">
-              {picker.excerpts.map((candidate) => (
+              {excerpts.map((candidate) => (
                 <label
                   key={candidate.key}
                   className="quote-into-chip"
@@ -276,7 +282,7 @@ export function useQuoteIntoDraft({
         )}
 
         <fieldset className="quote-into-group">
-          <legend className="quote-into-legend">Destination draft</legend>
+          <legend className="quote-into-legend">{t("Destination draft")}</legend>
           <div className="quote-into-targets">
             {destinations.map((candidate) => (
               <label
@@ -291,16 +297,18 @@ export function useQuoteIntoDraft({
                   checked={candidate.threadId === targetId}
                   onChange={() => {
                     setTargetId(candidate.threadId);
-                    setError(null);
+                    setStaleTargetError(false);
                   }}
                 />
-                <span className="quote-into-pane">Pane {candidate.pane}</span>
+                <span className="quote-into-pane">
+                  {t("Pane {pane}", { pane: candidate.pane })}
+                </span>
                 <span className="quote-into-target-title" title={candidate.title}>
                   {candidate.title}
                 </span>
                 <BranchLabel project={candidate.project} branch={candidate.branch} />
                 {candidate.projectId !== picker.source.projectId ? (
-                  <span className="quote-into-flag">Other project</span>
+                  <span className="quote-into-flag">{t("Other project")}</span>
                 ) : null}
               </label>
             ))}
@@ -309,31 +317,31 @@ export function useQuoteIntoDraft({
 
         {target !== null ? (
           <p className="quote-into-route" data-testid="quote-into-route">
-            <span>From</span>
+            <span>{t("From")}</span>
             <BranchLabel project={picker.source.project} branch={picker.source.branch} />
             <span aria-hidden="true">→</span>
-            <span className="sr-only">to</span>
-            <span className="quote-into-pane">Pane {target.pane}</span>
+            <span className="sr-only">{t("to")}</span>
+            <span className="quote-into-pane">{t("Pane {pane}", { pane: target.pane })}</span>
             <BranchLabel project={target.project} branch={target.branch} />
           </p>
         ) : null}
 
         {block !== "" ? (
-          <pre className="quote-into-preview" aria-label="Quote preview">
+          <pre className="quote-into-preview" aria-label={t("Quote preview")}>
             {block}
           </pre>
         ) : null}
 
-        {error !== null ? (
+        {staleTargetError ? (
           <p role="alert" className="quote-into-error">
-            {error}
+            {t("That chat is no longer open. Pick another destination.")}
           </p>
         ) : null}
 
         <div className="quote-into-actions">
-          <span className="quote-into-note">Appends to the draft. Nothing is sent.</span>
+          <span className="quote-into-note">{t("Appends to the draft. Nothing is sent.")}</span>
           <button type="button" onClick={() => close(true)} className="quote-into-button">
-            Cancel
+            {t("Cancel")}
           </button>
           <button
             type="button"
@@ -342,18 +350,18 @@ export function useQuoteIntoDraft({
             className="quote-into-button"
             data-primary="true"
           >
-            Add to draft
+            {t("Add to draft")}
           </button>
         </div>
       </section>
     ) : canUndo ? (
       <p role="status" className="quote-into-receipt">
         <span>
-          Quoted into <strong>{receipt.targetTitle}</strong>
+          {t("Quoted into")} <strong>{receipt.targetTitle}</strong>
         </span>
         <button type="button" onClick={undo} className="quote-into-button">
           <Undo2 className="h-3 w-3" />
-          Undo
+          {t("Undo")}
         </button>
       </p>
     ) : null;

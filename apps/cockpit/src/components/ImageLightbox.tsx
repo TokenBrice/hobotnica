@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { useT } from "../i18n/index.ts";
 import type { LightboxImage } from "../state/cockpitHelpers.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 
@@ -25,6 +26,7 @@ export function ImageLightbox({
   onClose,
   onOpenInEditor,
 }: ImageLightboxProps) {
+  const t = useT("timeline");
   const [index, setIndex] = useState(() =>
     Math.min(Math.max(0, initialIndex), Math.max(0, images.length - 1)),
   );
@@ -85,11 +87,11 @@ export function ImageLightbox({
           <button
             type="button"
             onClick={() => setActualSize((prev) => !prev)}
-            aria-label={actualSize ? "Fit image to screen" : "Show image at full size"}
+            aria-label={actualSize ? t("Fit image to screen") : t("Show image at full size")}
             className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-2 py-1 text-2xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           >
             {actualSize ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
-            {actualSize ? "Fit" : "100%"}
+            {actualSize ? t("Fit") : "100%"}
           </button>
           <a
             href={current.src}
@@ -97,7 +99,7 @@ export function ImageLightbox({
             className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-2 py-1 text-2xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           >
             <Download className="h-3 w-3" />
-            Download
+            {t("Download")}
           </a>
           {current.sourcePath && onOpenInEditor ? (
             <button
@@ -106,14 +108,14 @@ export function ImageLightbox({
               className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-2 py-1 text-2xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             >
               <ExternalLink className="h-3 w-3" />
-              Open in editor
+              {t("Open in editor")}
             </button>
           ) : null}
           <button
             ref={closeButtonRef}
             type="button"
             onClick={onClose}
-            aria-label="Close image preview"
+            aria-label={t("Close image preview")}
             className="inline-flex cursor-pointer items-center rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-3.5 w-3.5" />
@@ -131,7 +133,7 @@ export function ImageLightbox({
           <button
             type="button"
             onClick={() => setIndex((prev) => (prev - 1 + images.length) % images.length)}
-            aria-label="Previous image"
+            aria-label={t("Previous image")}
             className="fixed left-4 top-1/2 -translate-y-1/2 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] p-2 text-[var(--ink-primary)] hover:bg-[var(--surface-elevated)]"
           >
             <ChevronLeft className="h-4 w-4" />
@@ -153,7 +155,7 @@ export function ImageLightbox({
           <button
             type="button"
             onClick={() => setIndex((prev) => (prev + 1) % images.length)}
-            aria-label="Next image"
+            aria-label={t("Next image")}
             className="fixed right-4 top-1/2 -translate-y-1/2 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] p-2 text-[var(--ink-primary)] hover:bg-[var(--surface-elevated)]"
           >
             <ChevronRight className="h-4 w-4" />

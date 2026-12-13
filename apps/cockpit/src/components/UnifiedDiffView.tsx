@@ -1,6 +1,7 @@
 import { Check, Copy, WrapText } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
+import { useT } from "../i18n/index.ts";
 
 import "../styles/diff.css";
 
@@ -306,6 +307,7 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
   fileName,
   onOpenFile,
 }: UnifiedDiffViewProps) {
+  const t = useT("timeline");
   const [wrapped, setWrapped] = useState(false);
   const { copied, copy } = useCopyFeedback(1_600);
   const [showFull, setShowFull] = useState(false);
@@ -357,7 +359,7 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
               <span className="truncate font-mono text-[var(--ink-secondary)]">{fileName}</span>
             )
           ) : (
-            <span className="font-mono">diff</span>
+            <span className="font-mono">{t("diff")}</span>
           )}
           {stats.additions > 0 || stats.deletions > 0 ? (
             <span className="shrink-0 font-mono tabular-nums">
@@ -381,7 +383,7 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
           <button
             type="button"
             onClick={() => setWrapped((prev) => !prev)}
-            aria-label="Toggle diff wrap"
+            aria-label={t("Toggle diff wrap")}
             aria-pressed={wrapped}
             className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
               wrapped
@@ -394,7 +396,7 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
           <button
             type="button"
             onClick={() => copy(copyPayload)}
-            aria-label="Copy diff"
+            aria-label={t("Copy diff")}
             className={`inline-flex h-6 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
               copied ? "px-1.5 text-[var(--status-success)]" : "w-6"
             }`}
@@ -402,7 +404,7 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
             {copied ? (
               <>
                 <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
-                <span>Copied</span>
+                <span>{t("Copied")}</span>
               </>
             ) : (
               <Copy className="h-3.5 w-3.5" />
@@ -456,7 +458,9 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
           onClick={() => setShowFull((prev) => !prev)}
           className="flex w-full cursor-pointer items-center justify-center border-t border-[var(--hairline-subtle)] py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
-          {showFull ? "Collapse diff" : `Show full diff (${parsedLines.length} lines)`}
+          {showFull
+            ? t("Collapse diff")
+            : t("Show full diff ({count} lines)", { count: parsedLines.length })}
         </button>
       ) : null}
     </div>

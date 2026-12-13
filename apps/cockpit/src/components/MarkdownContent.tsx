@@ -12,6 +12,7 @@ import {
   type TdHTMLAttributes,
 } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
+import { useT, type Translator } from "../i18n/index.ts";
 
 import type { HighlightsEngine } from "../markdown/highlightBridge.ts";
 import { createMarkdownSegmentCache } from "../markdown/markdownSegmentCache.ts";
@@ -609,6 +610,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   readonly language: string;
   readonly streaming?: boolean | undefined;
 }) {
+  const t = useT("timeline");
   const blockRef = useRef<HTMLDivElement | null>(null);
   const [highlightsEngine, setHighlightsEngine] = useState<HighlightsEngine | null>(() =>
     getLoadedHighlightsEngine(),
@@ -694,7 +696,9 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
       <div className="flex h-7 items-center justify-between px-3 text-[11px] text-[var(--ink-muted)]">
         <span className="flex items-center gap-2 font-mono">
           {showLangLabel ? <span>{normalizedLang}</span> : null}
-          {showLineCount ? <span className="tabular-nums">{lineCount} lines</span> : null}
+          {showLineCount ? (
+            <span className="tabular-nums">{t("{count} lines", { count: lineCount })}</span>
+          ) : null}
         </span>
         <div
           className={`flex items-center gap-1 transition-opacity ${
@@ -706,7 +710,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
           <button
             type="button"
             onClick={() => setShowLineNumbers((prev) => !prev)}
-            aria-label="Toggle line numbers"
+            aria-label={t("Toggle line numbers")}
             aria-pressed={showLineNumbers}
             className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
               showLineNumbers
@@ -719,7 +723,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
           <button
             type="button"
             onClick={() => setWrapped((prev) => !prev)}
-            aria-label="Toggle line wrap"
+            aria-label={t("Toggle line wrap")}
             aria-pressed={wrapped}
             className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
               wrapped
@@ -732,7 +736,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
           <button
             type="button"
             onClick={() => copy(displayCode)}
-            aria-label="Copy code"
+            aria-label={t("Copy code")}
             className={`inline-flex h-6 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
               copied ? "px-1.5 text-[var(--status-success)]" : "w-6"
             }`}
@@ -740,7 +744,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
             {copied ? (
               <>
                 <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
-                <span>Copied</span>
+                <span>{t("Copied")}</span>
               </>
             ) : (
               <Copy className="h-3.5 w-3.5" />
@@ -816,7 +820,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
           onClick={() => setExpanded((prev) => !prev)}
           className="flex w-full cursor-pointer items-center justify-center border-t border-[var(--hairline-subtle)] py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
-          {expanded ? "Collapse" : `Show all ${lineCount} lines`}
+          {expanded ? t("Collapse") : t("Show all {count} lines", { count: lineCount })}
         </button>
       ) : null}
     </div>
@@ -826,12 +830,13 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
 function renderSegment(
   segment: MarkdownSegment,
   streaming: boolean,
+  t: Translator,
   identity?: { readonly threadId: string; readonly messageId: string },
   inline = false,
 ): ReactNode {
   if (segment.kind === "code") {
     return segment.language.toLowerCase() === "mermaid" ? (
-      <PanelErrorBoundary key={segment.key} panelName="Mermaid diagram" inline={true}>
+      <PanelErrorBoundary key={segment.key} panelName={t("Mermaid diagram")} inline={true}>
         <Suspense fallback={null}>
           <MermaidDiagram source={segment.code} streaming={streaming} />
         </Suspense>
@@ -854,7 +859,7 @@ function renderSegment(
         checked={segment.checked}
         disabled
         tabIndex={-1}
-        aria-label={segment.checked ? "Completed task" : "Incomplete task"}
+        aria-label={segment.checked ? t("Completed task") : t("Incomplete task")}
       />
     );
   }
@@ -888,7 +893,7 @@ function renderSegment(
     ) : (
       <Tag key={segment.key} {...props}>
         {segment.children.map((child) =>
-          renderSegment(child, streaming, identity, INLINE_MEDIA_CONTAINERS.has(Tag)),
+          renderSegment(child, streaming, t, identity, INLINE_MEDIA_CONTAINERS.has(Tag)),
         )}
       </Tag>
     );
@@ -913,6 +918,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   caretColorVar,
   className,
 }: MarkdownContentProps) {
+  const t = useT("timeline");
   const [wordsEngine, setWordsEngine] = useState<WordsMarkdownEngine | null>(() =>
     getCachedWordsMarkdown(),
   );
@@ -981,7 +987,7 @@ export const MarkdownContent = memo(function MarkdownContent({
         if (img === imageEl) {
           clickedIndex = gallery.length;
         }
-        gallery.push({ src, name: img.getAttribute("alt") || "Image" });
+        gallery.push({ src, name: img.getAttribute("alt") || t("Image") });
       }
       if (gallery.length > 0 && clickedIndex >= 0) {
         onOpenImage(gallery, clickedIndex);
@@ -1048,7 +1054,7 @@ export const MarkdownContent = memo(function MarkdownContent({
       style={streamStyle}
       onClick={handleClick}
     >
-      {segments.map((segment) => renderSegment(segment, Boolean(streaming), identity))}
+      {segments.map((segment) => renderSegment(segment, Boolean(streaming), t, identity))}
     </div>
   );
 });
