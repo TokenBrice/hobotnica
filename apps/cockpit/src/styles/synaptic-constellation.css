@@ -522,19 +522,81 @@
 }
 
 /* Orbital radar: rings, reticles, fibers and chamfered nodes, all static geometry. */
+
+/* Desktop radar fits the field track: the SVG meets the space left above the legend, never scrolls. */
+.syn-const-body[data-mode="radar"] .syn-const-field {
+  display: flex;
+  overflow: hidden;
+  padding: 12px 8px 4px 24px;
+}
+
 .syn-orbit-wrap {
   display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
+  gap: 6px;
   min-width: 0;
+  min-height: 0;
   padding: 4px;
 }
 
 .syn-orbit {
+  flex: 1 1 0;
   width: 100%;
-  max-width: 1080px;
-  height: auto;
-  aspect-ratio: 760 / 480;
+  height: 100%;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
   overflow: visible;
+}
+
+/* Ring legend: one compact bar under the rings, inside the field track and above the dock row. */
+.syn-orbit-legend {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 16px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border: 1px solid color-mix(in oklab, var(--syn-cyan) 18%, transparent);
+  border-radius: var(--radius-chip);
+  background: color-mix(in oklab, var(--surface-panel) 72%, transparent);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+
+.syn-orbit-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.syn-orbit-legend-swatch {
+  width: 14px;
+  border-top: 1px solid color-mix(in oklab, var(--syn-cyan) 30%, transparent);
+}
+
+.syn-orbit-legend-swatch[data-orbit-legend="inner"] {
+  border-top-color: color-mix(in oklab, var(--syn-cyan) 48%, transparent);
+}
+
+.syn-orbit-legend-swatch[data-orbit-legend="mid"] {
+  border-top-style: dashed;
+}
+
+.syn-orbit-legend-swatch[data-orbit-legend="outer"] {
+  border-top-color: color-mix(in oklab, var(--accent-brand) 38%, transparent);
+}
+
+.syn-orbit-legend-overflow {
+  color: var(--syn-const-amber);
 }
 
 .syn-orbit-ring {
@@ -566,16 +628,11 @@
   stroke-width: 1.5;
 }
 
-.syn-orbit-reticle-label,
-.syn-orbit-ring-label {
+.syn-orbit-reticle-label {
   fill: color-mix(in oklab, var(--syn-cyan) 78%, var(--ink-muted));
   font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 0.12em;
-}
-
-.syn-orbit-ring-label {
-  fill: var(--ink-muted);
 }
 
 .syn-orbit-link {
@@ -745,9 +802,20 @@
     overflow-y: auto;
   }
 
-  .syn-const-field {
+  .syn-const-field,
+  .syn-const-body[data-mode="radar"] .syn-const-field {
+    display: block;
     overflow: visible;
     padding: 20px 0 0;
+  }
+
+  /* Stacked tracks have no fixed height to meet, so the radar sizes from its aspect ratio. */
+  .syn-orbit {
+    flex: none;
+    height: auto;
+    max-width: 1080px;
+    max-height: none;
+    aspect-ratio: 760 / 528;
   }
 
   .syn-const-dock-row {

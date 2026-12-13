@@ -180,6 +180,73 @@ function spyStore() {
   return spies;
 }
 
+/** Stroke colours of the lit segments on one dial track. */
+function litTrackStrokes(dial: Element, track: "primary" | "secondary"): ReadonlyArray<string> {
+  return Array.from(dial.querySelectorAll(`[data-track="${track}"] path`))
+    .filter((segment) => segment.getAttribute("stroke-opacity") === "1")
+    .map((segment) => segment.getAttribute("stroke") ?? "");
+}
+
+const RADAR_INTERCARDINALS = [45, 135, 225, 315];
+// 9px mono with 0.1em tracking; a generous advance so the overlap check errs toward failing.
+const RADAR_CHAR_W = 6.4;
+
+function angularDistance(a: number, b: number): number {
+  const delta = Math.abs((((a - b) % 360) + 360) % 360);
+  return Math.min(delta, 360 - delta);
+}
+
+interface LabelBox {
+  readonly text: string;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+function labelBox(text: SVGTextElement): LabelBox {
+  const x = Number(text.getAttribute("x"));
+  const y = Number(text.getAttribute("y"));
+  const width = (text.textContent ?? "").length * RADAR_CHAR_W;
+  const anchor = text.getAttribute("text-anchor") ?? "start";
+  const left = anchor === "end" ? x - width : anchor === "middle" ? x - width / 2 : x;
+  return { text: text.textContent ?? "", left, right: left + width, top: y - 8, bottom: y + 2 };
+}
+
+function overlaps(a: LabelBox, b: LabelBox): boolean {
+  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
+/** Every reticle clears every repo and file label, and every outer label sits inside the viewBox. */
+function expectRadarLabelsClear(svg: Element): ReadonlyArray<string> {
+  const [minX, minY, width, height] = svg.getAttribute("viewBox")!.split(" ").map(Number);
+  const anchored = Array.from(svg.querySelectorAll<SVGGElement>("[data-orbit-angle]"));
+  const angles = anchored.map((node) => Number(node.dataset.orbitAngle));
+  const shown = Array.from(svg.querySelectorAll<SVGGElement>("[data-orbit-reticle]")).map((node) =>
+    Number(node.dataset.orbitReticle),
+  );
+  for (const degrees of RADAR_INTERCARDINALS) {
+    const crowded = angles.some((angle) => angularDistance(angle, degrees) < 18);
+    expect(shown.includes(degrees)).toBe(!crowded);
+  }
+  const reticleBoxes = Array.from(
+    svg.querySelectorAll<SVGTextElement>(".syn-orbit-reticle-label"),
+  ).map(labelBox);
+  const nodeBoxes = anchored.map((node) =>
+    labelBox(node.querySelector<SVGTextElement>(".syn-orbit-node-label")!),
+  );
+  for (const box of [...reticleBoxes, ...nodeBoxes]) {
+    expect(box.left).toBeGreaterThanOrEqual(minX!);
+    expect(box.right).toBeLessThanOrEqual(minX! + width!);
+    expect(box.top).toBeGreaterThanOrEqual(minY!);
+    expect(box.bottom).toBeLessThanOrEqual(minY! + height!);
+  }
+  for (const reticle of reticleBoxes) {
+    for (const node of nodeBoxes) expect(overlaps(reticle, node)).toBe(false);
+  }
+  return reticleBoxes.map((box) => box.text);
+}
+
 function setSelectValue(select: HTMLSelectElement, value: string) {
   Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(select, value);
   select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -395,16 +462,55 @@ describe("ConstellationView", () => {
       "Codex quota unreported · ready",
     ]);
     expect(rings[0]!.dataset.health).toBe("strained");
+    expect(rings[0]!.textContent).toContain("8% left");
+    expect(rings[0]!.dataset.quotaTone).toBe("critical");
     const dial = rings[0]!.querySelector<SVGSVGElement>("svg.syn-const-dial")!;
-    expect(dial.getAttribute("aria-label")).toContain("5h used 92%");
-    expect(dial.querySelector('[data-track="primary"]')).not.toBeNull();
+    // Remaining fuel, like the topbar: 92% used reads as 8% left on two lit cells.
+    expect(dial.getAttribute("aria-label")).toContain("5h left 8%");
+    expect(dial.querySelector('[data-track="primary"]')?.getAttribute("data-lit")).toBe("2");
+    expect(litTrackStrokes(dial, "primary")).toEqual(Array(2).fill("var(--status-failed)"));
     expect(dial.querySelector('[data-track="secondary"]')).toBeNull();
     expect(rings[1]!.querySelector("svg.syn-const-dial")?.getAttribute("aria-label")).toContain(
-      "Quota used unknown",
+      "Quota left unknown",
     );
+    expect(rings[1]!.dataset.quotaTone).toBe("default");
 
     act(() => rings[0]!.click());
     expect(spies.setActiveLens).toHaveBeenLastCalledWith("grid");
+  });
+
+  it("tones a behind-pace provider ring amber with the same percent left as the topbar", () => {
+    // 73% used with 2h10m of the 5h window left is behind pace: the topbar shows 27% left in amber.
+    seed({
+      providers: [
+        makeClaudeProvider({
+          usageLimits: {
+            checkedAt: T0,
+            windows: [
+              {
+                kind: "session",
+                id: "5h",
+                label: "5 hour",
+                usedPercent: 73,
+                resetsAt: "2026-11-27T12:10:00.000Z",
+              },
+            ],
+          },
+        }),
+      ],
+    });
+    render();
+
+    const ring = container.querySelector<HTMLButtonElement>(
+      '[data-slot="constellation-provider-ring"]',
+    )!;
+    expect(ring.getAttribute("aria-label")).toBe("Claude quota 27% remaining · ready");
+    expect(ring.textContent).toContain("27% left");
+    expect(ring.dataset.quotaTone).toBe("warn");
+    const dial = ring.querySelector<SVGSVGElement>("svg.syn-const-dial")!;
+    expect(dial.getAttribute("aria-label")).toContain("5h left 27%");
+    // Used-percent auto toning left 73% used cyan; the forwarded warning tone wins now.
+    expect(litTrackStrokes(dial, "primary")).toEqual(Array(6).fill("var(--status-needs-you)"));
   });
 
   it("filters clusters by project chip and settled scope", () => {
@@ -600,7 +706,8 @@ describe("ConstellationView", () => {
 
     const radar = container.querySelector<HTMLElement>('[data-slot="constellation-radar"]')!;
     const svg = radar.querySelector("svg.syn-orbit")!;
-    expect(svg.getAttribute("viewBox")).toBe("0 0 760 480");
+    // 24 units of headroom above and below the ring keep top and bottom labels unclipped.
+    expect(svg.getAttribute("viewBox")).toBe("0 -24 760 528");
     expect(
       Array.from(svg.querySelectorAll<SVGCircleElement>("circle[data-orbit-ring]")).map((ring) => [
         ring.dataset.orbitRing,
@@ -611,14 +718,28 @@ describe("ConstellationView", () => {
       ["mid", "148"],
       ["outer", "210"],
     ]);
-    expect(svg.textContent).toContain("INNER: ACTIVE SEATS");
-    expect(svg.textContent).toContain("MID: WORKTREES & MISSIONS");
-    expect(svg.textContent).toContain("OUTER: REPOS & SHARED FILES");
+    // The ring legend is an HTML bar under the SVG, inside the field track, not inside the rings.
+    const legend = radar.querySelector<HTMLElement>('[data-slot="constellation-radar-legend"]')!;
+    expect(legend.parentElement).toBe(radar);
+    expect(svg.compareDocumentPosition(legend) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(
-      Array.from(svg.querySelectorAll(".syn-orbit-reticle-label")).map(
-        (label) => label.textContent,
+      Array.from(legend.querySelectorAll("[data-orbit-legend]")).map(
+        (swatch) => swatch.parentElement?.textContent,
       ),
-    ).toEqual(["000°", "090°", "180°", "270°"]);
+    ).toEqual(["INNER: ACTIVE SEATS", "MID: WORKTREES & MISSIONS", "OUTER: REPOS & SHARED FILES"]);
+    expect(svg.textContent).not.toContain("INNER: ACTIVE SEATS");
+    // Sector 0 centres on 022.5°, off the crosshair; its shared file at 044.5° mutes the 045° reticle.
+    expect(
+      Array.from(svg.querySelectorAll<SVGGElement>("[data-orbit-angle]")).map((node) => [
+        node.dataset.orbitRepo ?? node.dataset.orbitFile,
+        node.dataset.orbitAngle,
+      ]),
+    ).toEqual([
+      ["proj-a", "22.5"],
+      ["proj-b", "202.5"],
+      ["src/app.ts", "44.5"],
+    ]);
+    expect(expectRadarLabelsClear(svg)).toEqual(["135°", "225°", "315°"]);
     // The crest sits in the centre and re-tints to the collision posture.
     expect(svg.querySelector('.syn-orbit-crest svg[data-posture="collision"]')).not.toBeNull();
 
@@ -676,6 +797,68 @@ describe("ConstellationView", () => {
         .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     expect(spies.selectThread).toHaveBeenLastCalledWith("beta-ask");
+  });
+
+  it("keeps a lone repo off the top-centre axis and every reticle clear of its labels", () => {
+    seed();
+    render();
+    act(() => findButtonByText(container, "ORBITAL RADAR")!.click());
+    const svg = () => container.querySelector("svg.syn-orbit")!;
+
+    // Beta alone: no shared files, so all four intercardinal reticles clear the 022.5° repo.
+    act(() => findButtonByText(container, "Beta")!.click());
+    const beta = svg().querySelector<SVGGElement>('[data-orbit-repo="proj-b"]')!;
+    expect(beta.dataset.orbitAngle).toBe("22.5");
+    expect(beta.querySelector(".syn-orbit-repo-label")?.getAttribute("text-anchor")).toBe("start");
+    expect(expectRadarLabelsClear(svg())).toEqual(["045°", "135°", "225°", "315°"]);
+    expect(svg().textContent).not.toMatch(/000°|090°|180°|270°/u);
+
+    // Alpha alone: its shared file flanks the repo at 044.5°, so only the 045° reticle drops.
+    act(() => findButtonByText(container, "Alpha")!.click());
+    expect(svg().querySelector<SVGGElement>('[data-orbit-repo="proj-a"]')?.dataset.orbitAngle).toBe(
+      "22.5",
+    );
+    expect(expectRadarLabelsClear(svg())).toEqual(["135°", "225°", "315°"]);
+  });
+
+  it("fits the radar to the desktop field track with no scroll, clip or legend overlap", () => {
+    const rule = (selector: string) =>
+      CONSTELLATION_CSS.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
+    const field = rule('.syn-const-body[data-mode="radar"] .syn-const-field');
+    expect(field).toContain("display: flex");
+    expect(field).toContain("overflow: hidden");
+    const wrap = rule(".syn-orbit-wrap");
+    expect(wrap).toContain("flex: 1 1 auto");
+    expect(wrap).toContain("flex-direction: column");
+    expect(wrap).toContain("min-height: 0");
+    expect(wrap).toContain("align-items: center");
+    expect(wrap).toContain("justify-content: center");
+    const orbit = rule(".syn-orbit");
+    for (const declaration of [
+      "width: 100%",
+      "height: 100%",
+      "min-height: 0",
+      "max-width: 100%",
+      "max-height: 100%",
+    ]) {
+      expect(orbit).toContain(declaration);
+    }
+    expect(orbit).not.toContain("aspect-ratio");
+    expect(rule(".syn-orbit-legend")).toContain("flex: none");
+    // Stacked tracks have no height to meet, so the radar falls back to the viewBox ratio.
+    expect(CONSTELLATION_CSS).toContain("aspect-ratio: 760 / 528;");
+
+    seed();
+    render();
+    act(() => findButtonByText(container, "ORBITAL RADAR")!.click());
+    const body = container.querySelector<HTMLElement>('[data-slot="constellation-body"]')!;
+    expect(body.dataset.mode).toBe("radar");
+    const svg = body.querySelector("svg.syn-orbit")!;
+    expect(svg.getAttribute("preserveAspectRatio")).toBe("xMidYMid meet");
+    // Field and dock are sibling grid tracks, so the legend can never sit under the stream.
+    const legend = body.querySelector('[data-slot="constellation-radar-legend"]')!;
+    expect(legend.closest(".syn-const-field")).not.toBeNull();
+    expect(legend.closest(".syn-const-dock-row")).toBeNull();
   });
 
   it("lays the orbital radar out identically on every render", () => {

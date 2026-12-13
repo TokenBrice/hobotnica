@@ -1,3 +1,4 @@
+import type { WirePublicMessageDispatchCommand } from "@hobotnica/contracts/cockpitWireTypes";
 import { ChevronsDownUp, ChevronsUpDown, Columns2, CornerDownLeft, Radar, X } from "lucide-react";
 import {
   useId,
@@ -26,6 +27,7 @@ import {
 } from "../../state/fleetReducer.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import { summarizeFleet } from "../../state/subagentFormat.ts";
+import { CockpitRpcError } from "../../wire/rpcClient.ts";
 import { LiveChildInspector } from "../LiveChildInspector.tsx";
 import { PanelErrorBoundary } from "../PanelErrorBoundary.tsx";
 import { SynapticWaveGraph } from "./SynapticWaveGraph.tsx";
@@ -53,11 +55,45 @@ const TOP_PANES: ReadonlyArray<{ readonly id: TopPane; readonly label: string }>
   { id: "files", label: "Files" },
 ];
 
-interface SteerOutcome {
-  readonly waveId: string;
-  readonly tone: "ok" | "partial" | "fail";
-  readonly message: string;
+type SeatDeliveryStatus = "steered" | "skipped" | "failed";
+
+interface SeatDelivery {
+  /** `[childThreadId, targetRunId, commandId]`: one steer aimed at one live run. */
+  readonly key: string;
+  readonly seatKey: string;
+  readonly label: string;
+  readonly childThreadId: string;
+  readonly targetRunId: string | null;
+  readonly commandId: string | null;
+  readonly messageId: string | null;
+  readonly status: SeatDeliveryStatus;
+  /** The server may hold this command, so a retry resends the same ids and it dedupes. */
+  readonly uncertain: boolean;
+  readonly error: string | null;
 }
+
+interface SteerBatch {
+  readonly text: string;
+  readonly deliveries: ReadonlyArray<SeatDelivery>;
+}
+
+interface SteerTarget {
+  readonly seatKey: string;
+  readonly label: string;
+  readonly childThreadId: string;
+  /** A retry stays on the run it first targeted; null accepts whichever run is live now. */
+  readonly expectedRunId: string | null;
+  readonly reuse: { readonly commandId: string; readonly messageId: string } | null;
+}
+
+type DispatchCommand = (command: WirePublicMessageDispatchCommand) => Promise<unknown>;
+
+const STEER_PAYLOAD = {
+  attachments: [],
+  modelSelection: null,
+  freshContext: false,
+  intent: "steer",
+} as const;
 
 /** Live app-owned seats a wave-wide steer reaches; provider-native seats have no child thread. */
 function steerableSeats(wave: FleetWaveGroup | null): ReadonlyArray<FleetAgentEntry> {
@@ -66,57 +102,183 @@ function steerableSeats(wave: FleetWaveGroup | null): ReadonlyArray<FleetAgentEn
   );
 }
 
+/**
+ * Only a typed server rejection is definitive, and its receipt replays that rejection for the
+ * same command id. Anything else may have landed, so the retry must reuse the id to dedupe.
+ */
+function isUncertainDelivery(error: unknown): boolean {
+  return !(error instanceof CockpitRpcError && error.kind === "fail");
+}
+
+/**
+ * Steer-only fan-out. A seat with no live run, or whose run moved on from the one a retry
+ * targets, is skipped: a dispatch without a run id would start a fresh run instead.
+ */
+async function deliverSteer(
+  dispatchCommand: DispatchCommand,
+  targets: ReadonlyArray<SteerTarget>,
+  text: string,
+): Promise<ReadonlyArray<SeatDelivery>> {
+  const threadsById = useCockpitStore.getState().shell.threadsById;
+  return Promise.all(
+    targets.map(async (target): Promise<SeatDelivery> => {
+      const liveRunId = threadsById[target.childThreadId]?.activeRunId ?? null;
+      const seat = {
+        seatKey: target.seatKey,
+        label: target.label,
+        childThreadId: target.childThreadId,
+      };
+      const skip = (targetRunId: string | null, reason: string): SeatDelivery => ({
+        ...seat,
+        key: JSON.stringify([target.childThreadId, targetRunId, null]),
+        targetRunId,
+        commandId: null,
+        messageId: null,
+        status: "skipped",
+        uncertain: false,
+        error: reason,
+      });
+      if (liveRunId === null) return skip(target.expectedRunId, "settled");
+      if (target.expectedRunId !== null && liveRunId !== target.expectedRunId) {
+        return skip(target.expectedRunId, "run changed");
+      }
+      const built = buildMessageDispatch(target.childThreadId, liveRunId, {
+        ...STEER_PAYLOAD,
+        text,
+      });
+      if (built.dispatchMode.type !== "steer_active") return skip(liveRunId, "not steerable");
+      const command =
+        target.reuse === null
+          ? built
+          : { ...built, commandId: target.reuse.commandId, messageId: target.reuse.messageId };
+      const sent = {
+        ...seat,
+        key: JSON.stringify([target.childThreadId, liveRunId, command.commandId]),
+        targetRunId: liveRunId,
+        commandId: command.commandId,
+        messageId: command.messageId,
+      };
+      try {
+        await dispatchCommand(command);
+        return { ...sent, status: "steered", uncertain: false, error: null };
+      } catch (error) {
+        return {
+          ...sent,
+          status: "failed",
+          uncertain: isUncertainDelivery(error),
+          error: errorMessageOf(error),
+        };
+      }
+    }),
+  );
+}
+
+function describeSteerBatch(batch: SteerBatch): {
+  readonly tone: "ok" | "partial" | "fail";
+  readonly message: string;
+} {
+  const { deliveries } = batch;
+  const steered = deliveries.filter((delivery) => delivery.status === "steered").length;
+  const skipped = deliveries.filter((delivery) => delivery.status === "skipped");
+  const failed = deliveries.filter((delivery) => delivery.status === "failed");
+  const total = deliveries.length;
+  const parts = [
+    steered === total
+      ? `Steered ${steered} ${steered === 1 ? "seat" : "seats"}`
+      : `Steered ${steered} of ${total}`,
+  ];
+  if (skipped.length > 0) {
+    const reasons = [...new Set(skipped.map((delivery) => delivery.error ?? "settled"))];
+    parts.push(
+      `skipped ${skipped.map((delivery) => delivery.label).join(", ")} (${reasons.join(", ")})`,
+    );
+  }
+  if (failed.length > 0) {
+    parts.push(
+      `failed ${failed.map((delivery) => delivery.label).join(", ")} (${failed[0]!.error ?? "unknown error"})`,
+    );
+  }
+  return {
+    tone: steered === total ? "ok" : steered === 0 ? "fail" : "partial",
+    message: parts.join(" · "),
+  };
+}
+
 function WaveSteerBar({ wave }: { readonly wave: FleetWaveGroup }) {
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const inputId = useId();
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
-  const [outcome, setOutcome] = useState<SteerOutcome | null>(null);
+  const [batch, setBatch] = useState<SteerBatch | null>(null);
   const seats = steerableSeats(wave);
   const nativeCount = wave.agents.filter(
     (agent) => agent.isActive && !seats.includes(agent),
   ).length;
+  const failed = batch?.deliveries.filter((delivery) => delivery.status === "failed") ?? [];
+  // A partial delivery pins the message so a retry sends exactly what the others received.
+  const locked = batch !== null && failed.length > 0;
   const trimmed = text.trim();
+  const outcome = batch === null ? null : describeSteerBatch(batch);
+
+  const settle = (next: SteerBatch) => {
+    setSending(false);
+    setBatch(next);
+    if (!next.deliveries.some((delivery) => delivery.status === "failed")) setText("");
+  };
+
+  const retryFailed = async (current: SteerBatch) => {
+    const retried = await deliverSteer(
+      dispatchCommand,
+      current.deliveries
+        .filter((delivery) => delivery.status === "failed")
+        .map((delivery) => ({
+          seatKey: delivery.seatKey,
+          label: delivery.label,
+          childThreadId: delivery.childThreadId,
+          expectedRunId: delivery.targetRunId,
+          reuse:
+            delivery.uncertain && delivery.commandId !== null && delivery.messageId !== null
+              ? { commandId: delivery.commandId, messageId: delivery.messageId }
+              : null,
+        })),
+      current.text,
+    );
+    const bySeat = new Map(retried.map((delivery) => [delivery.seatKey, delivery]));
+    settle({
+      text: current.text,
+      deliveries: current.deliveries.map((delivery) => bySeat.get(delivery.seatKey) ?? delivery),
+    });
+  };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (sending || trimmed.length === 0 || seats.length === 0) return;
+    if (sending) return;
+    if (locked) {
+      setSending(true);
+      await retryFailed(batch);
+      return;
+    }
+    if (trimmed.length === 0 || seats.length === 0) return;
     setSending(true);
-    setOutcome(null);
-    const threadsById = useCockpitStore.getState().shell.threadsById;
-    const settled = await Promise.allSettled(
-      seats.map((agent) => {
-        const childThreadId = agent.childThreadId!;
-        return dispatchCommand(
-          buildMessageDispatch(childThreadId, threadsById[childThreadId]?.activeRunId ?? null, {
-            text: trimmed,
-            attachments: [],
-            modelSelection: null,
-            freshContext: false,
-            intent: "steer",
-          }),
-        );
-      }),
+    setBatch(null);
+    const deliveries = await deliverSteer(
+      dispatchCommand,
+      seats.map((agent) => ({
+        seatKey: agent.key,
+        label: agent.title,
+        childThreadId: agent.childThreadId!,
+        expectedRunId: null,
+        reuse: null,
+      })),
+      trimmed,
     );
-    const failures = settled.flatMap((result) =>
-      result.status === "rejected" ? [errorMessageOf(result.reason)] : [],
-    );
-    const delivered = seats.length - failures.length;
-    setSending(false);
-    if (failures.length === 0) setText("");
-    setOutcome({
-      waveId: wave.waveId,
-      tone: failures.length === 0 ? "ok" : delivered > 0 ? "partial" : "fail",
-      message:
-        failures.length === 0
-          ? `Steered ${delivered} ${delivered === 1 ? "seat" : "seats"}`
-          : `Steered ${delivered} of ${seats.length} · ${failures[0]}`,
-    });
+    settle({ text: trimmed, deliveries });
   };
 
   return (
     <form
       data-stage-wave-steer={wave.waveId}
+      data-steer-locked={locked ? "true" : undefined}
       aria-label={`Steer every live seat in ${wave.label}`}
       onSubmit={(event) => void handleSubmit(event)}
       className="syn-stage-steer hud-chamfer-sm"
@@ -127,8 +289,9 @@ function WaveSteerBar({ wave }: { readonly wave: FleetWaveGroup }) {
       <input
         id={inputId}
         type="text"
-        value={text}
-        disabled={sending || seats.length === 0}
+        value={locked ? batch.text : text}
+        readOnly={locked}
+        disabled={sending || (seats.length === 0 && !locked)}
         onChange={(event) => setText(event.target.value)}
         placeholder={
           seats.length === 0
@@ -138,10 +301,11 @@ function WaveSteerBar({ wave }: { readonly wave: FleetWaveGroup }) {
         aria-label="Wave steer message"
         className="syn-stage-steer-input"
       />
-      {outcome !== null && outcome.waveId === wave.waveId ? (
+      {outcome !== null ? (
         <span
-          role={outcome.tone === "ok" ? "status" : "alert"}
+          role={locked ? "alert" : "status"}
           data-steer-outcome={outcome.tone}
+          title={outcome.message}
           className="syn-stage-steer-outcome"
         >
           {outcome.message}
@@ -154,16 +318,43 @@ function WaveSteerBar({ wave }: { readonly wave: FleetWaveGroup }) {
           {nativeCount} native skipped
         </span>
       ) : null}
-      <button
-        type="submit"
-        data-stage-wave-steer-send=""
-        disabled={sending || trimmed.length === 0 || seats.length === 0}
-        aria-label={`Steer ${seats.length} live ${seats.length === 1 ? "seat" : "seats"}`}
-        className="syn-stage-btn"
-      >
-        <CornerDownLeft className="h-3 w-3" aria-hidden="true" />
-        <span>{sending ? "Steering" : `Steer ${seats.length}`}</span>
-      </button>
+      {locked ? (
+        <>
+          <button
+            type="submit"
+            data-stage-wave-steer-retry={failed.length}
+            disabled={sending}
+            aria-label={`Retry the steer on ${failed.map((delivery) => delivery.label).join(", ")}`}
+            className="syn-stage-btn"
+          >
+            <CornerDownLeft className="h-3 w-3" aria-hidden="true" />
+            <span>{sending ? "Retrying" : `Retry failed (${failed.length})`}</span>
+          </button>
+          <button
+            type="button"
+            data-icon-only="true"
+            data-stage-wave-steer-discard=""
+            disabled={sending}
+            aria-label="Discard the failed steer"
+            title="Discard"
+            onClick={() => setBatch(null)}
+            className="syn-stage-btn"
+          >
+            <X className="h-3 w-3" aria-hidden="true" />
+          </button>
+        </>
+      ) : (
+        <button
+          type="submit"
+          data-stage-wave-steer-send=""
+          disabled={sending || trimmed.length === 0 || seats.length === 0}
+          aria-label={`Steer ${seats.length} live ${seats.length === 1 ? "seat" : "seats"}`}
+          className="syn-stage-btn"
+        >
+          <CornerDownLeft className="h-3 w-3" aria-hidden="true" />
+          <span>{sending ? "Steering" : `Steer ${seats.length}`}</span>
+        </button>
+      )}
     </form>
   );
 }

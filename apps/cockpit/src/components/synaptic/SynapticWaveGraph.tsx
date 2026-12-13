@@ -1,6 +1,14 @@
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 import { Pin, Square, X } from "lucide-react";
-import { memo, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
 
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
@@ -23,6 +31,11 @@ import { deriveWaveDisplayLabel } from "../../state/fleetWaveLabel.ts";
 import { resolveProviderVisualMeta } from "../../state/providerOptions.ts";
 import { formatCompactModelEffort } from "../../state/subagentDetails.ts";
 import { parseWorkspaceDiffStat, type NeuralTape } from "../../state/neuralTape.ts";
+import {
+  formatSeatWaitState,
+  resolveSeatWaitState,
+  type SeatWaitState,
+} from "../../state/triageBlastRadius.ts";
 import {
   describeAgentStatus,
   resolveTotalTokens,
@@ -53,6 +66,8 @@ const SEAT_GAP = 6;
 const FIBER_W = 56;
 const PHASE_PIPS = ["INIT", "THINK", "TOOL", "GATE", "DONE"] as const;
 const TOOL_NAME_MAX = 16;
+/** Flatline verdicts move in minutes, so a coarse tick is plenty. */
+const SEAT_CLOCK_TICK_MS = 15_000;
 
 type PhaseTone = "tool" | "thinking" | "gate" | "failed" | "done" | "idle";
 
@@ -233,11 +248,33 @@ function shortToolName(tool: string | null): string | null {
   return name.length > TOOL_NAME_MAX ? `${name.slice(0, TOOL_NAME_MAX - 1)}…` : name;
 }
 
-function resolvePhaseStamp(agent: FleetAgentEntry, status: AgentStatusDescription): PhaseStamp {
-  if (agent.isFailed || status.kind === "failed") return { label: "FLATLINE", tone: "failed" };
+/** Same gate as the inspector and triage deck: only a running, ungated seat can flatline. */
+function resolveGraphSeatWaitState(
+  agent: FleetAgentEntry,
+  status: AgentStatusDescription,
+  nowMs: number,
+): SeatWaitState | null {
+  const running =
+    agent.isActive &&
+    !agent.isPaused &&
+    !status.needsOperatorAttention &&
+    agent.phase !== "awaiting_approval";
+  return resolveSeatWaitState(agent, running, nowMs);
+}
+
+function resolvePhaseStamp(
+  agent: FleetAgentEntry,
+  status: AgentStatusDescription,
+  waitState: SeatWaitState | null,
+): PhaseStamp {
+  // FLATLINE means silent past the shared threshold; a failed seat is a FAULT.
+  if (agent.isFailed || status.kind === "failed") return { label: "FAULT", tone: "failed" };
   if (agent.isPaused || status.kind === "paused") return { label: "PAUSED", tone: "gate" };
   if (agent.phase === "awaiting_approval" || status.needsOperatorAttention) {
     return { label: status.tone === "input" ? "GATE · input" : "GATE", tone: "gate" };
+  }
+  if (waitState?.kind === "flatline") {
+    return { label: formatSeatWaitState(waitState), tone: "failed" };
   }
   if (agent.phase === "tool_running") {
     const tool = shortToolName(agent.activeToolName);
@@ -300,6 +337,7 @@ function PhasePipSpark({ index, tone }: { readonly index: number; readonly tone:
 const SeatCard = memo(function SeatCard({
   agent,
   childShell,
+  nowMs,
   selected,
   pinned,
   onSelect,
@@ -307,6 +345,7 @@ const SeatCard = memo(function SeatCard({
 }: {
   readonly agent: FleetAgentEntry;
   readonly childShell: WireOrchestrationV2ThreadShell | null;
+  readonly nowMs: number;
   readonly selected: boolean;
   readonly pinned: boolean;
   readonly onSelect: (agent: FleetAgentEntry) => void;
@@ -314,7 +353,9 @@ const SeatCard = memo(function SeatCard({
 }) {
   const tape = useCockpitStore((state) => state.neuralTapeBySeatKey[agent.key] ?? EMPTY_TAPE);
   const status = describeAgentStatus(agent, childShell);
-  const stamp = resolvePhaseStamp(agent, status);
+  const waitState = resolveGraphSeatWaitState(agent, status, nowMs);
+  const stamp = resolvePhaseStamp(agent, status, waitState);
+  const waitLabel = waitState === null ? null : formatSeatWaitState(waitState);
   const provider = resolveProviderVisualMeta(agent.providerDriver ?? agent.providerInstanceId);
   const modelEffort = formatCompactModelEffort(agent.model, agent.effort, true);
   const tokens = resolveTotalTokens(agent.tokenUsage);
@@ -328,6 +369,7 @@ const SeatCard = memo(function SeatCard({
       data-selected={selected ? "true" : undefined}
       data-attention={status.needsOperatorAttention ? "true" : undefined}
       data-phase-tone={stamp.tone}
+      data-seat-wait={waitState?.kind}
       className="syn-seat"
       style={seatColorStyle(provider.colorVar)}
     >
@@ -346,8 +388,8 @@ const SeatCard = memo(function SeatCard({
           <span className="syn-seat-title">{agent.title}</span>
           <span
             data-seat-status={status.kind}
-            aria-label={status.label}
-            title={status.label}
+            aria-label={waitLabel === null ? status.label : `${status.label}, ${waitLabel}`}
+            title={waitLabel === null ? status.label : `${status.label} · ${waitLabel}`}
             className="syn-seat-stamp"
             data-tone={stamp.tone}
           >
@@ -366,6 +408,7 @@ const SeatCard = memo(function SeatCard({
           <PhasePipSpark index={phasePipIndex(agent, stamp)} tone={stamp.tone} />
           <NeuralTapeSpark
             samples={tape}
+            stalled={waitState?.kind === "flatline"}
             width={48}
             height={12}
             ariaLabel={`${agent.title} activity`}
@@ -394,6 +437,16 @@ const SeatCard = memo(function SeatCard({
     </li>
   );
 });
+
+function useSeatClock(live: boolean): number {
+  const [nowMs, setNowMs] = useState(Date.now);
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => setNowMs(Date.now()), SEAT_CLOCK_TICK_MS);
+    return () => clearInterval(timer);
+  }, [live]);
+  return nowMs;
+}
 
 /** Σ of every seat's reported tokens in the wave; seats without usage count as zero. */
 function sumWaveTokens(agents: ReadonlyArray<FleetAgentEntry>): number {
@@ -426,6 +479,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
 
   const wave = waves.find((entry) => entry.waveId === selectedWaveId) ?? waves[0] ?? null;
+  const nowMs = useSeatClock((wave?.activeCount ?? 0) > 0);
   if (wave === null) {
     return (
       <section aria-label="Wave graph" data-synaptic-wave-graph="" className="syn-graph">
@@ -660,6 +714,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
                 key={agent.key}
                 agent={agent}
                 childShell={childShellOf(agent, threadsById)}
+                nowMs={nowMs}
                 selected={agent.key === inspectedKey}
                 pinned={pinnedSet.has(agent.key)}
                 onSelect={onSelectSeat}
