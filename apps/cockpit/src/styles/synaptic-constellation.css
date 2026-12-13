@@ -26,6 +26,18 @@
   background-color: color-mix(in oklab, var(--surface-canvas) 82%, transparent);
 }
 
+.syn-const-projects {
+  display: flex;
+  flex: 1 1 180px;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.syn-const-projects .syn-const-chip {
+  flex-shrink: 0;
+}
 .syn-const-chip {
   display: inline-flex;
   align-items: center;
@@ -595,7 +607,8 @@
       "dock"
       "hud";
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto;
+    grid-template-rows: max-content max-content max-content;
+    align-content: start;
     padding: 0 16px 16px;
     overflow-y: auto;
   }
@@ -611,6 +624,9 @@
     padding-left: 0;
   }
 
+  .syn-const-index-view {
+    height: clamp(280px, 48vh, 520px);
+  }
   .syn-const-hud {
     margin-top: 0;
     overflow: visible;
@@ -620,5 +636,44 @@
 @media (max-width: 760px) {
   .syn-const-dock-row {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 860px) {
+  .syn-const-projects {
+    flex-basis: 100%;
+  }
+  .syn-const-filterbar {
+    padding: 8px 12px;
+  }
+  .syn-const-body {
+    padding-inline: 12px;
+  }
+}
+@media (max-width: 490px) {
+  .syn-const-filterbar {
+    gap: 6px;
+  }
+  .syn-const-chip {
+    padding-inline: 7px;
+    font-size: 11px;
+  }
+  .syn-const-mode {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .syn-const-body {
+    grid-template-areas: "field" "hud" "dock";
+  }
+  .syn-const-index-view {
+    height: clamp(250px, 43vh, 410px);
+  }
+}
+@media (min-width: 1181px) and (max-height: 700px) {
+  .syn-const-body:is([data-mode="holo"], [data-mode="flat"]) .syn-const-field {
+    overflow-y: auto;
+  }
+  .syn-const-field .syn-orbit-instrument {
+    min-height: 330px;
   }
 }

@@ -495,6 +495,7 @@
 }
 
 .syn-orbit-index[data-variant="full"] {
+  width: 100%;
   max-width: 960px;
   margin: 0 auto;
 }
@@ -849,5 +850,54 @@ button.syn-orbit-provider {
   .syn-orbit-stage {
     min-height: 0;
     aspect-ratio: 1000 / 740;
+  }
+}
+
+.syn-orbit-title :is(.syn-orbit-kicker, strong) {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+@container (width < 1000px) {
+  .syn-orbit-tally {
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+  }
+  .syn-orbit-tally b {
+    font-size: 13px;
+  }
+  .syn-orbit-tally span {
+    white-space: nowrap;
+  }
+}
+@container (width < 720px) {
+  .syn-orbit-title .syn-orbit-kicker,
+  .syn-orbit-tally,
+  .syn-orbit-legend span:first-child {
+    display: none;
+  }
+  .syn-orbit-title strong {
+    font-size: 15px;
+  }
+  .syn-orbit-legend {
+    justify-content: center;
+    font-size: 10px;
+  }
+  .syn-orbit-label {
+    padding: 4px 5px;
+    font-size: 10px;
+  }
+}
+@container (width < 480px) {
+  .syn-orbit-label {
+    max-width: 24%;
+    padding-block: 2px;
+  }
+  .syn-orbit-label small {
+    display: none;
+  }
+  .syn-orbit-legend {
+    bottom: 1%;
   }
 }

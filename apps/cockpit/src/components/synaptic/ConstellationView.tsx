@@ -905,7 +905,7 @@ function FleetPulseHud({ pulse, onOpenProvider, sinceLastVisit, children }: Flee
       </dl>
       {sinceLastVisit !== null ? (
         <p className="syn-const-since" data-slot="constellation-since-visit">
-          Since your visit {sinceLastVisit.minutesAgo} min ago: {sinceLastVisit.added} new ·{" "}
+          Since your visit {sinceLastVisit.minutesAgo} min ago, {sinceLastVisit.added} new ·{" "}
           {sinceLastVisit.settled} left live · {sinceLastVisit.waiting} newly waiting
           {sinceLastVisit.truncated ? " · partial baseline" : ""}
         </p>
@@ -1331,35 +1331,36 @@ export function ConstellationView({
       aria-label="Constellation mission control"
     >
       <div className="syn-const-filterbar" role="toolbar" aria-label="Constellation filters">
-        <button
-          type="button"
-          className="syn-const-chip"
-          data-active={projectId === null ? "true" : "false"}
-          aria-pressed={projectId === null}
-          onClick={() => {
-            setReview(null);
-            setSelectedProjectFilterId(null);
-          }}
-        >
-          All projects
-        </button>
-        {projects.map((project) => (
+        <div className="syn-const-projects" role="group" aria-label="Project filter">
           <button
-            key={project.id}
             type="button"
             className="syn-const-chip"
-            data-active={projectId === project.id ? "true" : "false"}
-            aria-pressed={projectId === project.id}
+            data-active={projectId === null ? "true" : "false"}
+            aria-pressed={projectId === null}
             onClick={() => {
               setReview(null);
-              setSelectedProjectFilterId(projectId === project.id ? null : project.id);
+              setSelectedProjectFilterId(null);
             }}
           >
-            <ProjectFavicon project={project} size="xs" />
-            <span className="truncate">{project.title}</span>
+            All projects
           </button>
-        ))}
-        <span className="ml-auto" />
+          {projects.map((project) => (
+            <button
+              key={project.id}
+              type="button"
+              className="syn-const-chip"
+              data-active={projectId === project.id ? "true" : "false"}
+              aria-pressed={projectId === project.id}
+              onClick={() => {
+                setReview(null);
+                setSelectedProjectFilterId(projectId === project.id ? null : project.id);
+              }}
+            >
+              <ProjectFavicon project={project} size="xs" />
+              <span className="truncate">{project.title}</span>
+            </button>
+          ))}
+        </div>
         <div
           className="syn-const-seg syn-const-mode"
           role="group"
