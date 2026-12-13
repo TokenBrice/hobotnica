@@ -1,11 +1,14 @@
-import { rootSession } from "../../state/chatWorkspace.ts";
+import type { WireOrchestrationV2PlanStep } from "@hobotnica/contracts/cockpitWireTypes";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { memo, useId, useMemo, useRef, type KeyboardEvent } from "react";
 
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-plan.css";
+import { rootSession } from "../../state/chatWorkspace.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
+import { formatCompactDuration } from "../../state/elapsedTimer.ts";
 import { selectVisibleStickyTodoPlan, type StickyTodoPlan } from "../../state/threadSync.ts";
+import { ElapsedTimer } from "../ElapsedTimer.tsx";
 import { PlanStepIcon } from "../PlanStepIcon.tsx";
 
 export interface SynapticPlanStripProps {
@@ -20,7 +23,48 @@ const CELL_SKEW = 3;
 const CELL_PITCH = CELL_W + 2;
 const TICK_PAD = 3;
 
-type PlanCellStatus = "completed" | "running" | "failed" | "pending" | "skipped";
+type PlanCellStatus = WireOrchestrationV2PlanStep["status"];
+type TraceTone = "completed" | "running" | "failed" | "skipped" | "pending";
+
+interface FeaturedObjective {
+  readonly kind: "running" | "failed" | "paused" | "pending";
+  readonly label: string;
+  readonly step: WireOrchestrationV2PlanStep;
+  readonly ordinal: number;
+  readonly extraRunning: number;
+}
+
+const OVERALL_STATE_LABEL: Readonly<Record<StickyTodoPlan["overallState"], string>> = {
+  running: "Active",
+  completed: "Complete",
+  failed: "Failed",
+  paused: "Paused",
+  pending: "Queued",
+};
+
+const STEP_STATUS_SR: Readonly<Record<PlanCellStatus, string>> = {
+  completed: "completed",
+  running: "active",
+  failed: "failed",
+  skipped: "skipped",
+  pending: "pending",
+};
+
+const STEP_BADGE_LABEL: Partial<Readonly<Record<PlanCellStatus, string>>> = {
+  running: "Active",
+  failed: "Failed",
+  skipped: "Skipped",
+};
+
+function parseOptionalIsoMs(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function formatStepIndex(ordinal: number, total: number): string {
+  return String(ordinal).padStart(total >= 100 ? 3 : 2, "0");
+}
 
 function describeActiveStep(plan: StickyTodoPlan): string {
   if (plan.currentStep !== null) {
@@ -31,6 +75,81 @@ function describeActiveStep(plan: StickyTodoPlan): string {
   if (plan.failed > 0) return `${plan.failed} failed`;
   if (plan.nextPendingStep !== null) return `Next: ${plan.nextPendingStep.text}`;
   return plan.explanation ?? "Mission plan";
+}
+
+function selectFeaturedObjective(plan: StickyTodoPlan): FeaturedObjective | null {
+  const firstActive = plan.activeSteps[0];
+  if (firstActive !== undefined) {
+    const index = plan.steps.findIndex((step) => step.id === firstActive.id);
+    return {
+      kind: "running",
+      label: "Current objective",
+      step: firstActive,
+      ordinal: index >= 0 ? index + 1 : 1,
+      extraRunning: Math.max(0, plan.activeSteps.length - 1),
+    };
+  }
+  if (plan.failed > 0) {
+    const index = plan.steps.findIndex((step) => step.status === "failed");
+    const failedStep = index >= 0 ? plan.steps[index] : undefined;
+    if (failedStep !== undefined) {
+      return {
+        kind: "failed",
+        label: "Failed step",
+        step: failedStep,
+        ordinal: index + 1,
+        extraRunning: 0,
+      };
+    }
+  }
+  if (plan.overallState !== "completed" && plan.nextPendingStep !== null) {
+    const nextStep = plan.nextPendingStep;
+    const index = plan.steps.findIndex((step) => step.id === nextStep.id);
+    const paused = plan.overallState === "paused";
+    return {
+      kind: paused ? "paused" : "pending",
+      label: paused ? "Paused before step" : "Next objective",
+      step: nextStep,
+      ordinal: index >= 0 ? index + 1 : 1,
+      extraRunning: 0,
+    };
+  }
+  return null;
+}
+
+function traceSegmentTone(from: PlanCellStatus, to: PlanCellStatus): TraceTone {
+  if (from === "failed" || to === "failed") return "failed";
+  if (from === "skipped" || to === "skipped") return "skipped";
+  if (from === "completed" && to === "running") return "running";
+  if (from === "completed" && to === "completed") return "completed";
+  return "pending";
+}
+
+function buildPlanSummaryParts(
+  plan: StickyTodoPlan,
+): ReadonlyArray<{ readonly key: string; readonly tone: TraceTone; readonly text: string }> {
+  const pending = Math.max(
+    0,
+    plan.total - plan.completed - plan.running - plan.failed - plan.skipped,
+  );
+  const parts: Array<{ readonly key: string; readonly tone: TraceTone; readonly text: string }> =
+    [];
+  if (plan.completed > 0) {
+    parts.push({ key: "completed", tone: "completed", text: `${plan.completed} done` });
+  }
+  if (plan.running > 0) {
+    parts.push({ key: "running", tone: "running", text: `${plan.running} active` });
+  }
+  if (plan.failed > 0) {
+    parts.push({ key: "failed", tone: "failed", text: `${plan.failed} failed` });
+  }
+  if (plan.skipped > 0) {
+    parts.push({ key: "skipped", tone: "skipped", text: `${plan.skipped} skipped` });
+  }
+  if (pending > 0) {
+    parts.push({ key: "pending", tone: "pending", text: `${pending} queued` });
+  }
+  return parts;
 }
 
 /** Splits `cells` LED cells across the plan buckets; any non-empty bucket keeps at least one cell. */
@@ -140,6 +259,28 @@ function PlanProgress({ plan }: { readonly plan: StickyTodoPlan }) {
   );
 }
 
+function StepTiming({ step }: { readonly step: WireOrchestrationV2PlanStep }) {
+  const anchorMs = parseOptionalIsoMs(step.durationAnchorAt);
+  if (step.status === "running" && anchorMs !== null) {
+    return (
+      <ElapsedTimer
+        startedAtMs={anchorMs}
+        completedAtMs={null}
+        format="compact"
+        className="syn-plan-step-time"
+      />
+    );
+  }
+  if (
+    (step.status === "completed" || step.status === "failed") &&
+    step.durationMs !== undefined &&
+    step.durationMs >= 1_000
+  ) {
+    return <span className="syn-plan-step-time">{formatCompactDuration(step.durationMs)}</span>;
+  }
+  return null;
+}
+
 export const SynapticPlanStrip = memo(function SynapticPlanStrip({
   threadId,
 }: SynapticPlanStripProps) {
@@ -171,9 +312,22 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
   const canDismiss =
     !plan.isFromActiveRun && (plan.overallState === "completed" || plan.isFromEarlierTurn);
   const activeLabel = describeActiveStep(plan);
+  const explanation = plan.explanation?.trim() ?? "";
+  const objective = expanded ? selectFeaturedObjective(plan) : null;
+  const summaryParts = expanded ? buildPlanSummaryParts(plan) : [];
+  const toggleAriaLabel = `${expanded ? "Collapse" : "Expand"} mission plan, ${plan.completed} of ${plan.total} steps, ${activeLabel} (Alt+T)`;
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== "Escape" || !expanded) return;
+    if (
+      event.key !== "Escape" ||
+      !expanded ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     setRunControlBarExpanded(threadId, false);
@@ -185,65 +339,151 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
       aria-label="Mission plan"
       data-synaptic-plan-strip=""
       data-state={plan.overallState}
+      data-expanded={expanded ? "true" : "false"}
       onKeyDown={handleKeyDown}
       className="syn-surface-rim syn-plan"
     >
       <div className="syn-plan-row">
-        <span aria-hidden="true" className="syn-plan-eyebrow">
-          Mission plan
-        </span>
-        <PlanProgress plan={plan} />
-        <span data-plan-count="" className="syn-plan-count">
-          {plan.completed}/{plan.total} steps
-        </span>
-        <span data-plan-active="" title={activeLabel} className="syn-plan-active">
-          {activeLabel}
-        </span>
+        <button
+          ref={toggleRef}
+          type="button"
+          data-plan-toggle=""
+          aria-expanded={expanded}
+          aria-controls={listId}
+          aria-label={toggleAriaLabel}
+          title={expanded ? "Collapse mission plan (Alt+T)" : "Expand mission plan (Alt+T)"}
+          onClick={() => toggleRunControlBar(threadId)}
+          className="syn-plan-toggle"
+        >
+          <span aria-hidden="true" className="syn-plan-eyebrow">
+            Mission plan
+          </span>
+          <PlanProgress plan={plan} />
+          <span data-plan-count="" className="syn-plan-count">
+            {plan.completed}/{plan.total} steps
+          </span>
+          <span data-plan-active="" title={activeLabel} className="syn-plan-active">
+            {activeLabel}
+          </span>
+          <span aria-hidden="true" className="syn-plan-chevron">
+            {expanded ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+          </span>
+        </button>
+
         {canDismiss ? (
           <button
             type="button"
             data-icon-only="true"
+            data-plan-dismiss=""
             aria-label="Dismiss completed mission plan"
             title="Dismiss"
             onClick={() => dismissCompletedPlan(threadId, plan.planId)}
-            className="syn-plan-btn"
+            className="syn-plan-dismiss"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         ) : null}
-        <button
-          ref={toggleRef}
-          type="button"
-          data-icon-only="true"
-          aria-expanded={expanded}
-          aria-controls={listId}
-          aria-label={expanded ? "Collapse mission plan (Alt+T)" : "Expand mission plan (Alt+T)"}
-          title="Steps (Alt+T)"
-          onClick={() => toggleRunControlBar(threadId)}
-          className="syn-plan-btn"
-        >
-          {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5" />
-          )}
-        </button>
       </div>
 
       {expanded ? (
-        <ol id={listId} aria-label="Mission plan steps" className="syn-plan-list">
-          {plan.steps.map((step) => (
-            <li
-              key={step.id}
-              data-plan-step={step.id}
-              data-status={step.status}
-              className="syn-plan-step"
-            >
-              <PlanStepIcon status={step.status} />
-              <span>{step.text}</span>
-            </li>
-          ))}
-        </ol>
+        <div data-plan-drawer="" className="syn-plan-drawer">
+          <div className="syn-plan-log-head">
+            <div className="syn-plan-log-meta">
+              <span data-plan-status-stamp={plan.overallState} className="syn-plan-status-stamp">
+                {OVERALL_STATE_LABEL[plan.overallState]}
+              </span>
+              <span data-plan-summary="" className="syn-plan-summary">
+                {summaryParts.map((part, index) => (
+                  <span key={part.key} className="syn-plan-summary-item">
+                    {index > 0 ? (
+                      <span aria-hidden="true" className="syn-plan-summary-sep">
+                        ·
+                      </span>
+                    ) : null}
+                    <span data-tone={part.tone}>{part.text}</span>
+                  </span>
+                ))}
+              </span>
+            </div>
+            <div aria-hidden="true" className="syn-plan-kbd-hints">
+              <kbd className="cockpit-kbd">Alt+T</kbd>
+              <kbd className="cockpit-kbd">Esc</kbd>
+            </div>
+          </div>
+
+          {explanation.length > 0 ? (
+            <p data-plan-explanation="" className="syn-plan-note">
+              {explanation}
+            </p>
+          ) : null}
+
+          {objective !== null ? (
+            <div data-plan-objective="" data-tone={objective.kind} className="syn-plan-objective">
+              <div className="syn-plan-objective-head">
+                <span className="syn-plan-objective-kicker">{objective.label}</span>
+                <span className="syn-plan-objective-index">
+                  Step {formatStepIndex(objective.ordinal, plan.total)}/
+                  {formatStepIndex(plan.total, plan.total)}
+                </span>
+                {objective.extraRunning > 0 ? (
+                  <span className="syn-plan-objective-extra">
+                    +{objective.extraRunning} running
+                  </span>
+                ) : null}
+                <StepTiming step={objective.step} />
+              </div>
+              <p className="syn-plan-objective-text">{objective.step.text}</p>
+            </div>
+          ) : null}
+
+          <ol id={listId} tabIndex={0} aria-label="Mission plan steps" className="syn-plan-list">
+            {plan.steps.map((step, index) => {
+              const prevStep = index > 0 ? plan.steps[index - 1] : undefined;
+              const nextStep = index < plan.steps.length - 1 ? plan.steps[index + 1] : undefined;
+              const traceIn =
+                prevStep !== undefined ? traceSegmentTone(prevStep.status, step.status) : undefined;
+              const traceOut =
+                nextStep !== undefined ? traceSegmentTone(step.status, nextStep.status) : undefined;
+              const badgeLabel = STEP_BADGE_LABEL[step.status];
+
+              return (
+                <li
+                  key={step.id}
+                  data-plan-step={step.id}
+                  data-status={step.status}
+                  data-trace-in={traceIn}
+                  data-trace-out={traceOut}
+                  className="syn-plan-step"
+                >
+                  <span aria-hidden="true" className="syn-plan-rail">
+                    <span className="syn-plan-node">
+                      <PlanStepIcon status={step.status} className="syn-plan-node-icon" />
+                    </span>
+                  </span>
+                  <span aria-hidden="true" data-plan-step-index="" className="syn-plan-step-index">
+                    {formatStepIndex(index + 1, plan.total)}
+                  </span>
+                  <span data-plan-step-text="" className="syn-plan-step-text">
+                    {step.text}
+                    <span className="sr-only"> ({STEP_STATUS_SR[step.status]})</span>
+                  </span>
+                  <span className="syn-plan-step-meta">
+                    <StepTiming step={step} />
+                    {badgeLabel !== undefined ? (
+                      <span data-plan-step-badge={step.status} className="syn-plan-badge">
+                        {badgeLabel}
+                      </span>
+                    ) : null}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
       ) : null}
     </section>
   );
