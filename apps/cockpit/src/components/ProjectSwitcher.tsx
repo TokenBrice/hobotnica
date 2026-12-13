@@ -14,6 +14,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 
+import { useT } from "../i18n/index.ts";
 import { useViewportClampX } from "../state/useViewportClampX.ts";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 
@@ -67,6 +68,7 @@ export function ProjectSwitcher({
   compact = false,
   className,
 }: ProjectSwitcherProps) {
+  const t = useT("navigation");
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -114,8 +116,12 @@ export function ProjectSwitcher({
     );
   }, [normalizedQuery, selectableProjects]);
 
-  const showAllRow =
-    mode === "filter" && (normalizedQuery.length === 0 || "all projects".includes(normalizedQuery));
+  const allProjectsLabel = t("All projects");
+  const matchesAllProjectsQuery = (lower: string) =>
+    lower.length === 0 ||
+    "all projects".includes(lower) ||
+    allProjectsLabel.toLowerCase().includes(lower);
+  const showAllRow = mode === "filter" && matchesAllProjectsQuery(normalizedQuery);
 
   const rows = useMemo<ReadonlyArray<SwitcherRow>>(() => {
     const next: SwitcherRow[] = [{ kind: "add" }];
@@ -256,7 +262,7 @@ export function ProjectSwitcher({
   };
 
   const triggerLabel =
-    selectedProject?.title ?? (mode === "filter" ? "All projects" : "No project");
+    selectedProject?.title ?? (mode === "filter" ? allProjectsLabel : t("No project"));
   const isInlineHero = variant === "inline-hero";
   const isIconTrigger = variant === "icon-trigger";
 
@@ -282,10 +288,10 @@ export function ProjectSwitcher({
         aria-expanded={open}
         aria-label={
           isIconTrigger
-            ? "Filter by project"
+            ? t("Filter by project")
             : mode === "filter"
-              ? `Filter by project: ${triggerLabel}`
-              : `Project: ${triggerLabel}`
+              ? t("Filter by project: {project}", { project: triggerLabel })
+              : t("Project: {project}", { project: triggerLabel })
         }
         className={
           isIconTrigger
@@ -335,7 +341,7 @@ export function ProjectSwitcher({
         <div
           ref={popoverRef}
           role="dialog"
-          aria-label={isIconTrigger ? "Filter by project" : "Project switcher"}
+          aria-label={isIconTrigger ? t("Filter by project") : t("Project switcher")}
           onKeyDown={handlePopoverKeyDown}
           style={clampX !== 0 ? { transform: `translateX(${clampX}px)` } : undefined}
           className="absolute top-full left-0 z-[var(--z-popover)] mt-2 w-[300px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] text-left text-xs font-normal tracking-normal shadow-[var(--shadow-popover)]"
@@ -360,7 +366,7 @@ export function ProjectSwitcher({
                           shortenHomePath(project.workspaceRoot).toLowerCase().includes(lower),
                       );
                 const nextRows: SwitcherRow[] = [{ kind: "add" }];
-                if (mode === "filter" && (lower.length === 0 || "all projects".includes(lower))) {
+                if (mode === "filter" && matchesAllProjectsQuery(lower)) {
                   nextRows.push({ kind: "all" });
                 }
                 for (const project of nextFiltered) {
@@ -371,15 +377,15 @@ export function ProjectSwitcher({
                 }
                 setActiveIndex(computeDefaultIndex(nextRows, nextQuery));
               }}
-              placeholder="Search projects..."
-              aria-label="Search projects"
+              placeholder={t("Search projects...")}
+              aria-label={t("Search projects")}
               aria-controls={listId}
               aria-activedescendant={activeOptionId}
               className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
             />
           </div>
 
-          <div id={listId} role="listbox" aria-label="Projects" className="p-1.5">
+          <div id={listId} role="listbox" aria-label={t("Projects")} className="p-1.5">
             <button
               ref={(el) => {
                 optionRefs.current[addRowIndex] = el;
@@ -398,7 +404,7 @@ export function ProjectSwitcher({
               }`}
             >
               <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--ink-secondary)]" />
-              <span>Add project</span>
+              <span>{t("Add project")}</span>
             </button>
 
             {showAllRow ? (
@@ -421,7 +427,7 @@ export function ProjectSwitcher({
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--ink-secondary)]" />
-                  <span className="truncate font-medium">All projects</span>
+                  <span className="truncate font-medium">{allProjectsLabel}</span>
                 </span>
                 {selectedProjectId === null ? (
                   <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ink-primary)]" />
@@ -432,7 +438,9 @@ export function ProjectSwitcher({
             <div className="mt-1 max-h-64 space-y-0.5 overflow-x-hidden overflow-y-auto border-t border-[var(--hairline-subtle)] pt-1">
               {filteredProjects.length === 0 ? (
                 <p className="px-2 py-3 text-center text-2xs text-[var(--ink-muted)]">
-                  {selectableProjects.length === 0 ? "No projects yet." : "No matching projects."}
+                  {selectableProjects.length === 0
+                    ? t("No projects yet.")
+                    : t("No matching projects.")}
                 </p>
               ) : (
                 filteredProjects.map((project, index) => {
@@ -512,10 +520,10 @@ export function ProjectSwitcher({
                     <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--ink-secondary)]" />
                     <span className="flex min-w-0 flex-col">
                       <span className="truncate text-xs font-medium text-[var(--ink-primary)]">
-                        No project
+                        {t("No project")}
                       </span>
                       <span className="truncate text-2xs text-[var(--ink-muted)]">
-                        Scratch workspace
+                        {t("Scratch workspace")}
                       </span>
                     </span>
                   </span>

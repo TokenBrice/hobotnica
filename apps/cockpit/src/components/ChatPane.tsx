@@ -5,6 +5,7 @@ import type {
   WireRuntimeMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { useCallback, useMemo, useRef } from "react";
+import { useT } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { newClientId } from "../state/cockpitHelpers.ts";
@@ -30,6 +31,7 @@ export function ChatPane({
   threadId: activeThreadId,
   ...props
 }: ChatPaneProps) {
+  const t = useT("navigation");
   const quiet = useCockpitStore((state) => state.workspace.focus);
   const order = useCockpitStore((state) => state.workspace.order);
   const shell = useCockpitStore((state) => state.shell);
@@ -46,13 +48,13 @@ export function ChatPane({
             threadId: id,
             projectId: thread.projectId,
             pane: index + 1,
-            project: shell.projectsById[thread.projectId]?.title ?? "Scratch",
-            title: thread.title || "Untitled thread",
+            project: shell.projectsById[thread.projectId]?.title ?? t("Scratch"),
+            title: thread.title || t("Untitled thread"),
             branch: thread.branch,
           },
         ];
       }),
-    [order, shell, activeThreadId],
+    [order, shell, activeThreadId, t],
   );
   const localRef = useRef<HTMLTextAreaElement>(null);
   const { boardRouting, activeRunId, handleActiveThreadSubmit } = useThreadDispatch(
@@ -159,16 +161,16 @@ export function ChatPane({
   if (!thread || unavailable || thread.deletedAt !== null)
     return (
       <div className="m-auto space-y-3 p-4" role="status">
-        {thread?.deletedAt ? "Thread removed" : (error ?? "Loading thread...")}
+        {thread?.deletedAt ? t("Thread removed") : (error ?? t("Loading thread..."))}
         {split ? (
           <button
             type="button"
             className="syn-strip-btn"
             data-pane-close=""
-            aria-label={`Close pane ${slot}`}
+            aria-label={t("Close pane {slot}", { slot })}
             onClick={() => closePane(activeThreadId)}
           >
-            Close pane
+            {t("Close pane")}
           </button>
         ) : null}
         {error ? (
@@ -177,7 +179,7 @@ export function ChatPane({
             className="block cursor-pointer text-[var(--accent-primary)]"
             onClick={() => selectThread(activeThreadId)}
           >
-            Retry
+            {t("Retry")}
           </button>
         ) : null}
       </div>
@@ -201,7 +203,11 @@ export function ChatPane({
         hasNeedsYou={hasNeedsYou}
         composer={{
           recipient: split
-            ? `To 0${slot} / ${shell.projectsById[thread.projectId]?.title ?? "Scratch"} / ${thread.title || "Untitled"}`
+            ? t("To 0{slot} / {project} / {title}", {
+                slot,
+                project: shell.projectsById[thread.projectId]?.title ?? t("Scratch"),
+                title: thread.title || t("Untitled"),
+              })
             : undefined,
           providers,
           modelSelection: thread.modelSelection,

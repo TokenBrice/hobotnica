@@ -36,6 +36,7 @@ import {
   type RefObject,
 } from "react";
 
+import { getT, useT } from "../i18n/index.ts";
 import { resolveThreadAttention } from "../state/attentionInbox.ts";
 import {
   useClaudeVillePortraitStatus,
@@ -387,12 +388,15 @@ function ThreadCardStatusBadge({
   readonly updatedAt: string;
   readonly nowMs: number;
 }) {
+  const t = useT("navigation");
   switch (status.kind) {
     case "approval":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-needs-you)] tabular-nums">
           <span className="hud-rail-tag">
-            {status.attentionCount > 1 ? `Approval · ${status.attentionCount}` : "Approval"}
+            {status.attentionCount > 1
+              ? t("Approval · {count}", { count: status.attentionCount })
+              : t("Approval")}
           </span>
         </span>
       );
@@ -400,7 +404,9 @@ function ThreadCardStatusBadge({
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-input)] tabular-nums">
           <span className="hud-rail-tag">
-            {status.attentionCount > 1 ? `Input · ${status.attentionCount}` : "Input"}
+            {status.attentionCount > 1
+              ? t("Input · {count}", { count: status.attentionCount })
+              : t("Input")}
           </span>
         </span>
       );
@@ -408,14 +414,16 @@ function ThreadCardStatusBadge({
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-needs-you)] tabular-nums">
           <span className="hud-rail-tag">
-            {status.attentionCount > 1 ? `Paused · ${status.attentionCount}` : "Paused"}
+            {status.attentionCount > 1
+              ? t("Paused · {count}", { count: status.attentionCount })
+              : t("Paused")}
           </span>
         </span>
       );
     case "preparing":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-working)]">
-          <span className="hud-rail-tag">Setting up</span>
+          <span className="hud-rail-tag">{t("Setting up")}</span>
           {status.startedAtMs !== null ? (
             <ElapsedTimer
               startedAtMs={status.startedAtMs}
@@ -429,7 +437,7 @@ function ThreadCardStatusBadge({
     case "goal":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-working)]">
-          <span className="hud-rail-tag">Goal</span>
+          <span className="hud-rail-tag">{t("Goal")}</span>
           {status.startedAtMs !== null ? (
             <ElapsedTimer
               startedAtMs={status.startedAtMs}
@@ -443,7 +451,7 @@ function ThreadCardStatusBadge({
     case "working":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-working)]">
-          <span className="hud-rail-tag">Working</span>
+          <span className="hud-rail-tag">{t("Working")}</span>
           {status.startedAtMs !== null ? (
             <ElapsedTimer
               startedAtMs={status.startedAtMs}
@@ -457,7 +465,7 @@ function ThreadCardStatusBadge({
     case "waiting":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--ink-muted)]">
-          <span className="hud-rail-tag">Waiting</span>
+          <span className="hud-rail-tag">{t("Waiting")}</span>
           {status.startedAtMs !== null ? (
             <ElapsedTimer
               startedAtMs={status.startedAtMs}
@@ -471,19 +479,19 @@ function ThreadCardStatusBadge({
     case "limited":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-needs-you)]">
-          <span className="hud-rail-tag">Limited</span>
+          <span className="hud-rail-tag">{t("Limited")}</span>
         </span>
       );
     case "failed":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-failed)]">
-          <span className="hud-rail-tag">Failed</span>
+          <span className="hud-rail-tag">{t("Failed")}</span>
         </span>
       );
     case "done":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-success)]">
-          <span className="hud-rail-tag">Done</span>
+          <span className="hud-rail-tag">{t("Done")}</span>
         </span>
       );
     case "idle":
@@ -504,6 +512,7 @@ function InlineTitleRenameForm({
   readonly inputClassName: string;
   readonly onEnd: (nextTitle?: string) => void;
 }) {
+  const t = useT("navigation");
   const commit = (raw: string) => {
     const trimmed = raw.trim();
     onEnd(trimmed.length > 0 && trimmed !== initialTitle ? trimmed : undefined);
@@ -532,7 +541,7 @@ function InlineTitleRenameForm({
             onEnd();
           }
         }}
-        aria-label="Rename thread title"
+        aria-label={t("Rename thread title")}
         className={`w-full rounded border border-[var(--hairline-focus)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[var(--ink-primary)] focus:outline-none ${inputClassName}`}
       />
     </form>
@@ -557,6 +566,7 @@ function RowDeleteConfirm({
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
 }) {
+  const t = useT("navigation");
   return (
     <div
       data-thread-delete-confirm="true"
@@ -577,7 +587,7 @@ function RowDeleteConfirm({
         }}
         className="cursor-pointer rounded-[var(--radius-chip)] bg-[var(--status-failed-solid)] px-1.5 py-0.5 text-2xs font-semibold text-white hover:brightness-110"
       >
-        Delete
+        {t("Delete")}
       </button>
       <button
         ref={cancelButtonRef}
@@ -588,7 +598,7 @@ function RowDeleteConfirm({
         }}
         className="cursor-pointer rounded-[var(--radius-chip)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
       >
-        Cancel
+        {t("Cancel")}
       </button>
     </div>
   );
@@ -617,6 +627,7 @@ function ThreadRowActions({
   readonly onDelete: (threadId: string) => void;
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
+  const t = useT("navigation");
   const cancelDeleteButtonRef = useRef<HTMLButtonElement | null>(null);
   const deleteTriggerButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreDeleteFocusRef = useRef(false);
@@ -668,8 +679,8 @@ function ThreadRowActions({
             event.stopPropagation();
             onOpenBeside(threadId);
           }}
-          aria-label="Open beside"
-          title="Open beside"
+          aria-label={t("Open beside")}
+          title={t("Open beside")}
           className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--syn-cyan)]"
         >
           <Columns2 className="h-3 w-3" />
@@ -681,7 +692,7 @@ function ThreadRowActions({
           event.stopPropagation();
           onToggleSettle(threadId, settled);
         }}
-        aria-label={settled ? "Move thread to active" : "Settle thread"}
+        aria-label={settled ? t("Move thread to active") : t("Settle thread")}
         className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
       >
         {settled ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
@@ -694,7 +705,7 @@ function ThreadRowActions({
           onFocusChange(false);
           onConfirmDeleteChange(threadId, true);
         }}
-        aria-label="Delete thread"
+        aria-label={t("Delete thread")}
         className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
       >
         <Trash2 className="h-3 w-3" />
@@ -748,6 +759,7 @@ const ThreadCard = memo(function ThreadCard({
   readonly onRenameEnd: (threadId: string, nextTitle?: string) => void;
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
+  const t = useT("navigation");
   const [actionsFocused, setActionsFocused] = useState(false);
 
   const { thread, project, settled, activeSubagentCount, primaryPullRequest } = summary;
@@ -859,22 +871,31 @@ const ThreadCard = memo(function ThreadCard({
     : actionsFocused
       ? "pr-14"
       : "group-hover:pr-14";
+  const displayTitle = thread.title || t("Untitled thread");
+  const reviewAriaLabel =
+    status.kind === "approval"
+      ? t("Review Approval for {title}", { title: displayTitle })
+      : status.kind === "input"
+        ? t("Review Input for {title}", { title: displayTitle })
+        : status.kind === "paused"
+          ? t("Review Paused for {title}", { title: displayTitle })
+          : t("Review {title}", { title: displayTitle });
   const cardLines = (
     <>
       <div className="flex h-5 items-center gap-1.5">
-        <ProjectFavicon project={project} title={project?.title ?? "Scratch"} size="xs" />
+        <ProjectFavicon project={project} title={project?.title ?? t("Scratch")} size="xs" />
         {paneNumber > 0 ? (
           <span
             data-open-pane={paneNumber}
             className="font-mono text-2xs font-medium text-[var(--syn-cyan)]"
-            title={`Open in pane ${paneNumber}`}
+            title={t("Open in pane {slot}", { slot: paneNumber })}
           >
-            <span className="sr-only">Pane </span>0{paneNumber}
+            <span className="sr-only">{t("Pane")} </span>0{paneNumber}
           </span>
         ) : null}
         {hideProjectLabel ? null : (
           <span className="min-w-0 flex-1 truncate text-2xs text-[var(--ink-muted)]">
-            {project?.title ?? "No project"}
+            {project?.title ?? t("No project")}
           </span>
         )}
         <div
@@ -885,7 +906,7 @@ const ThreadCard = memo(function ThreadCard({
             <button
               type="button"
               data-thread-attention=""
-              aria-label={`Review ${status.label} for ${thread.title || "Untitled thread"}`}
+              aria-label={reviewAriaLabel}
               onClick={() => {
                 const state = useCockpitStore.getState();
                 const row = resolveThreadAttention(state.shell, thread.id, attentionBadge);
@@ -918,7 +939,7 @@ const ThreadCard = memo(function ThreadCard({
                 : "font-normal text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]"
             }`}
           >
-            {thread.title || "Untitled thread"}
+            {displayTitle}
           </span>
         )}
       </div>
@@ -928,16 +949,16 @@ const ThreadCard = memo(function ThreadCard({
           {hasGitHobotnicaDraft ? (
             <span
               data-githobotnica-draft-badge="true"
-              title="Draft waiting from GitHobotnica"
+              title={t("Draft waiting from GitHobotnica")}
               className="inline-flex shrink-0 items-center rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1 font-mono text-2xs font-medium text-[var(--accent-brand)]"
             >
-              Draft
+              {t("Draft")}
             </span>
           ) : null}
 
           {effectiveActiveChildCount > 0 ? (
             <span
-              aria-label={`${effectiveActiveChildCount} active subagents`}
+              aria-label={t("{count} active subagents", { count: effectiveActiveChildCount })}
               className={`inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium tabular-nums ${
                 effectiveChildNeedsApproval ||
                 effectiveChildHasPausedTask ||
@@ -1061,7 +1082,7 @@ const ThreadCard = memo(function ThreadCard({
         <button
           type="button"
           data-focus-inset="true"
-          aria-label={canReview ? thread.title || "Untitled thread" : undefined}
+          aria-label={canReview ? displayTitle : undefined}
           onClick={() => onSelect(thread.id)}
           aria-current={isSelected ? "page" : undefined}
           className={`block w-full rounded-[var(--radius-control)] px-2.5 py-2 text-left ${canReview ? "absolute inset-0 h-full" : ""} ${isAnyDragging ? "cursor-grabbing" : "cursor-pointer"}`}
@@ -1122,6 +1143,7 @@ function SettledThreadRow({
   readonly onRenameEnd: (threadId: string, nextTitle?: string) => void;
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
+  const t = useT("navigation");
   const [actionsFocused, setActionsFocused] = useState(false);
 
   const { thread, project } = summary;
@@ -1133,7 +1155,7 @@ function SettledThreadRow({
   const favicon = (
     <ProjectFavicon
       project={project}
-      title={project?.title ?? "Scratch"}
+      title={project?.title ?? t("Scratch")}
       size="xs"
       className="mt-0.5 opacity-65"
     />
@@ -1190,7 +1212,7 @@ function SettledThreadRow({
                     : "text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]"
                 }`}
               >
-                {thread.title || "Untitled thread"}
+                {thread.title || t("Untitled thread")}
               </span>
               <span
                 className={`ml-auto shrink-0 text-2xs text-[var(--ink-muted)] tabular-nums transition-opacity ${
@@ -1204,13 +1226,13 @@ function SettledThreadRow({
               {showPortrait ? (
                 <ProjectFavicon
                   project={project}
-                  title={project?.title ?? "Scratch"}
+                  title={project?.title ?? t("Scratch")}
                   size="xs"
                   className="opacity-65"
                 />
               ) : null}
               {hideProjectLabel ? null : (
-                <span className="min-w-0 truncate">{project?.title ?? "No project"}</span>
+                <span className="min-w-0 truncate">{project?.title ?? t("No project")}</span>
               )}
               {thread.branch ? (
                 <span
@@ -1225,10 +1247,10 @@ function SettledThreadRow({
               {hasGitHobotnicaDraft ? (
                 <span
                   data-githobotnica-draft-badge="true"
-                  title="Draft waiting from GitHobotnica"
+                  title={t("Draft waiting from GitHobotnica")}
                   className="inline-flex shrink-0 items-center rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1 font-mono text-2xs font-medium text-[var(--accent-brand)]"
                 >
-                  Draft
+                  {t("Draft")}
                 </span>
               ) : null}
               {!hideTrailingProviderIcon ? (
@@ -1268,7 +1290,7 @@ function withOpenBesideItem(
   const openBeside = {
     kind: "action" as const,
     id: "open-beside",
-    label: "Open beside",
+    label: getT("navigation")("Open beside"),
     onSelect: () => onOpenBeside(threadId),
   };
   return {
@@ -1290,6 +1312,7 @@ export const NavRail = memo(function NavRail({
   choosingPane = false,
   onOpenBeside,
 }: NavRailProps) {
+  const t = useT("navigation");
   const shell = useCockpitStore((state) => state.shell);
   const providers = useCockpitStore((state) => state.providers);
   const paneChoice = useCockpitStore((state) => (choosingPane ? state.workspace : null));
@@ -1562,12 +1585,12 @@ export const NavRail = memo(function NavRail({
       y,
       {
         kind: "custom",
-        label: `Project ${project.title}`,
+        label: t("Project {project}", { project: project.title }),
         items: [
           {
             kind: "action",
             id: "select-project",
-            label: "Select project",
+            label: t("Select project"),
             checked: selectedProjectFilterId === project.id,
             onSelect: () => {
               closeSwitcher();
@@ -1580,10 +1603,10 @@ export const NavRail = memo(function NavRail({
             id: "remove-project",
             label:
               block === "built-in"
-                ? "Built-in workspace cannot be removed"
+                ? t("Built-in workspace cannot be removed")
                 : block === "loading"
-                  ? "Remove project (loading settings)"
-                  : "Remove project",
+                  ? t("Remove project (loading settings)")
+                  : t("Remove project"),
             danger: block === null,
             disabled: block !== null,
             onSelect: () => {
@@ -2114,7 +2137,7 @@ export const NavRail = memo(function NavRail({
       const row: RemoteNavSearchRow = {
         threadId,
         project,
-        title: knownThread.title || "Untitled thread",
+        title: knownThread.title || t("Untitled thread"),
         snippet,
         timestamp: isSettled
           ? (knownThread.settledAt ?? knownThread.updatedAt ?? fallbackTimestamp)
@@ -2138,7 +2161,7 @@ export const NavRail = memo(function NavRail({
     }
 
     return { active: activeRows, settled: settledRemoteRows };
-  }, [activeRemoteSearch, effectiveSelectedProjectId, flatThreads, settledRows, shell]);
+  }, [activeRemoteSearch, effectiveSelectedProjectId, flatThreads, settledRows, shell, t]);
 
   const hasVisibleActiveThreads =
     flatThreads.active.length > 0 || remoteActiveSearchRows.length > 0;
@@ -2219,7 +2242,7 @@ export const NavRail = memo(function NavRail({
       >
         <ProjectFavicon
           project={row.project}
-          title={row.project?.title ?? "Scratch"}
+          title={row.project?.title ?? t("Scratch")}
           size="xs"
           className={section === "settled" ? "mt-0.5 opacity-65" : "mt-0.5"}
         />
@@ -2288,7 +2311,7 @@ export const NavRail = memo(function NavRail({
 
   const railContent = (
     <aside
-      aria-label="Workspace navigation"
+      aria-label={t("Workspace navigation")}
       className={`flex h-full min-h-0 flex-col border-r bg-[var(--surface-rail)] ${
         isOverlay
           ? "relative z-10 w-[264px] max-w-[85vw] border-[var(--hairline-strong)] shadow-[var(--shadow-dialog)]"
@@ -2300,18 +2323,20 @@ export const NavRail = memo(function NavRail({
           <span className="font-mono text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
             {paneChoice ? (
               <span role="status" className="text-[var(--syn-cyan)]">
-                Choose pane {Math.min(paneChoice.order.length + 1, paneChoice.count)} of{" "}
-                {paneChoice.count}
+                {t("Choose pane {current} of {total}", {
+                  current: Math.min(paneChoice.order.length + 1, paneChoice.count),
+                  total: paneChoice.count,
+                })}
               </span>
             ) : (
-              "Threads"
+              t("Threads")
             )}
           </span>
           {isOverlay && onCloseOverlay ? (
             <button
               type="button"
               onClick={onCloseOverlay}
-              aria-label="Close navigation"
+              aria-label={t("Close navigation")}
               className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3.5 w-3.5" />
@@ -2323,7 +2348,7 @@ export const NavRail = memo(function NavRail({
                 setNavOverlayOpen(false);
                 toggleSidebarCollapsed();
               }}
-              aria-label="Collapse sidebar"
+              aria-label={t("Collapse sidebar")}
               className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <PanelLeftClose className="h-3.5 w-3.5" />
@@ -2358,7 +2383,7 @@ export const NavRail = memo(function NavRail({
                     <span className="h-1 w-1 rounded-[1px] bg-[var(--status-success)]" />
                   </span>
                   <span className="truncate font-mono text-[10px] font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-                    cockpit
+                    {t("cockpit")}
                   </span>
                   {appVersionLabel ? (
                     <span
@@ -2381,7 +2406,7 @@ export const NavRail = memo(function NavRail({
                 <button
                   type="button"
                   onClick={onCloseOverlay}
-                  aria-label="Close navigation"
+                  aria-label={t("Close navigation")}
                   className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -2393,7 +2418,7 @@ export const NavRail = memo(function NavRail({
                     setNavOverlayOpen(false);
                     toggleSidebarCollapsed();
                   }}
-                  aria-label="Collapse sidebar"
+                  aria-label={t("Collapse sidebar")}
                   className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <PanelLeftClose className="h-3.5 w-3.5" />
@@ -2407,7 +2432,7 @@ export const NavRail = memo(function NavRail({
                     setAttentionInboxOpen(true);
                     if (isOverlay) onCloseOverlay?.();
                   }}
-                  aria-label={`Open Attention Inbox (${globalNeedsYouCount})`}
+                  aria-label={t("Open Attention Inbox ({count})", { count: globalNeedsYouCount })}
                   className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-needs-you)] tabular-nums hover:brightness-110"
                 >
                   <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
@@ -2428,8 +2453,8 @@ export const NavRail = memo(function NavRail({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={handleSearchKeyDown}
-            placeholder="Search"
-            aria-label="Search threads"
+            placeholder={t("Search")}
+            aria-label={t("Search threads")}
             className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
           {query.length > 0 ? (
@@ -2439,7 +2464,7 @@ export const NavRail = memo(function NavRail({
                 setQuery("");
                 searchInputRef.current?.focus();
               }}
-              aria-label="Clear search"
+              aria-label={t("Clear search")}
               className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3 w-3" />
@@ -2447,14 +2472,14 @@ export const NavRail = memo(function NavRail({
           ) : null}
         </div>
 
-        <PanelErrorBoundary panelName="Project filter" inline={true}>
+        <PanelErrorBoundary panelName={t("Project filter")} inline={true}>
           <Suspense
             fallback={
               <button
                 type="button"
                 aria-haspopup="dialog"
                 aria-expanded={false}
-                aria-label="Filter by project"
+                aria-label={t("Filter by project")}
                 className={`inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent transition-colors ${
                   scopedProject !== null
                     ? "bg-[var(--surface-active)] text-[var(--ink-primary)] hover:bg-[var(--surface-active)]"
@@ -2485,7 +2510,7 @@ export const NavRail = memo(function NavRail({
         <button
           type="button"
           onClick={() => handleStartDraftFromNav(effectiveSelectedProjectId)}
-          aria-label="New thread"
+          aria-label={t("New thread")}
           className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           <SquarePen className="h-3.5 w-3.5" />
@@ -2503,7 +2528,7 @@ export const NavRail = memo(function NavRail({
             <button
               type="button"
               onClick={() => setSelectedProjectFilterId(null)}
-              aria-label={`Clear ${scopedProject.title} filter`}
+              aria-label={t("Clear {project} filter", { project: scopedProject.title })}
               className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3 w-3" />
@@ -2514,7 +2539,7 @@ export const NavRail = memo(function NavRail({
 
       <nav
         ref={navRef}
-        aria-label="Threads"
+        aria-label={t("Threads")}
         onContextMenu={handleNavContextMenu}
         className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-2 py-1"
       >
@@ -2528,7 +2553,7 @@ export const NavRail = memo(function NavRail({
             }}
             className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-2 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
           >
-            {searchError ? "Search failed. Retry" : "Search incomplete. Continue search"}
+            {searchError ? t("Search failed. Retry") : t("Search incomplete. Continue search")}
           </button>
         ) : null}
         {!shell.synchronized &&
@@ -2536,7 +2561,7 @@ export const NavRail = memo(function NavRail({
         settledRows.length === 0 &&
         remoteSettledSearchRows.length === 0 ? (
           <div className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
-            Loading workspace...
+            {t("Loading workspace...")}
           </div>
         ) : !hasVisibleActiveThreads ? (
           normalizedQuery.length > 0 ? (
@@ -2547,33 +2572,33 @@ export const NavRail = memo(function NavRail({
               <div className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
                 {normalizedQuery.length < MIN_REMOTE_SEARCH_LENGTH &&
                 flatThreads.unloadedSettledCount > 0
-                  ? "No matching threads. Type 2+ characters to search older history."
-                  : "No matching threads."}
+                  ? t("No matching threads. Type 2+ characters to search older history.")
+                  : t("No matching threads.")}
               </div>
             ) : null
           ) : scopedProject !== null ? (
             <div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
               <p className="text-xs text-[var(--ink-muted)]">
-                No active threads in {scopedProject.title}
+                {t("No active threads in {project}", { project: scopedProject.title })}
               </p>
               <button
                 type="button"
                 onClick={() => setSelectedProjectFilterId(null)}
                 className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
-                Show all projects
+                {t("Show all projects")}
               </button>
             </div>
           ) : (
             <div className="flex flex-col items-center gap-2.5 px-3 py-8 text-center">
-              <p className="text-xs text-[var(--ink-muted)]">No active threads.</p>
+              <p className="text-xs text-[var(--ink-muted)]">{t("No active threads.")}</p>
               <button
                 type="button"
                 onClick={() => handleStartDraftFromNav(null)}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-hover)]"
               >
                 <SquarePen className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>New thread</span>
+                <span>{t("New thread")}</span>
               </button>
             </div>
           )
@@ -2621,12 +2646,14 @@ export const NavRail = memo(function NavRail({
                   : null}
               </div>
             ) : isSettledShelfOpen && !isRemoteSearching ? (
-              <p className="px-2 py-2 text-xs text-[var(--ink-muted)]">No settled threads.</p>
+              <p className="px-2 py-2 text-xs text-[var(--ink-muted)]">
+                {t("No settled threads.")}
+              </p>
             ) : null}
 
             {isSettledShelfOpen && isRemoteSearching ? (
               <p className="px-2 py-1.5 text-2xs text-[var(--ink-muted)]">
-                Searching older threads...
+                {t("Searching older threads...")}
               </p>
             ) : null}
 
@@ -2643,7 +2670,7 @@ export const NavRail = memo(function NavRail({
                 }}
                 className="mt-1 flex h-7 w-full cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-xs text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-50"
               >
-                {shell.olderSettledLoading ? "Loading..." : "Show 25 more"}
+                {shell.olderSettledLoading ? t("Loading...") : t("Show 25 more")}
               </button>
             ) : null}
           </div>
@@ -2667,7 +2694,7 @@ export const NavRail = memo(function NavRail({
           }}
           className="flex h-8 w-full cursor-pointer items-center justify-between rounded-[var(--radius-control)] px-2 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
-          <span>Settled</span>
+          <span>{t("Settled")}</span>
           <span className="inline-flex items-center gap-1">
             <span className="tabular-nums">{displayedSettledCount}</span>
             <ChevronRight
@@ -2688,12 +2715,14 @@ export const NavRail = memo(function NavRail({
                 if (isOverlay) onCloseOverlay?.();
               }}
               aria-label={
-                hasProviderWarning ? "Open settings, provider needs attention" : "Open settings"
+                hasProviderWarning
+                  ? t("Open settings, provider needs attention")
+                  : t("Open settings")
               }
               title={
                 hasProviderWarning
-                  ? "Settings (Ctrl+,) · provider needs attention"
-                  : "Settings (Ctrl+,)"
+                  ? t("Settings (Ctrl+,) · provider needs attention")
+                  : t("Settings (Ctrl+,)")
               }
               className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
@@ -2713,8 +2742,8 @@ export const NavRail = memo(function NavRail({
                 setCommandPaletteOpen(true);
                 if (isOverlay) onCloseOverlay?.();
               }}
-              aria-label="Open command palette"
-              title="Command palette (Ctrl+K)"
+              aria-label={t("Open command palette")}
+              title={t("Command palette (Ctrl+K)")}
               className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <Command className="h-3.5 w-3.5" />
@@ -2723,7 +2752,7 @@ export const NavRail = memo(function NavRail({
         )}
       </div>
       {removeProjectTarget !== null ? (
-        <PanelErrorBoundary panelName="Remove project" inline={true}>
+        <PanelErrorBoundary panelName={t("Remove project")} inline={true}>
           <Suspense fallback={null}>
             <RemoveProjectDialog project={removeProjectTarget} onClose={closeRemoveProjectDialog} />
           </Suspense>
@@ -2750,7 +2779,7 @@ export const NavRail = memo(function NavRail({
           ref={overlayDialogRef}
           role="dialog"
           aria-modal="true"
-          aria-label="Workspace navigation"
+          aria-label={t("Workspace navigation")}
           tabIndex={-1}
           className="flex h-full focus:outline-none"
         >

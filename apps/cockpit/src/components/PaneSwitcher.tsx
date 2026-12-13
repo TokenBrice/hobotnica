@@ -1,3 +1,4 @@
+import { useT } from "../i18n/index.ts";
 import { NEW_THREAD_DRAFT_KEY } from "../state/store/pendingLaunch.ts";
 import { Columns2, Columns3, Maximize2, X } from "lucide-react";
 import { useRef } from "react";
@@ -7,14 +8,15 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 
 function usePaneLabel(id: PaneId) {
+  const t = useT("navigation");
   return useCockpitStore((state) => {
-    if (id === null) return "New thread";
+    if (id === null) return t("New thread");
     const thread = state.shell.threadsById[id];
     return thread
-      ? (state.shell.projectsById[thread.projectId]?.title ?? "Scratch") +
+      ? (state.shell.projectsById[thread.projectId]?.title ?? t("Scratch")) +
           " / " +
-          (thread.title || "Untitled")
-      : "Loading thread";
+          (thread.title || t("Untitled"))
+      : t("Loading thread");
   });
 }
 function PaneTab({
@@ -26,6 +28,7 @@ function PaneTab({
   readonly number: number;
   readonly active: boolean;
 }) {
+  const t = useT("navigation");
   const select = useCockpitStore((state) => state.selectThread);
   const close = useCockpitStore((state) => state.closePane);
   const label = usePaneLabel(id);
@@ -36,7 +39,7 @@ function PaneTab({
         title={label}
         className="syn-strip-btn min-w-0"
         aria-pressed={active}
-        aria-label={`Show pane ${number}, ${label}`}
+        aria-label={t("Show pane {slot}, {title}", { slot: number, title: label })}
         onClick={() => select(id)}
       >
         {number}
@@ -45,8 +48,8 @@ function PaneTab({
       <button
         type="button"
         className="syn-strip-btn"
-        aria-label={`Close pane ${number}`}
-        title="Close pane, keep thread"
+        aria-label={t("Close pane {slot}", { slot: number })}
+        title={t("Close pane, keep thread")}
         onClick={() => close(id)}
       >
         <X size={13} />
@@ -68,49 +71,50 @@ export function PaneSwitcher({
   readonly onCount: (n: 2 | 3) => void;
   readonly onFocus: () => void;
 }) {
+  const t = useT("navigation");
   const showTabs =
     visible.length < workspace.order.length ||
     (workspace.order.includes(null) && workspace.order.length > 1);
   return (
     <>
-      <div role="group" aria-label="Conversation layout" className="syn-layout-picker">
+      <div role="group" aria-label={t("Conversation layout")} className="syn-layout-picker">
         {activeId !== null ? (
           <button
             type="button"
-            aria-label="Focus current chat"
-            title="Focus current chat"
+            aria-label={t("Focus current chat")}
+            title={t("Focus current chat")}
             onClick={onFocus}
             className="syn-strip-btn"
           >
             <Maximize2 size={14} />
-            <span>Focus</span>
+            <span>{t("Focus")}</span>
           </button>
         ) : null}
         <button
           type="button"
           className="syn-strip-btn"
           aria-pressed={workspace.count === 2 && workspace.order.length >= 2}
-          aria-label="Show two panes"
-          title="Show two panes"
+          aria-label={t("Show two panes")}
+          title={t("Show two panes")}
           onClick={() => onCount(2)}
         >
           <Columns2 size={15} />
-          <span>Two</span>
+          <span>{t("Two")}</span>
         </button>
         <button
           type="button"
           className="syn-strip-btn"
           aria-pressed={workspace.count === 3 && workspace.order.length >= 3}
-          aria-label="Show three panes"
-          title="Show three panes"
+          aria-label={t("Show three panes")}
+          title={t("Show three panes")}
           onClick={() => onCount(3)}
         >
           <Columns3 size={15} />
-          <span>Three</span>
+          <span>{t("Three")}</span>
         </button>
       </div>
       {showTabs ? (
-        <div className="syn-pane-tabs" aria-label="Open conversations">
+        <div className="syn-pane-tabs" aria-label={t("Open conversations")}>
           {workspace.order.map((id, i) => (
             <PaneTab key={id ?? ""} id={id} number={i + 1} active={activeId === id} />
           ))}
@@ -121,6 +125,7 @@ export function PaneSwitcher({
 }
 
 function Option({ id, index }: { readonly id: PaneId; readonly index: number }) {
+  const t = useT("navigation");
   const label = usePaneLabel(id);
   const replace = useCockpitStore((s) => s.replacePane);
   const draft = useCockpitStore((s) => s.draftsByThreadId[id ?? NEW_THREAD_DRAFT_KEY]);
@@ -132,12 +137,13 @@ function Option({ id, index }: { readonly id: PaneId; readonly index: number }) 
     >
       <span className="font-mono text-[var(--syn-cyan)]">{index + 1}</span>
       <span className="min-w-0 flex-1 break-words">{label}</span>
-      {draft?.text || draft?.attachments.length ? <span>Draft</span> : null}
+      {draft?.text || draft?.attachments.length ? <span>{t("Draft")}</span> : null}
     </button>
   );
 }
 
 export function ReplacePaneDialog({ workspace }: { readonly workspace: ChatWorkspace }) {
+  const t = useT("navigation");
   const ref = useRef<HTMLDivElement>(null);
   useRestoreFocus(true, ref);
   const dismiss = useCockpitStore((s) => s.dismissReplacement);
@@ -153,20 +159,20 @@ export function ReplacePaneDialog({ workspace }: { readonly workspace: ChatWorks
         ref={ref}
         role="dialog"
         aria-modal="true"
-        aria-label="Choose a pane to replace"
+        aria-label={t("Choose a pane to replace")}
         tabIndex={-1}
         onKeyDown={(event) => handleModalFocusTrap(event, ref.current)}
         className="max-h-full w-full max-w-md overflow-y-auto rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] p-5"
       >
-        <h2 className="font-semibold">Choose a pane to replace</h2>
+        <h2 className="font-semibold">{t("Choose a pane to replace")}</h2>
         <p className="my-3 text-sm break-words text-[var(--ink-secondary)]">
-          Open {label}. Other runs and drafts stay intact.
+          {t("Open {title}. Other runs and drafts stay intact.", { title: label })}
         </p>
         {workspace.order.map((id, i) => (
           <Option key={id ?? ""} id={id} index={i} />
         ))}
         <button type="button" className="syn-strip-btn mt-3" onClick={dismiss}>
-          Cancel
+          {t("Cancel")}
         </button>
       </div>
     </div>

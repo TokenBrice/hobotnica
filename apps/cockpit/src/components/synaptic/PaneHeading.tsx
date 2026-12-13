@@ -1,5 +1,6 @@
 import { Maximize2, X } from "lucide-react";
 import { memo } from "react";
+import { useT } from "../../i18n/index.ts";
 import { rootSession } from "../../state/chatWorkspace.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { ProjectFavicon } from "../ProjectFavicon.tsx";
@@ -55,6 +56,7 @@ export function PaneHeading({
   readonly working: boolean;
   readonly attention: boolean;
 }) {
+  const t = useT("navigation");
   const project = useCockpitStore((s) => s.shell.projectsById[projectId]);
   const close = useCockpitStore((s) => s.closePane);
   const toggleFocus = useCockpitStore((s) => s.toggleFocus);
@@ -72,19 +74,28 @@ export function PaneHeading({
         : working
           ? "Working"
           : "Idle";
+  const statusLabel = syncing
+    ? t("Syncing")
+    : attention
+      ? t("Needs you")
+      : failed
+        ? t("Failed")
+        : working
+          ? t("Working")
+          : t("Idle");
   return (
     <div className="night-identity">
       <ProjectOrbit slot={slot} />
       <b>0{slot}</b>
-      <ProjectFavicon project={project ?? null} title={project?.title ?? "Scratch"} size="sm" />
-      <span className="truncate">{project?.title ?? "Scratch"}</span>
+      <ProjectFavicon project={project ?? null} title={project?.title ?? t("Scratch")} size="sm" />
+      <span className="truncate">{project?.title ?? t("Scratch")}</span>
       <span data-state={status} className="night-state">
-        {status}
+        {statusLabel}
       </span>
       <button
         type="button"
-        title="Focus this chat"
-        aria-label={`Focus pane ${slot}`}
+        title={t("Focus this chat")}
+        aria-label={t("Focus pane {slot}", { slot })}
         onClick={toggleFocus}
       >
         <Maximize2 size={14} />
@@ -92,8 +103,8 @@ export function PaneHeading({
       <button
         type="button"
         data-pane-close=""
-        title="Close pane, keep thread"
-        aria-label={`Close pane ${slot}`}
+        title={t("Close pane, keep thread")}
+        aria-label={t("Close pane {slot}", { slot })}
         onClick={() => close(threadId)}
       >
         <X size={16} />

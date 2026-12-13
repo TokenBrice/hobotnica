@@ -1,3 +1,4 @@
+import { useT, type Translator } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import {
   AlertTriangle,
@@ -100,26 +101,31 @@ const FLEET_TONE_DOT_COLOR: Readonly<Record<FleetSummaryCounts["worstTone"], str
   muted: "var(--ink-muted)",
 };
 
-function formatContextBreakdownTitle(usage: ThreadContextWindowUsage): string {
+function formatContextBreakdownTitle(usage: ThreadContextWindowUsage, t: Translator): string {
   const parts: string[] = [
     usage.maxTokens !== null
-      ? `Context: ${usage.usedTokens.toLocaleString()} / ${usage.maxTokens.toLocaleString()} tokens`
-      : `Context: ${usage.usedTokens.toLocaleString()} tokens`,
+      ? t("Context: {used} / {max} tokens", {
+          used: usage.usedTokens.toLocaleString(),
+          max: usage.maxTokens.toLocaleString(),
+        })
+      : t("Context: {used} tokens", {
+          used: usage.usedTokens.toLocaleString(),
+        }),
   ];
   if (usage.percent !== null) {
     parts.push(`${Math.round(usage.percent)}%`);
   }
   if (usage.inputTokens !== undefined) {
-    parts.push(`Input: ${usage.inputTokens.toLocaleString()}`);
+    parts.push(t("Input: {value}", { value: usage.inputTokens.toLocaleString() }));
   }
   if (usage.outputTokens !== undefined) {
-    parts.push(`Output: ${usage.outputTokens.toLocaleString()}`);
+    parts.push(t("Output: {value}", { value: usage.outputTokens.toLocaleString() }));
   }
   if (usage.cachedInputTokens !== undefined) {
-    parts.push(`Cached: ${usage.cachedInputTokens.toLocaleString()}`);
+    parts.push(t("Cached: {value}", { value: usage.cachedInputTokens.toLocaleString() }));
   }
   if (usage.autoCompactThreshold !== undefined) {
-    parts.push(`Auto-compact: ${usage.autoCompactThreshold.toLocaleString()}`);
+    parts.push(t("Auto-compact: {value}", { value: usage.autoCompactThreshold.toLocaleString() }));
   }
   return parts.join(" | ");
 }
@@ -134,6 +140,8 @@ export const StreamHeader = memo(function StreamHeader({
   onOpenNav,
   topbarSlot,
 }: StreamHeaderProps = {}) {
+  const t = useT("navigation");
+  const overflowMenuLabel = t("Thread actions");
   const connectionState = useCockpitStore((state) => state.connectionState);
   const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
@@ -183,8 +191,9 @@ export const StreamHeader = memo(function StreamHeader({
   const returnLabel = useCockpitStore((state) => {
     const point = state.activeThreadId === activeThreadId ? state.attentionReturnPoint : null;
     if (point === null) return null;
-    if (point.threadId === null) return "Return to draft";
-    return `Return to ${state.shell.threadsById[point.threadId]?.title || "interrupted thread"}`;
+    if (point.threadId === null) return t("Return to draft");
+    const title = state.shell.threadsById[point.threadId]?.title;
+    return title ? t("Return to {title}", { title }) : t("Return to interrupted thread");
   });
   const listVcsRefs = useCockpitStore((state) => state.listVcsRefs);
 
@@ -210,7 +219,8 @@ export const StreamHeader = memo(function StreamHeader({
   const menuOpen = useIsContextMenuOpen(
     (payload) =>
       (payload.kind === "thread" && payload.threadId === activeThreadId) ||
-      (payload.kind === "custom" && payload.label === OVERFLOW_MENU_LABEL),
+      (payload.kind === "custom" &&
+        (payload.label === overflowMenuLabel || payload.label === OVERFLOW_MENU_LABEL)),
   );
   const contextPopoverOpen = activeThreadId !== null && contextPopoverThreadId === activeThreadId;
 
@@ -375,7 +385,7 @@ export const StreamHeader = memo(function StreamHeader({
       {
         kind: "action" as const,
         id: "open-workspace-editor",
-        label: "Open in editor",
+        label: t("Open in editor"),
         disabled: cwd === null,
         onSelect: handleOpenWorkspace,
       },
@@ -384,7 +394,7 @@ export const StreamHeader = memo(function StreamHeader({
             {
               kind: "action" as const,
               id: "open-in-githobotnica",
-              label: "Open in GitHobotnica",
+              label: t("Open in GitHobotnica"),
               onSelect: handleOpenInGitHobotnica,
             },
           ]
@@ -395,7 +405,7 @@ export const StreamHeader = memo(function StreamHeader({
       y,
       {
         kind: "custom",
-        label: "Branch actions",
+        label: t("Branch actions"),
         items,
       },
       { returnFocusTo: event.currentTarget },
@@ -421,7 +431,7 @@ export const StreamHeader = memo(function StreamHeader({
       items.push({
         kind: "action",
         id: "header-fleet",
-        label: effectiveFleetVisible ? "Hide Fleet" : "Show Fleet",
+        label: effectiveFleetVisible ? t("Hide Fleet") : t("Show Fleet"),
         shortcut: "Alt+3",
         onSelect: handleToggleFleet,
       });
@@ -430,7 +440,7 @@ export const StreamHeader = memo(function StreamHeader({
       items.push({
         kind: "action",
         id: "header-compare",
-        label: compareOpen ? "Close Council Compare" : "Council Compare",
+        label: compareOpen ? t("Close Council Compare") : t("Council Compare"),
         shortcut: "Alt+C",
         onSelect: handleToggleCompare,
       });
@@ -439,7 +449,9 @@ export const StreamHeader = memo(function StreamHeader({
       items.push({
         kind: "action",
         id: "header-narrative-focus",
-        label: synapseNarrativeFocus ? "Show individual routine tools" : "Summarize routine tools",
+        label: synapseNarrativeFocus
+          ? t("Show individual routine tools")
+          : t("Summarize routine tools"),
         onSelect: () => setSynapseNarrativeFocus(!synapseNarrativeFocus),
       });
     }
@@ -462,7 +474,7 @@ export const StreamHeader = memo(function StreamHeader({
       y,
       {
         kind: "custom",
-        label: OVERFLOW_MENU_LABEL,
+        label: overflowMenuLabel,
         items: [...collapsed, { kind: "separator", id: "sep-header-actions" }, ...threadMenu.items],
       },
       options,
@@ -514,14 +526,16 @@ export const StreamHeader = memo(function StreamHeader({
     thread.branchPullRequest != null;
   const checkoutDrift =
     thread.branch !== null && observed !== null && observed.branch !== thread.branch
-      ? `Launched on ${thread.branch}`
+      ? t("Launched on {branch}", { branch: thread.branch })
       : null;
   const checkoutLabel =
     checkoutDrift !== null
-      ? (observed?.branch ?? "detached HEAD")
+      ? (observed?.branch ?? t("detached HEAD"))
       : thread.branch ||
         observed?.branch ||
-        (observed ? "detached HEAD" : thread.worktreePath ? "worktree" : null);
+        (observed ? t("detached HEAD") : thread.worktreePath ? t("worktree") : null);
+
+  const displayTitle = thread.title || t("Untitled thread");
 
   const fleetNeedsYouTint =
     totalAgentCount > 0 && fleetSummary.worstTone === "needs_you" && !effectiveFleetVisible;
@@ -535,7 +549,7 @@ export const StreamHeader = memo(function StreamHeader({
             <button
               type="button"
               onClick={onOpenNav}
-              aria-label="Open navigation"
+              aria-label={t("Open navigation")}
               className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               {isSidebarCollapsed ? (
@@ -550,7 +564,7 @@ export const StreamHeader = memo(function StreamHeader({
                 type="button"
                 onClick={() => setAttentionInboxOpen(true)}
                 data-collapsed-needs-you-badge="true"
-                aria-label={`Open Attention Inbox (${globalNeedsYouCount})`}
+                aria-label={t("Open Attention Inbox ({count})", { count: globalNeedsYouCount })}
                 className="tabular-nums inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-2 font-mono text-2xs font-medium text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
               >
                 <span
@@ -568,7 +582,7 @@ export const StreamHeader = memo(function StreamHeader({
           className="hud-hdr-tight inline-flex shrink-0 items-center"
           title={project?.workspaceRoot}
         >
-          <ProjectFavicon project={project} title={project?.title ?? "Scratch"} size="sm" />
+          <ProjectFavicon project={project} title={project?.title ?? t("Scratch")} size="sm" />
         </span>
 
         {project ? (
@@ -606,7 +620,7 @@ export const StreamHeader = memo(function StreamHeader({
                   setEditingTitle(false);
                 }
               }}
-              aria-label="Thread title"
+              aria-label={t("Thread title")}
               className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-focus)] bg-[var(--surface-panel)] px-2 py-0.5 text-sm font-medium tracking-[-0.01em] text-[var(--ink-primary)] focus:outline-none"
             />
           </form>
@@ -616,16 +630,16 @@ export const StreamHeader = memo(function StreamHeader({
               ref={titleButtonRef}
               type="button"
               onDoubleClick={startEditingTitle}
-              title={thread.title || "Untitled thread"}
-              aria-label={`Thread title: ${thread.title || "Untitled thread"}`}
+              title={displayTitle}
+              aria-label={t("Thread title: {title}", { title: displayTitle })}
               className="min-w-0 max-w-full cursor-default truncate rounded-[var(--radius-control)] px-1 py-0.5 text-left text-sm font-medium tracking-[-0.01em] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
             >
-              {thread.title || "Untitled thread"}
+              {displayTitle}
             </button>
             <button
               type="button"
               onClick={startEditingTitle}
-              aria-label="Rename thread"
+              aria-label={t("Rename thread")}
               className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] opacity-0 transition-opacity group-hover/title:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100"
             >
               <Pencil className="h-3 w-3" aria-hidden="true" />
@@ -638,7 +652,7 @@ export const StreamHeader = memo(function StreamHeader({
             data-settled-chip="true"
             className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] px-1.5 text-2xs font-medium text-[var(--ink-muted)]"
           >
-            Settled
+            {t("Settled")}
           </span>
         ) : null}
 
@@ -647,7 +661,7 @@ export const StreamHeader = memo(function StreamHeader({
             type="button"
             onClick={handleOpenWorkspace}
             onContextMenu={handleBranchContextMenu}
-            aria-label="Open thread workspace in editor"
+            aria-label={t("Open thread workspace in editor")}
             title={checkoutDrift ?? undefined}
             data-checkout-drift={checkoutDrift !== null ? "true" : undefined}
             className={`inline-flex min-w-0 max-w-[150px] cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 font-mono text-xs ${
@@ -668,7 +682,7 @@ export const StreamHeader = memo(function StreamHeader({
         ) : null}
 
         {showPullRequest ? (
-          <PanelErrorBoundary panelName="Pull Requests" inline={true}>
+          <PanelErrorBoundary panelName={t("Pull Requests")} inline={true}>
             <Suspense fallback={null}>
               <PullRequestPill thread={thread} checkoutDrift={checkoutDrift !== null} />
             </Suspense>
@@ -701,8 +715,10 @@ export const StreamHeader = memo(function StreamHeader({
               }
               aria-haspopup="dialog"
               aria-expanded={contextPopoverOpen}
-              title={formatContextBreakdownTitle(contextUsage)}
-              aria-label={`Context window ${formatCompactTokens(contextUsage.usedTokens)} tokens used`}
+              title={formatContextBreakdownTitle(contextUsage, t)}
+              aria-label={t("Context window {tokens} tokens used", {
+                tokens: formatCompactTokens(contextUsage.usedTokens),
+              })}
               data-context-instrument-tone={contextTone}
               className={`hud-hdr-bracket inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-xs tabular-nums transition-colors ${
                 contextPopoverOpen
@@ -726,7 +742,7 @@ export const StreamHeader = memo(function StreamHeader({
                   width={96}
                   height={12}
                   tone={contextTone}
-                  ariaLabel="Context window usage"
+                  ariaLabel={t("Context window usage")}
                 />
                 <span className="font-mono text-2xs">
                   {formatCompactTokens(contextUsage.usedTokens)}
@@ -747,7 +763,7 @@ export const StreamHeader = memo(function StreamHeader({
                   width={40}
                   height={10}
                   tone={contextTone}
-                  ariaLabel="Context window usage"
+                  ariaLabel={t("Context window usage")}
                   className="hud-hdr-tight"
                 />
                 <span
@@ -765,7 +781,7 @@ export const StreamHeader = memo(function StreamHeader({
                         {Number.isFinite(contextUsage.usedTokens) && contextUsage.usedTokens > 0
                           ? formatCompactTokens(contextUsage.usedTokens)
                           : contextWarn
-                            ? "Warn"
+                            ? t("Warn")
                             : "0"}
                       </span>
                     </>
@@ -776,7 +792,7 @@ export const StreamHeader = memo(function StreamHeader({
 
             {contextPopoverOpen ? (
               <PanelErrorBoundary
-                panelName="Context Window"
+                panelName={t("Context Window")}
                 inline={true}
                 onDismiss={() => closeContextPopover()}
               >
@@ -800,9 +816,11 @@ export const StreamHeader = memo(function StreamHeader({
             data-narrative-focus-toggle=""
             onClick={() => setSynapseNarrativeFocus(!synapseNarrativeFocus)}
             aria-pressed={synapseNarrativeFocus}
-            aria-label="Summarize routine tools"
+            aria-label={t("Summarize routine tools")}
             title={
-              synapseNarrativeFocus ? "Show individual routine tools" : "Summarize routine tools"
+              synapseNarrativeFocus
+                ? t("Show individual routine tools")
+                : t("Summarize routine tools")
             }
             className={`hud-hdr-bracket hud-hdr-fold inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 font-mono text-2xs transition-colors ${
               synapseNarrativeFocus
@@ -812,7 +830,7 @@ export const StreamHeader = memo(function StreamHeader({
           >
             <ListCollapse className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span className="hud-hdr-label hidden @[560px]/header:inline">
-              {synapseNarrativeFocus ? "Grouped" : "Tools"}
+              {synapseNarrativeFocus ? t("Grouped") : t("Tools")}
             </span>
           </button>
         ) : null}
@@ -822,8 +840,11 @@ export const StreamHeader = memo(function StreamHeader({
             ref={fleetToggleRef}
             type="button"
             onClick={handleToggleFleet}
-            aria-label="Toggle Fleet Rail (Alt+3)"
-            title={`${totalAgentCount} total in thread, ${activeAgentCount} active (Alt+3)`}
+            aria-label={t("Toggle Fleet Rail (Alt+3)")}
+            title={t("{total} total in thread, {active} active (Alt+3)", {
+              total: totalAgentCount,
+              active: activeAgentCount,
+            })}
             aria-pressed={effectiveFleetVisible}
             className={`hud-hdr-bracket hud-hdr-tight inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] text-xs transition-colors ${
               totalAgentCount > 0 ? "px-2" : "w-7"
@@ -838,7 +859,7 @@ export const StreamHeader = memo(function StreamHeader({
             <PanelRight className="h-3.5 w-3.5 shrink-0" />
             {totalAgentCount > 0 ? (
               <>
-                <span className="hud-hdr-label hidden @[560px]/header:inline">Fleet</span>
+                <span className="hud-hdr-label hidden @[560px]/header:inline">{t("Fleet")}</span>
                 <span
                   data-fleet-status-dot={fleetSummary.worstTone}
                   aria-hidden="true"
@@ -860,7 +881,7 @@ export const StreamHeader = memo(function StreamHeader({
             ref={compareToggleRef}
             type="button"
             onClick={handleToggleCompare}
-            aria-label="Toggle Council Compare (Alt+C)"
+            aria-label={t("Toggle Council Compare (Alt+C)")}
             aria-pressed={compareOpen}
             className={`hud-hdr-bracket hud-hdr-fold inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-xs ${
               compareOpen
@@ -869,7 +890,7 @@ export const StreamHeader = memo(function StreamHeader({
             }`}
           >
             <Columns2 className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden @[480px]/header:inline">Compare</span>
+            <span className="hidden @[480px]/header:inline">{t("Compare")}</span>
           </button>
         ) : null}
 
@@ -878,20 +899,22 @@ export const StreamHeader = memo(function StreamHeader({
             type="button"
             disabled={stopping === true}
             onClick={() => void stopRun(thread.id, activeRun.id, "force")}
-            aria-label="Force stop thread"
+            aria-label={t("Force stop thread")}
             data-urgent-stop="true"
             className="hud-hdr-bracket hud-hdr-urgent inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-2 text-xs font-medium text-[var(--status-failed)] hover:bg-[var(--status-failed)]/20 disabled:opacity-50"
           >
             <OctagonX className="h-3.5 w-3.5 shrink-0" />
-            <span className="hud-hdr-stop-label">{stopping ? "Stopping..." : "Force stop"}</span>
+            <span className="hud-hdr-stop-label">
+              {stopping ? t("Stopping...") : t("Force stop")}
+            </span>
           </button>
         ) : null}
 
         <button
           type="button"
           onClick={handleToggleSettle}
-          aria-label={settled ? "Move thread to active" : "Settle thread"}
-          title={settled ? "Move to active" : "Settle"}
+          aria-label={settled ? t("Move thread to active") : t("Settle thread")}
+          title={settled ? t("Move to active") : t("Settle")}
           className="hidden size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] @[920px]/header:inline-flex"
         >
           {settled ? (
@@ -921,7 +944,7 @@ export const StreamHeader = memo(function StreamHeader({
               align: "end",
             });
           }}
-          aria-label="Thread actions"
+          aria-label={overflowMenuLabel}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           className={`hud-hdr-bracket inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] ${
@@ -940,7 +963,7 @@ export const StreamHeader = memo(function StreamHeader({
     return createPortal(
       <div
         role="group"
-        aria-label="Mission controls"
+        aria-label={t("Mission controls")}
         data-fused-stream-header="true"
         onContextMenu={handleHeaderContextMenu}
         className="hud-hdr-fused @container/header"

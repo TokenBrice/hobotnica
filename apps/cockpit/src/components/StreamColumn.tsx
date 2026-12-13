@@ -1,3 +1,4 @@
+import { useT, type Translator } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import type { WireSubagentActivityPhase } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -49,15 +50,24 @@ export interface StreamColumnProps extends TimelineProps {
 
 const MONITOR_PILL_LIMIT = 3;
 
-const PHASE_LABEL: Readonly<Record<WireSubagentActivityPhase, string>> = {
-  awaiting_approval: "needs you",
-  completed: "done",
-  failed: "failed",
-  interrupted: "stopped",
-  starting: "starting",
-  thinking: "thinking",
-  tool_running: "tool",
-};
+function translatePhaseLabel(phase: WireSubagentActivityPhase, t: Translator): string {
+  switch (phase) {
+    case "awaiting_approval":
+      return t("needs you");
+    case "completed":
+      return t("done");
+    case "failed":
+      return t("failed");
+    case "interrupted":
+      return t("stopped");
+    case "starting":
+      return t("starting");
+    case "thinking":
+      return t("thinking");
+    case "tool_running":
+      return t("tool");
+  }
+}
 
 /** Narrow Synapse stand-in for the Stage: live seat count, what each seat runs, one click to open. */
 function CompactLiveMonitor({
@@ -67,23 +77,26 @@ function CompactLiveMonitor({
   readonly threadId: string;
   readonly onOpenStage: () => void;
 }) {
+  const t = useT("navigation");
   const fleet = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const liveSeats = useMemo(() => fleet.filter((agent) => agent.isActive), [fleet]);
   if (liveSeats.length === 0) return null;
   const overflow = liveSeats.length - MONITOR_PILL_LIMIT;
   return (
     <section
-      aria-label="Live seats monitor"
+      aria-label={t("Live seats monitor")}
       data-compact-live-monitor="true"
       className="hud-monitor"
     >
       <span className="hud-monitor-count" data-live-seat-count={liveSeats.length}>
         <span aria-hidden="true" className="hud-monitor-led" />
-        {liveSeats.length} LIVE {liveSeats.length === 1 ? "SEAT" : "SEATS"}
+        {liveSeats.length === 1
+          ? t("{count} LIVE SEAT", { count: liveSeats.length })
+          : t("{count} LIVE SEATS", { count: liveSeats.length })}
       </span>
       <ul className="hud-monitor-pills">
         {liveSeats.slice(0, MONITOR_PILL_LIMIT).map((agent) => {
-          const activity = agent.activeToolName ?? PHASE_LABEL[agent.phase];
+          const activity = agent.activeToolName ?? translatePhaseLabel(agent.phase, t);
           return (
             <li
               key={agent.key}
@@ -101,10 +114,10 @@ function CompactLiveMonitor({
       <button
         type="button"
         onClick={onOpenStage}
-        aria-label="Open Synapse Stage"
+        aria-label={t("Open Synapse Stage")}
         className="hud-monitor-open hud-hdr-bracket"
       >
-        Open Stage
+        {t("Open Stage")}
       </button>
     </section>
   );
@@ -122,6 +135,7 @@ export function StreamColumn({
   onOpenCompactStage,
   ...timeline
 }: StreamColumnProps) {
+  const t = useT("navigation");
   const snapshot = useCockpitStore((state) => state.worktreeSetupByThreadId[threadId]);
   const worktreePath = useCockpitStore(
     (state) => rootSession(state, threadId).projection?.thread.worktreePath,
@@ -167,7 +181,7 @@ export function StreamColumn({
       <StreamHeader threadId={threadId} fleetVisible={fleetVisible} {...header} />
       {errorBanner}
       {worktreeSetup && (limited === null || worktreeSetup.phase === "running") ? (
-        <PanelErrorBoundary panelName="Worktree Setup" inline={true}>
+        <PanelErrorBoundary panelName={t("Worktree Setup")} inline={true}>
           <Suspense fallback={null}>
             <WorktreeSetupStrip
               threadId={threadId}
@@ -177,7 +191,7 @@ export function StreamColumn({
           </Suspense>
         </PanelErrorBoundary>
       ) : limited ? (
-        <PanelErrorBoundary panelName="Quota limit" inline={true}>
+        <PanelErrorBoundary panelName={t("Quota limit")} inline={true}>
           <Suspense fallback={null}>
             <LimitedThreadStrip
               key={limited.latestRunId}
@@ -188,7 +202,7 @@ export function StreamColumn({
         </PanelErrorBoundary>
       ) : null}
       {showSynapticPlanStrip ? (
-        <PanelErrorBoundary panelName="Mission Plan" inline={true}>
+        <PanelErrorBoundary panelName={t("Mission Plan")} inline={true}>
           <Suspense fallback={null}>
             <SynapticPlanStrip threadId={threadId} />
           </Suspense>
@@ -202,14 +216,14 @@ export function StreamColumn({
         {...timeline}
       />
       {hasNeedsYou ? (
-        <PanelErrorBoundary panelName="Needs You" inline={true}>
+        <PanelErrorBoundary panelName={t("Needs You")} inline={true}>
           <Suspense fallback={null}>
             <NeedsYouTray threadId={threadId} />
           </Suspense>
         </PanelErrorBoundary>
       ) : null}
       {hasQueuedRuns ? (
-        <PanelErrorBoundary panelName="Queued Messages" inline={true}>
+        <PanelErrorBoundary panelName={t("Queued Messages")} inline={true}>
           <Suspense fallback={null}>
             <QueueTray threadId={threadId} />
           </Suspense>
