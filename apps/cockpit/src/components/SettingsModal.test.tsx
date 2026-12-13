@@ -2792,7 +2792,7 @@ describe("SettingsModal", () => {
       root.render(<SettingsModal open tab="keybindings" onTabChange={vi.fn()} onClose={onClose} />);
     });
     expect(container.textContent).toContain("Ctrl+B");
-    expect(container.textContent).toContain("Toggle sidebar");
+    expect(container.textContent).toContain("Show or hide Threads");
     expect(container.textContent).toContain("Alt+T");
     expect(container.textContent).toContain("Toggle task list / run bar");
     expect(container.querySelectorAll("kbd.cockpit-kbd").length).toBeGreaterThanOrEqual(17);
