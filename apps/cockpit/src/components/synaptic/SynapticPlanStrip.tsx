@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { memo, useId, useMemo, useRef, type KeyboardEvent } from "react";
 
 import "../../styles/synaptic.css";
-import "../../styles/synaptic-stage.css";
+import "../../styles/synaptic-plan.css";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { selectVisibleStickyTodoPlan, type StickyTodoPlan } from "../../state/threadSync.ts";
 import { PlanStepIcon } from "../PlanStepIcon.tsx";
@@ -11,7 +11,8 @@ export interface SynapticPlanStripProps {
   readonly threadId: string;
 }
 
-const MAX_PLAN_DOTS = 16;
+// Above eight steps dots crowd a 440px StreamColumn, so progress switches to a segmented bar.
+const MAX_PLAN_DOTS = 8;
 
 function describeActiveStep(plan: StickyTodoPlan): string {
   if (plan.currentStep !== null) {
@@ -110,10 +111,12 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
       data-synaptic-plan-strip=""
       data-state={plan.overallState}
       onKeyDown={handleKeyDown}
-      className="syn-surface-rim syn-plan-strip"
+      className="syn-surface-rim syn-plan"
     >
       <div className="syn-plan-row">
-        <span className="syn-section-title">Mission plan</span>
+        <span aria-hidden="true" className="syn-plan-eyebrow">
+          Mission plan
+        </span>
         <PlanProgress plan={plan} />
         <span data-plan-count="" className="syn-plan-count">
           {plan.completed}/{plan.total} steps
@@ -128,7 +131,7 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
             aria-label="Dismiss completed mission plan"
             title="Dismiss"
             onClick={() => dismissCompletedPlan(threadId, plan.planId)}
-            className="syn-stage-btn"
+            className="syn-plan-btn"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -142,7 +145,7 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
           aria-label={expanded ? "Collapse mission plan (Alt+T)" : "Expand mission plan (Alt+T)"}
           title="Steps (Alt+T)"
           onClick={() => toggleRunControlBar(threadId)}
-          className="syn-stage-btn"
+          className="syn-plan-btn"
         >
           {expanded ? (
             <ChevronDown className="h-3.5 w-3.5" />

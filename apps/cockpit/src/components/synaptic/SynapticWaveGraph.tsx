@@ -1,12 +1,11 @@
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
-import { Columns2, Pin, Square, X } from "lucide-react";
+import { Pin, Square, X } from "lucide-react";
 import { memo, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
   doesFleetAgentNeedAttention,
-  resolveCompareCandidateKeys,
   type FleetAgentEntry,
   type FleetWaveGroup,
 } from "../../state/fleetReducer.ts";
@@ -219,8 +218,6 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
     (state) => state.pinnedCompareKeysByThreadId[threadId] ?? EMPTY_KEYS,
   );
   const togglePinForCompare = useCockpitStore((state) => state.togglePinForCompare);
-  const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
-  const openCompareWithKeys = useCockpitStore((state) => state.openCompareWithKeys);
   const stopSubagentWave = useCockpitStore((state) => state.stopSubagentWave);
 
   const [filter, setFilter] = useState<SynapticGraphFilter>("all");
@@ -231,11 +228,6 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const stopButtonRef = useRef<HTMLButtonElement | null>(null);
 
-  const allAgents = useMemo(() => waves.flatMap((wave) => wave.agents), [waves]);
-  const compareCandidateKeys = useMemo(
-    () => resolveCompareCandidateKeys(allAgents, pinnedKeys),
-    [allAgents, pinnedKeys],
-  );
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
 
   const wave = waves.find((entry) => entry.waveId === selectedWaveId) ?? waves[0] ?? null;
@@ -259,22 +251,6 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   const displayLabel = deriveWaveDisplayLabel(wave);
   const stopCount = wave.activeCount + wave.pausedCount;
   const confirming = confirmWaveId === wave.waveId && stopCount > 0;
-  const validPinnedCount = allAgents.filter((agent) => pinnedSet.has(agent.key)).length;
-  const canCompare =
-    validPinnedCount >= 2 || wave.agents.length >= 2 || compareCandidateKeys.length >= 2;
-  const compareLabel = validPinnedCount >= 2 ? `Compare pinned (${validPinnedCount})` : "Compare";
-
-  const handleCompare = () => {
-    if (validPinnedCount < 2 && wave.agents.length >= 2) {
-      openCompareWithKeys(
-        threadId,
-        wave.agents.map((agent) => agent.key),
-      );
-      return;
-    }
-    if (compareCandidateKeys.length >= 2) setCompareOpen(true);
-  };
-
   const handleTogglePin = (key: string) => togglePinForCompare(threadId, key);
 
   const cancelStop = () => {
@@ -393,18 +369,6 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
           ))}
         </div>
         <span className="flex-1" />
-        {canCompare ? (
-          <button
-            type="button"
-            data-graph-compare=""
-            title={compareLabel}
-            onClick={handleCompare}
-            className="syn-stage-btn"
-          >
-            <Columns2 className="h-3 w-3" />
-            <span>{compareLabel}</span>
-          </button>
-        ) : null}
         {stopCount > 0 ? (
           <button
             ref={stopButtonRef}

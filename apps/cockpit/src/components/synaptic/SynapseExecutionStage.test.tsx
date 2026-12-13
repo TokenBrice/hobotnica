@@ -24,6 +24,7 @@ import {
   makeFleetTelemetry,
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
+import { mockResizeObserver } from "../../testUtils/mockResizeObserver.ts";
 import { SynapseExecutionStage } from "./SynapseExecutionStage.tsx";
 import { SynapticPlanStrip } from "./SynapticPlanStrip.tsx";
 import { SynapticWaveGraph } from "./SynapticWaveGraph.tsx";
@@ -197,6 +198,40 @@ describe("SynapticPlanStrip", () => {
     expect(document.activeElement).toBe(toggle);
   });
 
+  it("caps progress dots at eight and switches to a segmented bar above that", () => {
+    const steps = (count: number): ReadonlyArray<WireOrchestrationV2PlanStep> =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `s${index}`,
+        text: `Step ${index}`,
+        status: index < 3 ? "completed" : index === 3 ? "running" : "pending",
+      }));
+
+    seedStore([], planProjection(steps(8), "run-1"));
+    act(() => root.render(<SynapticPlanStrip threadId={THREAD_ID} />));
+    let strip = container.querySelector<HTMLElement>("[data-synaptic-plan-strip]")!;
+    expect(strip.classList.contains("syn-plan")).toBe(true);
+    expect(strip.querySelectorAll("[data-plan-dot]")).toHaveLength(8);
+    expect(strip.querySelector(".syn-plan-bar")).toBeNull();
+    expect(strip.querySelector(".syn-plan-eyebrow")?.textContent).toBe("Mission plan");
+
+    seedStore([], planProjection(steps(9), "run-1"));
+    act(() => root.render(<SynapticPlanStrip threadId={THREAD_ID} />));
+    strip = container.querySelector<HTMLElement>("[data-synaptic-plan-strip]")!;
+    expect(strip.querySelectorAll("[data-plan-dot]")).toHaveLength(0);
+    const bar = strip.querySelector<HTMLElement>('.syn-plan-bar[role="progressbar"]')!;
+    expect(bar.getAttribute("aria-valuemax")).toBe("9");
+    expect(
+      Array.from(bar.querySelectorAll<HTMLElement>("[data-segment]")).map((segment) => [
+        segment.dataset.segment,
+        segment.style.width,
+      ]),
+    ).toEqual([
+      ["completed", `${(3 / 9) * 100}%`],
+      ["running", `${(1 / 9) * 100}%`],
+    ]);
+    expect(strip.querySelector("[data-plan-count]")?.textContent).toBe("3/9 steps");
+  });
+
   it("dismisses a completed plan from an earlier run", () => {
     seedStore(
       [],
@@ -299,7 +334,7 @@ describe("SynapticWaveGraph", () => {
     expect(onSelectSeat.mock.calls[0]![0].key).toBe("done-gemini");
   });
 
-  it("switches waves, filters seats, pins and compares the selected wave", () => {
+  it("switches waves, filters seats and pins seats without a duplicate Compare button", () => {
     seedTwoWaves();
     act(() => root.render(<GraphHarness inspectedKey={null} onSelectSeat={vi.fn()} />));
     const graph = () => container.querySelector<HTMLElement>("[data-synaptic-wave-graph]")!;
@@ -321,13 +356,9 @@ describe("SynapticWaveGraph", () => {
       "live-claude",
     ]);
     expect(pin.getAttribute("aria-pressed")).toBe("true");
-
-    act(() => graph().querySelector<HTMLButtonElement>("[data-graph-compare]")!.click());
-    expect(useCockpitStore.getState().compareOpen).toBe(true);
-    expect(useCockpitStore.getState().compareSeatKeysByThreadId[THREAD_ID]).toEqual([
-      "live-claude",
-      "done-gemini",
-    ]);
+    // The stage header owns Compare (Alt+C); the graph toolbar must not duplicate it.
+    expect(graph().querySelector("[data-graph-compare]")).toBeNull();
+    expect(findButtonByText(graph(), "Compare")).toBeUndefined();
 
     selectWave(
       graph().querySelector<HTMLSelectElement>('select[aria-label="Select wave"]')!,
@@ -497,6 +528,156 @@ describe("SynapseExecutionStage", () => {
       stage.querySelector<HTMLButtonElement>('[aria-label="Close execution stage"]')!.click(),
     );
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  function seedStageWaves() {
+    seedStore([
+      seat("old-1", {
+        waveId: WAVE_OLD,
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 1_000,
+        phase: "completed",
+        completedAtMs: T0_MS + 2_000,
+      }),
+      seat("alpha", { workingSet: [edit("src/app.ts")] }),
+      seat("beta", {
+        providerDriver: "claudeAgent",
+        startedAtMs: T0_MS + 60_001,
+        workingSet: [edit("src/app.ts")],
+      }),
+    ]);
+  }
+
+  it("keeps the inspected wave selected after the inspector closes", async () => {
+    seedStageWaves();
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    const stage = container.querySelector<HTMLElement>("[data-synapse-execution-stage]")!;
+    const graph = () => stage.querySelector<HTMLElement>("[data-synaptic-wave-graph]")!;
+    expect(graph().dataset.waveId).toBe(WAVE_NEW);
+
+    selectWave(
+      graph().querySelector<HTMLSelectElement>('select[aria-label="Select wave"]')!,
+      WAVE_OLD,
+    );
+    await act(async () =>
+      graph().querySelector<HTMLButtonElement>('[data-seat-select="old-1"]')!.click(),
+    );
+    await flushMicrotasks();
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("old-1");
+    expect(graph().dataset.waveId).toBe(WAVE_OLD);
+
+    await act(async () => useCockpitStore.getState().inspectSubagent(null));
+    await flushMicrotasks();
+    expect(useCockpitStore.getState().inspectedChild.target).toBeNull();
+    expect(graph().dataset.waveId).toBe(WAVE_OLD);
+    expect(stage.querySelector("[data-stage-counts]")?.textContent).toContain("1 seats");
+  });
+
+  it("auto-compacts the top layer while inspecting unless the operator pins Expand", async () => {
+    seedStageWaves();
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    const stage = container.querySelector<HTMLElement>("[data-synapse-execution-stage]")!;
+    const top = stage.querySelector<HTMLElement>("[data-stage-top-layer]")!;
+    const toggle = () => stage.querySelector<HTMLButtonElement>("[data-stage-density-toggle]")!;
+
+    expect(stage.dataset.inspecting).toBeUndefined();
+    expect(stage.dataset.topDensity).toBeUndefined();
+    expect(top.dataset.compact).toBeUndefined();
+    expect(toggle().textContent).toBe("Compact");
+    expect(top.querySelector(".syn-stage-top-bar")?.contains(toggle())).toBe(true);
+
+    await act(async () =>
+      stage.querySelector<HTMLButtonElement>('[data-seat-select="alpha"]')!.click(),
+    );
+    await flushMicrotasks();
+    expect(stage.dataset.inspecting).toBe("true");
+    expect(top.dataset.compact).toBe("true");
+    expect(toggle().textContent).toBe("Expand");
+    expect(toggle().getAttribute("aria-label")).toBe("Expand wave topology");
+
+    act(() => toggle().click());
+    expect(stage.dataset.inspecting).toBe("true");
+    expect(stage.dataset.topDensity).toBe("expanded");
+    expect(top.dataset.compact).toBeUndefined();
+    expect(toggle().textContent).toBe("Compact");
+
+    // The explicit Expand survives switching to another seat.
+    await act(async () =>
+      stage.querySelector<HTMLButtonElement>('[data-seat-select="beta"]')!.click(),
+    );
+    await flushMicrotasks();
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("beta");
+    expect(top.dataset.compact).toBeUndefined();
+
+    await act(async () => useCockpitStore.getState().inspectSubagent(null));
+    await flushMicrotasks();
+    expect(stage.dataset.inspecting).toBeUndefined();
+    act(() => toggle().click());
+    expect(stage.dataset.topDensity).toBe("compact");
+    expect(top.dataset.compact).toBe("true");
+    expect(toggle().textContent).toBe("Expand");
+  });
+
+  it("swaps the side-by-side columns for Wave Graph and Files tabs below 680px", () => {
+    const observer = mockResizeObserver();
+    let topWidth = 900;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const width = this.hasAttribute("data-stage-top-layer") ? topWidth : 0;
+      return { top: 0, bottom: 0, left: 0, right: width, width, height: 0, x: 0, y: 0 } as DOMRect;
+    });
+    try {
+      seedStageWaves();
+      act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+      const stage = container.querySelector<HTMLElement>("[data-synapse-execution-stage]")!;
+      const grid = () => stage.querySelector<HTMLElement>(".syn-stage-top-grid")!;
+      const pane = (id: string) => stage.querySelector<HTMLElement>(`[data-stage-pane="${id}"]`)!;
+      const tab = (id: string) =>
+        stage.querySelector<HTMLButtonElement>(`[data-stage-tab="${id}"]`);
+
+      expect(grid().dataset.layout).toBe("columns");
+      expect(stage.querySelector('[role="tablist"][aria-label="Stage top layer"]')).toBeNull();
+      expect(pane("graph").hidden).toBe(false);
+      expect(pane("files").hidden).toBe(false);
+      expect(pane("files").getAttribute("role")).toBeNull();
+
+      topWidth = 600;
+      act(() => observer.resizeCallback?.());
+      expect(grid().dataset.layout).toBe("tabs");
+      expect(tab("graph")!.getAttribute("aria-selected")).toBe("true");
+      expect(tab("files")!.getAttribute("aria-selected")).toBe("false");
+      expect(tab("files")!.querySelector("[data-stage-collision-badge]")?.textContent).toBe("1");
+      expect(tab("files")!.getAttribute("aria-label")).toBe("Files, 1 collision");
+      expect(pane("graph").getAttribute("role")).toBe("tabpanel");
+      expect(pane("graph").getAttribute("aria-labelledby")).toBe(tab("graph")!.id);
+      expect(tab("files")!.getAttribute("aria-controls")).toBe(pane("files").id);
+      expect(pane("graph").hidden).toBe(false);
+      expect(pane("files").hidden).toBe(true);
+      // Both panes stay mounted so wave-graph state survives tab switches.
+      expect(pane("files").querySelector("[data-working-set-matrix]")).not.toBeNull();
+
+      act(() => tab("files")!.click());
+      expect(tab("files")!.getAttribute("aria-selected")).toBe("true");
+      expect(pane("graph").hidden).toBe(true);
+      expect(pane("files").hidden).toBe(false);
+
+      act(() => {
+        tab("files")!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+        );
+      });
+      expect(tab("graph")!.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tab("graph"));
+
+      topWidth = 720;
+      act(() => observer.resizeCallback?.());
+      expect(grid().dataset.layout).toBe("columns");
+      expect(tab("graph")).toBeNull();
+      expect(pane("files").hidden).toBe(false);
+    } finally {
+      observer.restore();
+    }
   });
 
   it("renders a quiet empty state when the thread has no subagents", () => {
