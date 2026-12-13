@@ -1,0 +1,364 @@
+import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpitWireTypes";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  buildCouncilMatrix,
+  buildPickedSynthesisDigest,
+  buildRemediationWaveDirective,
+  inferCouncilSeverity,
+  selectDefaultCouncilRow,
+  selectDefaultSynthesisPicks,
+  type CouncilMatrixInput,
+  type CouncilPickedFinding,
+} from "./councilMatrix.ts";
+import type { FleetAgentEntry } from "./fleetReducer.ts";
+
+const T0_MS = Date.parse("2026-12-01T10:00:00.000Z");
+
+function makeAgent(
+  overrides: Partial<FleetAgentEntry> & { readonly key: string },
+): FleetAgentEntry {
+  return {
+    subagentId: overrides.key,
+    owningThreadId: "thread-council",
+    childThreadId: null,
+    origin: "app_owned",
+    waveId: "run-1:wave-0",
+    waveOrder: 0,
+    role: "reviewer",
+    title: overrides.key,
+    providerInstanceId: "codex",
+    providerDriver: "codex",
+    model: "gpt-6.2-sol",
+    effort: null,
+    status: "completed",
+    phase: "completed",
+    isActive: false,
+    isFailed: false,
+    isStopped: false,
+    isPaused: false,
+    pause: null,
+    activeToolName: null,
+    currentActivityLabel: null,
+    latestSnippet: null,
+    planProgress: null,
+    workingSet: [],
+    tokenUsage: null,
+    toolCount: 0,
+    pendingActions: [],
+    pendingActionCount: 0,
+    operatorPendingActions: [],
+    operatorPendingActionCount: 0,
+    failureSummary: null,
+    failureClass: null,
+    promptPreview: "Review the patch",
+    resultPreview: null,
+    fullResult: null,
+    turnItemId: null,
+    nativeSessionId: null,
+    startedAtMs: T0_MS,
+    updatedAtMs: T0_MS + 10_000,
+    completedAtMs: T0_MS + 10_000,
+    ...overrides,
+  };
+}
+
+function seat(
+  agent: Partial<FleetAgentEntry> & { readonly key: string },
+  reportMarkdown: string,
+  structuredResult: WireDelegatedStructuredResult | null = null,
+): CouncilMatrixInput {
+  return { agent: makeAgent(agent), reportMarkdown, structuredResult };
+}
+
+const CLAUDE_REPORT = [
+  "# Review",
+  "",
+  "Overall the change is close.",
+  "",
+  "## Verdict",
+  "BLOCK",
+  "",
+  "## Blockers",
+  "### Auth token handling",
+  "The refresh token is written to logs in plain text.",
+  "```ts",
+  "logger.info({ token });",
+  "```",
+  "",
+  "## Majors",
+  "- **Error paths**: retries swallow the original error.",
+  "",
+  "## Test coverage",
+  "Coverage looks good for the happy path.",
+].join("\n");
+
+const CODEX_REPORT = [
+  "## Verdict",
+  "APPROVE",
+  "",
+  "## 1. Auth Token Handling (2)",
+  "Looks good, tokens are redacted before logging.",
+  "",
+  "## Error paths",
+  "Minor: the retry message could be clearer.",
+  "",
+  "## Tests",
+  "LGTM.",
+].join("\n");
+
+function alignedCouncil() {
+  return buildCouncilMatrix([
+    seat(
+      {
+        key: "seat-claude",
+        title: "Claude seat",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        model: "claude-opus-5-5",
+        effort: "high",
+        tokenUsage: { inputTokens: 1_200, outputTokens: 300 },
+      },
+      CLAUDE_REPORT,
+    ),
+    seat({ key: "seat-codex", title: "Codex seat" }, CODEX_REPORT),
+  ]);
+}
+
+describe("buildCouncilMatrix", () => {
+  it("aligns topics across differently numbered and nested Markdown headings", () => {
+    const matrix = alignedCouncil();
+
+    expect(matrix.rows.map((row) => row.topicLabel)).toEqual([
+      "Auth token handling",
+      "Error paths",
+      "Test coverage",
+    ]);
+    const [auth, errors, tests] = matrix.rows;
+    expect(auth!.cellsBySeatKey["seat-claude"]).toMatchObject({
+      severity: "blocker",
+      label: "The refresh token is written to logs in plain text.",
+      codeSnippet: "logger.info({ token });",
+      findingId: "seat-claude::auth token handling",
+    });
+    expect(auth!.cellsBySeatKey["seat-codex"]!.severity).toBe("pass");
+    expect(auth).toMatchObject({ hasDivergence: true, highestSeverity: "blocker" });
+    expect(errors!.cellsBySeatKey["seat-claude"]!.severity).toBe("major");
+    expect(errors!.cellsBySeatKey["seat-codex"]!.severity).toBe("minor");
+    expect(errors!.hasDivergence).toBe(true);
+    expect(tests).toMatchObject({ hasDivergence: false, highestSeverity: "pass" });
+  });
+
+  it("derives seat identity, verdicts and split-verdict alignment math", () => {
+    const matrix = alignedCouncil();
+
+    expect(matrix.seats[0]).toMatchObject({
+      key: "seat-claude",
+      providerKey: "claude",
+      providerColorVar: "var(--provider-claude)",
+      modelLabel: "claude-opus-5-5 · high",
+      tokenCount: 1_500,
+    });
+    expect(matrix.seats[0]!.verdict).toMatchObject({ kind: "block", blockersCount: 1 });
+    expect(matrix.seats[1]!.verdict.kind).toBe("approve");
+    expect(matrix.splitVerdict).toBe(true);
+    // Two of three rows split one-against-one; the third is unanimous: (0.5 + 0.5 + 1) / 3.
+    expect(matrix.alignedPercent).toBe(67);
+    expect(matrix.divergenceCount).toBe(2);
+    expect(matrix.blockerCount).toBe(1);
+    expect(selectDefaultCouncilRow(matrix.rows)?.topicLabel).toBe("Auth token handling");
+  });
+
+  it("falls back to severity buckets when seat headings share no topic", () => {
+    const matrix = buildCouncilMatrix([
+      seat(
+        { key: "a", title: "Seat A" },
+        "## Database layer\nMissing index on users.email (major).",
+      ),
+      seat({ key: "b", title: "Seat B" }, "## UI polish\nButton misaligned, minor."),
+    ]);
+
+    expect(matrix.rows.map((row) => row.topicKey)).toEqual([
+      "bucket:blockers",
+      "bucket:majors",
+      "bucket:minor-risks",
+      "bucket:summary",
+    ]);
+    const majors = matrix.rows[1]!;
+    expect(majors.cellsBySeatKey.a).toMatchObject({
+      severity: "major",
+      label: "Database layer: Missing index on users.email (major).",
+    });
+    expect(majors.cellsBySeatKey.b).toMatchObject({ severity: "pass", label: "None found" });
+    expect(matrix.rows[0]!.hasDivergence).toBe(false);
+  });
+
+  it("buckets plain severity sections and scores unanimous clean reviews as aligned", () => {
+    const divergent = buildCouncilMatrix([
+      seat(
+        { key: "a" },
+        "## Blockers\n- Missing migration for the users table.\n## Minor\n- Rename helper.",
+      ),
+      seat({ key: "b" }, "## Verdict\nAPPROVE\n## Summary\nSolid change, nothing blocking."),
+    ]);
+    expect(divergent.rows.map((row) => [row.topicLabel, row.hasDivergence])).toEqual([
+      ["Blockers", true],
+      ["Major Findings", false],
+      ["Minor & Risks", true],
+      ["Summary", true],
+    ]);
+    expect(divergent.rows[3]!.cellsBySeatKey.b).toMatchObject({
+      severity: "pass",
+      label: "APPROVE",
+      excerpt: "Solid change, nothing blocking.",
+    });
+    expect(divergent.alignedPercent).toBe(63);
+
+    const unanimous = buildCouncilMatrix([
+      seat({ key: "a" }, "## Verdict\nAPPROVE\n\nLGTM"),
+      seat({ key: "b" }, "## Verdict\nAPPROVE\n\nShip it."),
+    ]);
+    expect(unanimous.alignedPercent).toBe(100);
+    expect(unanimous.splitVerdict).toBe(false);
+    expect(unanimous.divergenceCount).toBe(0);
+  });
+
+  it("reads structured findings and sections ahead of report prose", () => {
+    const structured: WireDelegatedStructuredResult = {
+      status: "accepted",
+      sourceRunId: "run-a",
+      value: {
+        verdict: "block",
+        summary: "One injection bug.",
+        findings: [
+          {
+            priority: "blocker",
+            issue: "SQL injection in search",
+            file: "src/search.ts",
+            line: 42,
+            fix: "Use bound parameters",
+            topic: "Search query",
+            snippet: "db.raw(`SELECT * FROM t WHERE q = '${q}'`)",
+          },
+          { priority: "minor", issue: "Typo in usage text", file: "README.md" },
+        ],
+      },
+    };
+    const matrix = buildCouncilMatrix([
+      seat({ key: "a", title: "Structured seat" }, "ignored prose", structured),
+      seat(
+        { key: "b", title: "Prose seat" },
+        "## Search Query\nParameterized already, looks good.",
+      ),
+    ]);
+
+    expect(matrix.seats[0]!.verdict).toMatchObject({ kind: "block", blockersCount: 1 });
+    const search = matrix.rows.find((row) => row.topicLabel === "Search query")!;
+    expect(search.cellsBySeatKey.a).toMatchObject({
+      severity: "blocker",
+      label: "SQL injection in search",
+      excerpt: "SQL injection in search · src/search.ts:42 · Fix: Use bound parameters",
+      codeSnippet: "db.raw(`SELECT * FROM t WHERE q = '${q}'`)",
+    });
+    expect(search.cellsBySeatKey.b!.severity).toBe("pass");
+    const readme = matrix.rows.find((row) => row.topicKey === "file:readme.md")!;
+    expect(readme.cellsBySeatKey.a!.severity).toBe("minor");
+    expect(readme.cellsBySeatKey.b).toMatchObject({ severity: "na", label: "Not raised" });
+  });
+
+  it("keeps running and failed seats out of the consensus math", () => {
+    const matrix = buildCouncilMatrix([
+      seat({ key: "a" }, "## Auth\nCritical: token leak."),
+      seat({ key: "b" }, "## Auth\nBlocker: token leak in logs."),
+      seat({ key: "c", isActive: true, status: "running", phase: "thinking" }, ""),
+      seat({ key: "d", isFailed: true, status: "failed" }, ""),
+    ]);
+
+    const auth = matrix.rows[0]!;
+    expect(auth.cellsBySeatKey.c).toMatchObject({ severity: "na", label: "Still running" });
+    expect(auth.cellsBySeatKey.d).toMatchObject({ severity: "na", label: "Seat failed" });
+    expect(auth.hasDivergence).toBe(false);
+    expect(matrix.alignedPercent).toBe(100);
+  });
+});
+
+describe("inferCouncilSeverity", () => {
+  it("honours leading tags and negated issue phrases", () => {
+    expect(inferCouncilSeverity("Minor: this could become a risk later")).toBe("minor");
+    expect(inferCouncilSeverity("No blockers found here.")).toBe("pass");
+    expect(inferCouncilSeverity("No blockers, but a race condition in refresh.")).toBe("risk");
+    expect(inferCouncilSeverity("Consider extracting a helper.")).toBe("note");
+  });
+});
+
+describe("synthesis output", () => {
+  const picks: ReadonlyArray<CouncilPickedFinding> = [
+    {
+      id: "seat-codex::error paths",
+      seatKey: "seat-codex",
+      seatTitle: "Codex seat",
+      providerColorVar: "var(--provider-codex)",
+      topicLabel: "Error paths",
+      severity: "minor",
+      summary: "Minor: the retry message could be clearer.",
+    },
+    {
+      id: "seat-claude::auth token handling",
+      seatKey: "seat-claude",
+      seatTitle: "Claude seat",
+      providerColorVar: "var(--provider-claude)",
+      topicLabel: "Auth token handling",
+      severity: "blocker",
+      summary: "The refresh token is written to logs in plain text.",
+    },
+  ];
+
+  it("auto-picks the top blockers and majors", () => {
+    expect(selectDefaultSynthesisPicks(alignedCouncil()).map((pick) => pick.id)).toEqual([
+      "seat-claude::auth token handling",
+      "seat-claude::error paths",
+    ]);
+  });
+
+  it("formats a grouped synthesis digest with consensus context", () => {
+    expect(buildPickedSynthesisDigest(picks, alignedCouncil())).toBe(
+      [
+        "## Council Synthesis",
+        "",
+        "**Consensus:** 67% aligned · 2 divergent topics · 1 blocker topic · split verdict",
+        "**Seats:** Claude seat (BLOCK) · Codex seat (APPROVE)",
+        "**Picked:** 2 findings",
+        "",
+        "### Blockers (1)",
+        "- **Auth token handling** · Claude seat: The refresh token is written to logs in plain text. _(divergent)_",
+        "",
+        "### Minor findings (1)",
+        "- **Error paths** · Codex seat: Minor: the retry message could be clearer. _(divergent)_",
+      ].join("\n"),
+    );
+    expect(buildPickedSynthesisDigest([], alignedCouncil())).toContain("_No findings picked._");
+  });
+
+  it("formats a remediation wave directive ordered by severity", () => {
+    const directive = buildRemediationWaveDirective(picks, "Harden auth refresh");
+
+    expect(directive.split("\n").slice(0, 8)).toEqual([
+      'Spawn a remediation wave to fix the council findings below for "Harden auth refresh".',
+      "",
+      "## Remediation wave",
+      "Goal: resolve every finding below with the smallest correct change and a deterministic test that proves it.",
+      "",
+      "### Findings to fix (2)",
+      "1. [BLOCKER] Auth token handling: The refresh token is written to logs in plain text. (raised by Claude seat)",
+      "2. [MINOR] Error paths: Minor: the retry message could be clearer. (raised by Codex seat)",
+    ]);
+    expect(directive).toContain(
+      "- Use 2 parallel seats, grouped by topic: Auth token handling, Error paths.",
+    );
+    expect(directive).not.toContain("—");
+    expect(buildRemediationWaveDirective(picks)).toMatch(
+      /^Spawn a remediation wave to fix the council findings below\.\n/u,
+    );
+    expect(buildRemediationWaveDirective([])).toBe("");
+  });
+});
