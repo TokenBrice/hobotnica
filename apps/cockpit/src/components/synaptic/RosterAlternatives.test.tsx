@@ -19,11 +19,13 @@ import {
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
 import {
+  draftReadiness,
   previewRosters,
   RosterArchitectPanel,
   type RosterWorkbench,
   useRosterWorkbench,
 } from "./NeuralGridRoster.tsx";
+import { diffPlans, planRoster } from "./gridWorkload.ts";
 
 function isoAt(offsetMs: number): string {
   return new Date(T0_MS + offsetMs).toISOString();
@@ -70,13 +72,17 @@ function findButtonByText(root: ParentNode, text: string): HTMLButtonElement | n
 }
 
 function Harness({
+  scopeProjectId = null,
   onWorkbench,
   onOpenTab,
+  onCompareSlot,
 }: {
+  readonly scopeProjectId?: string | null;
   readonly onWorkbench: (workbench: RosterWorkbench) => void;
   readonly onOpenTab: (tab: string) => void;
+  readonly onCompareSlot?: ((slotId: string) => void) | undefined;
 }) {
-  const workbench = useRosterWorkbench(null);
+  const workbench = useRosterWorkbench(scopeProjectId);
   onWorkbench(workbench);
   const { draft } = previewRosters(workbench);
   return (
@@ -89,7 +95,11 @@ function Harness({
         External Compare
       </button>
       <div data-preview-draft-json="">{draft ? JSON.stringify(draft) : ""}</div>
-      <RosterArchitectPanel workbench={workbench} onOpenTab={(tab) => onOpenTab(tab)} />
+      <RosterArchitectPanel
+        workbench={workbench}
+        onOpenTab={(tab) => onOpenTab(tab)}
+        onCompareSlot={onCompareSlot}
+      />
     </div>
   );
 }
@@ -105,20 +115,32 @@ describe("RosterAlternatives", () => {
     await act(async () => setLanguage("en"));
   });
 
-  function renderHarness(onOpenTab: (tab: string) => void = vi.fn()) {
+  function renderHarness(
+    onOpenTab: (tab: string) => void = vi.fn(),
+    options: {
+      readonly scopeProjectId?: string | null;
+      readonly onCompareSlot?: ((slotId: string) => void) | undefined;
+    } = {},
+  ) {
     let latestWorkbench: RosterWorkbench | null = null;
-    act(() => {
-      root.render(
-        <Harness
-          onWorkbench={(wb) => {
-            latestWorkbench = wb;
-          }}
-          onOpenTab={onOpenTab}
-        />,
-      );
-    });
+    const renderWith = (scopeProjectId: string | null) => {
+      act(() => {
+        root.render(
+          <Harness
+            scopeProjectId={scopeProjectId}
+            onWorkbench={(wb) => {
+              latestWorkbench = wb;
+            }}
+            onOpenTab={onOpenTab}
+            onCompareSlot={options.onCompareSlot}
+          />,
+        );
+      });
+    };
+    renderWith(options.scopeProjectId ?? null);
     return {
       workbench: () => latestWorkbench!,
+      setScope: renderWith,
     };
   }
 
@@ -949,5 +971,468 @@ describe("RosterAlternatives", () => {
     expect(glmCard.getAttribute("data-bucket")).toBe("unknown");
     expect(glmCard.textContent).toContain("Quota unknown");
     expect(glmCard.textContent).not.toContain("85% left");
+  });
+
+  it("keeps an unavailable staged model selection instead of silently falling back to provider default until the user picks an available choice", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS);
+    const providers = seedSixConnectedAndTwoUnavailable();
+    const roster: WireTeamRoster = {
+      id: "model-race",
+      name: "Model Race",
+      keywords: ["model race"],
+      seats: [
+        {
+          id: "seat-1",
+          label: "Reviewer",
+          count: 1,
+          target: { providerInstanceId: "claude-work", model: "claude-opus-4-6" },
+        },
+      ],
+    };
+    useCockpitStore.setState({
+      connectionState: "connected",
+      providers,
+      settings: makeSettings({ teamRosters: [roster] }),
+      shell: createInitialShellState(),
+    });
+    const { workbench } = renderHarness();
+
+    act(() => {
+      workbench().compareSeat("seat-1");
+    });
+
+    const panel = container.querySelector("[data-roster-alternatives]")!;
+    click(panel.querySelector('[data-alt-candidate="antigravity"]'));
+    const modelTrigger = () =>
+      panel.querySelector<HTMLButtonElement>(
+        '[data-hud-select-trigger][aria-label="Candidate model"]',
+      )!;
+    click(modelTrigger());
+    const geminiOption = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+      (opt) => opt.textContent?.includes("Gemini 2.5 Pro"),
+    )!;
+    click(geminiOption);
+
+    const applyButton = () => panel.querySelector<HTMLButtonElement>("[data-alt-apply]")!;
+    expect(applyButton().disabled).toBe(false);
+    expect(modelTrigger().textContent).toContain("Gemini 2.5 Pro");
+
+    // Provider refresh removes gemini-2.5-pro while it is staged.
+    const refreshed = providers.map((provider) =>
+      provider.instanceId === "antigravity"
+        ? {
+            ...provider,
+            models: provider.models.filter((entry) => entry.slug !== "gemini-2.5-pro"),
+          }
+        : provider,
+    );
+    act(() => {
+      useCockpitStore.setState({ providers: refreshed });
+    });
+
+    expect(modelTrigger().textContent).toContain("gemini-2.5-pro (unavailable)");
+    expect(modelTrigger().textContent).not.toContain("Provider default");
+    expect(modelTrigger().getAttribute("aria-invalid")).toBe("true");
+    expect(panel.querySelector('[data-alt-candidate="antigravity"]')?.textContent).toContain(
+      "gemini-2.5-pro",
+    );
+    expect(panel.querySelector('[data-alt-candidate="antigravity"]')?.textContent).not.toContain(
+      "Default model",
+    );
+    expect(panel.querySelector("[data-alt-model-unavailable]")?.textContent).toContain(
+      "gemini-2.5-pro",
+    );
+    expect(panel.querySelector("[data-alt-model-compat]")?.textContent).toContain(
+      "Model unavailable: gemini-2.5-pro",
+    );
+    expect(panel.querySelector("[data-alt-model-compat]")?.textContent).not.toContain(
+      "Model reset to provider default",
+    );
+    expect(applyButton().disabled).toBe(true);
+    click(applyButton());
+    expect(workbench().editing).toBeNull();
+
+    // Live Serbian Cyrillic localizes the unavailable-model explanation while keeping model slug verbatim.
+    await act(async () => setLanguage("sr-Cyrl"));
+    expect(panel.querySelector("[data-alt-model-unavailable]")?.textContent).toContain(
+      "gemini-2.5-pro",
+    );
+    expect(panel.querySelector("[data-alt-model-unavailable]")?.textContent).toContain("Модел");
+    await act(async () => setLanguage("en"));
+
+    // If the model returns on a subsequent refresh, the exact staged selection recovers cleanly.
+    act(() => {
+      useCockpitStore.setState({ providers });
+    });
+    expect(panel.querySelector("[data-alt-model-unavailable]")).toBeNull();
+    expect(applyButton().disabled).toBe(false);
+    expect(modelTrigger().textContent).toContain("Gemini 2.5 Pro");
+
+    // Removing it again and explicitly selecting Provider default re-enables apply intentionally.
+    act(() => {
+      useCockpitStore.setState({ providers: refreshed });
+    });
+    expect(applyButton().disabled).toBe(true);
+    click(modelTrigger());
+    const defaultOption = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((opt) => opt.textContent?.trim() === "Provider default")!;
+    click(defaultOption);
+    expect(panel.querySelector("[data-alt-model-unavailable]")).toBeNull();
+    expect(applyButton().disabled).toBe(false);
+    click(applyButton());
+    expect(workbench().editing?.draft.seats[0]?.target).toEqual({
+      providerInstanceId: "antigravity",
+    });
+  });
+
+  it("prevents edits, apply, cancel, Escape, and selection switches while Save roster is in flight, and unlocks on error", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS);
+    const providers = seedSixConnectedAndTwoUnavailable();
+    let resolveSave: (() => void) | null = null;
+    let rejectSave: ((error: Error) => void) | null = null;
+    const updateSettings = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          resolveSave = resolve;
+          rejectSave = reject;
+        }),
+    );
+    const rosterA: WireTeamRoster = {
+      id: "alpha",
+      name: "Alpha",
+      keywords: ["alpha"],
+      seats: [
+        { id: "seat-1", label: "Lead", count: 1, target: { providerInstanceId: "claude-work" } },
+        { id: "seat-2", label: "Helper", count: 1, target: { providerInstanceId: "glm" } },
+      ],
+    };
+    const rosterB: WireTeamRoster = {
+      id: "beta",
+      name: "Beta",
+      keywords: ["beta"],
+      seats: [{ id: "seat-1", label: "Other", count: 1, target: { providerInstanceId: "glm" } }],
+    };
+    useCockpitStore.setState({
+      connectionState: "connected",
+      providers,
+      settings: makeSettings({ teamRosters: [rosterA, rosterB] }),
+      updateSettings,
+      shell: createInitialShellState(),
+    });
+    const { workbench } = renderHarness();
+
+    click(findButtonByText(container, "Edit Roster"));
+    const nameInput = () =>
+      container.querySelector<HTMLInputElement>(
+        '[data-roster-inline-editor] input[aria-label="Roster name"]',
+      )!;
+    act(() => {
+      setInputValue(nameInput(), "Alpha v2");
+    });
+
+    // Open Compare Alternatives and stage a candidate while the editor is open.
+    act(() => {
+      workbench().compareSeat("seat-1");
+    });
+    const panel = container.querySelector("[data-roster-alternatives]")!;
+    click(panel.querySelector('[data-alt-candidate="claude-personal"]'));
+    expect(panel.querySelector<HTMLButtonElement>("[data-alt-apply]")?.disabled).toBe(false);
+
+    // Start saving (in-flight promise).
+    act(() => {
+      findButtonByText(container, "Save roster")!.click();
+    });
+    expect(workbench().saving).toBe(true);
+    expect(findButtonByText(container, "Cancel")?.disabled).toBe(true);
+    expect(panel.querySelector<HTMLButtonElement>("[data-alt-apply]")?.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('[data-roster-tab="beta"]')?.disabled).toBe(
+      true,
+    );
+
+    // Attempt late edits, apply, cancel, Escape, select, and slot switches while saving.
+    act(() => {
+      setInputValue(nameInput(), "Alpha v3 late");
+      workbench().updateDraft({ ...workbench().editing!.draft, name: "Alpha v4 programmatic" });
+      workbench().applyAlternativeDraft({
+        ...workbench().editing!.draft,
+        name: "Alpha v5 compare",
+      });
+      workbench().requestCancel();
+      workbench().closeEditor();
+      workbench().selectKey("local:beta");
+      workbench().compareSeat("seat-2");
+      workbench().closeCompare();
+    });
+    const escapeEvent = keyDown(nameInput(), "Escape");
+    expect(escapeEvent.defaultPrevented).toBe(true);
+
+    // State stayed safely locked on the in-flight save.
+    expect(workbench().editing?.draft.name).toBe("Alpha v2");
+    expect(workbench().selected?.key).toBe("local:alpha");
+    expect(workbench().comparingSlotId).toBe("seat-1");
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+
+    // Reject first save -> controls unlock and edits stay preserved with error shown.
+    await act(async () => {
+      rejectSave?.(new Error("disk busy"));
+      await Promise.resolve();
+    });
+    expect(workbench().saving).toBe(false);
+    expect(workbench().saveError).toContain("disk busy");
+    expect(workbench().editing?.draft.name).toBe("Alpha v2");
+    expect(findButtonByText(container, "Cancel")?.disabled).toBe(false);
+    expect(panel.querySelector<HTMLButtonElement>("[data-alt-apply]")?.disabled).toBe(false);
+
+    // Retry save and resolve cleanly.
+    act(() => {
+      findButtonByText(container, "Save roster")!.click();
+    });
+    expect(workbench().saving).toBe(true);
+    await act(async () => {
+      resolveSave?.();
+      await Promise.resolve();
+    });
+    expect(workbench().saving).toBe(false);
+    expect(workbench().editing).toBeNull();
+    expect(workbench().comparingSlotId).toBeNull();
+    expect(workbench().selected?.key).toBe("local:alpha");
+  });
+
+  it("tracks sourceKey on repo override drafts so Use in draft blocks when dirty, deltas keep saved baseline, and switching tabs renders the selected roster", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS);
+    const providers = seedSixConnectedAndTwoUnavailable();
+    const localRoster: WireTeamRoster = {
+      id: "local-team",
+      name: "Local Team",
+      keywords: ["local team"],
+      seats: [{ id: "seat-1", label: "Local", count: 1, target: { providerInstanceId: "glm" } }],
+    };
+    const repoRoster: WireTeamRoster = {
+      id: "repo-audit",
+      name: "Repo Audit",
+      keywords: ["repo audit"],
+      seats: [
+        {
+          id: "seat-1",
+          label: "Auditor",
+          count: 1,
+          target: { providerInstanceId: "claude-work" },
+        },
+      ],
+    };
+    const baseShell = createInitialShellState();
+    useCockpitStore.setState({
+      connectionState: "connected",
+      providers,
+      settings: makeSettings({ teamRosters: [localRoster] }),
+      shell: {
+        ...baseShell,
+        projectsById: {
+          "proj-1": makeProject({
+            id: "proj-1",
+            title: "Alpha",
+            repoTeamRosters: [repoRoster],
+          }),
+        },
+      },
+    });
+    const { workbench } = renderHarness();
+
+    // Select repo roster and start an unmodified local override draft.
+    act(() => {
+      workbench().selectKey("repo:proj-1:repo-audit");
+    });
+    click(container.querySelector('[data-roster-override="repo-audit"]'));
+    expect(workbench().editing?.originalId).toBeNull();
+    expect(workbench().editsSelected).toBe(true);
+    expect(workbench().dirty).toBe(false);
+    expect(previewRosters(workbench())).toEqual({ saved: repoRoster, draft: null });
+    expect(
+      container.querySelector<HTMLButtonElement>('[data-roster-use-in-draft="repo-audit"]')
+        ?.disabled,
+    ).toBe(false);
+
+    // Dirty the repo override via Compare Alternatives.
+    click(container.querySelector('[data-roster-compare="seat-1"]'));
+    const panel = container.querySelector("[data-roster-alternatives]")!;
+    click(panel.querySelector('[data-alt-candidate="claude-personal"]'));
+    click(panel.querySelector("[data-alt-apply]"));
+
+    expect(workbench().editsSelected).toBe(true);
+    expect(workbench().dirty).toBe(true);
+    // Use in draft is blocked while dirty, and repo tab is marked edited.
+    const repoUseInDraft = container.querySelector<HTMLButtonElement>(
+      '[data-roster-use-in-draft="repo-audit"]',
+    )!;
+    expect(repoUseInDraft.disabled).toBe(true);
+    expect(draftReadiness(workbench(), workbench().selected!).blocked).toBe(
+      "Save or discard the roster edits first",
+    );
+    expect(
+      container.querySelector('[data-roster-tab="repo-audit"]')?.hasAttribute("data-roster-edited"),
+    ).toBe(true);
+
+    // previewRosters preserves saved baseline for repo-override diffing.
+    const preview = previewRosters(workbench());
+    expect(preview.saved).toEqual(repoRoster);
+    expect(preview.draft?.seats[0]?.target?.providerInstanceId).toBe("claude-personal");
+    const deltas = diffPlans(
+      planRoster(preview.saved!, providers, (text) => text),
+      planRoster(preview.draft!, providers, (text) => text),
+    );
+    expect(deltas.length).toBeGreaterThan(0);
+
+    // Clicking another roster tab renders that tab instead of locking blueprint/readiness onto the repo draft.
+    click(container.querySelector('[data-roster-tab="local-team"]'));
+    expect(workbench().selected?.key).toBe("local:local-team");
+    expect(workbench().editsSelected).toBe(false);
+    expect(previewRosters(workbench())).toEqual({ saved: localRoster, draft: null });
+    expect(
+      container.querySelector<HTMLButtonElement>('[data-roster-use-in-draft="local-team"]')
+        ?.disabled,
+    ).toBe(false);
+  });
+
+  it("clears comparingSlotId when project scope hides the compared repo roster and routes slot selection through onCompareSlot", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS);
+    const providers = seedSixConnectedAndTwoUnavailable();
+    const localRoster: WireTeamRoster = {
+      id: "local-team",
+      name: "Local Team",
+      keywords: ["local team"],
+      seats: [{ id: "seat-1", label: "Local 1", count: 1, target: { providerInstanceId: "glm" } }],
+    };
+    const repoAlpha: WireTeamRoster = {
+      id: "repo-alpha",
+      name: "Repo Alpha",
+      keywords: ["repo alpha"],
+      seats: [
+        {
+          id: "seat-1",
+          label: "Alpha Lead",
+          count: 1,
+          target: { providerInstanceId: "claude-work" },
+        },
+        {
+          id: "seat-2",
+          label: "Alpha Checker",
+          count: 1,
+          target: { providerInstanceId: "glm" },
+        },
+      ],
+    };
+    const repoBeta: WireTeamRoster = {
+      id: "repo-beta",
+      name: "Repo Beta",
+      keywords: ["repo beta"],
+      seats: [
+        {
+          id: "seat-1",
+          label: "Beta Lead",
+          count: 1,
+          target: { providerInstanceId: "claude-personal" },
+        },
+      ],
+    };
+    const baseShell = createInitialShellState();
+    useCockpitStore.setState({
+      connectionState: "connected",
+      providers,
+      settings: makeSettings({ teamRosters: [localRoster] }),
+      shell: {
+        ...baseShell,
+        projectsById: {
+          "proj-a": makeProject({ id: "proj-a", title: "Alpha", repoTeamRosters: [repoAlpha] }),
+          "proj-b": makeProject({ id: "proj-b", title: "Beta", repoTeamRosters: [repoBeta] }),
+        },
+      },
+    });
+    const routedSlots: string[] = [];
+    let currentWorkbench: RosterWorkbench | null = null;
+    const { workbench, setScope } = renderHarness(vi.fn(), {
+      onCompareSlot: (slotId) => {
+        routedSlots.push(slotId);
+        currentWorkbench?.compareSeat(slotId);
+      },
+    });
+    currentWorkbench = workbench();
+
+    // Select repo-alpha and open Compare via WaveSpecHub -> routes through onCompareSlot.
+    act(() => {
+      workbench().selectKey("repo:proj-a:repo-alpha");
+    });
+    currentWorkbench = workbench();
+    click(container.querySelector('[data-roster-compare="seat-1"]'));
+    expect(routedSlots).toEqual(["seat-1"]);
+    expect(
+      container.querySelector("[data-roster-alternatives]")?.getAttribute("data-slot-id"),
+    ).toBe("seat-1");
+
+    // Switch slot via RosterAlternatives slot picker -> routes through onCompareSlot.
+    const slotTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-hud-select-trigger][aria-label="Planned seat to compare"]',
+    )!;
+    currentWorkbench = workbench();
+    click(slotTrigger);
+    const seat2Option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+      (opt) => opt.textContent?.includes("Alpha Checker"),
+    )!;
+    click(seat2Option);
+    expect(routedSlots).toEqual(["seat-1", "seat-2"]);
+    expect(
+      container.querySelector("[data-roster-alternatives]")?.getAttribute("data-slot-id"),
+    ).toBe("seat-2");
+
+    // Changing project scope to proj-b hides repo-alpha -> comparingSlotId clears instead of switching to entries[0].
+    setScope("proj-b");
+    expect(workbench().comparingSlotId).toBeNull();
+    expect(container.querySelector("[data-roster-alternatives]")).toBeNull();
+
+    // Returning to All projects does not resurrect the closed comparison.
+    setScope(null);
+    expect(workbench().comparingSlotId).toBeNull();
+    expect(container.querySelector("[data-roster-alternatives]")).toBeNull();
+
+    // Comparing a local roster stays open across project scope changes since local rosters remain visible.
+    act(() => {
+      workbench().selectKey("local:local-team");
+    });
+    currentWorkbench = workbench();
+    click(container.querySelector('[data-roster-compare="seat-1"]'));
+    expect(workbench().comparingSlotId).toBe("seat-1");
+    setScope("proj-b");
+    expect(workbench().comparingSlotId).toBe("seat-1");
+    expect(container.querySelector("[data-roster-alternatives]")).not.toBeNull();
+  });
+
+  it("uses syn-grid-eyebrow on the Unavailable providers heading so desktop grid spans full width", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS);
+    const providers = seedSixConnectedAndTwoUnavailable();
+    const roster: WireTeamRoster = {
+      id: "unavail-heading",
+      name: "Heading Check",
+      keywords: ["heading check"],
+      seats: [{ id: "seat-1", label: "Reviewer", count: 1, target: { providerInstanceId: "glm" } }],
+    };
+    useCockpitStore.setState({
+      connectionState: "connected",
+      providers,
+      settings: makeSettings({ teamRosters: [roster] }),
+      shell: createInitialShellState(),
+    });
+    const { workbench } = renderHarness();
+
+    act(() => {
+      workbench().compareSeat("seat-1");
+    });
+
+    const heading = container.querySelector("[data-alt-unavailable-list] > .syn-grid-eyebrow");
+    expect(heading?.textContent).toBe("Unavailable providers");
   });
 });

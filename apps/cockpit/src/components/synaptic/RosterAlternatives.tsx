@@ -366,6 +366,7 @@ interface RosterAlternativesProps {
   readonly slotId: string;
   readonly repoReadOnly: boolean;
   readonly repoShadowed: boolean;
+  readonly saving?: boolean | undefined;
   readonly onSwitchToLocal?: (() => void) | undefined;
   readonly onSelectSlot: (slotId: string) => void;
   readonly onApplyDraft: (nextDraft: RosterDraft) => void;
@@ -378,6 +379,7 @@ export function RosterAlternatives({
   slotId,
   repoReadOnly,
   repoShadowed,
+  saving = false,
   onSwitchToLocal,
   onSelectSlot,
   onApplyDraft,
@@ -427,11 +429,8 @@ export function RosterAlternatives({
     return providers.map((provider, originalIndex) => {
       const health = candidateHealthOf(provider);
       const isStaged = provider.instanceId === stagedProviderId;
-      const effectiveModel = isStaged
-        ? stagedModel !== undefined && provider.models.some((entry) => entry.slug === stagedModel)
-          ? stagedModel
-          : undefined
-        : resolveInitialModel(provider, currentModel);
+      // Preserve the user's staged model verbatim if a refresh drops it so we never silently fall back to default.
+      const effectiveModel = isStaged ? stagedModel : resolveInitialModel(provider, currentModel);
       const quota = readQuota(provider, effectiveModel);
       const bucket = allowanceBucketOf(provider, quota);
       const meta = resolveProviderIdentityMeta(provider.driver, provider.instanceId);
@@ -522,6 +521,7 @@ export function RosterAlternatives({
   }, []);
 
   const selectCandidate = (candidate: EvaluatedCandidate) => {
+    if (saving) return;
     setStagedProviderId(candidate.provider.instanceId);
     setStagedModel(resolveInitialModel(candidate.provider, seat?.target?.model));
   };
@@ -531,12 +531,11 @@ export function RosterAlternatives({
       ? null
       : (eligibleCandidates.find((entry) => entry.provider.instanceId === stagedProviderId) ??
         null);
-  const effectiveStagedModel =
+  const stagedModelUnavailable =
     stagedCandidate !== null &&
     stagedModel !== undefined &&
-    stagedCandidate.provider.models.some((entry) => entry.slug === stagedModel)
-      ? stagedModel
-      : undefined;
+    !stagedCandidate.provider.models.some((entry) => entry.slug === stagedModel);
+  const effectiveStagedModel = stagedCandidate !== null ? stagedModel : undefined;
 
   const optionSync = useMemo(
     () =>
@@ -598,6 +597,7 @@ export function RosterAlternatives({
   );
 
   const handleRadioKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (saving) return;
     const last = eligibleCandidates.length - 1;
     let nextIndex: number | null = null;
     if (event.key === "ArrowDown" || event.key === "ArrowRight") {
@@ -640,6 +640,7 @@ export function RosterAlternatives({
             type="button"
             className="syn-alt-close"
             aria-label={t("Close comparison")}
+            disabled={saving}
             onClick={onClose}
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -662,7 +663,12 @@ export function RosterAlternatives({
   ].filter((part): part is string => part !== null);
 
   const canApply =
-    !repoShadowed && stagedCandidate !== null && proposedDraft !== null && !sameAsCurrent;
+    !saving &&
+    !repoShadowed &&
+    !stagedModelUnavailable &&
+    stagedCandidate !== null &&
+    proposedDraft !== null &&
+    !sameAsCurrent;
 
   const stagedModels = (stagedCandidate?.provider.models ?? []).map((entry) =>
     describeModelDisplay({ ...entry, name: entry.name || entry.slug }, language),
@@ -697,6 +703,7 @@ export function RosterAlternatives({
           type="button"
           className="syn-alt-close"
           aria-label={t("Close comparison")}
+          disabled={saving}
           onClick={onClose}
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -710,6 +717,7 @@ export function RosterAlternatives({
             <HudSelect
               aria-label={t("Planned seat to compare")}
               data-alt-slot-select=""
+              disabled={saving}
               value={slotId}
               onChange={(event) => onSelectSlot(event.target.value)}
             >
@@ -749,7 +757,12 @@ export function RosterAlternatives({
             )}
           </span>
           {onSwitchToLocal !== undefined ? (
-            <button type="button" className="syn-grid-btn" onClick={onSwitchToLocal}>
+            <button
+              type="button"
+              className="syn-grid-btn"
+              disabled={saving}
+              onClick={onSwitchToLocal}
+            >
               {t("Switch to local roster")}
             </button>
           ) : null}
@@ -791,6 +804,7 @@ export function RosterAlternatives({
                 type="button"
                 role="radio"
                 aria-checked={checked}
+                disabled={saving}
                 tabIndex={tabIndex}
                 className="syn-alt-card"
                 data-alt-candidate={candidate.provider.instanceId}
@@ -934,14 +948,22 @@ export function RosterAlternatives({
             <span className="syn-alt-meta">{t("Candidate model")}</span>
             <HudSelect
               aria-label={t("Candidate model")}
+              aria-invalid={stagedModelUnavailable || undefined}
               data-alt-model-select=""
+              disabled={saving}
               title={stagedModelShown?.localized ? stagedModelShown.original : undefined}
               value={effectiveStagedModel ?? ""}
-              onChange={(event) =>
-                setStagedModel(event.target.value === "" ? undefined : event.target.value)
-              }
+              onChange={(event) => {
+                if (saving) return;
+                setStagedModel(event.target.value === "" ? undefined : event.target.value);
+              }}
             >
               <option value="">{t("Provider default")}</option>
+              {stagedModelUnavailable && effectiveStagedModel !== undefined ? (
+                <option value={effectiveStagedModel} disabled>
+                  {t("{model} (unavailable)", { model: effectiveStagedModel })}
+                </option>
+              ) : null}
               {stagedModels.map((entry) => (
                 <option
                   key={entry.slug}
@@ -954,6 +976,15 @@ export function RosterAlternatives({
             </HudSelect>
           </label>
 
+          {stagedModelUnavailable && effectiveStagedModel !== undefined ? (
+            <p className="syn-grid-hub-blocked" role="alert" data-alt-model-unavailable="">
+              {t(
+                "Model {model} is no longer listed for {provider}. Choose an available model or provider default.",
+                { model: effectiveStagedModel, provider: stagedCandidate.label },
+              )}
+            </p>
+          ) : null}
+
           {seatCount > 1 ? (
             <div className="syn-alt-field">
               <span className="syn-alt-meta">{t("Seat scope")}</span>
@@ -962,6 +993,7 @@ export function RosterAlternatives({
                   type="button"
                   className="syn-alt-scope-btn"
                   data-alt-scope="one"
+                  disabled={saving}
                   aria-pressed={effectiveScope === "one"}
                   onClick={() => setStagedScope("one")}
                 >
@@ -971,6 +1003,7 @@ export function RosterAlternatives({
                   type="button"
                   className="syn-alt-scope-btn"
                   data-alt-scope="all"
+                  disabled={saving}
                   aria-pressed={effectiveScope === "all"}
                   onClick={() => setStagedScope("all")}
                 >
@@ -1026,7 +1059,11 @@ export function RosterAlternatives({
                     : t("Ready for a draft"),
               })}
             </li>
-            {seat.target?.model !== undefined || effectiveStagedModel !== undefined ? (
+            {stagedModelUnavailable && effectiveStagedModel !== undefined ? (
+              <li data-alt-model-compat="">
+                {t("Model unavailable: {model}", { model: effectiveStagedModel })}
+              </li>
+            ) : seat.target?.model !== undefined || effectiveStagedModel !== undefined ? (
               <li data-alt-model-compat="">
                 {currentModelKept
                   ? t("Model kept: {model}", { model: stagedCandidate.modelDisplayLabel })
@@ -1055,7 +1092,7 @@ export function RosterAlternatives({
             <li>{t("Preserved: {details}", { details: preservedDetails.join(" · ") })}</li>
           </ul>
 
-          {sameAsCurrent ? (
+          {sameAsCurrent && !stagedModelUnavailable ? (
             <p className="syn-alt-meta" data-alt-noop="">
               {t("Same target as current slot")}
             </p>
@@ -1068,7 +1105,7 @@ export function RosterAlternatives({
           </p>
 
           <div className="syn-alt-actions">
-            <button type="button" className="syn-grid-btn" onClick={onClose}>
+            <button type="button" className="syn-grid-btn" disabled={saving} onClick={onClose}>
               {t("Cancel")}
             </button>
             <button
@@ -1101,7 +1138,7 @@ export function RosterAlternatives({
 
       {unavailableCandidates.length > 0 ? (
         <div className="syn-alt-unavailable" data-alt-unavailable-list="">
-          <div className="syn-alt-meta">{t("Unavailable providers")}</div>
+          <div className="syn-grid-eyebrow">{t("Unavailable providers")}</div>
           {unavailableCandidates.map((candidate) => {
             const detail = unavailableDetails(
               candidate.provider,
