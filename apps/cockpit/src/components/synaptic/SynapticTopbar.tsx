@@ -25,6 +25,7 @@ const PROVIDER_ABBR: Readonly<Record<string, string>> = {
 const PALETTE_SHORTCUT = IS_MAC ? "⌘K" : "Ctrl+K";
 
 export interface SynapticTopbarProps {
+  readonly onProvider?: (id: string) => void;
   /** Synapse hands the bar's middle to the live stream header, which portals into the slot. */
   readonly fusedStream?: boolean | undefined;
   readonly streamSlotRef?: ((element: HTMLDivElement | null) => void) | undefined;
@@ -53,6 +54,7 @@ function quotaChipTone(window: QuotaMicroBarWindow): HudMeterTone {
 }
 
 export const SynapticTopbar = memo(function SynapticTopbar({
+  onProvider,
   fusedStream = false,
   streamSlotRef,
   compact = false,
@@ -246,15 +248,19 @@ export const SynapticTopbar = memo(function SynapticTopbar({
 
       <div className="flex shrink-0 items-center gap-2">
         {showQuotaChips ? (
-          <button
-            type="button"
-            onClick={() => setActiveLens("grid")}
+          <div
             title="View provider quota & failover mesh"
             data-slot="synaptic-quota-chips"
             className="inline-flex cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-2 py-1 transition-colors hover:border-[var(--syn-cyan-border)]"
           >
             {quotaChips.map((chip) => (
-              <span
+              <button
+                type="button"
+                onClick={() => {
+                  if (onProvider) onProvider(chip.id);
+                  else setActiveLens("grid");
+                }}
+                aria-label={`Open Neural Grid, ${chip.label}`}
                 key={chip.id}
                 title={chip.label}
                 data-quota-chip={chip.id}
@@ -272,9 +278,9 @@ export const SynapticTopbar = memo(function SynapticTopbar({
                 <span className="font-semibold" style={{ color: QUOTA_TONE_INK[chip.tone] }}>
                   {chip.remaining}%
                 </span>
-              </span>
+              </button>
             ))}
-          </button>
+          </div>
         ) : null}
 
         {fusedStream && globalNeedsYouCount === 0 ? null : (

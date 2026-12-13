@@ -339,6 +339,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             : { rootThreadsById: { ...state.rootThreadsById, [id]: thread } },
         owns: (state, threadId) => rootSession(state, id).threadId === threadId,
         reset: () => newRoot(id),
+        reportsGlobalErrors: (state) => state.activeThreadId === id,
         regenerate: (applied) => allocateRootGeneration(applied.snapshotGeneration),
         shouldResume: (state, threadId) =>
           rootSession(state, id).threadId === threadId && !rootSession(state, id).unavailable,

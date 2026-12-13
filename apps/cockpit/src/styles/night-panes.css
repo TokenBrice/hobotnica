@@ -86,7 +86,11 @@
   background: var(--surface-elevated);
 }
 [data-split] .night-identity + header {
-  background: linear-gradient(90deg, var(--surface-panel) 20%, transparent);
+  background: linear-gradient(
+    90deg,
+    var(--surface-panel) 20%,
+    color-mix(in oklab, var(--surface-canvas) 74%, transparent)
+  );
   border-bottom-color: color-mix(in oklab, var(--pane-signal) 26%, transparent);
 }
 [data-split] .hud-hdr-project,

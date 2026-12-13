@@ -297,6 +297,7 @@ function CockpitWorkspace() {
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
   const [fanOpen, setFanOpen] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [gridProvider, setGridProvider] = useState<string | null>(null);
   const [, setLocateWave] = useState<{ threadId: string; waveId: string } | null>(null);
 
   const storedWorkspace = useCockpitStore((s) => s.workspace);
@@ -1200,6 +1201,10 @@ function CockpitWorkspace() {
       >
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <SynapticTopbar
+            onProvider={(id) => {
+              setGridProvider(id);
+              setActiveLens("grid");
+            }}
             fusedStream={streamFused}
             streamSlotRef={setTopbarStreamSlot}
             compact={viewportWidth < TOPBAR_COMPACT_BREAKPOINT_PX}
@@ -1247,7 +1252,11 @@ function CockpitWorkspace() {
                       </div>
                     }
                   >
-                    <NeuralGridView onOpenSettingsTab={(tab) => openSettingsModal(tab)} />
+                    <NeuralGridView
+                      initialProviderId={gridProvider}
+                      onOpenBeside={openBeside}
+                      onOpenSettingsTab={(tab) => openSettingsModal(tab)}
+                    />
                   </Suspense>
                 </PanelErrorBoundary>
               ) : (
