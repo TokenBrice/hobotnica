@@ -12,6 +12,7 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import { createInitialShellState } from "../state/shellReducer.ts";
@@ -184,20 +185,27 @@ describe("default interaction mode", () => {
     act(() => {
       root.render(<NewThreadDraft preferredProjectId="proj-1" composerTextareaRef={textareaRef} />);
     });
-    const planToggle = () =>
-      container.querySelector<HTMLButtonElement>(
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    const planIndicator = () =>
+      container.querySelector<HTMLElement>('[data-plan-indicator="true"]');
+    expect(
+      container.querySelector(
         'button[aria-label="Plan mode active, click to switch to Default"], button[aria-label="Plan mode"]',
-      );
-    const initiallyPressed = planToggle()?.getAttribute("aria-pressed") === "true";
+      ),
+    ).toBeNull();
+    const initiallyPlan = planIndicator() !== null;
     if (options.toggle) {
       act(() => {
-        planToggle()!.click();
+        setNativeValue(textarea, initiallyPlan ? "/default" : "/plan");
+      });
+      await act(async () => {
+        textarea.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        );
+        await Promise.resolve();
       });
     }
-    const planPill = container.querySelector(
-      'button[aria-label="Plan mode active, click to switch to Default"]',
-    );
-    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    const planPill = planIndicator();
     act(() => {
       setNativeValue(textarea, "Plan the migration");
     });
@@ -209,7 +217,7 @@ describe("default interaction mode", () => {
     });
     expect(launchThread).toHaveBeenCalledTimes(1);
     return {
-      initiallyPressed,
+      initiallyPlan,
       planPill,
       payload: launchThread.mock.calls[0]![0] as Record<string, unknown>,
     };
@@ -217,7 +225,7 @@ describe("default interaction mode", () => {
 
   it("shows the global default and leaves project-file resolution to the server", async () => {
     const { planPill, payload } = await launchFromDraft({ defaultInteractionMode: "plan" });
-    expect(planPill?.getAttribute("aria-pressed")).toBe("true");
+    expect(planPill?.textContent).toBe("Plan");
     expect("interactionMode" in payload).toBe(false);
   });
 
@@ -237,16 +245,16 @@ describe("default interaction mode", () => {
       { defaultInteractionMode: "default" },
       { project: { fileDefaultInteractionMode: "plan" } },
     );
-    expect(filePlan.planPill?.getAttribute("aria-pressed")).toBe("true");
+    expect(filePlan.planPill?.textContent).toBe("Plan");
     expect("interactionMode" in filePlan.payload).toBe(false);
   });
 
   it("sends an explicit Plan pick even when the global default is already Plan", async () => {
-    const { initiallyPressed, planPill, payload } = await launchFromDraft(
+    const { initiallyPlan, planPill, payload } = await launchFromDraft(
       { defaultInteractionMode: "plan" },
       { project: { fileDefaultInteractionMode: "default" }, toggle: true },
     );
-    expect(initiallyPressed).toBe(false);
+    expect(initiallyPlan).toBe(false);
     expect(planPill).not.toBeNull();
     expect(payload.interactionMode).toBe("plan");
   });
@@ -275,7 +283,7 @@ describe("default interaction mode", () => {
     expect(payload.interactionMode).toBe("default");
   });
 
-  it("renders an icon-only ghost Plan toggle when Plan mode is off and the Plan pill when on", () => {
+  it("removes the composer Plan button while keeping /plan, ModelPicker interaction mode, and an active Plan beacon", async () => {
     const onChangeInteractionMode = vi.fn();
     const textareaRef = createRef<HTMLTextAreaElement>();
     const renderComposer = (interactionMode: "default" | "plan") =>
@@ -297,23 +305,66 @@ describe("default interaction mode", () => {
       });
 
     renderComposer("default");
-    const ghost = container.querySelector<HTMLButtonElement>('button[aria-label="Plan mode"]')!;
-    expect(ghost.getAttribute("aria-pressed")).toBe("false");
-    expect(ghost.getAttribute("title")).toBe("Plan mode");
-    expect(ghost.textContent).toBe("");
-    expect(ghost.closest("[class*='@container/composer']")).not.toBeNull();
+    expect(
+      container.querySelector(
+        'button[aria-label="Plan mode"], button[aria-label="Plan mode active, click to switch to Default"]',
+      ),
+    ).toBeNull();
+    expect(container.querySelector('[data-plan-indicator="true"]')).toBeNull();
+    expect(
+      container.querySelector('[data-chip="mdl"]')?.getAttribute("data-interaction-mode"),
+    ).toBe("default");
+
+    // /plan slash command still switches to Plan mode.
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
     act(() => {
-      ghost.click();
+      setNativeValue(textarea, "/plan");
+    });
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      await Promise.resolve();
     });
     expect(onChangeInteractionMode).toHaveBeenCalledWith("plan");
 
+    // Active Plan mode shows a non-button beacon inside the model bay, localized in sr-Cyrl.
     renderComposer("plan");
-    expect(container.querySelector('button[aria-label="Plan mode"]')).toBeNull();
-    const pill = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Plan mode active, click to switch to Default"]',
+    expect(
+      container.querySelector(
+        'button[aria-label="Plan mode"], button[aria-label="Plan mode active, click to switch to Default"]',
+      ),
+    ).toBeNull();
+    const beacon = container.querySelector<HTMLElement>(
+      '[data-chip="mdl"][data-interaction-mode="plan"] [data-plan-indicator="true"]',
     )!;
-    expect(pill.getAttribute("aria-pressed")).toBe("true");
-    expect(pill.textContent).toBe("Plan");
+    expect(beacon).not.toBeNull();
+    expect(beacon.tagName).toBe("SPAN");
+    expect(beacon.textContent).toBe("Plan");
+    expect(beacon.closest("[class*='@container/composer']")).not.toBeNull();
+
+    await act(async () => {
+      await setLanguage("sr-Cyrl");
+    });
+    expect(beacon.textContent).toBe("План");
+    await act(async () => {
+      await setLanguage("en");
+    });
+
+    // ModelPicker still hosts the Interaction mode selector and switches back to Default.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-model-trigger="true"]')!.click();
+      await import("./ModelPickerPopover.tsx");
+      await Promise.resolve();
+    });
+    const modeGroup = container.querySelector<HTMLElement>(
+      '[role="group"][aria-label="Interaction mode"]',
+    )!;
+    expect(modeGroup).not.toBeNull();
+    act(() => {
+      findButton(modeGroup, "Default")!.click();
+    });
+    expect(onChangeInteractionMode).toHaveBeenCalledWith("default");
   });
 
   it("saves Default interaction mode from Settings General", async () => {
@@ -488,11 +539,20 @@ describe("tactical composer instruments", () => {
     expect(card.className).toContain("hud-rim-dual");
     expect(card.querySelector("textarea")?.className).toContain("overflow-x-hidden");
 
+    const deck = card.querySelector<HTMLElement>('[data-cmd-deck="true"]')!;
+    expect(deck).not.toBeNull();
+    expect(
+      Array.from(deck.querySelectorAll(":scope > [data-deck-seg]")).map((el) =>
+        el.getAttribute("data-deck-seg"),
+      ),
+    ).toEqual(["attach", "perm", "model", "action"]);
+    expect(card.querySelector('[data-composer-telemetry="true"]')).not.toBeNull();
+
     const chipKeys = Array.from(card.querySelectorAll(".hud-chip-key")).map((el) => el.textContent);
     expect(chipKeys).toEqual(["WT"]);
     expect(card.querySelector('[data-chip="wt"]')?.textContent).toContain("feat/hud");
     expect(
-      card.querySelector('[data-chip="mdl"] [aria-label="Select provider and model"]'),
+      deck.querySelector('[data-chip="mdl"] [aria-label="Select provider and model"]'),
     ).not.toBeNull();
 
     // Provider limits (5h/7d) are excluded from the composer bar even when warning windows exist.
@@ -591,8 +651,11 @@ describe("tactical composer instruments", () => {
     expect(menu()).toBeNull();
     expect(document.activeElement).toBe(trigger());
 
-    // Elevated full-access displays its security posture, glyph, and menu caution banner.
+    // Elevated full-access displays its security posture, glyph, deck amber coupling, and menu caution banner.
     renderWithMode("full-access");
+    expect(
+      container.querySelector<HTMLElement>('[data-cmd-deck="true"]')?.getAttribute("data-security"),
+    ).toBe("elevated");
     expect(trigger().getAttribute("data-security")).toBe("elevated");
     expect(trigger().getAttribute("data-permissions-compact")).toBeNull();
     expect(trigger().querySelector('[data-perm-glyph="full-access"]')).not.toBeNull();
@@ -848,12 +911,23 @@ describe("tactical composer CTA stylesheet", () => {
   it("keeps chamfer clipping off interactive composer controls and supports stealth, focus, reduced-motion, and forced-colors", () => {
     const composerCss = NodeFS.readFileSync(NodePath.join(STYLES, "hud-composer.css"), "utf8");
     for (const [, selector, body] of composerCss.matchAll(/([^{}]+)\{([^}]*)\}/gu)) {
-      if (!/\.hud-(?:attach|perm)\b/u.test(selector!) || !/clip-path/u.test(body!)) continue;
-      expect(selector!.trim()).toMatch(/::(?:before|after)$/u);
+      if (
+        !/\.hud-(?:cmd-deck|attach|perm|cta|cta-ghost|stop)\b/u.test(selector!) ||
+        !/clip-path/u.test(body!)
+      )
+        continue;
+      for (const part of selector!.split(",")) {
+        expect(part.trim()).toMatch(/::(?:before|after)$/u);
+      }
     }
     expect(composerCss).toMatch(
       /\.hud-perm\[data-runtime-mode="full-access"\][^}]*--status-needs-you/su,
     );
+    expect(composerCss).toMatch(
+      /\.hud-cmd-deck\[data-security="elevated"\][^}]*--status-needs-you/su,
+    );
+    expect(composerCss).toContain(".hud-cmd-deck .hud-deck-model [data-model-trigger]");
+    expect(composerCss).toContain(".hud-plan-beacon");
     expect(composerCss).toContain('[data-hud="stealth"]');
     expect(composerCss).toContain("[data-chat-focus]");
     expect(composerCss).toContain("@media (prefers-reduced-motion: reduce)");

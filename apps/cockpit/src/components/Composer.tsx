@@ -18,7 +18,6 @@ import {
   CircleDashed,
   CornerDownRight,
   ListPlus,
-  ListTodo,
   RotateCw,
   Sparkles,
   Square,
@@ -675,7 +674,7 @@ function PermissionsPill({
   const fullAccessCautionNote = RUNTIME_MODE_VISUALS["full-access"].cautionNote;
 
   return (
-    <div ref={containerRef} className="relative inline-flex items-center">
+    <div ref={containerRef} className="hud-perm-wrap">
       <button
         ref={triggerRef}
         type="button"
@@ -1391,12 +1390,18 @@ export const Composer = memo(function Composer({
 
   const showCircularStopCta =
     hasActiveRun && !hasContent && !hasBlockingAttachments && onStopActiveRun !== undefined;
-  const showModeChip =
-    interactionMode === "plan" ||
-    onChangeInteractionMode !== undefined ||
-    ultrathinkEnabled ||
-    shouldRenderFullPermissionsPill ||
-    shouldRenderCompactPermissionsIcon;
+  const showPermissions = shouldRenderFullPermissionsPill || shouldRenderCompactPermissionsIcon;
+  const deckSecurity =
+    showPermissions && runtimeMode !== undefined
+      ? RUNTIME_MODE_VISUALS[runtimeMode].security
+      : undefined;
+  const hasSplitCta = hasActiveRun && !showCircularStopCta && activeAction !== "queue";
+  const hasTelemetry =
+    hasUploadingAttachments ||
+    contextAlert.band !== null ||
+    Boolean(shellThread?.worktreePath) ||
+    matchedRosters.length > 0 ||
+    ultrathinkEnabled;
   const matchedSeatTotal = matchedRosters.reduce(
     (total, roster) => total + rosterSeatCount(roster),
     0,
@@ -1664,6 +1669,7 @@ export const Composer = memo(function Composer({
           data-composer-card="true"
           data-drag-over={isDragOver ? "true" : undefined}
           data-ultrathink={ultrathinkEnabled ? "true" : undefined}
+          data-interaction-mode={interactionMode === "plan" ? "plan" : undefined}
           onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
@@ -1899,151 +1905,138 @@ export const Composer = memo(function Composer({
           />
 
           <div className="hud-composer-bar">
-            <div className="hud-composer-deck-left">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                multiple
-                className="hidden"
-                onChange={(event) => {
-                  const files = event.target.files ? Array.from(event.target.files) : [];
-                  event.target.value = "";
-                  uploadFiles(files);
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                aria-label={t("Attach image")}
-                title={attachTitle}
-                data-attach-state={attachState}
-                data-attach-count={attachedCount > 0 ? String(attachedCount) : undefined}
-                className="hud-attach"
-              >
-                <AttachMediaGlyph className="hud-attach-glyph" />
-                {attachBadgeText !== null ? (
-                  <span className="hud-attach-badge" aria-hidden="true">
-                    {attachBadgeText}
+            {hasTelemetry ? (
+              <div className="hud-composer-telemetry" data-composer-telemetry="true">
+                {shellThread?.worktreePath ? (
+                  <span className="hud-chip" data-chip="wt" title={shellThread.worktreePath}>
+                    <span className="hud-chip-key" aria-hidden="true">
+                      WT
+                    </span>
+                    <span className="hud-chip-val">{shellThread.branch ?? t("isolated")}</span>
                   </span>
                 ) : null}
-              </button>
 
-              {showModeChip ? (
-                <>
-                  <span className="hud-bar-sep" aria-hidden="true" />
-                  <span className="hud-chip" data-chip="mode">
-                    {interactionMode === "plan" ? (
-                      <button
-                        type="button"
-                        disabled={!onChangeInteractionMode}
-                        onClick={() => onChangeInteractionMode?.("default")}
-                        aria-pressed={true}
-                        aria-label={t("Plan mode active, click to switch to Default")}
-                        title={t("Plan mode")}
-                        className="h-7 shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-working-surface)] px-2 text-xs font-medium text-[var(--status-working)] transition-colors hover:bg-[var(--status-working)]/20 disabled:cursor-default"
-                      >
-                        {t("Plan")}
-                      </button>
-                    ) : onChangeInteractionMode ? (
-                      <button
-                        type="button"
-                        onClick={() => onChangeInteractionMode("plan")}
-                        aria-pressed={false}
-                        aria-label={t("Plan mode")}
-                        title={t("Plan mode")}
-                        className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                      >
-                        <ListTodo className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    ) : null}
-
-                    {ultrathinkEnabled ? (
-                      <button
-                        type="button"
-                        aria-pressed={true}
-                        onClick={handleToggleUltrathink}
-                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--provider-claude)]/15 px-2 text-xs font-medium text-[var(--provider-claude)] transition-colors hover:bg-[var(--provider-claude)]/25"
-                      >
-                        <Sparkles className="h-3 w-3" aria-hidden="true" />
-                        Ultrathink
-                      </button>
-                    ) : null}
-
-                    {shouldRenderFullPermissionsPill || shouldRenderCompactPermissionsIcon ? (
-                      <PermissionsPill
-                        runtimeMode={runtimeMode}
-                        align="left"
-                        compact={shouldRenderCompactPermissionsIcon}
-                        onChangeRuntimeMode={onChangeRuntimeMode}
-                      />
-                    ) : null}
+                {matchedRosters.length > 0 ? (
+                  <span
+                    className="hud-chip"
+                    data-chip="roster"
+                    title={t("{count} roster seats dispatch with this message", {
+                      count: matchedSeatTotal,
+                    })}
+                  >
+                    <span className="hud-chip-key" aria-hidden="true">
+                      {t("ROSTER")}
+                    </span>
+                    <span className="hud-chip-val">×{matchedSeatTotal}</span>
                   </span>
-                </>
-              ) : null}
-            </div>
+                ) : null}
 
-            <div className="hud-composer-tools ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-              {hasUploadingAttachments ? (
-                <span
-                  role="status"
-                  aria-live="polite"
-                  className="shrink-0 text-2xs text-[var(--ink-muted)]"
-                >
-                  {uploadingItems.length === 1
-                    ? t("Uploading image...")
-                    : t("Uploading {count} images...", { count: uploadingItems.length })}
-                </span>
-              ) : null}
+                {ultrathinkEnabled ? (
+                  <button
+                    type="button"
+                    aria-pressed={true}
+                    onClick={handleToggleUltrathink}
+                    className="hud-ultrathink-chip"
+                  >
+                    <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>Ultrathink</span>
+                  </button>
+                ) : null}
 
-              {contextAlert.band !== null ? (
-                <span className="hud-instruments" data-composer-instruments="true">
+                {hasUploadingAttachments ? (
                   <span
                     role="status"
-                    data-context-alert={contextAlert.band}
-                    data-tone={contextAlert.band}
-                    title={t("Context is close to the auto-compact threshold")}
-                    className="hud-context-alert"
+                    aria-live="polite"
+                    className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
                   >
-                    <HudLedMeter
-                      percent={contextAlert.percent}
-                      thresholdPercent={contextAlert.thresholdPercent}
-                      segments={10}
-                      tone={contextAlert.band === "critical" ? "critical" : "warn"}
-                      width={34}
-                      height={6}
-                      ariaLabel={t("Context window used")}
-                    />
-                    <span>{t("{percent}% · compact soon", { percent: contextAlert.percent })}</span>
+                    {uploadingItems.length === 1
+                      ? t("Uploading image...")
+                      : t("Uploading {count} images...", { count: uploadingItems.length })}
                   </span>
-                </span>
-              ) : null}
+                ) : null}
 
-              {shellThread?.worktreePath ? (
-                <span className="hud-chip" data-chip="wt" title={shellThread.worktreePath}>
-                  <span className="hud-chip-key" aria-hidden="true">
-                    WT
+                {contextAlert.band !== null ? (
+                  <span className="hud-instruments ml-auto" data-composer-instruments="true">
+                    <span
+                      role="status"
+                      data-context-alert={contextAlert.band}
+                      data-tone={contextAlert.band}
+                      title={t("Context is close to the auto-compact threshold")}
+                      className="hud-context-alert"
+                    >
+                      <HudLedMeter
+                        percent={contextAlert.percent}
+                        thresholdPercent={contextAlert.thresholdPercent}
+                        segments={10}
+                        tone={contextAlert.band === "critical" ? "critical" : "warn"}
+                        width={34}
+                        height={6}
+                        ariaLabel={t("Context window used")}
+                      />
+                      <span>
+                        {t("{percent}% · compact soon", { percent: contextAlert.percent })}
+                      </span>
+                    </span>
                   </span>
-                  <span className="hud-chip-val">{shellThread.branch ?? t("isolated")}</span>
-                </span>
-              ) : null}
+                ) : null}
+              </div>
+            ) : null}
 
-              {matchedRosters.length > 0 ? (
-                <span
-                  className="hud-chip"
-                  data-chip="roster"
-                  title={t("{count} roster seats dispatch with this message", {
-                    count: matchedSeatTotal,
-                  })}
+            <div
+              className="hud-cmd-deck"
+              data-cmd-deck="true"
+              data-security={deckSecurity}
+              data-interaction-mode={interactionMode}
+              data-has-split-cta={hasSplitCta ? "true" : undefined}
+            >
+              <div className="hud-deck-seg hud-deck-attach" data-deck-seg="attach">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(event) => {
+                    const files = event.target.files ? Array.from(event.target.files) : [];
+                    event.target.value = "";
+                    uploadFiles(files);
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label={t("Attach image")}
+                  title={attachTitle}
+                  data-attach-state={attachState}
+                  data-attach-count={attachedCount > 0 ? String(attachedCount) : undefined}
+                  className="hud-attach"
                 >
-                  <span className="hud-chip-key" aria-hidden="true">
-                    {t("ROSTER")}
-                  </span>
-                  <span className="hud-chip-val">×{matchedSeatTotal}</span>
-                </span>
+                  <AttachMediaGlyph className="hud-attach-glyph" />
+                  {attachBadgeText !== null ? (
+                    <span className="hud-attach-badge" aria-hidden="true">
+                      {attachBadgeText}
+                    </span>
+                  ) : null}
+                </button>
+              </div>
+
+              {showPermissions ? (
+                <div className="hud-deck-seg hud-deck-perm" data-deck-seg="perm">
+                  <PermissionsPill
+                    runtimeMode={runtimeMode}
+                    align="left"
+                    compact={shouldRenderCompactPermissionsIcon}
+                    onChangeRuntimeMode={onChangeRuntimeMode}
+                  />
+                </div>
               ) : null}
 
-              <span className="hud-chip" data-chip="mdl">
+              <div
+                className="hud-deck-seg hud-deck-model hud-chip"
+                data-deck-seg="model"
+                data-chip="mdl"
+                data-interaction-mode={interactionMode}
+              >
                 <ModelPicker
                   providers={providers}
                   modelSelection={modelSelection}
@@ -2057,72 +2050,84 @@ export const Composer = memo(function Composer({
                   onChangeModelSelection={handleModelPickerSelectionChange}
                   onChangeInteractionMode={onChangeInteractionMode}
                 />
-              </span>
-
-              {hasActiveRun ? (
-                showCircularStopCta ? (
-                  <button
-                    type="button"
-                    disabled={stopStatus !== null}
-                    onClick={onStopActiveRun}
-                    aria-label={stopStatus ? t("Stopping active run") : t("Stop active run")}
-                    data-hud-cta="stop"
-                    className="hud-stop"
+                {interactionMode === "plan" ? (
+                  <span
+                    data-plan-indicator="true"
+                    title={t("Plan mode")}
+                    className="hud-plan-beacon"
                   >
-                    <Square className="h-3 w-3 fill-current" aria-hidden="true" />
-                    <span className="hud-stop-label">{t("Stop")}</span>
-                  </button>
-                ) : (
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {activeAction !== "queue" ? (
+                    <span className="hud-plan-beacon-dot" aria-hidden="true" />
+                    <span>{t("Plan")}</span>
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="hud-deck-seg hud-deck-action" data-deck-seg="action">
+                {hasActiveRun ? (
+                  showCircularStopCta ? (
+                    <button
+                      type="button"
+                      disabled={stopStatus !== null}
+                      onClick={onStopActiveRun}
+                      aria-label={stopStatus ? t("Stopping active run") : t("Stop active run")}
+                      data-hud-cta="stop"
+                      className="hud-stop"
+                    >
+                      <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                      <span className="hud-stop-label">{t("Stop")}</span>
+                    </button>
+                  ) : (
+                    <>
+                      {activeAction !== "queue" ? (
+                        <button
+                          type="button"
+                          disabled={submitDisabled}
+                          onClick={() => void triggerSubmit(activeAction)}
+                          aria-label={t("{action} active run ({shortcut})", {
+                            action: actionLabel,
+                            shortcut: steerShortcutAria,
+                          })}
+                          title={`${actionLabel} (${steerShortcutAria})`}
+                          data-hud-cta="steer"
+                          className="hud-cta-ghost"
+                        >
+                          <CornerDownRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{actionLabel}</span>
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         disabled={submitDisabled}
-                        onClick={() => void triggerSubmit(activeAction)}
-                        aria-label={t("{action} active run ({shortcut})", {
-                          action: actionLabel,
-                          shortcut: steerShortcutAria,
-                        })}
-                        title={`${actionLabel} (${steerShortcutAria})`}
-                        data-hud-cta="steer"
-                        className="hud-cta-ghost"
+                        onClick={() => void triggerSubmit("queue")}
+                        aria-label={
+                          activeAction === "queue"
+                            ? t("Queue message (Enter or {shortcut})", {
+                                shortcut: steerShortcutAria,
+                              })
+                            : t("Queue message (Enter)")
+                        }
+                        data-hud-cta="queue"
+                        className="hud-cta"
                       >
-                        <CornerDownRight className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{actionLabel}</span>
+                        <ListPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>{t("Queue")}</span>
                       </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      disabled={submitDisabled}
-                      onClick={() => void triggerSubmit("queue")}
-                      aria-label={
-                        activeAction === "queue"
-                          ? t("Queue message (Enter or {shortcut})", {
-                              shortcut: steerShortcutAria,
-                            })
-                          : t("Queue message (Enter)")
-                      }
-                      data-hud-cta="queue"
-                      className="hud-cta"
-                    >
-                      <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{t("Queue")}</span>
-                    </button>
-                  </div>
-                )
-              ) : (
-                <button
-                  type="button"
-                  disabled={submitDisabled}
-                  onClick={() => void triggerSubmit("send")}
-                  aria-label={t("Send message (Enter)")}
-                  data-hud-cta="transmit"
-                  className="hud-cta"
-                >
-                  <ArrowUp className="hud-cta-icon h-4 w-4" aria-hidden="true" />
-                  <span className="hud-cta-label">{t("Transmit")}</span>
-                </button>
-              )}
+                    </>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    disabled={submitDisabled}
+                    onClick={() => void triggerSubmit("send")}
+                    aria-label={t("Send message (Enter)")}
+                    data-hud-cta="transmit"
+                    className="hud-cta"
+                  >
+                    <ArrowUp className="hud-cta-icon h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="hud-cta-label">{t("Transmit")}</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>

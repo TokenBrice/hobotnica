@@ -1,59 +1,202 @@
 /*
- * Nightrunner composer instrument bar: chamfered attach trigger, security-coded permissions
- * switch and clearance menu. Loaded lazily by Composer.tsx so it adds zero entry CSS.
- * Colors derive from tokens via color-mix; no keyframes, animations, or backdrop filters.
+ * Nightrunner composer instrument bar: unified chamfered segmented command deck, hardware seams,
+ * flexible model track, security-coded permissions switch, and clearance menu. Loaded lazily by
+ * Composer.tsx so it adds zero entry CSS. Colors derive from tokens via color-mix; no keyframes,
+ * animations, or backdrop filters.
  */
 
 .hud-composer-bar {
   position: relative;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 8px;
-  padding: 7px 10px 8px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px 8px;
   border-bottom-left-radius: calc(var(--radius-shell) - 1px);
   border-bottom-right-radius: calc(var(--radius-shell) - 1px);
   background:
     linear-gradient(
         90deg,
-        color-mix(in oklab, var(--syn-cyan) 30%, transparent) 0%,
-        color-mix(in oklab, var(--hairline-subtle) 92%, transparent) 44%,
-        color-mix(in oklab, var(--accent-brand) 24%, transparent) 100%
+        color-mix(in oklab, var(--syn-cyan) 28%, transparent) 0%,
+        color-mix(in oklab, var(--hairline-subtle) 88%, transparent) 46%,
+        color-mix(in oklab, var(--accent-brand) 26%, transparent) 100%
       )
       0 0 / 100% 1px no-repeat,
-    color-mix(in oklab, var(--surface-canvas) 34%, transparent);
+    color-mix(in oklab, var(--surface-canvas) 32%, transparent);
 }
 
-.hud-composer-deck-left {
+/* Optional secondary telemetry rail (WT, ROSTER, Ultrathink, uploading, context alert). */
+.hud-composer-telemetry {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 10px;
+  min-width: 0;
+  padding: 0 3px 3px;
+  border-bottom: 1px solid color-mix(in oklab, var(--hairline-subtle) 72%, transparent);
+}
+
+.hud-composer-telemetry .hud-chip-key {
+  display: inline-flex;
+}
+
+.hud-ultrathink-chip {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in oklab, var(--provider-claude) 46%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--provider-claude) 13%, transparent);
+  color: var(--provider-claude);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.hud-ultrathink-chip:hover {
+  border-color: color-mix(in oklab, var(--provider-claude) 76%, transparent);
+  background-color: color-mix(in oklab, var(--provider-claude) 22%, transparent);
+}
+
+.hud-ultrathink-chip:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+}
+
+/*
+ * Continuous segmented command deck: one chamfered outer chassis (::before rim, ::after base)
+ * housing flush hardware segments separated by 1px machined seams. Only pseudo-elements clip,
+ * so popovers and :focus-visible outlines are never clipped.
+ */
+.hud-cmd-deck {
+  --hud-deck-cut: calc(var(--hud-chamfer) * 0.625);
+  --hud-deck-inner-cut: max(0px, calc(var(--hud-deck-cut) - 0.5px));
+  --hud-deck-rim: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--syn-cyan) 44%, var(--hairline-strong)) 0%,
+    color-mix(in oklab, var(--hairline-strong) 92%, transparent) 46%,
+    color-mix(in oklab, var(--accent-brand) 48%, var(--hairline-strong)) 100%
+  );
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  height: 36px;
+  padding: 1px;
+  border-radius: 0;
+}
+
+.hud-cmd-deck[data-interaction-mode="plan"] {
+  --hud-deck-rim: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--syn-cyan) 54%, var(--hairline-strong)) 0%,
+    color-mix(in oklab, var(--status-working) 64%, var(--hairline-strong)) 58%,
+    color-mix(in oklab, var(--accent-brand) 48%, var(--hairline-strong)) 100%
+  );
+}
+
+.hud-cmd-deck[data-security="elevated"] {
+  --hud-deck-rim: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--status-needs-you) 76%, transparent) 0%,
+    color-mix(in oklab, var(--status-needs-you) 56%, var(--hairline-strong)) 38%,
+    color-mix(in oklab, var(--accent-brand) 44%, var(--hairline-strong)) 100%
+  );
+}
+
+.hud-cmd-deck::before,
+.hud-cmd-deck::after {
+  content: "";
+  position: absolute;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.hud-cmd-deck::before {
+  inset: 0;
+  z-index: -2;
+  background: var(--hud-deck-rim);
+  clip-path: polygon(
+    var(--hud-deck-cut) 0,
+    100% 0,
+    100% calc(100% - var(--hud-deck-cut)),
+    calc(100% - var(--hud-deck-cut)) 100%,
+    0 100%,
+    0 var(--hud-deck-cut)
+  );
+}
+
+.hud-cmd-deck::after {
+  inset: 1px;
+  z-index: -1;
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in oklab, var(--syn-cyan) 9%, transparent) 0%,
+      transparent 1px
+    ),
+    color-mix(in oklab, var(--surface-canvas) 62%, var(--surface-panel));
+  clip-path: polygon(
+    var(--hud-deck-inner-cut) 0,
+    100% 0,
+    100% calc(100% - var(--hud-deck-inner-cut)),
+    calc(100% - var(--hud-deck-inner-cut)) 100%,
+    0 100%,
+    0 var(--hud-deck-inner-cut)
+  );
+}
+
+.hud-deck-seg {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: stretch;
   min-width: 0;
 }
 
-.hud-bar-sep {
-  flex-shrink: 0;
+/* Machined 1px vertical hardware seam between adjacent deck segments. */
+.hud-deck-seg + .hud-deck-seg::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
   width: 1px;
-  height: 16px;
-  background-image: linear-gradient(
+  pointer-events: none;
+  background: linear-gradient(
     to bottom,
-    transparent,
-    color-mix(in oklab, var(--hairline-strong) 92%, transparent) 24%,
-    color-mix(in oklab, var(--hairline-strong) 92%, transparent) 76%,
-    transparent
+    color-mix(in oklab, var(--syn-cyan) 42%, var(--hairline-strong)) 0 3px,
+    color-mix(in oklab, var(--hairline-strong) 86%, transparent) 3px calc(100% - 3px),
+    color-mix(in oklab, var(--accent-brand) 36%, var(--hairline-strong)) calc(100% - 3px) 100%
+  );
+}
+
+.hud-cmd-deck[data-security="elevated"] .hud-deck-perm::before,
+.hud-cmd-deck[data-security="elevated"] .hud-deck-perm + .hud-deck-model::before {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklab, var(--status-needs-you) 84%, transparent) 0 3px,
+    color-mix(in oklab, var(--status-needs-you) 52%, var(--hairline-strong)) 3px calc(100% - 3px),
+    color-mix(in oklab, var(--status-needs-you) 74%, transparent) calc(100% - 3px) 100%
   );
 }
 
 /*
- * Chamfered hardware attach button. The two-layer ::before/::after frame paints a true 1px
- * bevel around all six sides without clipping the button's :focus-visible outline.
+ * Segment 1: Attach image bay, flush with the deck's top-left chamfer. Only ::before/::after
+ * clip so :focus-visible outlines stay unclipped.
  */
 .hud-attach {
-  --hud-attach-cut: calc(var(--hud-chamfer) * 0.625);
-  --hud-attach-border: color-mix(in oklab, var(--hairline-strong) 95%, transparent);
-  --hud-attach-fill: color-mix(in oklab, var(--surface-canvas) 52%, var(--surface-panel));
+  --hud-attach-fill: transparent;
+  --hud-attach-lamp: transparent;
   position: relative;
   isolation: isolate;
   display: inline-flex;
@@ -61,9 +204,9 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  min-width: 32px;
-  height: 32px;
-  padding: 0 7px;
+  min-width: 36px;
+  height: 100%;
+  padding: 0 9px;
   border: 0;
   border-radius: 0;
   background: none;
@@ -74,83 +217,71 @@
   font-variant-numeric: tabular-nums;
   line-height: 1;
   cursor: pointer;
-  transition:
-    color 120ms ease,
-    filter 120ms ease;
+  transition: color 120ms ease;
 }
 
 .hud-attach::before,
 .hud-attach::after {
   content: "";
   position: absolute;
-  border-radius: inherit;
   pointer-events: none;
   transition: background-color 120ms ease;
 }
 
 .hud-attach::before {
   inset: 0;
-  z-index: -2;
-  background-color: var(--hud-attach-border);
+  z-index: -1;
+  background-color: var(--hud-attach-fill);
   clip-path: polygon(
-    var(--hud-attach-cut) 0,
+    var(--hud-deck-inner-cut) 0,
     100% 0,
-    100% calc(100% - var(--hud-attach-cut)),
-    calc(100% - var(--hud-attach-cut)) 100%,
+    100% 100%,
     0 100%,
-    0 var(--hud-attach-cut)
+    0 var(--hud-deck-inner-cut)
   );
 }
 
 .hud-attach::after {
-  inset: 1px;
-  z-index: -1;
-  background-color: var(--hud-attach-fill);
-  clip-path: polygon(
-    max(0px, calc(var(--hud-attach-cut) - 0.5px)) 0,
-    100% 0,
-    100% calc(100% - max(0px, calc(var(--hud-attach-cut) - 0.5px))),
-    calc(100% - max(0px, calc(var(--hud-attach-cut) - 0.5px))) 100%,
-    0 100%,
-    0 max(0px, calc(var(--hud-attach-cut) - 0.5px))
-  );
+  right: 1px;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  background-color: var(--hud-attach-lamp);
 }
 
 .hud-attach:hover {
-  --hud-attach-border: color-mix(in oklab, var(--syn-cyan) 74%, transparent);
-  --hud-attach-fill: color-mix(in oklab, var(--syn-cyan) 11%, var(--surface-panel));
+  --hud-attach-fill: color-mix(in oklab, var(--syn-cyan) 12%, var(--surface-panel));
+  --hud-attach-lamp: color-mix(in oklab, var(--syn-cyan) 74%, transparent);
   color: var(--syn-cyan);
-  filter: drop-shadow(
-    0 0 calc(5px * var(--hud-glow-scale)) color-mix(in oklab, var(--syn-cyan) 32%, transparent)
-  );
 }
 
 .hud-attach:focus-visible {
+  z-index: 2;
   outline: 2px solid var(--ring-focus);
   outline-offset: 2px;
 }
 
 .hud-attach[data-attach-state="ready"] {
-  --hud-attach-border: color-mix(in oklab, var(--syn-cyan) 56%, transparent);
   --hud-attach-fill: color-mix(in oklab, var(--syn-cyan) 10%, var(--surface-panel));
+  --hud-attach-lamp: color-mix(in oklab, var(--syn-cyan) 66%, transparent);
   color: var(--syn-cyan);
 }
 
 .hud-attach[data-attach-state="uploading"] {
-  --hud-attach-border: color-mix(in oklab, var(--syn-cyan) 80%, transparent);
   --hud-attach-fill: color-mix(in oklab, var(--syn-cyan) 14%, var(--surface-panel));
+  --hud-attach-lamp: var(--syn-cyan);
   color: var(--syn-cyan);
 }
 
 .hud-attach[data-attach-state="drag"] {
-  --hud-attach-border: color-mix(in oklab, var(--accent-brand) 88%, transparent);
-  --hud-attach-fill: color-mix(in oklab, var(--accent-brand) 16%, var(--surface-panel));
+  --hud-attach-fill: color-mix(in oklab, var(--accent-brand) 18%, var(--surface-panel));
+  --hud-attach-lamp: var(--accent-brand);
   color: var(--ink-primary);
 }
 
 .hud-attach[data-attach-state="error"] {
-  --hud-attach-border: color-mix(in oklab, var(--status-needs-you) 80%, transparent);
-  --hud-attach-fill: color-mix(in oklab, var(--status-needs-you) 12%, var(--surface-panel));
+  --hud-attach-fill: color-mix(in oklab, var(--status-needs-you) 14%, var(--surface-panel));
+  --hud-attach-lamp: var(--status-needs-you);
   color: var(--status-needs-you);
 }
 
@@ -167,22 +298,27 @@
 }
 
 /*
- * Permissions clearance switch: chamfered two-layer hardware plate with mode-specific security
- * voice, vertical rail indicator, custom glyph, and unclipped :focus-visible outline.
+ * Segment 2: Security-coded permissions clearance switch integrated flush into the deck.
  */
+.hud-perm-wrap {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+}
+
 .hud-perm {
-  --hud-perm-cut: calc(var(--hud-chamfer) * 0.625);
   --hud-perm-c: var(--syn-cyan);
-  --hud-perm-border: color-mix(in oklab, var(--hud-perm-c) 38%, var(--hairline-strong));
-  --hud-perm-fill: color-mix(in oklab, var(--hud-perm-c) 7%, var(--surface-panel));
+  --hud-perm-fill: color-mix(in oklab, var(--hud-perm-c) 7%, transparent);
+  --hud-perm-top: transparent;
   position: relative;
   isolation: isolate;
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 9px 0 7px;
+  height: 100%;
+  padding: 0 10px 0 9px;
   border: 0;
   border-radius: 0;
   background: none;
@@ -191,9 +327,7 @@
   font-size: 12px;
   font-weight: 500;
   line-height: 16px;
-  transition:
-    color 120ms ease,
-    filter 120ms ease;
+  transition: color 120ms ease;
 }
 
 button.hud-perm {
@@ -204,40 +338,24 @@ button.hud-perm {
 .hud-perm::after {
   content: "";
   position: absolute;
-  border-radius: inherit;
   pointer-events: none;
   transition: background-color 120ms ease;
 }
 
 .hud-perm::before {
   inset: 0;
-  z-index: -2;
-  background-color: var(--hud-perm-border);
-  clip-path: polygon(
-    var(--hud-perm-cut) 0,
-    100% 0,
-    100% calc(100% - var(--hud-perm-cut)),
-    calc(100% - var(--hud-perm-cut)) 100%,
-    0 100%,
-    0 var(--hud-perm-cut)
-  );
+  z-index: -1;
+  background-color: var(--hud-perm-fill);
 }
 
 .hud-perm::after {
-  inset: 1px;
-  z-index: -1;
-  background-color: var(--hud-perm-fill);
-  clip-path: polygon(
-    max(0px, calc(var(--hud-perm-cut) - 0.5px)) 0,
-    100% 0,
-    100% calc(100% - max(0px, calc(var(--hud-perm-cut) - 0.5px))),
-    calc(100% - max(0px, calc(var(--hud-perm-cut) - 0.5px))) 100%,
-    0 100%,
-    0 max(0px, calc(var(--hud-perm-cut) - 0.5px))
-  );
+  inset: 0 0 auto 0;
+  height: 2px;
+  background-color: var(--hud-perm-top);
 }
 
 .hud-perm:focus-visible {
+  z-index: 2;
   outline: 2px solid var(--ring-focus);
   outline-offset: 2px;
 }
@@ -248,46 +366,40 @@ button.hud-perm {
 
 .hud-perm[data-security="scoped"] {
   --hud-perm-c: var(--accent-brand);
-  --hud-perm-border: color-mix(in oklab, var(--accent-brand) 52%, transparent);
-  --hud-perm-fill: color-mix(in oklab, var(--accent-brand) 10%, var(--surface-panel));
+  --hud-perm-fill: color-mix(in oklab, var(--accent-brand) 10%, transparent);
+  --hud-perm-top: color-mix(in oklab, var(--accent-brand) 62%, transparent);
 }
 
 .hud-perm[data-security="strict"] {
   --hud-perm-c: var(--status-success);
-  --hud-perm-border: color-mix(in oklab, var(--status-success) 52%, transparent);
-  --hud-perm-fill: color-mix(in oklab, var(--status-success) 9%, var(--surface-panel));
+  --hud-perm-fill: color-mix(in oklab, var(--status-success) 9%, transparent);
+  --hud-perm-top: color-mix(in oklab, var(--status-success) 62%, transparent);
 }
 
 .hud-perm[data-runtime-mode="full-access"],
 .hud-perm[data-security="elevated"] {
   --hud-perm-c: var(--status-needs-you);
-  --hud-perm-border: color-mix(in oklab, var(--status-needs-you) 68%, transparent);
-  --hud-perm-fill: color-mix(in oklab, var(--status-needs-you) 12%, var(--surface-panel));
+  --hud-perm-fill: color-mix(in oklab, var(--status-needs-you) 13%, var(--surface-panel));
+  --hud-perm-top: var(--status-needs-you);
   color: var(--status-needs-you);
-  filter: drop-shadow(
-    0 0 calc(6px * var(--hud-glow-scale))
-      color-mix(in oklab, var(--status-needs-you) 26%, transparent)
-  );
 }
 
 .hud-perm[data-permissions-compact="true"][data-security="balanced"] {
-  --hud-perm-border: color-mix(in oklab, var(--syn-cyan) 24%, var(--hairline-strong));
-  --hud-perm-fill: color-mix(in oklab, var(--surface-canvas) 52%, var(--surface-panel));
+  --hud-perm-fill: transparent;
+  --hud-perm-top: transparent;
   color: var(--ink-secondary);
 }
 
 button.hud-perm:hover,
 button.hud-perm[aria-expanded="true"] {
-  --hud-perm-border: color-mix(in oklab, var(--hud-perm-c) 82%, transparent);
   --hud-perm-fill: color-mix(in oklab, var(--hud-perm-c) 15%, var(--surface-elevated));
+  --hud-perm-top: var(--hud-perm-c);
   color: var(--ink-primary);
-  filter: drop-shadow(
-    0 0 calc(6px * var(--hud-glow-scale)) color-mix(in oklab, var(--hud-perm-c) 34%, transparent)
-  );
 }
 
 button.hud-perm[data-security="elevated"]:hover,
 button.hud-perm[data-security="elevated"][aria-expanded="true"] {
+  --hud-perm-fill: color-mix(in oklab, var(--status-needs-you) 19%, var(--surface-elevated));
   color: var(--status-needs-you);
 }
 
@@ -309,7 +421,7 @@ button.hud-perm[data-security="elevated"][aria-expanded="true"] {
 }
 
 .hud-perm[data-permissions-compact="true"][data-security="balanced"] .hud-perm-rail {
-  background-color: color-mix(in oklab, var(--syn-cyan) 56%, transparent);
+  background-color: color-mix(in oklab, var(--syn-cyan) 54%, transparent);
 }
 
 .hud-perm-glyph {
@@ -343,6 +455,208 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
 
 button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   transform: rotate(180deg);
+}
+
+/*
+ * Segment 3: Flexible model track spanning the center bay. Descendant hooks adapt ModelPicker
+ * cleanly to the continuous bar without editing ModelPicker.tsx.
+ */
+.hud-cmd-deck .hud-deck-model {
+  display: flex;
+  flex: 1 1 0;
+  align-items: stretch;
+  gap: 0;
+  min-width: 0;
+  max-width: none;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--surface-canvas) 22%, transparent),
+    color-mix(in oklab, var(--surface-panel) 18%, transparent) 55%,
+    color-mix(in oklab, var(--surface-canvas) 26%, transparent)
+  );
+}
+
+.hud-cmd-deck .hud-deck-model[data-interaction-mode="plan"] {
+  box-shadow: inset 0 2px 0 color-mix(in oklab, var(--status-working) 74%, transparent);
+}
+
+.hud-cmd-deck .hud-deck-model > div {
+  display: flex;
+  flex: 1 1 0;
+  align-items: stretch;
+  min-width: 0;
+  height: 100%;
+}
+
+.hud-cmd-deck .hud-deck-model[data-chip="mdl"] [data-model-trigger] {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  max-width: none;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 0;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.hud-cmd-deck .hud-deck-model [data-model-trigger]:hover {
+  background-color: color-mix(in oklab, var(--syn-cyan) 8%, var(--surface-panel));
+  color: var(--ink-primary);
+}
+
+.hud-cmd-deck .hud-deck-model [data-model-trigger][aria-expanded="true"] {
+  background-color: color-mix(in oklab, var(--accent-brand) 14%, var(--surface-elevated));
+  color: var(--ink-primary);
+}
+
+.hud-cmd-deck .hud-deck-model [data-model-trigger]:focus-visible {
+  z-index: 2;
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+}
+
+.hud-cmd-deck .hud-deck-model [data-model-trigger] > span.truncate {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: none;
+}
+
+.hud-cmd-deck .hud-deck-model [data-model-trigger] [data-model-effort] {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border: 1px solid color-mix(in oklab, var(--hairline-strong) 80%, transparent);
+  border-radius: 3px;
+  background-color: color-mix(in oklab, var(--surface-canvas) 54%, transparent);
+  color: var(--ink-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 14px;
+}
+
+.hud-cmd-deck .hud-deck-model [data-model-trigger] > svg:last-child {
+  margin-left: auto;
+  color: var(--ink-muted);
+  transition:
+    transform 120ms ease,
+    color 120ms ease;
+}
+
+.hud-cmd-deck .hud-deck-model [data-model-trigger]:hover > svg:last-child,
+.hud-cmd-deck .hud-deck-model [data-model-trigger][aria-expanded="true"] > svg:last-child {
+  color: var(--syn-cyan);
+}
+
+.hud-cmd-deck .hud-deck-model [data-model-trigger][aria-expanded="true"] > svg:last-child {
+  transform: rotate(180deg);
+}
+
+/* Active Plan mode readout docked inside the model bay (toggled via ModelPicker or /plan). */
+.hud-plan-beacon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border-left: 1px solid color-mix(in oklab, var(--status-working) 32%, transparent);
+  background-color: color-mix(in oklab, var(--status-working) 11%, transparent);
+  color: var(--status-working);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.hud-plan-beacon-dot {
+  width: 5px;
+  height: 5px;
+  flex-shrink: 0;
+  border-radius: 1px;
+  background-color: var(--status-working);
+  transform: rotate(45deg);
+  box-shadow: 0 0 calc(5px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--status-working) 75%, transparent);
+}
+
+/*
+ * Segment 4: Action CTA bay (Transmit, Stop, or Steer + Queue), docked flush into the right end
+ * of the continuous deck. Only ::before clips, preserving unclipped focus outlines.
+ */
+.hud-deck-action {
+  display: flex;
+  flex-shrink: 0;
+  align-items: stretch;
+  height: 100%;
+}
+
+.hud-cmd-deck :is(.hud-cta, .hud-cta-ghost, .hud-stop) {
+  height: 100%;
+  min-width: 38px;
+}
+
+.hud-cmd-deck :is(.hud-cta, .hud-cta-ghost, .hud-stop):focus-visible {
+  z-index: 2;
+}
+
+.hud-cmd-deck .hud-cta::before,
+.hud-cmd-deck .hud-stop::before {
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% calc(100% - var(--hud-deck-inner-cut)),
+    calc(100% - var(--hud-deck-inner-cut)) 100%,
+    0 100%
+  );
+}
+
+.hud-cmd-deck .hud-cta:not(:disabled)::before {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+.hud-cmd-deck .hud-cta:disabled::before {
+  background-color: color-mix(in oklab, var(--surface-elevated) 44%, var(--surface-panel));
+  background-image: none;
+  box-shadow: none;
+}
+
+.hud-cmd-deck .hud-cta-ghost {
+  padding: 0 10px;
+}
+
+.hud-cmd-deck .hud-cta-ghost::before {
+  clip-path: none;
+  background-color: color-mix(in oklab, var(--syn-cyan) 10%, var(--surface-panel));
+  box-shadow: inset 0 2px 0 color-mix(in oklab, var(--syn-cyan) 42%, transparent);
+}
+
+.hud-cmd-deck .hud-cta-ghost:hover:not(:disabled)::before {
+  background-color: color-mix(in oklab, var(--syn-cyan) 18%, var(--surface-panel));
+}
+
+.hud-cmd-deck .hud-cta-ghost:disabled::before {
+  background-color: color-mix(in oklab, var(--surface-elevated) 34%, var(--surface-panel));
+  box-shadow: none;
+}
+
+.hud-cmd-deck .hud-cta-ghost + .hud-cta {
+  margin-left: 1px;
 }
 
 /* Permissions clearance popover menu. */
@@ -610,17 +924,73 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   line-height: 1.35;
 }
 
-/* Stealth and Focus modes: flatten chamfers, glows, and hazard patterns to calm hardware lines. */
+/* Stealth and Focus modes: flatten chamfers, glows, and hazard stripes to calm unified lines. */
 [data-hud="stealth"] .hud-composer-bar,
 [data-chat-focus] .hud-composer-bar {
   border-top: 1px solid var(--hairline-subtle);
   background: transparent;
 }
 
-[data-hud="stealth"] :is(.hud-attach, .hud-perm),
-[data-chat-focus] :is(.hud-attach, .hud-perm) {
+[data-hud="stealth"] .hud-cmd-deck,
+[data-chat-focus] .hud-cmd-deck {
   border-radius: var(--radius-control);
-  filter: none;
+}
+
+[data-hud="stealth"] .hud-cmd-deck::before,
+[data-chat-focus] .hud-cmd-deck::before {
+  background: var(--hairline-strong);
+  clip-path: none;
+}
+
+[data-hud="stealth"] .hud-cmd-deck[data-security="elevated"]::before,
+[data-chat-focus] .hud-cmd-deck[data-security="elevated"]::before {
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--status-needs-you) 58%, var(--hairline-strong)) 0%,
+    var(--hairline-strong) 42%
+  );
+}
+
+[data-hud="stealth"] .hud-cmd-deck::after,
+[data-chat-focus] .hud-cmd-deck::after {
+  border-radius: calc(var(--radius-control) - 1px);
+  background: var(--surface-panel);
+  clip-path: none;
+}
+
+[data-hud="stealth"] .hud-deck-seg + .hud-deck-seg::before,
+[data-chat-focus] .hud-deck-seg + .hud-deck-seg::before {
+  background: var(--hairline-subtle);
+}
+
+[data-hud="stealth"] .hud-attach::before,
+[data-chat-focus] .hud-attach::before {
+  border-radius: calc(var(--radius-control) - 1px) 0 0 calc(var(--radius-control) - 1px);
+  clip-path: none;
+}
+
+[data-hud="stealth"] .hud-cmd-deck .hud-cta::before,
+[data-chat-focus] .hud-cmd-deck .hud-cta::before,
+[data-hud="stealth"] .hud-cmd-deck .hud-stop::before,
+[data-chat-focus] .hud-cmd-deck .hud-stop::before {
+  border-radius: 0 calc(var(--radius-control) - 1px) calc(var(--radius-control) - 1px) 0;
+  clip-path: none;
+}
+
+[data-hud="stealth"] .hud-cmd-deck .hud-stop::before,
+[data-chat-focus] .hud-cmd-deck .hud-stop::before {
+  background-image: none;
+}
+
+[data-hud="stealth"] .hud-cmd-deck .hud-cta-ghost::before,
+[data-chat-focus] .hud-cmd-deck .hud-cta-ghost::before {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+[data-hud="stealth"] .hud-cmd-deck .hud-deck-model,
+[data-chat-focus] .hud-cmd-deck .hud-deck-model {
+  background: transparent;
 }
 
 [data-hud="stealth"] .hud-perm[data-security="elevated"] .hud-perm-rail,
@@ -629,6 +999,11 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
 [data-chat-focus] .hud-perm-option[data-security="elevated"]::before {
   background-image: none;
   background-color: var(--status-needs-you);
+}
+
+[data-hud="stealth"] .hud-plan-beacon-dot,
+[data-chat-focus] .hud-plan-beacon-dot {
+  box-shadow: none;
 }
 
 [data-hud="stealth"] .hud-perm-menu,
@@ -644,19 +1019,104 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   background: color-mix(in oklab, var(--status-needs-you) 9%, var(--surface-panel));
 }
 
-/* Keep the menu inside its conversation when the selected mode or worktree takes extra space. */
+/*
+ * Adaptive multi-pane geometry (440-820px desktop composer widths, including longer sr-Cyrl copy).
+ * Keep Transmit and Stop labels down to 500px so 535px panes retain full CTA identity.
+ */
+@container composer (width >= 500px) {
+  .hud-cmd-deck .hud-cta-label,
+  .hud-cmd-deck .hud-stop-label {
+    display: inline;
+  }
+
+  .hud-cmd-deck .hud-cta .hud-cta-icon {
+    display: none;
+  }
+
+  .hud-cmd-deck .hud-cta {
+    padding: 0 13px;
+  }
+
+  .hud-cmd-deck .hud-stop {
+    padding: 0 11px;
+  }
+}
+
 @container composer (width < 575px) {
-  .hud-composer-bar .hud-chip[data-chip="mode"] > :has(> .hud-perm) {
+  .hud-cmd-deck .hud-deck-perm,
+  .hud-cmd-deck .hud-perm-wrap {
     position: static;
   }
-  .hud-composer-bar .hud-perm-menu[data-align] {
-    left: 8px;
+
+  .hud-cmd-deck .hud-perm-menu[data-align] {
+    left: 0;
     right: auto;
-    max-width: calc(100% - 16px);
+    max-width: 100%;
+  }
+}
+
+@container composer (width < 520px) {
+  .hud-attach {
+    min-width: 34px;
+    padding: 0 7px;
+  }
+
+  .hud-perm {
+    gap: 5px;
+    padding: 0 8px 0 7px;
+    font-size: 11.5px;
+  }
+
+  .hud-perm-label {
+    font-size: 11.5px;
+  }
+
+  .hud-cmd-deck .hud-deck-model[data-chip="mdl"] [data-model-trigger] {
+    gap: 6px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+
+  .hud-plan-beacon {
+    padding: 0 7px;
+    font-size: 10px;
+  }
+
+  .hud-cmd-deck .hud-cta-ghost {
+    padding: 0 8px;
+    letter-spacing: 0.08em;
+  }
+
+  .hud-cmd-deck .hud-cta-ghost > span {
+    max-width: 108px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .hud-cmd-deck[data-has-split-cta="true"] .hud-deck-model [data-model-effort] {
+    display: none;
+  }
+}
+
+@container composer (width < 500px) {
+  .hud-cmd-deck .hud-cta-label,
+  .hud-cmd-deck .hud-stop-label {
+    display: none;
+  }
+
+  .hud-cmd-deck .hud-cta .hud-cta-icon {
+    display: inline-block;
+  }
+
+  .hud-cmd-deck .hud-cta[data-hud-cta="transmit"],
+  .hud-cmd-deck .hud-stop {
+    padding: 0 10px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .hud-ultrathink-chip,
   .hud-attach,
   .hud-attach::before,
   .hud-attach::after,
@@ -664,7 +1124,9 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   .hud-perm::before,
   .hud-perm::after,
   .hud-perm-chevron,
-  .hud-perm-option {
+  .hud-perm-option,
+  .hud-cmd-deck .hud-deck-model [data-model-trigger],
+  .hud-cmd-deck .hud-deck-model [data-model-trigger] > svg:last-child {
     transition-duration: 0s;
   }
 }
@@ -675,15 +1137,15 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
     background: Canvas;
   }
 
-  .hud-attach,
-  .hud-perm {
+  .hud-cmd-deck {
     border: 1px solid ButtonBorder;
     border-radius: var(--radius-control);
     background: ButtonFace;
-    color: ButtonText;
-    filter: none;
+    padding: 0;
   }
 
+  .hud-cmd-deck::before,
+  .hud-cmd-deck::after,
   .hud-attach::before,
   .hud-attach::after,
   .hud-perm::before,
@@ -691,17 +1153,56 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
     display: none;
   }
 
+  .hud-deck-seg + .hud-deck-seg::before {
+    background: ButtonBorder;
+  }
+
+  .hud-attach,
+  .hud-perm,
+  .hud-cmd-deck .hud-deck-model[data-chip="mdl"] [data-model-trigger] {
+    background: ButtonFace;
+    color: ButtonText;
+  }
+
   .hud-attach:hover,
   button.hud-perm:hover,
-  button.hud-perm[aria-expanded="true"] {
-    border-color: Highlight;
+  button.hud-perm[aria-expanded="true"],
+  .hud-cmd-deck .hud-deck-model [data-model-trigger]:hover,
+  .hud-cmd-deck .hud-deck-model [data-model-trigger][aria-expanded="true"] {
     color: Highlight;
   }
 
   .hud-perm-rail,
-  .hud-perm-option::before {
+  .hud-perm-option::before,
+  .hud-plan-beacon-dot {
     background-image: none;
     background-color: currentColor;
+    box-shadow: none;
+  }
+
+  .hud-plan-beacon {
+    border-left: 1px solid Highlight;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .hud-cmd-deck :is(.hud-cta, .hud-cta-ghost, .hud-stop)::before {
+    display: none;
+  }
+
+  .hud-cmd-deck :is(.hud-cta, .hud-cta-ghost, .hud-stop) {
+    border-left: 1px solid ButtonBorder;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+
+  .hud-cmd-deck :is(.hud-cta, .hud-cta-ghost, .hud-stop):not(:disabled) {
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .hud-cmd-deck :is(.hud-cta, .hud-cta-ghost, .hud-stop):disabled {
+    color: GrayText;
   }
 
   .hud-perm-menu {
