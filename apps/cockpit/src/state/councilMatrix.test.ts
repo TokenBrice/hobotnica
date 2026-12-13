@@ -5,7 +5,6 @@ import {
   buildCouncilMatrix,
   buildPickedSynthesisDigest,
   buildRemediationWaveDirective,
-  inferCouncilSeverity,
   selectDefaultCouncilRow,
   selectDefaultSynthesisPicks,
   type CouncilMatrixInput,
@@ -282,12 +281,34 @@ describe("buildCouncilMatrix", () => {
   });
 });
 
-describe("inferCouncilSeverity", () => {
+describe("severity inference through buildCouncilMatrix", () => {
   it("honours leading tags and negated issue phrases", () => {
-    expect(inferCouncilSeverity("Minor: this could become a risk later")).toBe("minor");
-    expect(inferCouncilSeverity("No blockers found here.")).toBe("pass");
-    expect(inferCouncilSeverity("No blockers, but a race condition in refresh.")).toBe("risk");
-    expect(inferCouncilSeverity("Consider extracting a helper.")).toBe("note");
+    const seat = makeAgent({ key: "seat-1", title: "Reviewer", providerDriver: "claudeAgent" });
+    const matrix = buildCouncilMatrix([
+      {
+        agent: seat,
+        structuredResult: null,
+        reportMarkdown: [
+          "## Minor case",
+          "Minor: this could become a risk later",
+          "",
+          "## Clean case",
+          "No blockers found here.",
+          "",
+          "## Race case",
+          "No blockers, but a race condition in refresh.",
+          "",
+          "## Note case",
+          "Consider extracting a helper.",
+        ].join("\n"),
+      },
+    ]);
+    const severityOf = (label: string) =>
+      matrix.rows.find((row) => row.topicLabel === label)?.cellsBySeatKey["seat-1"]?.severity;
+    expect(severityOf("Minor case")).toBe("minor");
+    expect(severityOf("Clean case")).toBe("pass");
+    expect(severityOf("Race case")).toBe("risk");
+    expect(severityOf("Note case")).toBe("note");
   });
 });
 

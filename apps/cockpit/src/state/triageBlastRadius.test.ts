@@ -8,7 +8,6 @@ import {
   countTriageCategories,
   deriveTriageBlastRadius,
   matchesTriageCategory,
-  SECRET_SECURITY_SEALS,
 } from "./triageBlastRadius.ts";
 
 type PendingKind = NonNullable<WireOrchestrationV2ThreadShell["pendingOperatorActions"]>[number];
@@ -93,7 +92,6 @@ describe("deriveTriageBlastRadius", () => {
       "REDACTED FROM LOGS & EVENTS",
       "THREAD-BOUND HMAC",
     ]);
-    expect(summary.securitySeals).toBe(SECRET_SECURITY_SEALS);
   });
 
   it("labels questions and paused seats with their own policies", () => {

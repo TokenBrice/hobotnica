@@ -20,10 +20,15 @@ const LimitedThreadStrip = retryableLazy(() =>
   import("./LimitedThreadStrip.tsx").then((mod) => ({ default: mod.LimitedThreadStrip })),
 );
 
+const SynapticPlanStrip = retryableLazy(() =>
+  import("./synaptic/SynapticPlanStrip.tsx").then((mod) => ({ default: mod.SynapticPlanStrip })),
+);
+
 interface StreamColumnProps extends TimelineProps {
   readonly errorBanner: ReactNode;
   readonly hasNeedsYou: boolean;
   readonly fleetVisible: boolean;
+  readonly showSynapticPlanStrip?: boolean | undefined;
   readonly pendingComposerFocusRef: RefObject<string | null>;
   readonly header: Omit<StreamHeaderProps, "fleetVisible">;
   readonly composer: Omit<ComposerProps, "draftKey" | "threadId">;
@@ -34,6 +39,7 @@ export function StreamColumn({
   errorBanner,
   hasNeedsYou,
   fleetVisible,
+  showSynapticPlanStrip = false,
   pendingComposerFocusRef,
   header,
   composer,
@@ -101,10 +107,18 @@ export function StreamColumn({
           </Suspense>
         </PanelErrorBoundary>
       ) : null}
+      {showSynapticPlanStrip ? (
+        <PanelErrorBoundary panelName="Mission Plan" inline={true}>
+          <Suspense fallback={null}>
+            <SynapticPlanStrip threadId={threadId} />
+          </Suspense>
+        </PanelErrorBoundary>
+      ) : null}
       <Timeline
         key={`timeline:${threadId}`}
         threadId={threadId}
         fleetVisible={fleetVisible}
+        hideRunControlBar={showSynapticPlanStrip}
         {...timeline}
       />
       {hasNeedsYou ? (

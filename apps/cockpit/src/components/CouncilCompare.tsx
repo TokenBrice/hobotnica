@@ -1,4 +1,5 @@
 import type {
+  WireDelegatedStructuredResult,
   WireOrchestrationV2SubagentSummary,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -16,7 +17,8 @@ import {
   Pin,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
 
 import {
@@ -60,8 +62,15 @@ import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 
+const CouncilVerdictMatrix = retryableLazy(() =>
+  import("./synaptic/CouncilVerdictMatrix.tsx").then((mod) => ({
+    default: mod.CouncilVerdictMatrix,
+  })),
+);
+
 export interface CouncilCompareProps {
   readonly threadId: string;
+  readonly defaultViewMode?: "matrix" | "columns" | undefined;
   readonly showNavToggle?: boolean | undefined;
   readonly isSidebarCollapsed?: boolean | undefined;
   readonly onOpenNav?: (() => void) | undefined;
@@ -98,6 +107,7 @@ interface ResolvedCouncilSeat extends CouncilDigestSeat {
   readonly status: AgentStatusDescription;
   readonly hasFullReport: boolean;
   readonly headings: ReadonlyArray<MarkdownHeadingAnchor>;
+  readonly structuredResult: WireDelegatedStructuredResult | null;
 }
 
 interface SyncSectionPill {
@@ -330,12 +340,20 @@ function buildSectionSyncPills(
 
 export function CouncilCompare({
   threadId,
+  defaultViewMode = "columns",
   showNavToggle,
   isSidebarCollapsed = false,
   onOpenNav,
   onInsertIntoComposer,
   onOpenImage,
 }: CouncilCompareProps) {
+  const [viewMode, setViewMode] = useState<"matrix" | "columns">(defaultViewMode);
+  const threadTitle = useCockpitStore(
+    (state) =>
+      state.activeThread.projection?.thread.title ??
+      state.shell.threadsById[threadId]?.title ??
+      null,
+  );
   const connectionState = useCockpitStore((state) => state.connectionState);
   const subagentTelemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>> =
     useCockpitStore((state) => state.subagentTelemetryByKey);
@@ -366,7 +384,16 @@ export function CouncilCompare({
     readonly notice: string | null;
   }>({ openKeys: [], notice: null });
   const [hydratedReports, setHydratedReports] = useState<
-    Readonly<Record<string, { text: string | null; review: CouncilDigestSeat["review"] }>>
+    Readonly<
+      Record<
+        string,
+        {
+          text: string | null;
+          review: CouncilDigestSeat["review"];
+          structuredResult: WireDelegatedStructuredResult | null;
+        }
+      >
+    >
   >({});
   const [activeSyncHeadingKey, setActiveSyncHeadingKey] = useState<string | null>(null);
   const [focusedHeadingBySeat, setFocusedHeadingBySeat] = useState<
@@ -445,6 +472,7 @@ export function CouncilCompare({
             (fullReport !== null && fullReport.trim() !== review?.summary),
           verdict: review?.verdict ?? parseCouncilVerdict(markdown),
           headings: extractMarkdownHeadings(markdown),
+          structuredResult: hydrated?.structuredResult ?? null,
         };
       }),
     [candidateEntries, hydratedReports, shell.threadsById],
@@ -612,7 +640,14 @@ export function CouncilCompare({
           } else {
             emptyHydrationIdsRef.current.set(itemId, false);
           }
-          setHydratedReports((prev) => ({ ...prev, [itemId]: { text: resultText, review } }));
+          setHydratedReports((prev) => ({
+            ...prev,
+            [itemId]: {
+              text: resultText,
+              review,
+              structuredResult: res.structuredResult ?? null,
+            },
+          }));
         },
         () => {
           if (isCurrent()) failedHydrationIdsRef.current.add(itemId);
@@ -743,21 +778,46 @@ export function CouncilCompare({
     copy(digest);
   };
 
+  const handleInsertCustomDigest = useCallback(
+    (markdown: string) => {
+      if (markdown.trim().length > 0) {
+        if (onInsertIntoComposer) {
+          onInsertIntoComposer(markdown);
+        } else {
+          updateThreadDraft(threadId, (current) => ({
+            ...current,
+            text:
+              current.text.trim().length > 0
+                ? `${current.text.trimEnd()}\n\n${markdown}`
+                : markdown,
+            updatedAtMs: Date.now(),
+          }));
+        }
+      }
+      setCompareOpen(false);
+    },
+    [onInsertIntoComposer, setCompareOpen, threadId, updateThreadDraft],
+  );
+
   const handleInsertDigest = () => {
     const digest = buildCouncilCompareDigest(seats, unresolvedSeatKeys);
     if (digest) {
-      if (onInsertIntoComposer) {
-        onInsertIntoComposer(digest);
-      } else {
-        updateThreadDraft(threadId, (current) => ({
-          ...current,
-          text: current.text.trim().length > 0 ? `${current.text.trimEnd()}\n\n${digest}` : digest,
-          updatedAtMs: Date.now(),
-        }));
-      }
+      handleInsertCustomDigest(digest);
+      return;
     }
     setCompareOpen(false);
   };
+
+  const matrixSeats = useMemo(
+    () =>
+      seats.map((seat) => ({
+        agent: seat.entry,
+        reportMarkdown: seat.markdown,
+        structuredResult: seat.structuredResult,
+        isLoading: seat.status.isActive && seat.markdown.trim().length === 0,
+      })),
+    [seats],
+  );
 
   const shouldShowNavToggle = showNavToggle ?? (onOpenNav !== undefined || isHalfTileViewport);
   const handleOpenNav = onOpenNav ?? (() => setNavOverlayOpen(true));
@@ -807,6 +867,36 @@ export function CouncilCompare({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            <div
+              role="group"
+              aria-label="Council view mode"
+              className="mr-1 inline-flex items-center rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={viewMode === "matrix"}
+                onClick={() => setViewMode("matrix")}
+                className={`h-6 cursor-pointer rounded-[var(--radius-chip)] px-2 font-mono text-2xs font-medium ${
+                  viewMode === "matrix"
+                    ? "bg-[var(--syn-cyan-surface)] text-[var(--syn-cyan)]"
+                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                Matrix
+              </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === "columns"}
+                onClick={() => setViewMode("columns")}
+                className={`h-6 cursor-pointer rounded-[var(--radius-chip)] px-2 font-mono text-2xs font-medium ${
+                  viewMode === "columns"
+                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                Raw Columns
+              </button>
+            </div>
             <button
               type="button"
               disabled={roundSeatCount === 0}
@@ -1047,7 +1137,28 @@ export function CouncilCompare({
         </div>
       </header>
 
-      {openSeats.length === 0 ? (
+      {viewMode === "matrix" && seats.length > 0 ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <PanelErrorBoundary panelName="Council Verdict Matrix" inline={true}>
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center p-6 text-xs text-[var(--ink-muted)]">
+                  Loading Verdict Matrix...
+                </div>
+              }
+            >
+              <CouncilVerdictMatrix
+                threadId={threadId}
+                threadTitle={threadTitle}
+                seats={matrixSeats}
+                onInspectSeat={handleInspectSeat}
+                onInsertDigest={handleInsertCustomDigest}
+                onSwitchToRawColumns={() => setViewMode("columns")}
+              />
+            </Suspense>
+          </PanelErrorBoundary>
+        </div>
+      ) : openSeats.length === 0 ? (
         <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ink-muted)]">
           No seats available to compare on this thread yet.
         </div>

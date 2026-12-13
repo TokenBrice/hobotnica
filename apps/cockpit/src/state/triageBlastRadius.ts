@@ -23,7 +23,7 @@ export interface TriageBlastRadiusSummary {
   readonly provenancePath: ReadonlyArray<string>;
 }
 
-export const SECRET_SECURITY_SEALS: ReadonlyArray<string> = [
+const SECRET_SECURITY_SEALS: ReadonlyArray<string> = [
   "DELIVERY: 0600 TMPFS FILE",
   "REDACTED FROM LOGS & EVENTS",
   "THREAD-BOUND HMAC",

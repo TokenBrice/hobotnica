@@ -18,6 +18,8 @@ import {
 
 import { AppStatusBanner } from "./components/AppStatusBanner.tsx";
 import { AuthGate } from "./components/AuthGate.tsx";
+import { SynapticDock } from "./components/synaptic/SynapticDock.tsx";
+import { SynapticTopbar } from "./components/synaptic/SynapticTopbar.tsx";
 import {
   PanelErrorBoundary,
   PanelErrorReloadContext,
@@ -97,6 +99,26 @@ const loadAttentionInbox = () => import("./components/AttentionInboxModal.tsx");
 const AttentionInboxModal = retryableLazy(() =>
   loadAttentionInbox().then((mod) => ({ default: mod.AttentionInboxModal })),
 );
+const ConstellationView = retryableLazy(() =>
+  import("./components/synaptic/ConstellationView.tsx").then((mod) => ({
+    default: mod.ConstellationView,
+  })),
+);
+const SynapseExecutionStage = retryableLazy(() =>
+  import("./components/synaptic/SynapseExecutionStage.tsx").then((mod) => ({
+    default: mod.SynapseExecutionStage,
+  })),
+);
+const AttentionTriageView = retryableLazy(() =>
+  import("./components/synaptic/AttentionTriageView.tsx").then((mod) => ({
+    default: mod.AttentionTriageView,
+  })),
+);
+const NeuralGridView = retryableLazy(() =>
+  import("./components/synaptic/NeuralGridView.tsx").then((mod) => ({
+    default: mod.NeuralGridView,
+  })),
+);
 import {
   BoardFeedbackRoutingContext,
   beginDraftSubmission,
@@ -104,7 +126,11 @@ import {
   hasBlockingDraftUploads,
   type BoardFeedbackRouting,
 } from "./state/boardFeedbackRouting.ts";
-import { useCockpitStore, type InspectedChildTarget } from "./state/cockpitStore.ts";
+import {
+  useCockpitStore,
+  type InspectedChildTarget,
+  type SynapticLens,
+} from "./state/cockpitStore.ts";
 import {
   closeContextMenu,
   getContextMenuState,
@@ -142,13 +168,6 @@ const FLEET_RAIL_FALLBACK = (
   <div
     aria-hidden="true"
     className="h-full border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)]"
-  />
-);
-
-const INSPECTOR_RAIL_FALLBACK = (
-  <div
-    aria-hidden="true"
-    className="h-full border-l border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]"
   />
 );
 
@@ -217,6 +236,11 @@ function CockpitWorkspace() {
     state.activeThreadId === null ? undefined : state.fleetOpenByThreadId[state.activeThreadId],
   );
   const compareOpen = useCockpitStore((state) => state.compareOpen);
+  const activeLens = useCockpitStore((state) => state.activeLens);
+  const setActiveLens = useCockpitStore((state) => state.setActiveLens);
+  const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
+  const toggleSidebarCollapsed = useCockpitStore((state) => state.toggleSidebarCollapsed);
+  const shellThreadsById = useCockpitStore((state) => state.shell.threadsById);
   const halfTileMode = useCockpitStore((state) => state.halfTileMode);
   const navOverlayOpen = useCockpitStore((state) => state.navOverlayOpen);
   const streamWidth = useCockpitStore((state) => state.uiPrefs.streamWidth);
@@ -497,6 +521,21 @@ function CockpitWorkspace() {
         return true;
       }
 
+      if (shortcut.altKey && shortcut.shiftKey && !shortcut.ctrlKey && !shortcut.metaKey) {
+        const lensByCode: Readonly<Record<string, SynapticLens>> = {
+          Digit1: "constellation",
+          Digit2: "synapse",
+          Digit3: "council",
+          Digit4: "triage",
+          Digit5: "grid",
+        };
+        const targetLens = shortcut.code ? lensByCode[shortcut.code] : undefined;
+        if (targetLens) {
+          currentState.setActiveLens(targetLens);
+          return true;
+        }
+      }
+
       if (shortcut.altKey && !shortcut.ctrlKey && !shortcut.metaKey && !shortcut.shiftKey) {
         const viewportWidthNow = readViewportWidth();
         const isHalfTileNow = viewportWidthNow <= HALF_TILE_BREAKPOINT_PX;
@@ -746,6 +785,10 @@ function CockpitWorkspace() {
       if (isEditableElement(target)) return false;
       if (currentState.compareOpen) {
         currentState.setCompareOpen(false);
+        return true;
+      }
+      if (currentState.activeLens !== "synapse") {
+        currentState.setActiveLens("synapse");
         return true;
       }
       if (currentState.inspectedChild.target !== null) {
@@ -1026,6 +1069,24 @@ function CockpitWorkspace() {
     }).catch((error) => reportCommandFailure("settle thread", error));
   }, [activeThreadId, dispatchCommand]);
 
+  const handleToggleNavFromDock = useCallback(() => {
+    const state = useCockpitStore.getState();
+    if (state.activeLens !== "synapse") {
+      state.setActiveLens("synapse");
+      if (readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX) {
+        if (state.uiPrefs.sidebarCollapsed) setSidebarCollapsed(false);
+      } else {
+        setNavOverlayOpen(true);
+      }
+      return;
+    }
+    if (readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX) {
+      toggleSidebarCollapsed();
+    } else {
+      setNavOverlayOpen(!state.navOverlayOpen);
+    }
+  }, [setNavOverlayOpen, setSidebarCollapsed, toggleSidebarCollapsed]);
+
   const handleCloseNav = useCallback(() => setNavOverlayOpen(false), [setNavOverlayOpen]);
 
   const handleWorkspaceContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -1091,207 +1152,354 @@ function CockpitWorkspace() {
     </>
   );
 
+  const showInlineSynapseStage = Boolean(
+    activeLens === "synapse" &&
+    activeThreadId !== null &&
+    !layout.rightPanelAsOverlay &&
+    (layout.showFleet || layout.showInspector),
+  );
+  const synapseGridColumns = showInlineSynapseStage
+    ? layout.showNavInline
+      ? "minmax(236px, 268px) minmax(440px, 1fr) minmax(420px, min(680px, 48vw))"
+      : "minmax(440px, 46fr) minmax(420px, 54fr)"
+    : layout.gridTemplateColumns;
+  const councilCandidateThreads = useMemo(
+    () =>
+      Object.values(shellThreadsById).filter(
+        (candidate) =>
+          candidate.lineage.relationshipToParent !== "subagent" &&
+          (candidate.activeSubagentCount ?? 0) >= 2,
+      ),
+    [shellThreadsById],
+  );
+  const isFullLensActive =
+    activeLens === "constellation" ||
+    activeLens === "triage" ||
+    activeLens === "grid" ||
+    (activeLens === "council" && activeThreadId === null);
+
   return (
     <BoardFeedbackRoutingContext.Provider value={boardRouting}>
       <div
-        data-spatial-preset={layout.preset}
-        data-half-tile={layout.isHalfTile ? "true" : "false"}
+        data-synaptic-lens={activeLens}
         inert={isWorkspaceInert}
         aria-hidden={isWorkspaceInert || undefined}
         onContextMenu={handleWorkspaceContextMenu}
-        style={{ gridTemplateColumns: layout.gridTemplateColumns }}
-        className="relative grid h-full overflow-hidden bg-[var(--surface-canvas)] text-[var(--ink-primary)]"
+        className="relative flex h-full w-full overflow-hidden bg-[var(--surface-canvas)] text-[var(--ink-primary)]"
       >
-        {layout.showNavInline ? (
-          <PanelErrorBoundary panelName="Navigation" placement="left-rail">
-            <Suspense fallback={NAV_RAIL_FALLBACK}>
-              <NavRail searchInputRef={navSearchRef} onStartDraft={handleStartDraft} />
-            </Suspense>
-          </PanelErrorBoundary>
-        ) : null}
+        <SynapticDock
+          onStartDraft={() => handleStartDraft()}
+          onToggleNav={handleToggleNavFromDock}
+          navOpen={activeLens === "synapse" && (layout.showNavInline || layout.showNavOverlay)}
+        />
 
-        {layout.showCompare && activeThreadId ? (
-          <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
-            {topBanners}
-            <PanelErrorBoundary
-              panelName="Council Compare"
-              placement="main"
-              onDismiss={() => setCompareOpen(false)}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <SynapticTopbar />
+
+          {isFullLensActive ? (
+            <div
+              data-spatial-preset={activeLens}
+              data-half-tile={layout.isHalfTile ? "true" : "false"}
+              inert={isWorkspaceInert}
+              aria-hidden={isWorkspaceInert || undefined}
+              className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-canvas)]"
             >
-              <Suspense fallback={null}>
-                <CouncilCompare
-                  threadId={activeThreadId}
-                  showNavToggle={!layout.showNavInline}
-                  isSidebarCollapsed={isDesktopSidebarCollapsed}
-                  onOpenNav={handleOpenNav}
-                  onInsertIntoComposer={handleInsertCompareDigest}
-                  onOpenImage={handleOpenImage}
-                  onForwardedShortcut={handleForwardedShortcut}
-                />
-              </Suspense>
-            </PanelErrorBoundary>
-          </main>
-        ) : null}
-
-        {layout.showStream ? (
-          <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
-            {activeThreadId !== null && thread !== null && !unavailable && !reconnectingThread ? (
-              <PanelErrorBoundary panelName="Stream" placement="main" resetKey={activeThreadId}>
-                <Suspense
-                  fallback={
-                    <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--surface-canvas)]" />
-                  }
-                >
-                  <StreamColumn
-                    threadId={activeThreadId}
-                    errorBanner={topBanners}
-                    hasNeedsYou={hasNeedsYou || attentionFocusPending}
-                    fleetVisible={layout.showFleet}
-                    pendingComposerFocusRef={pendingComposerFocusRef}
-                    header={{
-                      isHalfTile: layout.isHalfTile,
-                      inspectorVisible: layout.showInspector,
-                      showNavToggle: !layout.showNavInline,
-                      isSidebarCollapsed: isDesktopSidebarCollapsed,
-                      onOpenNav: handleOpenNav,
-                    }}
-                    rightColumnVisible={layout.showRightColumn}
-                    onOpenImage={handleOpenImage}
-                    onForwardedShortcut={handleForwardedShortcut}
-                    composer={{
-                      providers,
-                      modelSelection: thread.modelSelection,
-                      interactionMode: thread.interactionMode,
-                      runtimeMode: thread.runtimeMode,
-                      cwd,
-                      hasActiveRun: activeRunId !== null,
-                      textareaRef: composerTextareaRef,
-                      modelPickerOpenNonce,
-                      onChangeModelSelection: handleModelSelectionChange,
-                      onChangeInteractionMode: handleInteractionModeChange,
-                      onChangeRuntimeMode: handleRuntimeModeChange,
-                      onSubmitMessage: handleActiveThreadSubmit,
-                      onStopActiveRun: handleStopActiveRun,
-                      onForkThread: handleForkThread,
-                      onSettleThread: handleSettleThread,
-                    }}
-                  />
-                </Suspense>
-              </PanelErrorBoundary>
-            ) : activeThreadId !== null ? (
-              <>
-                {topBanners}
-                {!layout.showNavInline ? (
-                  <header className="flex h-[var(--topbar-height)] shrink-0 items-center px-3.5">
-                    <button
-                      type="button"
-                      onClick={handleOpenNav}
-                      aria-label="Open navigation"
-                      className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                    >
-                      {isDesktopSidebarCollapsed ? (
-                        <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-                      ) : (
-                        <PanelLeft className="h-4 w-4" aria-hidden="true" />
-                      )}
-                    </button>
-                  </header>
-                ) : null}
-                <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto scrollbar-gutter-both p-4">
-                  {unavailable || reconnectingThread ? (
-                    <section className="w-full max-w-lg space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-4">
-                      <div role={unavailable ? "alert" : "status"} className="space-y-1">
-                        <h1 className="text-sm font-semibold">
-                          {unavailable ? "Thread unavailable" : "Reconnecting..."}
-                        </h1>
-                        {unavailable ? (
-                          <p className="text-xs break-words text-[var(--ink-secondary)]">
-                            {threadError}
-                          </p>
-                        ) : null}
+              {topBanners}
+              {activeLens === "constellation" ? (
+                <PanelErrorBoundary panelName="Constellation" placement="main">
+                  <Suspense
+                    fallback={
+                      <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
+                        Loading Constellation...
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => selectThread(activeThreadId)}
-                          className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium hover:border-[var(--ink-secondary)]"
-                        >
-                          Retry
-                        </button>
-                        {unavailable ? (
+                    }
+                  >
+                    <ConstellationView onStartDraft={handleStartDraft} />
+                  </Suspense>
+                </PanelErrorBoundary>
+              ) : activeLens === "triage" ? (
+                <PanelErrorBoundary panelName="Attention Triage" placement="main">
+                  <Suspense
+                    fallback={
+                      <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
+                        Loading Attention Triage...
+                      </div>
+                    }
+                  >
+                    <AttentionTriageView onOpenThread={(targetId) => selectThread(targetId)} />
+                  </Suspense>
+                </PanelErrorBoundary>
+              ) : activeLens === "grid" ? (
+                <PanelErrorBoundary panelName="Neural Grid" placement="main">
+                  <Suspense
+                    fallback={
+                      <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
+                        Loading Neural Grid...
+                      </div>
+                    }
+                  >
+                    <NeuralGridView onOpenSettingsTab={(tab) => openSettingsModal(tab)} />
+                  </Suspense>
+                </PanelErrorBoundary>
+              ) : (
+                <main className="syn-topo-canvas flex min-h-0 flex-1 items-center justify-center p-6">
+                  <section className="syn-surface-rim w-full max-w-lg space-y-4 rounded-[var(--radius-shell)] p-6">
+                    <div className="space-y-1">
+                      <p className="font-mono text-2xs tracking-wider text-[var(--syn-cyan)] uppercase">
+                        Council Verdict Matrix
+                      </p>
+                      <h1 className="text-base font-semibold text-[var(--ink-primary)]">
+                        Select a multi-seat mission to compare
+                      </h1>
+                      <p className="text-xs text-[var(--ink-secondary)]">
+                        Open any thread with two or more parallel subagent seats to compare
+                        verdicts, inspect divergences, and synthesize a remediation wave.
+                      </p>
+                    </div>
+                    {councilCandidateThreads.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {councilCandidateThreads.map((candidate) => (
+                          <button
+                            key={candidate.id}
+                            type="button"
+                            onClick={() => {
+                              selectThread(candidate.id);
+                              setCompareOpen(true);
+                            }}
+                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3 py-2 text-left text-xs transition-colors hover:border-[var(--syn-cyan-border)]"
+                          >
+                            <span className="truncate font-medium text-[var(--ink-primary)]">
+                              {candidate.title || "Untitled mission"}
+                            </span>
+                            <span className="shrink-0 font-mono text-2xs text-[var(--syn-cyan)]">
+                              {candidate.activeSubagentCount} seats
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveLens("constellation")}
+                        className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] hover:bg-[var(--accent-primary-hover)]"
+                      >
+                        Open Constellation
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveLens("synapse")}
+                        className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      >
+                        Return to Synapse
+                      </button>
+                    </div>
+                  </section>
+                </main>
+              )}
+            </div>
+          ) : (
+            <div
+              data-spatial-preset={layout.preset}
+              data-half-tile={layout.isHalfTile ? "true" : "false"}
+              inert={isWorkspaceInert}
+              aria-hidden={isWorkspaceInert || undefined}
+              style={{ gridTemplateColumns: synapseGridColumns }}
+              className="relative grid min-h-0 flex-1 overflow-hidden bg-[var(--surface-canvas)]"
+            >
+              {layout.showNavInline ? (
+                <PanelErrorBoundary panelName="Navigation" placement="left-rail">
+                  <Suspense fallback={NAV_RAIL_FALLBACK}>
+                    <NavRail searchInputRef={navSearchRef} onStartDraft={handleStartDraft} />
+                  </Suspense>
+                </PanelErrorBoundary>
+              ) : null}
+
+              {layout.showCompare && activeThreadId ? (
+                <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
+                  {topBanners}
+                  <PanelErrorBoundary
+                    panelName="Council Compare"
+                    placement="main"
+                    onDismiss={() => setCompareOpen(false)}
+                  >
+                    <Suspense fallback={null}>
+                      <CouncilCompare
+                        threadId={activeThreadId}
+                        defaultViewMode="matrix"
+                        showNavToggle={!layout.showNavInline}
+                        isSidebarCollapsed={isDesktopSidebarCollapsed}
+                        onOpenNav={handleOpenNav}
+                        onInsertIntoComposer={handleInsertCompareDigest}
+                        onOpenImage={handleOpenImage}
+                        onForwardedShortcut={handleForwardedShortcut}
+                      />
+                    </Suspense>
+                  </PanelErrorBoundary>
+                </main>
+              ) : null}
+
+              {layout.showStream ? (
+                <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
+                  {activeThreadId !== null &&
+                  thread !== null &&
+                  !unavailable &&
+                  !reconnectingThread ? (
+                    <PanelErrorBoundary
+                      panelName="Stream"
+                      placement="main"
+                      resetKey={activeThreadId}
+                    >
+                      <Suspense
+                        fallback={
+                          <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--surface-canvas)]" />
+                        }
+                      >
+                        <StreamColumn
+                          threadId={activeThreadId}
+                          errorBanner={topBanners}
+                          hasNeedsYou={hasNeedsYou || attentionFocusPending}
+                          fleetVisible={layout.showFleet}
+                          showSynapticPlanStrip={true}
+                          pendingComposerFocusRef={pendingComposerFocusRef}
+                          header={{
+                            isHalfTile: layout.isHalfTile,
+                            inspectorVisible: layout.showInspector,
+                            showNavToggle: !layout.showNavInline,
+                            isSidebarCollapsed: isDesktopSidebarCollapsed,
+                            onOpenNav: handleOpenNav,
+                          }}
+                          rightColumnVisible={layout.showRightColumn}
+                          onOpenImage={handleOpenImage}
+                          onForwardedShortcut={handleForwardedShortcut}
+                          composer={{
+                            providers,
+                            modelSelection: thread.modelSelection,
+                            interactionMode: thread.interactionMode,
+                            runtimeMode: thread.runtimeMode,
+                            cwd,
+                            hasActiveRun: activeRunId !== null,
+                            textareaRef: composerTextareaRef,
+                            modelPickerOpenNonce,
+                            onChangeModelSelection: handleModelSelectionChange,
+                            onChangeInteractionMode: handleInteractionModeChange,
+                            onChangeRuntimeMode: handleRuntimeModeChange,
+                            onSubmitMessage: handleActiveThreadSubmit,
+                            onStopActiveRun: handleStopActiveRun,
+                            onForkThread: handleForkThread,
+                            onSettleThread: handleSettleThread,
+                          }}
+                        />
+                      </Suspense>
+                    </PanelErrorBoundary>
+                  ) : activeThreadId !== null ? (
+                    <>
+                      {topBanners}
+                      {!layout.showNavInline ? (
+                        <header className="flex h-[var(--topbar-height)] shrink-0 items-center px-3.5">
                           <button
                             type="button"
-                            onClick={() => selectThread(null)}
-                            className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                            onClick={handleOpenNav}
+                            aria-label="Open navigation"
+                            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                           >
-                            New thread
+                            {isDesktopSidebarCollapsed ? (
+                              <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+                            ) : (
+                              <PanelLeft className="h-4 w-4" aria-hidden="true" />
+                            )}
                           </button>
-                        ) : null}
+                        </header>
+                      ) : null}
+                      <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto scrollbar-gutter-both p-4">
+                        {unavailable || reconnectingThread ? (
+                          <section className="w-full max-w-lg space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-4">
+                            <div role={unavailable ? "alert" : "status"} className="space-y-1">
+                              <h1 className="text-sm font-semibold">
+                                {unavailable ? "Thread unavailable" : "Reconnecting..."}
+                              </h1>
+                              {unavailable ? (
+                                <p className="text-xs break-words text-[var(--ink-secondary)]">
+                                  {threadError}
+                                </p>
+                              ) : null}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => selectThread(activeThreadId)}
+                                className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium hover:border-[var(--ink-secondary)]"
+                              >
+                                Retry
+                              </button>
+                              {unavailable ? (
+                                <button
+                                  type="button"
+                                  onClick={() => selectThread(null)}
+                                  className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                                >
+                                  New thread
+                                </button>
+                              ) : null}
+                            </div>
+                          </section>
+                        ) : (
+                          <p role="status" className="text-xs text-[var(--ink-muted)]">
+                            Loading thread...
+                          </p>
+                        )}
                       </div>
-                    </section>
+                    </>
                   ) : (
-                    <p role="status" className="text-xs text-[var(--ink-muted)]">
-                      Loading thread...
-                    </p>
+                    <>
+                      {topBanners}
+                      <PanelErrorBoundary panelName="New Thread" inline={true}>
+                        <Suspense fallback={<div className="flex-1 bg-[var(--surface-canvas)]" />}>
+                          <NewThreadDraft
+                            preferredProjectId={draftProjectId}
+                            preferredProjectNonce={draftSelectionNonce}
+                            composerTextareaRef={composerTextareaRef}
+                            showNavToggle={!layout.showNavInline}
+                            isSidebarCollapsed={isDesktopSidebarCollapsed}
+                            onOpenNav={handleOpenNav}
+                            modelPickerOpenNonce={modelPickerOpenNonce}
+                          />
+                        </Suspense>
+                      </PanelErrorBoundary>
+                    </>
                   )}
-                </div>
-              </>
-            ) : (
-              <>
-                {topBanners}
-                <PanelErrorBoundary panelName="New Thread" inline={true}>
-                  <Suspense fallback={<div className="flex-1 bg-[var(--surface-canvas)]" />}>
-                    <NewThreadDraft
-                      preferredProjectId={draftProjectId}
-                      preferredProjectNonce={draftSelectionNonce}
-                      composerTextareaRef={composerTextareaRef}
-                      showNavToggle={!layout.showNavInline}
-                      isSidebarCollapsed={isDesktopSidebarCollapsed}
-                      onOpenNav={handleOpenNav}
-                      modelPickerOpenNonce={modelPickerOpenNonce}
+                </main>
+              ) : null}
+
+              {showInlineSynapseStage && activeThreadId ? (
+                <PanelErrorBoundary
+                  panelName="Live Execution Stage"
+                  placement="rail"
+                  onDismiss={() => {
+                    const state = useCockpitStore.getState();
+                    state.setFleetRailOpen(activeThreadId, false);
+                    state.inspectSubagent(null);
+                  }}
+                >
+                  <Suspense fallback={FLEET_RAIL_FALLBACK}>
+                    <SynapseExecutionStage
+                      threadId={activeThreadId}
+                      stageRef={fleetRailRef}
+                      inspectorRef={inspectorRef}
+                      onOpenImage={handleOpenImage}
+                      onForwardedShortcut={handleForwardedShortcut}
+                      onClose={() => {
+                        const state = useCockpitStore.getState();
+                        state.setFleetRailOpen(activeThreadId, false);
+                        state.inspectSubagent(null);
+                      }}
                     />
                   </Suspense>
                 </PanelErrorBoundary>
-              </>
-            )}
-          </main>
-        ) : null}
-
-        {layout.showFleet && activeThreadId && !layout.rightPanelAsOverlay ? (
-          <PanelErrorBoundary
-            panelName="Fleet Rail"
-            placement="rail"
-            onDismiss={() => useCockpitStore.getState().setFleetRailOpen(activeThreadId, false)}
-          >
-            <Suspense fallback={FLEET_RAIL_FALLBACK}>
-              <FleetRail threadId={activeThreadId} railRef={fleetRailRef} />
-            </Suspense>
-          </PanelErrorBoundary>
-        ) : null}
-
-        {layout.showInspector && !layout.rightPanelAsOverlay ? (
-          <PanelErrorBoundary
-            panelName="Live Child Inspector"
-            placement="rail"
-            onDismiss={() => useCockpitStore.getState().inspectSubagent(null)}
-          >
-            <Suspense fallback={INSPECTOR_RAIL_FALLBACK}>
-              <LiveChildInspector
-                inspectorRef={inspectorRef}
-                showNavToggle={false}
-                onOpenNav={handleOpenNav}
-                backLabel={fleetVisible ? "Fleet" : "Chat"}
-                onBack={
-                  !layout.showFleet && fleetVisible
-                    ? () => useCockpitStore.getState().inspectSubagent(null)
-                    : undefined
-                }
-                onOpenImage={handleOpenImage}
-                onForwardedShortcut={handleForwardedShortcut}
-              />
-            </Suspense>
-          </PanelErrorBoundary>
-        ) : null}
+              ) : null}
+            </div>
+          )}
+        </div>
       </div>
 
       {layout.showNavOverlay ? (

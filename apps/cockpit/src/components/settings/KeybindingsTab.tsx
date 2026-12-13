@@ -34,6 +34,10 @@ export const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = 
   { shortcut: "Alt+2", description: "Focus Composer" },
   { shortcut: "Alt+3", description: "Toggle Fleet Rail" },
   { shortcut: "Alt+4", description: "Focus or toggle Live Child Inspector" },
+  {
+    shortcut: "Alt+Shift+1-5",
+    description: "Switch Synaptic OS lens (Constellation, Synapse, Council, Triage, Neural Grid)",
+  },
   { shortcut: "Alt+T", description: "Toggle task list / run bar" },
   { shortcut: "Alt+]", description: "Toggle Half-tile Split" },
   { shortcut: "Alt+C", description: "Toggle Council Compare" },

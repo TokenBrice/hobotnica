@@ -84,6 +84,7 @@ export interface TimelineProps {
   readonly threadId: string;
   readonly fleetVisible?: boolean;
   readonly rightColumnVisible?: boolean;
+  readonly hideRunControlBar?: boolean | undefined;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
 }
@@ -1018,6 +1019,7 @@ export const Timeline = memo(function Timeline({
   threadId,
   fleetVisible = false,
   rightColumnVisible,
+  hideRunControlBar = false,
   onOpenImage,
   onForwardedShortcut,
 }: TimelineProps) {
@@ -1101,8 +1103,8 @@ export const Timeline = memo(function Timeline({
     [fleetAgents, threadsById],
   );
   const shouldMountRunControlBar = useMemo(
-    () => selectStickyTodoPlan(projection) !== null,
-    [projection],
+    () => !hideRunControlBar && selectStickyTodoPlan(projection) !== null,
+    [hideRunControlBar, projection],
   );
 
   const delegationWaveLookups = useMemo(() => buildDelegationWaveLookups(fleetWaves), [fleetWaves]);

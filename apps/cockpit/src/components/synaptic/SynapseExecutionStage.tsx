@@ -1,5 +1,5 @@
 import { Columns2, Radar, X } from "lucide-react";
-import { Suspense, useMemo, useState, type RefObject } from "react";
+import { useMemo, useState, type RefObject } from "react";
 
 import "../../styles/synaptic.css";
 import "../../styles/synaptic-stage.css";
@@ -12,13 +12,10 @@ import {
   type FleetAgentEntry,
 } from "../../state/fleetReducer.ts";
 import { summarizeFleet } from "../../state/subagentFormat.ts";
-import { PanelErrorBoundary, retryableLazy } from "../PanelErrorBoundary.tsx";
+import { LiveChildInspector } from "../LiveChildInspector.tsx";
+import { PanelErrorBoundary } from "../PanelErrorBoundary.tsx";
 import { SynapticWaveGraph } from "./SynapticWaveGraph.tsx";
 import { WorkingSetMatrix } from "./WorkingSetMatrix.tsx";
-
-const LiveChildInspector = retryableLazy(() =>
-  import("../LiveChildInspector.tsx").then((mod) => ({ default: mod.LiveChildInspector })),
-);
 
 export interface SynapseExecutionStageProps {
   readonly threadId: string;
@@ -32,7 +29,6 @@ export interface SynapseExecutionStageProps {
 }
 
 const EMPTY_KEYS: ReadonlyArray<string> = [];
-const DECK_FALLBACK = <div className="syn-stage-deck-empty">Loading live inspector...</div>;
 
 export function SynapseExecutionStage(props: SynapseExecutionStageProps) {
   return <ThreadSynapseExecutionStage key={props.threadId} {...props} />;
@@ -154,30 +150,32 @@ function ThreadSynapseExecutionStage({
         </button>
       </header>
 
-      {waves.length === 0 ? (
+      {waves.length === 0 && inspectedTarget === null ? (
         <div className="syn-stage-deck-empty">
           <p className="text-xs">No subagents on this thread yet.</p>
           <p className="text-2xs">Delegated seats appear here live as soon as a wave launches.</p>
         </div>
       ) : (
         <div className="syn-stage-body">
-          <div data-stage-top-layer="" className="syn-stage-top syn-surface-rim">
-            <div className="syn-stage-top-grid">
-              <SynapticWaveGraph
-                threadId={threadId}
-                waves={waves}
-                selectedWaveId={wave?.waveId ?? null}
-                inspectedKey={inspectedKey}
-                onSelectWave={setSelectedWaveId}
-                onSelectSeat={handleSelectSeat}
-              />
-              <WorkingSetMatrix
-                agents={waveAgents}
-                inspectedKey={inspectedKey}
-                onSelectSeat={handleSelectSeat}
-              />
+          {waves.length > 0 ? (
+            <div data-stage-top-layer="" className="syn-stage-top syn-surface-rim">
+              <div className="syn-stage-top-grid">
+                <SynapticWaveGraph
+                  threadId={threadId}
+                  waves={waves}
+                  selectedWaveId={wave?.waveId ?? null}
+                  inspectedKey={inspectedKey}
+                  onSelectWave={setSelectedWaveId}
+                  onSelectSeat={handleSelectSeat}
+                />
+                <WorkingSetMatrix
+                  agents={waveAgents}
+                  inspectedKey={inspectedKey}
+                  onSelectSeat={handleSelectSeat}
+                />
+              </div>
             </div>
-          </div>
+          ) : null}
 
           <div data-stage-inspector-deck="" className="syn-stage-deck syn-surface">
             {inspectedTarget !== null ? (
@@ -186,16 +184,14 @@ function ThreadSynapseExecutionStage({
                 placement="rail"
                 onDismiss={() => inspectSubagent(null)}
               >
-                <Suspense fallback={DECK_FALLBACK}>
-                  <LiveChildInspector
-                    inspectorRef={inspectorRef}
-                    showNavToggle={false}
-                    backLabel="Stage"
-                    onBack={() => inspectSubagent(null)}
-                    onOpenImage={onOpenImage}
-                    onForwardedShortcut={onForwardedShortcut}
-                  />
-                </Suspense>
+                <LiveChildInspector
+                  inspectorRef={inspectorRef}
+                  showNavToggle={false}
+                  backLabel="Stage"
+                  onBack={() => inspectSubagent(null)}
+                  onOpenImage={onOpenImage}
+                  onForwardedShortcut={onForwardedShortcut}
+                />
               </PanelErrorBoundary>
             ) : (
               <div data-stage-seat-picker="" className="syn-stage-deck-empty">

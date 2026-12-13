@@ -8,28 +8,29 @@ Open **Settings → Keybindings** (`Ctrl+,`) anytime to view the shortcut refere
 
 ## Cockpit workspace shortcuts
 
-| Shortcut      | Key code       | Action                                                                             |
-| ------------- | -------------- | ---------------------------------------------------------------------------------- |
-| `Ctrl+K`      | `KeyK`         | Open or close the Command Palette (search threads and quick actions)               |
-| `Ctrl+,`      | `Comma`        | Open or close Settings                                                             |
-| `Ctrl+B`      | `KeyB`         | Collapse/expand the Navigation Rail (or toggle overlay on narrow widths)           |
-| `Alt+M`       | `KeyM`         | Open the Model Picker                                                              |
-| `Ctrl+1-9`    | `Digit1`–`9`   | Select a numbered visible model while the Model Picker is open                     |
-| `Alt+1`       | `Digit1`       | Focus the Navigation Rail search input (expanding or opening if hidden)            |
-| `Alt+2`       | `Digit2`       | Focus the Composer (returning from Compare or Inspect mode on narrow tiles)        |
-| `Alt+3`       | `Digit3`       | Toggle and focus the **Fleet Rail** (subagents for the active thread)              |
-| `Alt+4`       | `Digit4`       | Focus or toggle the **Live Child Inspector**                                       |
-| `Alt+T`       | `KeyT`         | Toggle the task list / run control bar                                             |
-| `Alt+]`       | `BracketRight` | Toggle Half-tile Split between Orchestrate and Inspect views                       |
-| `Alt+C`       | `KeyC`         | Toggle **Council Compare** (when 2+ subagents are available)                       |
-| `Alt+P`       | `KeyP`         | Pin or unpin the inspected subagent for Council Compare                            |
-| `Alt+U`       | `KeyU`         | Jump to the oldest **Needs You** approval, question, or secret request             |
-| `Alt+I`       | `KeyI`         | Open the **Attention Inbox**: every pending approval, question, and secret request |
-| `Alt+R`       | `KeyR`         | Return to the thread you were in before jumping to a Needs You item                |
-| `Enter`       | `Enter`        | Send message (or queue while a run is active)                                      |
-| `Ctrl+Enter`  | `Enter`        | Steer, interrupt and restart, or queue as shown in the composer (send when idle)   |
-| `Shift+Enter` | `Enter`        | Insert a newline in the Composer                                                   |
-| `Esc`         | `Escape`       | Cascade close: modal → palette → nav overlay → Compare → Inspector → Fleet Rail    |
+| Shortcut        | Key code       | Action                                                                             |
+| --------------- | -------------- | ---------------------------------------------------------------------------------- |
+| `Ctrl+K`        | `KeyK`         | Open or close the Command Palette (search threads and quick actions)               |
+| `Ctrl+,`        | `Comma`        | Open or close Settings                                                             |
+| `Ctrl+B`        | `KeyB`         | Collapse/expand the Navigation Rail (or toggle overlay on narrow widths)           |
+| `Alt+M`         | `KeyM`         | Open the Model Picker                                                              |
+| `Ctrl+1-9`      | `Digit1`–`9`   | Select a numbered visible model while the Model Picker is open                     |
+| `Alt+1`         | `Digit1`       | Focus the Navigation Rail search input (expanding or opening if hidden)            |
+| `Alt+2`         | `Digit2`       | Focus the Composer (returning from Compare or Inspect mode on narrow tiles)        |
+| `Alt+3`         | `Digit3`       | Toggle and focus the **Fleet Rail** (subagents for the active thread)              |
+| `Alt+4`         | `Digit4`       | Focus or toggle the **Live Child Inspector**                                       |
+| `Alt+Shift+1-5` | `Digit1`–`5`   | Switch **Synaptic OS lens** (Constellation, Synapse, Council, Triage, Neural Grid) |
+| `Alt+T`         | `KeyT`         | Toggle the task list / run control bar                                             |
+| `Alt+]`         | `BracketRight` | Toggle Half-tile Split between Orchestrate and Inspect views                       |
+| `Alt+C`         | `KeyC`         | Toggle **Council Compare** (when 2+ subagents are available)                       |
+| `Alt+P`         | `KeyP`         | Pin or unpin the inspected subagent for Council Compare                            |
+| `Alt+U`         | `KeyU`         | Jump to the oldest **Needs You** approval, question, or secret request             |
+| `Alt+I`         | `KeyI`         | Open the **Attention Inbox**: every pending approval, question, and secret request |
+| `Alt+R`         | `KeyR`         | Return to the thread you were in before jumping to a Needs You item                |
+| `Enter`         | `Enter`        | Send message (or queue while a run is active)                                      |
+| `Ctrl+Enter`    | `Enter`        | Steer, interrupt and restart, or queue as shown in the composer (send when idle)   |
+| `Shift+Enter`   | `Enter`        | Insert a newline in the Composer                                                   |
+| `Esc`           | `Escape`       | Cascade close: modal → palette → nav overlay → Compare → Inspector → Fleet Rail    |
 
 ## Keyboard focus behavior
 

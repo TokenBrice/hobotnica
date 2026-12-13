@@ -5,6 +5,8 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertTriangle,
+  Activity,
+  Bell,
   Undo2,
   Archive,
   ArchiveRestore,
@@ -17,6 +19,7 @@ import {
   Keyboard,
   LayoutPanelLeft,
   ListTodo,
+  Network,
   PanelRight,
   Plus,
   Radio,
@@ -402,6 +405,66 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
           }
           setHalfTileMode(nextMode);
           close();
+        },
+      },
+      {
+        kind: "action",
+        id: "action:lens-constellation",
+        label: "Open Constellation (Spatial Mission Control)",
+        keywords: "constellation overview home spatial missions graph map clusters",
+        shortcut: "Alt+Shift+1",
+        icon: <Network className={ICON_CLASS} />,
+        run: () => {
+          close();
+          useCockpitStore.getState().setActiveLens("constellation");
+        },
+      },
+      {
+        kind: "action",
+        id: "action:lens-synapse",
+        label: "Open Synapse Workspace",
+        keywords: "synapse thread workspace stream narrative execution",
+        shortcut: "Alt+Shift+2",
+        icon: <Activity className={ICON_CLASS} />,
+        run: () => {
+          close();
+          useCockpitStore.getState().setActiveLens("synapse");
+        },
+      },
+      {
+        kind: "action",
+        id: "action:lens-council",
+        label: "Open Council Verdict Matrix",
+        keywords: "council matrix verdict synthesis compare arena",
+        shortcut: "Alt+Shift+3",
+        icon: <Columns2 className={ICON_CLASS} />,
+        run: () => {
+          close();
+          useCockpitStore.getState().setActiveLens("council");
+        },
+      },
+      {
+        kind: "action",
+        id: "action:lens-triage",
+        label: "Open Attention Triage & Secret Vault",
+        keywords: "triage inbox approvals secrets questions blast radius",
+        shortcut: "Alt+Shift+4",
+        icon: <Bell className={ICON_CLASS} />,
+        run: () => {
+          close();
+          useCockpitStore.getState().setActiveLens("triage");
+        },
+      },
+      {
+        kind: "action",
+        id: "action:lens-grid",
+        label: "Open Neural Grid (Providers, Failover & Rosters)",
+        keywords: "neural grid providers quota failover rosters hobotnica.json runtime",
+        shortcut: "Alt+Shift+5",
+        icon: <Cpu className={ICON_CLASS} />,
+        run: () => {
+          close();
+          useCockpitStore.getState().setActiveLens("grid");
         },
       },
       {

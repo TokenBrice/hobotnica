@@ -327,7 +327,7 @@ function resolveProviderHealth(
   return "healthy";
 }
 
-export function selectConstellationProviderPools(
+function selectConstellationProviderPools(
   providers: ReadonlyArray<WireProviderStatus>,
   agents: ReadonlyArray<Pick<FleetAgentEntry, "providerInstanceId">> = [],
 ): ReadonlyArray<ConstellationProviderPool> {

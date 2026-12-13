@@ -19,7 +19,6 @@ import {
 import {
   selectConstellationClusters,
   selectConstellationFleetPulse,
-  selectConstellationProviderPools,
   type ConstellationSourceState,
 } from "./constellationSelectors.ts";
 import { createInitialShellState } from "./shellReducer.ts";
@@ -303,14 +302,21 @@ describe("selectConstellationFleetPulse", () => {
   });
 
   it("marks a ready provider with room as healthy", () => {
-    const [pool] = selectConstellationProviderPools([
-      makeProvider({
-        usageLimits: {
-          checkedAt: T0,
-          windows: [{ kind: "session", id: "5h", label: "5 hour", usedPercent: 10 }],
-        },
-      }),
-    ]);
+    const pulse = selectConstellationFleetPulse({
+      shell: createInitialShellState(),
+      subagentTelemetryByKey: {},
+      threadSubagentsByThreadId: {},
+      activeThread: createInitialActiveThreadState(),
+      providers: [
+        makeProvider({
+          usageLimits: {
+            checkedAt: T0,
+            windows: [{ kind: "session", id: "5h", label: "5 hour", usedPercent: 10 }],
+          },
+        }),
+      ],
+    });
+    const [pool] = pulse.providerPools;
 
     expect(pool).toMatchObject({ health: "healthy", remainingPercent: 90, activeSeatCount: 0 });
   });

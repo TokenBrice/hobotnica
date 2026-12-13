@@ -69,7 +69,7 @@ export interface CouncilMatrixInput {
   readonly isLoading?: boolean | undefined;
 }
 
-export const COUNCIL_SEVERITY_ORDER: ReadonlyArray<CouncilCellSeverity> = [
+const COUNCIL_SEVERITY_ORDER: ReadonlyArray<CouncilCellSeverity> = [
   "blocker",
   "major",
   "risk",
@@ -89,7 +89,7 @@ export const COUNCIL_SEVERITY_LABELS: Readonly<Record<CouncilCellSeverity, strin
   na: "N/A",
 };
 
-export function councilSeverityRank(severity: CouncilCellSeverity): number {
+function councilSeverityRank(severity: CouncilCellSeverity): number {
   return COUNCIL_SEVERITY_ORDER.indexOf(severity);
 }
 
@@ -197,7 +197,7 @@ function readSeverityValue(value: unknown): CouncilCellSeverity | null {
 const NEGATED_ISSUE_PATTERN =
   /\b(?:no|zero|without)\s+(?:[a-z]+\s+){0,2}?(?:blockers?|blocking|majors?|issues?|concerns?|risks?|problems?|findings?|regressions?)\b/gu;
 
-export function inferCouncilSeverity(text: string): CouncilCellSeverity {
+function inferCouncilSeverity(text: string): CouncilCellSeverity {
   const sample = stripInline(text).slice(0, 600).toLowerCase();
   const leadTag =
     /^\W*(blocker|blocking|critical|major|risk|warning|minor|nit|note|info|pass)\b/u.exec(
@@ -1046,7 +1046,7 @@ export function selectDefaultCouncilRow(
   return best ?? rows[0] ?? null;
 }
 
-export function createPickedFinding(
+function createPickedFinding(
   row: CouncilMatrixTopicRow,
   cell: CouncilMatrixCell,
   seat: CouncilMatrixSeat | undefined,
