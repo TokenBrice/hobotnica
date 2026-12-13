@@ -513,6 +513,30 @@ describe("CouncilVerdictMatrix", () => {
     }
   });
 
+  it("keeps paused, input and secret seats out of the approval count", () => {
+    const waiting = ["PAUSED", "NEEDS_INPUT", "NEEDS_SECRET", "NEEDS_APPROVAL"].map(
+      (statusCode, index) => ({
+        agent: makeAgent({
+          key: "task" + index,
+          title: "Review " + index,
+          isActive: true,
+          status: "waiting",
+          operatorPendingActionCount: 1,
+        }),
+        reportMarkdown: "",
+        structuredResult: null,
+        needsOperatorAttention: true,
+        statusCode,
+      }),
+    );
+    render({ seats: waiting });
+    expect(
+      Array.from(container.querySelectorAll(".syn-council-verdict"), (el) =>
+        el.textContent?.toLowerCase(),
+      ),
+    ).toEqual(["paused", "needs input", "needs secret", "needs approval"]);
+    expect(text('[data-overview-stat="approval"]')).toContain("1 awaiting approval");
+  });
   it("distinguishes blocking verdicts, failed runs, and operator approvals with separate labels and shapes", async () => {
     const blockingSeat = makeAgent({
       key: "seat-0",

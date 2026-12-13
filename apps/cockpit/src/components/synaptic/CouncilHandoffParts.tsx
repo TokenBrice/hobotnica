@@ -130,6 +130,7 @@ export interface CouncilOverviewMarkSeat {
 }
 
 export interface CouncilBlockerJumpItem {
+  readonly taskId: string;
   readonly seatKey: string;
   readonly seatIndex: number | null;
   readonly seatTitle: string;
@@ -246,6 +247,7 @@ export function CouncilOverviewBar({
               type="button"
               className="syn-council-next-blocker"
               data-council-next-blocker="true"
+              data-council-focus="next"
               onClick={onNextBlocker}
             >
               <span>{t("Next blocker")}</span>
@@ -277,6 +279,8 @@ export function CouncilOverviewBar({
                   .filter(Boolean)
                   .join(" · ")}
                 data-council-blocker-jump={blocker.seatKey}
+                data-council-focus={JSON.stringify(["blocker", blocker.taskId])}
+                data-council-task={blocker.taskId}
                 data-seat-index={blocker.seatIndex === null ? undefined : String(blocker.seatIndex)}
                 aria-pressed={blocker.selected}
                 onClick={() => onSelectBlocker(blocker.seatKey)}

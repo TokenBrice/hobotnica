@@ -218,6 +218,8 @@ export default {
   "Draft remediation wave": "Нацрт таласа исправки",
   "Insert into owning draft": "Убаци у нацрт матичне нити",
   "Seat {index}": "Место {index}",
+  "Needs input": "Потребан унос",
+  "Needs secret": "Потребан тајни податак",
   "Needs approval": "Потребно одобрење",
   "NEEDS APPROVAL": "ПОТРЕБНО ОДОБРЕЊЕ",
   "FAILED RUN": "ПАД ИЗВРШЕЊА",

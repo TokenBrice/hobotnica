@@ -1,4 +1,3 @@
-import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpitWireTypes";
 import { ArrowDownToLine, Check, Columns2, Waves, X } from "lucide-react";
 import {
   useCallback,
@@ -18,6 +17,7 @@ import { useT, type Translator } from "../../i18n/index.ts";
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
+  type CouncilMatrixInput,
   buildCouncilConsensusRadar,
   buildCouncilMatrix,
   buildPickedSynthesisDigest,
@@ -68,13 +68,7 @@ import {
 } from "./CouncilHandoffParts.tsx";
 import { DiffTapeBar } from "./SynapticMeters.tsx";
 
-export interface CouncilVerdictMatrixSeatInput {
-  readonly agent: FleetAgentEntry;
-  readonly reportMarkdown: string;
-  readonly structuredResult: WireDelegatedStructuredResult | null;
-  readonly isLoading?: boolean | undefined;
-  readonly needsOperatorAttention?: boolean | undefined;
-}
+export type CouncilVerdictMatrixSeatInput = CouncilMatrixInput;
 
 export interface CouncilVerdictMatrixProps {
   readonly threadId: string;
@@ -160,6 +154,8 @@ function resolveSeatPill(
   if (seat.exceptionKind === "approval") {
     return { label: t("NEEDS APPROVAL"), tone: "approval", glyph: "approval" };
   }
+  if (seat.attentionLabel)
+    return { label: t(seat.attentionLabel), tone: "approval", glyph: "pending" };
   if (input?.agent.isFailed) {
     return { label: t("FAILED RUN"), tone: "failed", glyph: "failed" };
   }
@@ -247,6 +243,7 @@ function SeatVerdictCard({
       style={seatColorStyle(seat.providerColorVar)}
       data-provider={seat.providerKey}
       data-seat-key={seat.key}
+      data-council-focus={JSON.stringify(["card", seat.subagentId])}
       data-seat-index={seat.seatIndex === null ? undefined : String(seat.seatIndex)}
       data-seat-state={visualStateOfSeat(seat)}
       data-focused-seat={focused ? "true" : undefined}
@@ -764,6 +761,8 @@ function EvidenceDrawer({
                   <button
                     type="button"
                     className="syn-council-add"
+                    data-council-focus={JSON.stringify(["pick", seat.subagentId, row.topicKey])}
+                    data-council-task={seat.subagentId}
                     aria-pressed={isPicked}
                     onClick={(event) => {
                       event.stopPropagation();
@@ -1494,6 +1493,7 @@ export function CouncilVerdictMatrix({
     () =>
       blockerTargets.map((target) => ({
         seatKey: target.seatKey,
+        taskId: target.subagentId,
         seatIndex: target.seatIndex,
         seatTitle: target.seatTitle,
         findingLabel: target.findingLabel,

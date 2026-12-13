@@ -19,8 +19,9 @@ function focusOrigin(node: HTMLElement | null, state: CockpitStoreState) {
     : null;
   const length = composer ? composer.value.length : null;
   const topic = node.dataset.topicKey;
-  const seat = node.dataset.seatKey;
-  const report = node.dataset.reportSeat;
+  const action = node.dataset.councilFocus;
+  const matrix = node.closest(".syn-council") !== null;
+  const report = node.dataset.reportSeat ?? node.dataset.councilTask;
   const lens = state.activeLens;
   // Keep no DOM subtree or prompt text alive across a long detour.
   return (s: CockpitStoreState) => {
@@ -35,24 +36,23 @@ function focusOrigin(node: HTMLElement | null, state: CockpitStoreState) {
       if (range)
         target = root?.querySelector<HTMLTextAreaElement>("[data-composer-card] textarea") ?? null;
     }
-    if (!target && lens === "council" && (topic || seat || report)) {
+    if (!target && lens === "council" && (topic || action || report)) {
+      const panel = document.querySelector("[data-compare-max-columns]");
+      if (!panel || (matrix && !panel.querySelector(".syn-council"))) return false;
+      const controls = Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          "[data-topic-key],[data-council-focus],[data-report-seat]",
+        ),
+      );
       target =
-        Array.from(
-          document.querySelectorAll<HTMLElement>(
-            "[data-compare-max-columns] :is([data-topic-key],[data-seat-key],[data-report-seat])",
-          ),
-        ).find((el) =>
-          topic
-            ? el.dataset.topicKey === topic
-            : report
-              ? el.dataset.reportSeat === report
-              : el.dataset.seatKey === seat,
-        ) ?? null;
+        controls.find((el) =>
+          topic ? el.dataset.topicKey === topic : action && el.dataset.councilFocus === action,
+        ) ??
+        (report ? controls.find((el) => el.dataset.reportSeat === report) : null) ??
+        null;
     }
     if (!target) {
       if (range) return !!s.activeThread.error || s.activeThread.unavailable;
-      if (topic || seat || report)
-        return document.querySelector("[data-compare-max-columns]") !== null;
       return true;
     }
     if (target.matches(":disabled")) return true;

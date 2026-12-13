@@ -36,7 +36,7 @@ export interface CouncilMatrixTopicRow {
   readonly cellsBySeatKey: Readonly<Record<string, CouncilMatrixCell>>;
 }
 
-export type CouncilSeatExceptionKind = "blocking" | "failed" | "approval" | "none";
+export type CouncilSeatExceptionKind = "blocking" | "failed" | "approval" | "attention" | "none";
 export type CouncilSeatReportState = "pending" | "missing" | "ready" | "failed";
 
 export interface CouncilMatrixSeat {
@@ -50,6 +50,7 @@ export interface CouncilMatrixSeat {
   readonly verdict: CouncilVerdictSummary;
   readonly tokenCount: number | null;
   readonly exceptionKind: CouncilSeatExceptionKind;
+  readonly attentionLabel: "Needs input" | "Needs secret" | "Needs You" | "Paused" | null;
   readonly reportState: CouncilSeatReportState;
 }
 
@@ -91,6 +92,7 @@ export interface CouncilMatrixInput {
   readonly structuredResult: WireDelegatedStructuredResult | null;
   readonly isLoading?: boolean | undefined;
   readonly needsOperatorAttention?: boolean | undefined;
+  readonly statusCode?: string | undefined;
 }
 
 const COUNCIL_SEVERITY_ORDER: ReadonlyArray<CouncilCellSeverity> = [
@@ -163,6 +165,11 @@ export function formatCouncilCellLabel(
     switch (cell.label) {
       case "Needs approval":
         return t("Needs approval");
+      case "Needs input":
+      case "Needs secret":
+      case "Needs You":
+      case "Paused":
+        return t(cell.label);
       case "Still running":
         return t("Still running");
       case "Loading report":
@@ -775,12 +782,29 @@ function analyzeSeat(input: CouncilMatrixInput): SeatAnalysis {
   const markdown = nonEmptyString(reportMarkdown);
   const verdict = review?.verdict ?? parseCouncilVerdict(markdown);
   const providerMeta = resolveProviderIdentityMeta(agent.providerDriver, agent.providerInstanceId);
+  const attentionLabel =
+    input.statusCode === "PAUSED" || agent.isPaused
+      ? "Paused"
+      : input.statusCode === "NEEDS_INPUT"
+        ? "Needs input"
+        : input.statusCode === "NEEDS_SECRET"
+          ? "Needs secret"
+          : null;
   const needsApproval =
-    input.needsOperatorAttention === true ||
-    agent.operatorPendingActionCount > 0 ||
-    agent.operatorPendingActions.length > 0 ||
-    agent.phase === "awaiting_approval";
-  const isPending = agent.isActive || input.isLoading === true || needsApproval;
+    attentionLabel === null &&
+    (input.statusCode === "NEEDS_APPROVAL" ||
+      agent.operatorPendingActions.some((action) => action.kind === "approval") ||
+      agent.phase === "awaiting_approval");
+  const otherAttention = needsApproval
+    ? null
+    : (attentionLabel ??
+      (input.needsOperatorAttention ||
+      agent.operatorPendingActionCount > 0 ||
+      agent.operatorPendingActions.length > 0
+        ? "Needs You"
+        : null));
+  const isPending =
+    agent.isActive || input.isLoading === true || needsApproval || otherAttention !== null;
   const structured = readStructuredItems(structuredResult);
   const parsed =
     structured !== null && structured.items.length > 0
@@ -792,11 +816,13 @@ function analyzeSeat(input: CouncilMatrixInput): SeatAnalysis {
     !isPending && (markdown !== null || review !== undefined || structured !== null);
   const exceptionKind: CouncilSeatExceptionKind = needsApproval
     ? "approval"
-    : agent.isFailed
-      ? "failed"
-      : !isPending && (verdict.kind === "block" || verdict.blockersCount > 0)
-        ? "blocking"
-        : "none";
+    : otherAttention !== null
+      ? "attention"
+      : agent.isFailed
+        ? "failed"
+        : !isPending && (verdict.kind === "block" || verdict.blockersCount > 0)
+          ? "blocking"
+          : "none";
   const reportState: CouncilSeatReportState = agent.isFailed
     ? "failed"
     : isPending
@@ -815,6 +841,7 @@ function analyzeSeat(input: CouncilMatrixInput): SeatAnalysis {
     verdict,
     tokenCount: resolveTotalTokens(agent.tokenUsage),
     exceptionKind,
+    attentionLabel: otherAttention,
     reportState,
   };
   const summary = review?.summary ?? structured?.summary ?? parsed?.summary ?? null;
@@ -982,6 +1009,7 @@ function buildEmptyCell(
 
 function unavailableLabel(analysis: SeatAnalysis): string | null {
   if (analysis.seat.exceptionKind === "approval") return "Needs approval";
+  if (analysis.seat.attentionLabel) return analysis.seat.attentionLabel;
   if (analysis.agent.isActive) return "Still running";
   if (analysis.isPending) return "Loading report";
   if (analysis.hasReport) return null;
@@ -1229,6 +1257,7 @@ export function selectCouncilBlockerTargets(
 
 const EXCEPTION_RANK: Readonly<Record<CouncilSeatExceptionKind, number>> = {
   approval: 0,
+  attention: 0,
   failed: 1,
   blocking: 2,
   none: 3,

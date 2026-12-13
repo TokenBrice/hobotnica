@@ -184,7 +184,8 @@ function verdictBadgeClasses(kind: CouncilVerdictKind): string {
 }
 
 function resolveSeatVisualState(seat: ResolvedCouncilSeat): CouncilVisualStateKind {
-  if (seat.status.needsOperatorAttention) return "approval";
+  if (seat.status.needsOperatorAttention)
+    return seat.status.code === "NEEDS_APPROVAL" ? "approval" : "pending";
   if (seat.status.kind === "failed") return "failed";
   if (seat.status.isActive) return "pending";
   if (seat.verdict.kind === "block" || seat.verdict.blockersCount > 0) return "blocking";
@@ -224,12 +225,12 @@ function resolveSeatBadge(
   }
   if (seat.status.needsOperatorAttention) {
     return {
-      label: seat.status.tone === "input" ? t("Needs You") : t("Needs approval"),
+      label: seat.status.label,
       className:
         seat.status.tone === "input"
           ? "border border-[var(--status-input)]/50 bg-[var(--status-input-surface)] text-[var(--status-input)]"
           : "border border-[var(--status-needs-you)]/50 bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]",
-      glyph: "approval",
+      glyph: seat.status.code === "NEEDS_APPROVAL" ? "approval" : "pending",
     };
   }
   if (seat.status.isActive) {
@@ -1587,6 +1588,7 @@ function CouncilSession({
         seat.verdict.label;
       items.push({
         seatKey: seat.entry.key,
+        taskId: seat.entry.subagentId,
         seatIndex: seat.seatIndex,
         seatTitle: seat.entry.title,
         findingLabel: firstBlockerFinding,
@@ -1731,6 +1733,7 @@ function CouncilSession({
         structuredResult: seat.structuredResult,
         isLoading: seat.status.isActive && seat.markdown.trim().length === 0,
         needsOperatorAttention: seat.status.needsOperatorAttention,
+        statusCode: seat.status.code,
       })),
     [seats],
   );
@@ -2273,6 +2276,7 @@ function CouncilSession({
                       <button
                         type="button"
                         data-seat-key={seat.entry.key}
+                        data-council-focus={JSON.stringify(["inspect", seat.entry.subagentId])}
                         aria-label={t("Inspect {title}", { title: seat.entry.title })}
                         onClick={() => handleInspectSeat(seat.entry)}
                         className={COLUMN_ICON_BUTTON_CLASS}

@@ -1,9 +1,11 @@
+import { useInterruptedFocus } from "../state/useInterruptedFocus.ts";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
   makeProjection,
+  makeSubagentRecord,
   makeThreadShell,
   makeTelemetryEntry,
   useCockpitTestRoot,
@@ -74,5 +76,55 @@ describe("Council seat identities", () => {
     expect(scope()).toBe(before);
     expect(container.querySelector("[data-compare-scope]")?.textContent).toContain("1 missing");
     expect(container.querySelectorAll("[data-verdict-seat-key]")).toHaveLength(2);
+  });
+  it("returns keyboard focus to the same finding action or named blocker", async () => {
+    seed();
+    const subagents = ["one", "two", "three"].map((id, i) =>
+      makeSubagentRecord({
+        id,
+        threadId: owner,
+        title: id,
+        seatIndex: i,
+        result: "## Verdict\nBLOCK\n## Blockers\n### Finding " + i + "\nMissing a named file.",
+      }),
+    );
+    useCockpitStore.setState((s) => ({
+      authStatus: "authenticated",
+      subagentTelemetryByKey: {},
+      activeThread: { ...s.activeThread, projection: makeProjection(owner, { subagents }) },
+    }));
+    get().openCompareWithKeys(owner, ["one", "two", "three"]);
+    function Workspace() {
+      useInterruptedFocus();
+      const lens = useCockpitStore((s) => s.activeLens);
+      return lens === "council" ? (
+        <CouncilCompare threadId={owner} defaultViewMode="matrix" />
+      ) : (
+        <div>Other view</div>
+      );
+    }
+    await act(async () => {
+      root.render(<Workspace />);
+      await vi.dynamicImportSettled();
+    });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    for (const selector of [
+      '[data-council-blocker-jump="two"]',
+      '[data-evidence-seat-key="two"] .syn-council-add',
+    ]) {
+      const action = container.querySelector<HTMLButtonElement>(selector);
+      expect(action, selector).toBeTruthy();
+      act(() => {
+        action!.focus();
+        action!.click();
+      });
+      act(() => get().setActiveLens("triage"));
+      await act(async () => {
+        get().returnToInterruptedWork();
+      });
+      expect(document.activeElement).toBe(container.querySelector(selector));
+    }
   });
 });
