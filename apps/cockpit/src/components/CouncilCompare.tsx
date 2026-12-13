@@ -56,11 +56,13 @@ import {
   type AgentStatusDescription,
   resolveTotalTokens,
 } from "../state/subagentFormat.ts";
+import { parseWorkspaceDiffStat } from "../state/neuralTape.ts";
 import { readViewportWidth, readIsHalfTileViewport } from "../state/workspaceLayout.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
+import { DiffTapeBar } from "./synaptic/SynapticMeters.tsx";
 
 const CouncilVerdictMatrix = retryableLazy(() =>
   import("./synaptic/CouncilVerdictMatrix.tsx").then((mod) => ({
@@ -1184,6 +1186,9 @@ export function CouncilCompare({
             const badge = resolveSeatBadge(seat);
             const isPinned = pinnedSet.has(seat.entry.key);
             const totalTokens = resolveTotalTokens(seat.entry.tokenUsage);
+            const workspace =
+              seat.entry.workspace?.status === "ready" ? seat.entry.workspace : null;
+            const diffStat = workspace === null ? null : parseWorkspaceDiffStat(workspace.diffStat);
             const effectiveCompletedAtMs =
               seat.entry.completedAtMs ??
               (seat.status.isTerminal && seat.entry.updatedAtMs > 0
@@ -1304,6 +1309,14 @@ export function CouncilCompare({
                       <span className="tabular-nums shrink-0">
                         {formatCompactTokens(totalTokens)} tok
                       </span>
+                    ) : null}
+                    {workspace !== null && (diffStat !== null || workspace.commitCount > 0) ? (
+                      <DiffTapeBar
+                        stat={diffStat}
+                        commitCount={workspace.commitCount}
+                        dirtyFileCount={workspace.dirtyFileCount}
+                        className="min-w-0 shrink-0"
+                      />
                     ) : null}
                   </div>
 

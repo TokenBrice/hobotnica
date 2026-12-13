@@ -15,6 +15,7 @@ import {
   Pencil,
   Plus,
   Radio,
+  Rocket,
   RefreshCw,
   Server,
   Settings2,
@@ -37,6 +38,12 @@ import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-grid.css";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
 import {
+  isSeatOnProvider,
+  openMissionDraft,
+  selectLiveTelemetrySeats,
+  type ProviderLiveSeat,
+} from "../../state/constellationSelectors.ts";
+import {
   EFFORT_OPTION_IDS,
   type QuotaMicroBarWindow,
   RUNTIME_MODE_OPTIONS,
@@ -56,6 +63,7 @@ import { errorMessageOf } from "../../state/valueHelpers.ts";
 import type { CockpitRpcConnectionState } from "../../wire/rpcClient.ts";
 import { ProviderIcon } from "../ProviderIcons.tsx";
 import { RosterEditor } from "../RosterEditor.tsx";
+import { DualTrackQuotaDial, type HudMeterTone } from "./SynapticMeters.tsx";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 
 export interface NeuralGridViewProps {
@@ -68,8 +76,7 @@ type MeshHealth = "ok" | "auth" | "unavailable";
 
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const FALLBACK_ENDPOINT = "127.0.0.1:3873";
-const RING_RADIUS = 26;
-const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+const MAX_CARD_SEAT_CHIPS = 3;
 // Seat cards have a fixed CSS height (.syn-seat-card) so tentacle endpoints need no DOM measurement.
 const SEAT_HEIGHT = 88;
 const SEAT_GAP = 10;
@@ -165,17 +172,35 @@ interface MeshEntry {
   readonly provider: WireProviderStatus;
   readonly health: MeshHealth;
   readonly quota: QuotaMicroBarWindow | null;
+  /** Session (5h) window, else the first reported one; drives the dial's outer track. */
+  readonly primary: QuotaMicroBarWindow | null;
+  /** Weekly (7d) window when a separate one is reported; drives the inner track. */
+  readonly secondary: QuotaMicroBarWindow | null;
   readonly chainRank: number | null;
   readonly inFailoverChain: boolean;
   readonly refreshError: string | null;
 }
 
-function tightestQuotaWindow(provider: WireProviderStatus): QuotaMicroBarWindow | null {
+function tightestQuotaWindow(
+  windows: ReadonlyArray<QuotaMicroBarWindow>,
+): QuotaMicroBarWindow | null {
   let tightest: QuotaMicroBarWindow | null = null;
-  for (const window of selectProviderQuotaWindows(provider)) {
+  for (const window of windows) {
     if (tightest === null || window.remainingPercent < tightest.remainingPercent) tightest = window;
   }
   return tightest;
+}
+
+function splitQuotaTracks(windows: ReadonlyArray<QuotaMicroBarWindow>): {
+  readonly primary: QuotaMicroBarWindow | null;
+  readonly secondary: QuotaMicroBarWindow | null;
+} {
+  const primary = windows.find((window) => window.kind === "session") ?? windows[0] ?? null;
+  const secondary =
+    windows.find((window) => window.kind === "weekly" && window !== primary) ??
+    windows.find((window) => window !== primary) ??
+    null;
+  return { primary, secondary };
 }
 
 function buildMeshEntries(
@@ -198,11 +223,16 @@ function buildMeshEntries(
   }
   const healthOrder: Readonly<Record<MeshHealth, number>> = { ok: 0, auth: 1, unavailable: 2 };
   return providers
-    .map((provider, index) => ({
+    .map((provider, index) => {
+      const windows = selectProviderQuotaWindows(provider);
+      return { provider, index, windows };
+    })
+    .map(({ provider, index, windows }) => ({
       provider,
       index,
       health: meshHealthOf(provider),
-      quota: tightestQuotaWindow(provider),
+      quota: tightestQuotaWindow(windows),
+      ...splitQuotaTracks(windows),
       chainRank: chainRanks.get(provider.instanceId) ?? null,
       inFailoverChain: failoverChain.has(provider.instanceId),
       refreshError: modelRefreshErrors[provider.instanceId] ?? provider.modelRefreshError ?? null,
@@ -216,75 +246,51 @@ function buildMeshEntries(
     .map(({ index: _index, ...entry }) => entry);
 }
 
-function QuotaRing({ entry }: { readonly entry: MeshEntry }) {
-  const { quota, health } = entry;
-  const percent = quota !== null ? quota.remainingPercent : health === "unavailable" ? 0 : 100;
-  const offset = RING_CIRCUMFERENCE * (1 - percent / 100);
-  const value =
+function QuotaDial({ entry }: { readonly entry: MeshEntry }) {
+  const { quota, primary, secondary, health } = entry;
+  const state =
+    quota !== null ? "quota" : health === "ok" ? "ready" : health === "auth" ? "auth" : "off";
+  // Live windows tone each track from its own used percent; only status-only states force one.
+  const statusTone: HudMeterTone | undefined =
     quota !== null
-      ? `${Math.round(percent)}%`
-      : health === "ok"
-        ? "READY"
-        : health === "auth"
-          ? "AUTH"
-          : "OFF";
-  const caption = quota !== null ? `${quota.shortLabel} LEFT`.toUpperCase() : "NO QUOTA";
-  const tone =
+      ? undefined
+      : health === "auth"
+        ? "warn"
+        : health === "unavailable"
+          ? "critical"
+          : undefined;
+  const ringTone =
     quota !== null
       ? quota.remainingPercent < 10
         ? "fail"
         : quota.isWarning
           ? "warn"
           : undefined
-      : health === "auth"
-        ? "warn"
-        : undefined;
+      : statusTone === "critical"
+        ? "fail"
+        : statusTone;
   const label =
     quota !== null
-      ? `${Math.round(percent)}% of ${quota.label} quota remaining`
+      ? `${Math.round(quota.remainingPercent)}% of ${quota.label} quota remaining`
       : `${HEALTH_PILL[health].label}, no quota window reported`;
   return (
-    <svg
-      viewBox="0 0 64 64"
-      className="syn-mesh-ring"
-      role="img"
-      aria-label={label}
-      data-quota-ring={quota !== null ? "quota" : value.toLowerCase()}
-      data-tone={tone}
-    >
-      <circle
-        className="syn-mesh-ring-track"
-        cx="32"
-        cy="32"
-        r={RING_RADIUS}
-        fill="none"
-        strokeWidth="5"
+    <span className="syn-mesh-dial" data-quota-ring={state} data-tone={ringTone} title={label}>
+      <DualTrackQuotaDial
+        primaryWindow={{
+          percent: primary?.usedPercent ?? null,
+          label: `${primary?.shortLabel ?? "Quota"} used`,
+        }}
+        secondaryWindow={
+          secondary === null
+            ? null
+            : { percent: secondary.usedPercent, label: `${secondary.shortLabel} used` }
+        }
+        status={primary !== null ? `${primary.shortLabel} used` : state}
+        {...(statusTone === undefined ? {} : { tone: statusTone })}
+        size={64}
+        ariaLabel={label}
       />
-      <circle
-        className="syn-mesh-ring-fill"
-        cx="32"
-        cy="32"
-        r={RING_RADIUS}
-        fill="none"
-        strokeWidth="5"
-        strokeLinecap="round"
-        strokeDasharray={RING_CIRCUMFERENCE.toFixed(2)}
-        strokeDashoffset={offset.toFixed(2)}
-        transform="rotate(-90 32 32)"
-      />
-      <text
-        className="syn-mesh-ring-value"
-        x="32"
-        y="33"
-        textAnchor="middle"
-        dominantBaseline="middle"
-      >
-        {value}
-      </text>
-      <text className="syn-mesh-ring-caption" x="32" y="45" textAnchor="middle">
-        {caption}
-      </text>
-    </svg>
+    </span>
   );
 }
 
@@ -333,18 +339,66 @@ function isFailoverLinked(
   );
 }
 
-function ProviderMeshCard({ entry }: { readonly entry: MeshEntry }) {
-  const { provider, health, quota, chainRank, refreshError } = entry;
+function jumpToLiveSeat(seat: ProviderLiveSeat): void {
+  const store = useCockpitStore.getState();
+  store.selectThread(seat.owningThreadId);
+  store.setFleetRailOpen(seat.owningThreadId, true);
+  store.inspectSubagent({
+    key: seat.key,
+    owningThreadId: seat.owningThreadId,
+    subagentId: seat.subagentId,
+    childThreadId: seat.childThreadId,
+    origin: seat.origin,
+  });
+}
+
+function LiveSeatChip({ seat }: { readonly seat: ProviderLiveSeat }) {
+  return (
+    <button
+      type="button"
+      className="syn-mesh-seat-chip"
+      data-provider-live-seat={seat.key}
+      data-phase={seat.phase}
+      title={`Open ${seat.title} in Synapse`}
+      aria-label={`Open ${seat.title} in Synapse`}
+      onClick={() => jumpToLiveSeat(seat)}
+    >
+      <span className="syn-mesh-seat-dot" aria-hidden="true" />
+      <span className="truncate">{seat.title}</span>
+    </button>
+  );
+}
+
+function ProviderMeshCard({
+  entry,
+  liveSeats,
+  focused,
+  dimmed,
+  onToggleFocus,
+}: {
+  readonly entry: MeshEntry;
+  readonly liveSeats: ReadonlyArray<ProviderLiveSeat>;
+  readonly focused: boolean;
+  readonly dimmed: boolean;
+  readonly onToggleFocus: () => void;
+}) {
+  const { provider, health, primary, secondary, chainRank, refreshError } = entry;
   const meta = resolveProviderIdentityMeta(provider.driver, provider.instanceId);
   const displayName =
     provider.displayName ?? (meta.key === "custom" ? provider.instanceId : meta.label);
   const version = provider.installedVersion ?? provider.version;
   const pill = HEALTH_PILL[health];
+  const resets = [primary, secondary]
+    .filter((window): window is QuotaMicroBarWindow => window?.resetCountdown != null)
+    .map((window) => `${window.shortLabel} resets in ${window.resetCountdown}`);
+  const shownSeats = liveSeats.slice(0, MAX_CARD_SEAT_CHIPS);
   return (
     <article
-      className="syn-mesh-card"
+      className="syn-mesh-card hud-chamfer"
       data-provider-card={provider.instanceId}
       data-health={health}
+      data-focused={focused ? "true" : undefined}
+      data-dimmed={dimmed ? "true" : undefined}
       style={{ "--syn-mesh-color": meta.colorVar } as CSSProperties}
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
@@ -361,7 +415,7 @@ function ProviderMeshCard({ entry }: { readonly entry: MeshEntry }) {
         <Pill tone={pill.tone}>{pill.label}</Pill>
       </div>
       <div className="flex min-w-0 items-center gap-3">
-        <QuotaRing entry={entry} />
+        <QuotaDial entry={entry} />
         <dl className="min-w-0 space-y-0.5 text-2xs">
           <dt className="sr-only">Models</dt>
           <dd className="tabular-nums text-[var(--ink-secondary)]">
@@ -372,9 +426,15 @@ function ProviderMeshCard({ entry }: { readonly entry: MeshEntry }) {
             {version ? `v${version}` : "version unknown"}
           </dd>
           <dt className="sr-only">Quota reset</dt>
-          <dd className="truncate text-[var(--ink-muted)]">
-            {quota?.resetCountdown ? `resets in ${quota.resetCountdown}` : "no reset window"}
-          </dd>
+          {resets.length === 0 ? (
+            <dd className="truncate text-[var(--ink-muted)]">no reset window</dd>
+          ) : (
+            resets.map((reset) => (
+              <dd key={reset} className="truncate text-[var(--ink-muted)]">
+                {reset}
+              </dd>
+            ))
+          )}
         </dl>
       </div>
       {chainRank !== null ? (
@@ -384,6 +444,34 @@ function ProviderMeshCard({ entry }: { readonly entry: MeshEntry }) {
           </Pill>
         </div>
       ) : null}
+      <div className="syn-mesh-live">
+        <button
+          type="button"
+          className="syn-mesh-live-toggle"
+          data-provider-live-toggle={provider.instanceId}
+          aria-pressed={focused}
+          disabled={liveSeats.length === 0 && !focused}
+          title={
+            liveSeats.length === 0
+              ? "No live seats on this provider"
+              : focused
+                ? "Show every provider's seats"
+                : `Filter live seats to ${displayName}`
+          }
+          onClick={onToggleFocus}
+        >
+          <span className="syn-mesh-live-count" data-live-count={liveSeats.length}>
+            {liveSeats.length}
+          </span>
+          {liveSeats.length === 1 ? "live seat" : "live seats"}
+        </button>
+        {shownSeats.map((seat) => (
+          <LiveSeatChip key={seat.key} seat={seat} />
+        ))}
+        {liveSeats.length > shownSeats.length ? (
+          <span className="syn-mesh-seat-more">+{liveSeats.length - shownSeats.length}</span>
+        ) : null}
+      </div>
       {refreshError !== null ? (
         <p className="syn-mesh-refresh-error" data-model-refresh-error="" title={refreshError}>
           <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -400,13 +488,33 @@ function ProviderMeshPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab 
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
   const connectionState = useCockpitStore((state) => state.connectionState);
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
+  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [focusedProviderId, setFocusedProviderId] = useState<string | null>(null);
 
   const entries = useMemo(
     () => buildMeshEntries(providers, settings, modelRefreshErrors),
     [providers, settings, modelRefreshErrors],
   );
+  const liveSeats = useMemo(
+    () => selectLiveTelemetrySeats(subagentTelemetryByKey),
+    [subagentTelemetryByKey],
+  );
+  const seatsByProvider = useMemo(
+    () =>
+      new Map(
+        entries.map((entry) => [
+          entry.provider.instanceId,
+          liveSeats.filter((seat) => isSeatOnProvider(seat, entry.provider)),
+        ]),
+      ),
+    [entries, liveSeats],
+  );
+  const focusedEntry =
+    entries.find((entry) => entry.provider.instanceId === focusedProviderId) ?? null;
+  const focusedSeats =
+    focusedEntry === null ? [] : (seatsByProvider.get(focusedEntry.provider.instanceId) ?? []);
   const readyCount = entries.filter((entry) => entry.health === "ok").length;
   const refreshErrorCount = entries.filter((entry) => entry.refreshError !== null).length;
   const failoverMode = settings?.quotaFailoverMode ?? "manual";
@@ -489,7 +597,17 @@ function ProviderMeshPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab 
             const linked = next !== undefined && isFailoverLinked(entry, next, failoverMode);
             return (
               <div key={entry.provider.instanceId} className="contents">
-                <ProviderMeshCard entry={entry} />
+                <ProviderMeshCard
+                  entry={entry}
+                  liveSeats={seatsByProvider.get(entry.provider.instanceId) ?? []}
+                  focused={focusedEntry === entry}
+                  dimmed={focusedEntry !== null && focusedEntry !== entry}
+                  onToggleFocus={() =>
+                    setFocusedProviderId((current) =>
+                      current === entry.provider.instanceId ? null : entry.provider.instanceId,
+                    )
+                  }
+                />
                 {next === undefined ? null : linked ? (
                   <FailoverConduit title={conduitTitle} />
                 ) : (
@@ -500,6 +618,28 @@ function ProviderMeshPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab 
           })}
         </div>
       )}
+      {focusedEntry !== null ? (
+        <div
+          className="syn-mesh-live-strip"
+          data-live-seat-strip={focusedEntry.provider.instanceId}
+          role="group"
+          aria-label={`Live seats on ${focusedEntry.provider.displayName ?? focusedEntry.provider.instanceId}`}
+        >
+          <span className="syn-grid-eyebrow">
+            LIVE ON{" "}
+            {(focusedEntry.provider.displayName ?? focusedEntry.provider.instanceId).toUpperCase()}{" "}
+            · {focusedSeats.length}
+          </span>
+          {focusedSeats.length === 0 ? (
+            <span className="text-2xs text-[var(--ink-muted)]">No live seats right now.</span>
+          ) : (
+            focusedSeats.map((seat) => <LiveSeatChip key={seat.key} seat={seat} />)
+          )}
+          <button type="button" className="syn-grid-btn" onClick={() => setFocusedProviderId(null)}>
+            Show all providers
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -684,6 +824,12 @@ function WaveSpecHub({
   readonly source: RosterSource;
   readonly onEdit: () => void;
 }) {
+  const keyword = roster.keywords[0] ?? null;
+  const useInDraft = () =>
+    openMissionDraft(useCockpitStore.getState(), {
+      projectId: source.kind === "repo" ? source.projectId : null,
+      rosterKeyword: keyword,
+    });
   const shownKeywords = roster.keywords.slice(0, 3);
   const hiddenKeywords = roster.keywords.length - shownKeywords.length;
   return (
@@ -713,19 +859,40 @@ function WaveSpecHub({
         ))}
         {hiddenKeywords > 0 ? <Pill>+{hiddenKeywords}</Pill> : null}
       </div>
-      {source.kind === "repo" ? (
-        <div className="mt-3" data-roster-read-only="">
-          <Pill tone="cyan" title={`Defined in ${source.projectTitle} hobotnica.json (read-only)`}>
-            <FileCode2 className="h-2.5 w-2.5" aria-hidden="true" />
-            hobotnica.json · read-only
-          </Pill>
-        </div>
-      ) : (
-        <button type="button" className="syn-grid-btn mt-3" onClick={onEdit}>
-          <Pencil className="h-3 w-3" aria-hidden="true" />
-          Edit Roster
+      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        {source.kind === "repo" ? (
+          <span data-roster-read-only="">
+            <Pill
+              tone="cyan"
+              title={`Defined in ${source.projectTitle} hobotnica.json (read-only)`}
+            >
+              <FileCode2 className="h-2.5 w-2.5" aria-hidden="true" />
+              hobotnica.json · read-only
+            </Pill>
+          </span>
+        ) : (
+          <button type="button" className="syn-grid-btn" onClick={onEdit}>
+            <Pencil className="h-3 w-3" aria-hidden="true" />
+            Edit Roster
+          </button>
+        )}
+        <button
+          type="button"
+          className="syn-grid-btn"
+          data-tone="brand"
+          data-roster-use-in-draft={roster.id}
+          disabled={keyword === null}
+          title={
+            keyword === null
+              ? "Add a keyword so the composer can match this roster"
+              : `Start a mission draft tagged "${keyword}"`
+          }
+          onClick={useInDraft}
+        >
+          <Rocket className="h-3 w-3" aria-hidden="true" />
+          Use in draft
         </button>
-      )}
+      </div>
     </div>
   );
 }
@@ -758,7 +925,7 @@ function RosterBlueprint({
 
 type RosterSource =
   | { readonly kind: "local" }
-  | { readonly kind: "repo"; readonly projectTitle: string };
+  | { readonly kind: "repo"; readonly projectId: string; readonly projectTitle: string };
 
 interface RosterEntry {
   readonly key: string;
@@ -817,7 +984,7 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
           (project.repoTeamRosters ?? EMPTY_ROSTERS).map((roster) => ({
             key: `repo:${project.id}:${roster.id}`,
             roster,
-            source: { kind: "repo", projectTitle: project.title } as const,
+            source: { kind: "repo", projectId: project.id, projectTitle: project.title } as const,
           })),
         ),
     ],

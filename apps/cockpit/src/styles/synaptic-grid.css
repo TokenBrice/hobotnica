@@ -144,18 +144,19 @@
 
 .syn-mesh-card {
   --syn-mesh-color: var(--ink-secondary);
+  --hud-rim-fill: color-mix(in oklab, var(--syn-mesh-color) 6%, var(--surface-elevated));
   display: flex;
-  flex: 0 0 200px;
+  flex: 0 0 216px;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  border-radius: var(--radius-card);
   border: 1px solid color-mix(in oklab, var(--syn-mesh-color) 42%, transparent);
-  background-color: color-mix(in oklab, var(--syn-mesh-color) 5%, var(--surface-elevated));
-  box-shadow:
-    inset 0 1px 0 color-mix(in oklab, var(--syn-mesh-color) 32%, transparent),
-    0 10px 28px -20px color-mix(in oklab, var(--surface-canvas) 90%, transparent);
+  background-color: var(--hud-rim-fill);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--syn-mesh-color) 32%, transparent);
   padding: 12px;
+  transition:
+    opacity 160ms ease,
+    border-color 160ms ease;
 }
 
 .syn-mesh-card[data-health="unavailable"] {
@@ -163,41 +164,133 @@
   opacity: 0.66;
 }
 
-.syn-mesh-ring {
-  width: 64px;
-  height: 64px;
+.syn-mesh-card[data-focused="true"] {
+  border-color: var(--syn-mesh-color);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-mesh-color) 50%, transparent),
+    inset 0 0 0 1px color-mix(in oklab, var(--syn-mesh-color) 36%, transparent);
+}
+
+.syn-mesh-card[data-dimmed="true"] {
+  opacity: 0.5;
+}
+
+.syn-mesh-dial {
+  display: inline-flex;
   flex-shrink: 0;
+  color: var(--syn-mesh-color);
 }
 
-.syn-mesh-ring-track {
-  stroke: var(--hairline-strong);
+.syn-mesh-dial > svg {
+  filter: drop-shadow(
+    0 0 calc(4px * var(--hud-glow-scale, 1))
+      color-mix(in oklab, var(--syn-mesh-color) 28%, transparent)
+  );
 }
 
-.syn-mesh-ring-fill {
-  stroke: var(--syn-mesh-color);
-  transition: stroke-dashoffset 240ms ease;
+.syn-mesh-live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border-top: 1px dashed color-mix(in oklab, var(--syn-mesh-color) 30%, transparent);
+  padding-top: 8px;
 }
 
-.syn-mesh-ring[data-tone="warn"] .syn-mesh-ring-fill {
-  stroke: var(--status-needs-you);
-}
-
-.syn-mesh-ring[data-tone="fail"] .syn-mesh-ring-fill {
-  stroke: var(--status-failed);
-}
-
-.syn-mesh-ring-value {
-  fill: var(--ink-primary);
+.syn-mesh-live-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-control);
+  background-color: transparent;
+  padding: 2px 6px;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.syn-mesh-live-toggle:hover:not(:disabled),
+.syn-mesh-live-toggle[aria-pressed="true"] {
+  border-color: var(--syn-mesh-color);
+  color: var(--ink-primary);
+}
+
+.syn-mesh-live-toggle:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.syn-mesh-live-count {
   font-weight: 700;
+  color: var(--syn-mesh-color);
 }
 
-.syn-mesh-ring-caption {
-  fill: var(--ink-muted);
+.syn-mesh-seat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid color-mix(in oklab, var(--syn-mesh-color) 34%, transparent);
+  border-radius: 999px;
+  background-color: color-mix(in oklab, var(--syn-mesh-color) 8%, transparent);
+  padding: 1px 7px 1px 5px;
+  font-size: 10.5px;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.syn-mesh-seat-chip:hover {
+  border-color: var(--syn-mesh-color);
+}
+
+.syn-mesh-seat-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background-color: var(--syn-cyan);
+}
+
+.syn-mesh-seat-chip[data-phase="awaiting_approval"] .syn-mesh-seat-dot {
+  background-color: var(--status-needs-you);
+}
+
+.syn-mesh-seat-chip[data-phase="tool_running"] .syn-mesh-seat-dot {
+  background-color: var(--accent-brand);
+}
+
+.syn-mesh-seat-more {
   font-family: var(--font-mono);
-  font-size: 6.5px;
-  letter-spacing: 0.04em;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.syn-mesh-live-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  border: 1px solid var(--syn-cyan-border);
+  border-radius: var(--radius-control);
+  background-color: color-mix(in oklab, var(--syn-cyan) 5%, transparent);
+  padding: 8px 10px;
+}
+
+.syn-mesh-live-strip .syn-mesh-seat-chip {
+  --syn-mesh-color: var(--syn-cyan);
+}
+
+.syn-mesh-live-toggle:focus-visible,
+.syn-mesh-seat-chip:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
 }
 
 .syn-mesh-conduit {

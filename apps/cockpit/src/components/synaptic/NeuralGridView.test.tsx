@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { createInitialServerConfigState } from "../../state/serverConfigReducer.ts";
+import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
 import {
   findButtonByText,
   flushMicrotasks,
@@ -24,8 +25,6 @@ import {
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
 import { NeuralGridView } from "./NeuralGridView.tsx";
-
-const RING_CIRCUMFERENCE = 2 * Math.PI * 26;
 
 const REVIEW_COUNCIL: WireTeamRoster = {
   id: "review-council",
@@ -105,7 +104,7 @@ describe("NeuralGridView", () => {
       root.render(<NeuralGridView onOpenSettingsTab={onOpenSettingsTab} />);
     });
 
-  it("renders provider cards with SVG quota rings, failover conduits, and a refresh trigger", async () => {
+  it("renders chamfered provider cards with dual-track quota dials, conduits, and a refresh trigger", async () => {
     const codex = makeProvider({
       usageLimits: {
         checkedAt: T0,
@@ -139,18 +138,25 @@ describe("NeuralGridView", () => {
       "gemini",
     ]);
 
+    expect(cards.every((card) => card.classList.contains("hud-chamfer"))).toBe(true);
     const codexCard = cards[0]!;
-    const fill = codexCard.querySelector("circle.syn-mesh-ring-fill")!;
-    expect(fill.getAttribute("stroke-dasharray")).toBe(RING_CIRCUMFERENCE.toFixed(2));
-    expect(fill.getAttribute("stroke-dashoffset")).toBe((RING_CIRCUMFERENCE * 0.88).toFixed(2));
-    expect(codexCard.querySelector("svg.syn-mesh-ring")?.getAttribute("data-tone")).toBe("warn");
-    expect(codexCard.textContent).toContain("12%");
+    const dial = codexCard.querySelector<HTMLElement>(".syn-mesh-dial")!;
+    expect(dial.dataset.quotaRing).toBe("quota");
+    expect(dial.dataset.tone).toBe("warn");
+    expect(dial.title).toBe("12% of 5h session quota remaining");
+    const dialSvg = dial.querySelector("svg")!;
+    expect(dialSvg.getAttribute("aria-label")).toContain("5h used 88%");
+    expect(dialSvg.querySelector('[data-track="primary"]')).not.toBeNull();
+    // A single reported window leaves the inner 7d track off.
+    expect(dialSvg.querySelector('[data-track="secondary"]')).toBeNull();
+    expect(codexCard.textContent).toContain("88%");
+    expect(codexCard.textContent).toContain("5H USED");
     expect(codexCard.textContent).toContain("CLI OK");
-    expect(codexCard.textContent).toContain("resets in 2h 10m");
+    expect(codexCard.textContent).toContain("5h resets in 2h 10m");
     expect(codexCard.textContent).toContain("Primary");
 
     const claudeCard = cards[1]!;
-    expect(claudeCard.querySelector("svg.syn-mesh-ring")?.getAttribute("data-quota-ring")).toBe(
+    expect(claudeCard.querySelector<HTMLElement>(".syn-mesh-dial")?.dataset.quotaRing).toBe(
       "ready",
     );
     expect(claudeCard.textContent).toContain("READY");
@@ -158,9 +164,7 @@ describe("NeuralGridView", () => {
 
     const geminiCard = cards[2]!;
     expect(geminiCard.textContent).toContain("Needs Auth");
-    expect(geminiCard.querySelector("svg.syn-mesh-ring")?.getAttribute("data-quota-ring")).toBe(
-      "auth",
-    );
+    expect(geminiCard.querySelector<HTMLElement>(".syn-mesh-dial")?.dataset.quotaRing).toBe("auth");
 
     const conduits = container.querySelectorAll("[data-failover-conduit]");
     expect(conduits).toHaveLength(1);
@@ -431,7 +435,7 @@ describe("NeuralGridView", () => {
     expect(container.querySelectorAll("[data-provider-card]")).toHaveLength(4);
   });
 
-  it("rings the tightest quota window and surfaces per-provider model refresh errors", () => {
+  it("dials 5h outside, 7d inside, tones by the tightest window, and surfaces refresh errors", () => {
     const codex = makeProvider({
       usageLimits: {
         checkedAt: T0,
@@ -467,10 +471,15 @@ describe("NeuralGridView", () => {
     render();
 
     const card = (id: string) => container.querySelector(`[data-provider-card="${id}"]`)!;
-    const ring = card("codex").querySelector("svg.syn-mesh-ring")!;
-    expect(ring.getAttribute("aria-label")).toBe("5% of Weekly quota remaining");
-    expect(ring.getAttribute("data-tone")).toBe("fail");
-    expect(card("codex").textContent).toContain("7D LEFT");
+    const dial = card("codex").querySelector<HTMLElement>(".syn-mesh-dial")!;
+    expect(dial.title).toBe("5% of Weekly quota remaining");
+    expect(dial.dataset.tone).toBe("fail");
+    const label = dial.querySelector("svg")!.getAttribute("aria-label")!;
+    expect(label).toContain("5h used 40%");
+    expect(label).toContain("7d used 95%");
+    expect(dial.querySelector('[data-track="secondary"]')).not.toBeNull();
+    expect(card("codex").textContent).toContain("5h resets in 2h 10m");
+    expect(card("codex").textContent).toContain("7d resets in");
     expect(card("codex").querySelector("[data-model-refresh-error]")).toBeNull();
 
     expect(card("claudeAgent").querySelector("[data-model-refresh-error]")?.textContent).toBe(
@@ -520,6 +529,123 @@ describe("NeuralGridView", () => {
     );
     expect(findButtonByText(blueprint, "Edit Roster")).toBeUndefined();
     expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("jumps from saved and repo rosters into a pre-tagged mission draft", () => {
+    seedStore(makeSettings({ teamRosters: [REVIEW_COUNCIL, { ...SECURITY_SWEEP, keywords: [] }] }));
+    const selectThread = vi.fn();
+    useCockpitStore.setState((state) => ({
+      selectThread,
+      providers: [makeProvider()],
+      shell: {
+        ...state.shell,
+        projectsById: { "proj-1": makeProject({ repoTeamRosters: [REPO_AUDIT] }) },
+      },
+    }));
+    render();
+    const tab = (id: string) =>
+      container.querySelector<HTMLElement>(`[role="tab"][data-roster-tab="${id}"]`)!;
+    const useInDraft = () =>
+      container.querySelector<HTMLButtonElement>("button[data-roster-use-in-draft]")!;
+
+    expect(useInDraft().dataset.rosterUseInDraft).toBe("review-council");
+    act(() => useInDraft().click());
+    expect(useCockpitStore.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]?.text).toBe(
+      "review council: ",
+    );
+    expect(selectThread).toHaveBeenLastCalledWith(null);
+    expect(useCockpitStore.getState().selectedProjectFilterId).toBeNull();
+
+    act(() => tab("repo-audit").click());
+    act(() => useInDraft().click());
+    // Repo rosters only match inside their project, so the draft pins it.
+    expect(useCockpitStore.getState().selectedProjectFilterId).toBe("proj-1");
+    expect(useCockpitStore.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]?.text).toBe(
+      "repo audit: review council: ",
+    );
+
+    act(() => tab("security-sweep").click());
+    expect(useInDraft().disabled).toBe(true);
+  });
+
+  it("counts live seats per provider, filters them from a card, and jumps to a seat", () => {
+    seedStore(makeSettings());
+    const spies = {
+      selectThread: vi.fn(),
+      setFleetRailOpen: vi.fn(),
+      inspectSubagent: vi.fn(),
+    };
+    useCockpitStore.setState({
+      ...spies,
+      providers: [makeProvider(), makeClaudeProvider()],
+      subagentTelemetryByKey: {
+        a: makeTelemetryEntry({
+          key: "a",
+          subagentId: "a",
+          owningThreadId: "t-1",
+          title: "Critic",
+        }),
+        b: makeTelemetryEntry({
+          key: "b",
+          subagentId: "b",
+          owningThreadId: "t-2",
+          title: "Planner",
+          startedAtMs: Date.parse(T0) + 1,
+          phase: "tool_running",
+        }),
+        c: makeTelemetryEntry({
+          key: "c",
+          subagentId: "c",
+          owningThreadId: "t-1",
+          title: "Done",
+          phase: "completed",
+          completedAtMs: Date.parse(T0) + 5,
+        }),
+        d: makeTelemetryEntry({
+          key: "d",
+          subagentId: "d",
+          owningThreadId: "t-1",
+          title: "Claude critic",
+          providerInstanceId: "claudeAgent",
+          providerDriver: "claudeAgent",
+        }),
+      },
+    });
+    render();
+    const card = (id: string) =>
+      container.querySelector<HTMLElement>(`[data-provider-card="${id}"]`)!;
+    const chips = (scope: Element) =>
+      Array.from(scope.querySelectorAll<HTMLElement>("[data-provider-live-seat]")).map(
+        (chip) => chip.dataset.providerLiveSeat,
+      );
+
+    expect(card("codex").querySelector("[data-live-count]")?.textContent).toBe("2");
+    expect(chips(card("codex"))).toEqual(["a", "b"]);
+    expect(chips(card("claudeAgent"))).toEqual(["d"]);
+    expect(container.querySelector("[data-live-seat-strip]")).toBeNull();
+
+    const toggle = card("codex").querySelector<HTMLButtonElement>("[data-provider-live-toggle]")!;
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(card("codex").dataset.focused).toBe("true");
+    expect(card("claudeAgent").dataset.dimmed).toBe("true");
+    const strip = container.querySelector<HTMLElement>('[data-live-seat-strip="codex"]')!;
+    expect(chips(strip)).toEqual(["a", "b"]);
+
+    act(() => strip.querySelector<HTMLButtonElement>('[data-provider-live-seat="b"]')!.click());
+    expect(spies.selectThread).toHaveBeenCalledWith("t-2");
+    expect(spies.setFleetRailOpen).toHaveBeenCalledWith("t-2", true);
+    expect(spies.inspectSubagent).toHaveBeenCalledWith({
+      key: "b",
+      owningThreadId: "t-2",
+      subagentId: "b",
+      childThreadId: "b",
+      origin: "app_owned",
+    });
+
+    act(() => toggle.click());
+    expect(container.querySelector("[data-live-seat-strip]")).toBeNull();
+    expect(card("claudeAgent").dataset.dimmed).toBeUndefined();
   });
 
   it("cancels the inline roster editor on Escape and confirms before discarding edits", () => {

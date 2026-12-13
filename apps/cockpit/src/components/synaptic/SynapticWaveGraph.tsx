@@ -5,6 +5,16 @@ import { memo, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
+  cubicBezierPoint,
+  diamondPoints,
+  fiberCurvePath,
+  fiberPacketOffsets,
+  fiberStrokeWidth,
+  resolveFiberPhase,
+  type FiberCurve,
+  type FiberPhase,
+} from "../../state/constellationSelectors.ts";
+import {
   doesFleetAgentNeedAttention,
   type FleetAgentEntry,
   type FleetWaveGroup,
@@ -12,8 +22,14 @@ import {
 import { deriveWaveDisplayLabel } from "../../state/fleetWaveLabel.ts";
 import { resolveProviderVisualMeta } from "../../state/providerOptions.ts";
 import { formatCompactModelEffort } from "../../state/subagentDetails.ts";
-import { describeAgentStatus, resolveTotalTokens } from "../../state/subagentFormat.ts";
+import { parseWorkspaceDiffStat, type NeuralTape } from "../../state/neuralTape.ts";
+import {
+  describeAgentStatus,
+  resolveTotalTokens,
+  type AgentStatusDescription,
+} from "../../state/subagentFormat.ts";
 import { ProviderIcon } from "../ProviderIcons.tsx";
+import { DiffTapeBar, NeuralTapeSpark } from "./SynapticMeters.tsx";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 
 type SynapticGraphFilter = "all" | "active" | "attention";
@@ -29,11 +45,21 @@ export interface SynapticWaveGraphProps {
 }
 
 const EMPTY_KEYS: ReadonlyArray<string> = [];
+const EMPTY_TAPE: NeuralTape = [];
 const GRAPH_SEAT_WINDOW = 12;
 // Fiber geometry in px at a 16px rem; the SVG stretches to the CSS seat stack, so ratios hold.
-const SEAT_H = 52;
+const SEAT_H = 68;
 const SEAT_GAP = 6;
 const FIBER_W = 56;
+const PHASE_PIPS = ["INIT", "THINK", "TOOL", "GATE", "DONE"] as const;
+const TOOL_NAME_MAX = 16;
+
+type PhaseTone = "tool" | "thinking" | "gate" | "failed" | "done" | "idle";
+
+interface PhaseStamp {
+  readonly label: string;
+  readonly tone: PhaseTone;
+}
 
 const FILTER_TABS: ReadonlyArray<{ readonly id: SynapticGraphFilter; readonly label: string }> = [
   { id: "all", label: "All" },
@@ -84,12 +110,67 @@ function windowSeats(
   return agents.filter((agent) => kept.has(agent));
 }
 
-function fiberPath(index: number, count: number): string {
+function fiberCurve(index: number, count: number): FiberCurve {
   const total = count * SEAT_H + (count - 1) * SEAT_GAP;
   const hubY = total / 2;
   const seatY = index * (SEAT_H + SEAT_GAP) + SEAT_H / 2;
   const bend = FIBER_W * 0.55;
-  return `M 0 ${hubY} C ${bend} ${hubY}, ${FIBER_W - bend} ${seatY}, ${FIBER_W} ${seatY}`;
+  return [
+    { x: 0, y: hubY },
+    { x: bend, y: hubY },
+    { x: FIBER_W - bend, y: seatY },
+    { x: FIBER_W, y: seatY },
+  ];
+}
+
+/** Packets for a running tool, a dotted core while thinking, an amber gate or a rose fault glyph. */
+export function FiberTelemetryMarks({
+  phase,
+  toolCount,
+  curve,
+  scale = 1,
+}: {
+  readonly phase: FiberPhase;
+  readonly toolCount: number;
+  readonly curve: FiberCurve;
+  readonly scale?: number;
+}) {
+  if (phase === "tool") {
+    return (
+      <g data-fiber-packets="" fill="currentColor">
+        {fiberPacketOffsets(toolCount).map((t) => (
+          <polygon key={t} points={diamondPoints(cubicBezierPoint(t, curve), 2.2 * scale)} />
+        ))}
+      </g>
+    );
+  }
+  if (phase !== "gate" && phase !== "failed") return null;
+  const mark = cubicBezierPoint(0.5, curve);
+  if (phase === "gate") {
+    return (
+      <polygon
+        data-fiber-gate=""
+        points={diamondPoints(mark, 3.4 * scale)}
+        fill="var(--surface-canvas)"
+        stroke="var(--status-needs-you)"
+        strokeWidth={1.25}
+        vectorEffect="non-scaling-stroke"
+      />
+    );
+  }
+  const r = 3 * scale;
+  return (
+    <g
+      data-fiber-fault=""
+      stroke="var(--status-failed)"
+      strokeWidth={1.6}
+      strokeLinecap="square"
+      vectorEffect="non-scaling-stroke"
+    >
+      <line x1={mark.x - r} y1={mark.y - r} x2={mark.x + r} y2={mark.y + r} />
+      <line x1={mark.x - r} y1={mark.y + r} x2={mark.x + r} y2={mark.y - r} />
+    </g>
+  );
 }
 
 function WaveFibers({
@@ -101,6 +182,7 @@ function WaveFibers({
 }) {
   const count = seats.length;
   const total = count * SEAT_H + (count - 1) * SEAT_GAP;
+  const maxTokens = Math.max(0, ...seats.map((agent) => resolveTotalTokens(agent.tokenUsage) ?? 0));
   return (
     <svg
       aria-hidden="true"
@@ -113,21 +195,104 @@ function WaveFibers({
       }}
     >
       {seats.map((agent, index) => {
-        const d = fiberPath(index, count);
+        const curve = fiberCurve(index, count);
+        const d = fiberCurvePath(curve);
+        const live = agent.isActive || agent.isPaused;
+        const phase = live || agent.isFailed ? resolveFiberPhase(agent) : "idle";
+        const width = fiberStrokeWidth(resolveTotalTokens(agent.tokenUsage), maxTokens);
         return (
           <g
             key={agent.key}
             data-fiber={agent.key}
             data-selected={agent.key === inspectedKey ? "true" : undefined}
-            data-state={agent.isActive || agent.isPaused ? "live" : "idle"}
+            data-state={live ? "live" : "idle"}
+            data-phase={phase}
+            data-stroke-width={width}
             className="syn-fiber"
-            style={{ color: resolveSeatColorVar(agent) }}
+            style={
+              {
+                color: resolveSeatColorVar(agent),
+                "--syn-fiber-w": `${width}px`,
+              } as CSSProperties
+            }
           >
             <path d={d} vectorEffect="non-scaling-stroke" className="syn-fiber-glow" />
             <path d={d} vectorEffect="non-scaling-stroke" className="syn-fiber-core" />
+            <FiberTelemetryMarks phase={phase} toolCount={agent.toolCount} curve={curve} />
           </g>
         );
       })}
+    </svg>
+  );
+}
+
+function shortToolName(tool: string | null): string | null {
+  if (tool === null) return null;
+  const tail = tool.split(/__|[.:/]/u).findLast((part) => part.trim().length > 0) ?? tool;
+  const name = tail.trim().toLowerCase();
+  return name.length > TOOL_NAME_MAX ? `${name.slice(0, TOOL_NAME_MAX - 1)}…` : name;
+}
+
+function resolvePhaseStamp(agent: FleetAgentEntry, status: AgentStatusDescription): PhaseStamp {
+  if (agent.isFailed || status.kind === "failed") return { label: "FLATLINE", tone: "failed" };
+  if (agent.isPaused || status.kind === "paused") return { label: "PAUSED", tone: "gate" };
+  if (agent.phase === "awaiting_approval" || status.needsOperatorAttention) {
+    return { label: status.tone === "input" ? "GATE · input" : "GATE", tone: "gate" };
+  }
+  if (agent.phase === "tool_running") {
+    const tool = shortToolName(agent.activeToolName);
+    return { label: tool ? `TOOL · ${tool}` : "TOOL", tone: "tool" };
+  }
+  if (agent.phase === "thinking") return { label: "THINKING", tone: "thinking" };
+  if (agent.phase === "starting") return { label: "INIT", tone: "tool" };
+  if (agent.isStopped || agent.phase === "interrupted") return { label: "HALTED", tone: "idle" };
+  if (status.isTerminal) return { label: "DONE", tone: "done" };
+  return { label: status.label.toUpperCase(), tone: "idle" };
+}
+
+function phasePipIndex(agent: FleetAgentEntry, stamp: PhaseStamp): number {
+  if (stamp.tone === "gate") return 3;
+  switch (agent.phase) {
+    case "starting":
+      return 0;
+    case "thinking":
+      return 1;
+    case "tool_running":
+      return 2;
+    case "awaiting_approval":
+      return 3;
+    case "completed":
+      return 4;
+    default:
+      return -1;
+  }
+}
+
+function PhasePipSpark({ index, tone }: { readonly index: number; readonly tone: PhaseTone }) {
+  const label = index >= 0 ? PHASE_PIPS[index] : tone === "failed" ? "FAULT" : "IDLE";
+  return (
+    <svg
+      role="img"
+      aria-label={`Phase ${label}`}
+      data-phase-pips={label}
+      width={29}
+      height={6}
+      viewBox="0 0 29 6"
+      shapeRendering="crispEdges"
+      className="syn-seat-pips"
+      data-tone={tone}
+    >
+      {PHASE_PIPS.map((pip, pipIndex) => (
+        <rect
+          key={pip}
+          data-pip={pip}
+          data-lit={pipIndex === index ? "current" : pipIndex < index ? "passed" : undefined}
+          x={pipIndex * 6}
+          y={0}
+          width={5}
+          height={6}
+        />
+      ))}
     </svg>
   );
 }
@@ -147,17 +312,22 @@ const SeatCard = memo(function SeatCard({
   readonly onSelect: (agent: FleetAgentEntry) => void;
   readonly onTogglePin: (key: string) => void;
 }) {
+  const tape = useCockpitStore((state) => state.neuralTapeBySeatKey[agent.key] ?? EMPTY_TAPE);
   const status = describeAgentStatus(agent, childShell);
+  const stamp = resolvePhaseStamp(agent, status);
   const provider = resolveProviderVisualMeta(agent.providerDriver ?? agent.providerInstanceId);
   const modelEffort = formatCompactModelEffort(agent.model, agent.effort, true);
   const tokens = resolveTotalTokens(agent.tokenUsage);
   const role = agent.role && agent.role !== agent.title ? agent.role : null;
+  const workspace = agent.workspace?.status === "ready" ? agent.workspace : null;
+  const diffStat = workspace === null ? null : parseWorkspaceDiffStat(workspace.diffStat);
 
   return (
     <li
       data-seat-key={agent.key}
       data-selected={selected ? "true" : undefined}
       data-attention={status.needsOperatorAttention ? "true" : undefined}
+      data-phase-tone={stamp.tone}
       className="syn-seat"
       style={seatColorStyle(provider.colorVar)}
     >
@@ -165,7 +335,7 @@ const SeatCard = memo(function SeatCard({
         type="button"
         data-seat-select={agent.key}
         aria-current={selected ? "true" : undefined}
-        title={[agent.title, provider.label, modelEffort].filter(Boolean).join(" · ")}
+        title={[agent.title, provider.label, modelEffort, status.label].filter(Boolean).join(" · ")}
         onClick={() => onSelect(agent)}
         className="syn-seat-main"
       >
@@ -176,10 +346,12 @@ const SeatCard = memo(function SeatCard({
           <span className="syn-seat-title">{agent.title}</span>
           <span
             data-seat-status={status.kind}
-            className="syn-status-pill"
-            style={{ "--syn-pill-color": status.dotColorVar } as CSSProperties}
+            aria-label={status.label}
+            title={status.label}
+            className="syn-seat-stamp"
+            data-tone={stamp.tone}
           >
-            <span>{status.label}</span>
+            {stamp.label}
           </span>
         </span>
         <span className="syn-seat-meta">
@@ -188,6 +360,24 @@ const SeatCard = memo(function SeatCard({
             <span data-seat-tokens="" className="shrink-0">
               {formatCompactTokens(tokens)} tok
             </span>
+          ) : null}
+        </span>
+        <span className="syn-seat-telemetry">
+          <PhasePipSpark index={phasePipIndex(agent, stamp)} tone={stamp.tone} />
+          <NeuralTapeSpark
+            samples={tape}
+            width={48}
+            height={12}
+            ariaLabel={`${agent.title} activity`}
+            className="syn-seat-tape"
+          />
+          {workspace !== null && (diffStat !== null || workspace.commitCount > 0) ? (
+            <DiffTapeBar
+              stat={diffStat}
+              commitCount={workspace.commitCount}
+              dirtyFileCount={workspace.dirtyFileCount}
+              className="syn-seat-diff"
+            />
           ) : null}
         </span>
       </button>
@@ -204,6 +394,11 @@ const SeatCard = memo(function SeatCard({
     </li>
   );
 });
+
+/** Σ of every seat's reported tokens in the wave; seats without usage count as zero. */
+function sumWaveTokens(agents: ReadonlyArray<FleetAgentEntry>): number {
+  return agents.reduce((total, agent) => total + (resolveTotalTokens(agent.tokenUsage) ?? 0), 0);
+}
 
 export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   threadId,
@@ -249,6 +444,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   const seats = showAll ? filtered : windowSeats(filtered, inspectedKey, threadsById);
   const hiddenSeats = filtered.length - seats.length;
   const displayLabel = deriveWaveDisplayLabel(wave);
+  const waveTokens = sumWaveTokens(wave.agents);
   const stopCount = wave.activeCount + wave.pausedCount;
   const confirming = confirmWaveId === wave.waveId && stopCount > 0;
   const handleTogglePin = (key: string) => togglePinForCompare(threadId, key);
@@ -348,6 +544,13 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
             {displayLabel !== wave.label ? ` · ${displayLabel}` : ""}
           </span>
         )}
+        <span
+          data-wave-total-tokens={waveTokens}
+          title={`${waveTokens.toLocaleString("en-US")} tokens across ${wave.totalCount} ${wave.totalCount === 1 ? "seat" : "seats"}`}
+          className="syn-graph-sigma"
+        >
+          Σ {formatCompactTokens(waveTokens)} tok
+        </span>
         <div role="tablist" aria-label="Filter wave seats" className="syn-graph-tabs">
           {FILTER_TABS.map((tab, index) => (
             <button
@@ -437,7 +640,12 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
           {filter === "active" ? "No live seats in this wave." : "No seats need you in this wave."}
         </p>
       ) : (
-        <div className="syn-graph-body">
+        <div
+          data-graph-frame={wave.activeCount > 0 ? "live" : "idle"}
+          className={
+            wave.activeCount > 0 ? "syn-graph-body hud-chamfer-sm hud-rim-dual" : "syn-graph-body"
+          }
+        >
           <div data-graph-hub="" className="syn-graph-hub">
             <SynapticOctopusMark className="h-7 w-7" />
             <span className="syn-graph-hub-label">Orchestrator</span>

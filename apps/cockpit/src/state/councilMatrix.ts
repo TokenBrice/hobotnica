@@ -1215,3 +1215,145 @@ export function buildRemediationWaveDirective(
   ];
   return lines.join("\n");
 }
+
+export type CouncilSeatBand = "approve" | "changes" | "block" | "pending";
+
+export interface CouncilRadarArc {
+  readonly seatKey: string;
+  readonly title: string;
+  readonly providerColorVar: string;
+  readonly band: CouncilSeatBand;
+  /** Fractions of the 180° sweep, left to right; the renderer trims a 2px gap at each end. */
+  readonly startFraction: number;
+  readonly endFraction: number;
+}
+
+export interface CouncilRadarSpike {
+  readonly topicKey: string;
+  readonly topicLabel: string;
+  readonly tone: "blocker" | "minor";
+  readonly fraction: number;
+  /** 0..1 spike length weight by the row's highest severity. */
+  readonly weight: number;
+}
+
+export interface CouncilConsensusRadarModel {
+  readonly arcs: ReadonlyArray<CouncilRadarArc>;
+  readonly spikes: ReadonlyArray<CouncilRadarSpike>;
+  readonly litCells: number;
+  readonly totalCells: number;
+}
+
+const COUNCIL_RADAR_CELLS = 20;
+const COUNCIL_RADAR_MAX_SPIKES = 12;
+const BAND_ORDER: Readonly<Record<CouncilSeatBand, number>> = {
+  approve: 0,
+  changes: 1,
+  block: 2,
+  pending: 3,
+};
+const SPIKE_WEIGHT: Readonly<Record<CouncilCellSeverity, number>> = {
+  blocker: 1,
+  major: 0.8,
+  risk: 0.65,
+  minor: 0.5,
+  note: 0.4,
+  pass: 0.4,
+  na: 0.4,
+};
+
+function councilSeatBand(verdict: CouncilVerdictSummary): CouncilSeatBand {
+  switch (verdict.kind) {
+    case "approve":
+      return "approve";
+    case "changes":
+    case "warning":
+      return "changes";
+    case "block":
+      return "block";
+    case "neutral":
+      return "pending";
+  }
+}
+
+/**
+ * Seat arcs ordered APPROVE, CHANGES, BLOCK (pending last) with equal shares, a 20-cell aligned
+ * LED count, and one outward spike per divergent topic: rose for blocker rows, amber otherwise.
+ */
+export function buildCouncilConsensusRadar(
+  matrix: CouncilMatrixData,
+  pendingSeatKeys: ReadonlySet<string> = new Set(),
+): CouncilConsensusRadarModel {
+  const ordered = matrix.seats
+    .map((seat, index) => ({
+      seat,
+      index,
+      band: pendingSeatKeys.has(seat.key) ? "pending" : councilSeatBand(seat.verdict),
+    }))
+    .toSorted(
+      (left, right) => BAND_ORDER[left.band] - BAND_ORDER[right.band] || left.index - right.index,
+    );
+  const share = ordered.length === 0 ? 0 : 1 / ordered.length;
+  const arcs = ordered.map(({ seat, band }, position) => ({
+    seatKey: seat.key,
+    title: seat.title,
+    providerColorVar: seat.providerColorVar,
+    band,
+    startFraction: position * share,
+    endFraction: (position + 1) * share,
+  }));
+  const divergent = matrix.rows
+    .filter((row) => row.hasDivergence)
+    .slice(0, COUNCIL_RADAR_MAX_SPIKES);
+  const spikes = divergent.map((row, index) => ({
+    topicKey: row.topicKey,
+    topicLabel: row.topicLabel,
+    tone: row.highestSeverity === "blocker" ? ("blocker" as const) : ("minor" as const),
+    fraction: (index + 0.5) / divergent.length,
+    weight: SPIKE_WEIGHT[row.highestSeverity],
+  }));
+  const aligned = Math.min(100, Math.max(0, matrix.alignedPercent));
+  return {
+    arcs,
+    spikes,
+    litCells:
+      aligned === 0 || arcs.length === 0
+        ? 0
+        : Math.min(
+            COUNCIL_RADAR_CELLS,
+            Math.max(1, Math.round((aligned / 100) * COUNCIL_RADAR_CELLS)),
+          ),
+    totalCells: COUNCIL_RADAR_CELLS,
+  };
+}
+
+/** Pip count for a severity pill: three for blockers, two for majors and risks, one for minors. */
+export function councilSeverityPips(severity: CouncilCellSeverity): number {
+  switch (severity) {
+    case "blocker":
+      return 3;
+    case "major":
+    case "risk":
+      return 2;
+    case "minor":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+// Marks a thread whose picks the operator edited, so an emptied buffer stays empty instead of
+// falling back to the auto picks. Topic keys never start with "@".
+export const COUNCIL_PICKS_TOUCHED_KEY = "@touched";
+
+/**
+ * Reads persisted picks (finding id to seat key) for one thread. Null means the operator never
+ * edited this thread's buffer, so the auto picks apply.
+ */
+export function readPersistedCouncilPicks(
+  stored: Readonly<Record<string, string>> | undefined,
+): ReadonlyArray<string> | null {
+  if (stored === undefined) return null;
+  const ids = Object.keys(stored).filter((key) => key !== COUNCIL_PICKS_TOUCHED_KEY);
+  return ids.length === 0 && !Object.hasOwn(stored, COUNCIL_PICKS_TOUCHED_KEY) ? null : ids;
+}

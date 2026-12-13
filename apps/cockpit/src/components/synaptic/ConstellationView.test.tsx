@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit component test with static stylesheet checks.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import type {
   WireOrchestrationV2ThreadShell,
   WireProviderStatus,
@@ -29,6 +32,11 @@ import {
 import { ConstellationView } from "./ConstellationView.tsx";
 
 const LATER = "2026-11-28T08:00:00.000Z";
+
+const CONSTELLATION_CSS = NodeFS.readFileSync(
+  NodePath.join(import.meta.dirname, "../../styles/synaptic-constellation.css"),
+  "utf8",
+);
 
 const ALPHA = makeProject({
   id: "proj-a",
@@ -228,7 +236,7 @@ describe("ConstellationView", () => {
     expect(clusterFor("proj-b").querySelector("path[data-tentacle-seat]")).toBeNull();
   });
 
-  it("caps satellites and keeps the overflow slot in the tentacle geometry", () => {
+  it("caps satellites, keeps the overflow slot in the geometry and expands the cluster inline", () => {
     const seats = Array.from({ length: 7 }, (_, index) =>
       makeTelemetryEntry({
         key: `seat-${index}`,
@@ -247,10 +255,50 @@ describe("ConstellationView", () => {
     expect(
       alpha.querySelector('svg[data-slot="constellation-tentacles"]')?.getAttribute("height"),
     ).toBe(String(7 * 74 - 10));
-    act(() => findButtonByText(alpha, "+1 more seats")!.click());
-    expect(spies.inspectSubagent).toHaveBeenCalledWith(
-      expect.objectContaining({ key: "seat-6", owningThreadId: "alpha-run" }),
-    );
+    const more = alpha.querySelector<HTMLButtonElement>('[data-slot="constellation-more-seats"]')!;
+    expect(more.textContent).toBe("+1 more seats");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+
+    act(() => more.click());
+    expect(spies.inspectSubagent).not.toHaveBeenCalled();
+    expect(alpha.querySelectorAll("path[data-tentacle-seat]")).toHaveLength(7);
+    expect(alpha.querySelector('[data-seat-key="seat-6"]')).not.toBeNull();
+    expect(more.textContent).toBe("Show fewer seats");
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      alpha.querySelector('svg[data-slot="constellation-tentacles"]')?.getAttribute("height"),
+    ).toBe(String(8 * 74 - 10));
+
+    act(() => more.click());
+    expect(alpha.querySelectorAll("path[data-tentacle-seat]")).toHaveLength(6);
+  });
+
+  it("encodes tokens, phases and collisions on the tentacle fibers", () => {
+    seed({
+      telemetry: [
+        { ...seatClaude, phase: "tool_running", toolCallCount: 3 },
+        { ...seatCodex, phase: "awaiting_approval" },
+      ],
+    });
+    render();
+
+    const alpha = clusterFor("proj-a");
+    const fiber = (key: string) =>
+      alpha.querySelector<SVGPathElement>(`path[data-tentacle-seat="${key}"]`)!;
+    // 1,200 tokens is the cluster max (3.2px); 800 tokens scales linearly toward 1.3px.
+    expect(fiber("seat-claude").dataset.strokeWidth).toBe("3.2");
+    expect(fiber("seat-codex").dataset.strokeWidth).toBe("2.57");
+    const claudeGroup = fiber("seat-claude").parentElement!;
+    expect(claudeGroup.dataset.phase).toBe("tool");
+    expect(claudeGroup.style.getPropertyValue("--syn-fiber-w")).toBe("3.2px");
+    expect(claudeGroup.querySelectorAll("[data-fiber-packets] polygon")).toHaveLength(3);
+    const codexGroup = fiber("seat-codex").parentElement!;
+    expect(codexGroup.dataset.phase).toBe("gate");
+    expect(codexGroup.querySelector("[data-fiber-gate]")).not.toBeNull();
+
+    const chord = alpha.querySelector('[data-slot="collision-arc"]')!;
+    expect(chord.querySelector(".syn-const-chord-outer")).not.toBeNull();
+    expect(chord.querySelector(".syn-const-chord-inner")).not.toBeNull();
   });
 
   it("opens Synapse on the mission when a core card or satellite is clicked", () => {
@@ -347,8 +395,12 @@ describe("ConstellationView", () => {
       "Codex quota unreported · ready",
     ]);
     expect(rings[0]!.dataset.health).toBe("strained");
-    expect(rings[0]!.querySelector(".syn-const-ring-fill")?.getAttribute("stroke-dasharray")).toBe(
-      `${(2 * Math.PI * 14 * 8) / 100} ${2 * Math.PI * 14}`,
+    const dial = rings[0]!.querySelector<SVGSVGElement>("svg.syn-const-dial")!;
+    expect(dial.getAttribute("aria-label")).toContain("5h used 92%");
+    expect(dial.querySelector('[data-track="primary"]')).not.toBeNull();
+    expect(dial.querySelector('[data-track="secondary"]')).toBeNull();
+    expect(rings[1]!.querySelector("svg.syn-const-dial")?.getAttribute("aria-label")).toContain(
+      "Quota used unknown",
     );
 
     act(() => rings[0]!.click());
@@ -528,6 +580,128 @@ describe("ConstellationView", () => {
     );
   });
 
+  it("switches to a deterministic orbital radar with rings, reticles, fibers and nodes", () => {
+    seed();
+    const spies = spyStore();
+    render();
+
+    const mode = container.querySelector<HTMLElement>('[data-slot="constellation-mode"]')!;
+    expect(
+      Array.from(mode.querySelectorAll<HTMLButtonElement>("button")).map((button) => [
+        button.textContent,
+        button.getAttribute("aria-pressed"),
+      ]),
+    ).toEqual([
+      ["GRID", "true"],
+      ["ORBITAL RADAR", "false"],
+    ]);
+    act(() => findButtonByText(mode, "ORBITAL RADAR")!.click());
+    expect(container.querySelector('[data-slot="constellation-cluster"]')).toBeNull();
+
+    const radar = container.querySelector<HTMLElement>('[data-slot="constellation-radar"]')!;
+    const svg = radar.querySelector("svg.syn-orbit")!;
+    expect(svg.getAttribute("viewBox")).toBe("0 0 760 480");
+    expect(
+      Array.from(svg.querySelectorAll<SVGCircleElement>("circle[data-orbit-ring]")).map((ring) => [
+        ring.dataset.orbitRing,
+        ring.getAttribute("r"),
+      ]),
+    ).toEqual([
+      ["inner", "84"],
+      ["mid", "148"],
+      ["outer", "210"],
+    ]);
+    expect(svg.textContent).toContain("INNER: ACTIVE SEATS");
+    expect(svg.textContent).toContain("MID: WORKTREES & MISSIONS");
+    expect(svg.textContent).toContain("OUTER: REPOS & SHARED FILES");
+    expect(
+      Array.from(svg.querySelectorAll(".syn-orbit-reticle-label")).map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["000°", "090°", "180°", "270°"]);
+    // The crest sits in the centre and re-tints to the collision posture.
+    expect(svg.querySelector('.syn-orbit-crest svg[data-posture="collision"]')).not.toBeNull();
+
+    const seats = Array.from(svg.querySelectorAll<SVGGElement>("[data-orbit-seat]"));
+    expect(seats.map((seat) => [seat.dataset.orbitSeat, seat.style.color])).toEqual([
+      ["seat-claude", "var(--provider-claude)"],
+      ["seat-codex", "var(--provider-codex)"],
+    ]);
+    expect(
+      seats.every((seat) =>
+        seat
+          .querySelector("[data-orbit-fiber]")
+          ?.getAttribute("d")
+          ?.match(/^M [\d.]+ [\d.]+ C /u),
+      ),
+    ).toBe(true);
+    expect(
+      Array.from(svg.querySelectorAll<SVGGElement>("[data-orbit-mission]")).map(
+        (node) => node.dataset.orbitMission,
+      ),
+    ).toEqual(["alpha-run", "alpha-side", "beta-ask"]);
+    expect(
+      Array.from(svg.querySelectorAll<SVGGElement>("[data-orbit-repo]")).map(
+        (node) => node.dataset.orbitRepo,
+      ),
+    ).toEqual(["proj-a", "proj-b"]);
+    expect(svg.querySelector('[data-orbit-file="src/app.ts"]')).not.toBeNull();
+    const chord = svg.querySelector('[data-orbit-chord="src/app.ts"]')!;
+    expect(chord.querySelectorAll("path")).toHaveLength(2);
+
+    const pill = svg.querySelector<SVGGElement>("[data-orbit-collision-pill]")!;
+    expect(pill.textContent).toBe("2!");
+    expect(pill.getAttribute("role")).toBe("button");
+    expect(pill.getAttribute("tabindex")).toBe("0");
+    act(() => {
+      pill.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(spies.setActiveLens).toHaveBeenLastCalledWith("synapse");
+    expect(spies.inspectSubagent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key: "seat-claude" }),
+    );
+
+    act(() => {
+      seats[1]!
+        .querySelector('[data-orbit-node="seat"]')!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(spies.inspectSubagent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key: "seat-codex", owningThreadId: "alpha-run" }),
+    );
+
+    act(() => {
+      svg
+        .querySelector('[data-orbit-mission="beta-ask"]')!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(spies.selectThread).toHaveBeenLastCalledWith("beta-ask");
+  });
+
+  it("lays the orbital radar out identically on every render", () => {
+    seed();
+    render();
+    act(() => findButtonByText(container, "ORBITAL RADAR")!.click());
+    const first = container.querySelector("svg.syn-orbit")!.outerHTML;
+
+    act(() => root.render(<div />));
+    render();
+    act(() => findButtonByText(container, "ORBITAL RADAR")!.click());
+    expect(container.querySelector("svg.syn-orbit")!.outerHTML).toBe(first);
+  });
+
+  it("keeps the launcher, attention stream and HUD in grid tracks instead of overlays", () => {
+    const rule = (selector: string) =>
+      CONSTELLATION_CSS.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
+    expect(CONSTELLATION_CSS).not.toContain("260px");
+    expect(rule(".syn-const-body")).toContain("grid-template-areas");
+    expect(rule(".syn-const-field")).toContain("grid-area: field");
+    expect(rule(".syn-const-dock-row")).toContain("grid-area: dock");
+    expect(rule(".syn-const-hud")).toContain("grid-area: hud");
+    expect(CONSTELLATION_CSS).not.toMatch(/position:\s*absolute/u);
+    expect(CONSTELLATION_CSS).not.toMatch(/@keyframes|infinite|backdrop-filter/u);
+  });
+
   it("docks the HUD and launcher below the filter bar", () => {
     seed();
     render();
@@ -538,5 +712,9 @@ describe("ConstellationView", () => {
     expect(body.querySelector('[data-slot="constellation-hud"]')).not.toBeNull();
     expect(body.querySelector('[data-slot="constellation-launcher"]')).not.toBeNull();
     expect(body.querySelector('[data-slot="constellation-attention"]')).not.toBeNull();
+    const dockRow = body.querySelector<HTMLElement>(".syn-const-dock-row")!;
+    expect(dockRow.querySelector('[data-slot="constellation-launcher"]')).not.toBeNull();
+    expect(dockRow.querySelector('[data-slot="constellation-attention"]')).not.toBeNull();
+    expect(body.querySelector(".syn-const-dock-layer")).toBeNull();
   });
 });

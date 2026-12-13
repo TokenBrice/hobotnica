@@ -4,7 +4,7 @@ import type {
   WireSubagentTelemetryEntry,
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   T0,
@@ -17,11 +17,22 @@ import {
   makeThreadShell,
 } from "../testUtils/cockpitFixtures.ts";
 import {
+  cubicBezierPoint,
+  diamondPoints,
+  fiberCurvePath,
+  fiberPacketOffsets,
+  fiberStrokeWidth,
+  isSeatOnProvider,
+  openMissionDraft,
+  resolveFiberPhase,
   selectConstellationClusters,
   selectConstellationFleetPulse,
+  selectLiveTelemetrySeats,
   type ConstellationSourceState,
+  type FiberCurve,
 } from "./constellationSelectors.ts";
 import { createInitialShellState } from "./shellReducer.ts";
+import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
 import { createInitialActiveThreadState } from "./threadSync.ts";
 
 const LATER = "2026-11-28T08:00:00.000Z";
@@ -347,5 +358,167 @@ describe("selectConstellationFleetPulse", () => {
     const [pool] = pulse.providerPools;
 
     expect(pool).toMatchObject({ health: "healthy", remainingPercent: 90, activeSeatCount: 0 });
+  });
+});
+
+describe("fiber telemetry vocabulary", () => {
+  const curve: FiberCurve = [
+    { x: 0, y: 0 },
+    { x: 10, y: 0 },
+    { x: 20, y: 10 },
+    { x: 30, y: 10 },
+  ];
+
+  it("ranks faults over gates over tools over thinking", () => {
+    const agent = (overrides: Partial<Parameters<typeof resolveFiberPhase>[0]> = {}) => ({
+      phase: "thinking" as const,
+      operatorPendingActionCount: 0,
+      isFailed: false,
+      ...overrides,
+    });
+    expect(resolveFiberPhase(agent())).toBe("thinking");
+    expect(resolveFiberPhase(agent({ phase: "tool_running" }))).toBe("tool");
+    expect(resolveFiberPhase(agent({ phase: "tool_running", operatorPendingActionCount: 1 }))).toBe(
+      "gate",
+    );
+    expect(resolveFiberPhase(agent({ phase: "awaiting_approval" }))).toBe("gate");
+    expect(resolveFiberPhase(agent({ phase: "awaiting_approval", isFailed: true }))).toBe("failed");
+    expect(resolveFiberPhase(agent({ phase: "completed" }))).toBe("idle");
+  });
+
+  it("scales stroke width linearly by tokens between 1.3 and 3.2px", () => {
+    expect(fiberStrokeWidth(null, 1_000)).toBe(1.3);
+    expect(fiberStrokeWidth(0, 1_000)).toBe(1.3);
+    expect(fiberStrokeWidth(500, 0)).toBe(1.3);
+    expect(fiberStrokeWidth(1_000, 1_000)).toBe(3.2);
+    expect(fiberStrokeWidth(5_000, 1_000)).toBe(3.2);
+    expect(fiberStrokeWidth(500, 1_000)).toBe(2.25);
+  });
+
+  it("phases three packets by (toolCount % 5) / 5 and keeps them off the anchors", () => {
+    expect(fiberPacketOffsets(0)).toEqual([0.14, 0.38, 0.62]);
+    expect(fiberPacketOffsets(5)).toEqual(fiberPacketOffsets(0));
+    expect(fiberPacketOffsets(7)).toEqual([0.428, 0.668, 0.188]);
+    expect(fiberPacketOffsets(Number.NaN)).toEqual(fiberPacketOffsets(0));
+    for (const count of [0, 1, 2, 3, 4]) {
+      for (const offset of fiberPacketOffsets(count)) {
+        expect(offset).toBeGreaterThanOrEqual(0.14);
+        expect(offset).toBeLessThanOrEqual(0.86);
+      }
+    }
+  });
+
+  it("evaluates and serialises cubic Bezier fibers deterministically", () => {
+    expect(cubicBezierPoint(0, curve)).toEqual({ x: 0, y: 0 });
+    expect(cubicBezierPoint(1, curve)).toEqual({ x: 30, y: 10 });
+    expect(cubicBezierPoint(0.5, curve)).toEqual({ x: 15, y: 5 });
+    expect(fiberCurvePath(curve)).toBe("M 0 0 C 10 0, 20 10, 30 10");
+    expect(diamondPoints({ x: 10, y: 10 }, 2)).toBe("10,8 12,10 10,12 8,10");
+  });
+});
+
+describe("mission drafts", () => {
+  function draftAfter(initial: string, input: Parameters<typeof openMissionDraft>[1]): string {
+    let text = initial;
+    openMissionDraft(
+      {
+        setSelectedProjectFilterId: vi.fn(),
+        selectThread: vi.fn(),
+        updateThreadDraft: (
+          _key: string,
+          update: (current: { text: string }) => { text: string },
+        ) => {
+          text = update({ text }).text;
+        },
+      } as never,
+      input,
+    );
+    return text;
+  }
+
+  it("tags the draft with the roster keyword once and appends directives", () => {
+    expect(draftAfter("", { rosterKeyword: "review" })).toBe("review: ");
+    expect(draftAfter("Check auth", { rosterKeyword: "review" })).toBe("review: Check auth");
+    expect(draftAfter("Review: already tagged", { rosterKeyword: "review" })).toBe(
+      "Review: already tagged",
+    );
+    expect(
+      draftAfter("Earlier notes", { directive: "  Audit the diff  ", rosterKeyword: null }),
+    ).toBe("Earlier notes\n\nAudit the diff");
+    expect(draftAfter("", { directive: "Audit", rosterKeyword: "c++" })).toBe("c++: Audit");
+  });
+
+  it("pins the project filter, fills the new-thread draft and opens the composer", () => {
+    let draft = { text: "Earlier notes" };
+    const state = {
+      setSelectedProjectFilterId: vi.fn(),
+      selectThread: vi.fn(),
+      updateThreadDraft: vi.fn((key: string, update: (current: typeof draft) => typeof draft) => {
+        expect(key).toBe(NEW_THREAD_DRAFT_KEY);
+        draft = update(draft);
+      }),
+    };
+    openMissionDraft(state as never, {
+      projectId: "proj-a",
+      rosterKeyword: "council",
+      directive: "Review the auth change",
+    });
+    expect(state.setSelectedProjectFilterId).toHaveBeenCalledWith("proj-a");
+    expect(draft.text).toBe("council: Earlier notes\n\nReview the auth change");
+    expect(state.selectThread).toHaveBeenCalledWith(null);
+
+    openMissionDraft(state as never, { projectId: null, rosterKeyword: "council" });
+    expect(state.setSelectedProjectFilterId).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("live provider seats", () => {
+  it("keeps running child seats only, oldest first, and matches them to providers", () => {
+    const seats = selectLiveTelemetrySeats({
+      late: makeTelemetryEntry({
+        key: "late",
+        subagentId: "late",
+        owningThreadId: "t",
+        startedAtMs: T0_MS + 10,
+        providerInstanceId: "claudeAgent",
+        providerDriver: "claudeAgent",
+      }),
+      early: makeTelemetryEntry({
+        key: "early",
+        subagentId: "early",
+        owningThreadId: "t",
+        startedAtMs: T0_MS,
+        providerInstanceId: null,
+        providerDriver: "codex",
+      }),
+      done: makeTelemetryEntry({
+        key: "done",
+        subagentId: "done",
+        owningThreadId: "t",
+        phase: "completed",
+        completedAtMs: T0_MS + 50,
+      }),
+      paused: makeTelemetryEntry({
+        key: "paused",
+        subagentId: "paused",
+        owningThreadId: "t",
+        workState: "paused",
+      }),
+      root: makeTelemetryEntry({
+        key: "root",
+        subagentId: "root",
+        owningThreadId: "t",
+        origin: "root",
+      }),
+    });
+    expect(seats.map((seat) => seat.key)).toEqual(["early", "late"]);
+    const codex = { instanceId: "codex-work", driver: "codex" };
+    const claude = { instanceId: "claudeAgent", driver: "claudeAgent" };
+    expect(isSeatOnProvider(seats[0]!, codex)).toBe(true);
+    expect(isSeatOnProvider(seats[0]!, claude)).toBe(false);
+    expect(isSeatOnProvider(seats[1]!, claude)).toBe(true);
+    expect(isSeatOnProvider(seats[1]!, { instanceId: "claude-2", driver: "claudeAgent" })).toBe(
+      false,
+    );
   });
 });

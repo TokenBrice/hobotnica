@@ -1,15 +1,196 @@
-import { useMemo } from "react";
+import type {
+  WireOrchestrationProjectShell,
+  WireTeamRoster,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { resolveRosters } from "@hobotnica/shared/rosterMatch";
+import { GitBranch, Users, Waves } from "lucide-react";
+import { useId, useMemo, useState, type FormEvent } from "react";
 
 import "../../styles/cyber-hud.css";
+import "../../styles/synaptic-council.css";
 import { useCockpitStore, type SynapticLens } from "../../state/cockpitStore.ts";
+import {
+  openMissionDraft,
+  selectConstellationProjects,
+} from "../../state/constellationSelectors.ts";
 import { selectThreadFleet } from "../../state/fleetReducer.ts";
 import { isLiveShellThread } from "../../state/shellReducer.ts";
+import { rosterSeatCount } from "../../state/teamRosters.ts";
 
 interface CouncilCandidate {
   readonly id: string;
   readonly title: string;
   readonly seatCount: number;
   readonly updatedAt: string;
+}
+
+const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
+const MIN_REVIEW_SEATS = 2;
+const MAX_REVIEW_SEATS = 8;
+const DEFAULT_REVIEW_SEATS = 3;
+
+interface ReviewWaveSpec {
+  readonly project: WireOrchestrationProjectShell | null;
+  readonly branch: string | null;
+  readonly roster: WireTeamRoster | null;
+  readonly seatCount: number;
+}
+
+/** The directive a prefilled review wave drafts; the roster keyword is prepended separately. */
+function buildReviewWaveDirective(spec: ReviewWaveSpec): string {
+  const scope = [
+    spec.branch === null ? "the current branch" : `branch \`${spec.branch}\``,
+    spec.project === null ? null : `in ${spec.project.title}`,
+  ]
+    .filter((part) => part !== null)
+    .join(" ");
+  const seats = `${spec.seatCount} parallel review ${spec.seatCount === 1 ? "seat" : "seats"}`;
+  return [
+    `Run a council review wave on ${scope} with ${seats}${spec.roster === null ? "" : ` from the ${spec.roster.name} roster`}.`,
+    "Each seat reviews the diff independently and reports a verdict (APPROVE, CHANGES or BLOCK) with blockers, majors and minors, each citing file:line evidence.",
+    "Do not edit files; report findings only so the Council lens can align and synthesize them.",
+  ].join("\n");
+}
+
+function ReviewWaveBuilder({
+  projects,
+}: {
+  readonly projects: ReadonlyArray<WireOrchestrationProjectShell>;
+}) {
+  const threadsById = useCockpitStore((state) => state.shell.threadsById);
+  const activeThreadId = useCockpitStore((state) => state.activeThreadId);
+  const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
+  const localRosters = useCockpitStore((state) => state.settings?.teamRosters ?? EMPTY_ROSTERS);
+  const idBase = useId();
+  const [projectChoice, setProjectChoice] = useState<string | null>(null);
+  const [rosterChoice, setRosterChoice] = useState<string | null>(null);
+  const [seatOverride, setSeatOverride] = useState<number | null>(null);
+
+  const activeThread = activeThreadId === null ? null : (threadsById[activeThreadId] ?? null);
+  const project =
+    projects.find((candidate) => candidate.id === projectChoice) ??
+    projects.find((candidate) => candidate.id === activeThread?.projectId) ??
+    projects.find((candidate) => candidate.id === selectedProjectFilterId) ??
+    projects[0] ??
+    null;
+  // The newest live mission in the project with a branch stands in for its current branch.
+  const branch = useMemo(() => {
+    if (project === null) return null;
+    if (activeThread?.projectId === project.id && activeThread.branch) return activeThread.branch;
+    return (
+      Object.values(threadsById)
+        .filter(
+          (thread) =>
+            thread.projectId === project.id && thread.branch !== null && isLiveShellThread(thread),
+        )
+        .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0]?.branch ?? null
+    );
+  }, [activeThread, project, threadsById]);
+  const rosters = useMemo(
+    () =>
+      resolveRosters(localRosters, project?.repoTeamRosters ?? EMPTY_ROSTERS).filter(
+        (roster) => roster.keywords.length > 0,
+      ),
+    [localRosters, project?.repoTeamRosters],
+  );
+  const roster =
+    rosterChoice === ""
+      ? null
+      : (rosters.find((candidate) => candidate.id === rosterChoice) ?? rosters[0] ?? null);
+  const seatCount =
+    seatOverride ??
+    (roster === null
+      ? DEFAULT_REVIEW_SEATS
+      : Math.min(MAX_REVIEW_SEATS, Math.max(MIN_REVIEW_SEATS, rosterSeatCount(roster))));
+  const isRepoRoster =
+    roster !== null && (project?.repoTeamRosters ?? EMPTY_ROSTERS).some((r) => r.id === roster.id);
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    openMissionDraft(useCockpitStore.getState(), {
+      projectId: project?.id ?? null,
+      rosterKeyword: roster?.keywords[0] ?? null,
+      directive: buildReviewWaveDirective({ project, branch, roster, seatCount }),
+    });
+  };
+
+  return (
+    <form
+      aria-label="Prefilled review wave builder"
+      data-review-wave-builder=""
+      onSubmit={handleSubmit}
+      className="syn-council-builder hud-chamfer"
+    >
+      <div className="syn-council-builder-head">
+        <Waves className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>Review wave builder</span>
+        <span className="syn-council-builder-branch" data-review-branch={branch ?? ""}>
+          <GitBranch className="h-3 w-3" aria-hidden="true" />
+          {branch ?? "current branch"}
+        </span>
+      </div>
+      <div className="syn-council-builder-grid">
+        <label htmlFor={`${idBase}-project`}>Project</label>
+        <select
+          id={`${idBase}-project`}
+          value={project?.id ?? ""}
+          disabled={projects.length === 0}
+          onChange={(event) => {
+            setProjectChoice(event.target.value || null);
+            setRosterChoice(null);
+            setSeatOverride(null);
+          }}
+          className="syn-council-builder-field"
+        >
+          {projects.length === 0 ? <option value="">No projects</option> : null}
+          {projects.map((candidate) => (
+            <option key={candidate.id} value={candidate.id}>
+              {candidate.title}
+            </option>
+          ))}
+        </select>
+        <label htmlFor={`${idBase}-roster`}>Roster</label>
+        <select
+          id={`${idBase}-roster`}
+          value={roster?.id ?? ""}
+          onChange={(event) => {
+            setRosterChoice(event.target.value);
+            setSeatOverride(null);
+          }}
+          className="syn-council-builder-field"
+        >
+          <option value="">{rosters.length === 0 ? "No saved rosters" : "No roster"}</option>
+          {rosters.map((candidate) => (
+            <option key={candidate.id} value={candidate.id}>
+              {candidate.name} · {rosterSeatCount(candidate)} seats
+            </option>
+          ))}
+        </select>
+        <label htmlFor={`${idBase}-seats`}>Seats</label>
+        <span className="syn-council-builder-seats">
+          <input
+            id={`${idBase}-seats`}
+            type="number"
+            min={MIN_REVIEW_SEATS}
+            max={MAX_REVIEW_SEATS}
+            value={seatCount}
+            onChange={(event) => {
+              const next = Math.round(Number(event.target.value));
+              if (Number.isFinite(next)) {
+                setSeatOverride(Math.min(MAX_REVIEW_SEATS, Math.max(MIN_REVIEW_SEATS, next)));
+              }
+            }}
+            className="syn-council-builder-field"
+          />
+          {isRepoRoster ? <span className="syn-council-builder-note">hobotnica.json</span> : null}
+        </span>
+      </div>
+      <button type="submit" data-review-wave-draft="" className="syn-council-builder-cta">
+        <Users className="h-3.5 w-3.5" aria-hidden="true" />
+        Draft {seatCount}-seat review wave
+      </button>
+    </form>
+  );
 }
 
 export function CouncilLensPicker({
@@ -19,10 +200,11 @@ export function CouncilLensPicker({
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenLens: (lens: SynapticLens) => void;
 }) {
-  const threadsById = useCockpitStore((state) => state.shell.threadsById);
+  const shell = useCockpitStore((state) => state.shell);
   const activeThread = useCockpitStore((state) => state.activeThread);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
+  const threadsById = shell.threadsById;
 
   const candidates = useMemo(() => {
     const fleetState = { activeThread, subagentTelemetryByKey, threadSubagentsByThreadId };
@@ -46,10 +228,11 @@ export function CouncilLensPicker({
     }
     return result.toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }, [activeThread, subagentTelemetryByKey, threadSubagentsByThreadId, threadsById]);
+  const projects = useMemo(() => selectConstellationProjects({ shell }), [shell]);
 
   return (
     <main className="syn-topo-canvas flex min-h-0 flex-1 items-center justify-center p-6">
-      <section className="syn-surface-rim flex max-h-full w-full max-w-lg flex-col gap-4 rounded-[var(--radius-shell)] p-6">
+      <section className="syn-surface-rim flex max-h-full w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-[var(--radius-shell)] p-6">
         <div className="space-y-1">
           <p className="font-mono text-2xs tracking-wider text-[var(--syn-cyan)] uppercase">
             Council Verdict Matrix
@@ -85,6 +268,7 @@ export function CouncilLensPicker({
             ))}
           </div>
         ) : null}
+        <ReviewWaveBuilder projects={projects} />
         <div className="flex items-center gap-2">
           <button
             type="button"

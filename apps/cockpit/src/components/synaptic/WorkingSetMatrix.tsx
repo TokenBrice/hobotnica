@@ -1,4 +1,5 @@
-import { memo, useMemo } from "react";
+import type { WireSubagentWorkingSetOp } from "@hobotnica/contracts/cockpitWireTypes";
+import { memo, useMemo, type CSSProperties } from "react";
 
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
 import {
@@ -14,13 +15,26 @@ export interface WorkingSetMatrixProps {
 }
 
 const MATRIX_FILE_LIMIT = 8;
+const CHURN_W = 44;
+const CHURN_H = 10;
+const RECENCY_MIN_OPACITY = 0.45;
 
 type MatrixOp = "write" | "read";
+type MatrixGlyph = "active-write" | "earlier-write" | "read" | "collision";
+type TouchOp = WireSubagentWorkingSetOp;
+
+interface SeatTouch {
+  readonly counts: Readonly<Record<TouchOp, number>>;
+  readonly writes: number;
+  readonly reads: number;
+  readonly lastAt: number;
+}
 
 interface WorkingSetMatrixRow {
   readonly path: string;
-  readonly opsByKey: ReadonlyMap<string, MatrixOp>;
+  readonly touchesByKey: ReadonlyMap<string, SeatTouch>;
   readonly writeCount: number;
+  readonly totalTouches: number;
   readonly lastAt: number;
   readonly collidingKeys: ReadonlyArray<string>;
 }
@@ -30,7 +44,19 @@ interface WorkingSetMatrixModel {
   readonly seats: ReadonlyArray<FleetAgentEntry>;
   readonly totalFiles: number;
   readonly collisionCount: number;
+  /** Touches on the wave's hottest file; every churn sparkbar is normalized to it. */
+  readonly hottestTouches: number;
+  readonly oldestAt: number;
+  readonly newestAt: number;
 }
+
+const EMPTY_COUNTS: Readonly<Record<TouchOp, number>> = {
+  edit: 0,
+  write: 0,
+  read: 0,
+  search: 0,
+  exec: 0,
+};
 
 // Mirrors detectWorkingSetCollisions' path normalization so collision paths match matrix rows.
 function normalizePath(rawPath: string): string | null {
@@ -43,26 +69,35 @@ function normalizePath(rawPath: string): string | null {
   return normalized.length > 0 ? normalized : null;
 }
 
+function addTouch(touch: SeatTouch | undefined, op: TouchOp, at: number): SeatTouch {
+  const counts = { ...(touch?.counts ?? EMPTY_COUNTS), [op]: (touch?.counts[op] ?? 0) + 1 };
+  const write = op === "edit" || op === "write";
+  return {
+    counts,
+    writes: (touch?.writes ?? 0) + (write ? 1 : 0),
+    reads: (touch?.reads ?? 0) + (write ? 0 : 1),
+    lastAt: Math.max(touch?.lastAt ?? Number.NEGATIVE_INFINITY, at),
+  };
+}
+
+/** Folds every working-set op (edit, write, read, search, exec) into per-(path, seat) touches. */
 function buildWorkingSetMatrix(
   agents: ReadonlyArray<FleetAgentEntry>,
   collisionsByAgentKey: ReadonlyMap<string, ReadonlyArray<WorkingSetCollision>>,
   limit = MATRIX_FILE_LIMIT,
 ): WorkingSetMatrixModel {
-  const files = new Map<string, { opsByKey: Map<string, MatrixOp>; lastAt: number }>();
+  const files = new Map<string, Map<string, SeatTouch>>();
   for (const agent of agents) {
     for (const entry of agent.workingSet) {
-      if (entry.op !== "edit" && entry.op !== "write" && entry.op !== "read") continue;
       const path = normalizePath(entry.path);
       if (path === null) continue;
-      let file = files.get(path);
-      if (file === undefined) {
-        file = { opsByKey: new Map(), lastAt: 0 };
-        files.set(path, file);
+      let touches = files.get(path);
+      if (touches === undefined) {
+        touches = new Map();
+        files.set(path, touches);
       }
-      if (file.opsByKey.get(agent.key) !== "write") {
-        file.opsByKey.set(agent.key, entry.op === "read" ? "read" : "write");
-      }
-      file.lastAt = Math.max(file.lastAt, entry.at);
+      const at = Number.isFinite(entry.at) ? entry.at : 0;
+      touches.set(agent.key, addTouch(touches.get(agent.key), entry.op, at));
     }
   }
 
@@ -76,14 +111,21 @@ function buildWorkingSetMatrix(
   }
 
   const ranked = [...files.entries()]
-    .map(([path, file]): WorkingSetMatrixRow => {
+    .map(([path, touchesByKey]): WorkingSetMatrixRow => {
       let writeCount = 0;
-      for (const op of file.opsByKey.values()) if (op === "write") writeCount += 1;
+      let totalTouches = 0;
+      let lastAt = 0;
+      for (const touch of touchesByKey.values()) {
+        if (touch.writes > 0) writeCount += 1;
+        totalTouches += touch.writes + touch.reads;
+        lastAt = Math.max(lastAt, touch.lastAt);
+      }
       return {
         path,
-        opsByKey: file.opsByKey,
+        touchesByKey,
         writeCount,
-        lastAt: file.lastAt,
+        totalTouches,
+        lastAt,
         collidingKeys: collidingKeysByPath.get(path) ?? [],
       };
     })
@@ -92,19 +134,153 @@ function buildWorkingSetMatrix(
         Number(right.collidingKeys.length > 0) - Number(left.collidingKeys.length > 0) ||
         Number(right.writeCount > 0) - Number(left.writeCount > 0) ||
         right.writeCount - left.writeCount ||
-        right.opsByKey.size - left.opsByKey.size ||
+        right.touchesByKey.size - left.touchesByKey.size ||
         right.lastAt - left.lastAt ||
         left.path.localeCompare(right.path),
     );
 
   const rows = ranked.slice(0, limit);
-  const seats = agents.filter((agent) => rows.some((row) => row.opsByKey.has(agent.key)));
+  const seats = agents.filter((agent) => rows.some((row) => row.touchesByKey.has(agent.key)));
+  const cellTimes = rows.flatMap((row) => [...row.touchesByKey.values()].map((t) => t.lastAt));
   return {
     rows,
     seats,
     totalFiles: ranked.length,
     collisionCount: ranked.filter((row) => row.collidingKeys.length > 0).length,
+    hottestTouches: Math.max(0, ...ranked.map((row) => row.totalTouches)),
+    oldestAt: cellTimes.length === 0 ? 0 : Math.min(...cellTimes),
+    newestAt: cellTimes.length === 0 ? 0 : Math.max(...cellTimes),
   };
+}
+
+/** Maps a touch time onto 0.45..1 between the matrix's oldest and newest touch; no clock involved. */
+function recencyOpacity(at: number, oldestAt: number, newestAt: number): number {
+  if (!(newestAt > oldestAt)) return 1;
+  const ratio = Math.min(1, Math.max(0, (at - oldestAt) / (newestAt - oldestAt)));
+  return Math.round((RECENCY_MIN_OPACITY + (1 - RECENCY_MIN_OPACITY) * ratio) * 100) / 100;
+}
+
+function resolveGlyph(touch: SeatTouch, seat: FleetAgentEntry, colliding: boolean): MatrixGlyph {
+  if (colliding) return "collision";
+  if (touch.writes === 0) return "read";
+  return seat.isActive ? "active-write" : "earlier-write";
+}
+
+function describeTouch(touch: SeatTouch): string {
+  const parts = [
+    touch.counts.edit + touch.counts.write > 0
+      ? `${touch.counts.edit + touch.counts.write} ${touch.counts.edit + touch.counts.write === 1 ? "edit" : "edits"}`
+      : null,
+    touch.counts.read > 0
+      ? `${touch.counts.read} ${touch.counts.read === 1 ? "read" : "reads"}`
+      : null,
+    touch.counts.search > 0
+      ? `${touch.counts.search} ${touch.counts.search === 1 ? "search" : "searches"}`
+      : null,
+    touch.counts.exec > 0 ? `${touch.counts.exec} exec` : null,
+  ];
+  return parts.filter((part) => part !== null).join(", ");
+}
+
+function MatrixGlyphIcon({ glyph }: { readonly glyph: MatrixGlyph }) {
+  if (glyph === "collision") {
+    return (
+      <svg width={14} height={14} viewBox="0 0 14 14" aria-hidden="true" data-glyph-svg={glyph}>
+        <polygon points="4.5,2 8,7 4.5,12 1,7" className="syn-matrix-glyph-fill" />
+        <polygon points="9.5,2 13,7 9.5,12 6,7" className="syn-matrix-glyph-line" />
+      </svg>
+    );
+  }
+  if (glyph === "read") {
+    return (
+      <svg width={14} height={14} viewBox="0 0 14 14" aria-hidden="true" data-glyph-svg={glyph}>
+        <rect x={4} y={4} width={6} height={6} className="syn-matrix-glyph-line" />
+      </svg>
+    );
+  }
+  return (
+    <svg width={14} height={14} viewBox="0 0 14 14" aria-hidden="true" data-glyph-svg={glyph}>
+      <polygon
+        points="7,1.5 12.5,7 7,12.5 1.5,7"
+        className={glyph === "active-write" ? "syn-matrix-glyph-fill" : "syn-matrix-glyph-line"}
+      />
+    </svg>
+  );
+}
+
+function ChurnSparkbar({
+  row,
+  seats,
+  hottestTouches,
+}: {
+  readonly row: WorkingSetMatrixRow;
+  readonly seats: ReadonlyArray<FleetAgentEntry>;
+  readonly hottestTouches: number;
+}) {
+  const scale = hottestTouches > 0 ? CHURN_W / hottestTouches : 0;
+  let writeX = 0;
+  let readX = 0;
+  const writes: Array<{ key: string; x: number; width: number; color: string }> = [];
+  const reads: Array<{ key: string; x: number; width: number; color: string }> = [];
+  let writeTotal = 0;
+  let readTotal = 0;
+  for (const seat of seats) {
+    const touch = row.touchesByKey.get(seat.key);
+    if (touch === undefined) continue;
+    const color = resolveSeatColorVar(seat);
+    writeTotal += touch.writes;
+    readTotal += touch.reads;
+    if (touch.writes > 0) {
+      const width = touch.writes * scale;
+      writes.push({ key: seat.key, x: writeX, width, color });
+      writeX += width;
+    }
+    if (touch.reads > 0) {
+      const width = touch.reads * scale;
+      reads.push({ key: seat.key, x: readX, width, color });
+      readX += width;
+    }
+  }
+  const round = (value: number) => Math.round(value * 100) / 100;
+  return (
+    <svg
+      role="img"
+      aria-label={`Churn ${writeTotal} ${writeTotal === 1 ? "edit" : "edits"}, ${readTotal} ${readTotal === 1 ? "read" : "reads"}`}
+      data-churn-sparkbar={row.totalTouches}
+      width={CHURN_W}
+      height={CHURN_H}
+      viewBox={`0 0 ${CHURN_W} ${CHURN_H}`}
+      shapeRendering="crispEdges"
+      className="syn-matrix-churn"
+    >
+      <rect x={0} y={0} width={CHURN_W} height={CHURN_H} className="syn-matrix-churn-track" />
+      {writes.map((segment) => (
+        <rect
+          key={`w:${segment.key}`}
+          data-churn-seat={segment.key}
+          data-churn-op="write"
+          x={round(segment.x)}
+          y={0}
+          width={Math.max(1, round(segment.width))}
+          height={6}
+          fill={segment.color}
+        />
+      ))}
+      {reads.map((segment) => (
+        <rect
+          key={`r:${segment.key}`}
+          data-churn-seat={segment.key}
+          data-churn-op="read"
+          x={round(segment.x)}
+          y={7}
+          width={Math.max(1, round(segment.width))}
+          height={3}
+          fill={segment.color}
+          fillOpacity={0.5}
+        />
+      ))}
+    </svg>
+  );
 }
 
 /** Distinct files that two or more live seats are editing, matching the matrix collision rows. */
@@ -167,7 +343,7 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
 
       {model.rows.length === 0 ? (
         <p data-working-set-empty="" className="syn-matrix-empty">
-          No file edits recorded in this wave yet
+          No file touches recorded in this wave yet
         </p>
       ) : (
         <>
@@ -203,6 +379,11 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
                   const { dir, name } = splitPath(row.path);
                   const label = (
                     <>
+                      <ChurnSparkbar
+                        row={row}
+                        seats={model.seats}
+                        hottestTouches={model.hottestTouches}
+                      />
                       <span className="syn-matrix-file-path">
                         <span className="syn-matrix-file-name">{name}</span>
                         {dir ? <span className="syn-matrix-file-dir"> {dir}</span> : null}
@@ -233,24 +414,42 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
                         )}
                       </th>
                       {model.seats.map((seat) => {
-                        const op = row.opsByKey.get(seat.key);
+                        const touch = row.touchesByKey.get(seat.key);
                         const seatColliding = row.collidingKeys.includes(seat.key);
+                        if (touch === undefined) {
+                          return <td key={seat.key} className="syn-matrix-cell" />;
+                        }
+                        const op: MatrixOp = touch.writes > 0 ? "write" : "read";
+                        const glyph = resolveGlyph(touch, seat, seatColliding);
+                        const opacity = recencyOpacity(
+                          touch.lastAt,
+                          model.oldestAt,
+                          model.newestAt,
+                        );
+                        const summary = describeTouch(touch);
                         return (
                           <td key={seat.key} className="syn-matrix-cell">
-                            {op === undefined ? null : (
-                              <button
-                                type="button"
-                                data-matrix-dot={`${seat.key}:${row.path}`}
-                                data-op={op}
-                                data-collision={seatColliding ? "true" : undefined}
-                                aria-current={seat.key === inspectedKey ? "true" : undefined}
-                                aria-label={`${seat.title} ${op === "write" ? "edited" : "read"} ${row.path}`}
-                                title={`${seat.title}: ${op === "write" ? "edited" : "read"}`}
-                                onClick={() => onSelectSeat(seat)}
-                                className="syn-matrix-dot"
-                                style={seatColorStyle(resolveSeatColorVar(seat))}
-                              />
-                            )}
+                            <button
+                              type="button"
+                              data-matrix-dot={`${seat.key}:${row.path}`}
+                              data-op={op}
+                              data-glyph={glyph}
+                              data-recency={opacity}
+                              data-collision={seatColliding ? "true" : undefined}
+                              aria-current={seat.key === inspectedKey ? "true" : undefined}
+                              aria-label={`${seat.title} ${op === "write" ? "edited" : "read"} ${row.path} (${summary})`}
+                              title={`${seat.title}: ${summary}`}
+                              onClick={() => onSelectSeat(seat)}
+                              className="syn-matrix-dot"
+                              style={
+                                {
+                                  ...seatColorStyle(resolveSeatColorVar(seat)),
+                                  "--syn-matrix-recency": String(opacity),
+                                } as CSSProperties
+                              }
+                            >
+                              <MatrixGlyphIcon glyph={glyph} />
+                            </button>
                           </td>
                         );
                       })}
@@ -266,11 +465,13 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
                 +{hiddenFiles} more {hiddenFiles === 1 ? "file" : "files"}
               </span>
             ) : null}
-            <span>● edited</span>
-            <span>○ read</span>
+            <span>◆ live write</span>
+            <span>◇ earlier write</span>
+            <span>▫ read · search</span>
             {model.collisionCount > 0 ? (
-              <span className="text-[var(--status-failed)]">● live collision</span>
+              <span className="syn-matrix-legend-collision">◆◇ live collision</span>
             ) : null}
+            <span className="syn-matrix-legend-dim">faded · older touch</span>
           </div>
         </>
       )}
