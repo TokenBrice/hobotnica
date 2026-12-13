@@ -301,7 +301,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
 
     const revealedRow = container.querySelector('[data-message-item-id="user-100"]');
     expect(revealedRow).not.toBeNull();
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Jump to latest"]')!.click());
+    act(() => container.querySelector<HTMLButtonElement>("[data-jump-latest]")!.click());
     expect(renderedRows()).toBe(1200);
     expect(scroller.scrollTop).toBe(2200);
 
@@ -3720,6 +3720,269 @@ describe("Conversation catch-up", () => {
       await act(() => setLanguage("sr-Cyrl"));
       expect(marker()?.textContent).toContain("1 нов одговор");
       expect(marker()?.textContent).toContain("Раније промене");
+    } finally {
+      await act(() => setLanguage("en"));
+    }
+  });
+  it("checkpoints the current projection when clearing while scrolled back and retires it at the end", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const rows = [
+      base,
+      ...Array.from({ length: 10 }, (_, i) => makeAssistantRow(id, "reply-" + i, i + 1)),
+    ];
+    apply(rows);
+    useCockpitStore.getState().setThreadReading(id, { away: checkpoint([base], 100) });
+    act(() => root.render(timeline));
+
+    const scroller = container.querySelector<HTMLDivElement>(".overflow-y-auto")!;
+    let scrollHeight = 1600;
+    let scrollTop = 0;
+    Object.defineProperty(scroller, "scrollHeight", {
+      get: () => scrollHeight,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "clientHeight", { value: 300, configurable: true });
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+      configurable: true,
+    });
+
+    // Scroll well above the end, clear the divider, and verify a single new failure is marked before switching panes.
+    act(() => {
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(container.querySelector("[data-jump-latest]")).not.toBeNull();
+    expect(marker()?.textContent).toContain("10 new replies");
+
+    act(() => marker()!.querySelector("button")!.click());
+    expect(marker()).toBeNull();
+    expect(useCockpitStore.getState().readingByThreadId[id]?.away?.through?.sourceItemId).toBe(
+      "reply-9",
+    );
+
+    const failureBeforeSwitch = {
+      ...tool("fail-before", 11),
+      item: { ...tool("fail-before", 11).item, status: "failed" as const, exitCode: 1 },
+    };
+    const withFirstFailure = [...rows, failureBeforeSwitch];
+    act(() => apply(withFirstFailure));
+    expect(marker()?.textContent).toContain("1 failure");
+    expect(marker()?.nextElementSibling?.getAttribute("data-scroll-anchor")).toBe(
+      id + ":fail-before",
+    );
+
+    // Clear again while scrolled back, switch panes, then receive a single failure in the background.
+    act(() => marker()!.querySelector("button")!.click());
+    expect(marker()).toBeNull();
+    const afterSecondClear = useCockpitStore.getState().readingByThreadId[id]?.away;
+    expect(afterSecondClear?.through?.sourceItemId).toBe("fail-before");
+
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThreadId: "other-pane",
+        workspace: { ...state.workspace, order: ["other-pane", id], recent: ["other-pane", id] },
+        rootThreadsById: { ...state.rootThreadsById, [id]: state.activeThread },
+      }));
+    });
+    const failureAfterSwitch = {
+      ...tool("fail-after", 12),
+      item: { ...tool("fail-after", 12).item, status: "failed" as const, exitCode: 1 },
+    };
+    const withSecondFailure = [...withFirstFailure, failureAfterSwitch];
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        rootThreadsById: {
+          ...state.rootThreadsById,
+          [id]: {
+            ...state.rootThreadsById[id]!,
+            projection: makeTimelineProjection(id, withSecondFailure),
+          },
+        },
+      }));
+    });
+    // Background frame delivery only seeds a boundary when none is present (cockpitStore.ts:394).
+    expect(useCockpitStore.getState().readingByThreadId[id]?.away).toBe(afterSecondClear);
+    expect(changesSince(afterSecondClear, withSecondFailure, false)).toMatchObject({
+      firstKey: id + ":fail-after",
+      failed: 1,
+    });
+
+    // Returning to the pane shows the failure divider; clearing and jumping to the end retires the empty checkpoint.
+    act(() => apply(withSecondFailure));
+    expect(marker()?.textContent).toContain("1 failure");
+    expect(marker()?.nextElementSibling?.getAttribute("data-scroll-anchor")).toBe(
+      id + ":fail-after",
+    );
+
+    act(() => marker()!.querySelector("button")!.click());
+    expect(useCockpitStore.getState().readingByThreadId[id]?.away?.through?.sourceItemId).toBe(
+      "fail-after",
+    );
+    act(() => container.querySelector<HTMLButtonElement>("[data-jump-latest]")!.click());
+    expect(useCockpitStore.getState().readingByThreadId[id]?.away).toBeUndefined();
+
+    // Once retired at the end, new foreground events stay unmarked.
+    scrollHeight = 1700;
+    act(() => apply([...withSecondFailure, makeAssistantRow(id, "live-at-end", 13)]));
+    expect(marker()).toBeNull();
+  });
+  it("filters proven older rows and recognizes a >150-tool deferredWork boundary on partial reconnect", () => {
+    const previousReply = makeAssistantRow(id, "prev-reply", 0);
+    const olderFailure = {
+      ...tool("old-fail", 1),
+      item: { ...tool("old-fail", 1).item, status: "failed" as const, exitCode: 1 },
+    };
+    const foldedTools = Array.from({ length: 151 }, (_, i) => tool("step-" + i, i + 2));
+    const mark = checkpoint([previousReply, olderFailure, ...foldedTools], 100);
+    const foldedExact = {
+      ...foldedTools[0]!,
+      item: {
+        ...foldedTools[0]!.item,
+        deferredWork: { cursor: "work-exact", itemCount: 151, lastOrdinal: 152 },
+      },
+    };
+    const newReply = makeAssistantRow(id, "new-reply", 153);
+
+    // Exact tail match folded into deferredWork on partial reconnect: older reply/failure stay excluded.
+    expect(changesSince(mark, [previousReply, olderFailure, foldedExact, newReply], true)).toEqual({
+      at: 100,
+      firstKey: id + ":new-reply",
+      partial: false,
+      replies: 1,
+      failed: 0,
+      requests: 0,
+      updates: 0,
+    });
+
+    // Additional tools folded after the checkpointed tail keep uncertainty (partial: true) without counting older rows.
+    const foldedExtended = {
+      ...foldedTools[0]!,
+      item: {
+        ...foldedTools[0]!.item,
+        deferredWork: { cursor: "work-more", itemCount: 159, lastOrdinal: 160 },
+      },
+    };
+    const replyAfterExtended = makeAssistantRow(id, "reply-after-more", 161);
+    expect(
+      changesSince(mark, [previousReply, olderFailure, foldedExtended, replyAfterExtended], true),
+    ).toEqual({
+      at: 100,
+      firstKey: id + ":reply-after-more",
+      partial: true,
+      replies: 1,
+      failed: 0,
+      requests: 0,
+      updates: 0,
+    });
+    expect(
+      changesSince(mark, [previousReply, olderFailure, foldedExtended, replyAfterExtended], false),
+    ).toMatchObject({
+      firstKey: id + ":reply-after-more",
+      partial: true,
+      replies: 1,
+      failed: 0,
+    });
+
+    // Missing boundary with hasMoreHistory still filters proven older rows and reports uncertainty.
+    expect(changesSince(mark, [previousReply, olderFailure, newReply], true)).toEqual({
+      at: 100,
+      firstKey: id + ":new-reply",
+      partial: true,
+      replies: 1,
+      failed: 0,
+      requests: 0,
+      updates: 0,
+    });
+
+    // Running tail tool folded into deferredWork preserves uncertainty even when lastOrdinal matches.
+    const runningTail = {
+      ...foldedTools[150]!,
+      item: { ...foldedTools[150]!.item, status: "running" as const },
+    };
+    const markRunning = checkpoint(
+      [previousReply, olderFailure, ...foldedTools.slice(0, 150), runningTail],
+      100,
+    );
+    expect(
+      changesSince(markRunning, [previousReply, olderFailure, foldedExact, newReply], true),
+    ).toEqual({
+      at: 100,
+      firstKey: id + ":new-reply",
+      partial: true,
+      replies: 1,
+      failed: 0,
+      requests: 0,
+      updates: 0,
+    });
+  });
+  it("includes the localized jump label in the accessible name in English and Serbian without duplicating the default", async () => {
+    const initial = Array.from({ length: 8 }, (_, i) => makeAssistantRow(id, "m-" + i, i));
+    apply(initial);
+    act(() => root.render(timeline));
+
+    const scroller = container.querySelector<HTMLDivElement>(".overflow-y-auto")!;
+    let scrollHeight = 1400;
+    let scrollTop = 0;
+    Object.defineProperty(scroller, "scrollHeight", {
+      get: () => scrollHeight,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "clientHeight", { value: 300, configurable: true });
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+      configurable: true,
+    });
+
+    act(() => {
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    const jumpButton = () => container.querySelector<HTMLButtonElement>("[data-jump-latest]")!;
+
+    try {
+      // Default state: no duplication in either language.
+      expect(jumpButton().textContent).toBe("Jump to latest");
+      expect(jumpButton().getAttribute("aria-label")).toBe("Jump to latest");
+      await act(() => setLanguage("sr-Cyrl"));
+      expect(jumpButton().textContent).toBe("Скочи на најновије");
+      expect(jumpButton().getAttribute("aria-label")).toBe("Скочи на најновије");
+
+      // Streaming-only update while scrolled back.
+      await act(() => setLanguage("en"));
+      useCockpitStore.getState().setThreadReading(id, { away: checkpoint(initial, 100) });
+      const streaming = makeAssistantRow(id, "stream-1", 8, {
+        streaming: true,
+        status: "running",
+      });
+      scrollHeight = 1500;
+      act(() => apply([...initial, streaming]));
+      expect(jumpButton().textContent).toBe("New activity");
+      expect(jumpButton().getAttribute("aria-label")).toBe("New activity: Jump to latest");
+      await act(() => setLanguage("sr-Cyrl"));
+      expect(jumpButton().textContent).toBe("Нова активност");
+      expect(jumpButton().getAttribute("aria-label")).toBe("Нова активност: Скочи на најновије");
+
+      // Completed new reply while scrolled back.
+      await act(() => setLanguage("en"));
+      const completed = makeAssistantRow(id, "stream-1", 8, {
+        streaming: false,
+        status: "completed",
+        updatedAt: T1,
+      });
+      scrollHeight = 1600;
+      act(() => apply([...initial, completed]));
+      expect(jumpButton().textContent).toBe("1 new reply");
+      expect(jumpButton().getAttribute("aria-label")).toBe("1 new reply: Jump to latest");
+      await act(() => setLanguage("sr-Cyrl"));
+      expect(jumpButton().textContent).toBe("1 нов одговор");
+      expect(jumpButton().getAttribute("aria-label")).toBe("1 нов одговор: Скочи на најновије");
     } finally {
       await act(() => setLanguage("en"));
     }

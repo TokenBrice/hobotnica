@@ -103,6 +103,7 @@ export default {
   "No messages on this thread yet. Send a prompt below to start.":
     "У овој нити још нема порука. Пошаљите упит испод да бисте започели.",
   "Jump to latest": "Скочи на најновије",
+  "{label}: Jump to latest": "{label}: Скочи на најновије",
   "Since {time}": "Од {time}",
   "Back to {time}": "Назад на {time}",
   "First change": "Прва промена",
