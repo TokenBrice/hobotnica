@@ -19,7 +19,16 @@ import {
   Pin,
   X,
 } from "lucide-react";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import "../styles/synaptic-council.css";
 import { useT, type Translator } from "../i18n/index.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
@@ -44,6 +53,23 @@ import {
   type MarkdownHeadingAnchor,
 } from "../state/councilCompareHelpers.ts";
 import {
+  computeReportContentHash,
+  computeSeatMetaFingerprint,
+  formatSeatIdentityBadge,
+  getCouncilCacheGeneration,
+  isSeatResultSuperseded,
+  patchCouncilScopeMemory,
+  readCachedCouncilReport,
+  readCouncilScopeMemory,
+  resolveCouncilScopeKey,
+  resolveRecordedSeatIndex,
+  subscribeCouncilScopeMemory,
+  writeCachedCouncilReport,
+  type CouncilReportChangeNotice,
+  type SavedCouncilPassage,
+  type SeatResultVersion,
+} from "../state/councilSessionCache.ts";
+import {
   groupFleetAgentsByWave,
   resolveCompareCandidateKeys,
   selectFleetAgentsForThread,
@@ -67,6 +93,15 @@ import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
+import {
+  CouncilChangeNotices,
+  CouncilDraftHandoffPreview,
+  CouncilOverviewBar,
+  CouncilStateGlyph,
+  type CouncilBlockerJumpItem,
+  type CouncilOverviewMarkSeat,
+  type CouncilVisualStateKind,
+} from "./synaptic/CouncilHandoffParts.tsx";
 import { DiffTapeBar } from "./synaptic/SynapticMeters.tsx";
 
 const CouncilVerdictMatrix = retryableLazy(() =>
@@ -111,10 +146,13 @@ const PRIORITY_HEADING_KEYS: ReadonlyArray<string> = [
 ];
 
 interface ResolvedCouncilSeat extends CouncilDigestSeat {
+  readonly seatIndex: number | null;
   readonly status: AgentStatusDescription;
   readonly hasFullReport: boolean;
   readonly headings: ReadonlyArray<MarkdownHeadingAnchor>;
   readonly structuredResult: WireDelegatedStructuredResult | null;
+  readonly metaFp: string;
+  readonly version: SeatResultVersion;
 }
 
 interface SyncSectionPill {
@@ -132,7 +170,7 @@ function resolveMaxColumnsForWidth(widthPx: number): 1 | 2 | 3 {
 function verdictBadgeClasses(kind: CouncilVerdictKind): string {
   switch (kind) {
     case "block":
-      return "bg-[var(--status-failed-surface)] text-[var(--status-failed)]";
+      return "border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] text-[var(--status-failed)]";
     case "approve":
       return "bg-[var(--status-success-surface)] text-[var(--status-success)]";
     case "changes":
@@ -143,49 +181,67 @@ function verdictBadgeClasses(kind: CouncilVerdictKind): string {
   }
 }
 
+function resolveSeatVisualState(seat: ResolvedCouncilSeat): CouncilVisualStateKind {
+  if (seat.status.needsOperatorAttention) return "approval";
+  if (seat.status.kind === "failed") return "failed";
+  if (seat.status.isActive) return "pending";
+  if (seat.verdict.kind === "block" || seat.verdict.blockersCount > 0) return "blocking";
+  if (!seat.hasFullReport && seat.markdown.trim().length === 0 && !seat.review) return "pending";
+  return "completed";
+}
+
 function resolveSeatBadge(
   seat: ResolvedCouncilSeat,
   t: Translator,
 ): {
   readonly label: string;
   readonly className: string;
+  readonly glyph: CouncilVisualStateKind | null;
 } {
   if (seat.status.kind === "failed") {
     return {
-      label: t("Failed"),
-      className: "bg-[var(--status-failed-surface)] text-[var(--status-failed)]",
+      label: t("Failed run"),
+      className:
+        "border border-dashed border-[var(--status-failed)]/55 bg-[var(--status-failed-surface)] text-[var(--status-failed)]",
+      glyph: "failed",
     };
   }
   if (seat.status.kind === "stopped" || seat.status.kind === "interrupted") {
     return {
       label: seat.status.label,
       className: "bg-[var(--surface-subtle)] text-[var(--ink-muted)]",
+      glyph: null,
     };
   }
   if (seat.status.kind === "paused") {
     return {
       label: t("Paused"),
       className: "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]",
+      glyph: null,
     };
   }
   if (seat.status.needsOperatorAttention) {
     return {
-      label: t("Needs You"),
+      label: seat.status.tone === "input" ? t("Needs You") : t("Needs approval"),
       className:
         seat.status.tone === "input"
-          ? "bg-[var(--status-input-surface)] text-[var(--status-input)]"
-          : "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]",
+          ? "border border-[var(--status-input)]/50 bg-[var(--status-input-surface)] text-[var(--status-input)]"
+          : "border border-[var(--status-needs-you)]/50 bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]",
+      glyph: "approval",
     };
   }
   if (seat.status.isActive) {
     return {
       label: t("Running"),
       className: "bg-[var(--status-working-surface)] text-[var(--status-working)]",
+      glyph: "pending",
     };
   }
+  const isBlocking = seat.verdict.kind === "block" || seat.verdict.blockersCount > 0;
   return {
     label: formatCouncilVerdictLabel(seat.verdict.label, t),
     className: verdictBadgeClasses(seat.verdict.kind),
+    glyph: isBlocking ? "blocking" : seat.verdict.kind === "approve" ? "completed" : null,
   };
 }
 
@@ -427,13 +483,20 @@ export function CouncilCompare({
   onOpenImage,
 }: CouncilCompareProps) {
   const t = useT("council");
-  const [viewMode, setViewMode] = useState<"matrix" | "columns">(defaultViewMode);
   const threadTitle = useCockpitStore(
     (state) =>
       state.activeThread.projection?.thread.title ??
       state.shell.threadsById[threadId]?.title ??
       null,
   );
+  const existingDraftText = useCockpitStore(
+    (state) => state.draftsByThreadId[threadId]?.text ?? "",
+  );
+  const paneNumber = useCockpitStore((state) => {
+    if (state.workspace.order.length <= 1) return null;
+    const index = state.workspace.order.indexOf(threadId);
+    return index >= 0 ? index + 1 : null;
+  });
   const connectionState = useCockpitStore((state) => state.connectionState);
   const subagentTelemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>> =
     useCockpitStore((state) => state.subagentTelemetryByKey);
@@ -459,29 +522,27 @@ export function CouncilCompare({
 
   const [isHalfTileViewport, setIsHalfTileViewport] = useState(readIsHalfTileViewport);
   const [containerWidth, setContainerWidth] = useState<number>(readViewportWidth);
-  const [columnSelection, setColumnSelection] = useState<{
-    readonly openKeys: ReadonlyArray<string>;
-    readonly notice: ColumnLimitNotice | null;
-  }>({ openKeys: [], notice: null });
+  const [columnNotice, setColumnNotice] = useState<ColumnLimitNotice | null>(null);
   const [hydratedReports, setHydratedReports] = useState<
     Readonly<
       Record<
         string,
         {
-          text: string | null;
-          review: CouncilDigestSeat["review"];
-          structuredResult: WireDelegatedStructuredResult | null;
+          readonly text: string | null;
+          readonly review: CouncilDigestSeat["review"];
+          readonly structuredResult: WireDelegatedStructuredResult | null;
+          readonly contentHash: string;
         }
       >
     >
   >({});
-  const [activeSyncHeadingKey, setActiveSyncHeadingKey] = useState<string | null>(null);
-  const [focusedHeadingBySeat, setFocusedHeadingBySeat] = useState<
-    Readonly<Record<string, { readonly id: string; readonly normalizedKey: string }>>
-  >({});
   const [openOutlineBySeatKey, setOpenOutlineBySeatKey] = useState<
     Readonly<Record<string, boolean>>
   >({});
+  const [pendingDigestHandoff, setPendingDigestHandoff] = useState<{
+    readonly threadId: string;
+    readonly scopeKey: string | null;
+  } | null>(null);
   const { copied: copiedDigest, copy } = useCopyFeedback(1_600);
 
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -514,13 +575,23 @@ export function CouncilCompare({
     readonly unresolvedSeatKeys: ReadonlyArray<string>;
   }>(() => {
     const byKey = new Map(allAgents.map((agent) => [agent.key, agent]));
+    const bySubagentId = new Map(allAgents.map((agent) => [agent.subagentId, agent]));
     if (compareSeatKeys.length > 0) {
-      const resolved = compareSeatKeys
-        .map((key) => byKey.get(key))
-        .filter((entry): entry is FleetAgentEntry => entry !== undefined);
+      const resolved: FleetAgentEntry[] = [];
+      const unresolved: string[] = [];
+      const seenSubagentIds = new Set<string>();
+      for (const key of compareSeatKeys) {
+        const entry = byKey.get(key) ?? bySubagentId.get(key);
+        if (entry === undefined) {
+          unresolved.push(key);
+        } else if (!seenSubagentIds.has(entry.subagentId)) {
+          seenSubagentIds.add(entry.subagentId);
+          resolved.push(entry);
+        }
+      }
       return {
         candidateEntries: resolved,
-        unresolvedSeatKeys: compareSeatKeys.filter((key) => !byKey.has(key)),
+        unresolvedSeatKeys: unresolved,
       };
     }
     const candidateKeys = resolveCompareCandidateKeys(allAgents, pinnedKeys);
@@ -532,9 +603,41 @@ export function CouncilCompare({
     };
   }, [allAgents, compareSeatKeys, pinnedKeys]);
 
+  // Keep scope key unset while explicitly requested keys are still hydrating from snapshot/pages.
+  const isHydratingScope =
+    unresolvedSeatKeys.length > 0 && (projection === null || subagentsCache?.loading === true);
+  const scopeResolution = useMemo(
+    () =>
+      resolveCouncilScopeKey({
+        threadId,
+        candidateEntries,
+        allAgents,
+        unresolvedSeatKeys,
+        isHydrating: isHydratingScope,
+      }),
+    [allAgents, candidateEntries, isHydratingScope, threadId, unresolvedSeatKeys],
+  );
+  const scopeKey = scopeResolution?.key ?? null;
+
   const compareScope = useMemo(
     () => describeCompareScope(allAgents, candidateEntries, pinnedKeys, t),
     [allAgents, candidateEntries, pinnedKeys, t],
+  );
+
+  const scopeMemory = useSyncExternalStore(
+    subscribeCouncilScopeMemory,
+    () => readCouncilScopeMemory(scopeKey),
+    () => null,
+  );
+
+  const viewMode: "matrix" | "columns" = scopeMemory?.viewMode ?? defaultViewMode;
+
+  const handleSetViewMode = useCallback(
+    (nextMode: "matrix" | "columns") => {
+      patchCouncilScopeMemory(scopeKey, { viewMode: nextMode });
+      setPendingDigestHandoff(null);
+    },
+    [scopeKey],
   );
 
   const fleetT = useT("fleet");
@@ -543,13 +646,26 @@ export function CouncilCompare({
       candidateEntries.map((entry) => {
         const childShell =
           entry.childThreadId !== null ? (shell.threadsById[entry.childThreadId] ?? null) : null;
+        const metaFp = computeSeatMetaFingerprint(entry);
+        const cacheLookup =
+          entry.turnItemId !== null
+            ? readCachedCouncilReport(threadId, entry.subagentId, entry.turnItemId, metaFp)
+            : null;
+        const stateKey =
+          entry.turnItemId !== null ? `${entry.subagentId}::${entry.turnItemId}::${metaFp}` : null;
         const hydrated =
-          entry.turnItemId !== null ? (hydratedReports[entry.turnItemId] ?? null) : null;
+          cacheLookup ?? (stateKey !== null ? (hydratedReports[stateKey] ?? null) : null);
         const review = hydrated?.review ?? readCouncilReview(entry.structuredVerdict);
         const fullReport = hydrated?.text ?? entry.fullResult;
         const markdown = fullReport ?? review?.summary ?? entry.resultPreview ?? "";
+        const contentHash =
+          hydrated?.contentHash ??
+          (fullReport !== null || review !== undefined
+            ? computeReportContentHash(fullReport, review, hydrated?.structuredResult ?? null)
+            : null);
         return {
           entry,
+          seatIndex: resolveRecordedSeatIndex(entry),
           status: describeAgentStatus(entry, childShell, fleetT),
           markdown,
           review,
@@ -559,9 +675,16 @@ export function CouncilCompare({
           verdict: review?.verdict ?? parseCouncilVerdict(markdown),
           headings: extractMarkdownHeadings(markdown),
           structuredResult: hydrated?.structuredResult ?? null,
+          metaFp,
+          version: { metaFp, contentHash },
         };
       }),
-    [candidateEntries, hydratedReports, shell.threadsById, fleetT],
+    [candidateEntries, fleetT, hydratedReports, shell.threadsById, threadId],
+  );
+
+  const seatVersionsByKey = useMemo<ReadonlyMap<string, SeatResultVersion>>(
+    () => new Map(seats.map((seat) => [seat.entry.key, seat.version])),
+    [seats],
   );
 
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
@@ -606,6 +729,8 @@ export function CouncilCompare({
   const latestSeatsRef = useRef(seats);
   const hydrationQueueRef = useRef<ReadonlyArray<ResolvedCouncilSeat>>([]);
 
+  const hasPendingDigestHandoff = pendingDigestHandoff !== null;
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
@@ -621,6 +746,11 @@ export function CouncilCompare({
       ) {
         return;
       }
+      if (hasPendingDigestHandoff) {
+        event.preventDefault();
+        setPendingDigestHandoff(null);
+        return;
+      }
       event.preventDefault();
       setCompareOpen(false);
     };
@@ -628,13 +758,21 @@ export function CouncilCompare({
     return () => {
       globalThis.window?.removeEventListener("keydown", handleKeyDown);
     };
-  }, [setCompareOpen]);
+  }, [hasPendingDigestHandoff, setCompareOpen]);
 
   const maxColumns = resolveMaxColumnsForWidth(containerWidth);
 
   const effectiveOpenKeys = useMemo<ReadonlyArray<string>>(() => {
-    const candidateKeySet = new Set(seats.map((seat) => seat.entry.key));
-    const retained = columnSelection.openKeys.filter((key) => candidateKeySet.has(key));
+    const bySubagentId = new Map(seats.map((seat) => [seat.entry.subagentId, seat.entry.key]));
+    const byKey = new Map(seats.map((seat) => [seat.entry.key, seat.entry.key]));
+    const savedIds = scopeMemory?.openColumnSeatIds ?? [];
+    const retained: string[] = [];
+    for (const id of savedIds) {
+      const resolvedKey = bySubagentId.get(id) ?? byKey.get(id);
+      if (resolvedKey !== undefined && !retained.includes(resolvedKey)) {
+        retained.push(resolvedKey);
+      }
+    }
     if (retained.length > 0) {
       return retained.slice(-maxColumns);
     }
@@ -648,7 +786,7 @@ export function CouncilCompare({
       .toSorted((a, b) => Number(blocking(b)) - Number(blocking(a)))
       .slice(0, defaultCount)
       .map((seat) => seat.entry.key);
-  }, [columnSelection.openKeys, containerWidth, maxColumns, seats]);
+  }, [containerWidth, maxColumns, scopeMemory?.openColumnSeatIds, seats]);
 
   const openKeySet = useMemo(() => new Set(effectiveOpenKeys), [effectiveOpenKeys]);
 
@@ -660,18 +798,39 @@ export function CouncilCompare({
     [effectiveOpenKeys, seats],
   );
 
-  // The matrix reads every seat's report and structured result; raw columns hydrate only open columns.
-  // Open columns queue first so a bounded pump reaches what the operator is reading.
-  const isMatrixView = viewMode === "matrix";
-  const hydratedSeats = useMemo(
-    () =>
-      isMatrixView
-        ? [...openSeats, ...seats.filter((seat) => !openSeats.includes(seat))]
-        : openSeats,
-    [isMatrixView, openSeats, seats],
-  );
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores saved DOM scrollTop on mounted seat columns when switching scope or reopening columns
+  useEffect(() => {
+    const scrollBySeatId = readCouncilScopeMemory(scopeKey)?.columnScrollTopBySeatId;
+    if (!scrollBySeatId) return;
+    for (const seat of openSeats) {
+      const savedTop = scrollBySeatId[seat.entry.subagentId];
+      const containerEl = columnScrollRefs.current.get(seat.entry.key);
+      if (savedTop !== undefined && containerEl) {
+        containerEl.scrollTop = savedTop;
+      }
+    }
+  }, [openSeats, scopeKey]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches omitted reports and retries empty running results when their seats finish
+  // The matrix reads every seat's report and structured result; raw columns hydrate only open columns.
+  // Open columns and projected blockers queue first so a bounded pump reaches critical evidence immediately.
+  const isMatrixView = viewMode === "matrix";
+  const hydratedSeats = useMemo(() => {
+    if (!isMatrixView) return openSeats;
+    const openSet = new Set(openSeats);
+    const isProjectedBlocker = (seat: ResolvedCouncilSeat) =>
+      seat.entry.structuredVerdict?.verdict === "block" ||
+      (seat.entry.structuredVerdict?.blockersCount ?? 0) > 0;
+    const focusedSubagentId = scopeMemory?.passage?.seatId ?? null;
+    const remaining = seats.filter((seat) => !openSet.has(seat));
+    const priority = remaining.filter(
+      (seat) => seat.entry.subagentId === focusedSubagentId || isProjectedBlocker(seat),
+    );
+    const prioritySet = new Set(priority);
+    const rest = remaining.filter((seat) => !prioritySet.has(seat));
+    return [...openSeats, ...priority, ...rest];
+  }, [isMatrixView, openSeats, scopeMemory?.passage?.seatId, seats]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches omitted reports into the bounded cache and retries superseded or newly terminal seats
   useEffect(() => {
     if (hydrationThreadIdRef.current !== threadId) {
       hydrationThreadIdRef.current = threadId;
@@ -689,29 +848,39 @@ export function CouncilCompare({
       failedHydrationIdsRef.current.clear();
     }
 
-    const hydrate = ({ entry, status }: ResolvedCouncilSeat) => {
+    const hydrate = ({ entry, status, metaFp }: ResolvedCouncilSeat) => {
       const itemId = entry.turnItemId;
       if (
         (entry.fullResult !== null && (entry.origin !== "app_owned" || !status.isTerminal)) ||
-        itemId === null ||
-        inFlightHydrationIdsRef.current.has(itemId) ||
-        completedHydrationIdsRef.current.has(itemId) ||
-        failedHydrationIdsRef.current.has(itemId)
+        itemId === null
       ) {
         return;
       }
-      const wasTerminal = emptyHydrationIdsRef.current.get(itemId);
+      // Reuse unchanged cached reports with zero extra RPC calls.
+      if (readCachedCouncilReport(threadId, entry.subagentId, itemId, metaFp) !== null) {
+        return;
+      }
+      const hydrationKey = `${itemId}::${metaFp}`;
+      if (
+        inFlightHydrationIdsRef.current.has(hydrationKey) ||
+        completedHydrationIdsRef.current.has(hydrationKey) ||
+        failedHydrationIdsRef.current.has(hydrationKey)
+      ) {
+        return;
+      }
+      const wasTerminal = emptyHydrationIdsRef.current.get(hydrationKey);
       if (wasTerminal !== undefined && (wasTerminal || !status.isTerminal)) {
         return;
       }
       if (inFlightHydrationIdsRef.current.size >= MAX_REPORT_HYDRATIONS_IN_FLIGHT) return;
 
       const request = Symbol();
-      inFlightHydrationIdsRef.current.set(itemId, request);
+      const cacheGenAtStart = getCouncilCacheGeneration();
+      inFlightHydrationIdsRef.current.set(hydrationKey, request);
       const isCurrent = () => {
-        if (inFlightHydrationIdsRef.current.get(itemId) !== request) return false;
-        inFlightHydrationIdsRef.current.delete(itemId);
-        return mountedRef.current;
+        if (inFlightHydrationIdsRef.current.get(hydrationKey) !== request) return false;
+        inFlightHydrationIdsRef.current.delete(hydrationKey);
+        return mountedRef.current && getCouncilCacheGeneration() === cacheGenAtStart;
       };
       void getTurnItem(threadId, itemId)
         .then(
@@ -724,7 +893,7 @@ export function CouncilCompare({
               res.structuredResult,
             );
             if (resultText === null && review === undefined) {
-              emptyHydrationIdsRef.current.set(itemId, status.isTerminal);
+              emptyHydrationIdsRef.current.set(hydrationKey, status.isTerminal);
               if (!status.isTerminal) {
                 const terminalSeat = latestSeatsRef.current.find(
                   (seat) => seat.entry.turnItemId === itemId && seat.status.isTerminal,
@@ -734,26 +903,49 @@ export function CouncilCompare({
               return;
             }
             if (review !== undefined || status.isTerminal || entry.origin !== "app_owned") {
-              completedHydrationIdsRef.current.add(itemId);
+              completedHydrationIdsRef.current.add(hydrationKey);
             } else {
-              emptyHydrationIdsRef.current.set(itemId, false);
+              emptyHydrationIdsRef.current.set(hydrationKey, false);
             }
-            setHydratedReports((prev) => ({
-              ...prev,
-              [itemId]: {
+            const cached = writeCachedCouncilReport(
+              threadId,
+              entry.subagentId,
+              {
+                turnItemId: itemId,
+                metaFp,
                 text: resultText,
                 review,
                 structuredResult: res.structuredResult ?? null,
               },
+              cacheGenAtStart,
+            );
+            const contentHash =
+              cached?.contentHash ??
+              computeReportContentHash(resultText, review, res.structuredResult ?? null);
+            const stateKey = `${entry.subagentId}::${itemId}::${metaFp}`;
+            setHydratedReports((prev) => ({
+              ...prev,
+              [stateKey]: {
+                text: resultText,
+                review,
+                structuredResult: res.structuredResult ?? null,
+                contentHash,
+              },
             }));
           },
           () => {
-            if (isCurrent()) failedHydrationIdsRef.current.add(itemId);
+            if (isCurrent()) failedHydrationIdsRef.current.add(hydrationKey);
           },
         )
         .then(() => {
-          // Each settled slot pulls the next queued seat; a thread switch already reset the queue.
-          if (mountedRef.current && hydrationThreadIdRef.current === threadId) drain();
+          // Each settled slot pulls the next queued seat; a thread switch or auth reset already cleared the queue.
+          if (
+            mountedRef.current &&
+            hydrationThreadIdRef.current === threadId &&
+            getCouncilCacheGeneration() === cacheGenAtStart
+          ) {
+            drain();
+          }
         });
     };
     const drain = () => {
@@ -798,43 +990,97 @@ export function CouncilCompare({
     [seats],
   );
 
-  const handleToggleSeat = (seatKey: string) => {
-    setColumnSelection((prev) => {
-      const candidateKeySet = new Set(seats.map((seat) => seat.entry.key));
-      const retained = prev.openKeys.filter((key) => candidateKeySet.has(key));
-      const base = retained.length > 0 ? retained.slice(-maxColumns) : effectiveOpenKeys;
+  // Detect missing or superseded passage report in Raw Columns mode.
+  const rawColumnChangeNotices = useMemo<ReadonlyArray<CouncilReportChangeNotice>>(() => {
+    const savedPassage = scopeMemory?.passage ?? null;
+    if (savedPassage === null) return [];
+    const seat = seats.find((candidate) => candidate.entry.subagentId === savedPassage.seatId);
+    if (
+      seat === undefined ||
+      (savedPassage.hadReport &&
+        !seat.status.isActive &&
+        !seat.hasFullReport &&
+        seat.markdown.trim().length === 0 &&
+        seat.review === undefined)
+    ) {
+      return [
+        {
+          kind: "missing",
+          seatId: savedPassage.seatId,
+          seatIndex: savedPassage.seatIndex,
+          seatTitle: savedPassage.seatTitle,
+          clearedPicksCount: 0,
+        },
+      ];
+    }
+    if (isSeatResultSuperseded(savedPassage, seat.version)) {
+      return [
+        {
+          kind: "changed",
+          seatId: savedPassage.seatId,
+          seatIndex: seat.seatIndex,
+          seatTitle: seat.entry.title,
+          clearedPicksCount: 0,
+        },
+      ];
+    }
+    return [];
+  }, [scopeMemory?.passage, seats]);
 
-      if (maxColumns === 1) {
-        return {
-          openKeys: [seatKey],
-          notice: null,
-        };
-      }
-
-      if (base.includes(seatKey)) {
-        if (base.length <= 1) return prev;
-        return {
-          openKeys: base.filter((key) => key !== seatKey),
-          notice: null,
-        };
-      }
-      if (base.length >= maxColumns) {
-        const displacedKey = base[0];
-        const displacedSeat = seats.find((seat) => seat.entry.key === displacedKey);
-        return {
-          openKeys: [...base.slice(1), seatKey],
-          notice: {
-            maxColumns,
-            totalSeats: seats.length,
-            displacedTitle: displacedSeat?.entry.title ?? null,
-          },
-        };
-      }
-      return {
-        openKeys: [...base, seatKey],
-        notice: null,
+  const recordRawPassage = useCallback(
+    (seat: ResolvedCouncilSeat, heading?: MarkdownHeadingAnchor) => {
+      const passage: SavedCouncilPassage = {
+        seatId: seat.entry.subagentId,
+        seatIndex: seat.seatIndex,
+        seatTitle: seat.entry.title,
+        metaFp: seat.version.metaFp,
+        contentHash: seat.version.contentHash,
+        hadReport:
+          seat.hasFullReport || seat.markdown.trim().length > 0 || seat.review !== undefined,
+        ...(heading ? { headingId: heading.id, headingKey: heading.normalizedKey } : {}),
       };
-    });
+      patchCouncilScopeMemory(scopeKey, { passage });
+    },
+    [scopeKey],
+  );
+
+  const commitOpenColumns = useCallback(
+    (nextKeys: ReadonlyArray<string>, notice: ColumnLimitNotice | null) => {
+      const seatByKey = new Map(seats.map((seat) => [seat.entry.key, seat.entry.subagentId]));
+      const seatIds = nextKeys.map((key) => seatByKey.get(key) ?? key);
+      patchCouncilScopeMemory(scopeKey, { openColumnSeatIds: seatIds });
+      setColumnNotice(notice);
+    },
+    [scopeKey, seats],
+  );
+
+  const handleToggleSeat = (seatKey: string) => {
+    const base = effectiveOpenKeys;
+
+    if (maxColumns === 1) {
+      commitOpenColumns([seatKey], null);
+      return;
+    }
+
+    if (base.includes(seatKey)) {
+      if (base.length <= 1) return;
+      commitOpenColumns(
+        base.filter((key) => key !== seatKey),
+        null,
+      );
+      return;
+    }
+    if (base.length >= maxColumns) {
+      const displacedKey = base[0];
+      const displacedSeat = seats.find((seat) => seat.entry.key === displacedKey);
+      commitOpenColumns([...base.slice(1), seatKey], {
+        maxColumns,
+        totalSeats: seats.length,
+        displacedTitle: displacedSeat?.entry.title ?? null,
+      });
+      return;
+    }
+    commitOpenColumns([...base, seatKey], null);
   };
 
   const scrollSeatColumnToHeading = useCallback(
@@ -849,26 +1095,108 @@ export function CouncilCompare({
     [],
   );
 
+  const activeSyncHeadingKey = scopeMemory?.activeSyncHeadingKey ?? null;
+  const focusedHeadingBySeatId = scopeMemory?.focusedHeadingBySeatId ?? {};
+
   const handleSyncAllToSection = useCallback(
     (targetKey: string) => {
-      setActiveSyncHeadingKey(targetKey);
+      patchCouncilScopeMemory(scopeKey, { activeSyncHeadingKey: targetKey });
       for (const seat of openSeats) {
         const matchedKey = findMatchingHeadingKey(seat.headings, targetKey) ?? targetKey;
         scrollSeatColumnToHeading(seat.entry.key, matchedKey);
       }
     },
-    [openSeats, scrollSeatColumnToHeading],
+    [openSeats, scopeKey, scrollSeatColumnToHeading],
   );
 
-  const handleColumnOutlineClick = (seatKey: string, heading: MarkdownHeadingAnchor) => {
-    setFocusedHeadingBySeat((prev) => ({
-      ...prev,
-      [seatKey]: { id: heading.id, normalizedKey: heading.normalizedKey },
+  const handleColumnOutlineClick = (seat: ResolvedCouncilSeat, heading: MarkdownHeadingAnchor) => {
+    patchCouncilScopeMemory(scopeKey, {
+      focusedHeadingBySeatId: {
+        ...focusedHeadingBySeatId,
+        [seat.entry.subagentId]: { id: heading.id, normalizedKey: heading.normalizedKey },
+      },
+    });
+    recordRawPassage(seat, heading);
+    scrollSeatColumnToHeading(seat.entry.key, heading.normalizedKey, heading.id);
+  };
+
+  const rawBlockers = useMemo<ReadonlyArray<CouncilBlockerJumpItem>>(() => {
+    const focusedSeatId = scopeMemory?.passage?.seatId ?? null;
+    const items: CouncilBlockerJumpItem[] = [];
+    for (const seat of seats) {
+      if (resolveSeatVisualState(seat) !== "blocking") continue;
+      const firstBlockerFinding =
+        seat.review?.findings?.find((finding) => finding.priority === "blocker")?.issue ??
+        seat.review?.summary ??
+        seat.verdict.label;
+      items.push({
+        seatKey: seat.entry.key,
+        seatIndex: seat.seatIndex,
+        seatTitle: seat.entry.title,
+        findingLabel: firstBlockerFinding,
+        selected: seat.entry.subagentId === focusedSeatId,
+      });
+    }
+    return items;
+  }, [scopeMemory?.passage?.seatId, seats]);
+
+  const rawOverviewMarks = useMemo<ReadonlyArray<CouncilOverviewMarkSeat>>(() => {
+    const focusedSeatId = scopeMemory?.passage?.seatId ?? null;
+    return seats.map((seat) => ({
+      key: seat.entry.key,
+      seatIndex: seat.seatIndex,
+      title: seat.entry.title,
+      kind: resolveSeatVisualState(seat),
+      selected: seat.entry.subagentId === focusedSeatId,
     }));
-    scrollSeatColumnToHeading(seatKey, heading.normalizedKey, heading.id);
+  }, [scopeMemory?.passage?.seatId, seats]);
+
+  const rawActiveBlockerIndex = rawBlockers.findIndex((blocker) => blocker.selected);
+
+  const handleJumpToRawBlocker = (seatKey: string) => {
+    const target = seats.find((seat) => seat.entry.key === seatKey);
+    if (!target) return;
+    if (!openKeySet.has(seatKey)) {
+      if (maxColumns === 1) {
+        commitOpenColumns([seatKey], null);
+      } else if (effectiveOpenKeys.length >= maxColumns) {
+        const displaced = seats.find((seat) => seat.entry.key === effectiveOpenKeys[0]);
+        commitOpenColumns([...effectiveOpenKeys.slice(1), seatKey], {
+          maxColumns,
+          totalSeats: seats.length,
+          displacedTitle: displaced?.entry.title ?? null,
+        });
+      } else {
+        commitOpenColumns([...effectiveOpenKeys, seatKey], null);
+      }
+    }
+    recordRawPassage(target);
+    scrollSeatColumnToHeading(seatKey, "blockers");
+  };
+
+  const handleNextRawBlocker = () => {
+    if (rawBlockers.length === 0) return;
+    const nextIdx =
+      rawActiveBlockerIndex < 0 ? 0 : (rawActiveBlockerIndex + 1) % rawBlockers.length;
+    handleJumpToRawBlocker(rawBlockers[nextIdx]!.seatKey);
+  };
+
+  const handleDismissRawNotices = () => {
+    const savedPassage = scopeMemory?.passage ?? null;
+    if (!savedPassage) return;
+    const seat = seats.find((candidate) => candidate.entry.subagentId === savedPassage.seatId);
+    if (seat) {
+      recordRawPassage(seat);
+    } else {
+      patchCouncilScopeMemory(scopeKey, { passage: null });
+    }
   };
 
   const handleInspectSeat = (entry: FleetAgentEntry) => {
+    const seat = seats.find((candidate) => candidate.entry.subagentId === entry.subagentId);
+    if (seat) {
+      recordRawPassage(seat);
+    }
     setCompareOpen(false);
     inspectSubagent({
       key: entry.key,
@@ -906,8 +1234,28 @@ export function CouncilCompare({
     [onInsertIntoComposer, setCompareOpen, threadId, updateThreadDraft],
   );
 
-  const handleInsertDigest = () => {
+  const activeDigestHandoffOpen =
+    pendingDigestHandoff !== null &&
+    pendingDigestHandoff.threadId === threadId &&
+    pendingDigestHandoff.scopeKey === scopeKey;
+
+  const currentCompareDigest = useMemo(
+    () => (activeDigestHandoffOpen ? buildCouncilCompareDigest(seats, unresolvedSeatKeys) : ""),
+    [activeDigestHandoffOpen, seats, unresolvedSeatKeys],
+  );
+
+  const handleRequestInsertDigest = () => {
+    if (seats.length === 0 && unresolvedSeatKeys.length === 0) {
+      setCompareOpen(false);
+      return;
+    }
+    setPendingDigestHandoff({ threadId, scopeKey });
+  };
+
+  const handleConfirmInsertDigest = () => {
+    if (!activeDigestHandoffOpen) return;
     const digest = buildCouncilCompareDigest(seats, unresolvedSeatKeys);
+    setPendingDigestHandoff(null);
     if (digest) {
       handleInsertCustomDigest(digest);
       return;
@@ -922,6 +1270,7 @@ export function CouncilCompare({
         reportMarkdown: seat.markdown,
         structuredResult: seat.structuredResult,
         isLoading: seat.status.isActive && seat.markdown.trim().length === 0,
+        needsOperatorAttention: seat.status.needsOperatorAttention,
       })),
     [seats],
   );
@@ -934,28 +1283,35 @@ export function CouncilCompare({
     roundSeatCount === 1
       ? t("{count} seat", { count: roundSeatCount })
       : t("{count} seats", { count: roundSeatCount });
+  const sourceScopeLabel = compareScope?.label ?? roundSeatLabel;
   const columnLimitNoticeText =
-    columnSelection.notice === null
+    columnNotice === null
       ? null
-      : columnSelection.notice.displacedTitle !== null
+      : columnNotice.displacedTitle !== null
         ? t("Showing {max} of {total}: replaced oldest column ({title})", {
-            max: columnSelection.notice.maxColumns,
-            total: columnSelection.notice.totalSeats,
-            title: columnSelection.notice.displacedTitle,
+            max: columnNotice.maxColumns,
+            total: columnNotice.totalSeats,
+            title: columnNotice.displacedTitle,
           })
         : t("Showing {max} of {total}: replaced oldest column", {
-            max: columnSelection.notice.maxColumns,
-            total: columnSelection.notice.totalSeats,
+            max: columnNotice.maxColumns,
+            total: columnNotice.totalSeats,
           });
 
   const columnGridClass =
     visibleCount <= 1 ? "grid-cols-1" : visibleCount === 2 ? "grid-cols-2" : "grid-cols-3";
+
+  const rawFailedCount = seats.filter((seat) => resolveSeatVisualState(seat) === "failed").length;
+  const rawApprovalCount = seats.filter(
+    (seat) => resolveSeatVisualState(seat) === "approval",
+  ).length;
 
   return (
     <section
       ref={sectionRef}
       aria-label={t("Council Compare")}
       data-compare-max-columns={String(maxColumns)}
+      data-council-scope-key={scopeKey ?? undefined}
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface-rail)]"
     >
       <header className="shrink-0 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-canvas)]">
@@ -1014,7 +1370,7 @@ export function CouncilCompare({
               <button
                 type="button"
                 aria-pressed={viewMode === "matrix"}
-                onClick={() => setViewMode("matrix")}
+                onClick={() => handleSetViewMode("matrix")}
                 className={`h-6 cursor-pointer rounded-[var(--radius-chip)] px-2 font-mono text-2xs font-medium ${
                   viewMode === "matrix"
                     ? "bg-[var(--syn-cyan-surface)] text-[var(--syn-cyan)]"
@@ -1026,7 +1382,7 @@ export function CouncilCompare({
               <button
                 type="button"
                 aria-pressed={viewMode === "columns"}
-                onClick={() => setViewMode("columns")}
+                onClick={() => handleSetViewMode("columns")}
                 className={`h-6 cursor-pointer rounded-[var(--radius-chip)] px-2 font-mono text-2xs font-medium ${
                   viewMode === "columns"
                     ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
@@ -1058,7 +1414,7 @@ export function CouncilCompare({
               <button
                 type="button"
                 disabled={roundSeatCount === 0}
-                onClick={handleInsertDigest}
+                onClick={handleRequestInsertDigest}
                 title={t("Insert digest into composer")}
                 aria-label={
                   roundSeatCount === 1
@@ -1091,6 +1447,35 @@ export function CouncilCompare({
 
         {isMatrixView ? null : (
           <div className="space-y-1.5 px-3.5 py-2">
+            <CouncilOverviewBar
+              compact={true}
+              marks={rawOverviewMarks}
+              blockers={rawBlockers}
+              failedCount={rawFailedCount}
+              approvalCount={rawApprovalCount}
+              activeBlockerIndex={rawActiveBlockerIndex}
+              onNextBlocker={handleNextRawBlocker}
+              onSelectBlocker={handleJumpToRawBlocker}
+            />
+
+            <CouncilChangeNotices
+              notices={rawColumnChangeNotices}
+              onDismiss={handleDismissRawNotices}
+            />
+
+            {activeDigestHandoffOpen ? (
+              <CouncilDraftHandoffPreview
+                kind="digest"
+                threadTitle={threadTitle}
+                paneNumber={paneNumber}
+                sourceLabel={sourceScopeLabel}
+                existingDraftText={existingDraftText}
+                payload={currentCompareDigest}
+                onConfirm={handleConfirmInsertDigest}
+                onCancel={() => setPendingDigestHandoff(null)}
+              />
+            ) : null}
+
             {/* Single-row horizontal-scroll Seat Strip */}
             <div
               aria-label={t("Verdict strip")}
@@ -1112,6 +1497,7 @@ export function CouncilCompare({
                   true,
                 );
                 const badge = resolveSeatBadge(seat, t);
+                const seatBadge = formatSeatIdentityBadge(seat.seatIndex, t);
 
                 return (
                   <button
@@ -1119,6 +1505,8 @@ export function CouncilCompare({
                     type="button"
                     aria-pressed={isOpen}
                     data-verdict-seat-key={seat.entry.key}
+                    data-seat-index={seat.seatIndex === null ? undefined : String(seat.seatIndex)}
+                    data-seat-state={resolveSeatVisualState(seat)}
                     onClick={() => handleToggleSeat(seat.entry.key)}
                     className={`flex max-w-[260px] shrink-0 cursor-pointer items-stretch gap-2 rounded-[var(--radius-card)] px-2 py-1.5 text-left ${
                       isOpen
@@ -1170,6 +1558,14 @@ export function CouncilCompare({
                               />
                             </span>
                           )}
+                          {seatBadge !== null ? (
+                            <span
+                              className="syn-council-seat-num"
+                              data-seat-index-badge={String(seat.seatIndex)}
+                            >
+                              {seatBadge}
+                            </span>
+                          ) : null}
                           <span className="truncate text-xs font-medium text-[var(--ink-primary)]">
                             {seat.entry.title}
                           </span>
@@ -1193,8 +1589,10 @@ export function CouncilCompare({
                           </span>
                         ) : null}
                         <span
-                          className={`shrink-0 rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-2xs font-medium ${badge.className}`}
+                          data-seat-state={badge.glyph}
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-2xs font-medium ${badge.className}`}
                         >
+                          {badge.glyph !== null ? <CouncilStateGlyph kind={badge.glyph} /> : null}
                           {badge.label}
                         </span>
                         {hasAnyReviewSignals ? (
@@ -1226,7 +1624,7 @@ export function CouncilCompare({
                 <button
                   type="button"
                   aria-label={t("Dismiss column limit notice")}
-                  onClick={() => setColumnSelection((prev) => ({ ...prev, notice: null }))}
+                  onClick={() => setColumnNotice(null)}
                   className="shrink-0 cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <X className="h-3 w-3" />
@@ -1309,6 +1707,9 @@ export function CouncilCompare({
                 threadId={threadId}
                 threadTitle={threadTitle}
                 seats={matrixSeats}
+                scopeKey={scopeKey}
+                sourceLabel={sourceScopeLabel}
+                seatVersionsByKey={seatVersionsByKey}
                 onInspectSeat={handleInspectSeat}
                 onInsertDigest={handleInsertCustomDigest}
               />
@@ -1327,9 +1728,10 @@ export function CouncilCompare({
               seat.entry.providerInstanceId,
             );
             const modelEffort = formatCompactModelEffort(seat.entry.model, seat.entry.effort, true);
-            const focusedLocalHeading = focusedHeadingBySeat[seat.entry.key] ?? null;
+            const focusedLocalHeading = focusedHeadingBySeatId[seat.entry.subagentId] ?? null;
             const outlineOpen = openOutlineBySeatKey[seat.entry.key] === true;
             const badge = resolveSeatBadge(seat, t);
+            const seatBadge = formatSeatIdentityBadge(seat.seatIndex, t);
             const isPinned = pinnedSet.has(seat.entry.key);
             const totalTokens = resolveTotalTokens(seat.entry.tokenUsage);
             const workspace =
@@ -1345,6 +1747,7 @@ export function CouncilCompare({
               <article
                 key={seat.entry.key}
                 data-compare-column-key={seat.entry.key}
+                data-seat-index={seat.seatIndex === null ? undefined : String(seat.seatIndex)}
                 className="flex min-h-0 flex-col overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]"
               >
                 <div className="flex shrink-0 flex-col gap-1 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-panel)]/50 px-3 py-2">
@@ -1365,6 +1768,14 @@ export function CouncilCompare({
                       statusActive={seat.status.isActive && !seat.status.needsOperatorAttention}
                       statusRingClass="ring-[var(--surface-panel)]"
                     />
+                    {seatBadge !== null ? (
+                      <span
+                        className="syn-council-seat-num"
+                        data-seat-index-badge={String(seat.seatIndex)}
+                      >
+                        {seatBadge}
+                      </span>
+                    ) : null}
                     <h3 className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--ink-primary)]">
                       {seat.entry.title}
                     </h3>
@@ -1437,8 +1848,10 @@ export function CouncilCompare({
 
                   <div className="flex min-w-0 items-center gap-1.5 pl-[26px] font-mono text-2xs text-[var(--ink-muted)]">
                     <span
-                      className={`shrink-0 rounded-[var(--radius-chip)] px-1.5 py-0.5 font-medium ${badge.className}`}
+                      data-seat-state={badge.glyph}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] px-1.5 py-0.5 font-medium ${badge.className}`}
                     >
+                      {badge.glyph !== null ? <CouncilStateGlyph kind={badge.glyph} /> : null}
                       {badge.label}
                     </span>
                     {seat.entry.pause?.reason === "execution_timeout" ? (
@@ -1482,7 +1895,7 @@ export function CouncilCompare({
                           <button
                             key={heading.id}
                             type="button"
-                            onClick={() => handleColumnOutlineClick(seat.entry.key, heading)}
+                            onClick={() => handleColumnOutlineClick(seat, heading)}
                             className={`cursor-pointer rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs ${
                               isFocused
                                 ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
@@ -1515,6 +1928,15 @@ export function CouncilCompare({
                     }
                   }}
                   data-compare-scroll-key={seat.entry.key}
+                  onScroll={(event) => {
+                    const prevScrolls = readCouncilScopeMemory(scopeKey)?.columnScrollTopBySeatId;
+                    patchCouncilScopeMemory(scopeKey, {
+                      columnScrollTopBySeatId: {
+                        ...prevScrolls,
+                        [seat.entry.subagentId]: event.currentTarget.scrollTop,
+                      },
+                    });
+                  }}
                   className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-5 py-4"
                 >
                   <ReviewDetails seat={seat} />

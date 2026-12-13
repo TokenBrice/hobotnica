@@ -276,15 +276,51 @@ describe("CouncilVerdictMatrix", () => {
     expect(addButton?.textContent).toBe("+ Add to Synthesis");
   });
 
-  it("inserts the digest or a remediation directive and switches to raw columns", () => {
-    const props = render();
+  it("previews destination and source before inserting a digest or remediation directive and switches to raw columns", () => {
+    useCockpitStore.setState((state) => ({
+      draftsByThreadId: {
+        ...state.draftsByThreadId,
+        "thread-council": { text: "Check both aliases", attachments: [], updatedAtMs: T0_MS },
+      },
+    }));
+    const props = render({ sourceLabel: "Wave 2 · 3 seats" });
 
     click(findButtonByText(container, "Insert into owning draft"));
+    expect(props.onInsertDigest).not.toHaveBeenCalled();
+    const digestPreview = container.querySelector('[data-draft-handoff-preview="digest"]')!;
+    expect(digestPreview).not.toBeNull();
+    expect(digestPreview.querySelector("[data-handoff-destination]")?.textContent).toContain(
+      "Harden auth refresh draft",
+    );
+    expect(digestPreview.querySelector("[data-handoff-source]")?.textContent).toBe(
+      "Wave 2 · 3 seats",
+    );
+    expect(digestPreview.querySelector("[data-draft-handoff-existing]")?.textContent).toContain(
+      "Check both aliases",
+    );
+
+    click(digestPreview.querySelector('[data-draft-handoff-cancel="true"]'));
+    expect(props.onInsertDigest).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-draft-handoff-preview]")).toBeNull();
+
+    click(findButtonByText(container, "Insert into owning draft"));
+    click(container.querySelector('[data-draft-handoff-confirm="true"]'));
     const digest = props.onInsertDigest.mock.calls[0]![0];
     expect(digest.startsWith("## Council Synthesis")).toBe(true);
     expect(digest).toBe(text("pre.syn-council-preview"));
 
     click(findButtonByText(container, "Draft remediation wave"));
+    expect(props.onInsertDigest).toHaveBeenCalledTimes(1);
+    const remediationPreview = container.querySelector(
+      '[data-draft-handoff-preview="remediation"]',
+    )!;
+    expect(remediationPreview.querySelector("[data-handoff-source]")?.textContent).toBe(
+      "Wave 2 · 3 seats",
+    );
+    expect(remediationPreview.querySelector("[data-draft-handoff-payload]")?.textContent).toContain(
+      "## Remediation wave",
+    );
+    click(remediationPreview.querySelector('[data-draft-handoff-confirm="true"]'));
     const directive = props.onInsertDigest.mock.calls[1]![0];
     expect(directive).toContain('for "Harden auth refresh"');
     expect(directive).toContain(
@@ -444,11 +480,19 @@ describe("CouncilVerdictMatrix", () => {
       expect(text("[data-digest-destination]")).toBe("ОдредиштеНацрт · Harden auth refresh");
 
       click(findButtonByText(container, "Убаци у нацрт матичне нити"));
+      expect(
+        container.querySelector('[data-draft-handoff-preview="digest"]')?.textContent,
+      ).toContain("Преглед нацрта налаза");
+      click(container.querySelector('[data-draft-handoff-confirm="true"]'));
       const digest = props.onInsertDigest.mock.calls[0]![0];
       expect(digest.startsWith("## Council Synthesis")).toBe(true);
       expect(digest).toContain("**Picked:** 2 findings");
 
       click(findButtonByText(container, "Нацрт таласа исправки"));
+      expect(
+        container.querySelector('[data-draft-handoff-preview="remediation"]')?.textContent,
+      ).toContain("Преглед нацрта таласа исправки");
+      click(container.querySelector('[data-draft-handoff-confirm="true"]'));
       const directive = props.onInsertDigest.mock.calls[1]![0];
       expect(directive).toContain(
         'Spawn a remediation wave to fix the council findings below for "Harden auth refresh".',
@@ -464,6 +508,271 @@ describe("CouncilVerdictMatrix", () => {
     } finally {
       await act(async () => setLanguage("en"));
     }
+  });
+
+  it("distinguishes blocking verdicts, failed runs, and operator approvals with separate labels and shapes", async () => {
+    const blockingSeat = makeAgent({
+      key: "seat-0",
+      subagentId: "task-0",
+      seatIndex: 0,
+      title: "Zero reviewer",
+    });
+    const failedSeat = makeAgent({
+      key: "seat-fail",
+      subagentId: "task-fail",
+      seatIndex: 1,
+      title: "Crash reviewer",
+      isFailed: true,
+      status: "failed",
+      phase: "failed",
+    });
+    const approvalSeat = makeAgent({
+      key: "seat-approve",
+      subagentId: "task-approve",
+      seatIndex: 2,
+      title: "Gated reviewer",
+      isActive: true,
+      status: "waiting",
+      phase: "awaiting_approval",
+      operatorPendingActionCount: 1,
+    });
+    render({
+      seats: [
+        { agent: blockingSeat, reportMarkdown: CLAUDE_REPORT, structuredResult: null },
+        { agent: failedSeat, reportMarkdown: "", structuredResult: null },
+        {
+          agent: approvalSeat,
+          reportMarkdown: "",
+          structuredResult: null,
+          needsOperatorAttention: true,
+        },
+      ],
+    });
+
+    // Seat 0 renders verbatim as Seat 0 (never shifted to 1).
+    expect(container.querySelector('[data-seat-index-badge="0"]')?.textContent).toBe("Seat 0");
+
+    const blockCard = container.querySelector('[data-seat-key="seat-0"]')!;
+    const failCard = container.querySelector('[data-seat-key="seat-fail"]')!;
+    const approvalCard = container.querySelector('[data-seat-key="seat-approve"]')!;
+
+    expect(blockCard.querySelector(".syn-council-verdict")?.textContent).toBe("BLOCK (1)");
+    expect(blockCard.querySelector("[data-state-shape]")?.getAttribute("data-state-shape")).toBe(
+      "chevron",
+    );
+    expect(failCard.querySelector(".syn-council-verdict")?.textContent).toBe("FAILED RUN");
+    expect(failCard.querySelector("[data-state-shape]")?.getAttribute("data-state-shape")).toBe(
+      "cross",
+    );
+    expect(approvalCard.querySelector(".syn-council-verdict")?.textContent).toBe("NEEDS APPROVAL");
+    expect(approvalCard.querySelector("[data-state-shape]")?.getAttribute("data-state-shape")).toBe(
+      "diamond",
+    );
+
+    try {
+      await act(async () => setLanguage("sr-Cyrl"));
+      expect(container.querySelector('[data-seat-index-badge="0"]')?.textContent).toBe("Место 0");
+      expect(failCard.querySelector(".syn-council-verdict")?.textContent).toBe("ПАД ИЗВРШЕЊА");
+      expect(approvalCard.querySelector(".syn-council-verdict")?.textContent).toBe(
+        "ПОТРЕБНО ОДОБРЕЊЕ",
+      );
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
+  });
+
+  it("reaches blockers 22, 31 and 38 directly in a 40-seat fixture, restores passage across remounts, and flags changed or missing reports", () => {
+    const buildFortySeats = (overrides?: {
+      readonly mutate22?: boolean;
+      readonly drop22?: boolean;
+    }): ReadonlyArray<CouncilVerdictMatrixSeatInput> =>
+      Array.from({ length: 40 }, (_, index): CouncilVerdictMatrixSeatInput | null => {
+        const num = index + 1;
+        const isPending = num === 40;
+        if (overrides?.drop22 && num === 22) {
+          return null;
+        }
+        const report =
+          num === 22 && overrides?.mutate22
+            ? "## Verdict\nAPPROVE\n## Portrait cache\nBoth aliases now resolve to the newest file."
+            : num === 22
+              ? "## Verdict\nBLOCK\n## Blockers\n### Portrait cache\nBoth aliases match. The first match wins."
+              : num === 31
+                ? "## Verdict\nBLOCK\n## Blockers\n### Importer\nMissing metadata in archive."
+                : num === 38
+                  ? "## Verdict\nBLOCK\n## Blockers\n### Release archive\nChecksum mismatch on tarball."
+                  : isPending
+                    ? ""
+                    : "## Verdict\nAPPROVE\n## Portrait cache\nLooks good.";
+        return {
+          agent: makeAgent({
+            key: `seat-${num}`,
+            subagentId: `task-${num}`,
+            waveId: "wave-08",
+            seatIndex: num,
+            title:
+              num === 22
+                ? "Portrait cache"
+                : num === 31
+                  ? "Importer"
+                  : num === 38
+                    ? "Release archive"
+                    : `Reviewer ${num}`,
+            isActive: isPending,
+            status: isPending ? "running" : "completed",
+            phase: isPending ? "thinking" : "completed",
+            resultPreview: num === 22 && overrides?.mutate22 ? "Updated preview" : `Preview ${num}`,
+          }),
+          reportMarkdown: report,
+          structuredResult: null,
+        };
+      }).filter((entry): entry is CouncilVerdictMatrixSeatInput => entry !== null);
+
+    const seats40 = buildFortySeats();
+    render({ seats: seats40, sourceLabel: "Wave 08 · 40 seats" });
+
+    // Overview marks render 40 non-interactive marks with chevrons for 22/31/38, hollow for 40, ticks for completed.
+    const marksBar = container.querySelector('[data-council-seat-marks="true"]')!;
+    expect(marksBar.getAttribute("aria-hidden")).toBe("true");
+    expect(marksBar.querySelectorAll("[data-mark-kind]")).toHaveLength(40);
+    expect(marksBar.querySelectorAll('[data-mark-kind="blocking"]')).toHaveLength(3);
+    expect(
+      marksBar.querySelector('[data-mark-seat-key="seat-40"]')?.getAttribute("data-mark-kind"),
+    ).toBe("pending");
+    expect(
+      marksBar.querySelector('[data-mark-seat-key="seat-1"]')?.getAttribute("data-mark-kind"),
+    ).toBe("completed");
+
+    // Seat strip is capped to 16 cards yet still includes blockers 22, 31, and 38 with verbatim numbers.
+    expect(container.querySelectorAll(".syn-council-seat-card")).toHaveLength(16);
+    expect(
+      container.querySelector('[data-seat-key="seat-22"]')?.getAttribute("data-seat-index"),
+    ).toBe("22");
+    expect(
+      container.querySelector('[data-seat-key="seat-31"]')?.getAttribute("data-seat-index"),
+    ).toBe("31");
+    expect(
+      container.querySelector('[data-seat-key="seat-38"]')?.getAttribute("data-seat-index"),
+    ).toBe("38");
+
+    // Next blocker cycles 22 -> 31 -> 38 -> 22 directly.
+    const nextBlockerBtn = () =>
+      container.querySelector<HTMLButtonElement>('[data-council-next-blocker="true"]')!;
+    click(nextBlockerBtn());
+    expect(
+      container
+        .querySelector('[data-evidence-seat-key="seat-22"]')
+        ?.getAttribute("data-focused-passage"),
+    ).toBe("true");
+    expect(matrixRow("Portrait cache")?.getAttribute("aria-pressed")).toBe("true");
+
+    click(nextBlockerBtn());
+    expect(
+      container
+        .querySelector('[data-evidence-seat-key="seat-31"]')
+        ?.getAttribute("data-focused-passage"),
+    ).toBe("true");
+    expect(matrixRow("Importer")?.getAttribute("aria-pressed")).toBe("true");
+
+    click(nextBlockerBtn());
+    expect(
+      container
+        .querySelector('[data-evidence-seat-key="seat-38"]')
+        ?.getAttribute("data-focused-passage"),
+    ).toBe("true");
+
+    // Jump back directly to Seat 22 via named blocker button and pick its finding.
+    click(container.querySelector('[data-council-blocker-jump="seat-22"]'));
+    expect(
+      container
+        .querySelector('[data-evidence-seat-key="seat-22"]')
+        ?.getAttribute("data-focused-passage"),
+    ).toBe("true");
+    click(findButtonByText(container, "Clear"));
+    click(
+      container
+        .querySelector('[data-evidence-seat-key="seat-22"]')
+        ?.querySelector("button.syn-council-add"),
+    );
+    expect(text(".syn-council-buffer-head")).toBe("SYNTHESIS BUFFER · 1 PICKED FINDING");
+
+    // Unmount and remount unchanged (simulating Inspect -> Triage -> Ctrl+Shift+S return).
+    act(() => root.render(<div />));
+    render({ seats: seats40, sourceLabel: "Wave 08 · 40 seats" });
+    expect(matrixRow("Portrait cache")?.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      container
+        .querySelector('[data-evidence-seat-key="seat-22"]')
+        ?.getAttribute("data-focused-passage"),
+    ).toBe("true");
+    expect(text(".syn-council-buffer-head")).toBe("SYNTHESIS BUFFER · 1 PICKED FINDING");
+    expect(container.querySelector("[data-council-change-notice]")).toBeNull();
+
+    // Remount with a changed Seat 22 report: identifies change and discards stale pick.
+    act(() => root.render(<div />));
+    render({ seats: buildFortySeats({ mutate22: true }), sourceLabel: "Wave 08 · 40 seats" });
+    expect(
+      container.querySelector('[data-council-change-notice="changed"]')?.textContent,
+    ).toContain("Seat 22");
+    expect(text(".syn-council-buffer-head")).toBe("SYNTHESIS BUFFER · 0 PICKED FINDINGS");
+
+    // Remount with Seat 22 missing from the wave: identifies missing report.
+    act(() => root.render(<div />));
+    render({ seats: buildFortySeats({ drop22: true }), sourceLabel: "Wave 08 · 39 seats" });
+    expect(
+      container.querySelector('[data-council-change-notice="missing"]')?.textContent,
+    ).toContain("Seat 22");
+  });
+
+  it("keeps per-wave and explicit cross-wave topic and pick continuity isolated on the same thread", () => {
+    const wave1Seats: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+      {
+        agent: makeAgent({ key: "w1-a", subagentId: "w1-a", waveId: "wave-1", title: "W1 A" }),
+        reportMarkdown: CLAUDE_REPORT,
+        structuredResult: null,
+      },
+      {
+        agent: makeAgent({ key: "w1-b", subagentId: "w1-b", waveId: "wave-1", title: "W1 B" }),
+        reportMarkdown: CODEX_REPORT,
+        structuredResult: null,
+      },
+    ];
+    const wave2Seats: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+      {
+        agent: makeAgent({ key: "w2-a", subagentId: "w2-a", waveId: "wave-2", title: "W2 A" }),
+        reportMarkdown: CLAUDE_REPORT,
+        structuredResult: null,
+      },
+      {
+        agent: makeAgent({ key: "w2-b", subagentId: "w2-b", waveId: "wave-2", title: "W2 B" }),
+        reportMarkdown: CODEX_REPORT,
+        structuredResult: null,
+      },
+    ];
+    const crossWaveSeats = [wave1Seats[0]!, wave2Seats[1]!];
+
+    // Select Error paths on Wave 1 and clear its picks.
+    render({ seats: wave1Seats });
+    click(matrixRow("Error paths"));
+    click(findButtonByText(container, "Clear"));
+    expect(matrixRow("Error paths")?.getAttribute("aria-pressed")).toBe("true");
+    expect(text(".syn-council-buffer-head")).toBe("SYNTHESIS BUFFER · 0 PICKED FINDINGS");
+
+    // Wave 2 on the SAME thread keeps its own default topic and auto picks.
+    render({ seats: wave2Seats });
+    expect(matrixRow("Auth token handling")?.getAttribute("aria-pressed")).toBe("true");
+    expect(text(".syn-council-buffer-head")).toBe("SYNTHESIS BUFFER · 2 PICKED FINDINGS");
+
+    // Cross-wave pinned set {w1-a, w2-b} keeps its own independent state.
+    render({ seats: crossWaveSeats });
+    click(matrixRow("Error paths"));
+    expect(matrixRow("Error paths")?.getAttribute("aria-pressed")).toBe("true");
+    expect(text(".syn-council-buffer-head")).toBe("SYNTHESIS BUFFER · 2 PICKED FINDINGS");
+
+    // Returning to Wave 1 restores Wave 1's cleared buffer and selected topic.
+    render({ seats: wave1Seats });
+    expect(matrixRow("Error paths")?.getAttribute("aria-pressed")).toBe("true");
+    expect(text(".syn-council-buffer-head")).toBe("SYNTHESIS BUFFER · 0 PICKED FINDINGS");
   });
 });
 

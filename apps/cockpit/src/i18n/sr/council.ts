@@ -217,4 +217,57 @@ export default {
   "{thread} draft": "Нацрт · {thread}",
   "Draft remediation wave": "Нацрт таласа исправки",
   "Insert into owning draft": "Убаци у нацрт матичне нити",
+  "Seat {index}": "Место {index}",
+  "Needs approval": "Потребно одобрење",
+  "NEEDS APPROVAL": "ПОТРЕБНО ОДОБРЕЊЕ",
+  "FAILED RUN": "ПАД ИЗВРШЕЊА",
+  "Failed run": "Пад извршења",
+  "{count} blocking verdict": "{count} блокирајућа одлука",
+  "{count} blocking verdicts": {
+    one: "{count} блокирајућа одлука",
+    few: "{count} блокирајуће одлуке",
+    other: "{count} блокирајућих одлука",
+  },
+  "{count} failed run": "{count} неуспешно извршење",
+  "{count} failed runs": {
+    one: "{count} неуспешно извршење",
+    few: "{count} неуспешна извршења",
+    other: "{count} неуспешних извршења",
+  },
+  "{count} awaiting approval": {
+    one: "{count} чека одобрење",
+    few: "{count} чекају одобрење",
+    other: "{count} чека одобрење",
+  },
+  "Next blocker": "Следећи блокер",
+  "Blocking verdict controls": "Контроле блокирајућих одлука",
+  "Report status changes": "Промене статуса извештаја",
+  "Report missing for {seat}. Stale selections were cleared.":
+    "Извештај недостаје за {seat}. Застарели избори су очишћени.",
+  "Previous report for {seat} is no longer available.":
+    "Претходни извештај за {seat} више није доступан.",
+  "Report changed for {seat}. Stale selections were cleared.":
+    "Извештај је измењен за {seat}. Застарели избори су очишћени.",
+  "Report changed for {seat}. Review the updated evidence.":
+    "Извештај је измењен за {seat}. Прегледајте ажуриране доказе.",
+  "Dismiss report notice": "Склони обавештење о извештају",
+  "Pane {pane} · {thread} draft": "Панел {pane} · Нацрт · {thread}",
+  "Preview remediation wave draft": "Преглед нацрта таласа исправки",
+  "Preview findings draft": "Преглед нацрта налаза",
+  Unsent: "Непослато",
+  Destination: "Одредиште",
+  Source: "Извор",
+  "Existing draft preserved": "Постојећи нацрт је сачуван",
+  "Appends after your existing unsent draft. Nothing is sent automatically.":
+    "Додаје се након постојећег непослатог нацрта. Ништа се не шаље аутоматски.",
+  "Added to the unsent draft only. Nothing is sent automatically.":
+    "Додаје се само у непослати нацрт. Ништа се не шаље аутоматски.",
+  "Confirm & add to draft": "Потврди и додај у нацрт",
+  "Show findings only": "Прикажи само налазе",
+  "Show all {count} seats": {
+    one: "Прикажи {count} место",
+    few: "Прикажи сва {count} места",
+    other: "Прикажи свих {count} места",
+  },
+  "Show exceptions & top {count}": "Прикажи изузетке и првих {count}",
 } satisfies Messages;

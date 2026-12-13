@@ -1069,3 +1069,452 @@
   outline: 2px solid var(--syn-cyan);
   outline-offset: 2px;
 }
+
+/* Report header overview marks, Next blocker controls, distinct exception states & draft handoff preview */
+
+.syn-council-state-glyph {
+  flex-shrink: 0;
+}
+
+.syn-council-seat-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+}
+
+.syn-council-seat-num {
+  flex-shrink: 0;
+  padding: 0 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-chip);
+  background-color: var(--surface-subtle);
+}
+
+.syn-council-seat-card[data-focused-seat="true"] {
+  border-color: var(--accent-brand);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--accent-brand) 60%, transparent),
+    var(--edge-light);
+}
+
+.syn-council-verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.syn-council-verdict[data-tone="failed"] {
+  --syn-tone: var(--status-failed);
+  border-style: dashed;
+  background-color: color-mix(in oklab, var(--status-failed) 8%, transparent);
+}
+
+.syn-council-verdict[data-tone="approval"] {
+  --syn-tone: var(--status-needs-you);
+  border-width: 1.5px;
+  background-color: var(--status-needs-you-surface);
+}
+
+.syn-council-overview {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--hairline-subtle);
+  background-color: color-mix(in oklab, var(--surface-panel) 90%, transparent);
+}
+
+.syn-council-overview-compact {
+  padding: 6px 0 4px;
+  border-bottom: 0;
+  background-color: transparent;
+}
+
+.syn-council-overview-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.syn-council-marks {
+  display: flex;
+  flex: 1 1 240px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.syn-council-mark {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 13px;
+  padding: 2px 1px;
+  color: var(--ink-muted);
+  border-radius: 3px;
+}
+
+.syn-council-mark-glyph {
+  display: block;
+}
+
+.syn-council-mark[data-mark-kind="blocking"] {
+  color: var(--status-failed);
+  background-color: color-mix(in oklab, var(--status-failed) 14%, transparent);
+}
+
+.syn-council-mark[data-mark-kind="failed"] {
+  color: var(--status-failed);
+  border: 1px dashed color-mix(in oklab, var(--status-failed) 55%, transparent);
+}
+
+.syn-council-mark[data-mark-kind="approval"] {
+  color: var(--status-needs-you);
+  background-color: var(--status-needs-you-surface);
+}
+
+.syn-council-mark[data-mark-kind="pending"] {
+  color: var(--ink-muted);
+}
+
+.syn-council-mark[data-mark-kind="completed"] {
+  color: var(--syn-cyan);
+}
+
+.syn-council-mark[data-mark-selected="true"] {
+  outline: 1.5px solid var(--accent-brand);
+  outline-offset: 1px;
+}
+
+.syn-council-mark-num {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.syn-council-mark-rest {
+  padding-left: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.syn-council-overview-controls {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.syn-council-state-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  border-radius: var(--radius-chip);
+}
+
+.syn-council-state-chip[data-overview-stat="blocking"] {
+  color: var(--status-failed);
+  border: 1px solid color-mix(in oklab, var(--status-failed) 42%, transparent);
+  background-color: color-mix(in oklab, var(--status-failed) 14%, transparent);
+}
+
+.syn-council-state-chip[data-overview-stat="failed"] {
+  color: var(--status-failed);
+  border: 1px dashed color-mix(in oklab, var(--status-failed) 52%, transparent);
+  background-color: color-mix(in oklab, var(--status-failed) 7%, transparent);
+}
+
+.syn-council-state-chip[data-overview-stat="approval"] {
+  color: var(--status-needs-you);
+  border: 1.5px solid color-mix(in oklab, var(--status-needs-you) 48%, transparent);
+  background-color: var(--status-needs-you-surface);
+}
+
+.syn-council-next-blocker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--syn-cyan);
+  cursor: pointer;
+  border: 1px solid var(--syn-cyan-border);
+  border-radius: var(--radius-control);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-council-next-blocker:hover {
+  background-color: color-mix(in oklab, var(--syn-cyan) 22%, transparent);
+}
+
+.syn-council-next-blocker-pos {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+}
+
+.syn-council-blocker-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.syn-council-blocker-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  color: var(--ink-primary);
+  cursor: pointer;
+  border: 1px solid color-mix(in oklab, var(--status-failed) 34%, transparent);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-popover);
+}
+
+.syn-council-blocker-chip:hover {
+  border-color: color-mix(in oklab, var(--status-failed) 60%, transparent);
+  background-color: var(--surface-hover);
+}
+
+.syn-council-blocker-chip[aria-pressed="true"] {
+  border-color: var(--accent-brand);
+  box-shadow: inset 2px 0 0 var(--accent-brand);
+  background-color: color-mix(in oklab, var(--accent-brand) 14%, var(--surface-popover));
+}
+
+.syn-council-blocker-chip .syn-council-state-glyph {
+  color: var(--status-failed);
+}
+
+.syn-council-blocker-num {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent-brand);
+}
+
+.syn-council-blocker-title {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+.syn-council-blocker-finding {
+  overflow: hidden;
+  color: var(--ink-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-council-notices {
+  display: flex;
+  flex-shrink: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 16px;
+  border-bottom: 1px solid color-mix(in oklab, var(--status-needs-you) 40%, transparent);
+  background-color: var(--status-needs-you-surface);
+}
+
+.syn-council-notices-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.syn-council-notice-line {
+  font-size: 12px;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.syn-council-evidence[data-focused-passage="true"] {
+  border-color: var(--accent-brand);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--accent-brand) 55%, transparent),
+    inset 3px 0 0 var(--accent-brand);
+}
+
+.syn-council-head-toggle {
+  margin-left: auto;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.syn-council-expand-btn {
+  align-self: center;
+  white-space: nowrap;
+}
+
+.syn-council-source-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  border-left: 2px solid var(--syn-cyan-border);
+}
+
+.syn-council-source-meta > .syn-council-mono {
+  color: var(--syn-cyan);
+}
+
+.syn-council-handoff {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--syn-brand-border);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-popover);
+}
+
+.syn-council-handoff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink-primary);
+}
+
+.syn-council-handoff-unsent {
+  padding: 1px 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--status-needs-you);
+  border: 1px solid color-mix(in oklab, var(--status-needs-you) 44%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: var(--status-needs-you-surface);
+}
+
+.syn-council-handoff-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 6px 12px;
+  margin: 0;
+  font-size: 11.5px;
+}
+
+.syn-council-handoff-meta dt {
+  color: var(--ink-muted);
+}
+
+.syn-council-handoff-meta dd {
+  margin: 1px 0 0;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.syn-council-handoff-existing {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  border: 1px solid var(--hairline-subtle);
+  border-left: 2px solid var(--accent-brand);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-subtle);
+}
+
+.syn-council-handoff-existing p {
+  margin: 0;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.syn-council-handoff-payload {
+  max-height: 140px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink-prose);
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-code);
+}
+
+.syn-council-handoff-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.syn-council-handoff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+[data-hud="stealth"] .syn-council-seat-card::before,
+[data-hud="stealth"] .syn-council-radar-arc,
+[data-hud="stealth"] .syn-council-funnel-fiber,
+[data-hud="stealth"] .syn-council-dot,
+[data-hud="stealth"] .syn-council-divergence {
+  box-shadow: none;
+  filter: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .syn-council-seat-card {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .syn-council-mark[data-mark-kind="blocking"],
+  .syn-council-mark[data-mark-kind="failed"],
+  .syn-council-mark[data-mark-kind="approval"],
+  .syn-council-verdict,
+  .syn-council-state-chip,
+  .syn-council-blocker-chip,
+  .syn-council-handoff {
+    forced-color-adjust: auto;
+    border-color: CanvasText;
+  }
+
+  .syn-council-mark[data-mark-selected="true"],
+  .syn-council-evidence[data-focused-passage="true"],
+  .syn-council-blocker-chip[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+  }
+}

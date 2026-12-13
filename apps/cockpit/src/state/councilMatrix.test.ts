@@ -14,6 +14,8 @@ import {
   formatCouncilTopicLabel,
   readPersistedCouncilPicks,
   buildRemediationWaveDirective,
+  selectCappedCouncilSeatKeys,
+  selectCouncilBlockerTargets,
   selectDefaultCouncilRow,
   selectDefaultSynthesisPicks,
   type CouncilMatrixInput,
@@ -513,5 +515,59 @@ describe("severity pips and persisted picks", () => {
     }
     expect(formatCouncilSeverityLabel("blocker")).toBe("BLOCKER");
     expect(formatCouncilTopicLabel("bucket:blockers", "Blockers")).toBe("Blockers");
+  });
+
+  it("preserves verbatim seatIndex including 0, separates blocking/failed/approval states, and surfaces 40-seat blockers 22/31/38", () => {
+    const inputs: CouncilMatrixInput[] = Array.from({ length: 40 }, (_, index) => {
+      const seatNumber = index + 1;
+      const recordedIndex = index === 0 ? 0 : seatNumber;
+      const isBlocker = seatNumber === 22 || seatNumber === 31 || seatNumber === 38;
+      const isFailed = seatNumber === 5;
+      const isApproval = seatNumber === 9;
+      return {
+        agent: makeAgent({
+          key: `seat-${seatNumber}`,
+          subagentId: `task-${seatNumber}`,
+          title: `Reviewer ${seatNumber}`,
+          seatIndex: recordedIndex,
+          isFailed,
+          status: isFailed ? "failed" : isApproval ? "waiting" : "completed",
+          phase: isFailed ? "failed" : isApproval ? "awaiting_approval" : "completed",
+          isActive: isApproval,
+          operatorPendingActionCount: isApproval ? 1 : 0,
+        }),
+        needsOperatorAttention: isApproval,
+        reportMarkdown: isBlocker
+          ? `## Verdict\nBLOCK\n## Blockers\n### Finding ${seatNumber}\nCritical regression in seat ${seatNumber}.`
+          : isFailed || isApproval
+            ? ""
+            : "## Verdict\nAPPROVE\n## Summary\nLooks good.",
+        structuredResult: null,
+      };
+    });
+
+    const matrix = buildCouncilMatrix(inputs);
+    expect(matrix.seats[0]!.seatIndex).toBe(0);
+    expect(matrix.seats[21]!.seatIndex).toBe(22);
+    expect(matrix.seats[4]!.exceptionKind).toBe("failed");
+    expect(matrix.seats[8]!.exceptionKind).toBe("approval");
+    expect(matrix.seats[21]!.exceptionKind).toBe("blocking");
+    expect(matrix.seats[0]!.exceptionKind).toBe("none");
+
+    const blockers = selectCouncilBlockerTargets(matrix);
+    expect(blockers.map((b) => [b.seatIndex, b.seatKey, b.findingLabel])).toEqual([
+      [22, "seat-22", "Finding 22: Critical regression in seat 22."],
+      [31, "seat-31", "Finding 31: Critical regression in seat 31."],
+      [38, "seat-38", "Finding 38: Critical regression in seat 38."],
+    ]);
+
+    const capped = selectCappedCouncilSeatKeys(matrix.seats, 16, "seat-31", ["seat-1", "seat-2"]);
+    expect(capped).toHaveLength(16);
+    expect(capped).toContain("seat-5");
+    expect(capped).toContain("seat-9");
+    expect(capped).toContain("seat-22");
+    expect(capped).toContain("seat-31");
+    expect(capped).toContain("seat-38");
+    expect(capped.slice(0, 2)).toEqual(["seat-1", "seat-2"]);
   });
 });

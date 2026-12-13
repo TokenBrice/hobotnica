@@ -11,6 +11,7 @@ import {
   type CouncilVerdictSummary,
   type MarkdownHeadingAnchor,
 } from "./councilCompareHelpers.ts";
+import { resolveRecordedSeatIndex } from "./councilSessionCache.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
 import { resolveProviderIdentityKey, resolveProviderIdentityMeta } from "./providerOptions.ts";
 import { resolveTotalTokens } from "./subagentFormat.ts";
@@ -35,14 +36,32 @@ export interface CouncilMatrixTopicRow {
   readonly cellsBySeatKey: Readonly<Record<string, CouncilMatrixCell>>;
 }
 
+export type CouncilSeatExceptionKind = "blocking" | "failed" | "approval" | "none";
+export type CouncilSeatReportState = "pending" | "missing" | "ready" | "failed";
+
 export interface CouncilMatrixSeat {
   readonly key: string;
+  readonly subagentId: string;
+  readonly seatIndex: number | null;
   readonly title: string;
   readonly providerKey: string;
   readonly providerColorVar: string;
   readonly modelLabel: string | null;
   readonly verdict: CouncilVerdictSummary;
   readonly tokenCount: number | null;
+  readonly exceptionKind: CouncilSeatExceptionKind;
+  readonly reportState: CouncilSeatReportState;
+}
+
+export interface CouncilBlockerTarget {
+  readonly seatKey: string;
+  readonly subagentId: string;
+  readonly seatIndex: number | null;
+  readonly seatTitle: string;
+  readonly topicKey: string | null;
+  readonly topicLabel: string | null;
+  readonly findingLabel: string;
+  readonly blockersCount: number;
 }
 
 export interface CouncilMatrixData {
@@ -57,6 +76,8 @@ export interface CouncilMatrixData {
 export interface CouncilPickedFinding {
   readonly id: string;
   readonly seatKey: string;
+  readonly seatSubagentId?: string | undefined;
+  readonly seatIndex?: number | null | undefined;
   readonly seatTitle: string;
   readonly providerColorVar: string;
   readonly topicLabel: string;
@@ -69,6 +90,7 @@ export interface CouncilMatrixInput {
   readonly reportMarkdown: string;
   readonly structuredResult: WireDelegatedStructuredResult | null;
   readonly isLoading?: boolean | undefined;
+  readonly needsOperatorAttention?: boolean | undefined;
 }
 
 const COUNCIL_SEVERITY_ORDER: ReadonlyArray<CouncilCellSeverity> = [
@@ -139,6 +161,8 @@ export function formatCouncilCellLabel(
 ): string {
   if (cell.severity === "na") {
     switch (cell.label) {
+      case "Needs approval":
+        return t("Needs approval");
       case "Still running":
         return t("Still running");
       case "Loading report":
@@ -751,16 +775,12 @@ function analyzeSeat(input: CouncilMatrixInput): SeatAnalysis {
   const markdown = nonEmptyString(reportMarkdown);
   const verdict = review?.verdict ?? parseCouncilVerdict(markdown);
   const providerMeta = resolveProviderIdentityMeta(agent.providerDriver, agent.providerInstanceId);
-  const seat: CouncilMatrixSeat = {
-    key: agent.key,
-    title: agent.title,
-    providerKey: resolveProviderIdentityKey(agent.providerDriver, agent.providerInstanceId),
-    providerColorVar: providerMeta.colorVar,
-    modelLabel: formatModelLabel(agent),
-    verdict,
-    tokenCount: resolveTotalTokens(agent.tokenUsage),
-  };
-  const isPending = agent.isActive || input.isLoading === true;
+  const needsApproval =
+    input.needsOperatorAttention === true ||
+    agent.operatorPendingActionCount > 0 ||
+    agent.operatorPendingActions.length > 0 ||
+    agent.phase === "awaiting_approval";
+  const isPending = agent.isActive || input.isLoading === true || needsApproval;
   const structured = readStructuredItems(structuredResult);
   const parsed =
     structured !== null && structured.items.length > 0
@@ -768,12 +788,41 @@ function analyzeSeat(input: CouncilMatrixInput): SeatAnalysis {
       : markdown !== null
         ? readMarkdownItems(markdown)
         : null;
+  const hasReport =
+    !isPending && (markdown !== null || review !== undefined || structured !== null);
+  const exceptionKind: CouncilSeatExceptionKind = needsApproval
+    ? "approval"
+    : agent.isFailed
+      ? "failed"
+      : !isPending && (verdict.kind === "block" || verdict.blockersCount > 0)
+        ? "blocking"
+        : "none";
+  const reportState: CouncilSeatReportState = agent.isFailed
+    ? "failed"
+    : isPending
+      ? "pending"
+      : hasReport
+        ? "ready"
+        : "missing";
+  const seat: CouncilMatrixSeat = {
+    key: agent.key,
+    subagentId: agent.subagentId,
+    seatIndex: resolveRecordedSeatIndex(agent),
+    title: agent.title,
+    providerKey: resolveProviderIdentityKey(agent.providerDriver, agent.providerInstanceId),
+    providerColorVar: providerMeta.colorVar,
+    modelLabel: formatModelLabel(agent),
+    verdict,
+    tokenCount: resolveTotalTokens(agent.tokenUsage),
+    exceptionKind,
+    reportState,
+  };
   const summary = review?.summary ?? structured?.summary ?? parsed?.summary ?? null;
   return {
     seat,
     agent,
     isPending,
-    hasReport: !isPending && (markdown !== null || review !== undefined || structured !== null),
+    hasReport,
     items: isPending ? [] : (parsed?.items ?? []),
     summary,
   };
@@ -932,6 +981,7 @@ function buildEmptyCell(
 }
 
 function unavailableLabel(analysis: SeatAnalysis): string | null {
+  if (analysis.seat.exceptionKind === "approval") return "Needs approval";
   if (analysis.agent.isActive) return "Still running";
   if (analysis.isPending) return "Loading report";
   if (analysis.hasReport) return null;
@@ -1127,12 +1177,103 @@ function createPickedFinding(
   return {
     id: cell.findingId,
     seatKey: cell.seatKey,
+    seatSubagentId: seat?.subagentId,
+    seatIndex: seat?.seatIndex ?? null,
     seatTitle: seat?.title ?? cell.seatKey,
     providerColorVar: seat?.providerColorVar ?? "var(--ink-secondary)",
     topicLabel: row.topicLabel,
     severity: cell.severity,
     summary: clip(cell.excerpt || cell.label, 260) || cell.label,
   };
+}
+
+/** Ordered blocking verdict targets across the entire wave (even past capped strip/graph limits). */
+export function selectCouncilBlockerTargets(
+  matrix: CouncilMatrixData,
+): ReadonlyArray<CouncilBlockerTarget> {
+  const targets: CouncilBlockerTarget[] = [];
+  for (const seat of matrix.seats) {
+    if (seat.exceptionKind !== "blocking") continue;
+    let bestRow: CouncilMatrixTopicRow | null = null;
+    let bestCell: CouncilMatrixCell | null = null;
+    for (const row of matrix.rows) {
+      const cell = row.cellsBySeatKey[seat.key];
+      if (!cell || cell.severity === "na") continue;
+      if (cell.severity === "blocker") {
+        bestRow = row;
+        bestCell = cell;
+        break;
+      }
+      if (
+        bestCell === null ||
+        councilSeverityRank(cell.severity) < councilSeverityRank(bestCell.severity)
+      ) {
+        bestRow = row;
+        bestCell = cell;
+      }
+    }
+    const fallbackRow = bestRow ?? matrix.rows[0] ?? null;
+    targets.push({
+      seatKey: seat.key,
+      subagentId: seat.subagentId,
+      seatIndex: seat.seatIndex,
+      seatTitle: seat.title,
+      topicKey: fallbackRow?.topicKey ?? null,
+      topicLabel: fallbackRow?.topicLabel ?? null,
+      findingLabel: bestCell?.label ?? seat.verdict.label,
+      blockersCount: Math.max(1, seat.verdict.blockersCount),
+    });
+  }
+  return targets;
+}
+
+const EXCEPTION_RANK: Readonly<Record<CouncilSeatExceptionKind, number>> = {
+  approval: 0,
+  failed: 1,
+  blocking: 2,
+  none: 3,
+};
+
+/**
+ * Ranks exceptions for inclusion inside capped views while keeping already-visible seats in place
+ * and guaranteeing an explicitly jumped-to seat is revealed.
+ */
+export function selectCappedCouncilSeatKeys(
+  seats: ReadonlyArray<CouncilMatrixSeat>,
+  limit: number,
+  focusedSeatKey: string | null,
+  previouslyVisibleKeys: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  if (seats.length <= limit) return seats.map((seat) => seat.key);
+  const included = new Set<string>();
+  const seatByKey = new Map(seats.map((seat) => [seat.key, seat]));
+
+  // 1. Always include an explicitly focused seat.
+  if (focusedSeatKey !== null && seatByKey.has(focusedSeatKey)) {
+    included.add(focusedSeatKey);
+  }
+  // 2. Always include exceptions (approval, failed, blocking) so blockers 22/31/38 stay directly reachable.
+  const exceptions = seats
+    .filter((seat) => seat.exceptionKind !== "none")
+    .toSorted(
+      (left, right) => EXCEPTION_RANK[left.exceptionKind] - EXCEPTION_RANK[right.exceptionKind],
+    );
+  for (const seat of exceptions) {
+    included.add(seat.key);
+  }
+  // 3. Preserve already-visible seats while reading so rows do not jump away mid-navigation.
+  for (const key of previouslyVisibleKeys) {
+    if (included.size >= limit) break;
+    if (seatByKey.has(key)) included.add(key);
+  }
+  // 4. Fill remaining slots in stable seat order.
+  for (const seat of seats) {
+    if (included.size >= limit) break;
+    included.add(seat.key);
+  }
+
+  // Emit in stable seat order (never renumber or shuffle existing visible seats).
+  return seats.filter((seat) => included.has(seat.key)).map((seat) => seat.key);
 }
 
 export function isPickableCell(cell: CouncilMatrixCell): boolean {
