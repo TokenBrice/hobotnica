@@ -1,0 +1,163 @@
+import { useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
+
+import "../../styles/synaptic-fan.css";
+import { FAN_ANGLES, type FanItemId } from "./synapticFan.ts";
+
+export interface SynapticCommandFanItem {
+  readonly id: FanItemId;
+  readonly label: string;
+  readonly hint: string;
+  readonly current: boolean;
+  readonly pressed?: boolean;
+  readonly disabled: boolean;
+  readonly badge: string | null;
+}
+
+export interface SynapticCommandFanProps {
+  readonly id: string;
+  readonly items: ReadonlyArray<SynapticCommandFanItem>;
+  readonly highlighted: FanItemId | null;
+  readonly autoFocusFirst: boolean;
+  readonly returnFocusRef: RefObject<HTMLElement | null>;
+  readonly onActivate: (id: FanItemId) => void;
+  readonly onDismiss: () => void;
+}
+
+// Fan box is 360 x 340 with the crest center at its lower-left origin.
+const ORIGIN_X = 24;
+const ORIGIN_Y = 340;
+const ARM_LENGTHS = [280, 250, 226, 209, 197] as const;
+const LABEL_POSITIONS = [
+  [15, 51],
+  [87, 95],
+  [146, 150],
+  [195, 218],
+  [213, 290],
+] as const;
+const LENS_ITEMS = new Set<FanItemId>(["constellation", "grid", "triage"]);
+
+const polar = (radius: number, deg: number) => {
+  const rad = (deg * Math.PI) / 180;
+  return [ORIGIN_X + Math.sin(rad) * radius, ORIGIN_Y - Math.cos(rad) * radius] as const;
+};
+const fmt = ([x, y]: readonly [number, number]) => `${x.toFixed(1)} ${y.toFixed(1)}`;
+
+const RINGS = Array.from({ length: 20 }, (_, index) => 50 + index * 10);
+
+const TICKS = Array.from({ length: 91 }, (_, deg) => {
+  const outer = deg % 5 === 0 ? 130 : 122;
+  return `M${fmt(polar(117, deg))}L${fmt(polar(outer, deg))}`;
+}).join("");
+
+const ARMS = FAN_ANGLES.map((angle, index) => {
+  const length = ARM_LENGTHS[index] ?? 200;
+  return {
+    d: `M${fmt(polar(22, angle))}Q${fmt(polar(length * 0.5, angle - 5))} ${fmt(polar(length, angle))}`,
+    node: polar(162, angle),
+  };
+});
+
+export function SynapticCommandFan({
+  id,
+  items,
+  highlighted,
+  autoFocusFirst,
+  returnFocusRef,
+  onActivate,
+  onDismiss,
+}: SynapticCommandFanProps) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focus handoff into the fan and back to the trigger on unmount
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (autoFocusFirst) {
+      root?.querySelector<HTMLButtonElement>("[data-fan-item]:not(:disabled)")?.focus({
+        preventScroll: true,
+      });
+    }
+    return () => {
+      if (root?.contains(document.activeElement)) {
+        returnFocusRef.current?.focus({ preventScroll: true });
+      }
+    };
+  }, [autoFocusFirst, returnFocusRef]);
+
+  return (
+    <>
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label="Dismiss commands"
+        data-fan-backdrop="true"
+        className="syn-fan-backdrop"
+        onClick={onDismiss}
+      />
+      <div
+        ref={rootRef}
+        id={id}
+        role="group"
+        aria-label="Commands"
+        data-highlighted={highlighted ?? undefined}
+        className="syn-fan"
+      >
+        <svg className="syn-fan-disc" aria-hidden="true" viewBox="0 0 360 340" fill="none">
+          {RINGS.map((radius) => (
+            <circle
+              key={radius}
+              cx={ORIGIN_X}
+              cy={ORIGIN_Y}
+              r={radius}
+              className={radius % 40 === 0 ? "syn-fan-ring-major" : "syn-fan-ring"}
+            />
+          ))}
+          <path d={TICKS} className="syn-fan-ticks" />
+          {ARMS.map((arm, index) => {
+            const itemId = items[index]?.id;
+            const lit = itemId !== undefined && itemId === highlighted;
+            return (
+              <g key={itemId ?? index} className="syn-fan-arm" data-lit={lit ? "true" : undefined}>
+                <path d={arm.d} className="syn-fan-arm-glow" />
+                <path d={arm.d} className="syn-fan-arm-core" />
+                <circle cx={arm.node[0]} cy={arm.node[1]} r={3} className="syn-fan-node" />
+              </g>
+            );
+          })}
+          <circle cx={ORIGIN_X} cy={ORIGIN_Y} r={24} className="syn-fan-cancel" />
+        </svg>
+        {items.map((item, index) => {
+          const [left, top] = LABEL_POSITIONS[index] ?? [0, 0];
+          const position = { "--fan-x": `${left}px`, "--fan-y": `${top}px` } as CSSProperties;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              data-fan-item={item.id}
+              data-lens-button={LENS_ITEMS.has(item.id) ? item.id : undefined}
+              data-highlighted={item.id === highlighted ? "true" : undefined}
+              aria-current={item.current ? "page" : undefined}
+              aria-pressed={item.pressed}
+              title={item.hint ? `${item.label} (${item.hint})` : item.label}
+              disabled={item.disabled}
+              className="syn-fan-item"
+              style={position}
+              onClick={() => onActivate(item.id)}
+            >
+              <span className="syn-fan-item-label">{item.label}</span>
+              {item.badge !== null ? (
+                <span className="syn-fan-item-badge" aria-label={`${item.badge} pending`}>
+                  {item.badge}
+                </span>
+              ) : null}
+              {item.hint ? (
+                <kbd className="syn-fan-item-hint" aria-hidden="true">
+                  {item.hint}
+                </kbd>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+}

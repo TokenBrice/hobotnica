@@ -1,4 +1,4 @@
-/* Eager Synaptic shell chrome (Dock and Topbar). Lens surfaces live in the lazy cyber-hud.css. */
+/* Eager Synaptic shell chrome (command strip and Topbar). The fan and lens surfaces load lazily. */
 
 .syn-ribbon-line {
   background-image: linear-gradient(
@@ -10,15 +10,97 @@
   );
 }
 
-.syn-dock-btn {
+.syn-strip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  flex-shrink: 0;
+  padding: 0 8px;
+  border-top: 1px solid var(--hairline-subtle);
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--syn-cyan) 6%, var(--surface-rail)) 0%,
+    var(--surface-rail) 32%
+  );
+  user-select: none;
+}
+
+.syn-strip[data-focus-mode="true"] {
+  background: var(--surface-rail);
+}
+
+.syn-fan-anchor {
+  position: relative;
+  z-index: var(--z-popover);
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+
+.syn-crest-trigger {
+  position: relative;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-card);
+  gap: 8px;
+  height: 38px;
+  padding: 0 10px 0 4px;
   border: 1px solid transparent;
-  color: var(--ink-muted);
+  border-radius: var(--radius-card);
+  color: color-mix(in oklab, var(--syn-cyan) 70%, var(--ink-primary));
+  font: 500 11px/1 var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  touch-action: none;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.syn-crest-trigger:hover,
+.syn-crest-trigger[aria-expanded="true"] {
+  border-color: var(--syn-cyan-border);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-crest-mark {
+  display: inline-flex;
+  filter: drop-shadow(0 0 4px var(--posture-glow));
+}
+
+.syn-crest-badge {
+  position: absolute;
+  top: 1px;
+  left: 26px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--status-needs-you);
+  color: var(--status-needs-you-foreground);
+  font: 700 9px/16px var(--font-mono);
+  letter-spacing: 0;
+  text-align: center;
+}
+
+.syn-strip-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-control);
+  color: var(--ink-secondary);
+  font: 500 11px/1 var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     color 120ms ease,
@@ -26,21 +108,42 @@
     border-color 120ms ease;
 }
 
-.syn-dock-btn:hover {
+.syn-strip-btn:hover {
   color: var(--ink-primary);
   background-color: var(--surface-rail-hover);
-  border-color: var(--hairline-subtle);
+  border-color: var(--hairline-strong);
 }
 
-.syn-dock-btn[data-active="true"] {
+.syn-strip-btn[aria-pressed="true"] {
   color: var(--syn-cyan);
-  background-color: var(--surface-rail-active);
+  background-color: var(--syn-cyan-surface);
   border-color: var(--syn-cyan-border);
-  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 22%, transparent);
 }
 
-.syn-dock-btn[data-active="true"][data-tone="gold"] {
-  color: var(--status-needs-you);
-  border-color: color-mix(in oklab, var(--status-needs-you) 45%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--status-needs-you) 22%, transparent);
+.syn-strip-icon {
+  padding: 0 8px;
+}
+
+.syn-strip-end {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.syn-strip-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--status-needs-you);
+}
+
+@media (max-width: 560px) {
+  .syn-strip-label,
+  .syn-crest-label {
+    display: none;
+  }
 }

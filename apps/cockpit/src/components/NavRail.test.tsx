@@ -33,14 +33,20 @@ import {
 function NavRailWithContextMenu({
   searchInputRef,
   onStartDraft,
+  onOpenBeside,
 }: {
   readonly searchInputRef: React.RefObject<HTMLInputElement | null>;
   readonly onStartDraft: (projectId?: string | null) => void;
+  readonly onOpenBeside?: (threadId: string) => void;
 }) {
   const menu = useContextMenuState();
   return (
     <>
-      <NavRail searchInputRef={searchInputRef} onStartDraft={onStartDraft} />
+      <NavRail
+        searchInputRef={searchInputRef}
+        onStartDraft={onStartDraft}
+        onOpenBeside={onOpenBeside}
+      />
       {menu ? <ContextMenu key={menu.id} menu={menu} /> : null}
     </>
   );
@@ -2782,6 +2788,156 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       window.dispatchEvent(makePointerEvent("pointerup", { clientX: 80, clientY: 205 }));
     });
     expect(dispatchCommand).not.toHaveBeenCalled();
+  });
+
+  it("shows two-line titles with a visible branch and opens a thread beside from the row and its menu", () => {
+    const onOpenBeside = vi.fn();
+    const selectThread = vi.fn();
+    const longTitle = "Refactor the wave scheduler so parked panes restore in their original order";
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeProject("proj-1", "claude-ville") },
+        threadsById: {
+          "t-long": makeNavThread("t-long", "proj-1", {
+            title: longTitle,
+            branch: "feat/nightrunner-wave-scheduler",
+            updatedAt: T2,
+            pullRequests: [
+              {
+                host: "github.com",
+                repository: "acme/hobotnica",
+                number: 77,
+                url: "https://github.com/acme/hobotnica/pull/77",
+                source: "agent",
+                linkedAt: T2,
+                snapshot: {
+                  state: "open",
+                  title: "Wave scheduler",
+                  headBranch: "feat/nightrunner-wave-scheduler",
+                  baseBranch: "main",
+                  isDraft: false,
+                  updatedAt: T2,
+                  syncedAt: T2,
+                  checksState: "passing",
+                },
+                stack: null,
+              },
+            ],
+          }),
+          "t-old": makeNavThread("t-old", "proj-1", {
+            title: "Settled audit",
+            branch: "fix/audit",
+            settledAt: T1,
+            updatedAt: T1,
+          }),
+        },
+      },
+      activeThreadId: "t-old",
+      selectThread,
+    });
+
+    const searchRef = createRef<HTMLInputElement>();
+    act(() => {
+      root.render(
+        <NavRailWithContextMenu
+          searchInputRef={searchRef}
+          onStartDraft={vi.fn()}
+          onOpenBeside={onOpenBeside}
+        />,
+      );
+    });
+
+    const card = container.querySelector<HTMLElement>('[data-thread-card="t-long"]')!;
+    const title = card.querySelector<HTMLElement>('[data-thread-title="true"]')!;
+    expect(title.textContent).toBe(longTitle);
+    expect(title.className).toContain("line-clamp-2");
+    expect(title.className).not.toContain("truncate");
+    expect(title.getAttribute("title")).toBe(longTitle);
+    // The branch stays visible next to the pull request badge.
+    expect(card.textContent).toContain("#77");
+    expect(card.querySelector('[data-thread-branch="true"]')?.textContent).toBe(
+      "feat/nightrunner-wave-scheduler",
+    );
+
+    const settledRow = container.querySelector<HTMLElement>('[data-settled-thread-row="t-old"]')!;
+    expect(settledRow.querySelector('[data-thread-branch="true"]')?.textContent).toBe("fix/audit");
+    expect(settledRow.querySelector('[data-thread-title="true"]')?.className).toContain(
+      "line-clamp-2",
+    );
+
+    // Visible row affordance, reachable by keyboard like settle and delete.
+    act(() => {
+      card.querySelector<HTMLButtonElement>('[data-thread-open-beside="true"]')!.click();
+    });
+    expect(onOpenBeside).toHaveBeenCalledWith("t-long");
+    expect(selectThread).not.toHaveBeenCalled();
+    act(() => {
+      settledRow.querySelector<HTMLButtonElement>('[data-thread-open-beside="true"]')!.click();
+    });
+    expect(onOpenBeside).toHaveBeenLastCalledWith("t-old");
+
+    act(() => {
+      card.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 40,
+          clientY: 60,
+        }),
+      );
+    });
+    const menu = container.querySelector<HTMLElement>('[data-context-menu="primary"]')!;
+    const labels = Array.from(menu.querySelectorAll('[role^="menuitem"]'), (item) =>
+      item.textContent?.trim(),
+    );
+    expect(labels[0]).toBe("Open beside");
+    expect(labels).toContain("Rename thread");
+    expect(labels).toContain("Delete");
+    act(() => {
+      Array.from(menu.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]'))
+        .find((item) => item.textContent?.trim() === "Open beside")!
+        .click();
+    });
+    expect(onOpenBeside).toHaveBeenCalledTimes(3);
+    expect(onOpenBeside).toHaveBeenLastCalledWith("t-long");
+    closeContextMenu();
+  });
+
+  it("omits Open beside when the shell does not offer it", () => {
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeProject("proj-1", "claude-ville") },
+        threadsById: { "t-a": makeNavThread("t-a", "proj-1", { title: "Alpha" }) },
+      },
+    });
+    act(() => {
+      root.render(
+        <NavRailWithContextMenu
+          searchInputRef={createRef<HTMLInputElement>()}
+          onStartDraft={vi.fn()}
+        />,
+      );
+    });
+    const card = container.querySelector<HTMLElement>('[data-thread-card="t-a"]')!;
+    expect(card.querySelector('[data-thread-open-beside="true"]')).toBeNull();
+    act(() => {
+      card.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 40,
+          clientY: 60,
+        }),
+      );
+    });
+    const menu = container.querySelector<HTMLElement>('[data-context-menu="primary"]')!;
+    expect(menu.textContent).not.toContain("Open beside");
+    expect(menu.textContent).toContain("Rename thread");
+    closeContextMenu();
   });
 });
 

@@ -1,63 +1,69 @@
+import { Command, MessagesSquare, Minimize2, PanelLeft, Settings, SquarePen } from "lucide-react";
 import {
-  Activity,
-  Bell,
-  Columns2,
-  Command,
-  Cpu,
-  Network,
-  PanelLeft,
-  Settings,
-  SquarePen,
-} from "lucide-react";
-import { memo } from "react";
+  memo,
+  Suspense,
+  useId,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 
 import "../../styles/synaptic.css";
 import { IS_MAC } from "../../state/cockpitHelpers.ts";
-import { useCockpitStore, type SynapticLens } from "../../state/cockpitStore.ts";
+import { useCockpitStore } from "../../state/cockpitStore.ts";
 import type { ShellPosture } from "../../state/neuralTape.ts";
+import { PanelErrorBoundary, retryableLazy } from "../PanelErrorBoundary.tsx";
+import type { SynapticCommandFanItem } from "./SynapticCommandFan.tsx";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
+import { FAN_DRAG_THRESHOLD_PX, resolveFanWedge, type FanItemId } from "./synapticFan.ts";
 
 export interface SynapticDockProps {
   readonly onStartDraft: () => void;
   readonly onToggleNav: () => void;
   readonly navOpen: boolean;
-  /** Derived once by the shell so the dock crest and topbar ribbon re-tint in the same commit. */
+  /** Derived once by the shell so the crest and topbar ribbon re-tint in the same commit. */
   readonly posture?: ShellPosture | undefined;
+  /** Controlled fan state; the parent closes it from the Escape arbiter. */
+  readonly fanOpen?: boolean | undefined;
+  readonly onFanOpenChange?: ((open: boolean) => void) | undefined;
+  readonly onToggleFocus?: (() => void) | undefined;
+  readonly focusMode?: boolean | undefined;
+  /** Extra shell controls placed after the strip's navigation commands. */
+  readonly children?: ReactNode;
 }
 
 const MOD_PREFIX = IS_MAC ? "⌘" : "Ctrl+";
 const SIDEBAR_SHORTCUT = `${MOD_PREFIX}B`;
 const PALETTE_SHORTCUT = `${MOD_PREFIX}K`;
 const SETTINGS_SHORTCUT = `${MOD_PREFIX},`;
+const FAN_NAV_KEYS = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Tab",
+  "Home",
+  "End",
+]);
 
-interface LensItem {
-  readonly id: SynapticLens;
-  readonly label: string;
-  readonly shortcut: string;
-  readonly tone?: "gold";
-}
+const loadCommandFan = () =>
+  import("./SynapticCommandFan.tsx").then((mod) => ({ default: mod.SynapticCommandFan }));
+const SynapticCommandFan = retryableLazy(loadCommandFan);
+const preloadCommandFan = () => void loadCommandFan().catch(() => undefined);
 
-const LENS_ITEMS: ReadonlyArray<LensItem> = [
-  { id: "constellation", label: "Constellation", shortcut: "Alt+Shift+1" },
-  { id: "synapse", label: "Synapse", shortcut: "Alt+Shift+2" },
-  { id: "council", label: "Council", shortcut: "Alt+Shift+3" },
-  { id: "triage", label: "Triage", shortcut: "Alt+Shift+4", tone: "gold" },
-  { id: "grid", label: "Neural Grid", shortcut: "Alt+Shift+5" },
-];
-
-function renderLensIcon(id: SynapticLens) {
-  switch (id) {
-    case "constellation":
-      return <Network className="h-4 w-4" aria-hidden="true" />;
-    case "synapse":
-      return <Activity className="h-4 w-4" aria-hidden="true" />;
-    case "council":
-      return <Columns2 className="h-4 w-4" aria-hidden="true" />;
-    case "triage":
-      return <Bell className="h-4 w-4" aria-hidden="true" />;
-    case "grid":
-      return <Cpu className="h-4 w-4" aria-hidden="true" />;
-  }
+interface GestureSession {
+  readonly pointerId: number;
+  readonly startX: number;
+  readonly startY: number;
+  readonly originX: number;
+  readonly originY: number;
+  readonly wasOpen: boolean;
+  dragged: boolean;
+  release: () => void;
 }
 
 export const SynapticDock = memo(function SynapticDock({
@@ -65,134 +71,376 @@ export const SynapticDock = memo(function SynapticDock({
   onToggleNav,
   navOpen,
   posture = "nominal",
+  fanOpen,
+  onFanOpenChange,
+  onToggleFocus,
+  focusMode = false,
+  children,
 }: SynapticDockProps) {
   const activeLens = useCockpitStore((state) => state.activeLens);
-  const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const globalNeedsYouCount = useCockpitStore((state) => state.globalNeedsYouCount);
   const providers = useCockpitStore((state) => state.providers);
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const setCommandPaletteOpen = useCockpitStore((state) => state.setCommandPaletteOpen);
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
 
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const [highlighted, setHighlighted] = useState<FanItemId | null>(null);
+  const [autoFocusFirst, setAutoFocusFirst] = useState(false);
+  const open = fanOpen ?? uncontrolledOpen;
+  const fanId = useId();
+
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const crestRef = useRef<HTMLSpanElement | null>(null);
+  const sessionRef = useRef<GestureSession | null>(null);
+  const suppressClickRef = useRef(false);
+
   const hasProviderWarning = providers.some(
     (provider) =>
       provider.enabled && (provider.status === "warning" || provider.status === "error"),
   );
+  const pendingLabel = globalNeedsYouCount > 99 ? "99+" : String(globalNeedsYouCount);
 
-  const handleOctopusClick = () => {
-    if (activeLens === "constellation" && activeThreadId !== null) {
-      setActiveLens("synapse");
+  const setOpen = (next: boolean) => {
+    if (fanOpen === undefined) setUncontrolledOpen(next);
+    onFanOpenChange?.(next);
+  };
+
+  const openFan = (focusFirst: boolean) => {
+    preloadCommandFan();
+    setAutoFocusFirst(focusFirst);
+    setHighlighted(null);
+    setOpen(true);
+  };
+
+  const closeFan = () => {
+    const active = document.activeElement;
+    if (active !== triggerRef.current && anchorRef.current?.contains(active)) {
+      triggerRef.current?.focus({ preventScroll: true });
+    }
+    setHighlighted(null);
+    setOpen(false);
+  };
+
+  const activate = (id: FanItemId) => {
+    closeFan();
+    switch (id) {
+      case "threads":
+        onToggleNav();
+        return;
+      case "constellation":
+      case "grid":
+      case "triage":
+        setActiveLens(id);
+        return;
+      case "focus":
+        onToggleFocus?.();
+        return;
+    }
+  };
+
+  const endSession = () => {
+    sessionRef.current?.release();
+    sessionRef.current = null;
+  };
+
+  const cancelGesture = () => {
+    if (sessionRef.current === null) return;
+    endSession();
+    closeFan();
+  };
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0 || event.ctrlKey) return;
+    endSession();
+    suppressClickRef.current = false;
+    const rect = (crestRef.current ?? event.currentTarget).getBoundingClientRect();
+    const onWindowBlur = () => cancelGesture();
+    window.addEventListener("blur", onWindowBlur);
+    sessionRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: rect.left + rect.width / 2,
+      originY: rect.top + rect.height / 2,
+      wasOpen: open,
+      dragged: false,
+      release: () => window.removeEventListener("blur", onWindowBlur),
+    };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    if (!open) openFan(false);
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const session = sessionRef.current;
+    if (session === null || session.pointerId !== event.pointerId) return;
+    if (
+      !session.dragged &&
+      Math.hypot(event.clientX - session.startX, event.clientY - session.startY) >
+        FAN_DRAG_THRESHOLD_PX
+    ) {
+      session.dragged = true;
+    }
+    if (!session.dragged) return;
+    const next = resolveFanWedge(event.clientX - session.originX, event.clientY - session.originY);
+    if (next !== highlighted) setHighlighted(next);
+  };
+
+  const handlePointerUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const session = sessionRef.current;
+    if (session === null || session.pointerId !== event.pointerId) return;
+    endSession();
+    suppressClickRef.current = true;
+    if (session.dragged) {
+      const target = resolveFanWedge(
+        event.clientX - session.originX,
+        event.clientY - session.originY,
+      );
+      if (target !== null && open) activate(target);
+      else closeFan();
       return;
     }
-    setActiveLens("constellation");
+    if (session.wasOpen) closeFan();
   };
+
+  const handleClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    // Pointer presses resolve on pointerup; only keyboard and assistive clicks toggle here.
+    if (suppressClickRef.current && event.detail !== 0) {
+      suppressClickRef.current = false;
+      return;
+    }
+    suppressClickRef.current = false;
+    if (open) closeFan();
+    else openFan(true);
+  };
+
+  const handleAnchorKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!open) return;
+    if (event.key === "Escape") {
+      if (fanOpen !== undefined) return;
+      event.preventDefault();
+      closeFan();
+      return;
+    }
+    if (!FAN_NAV_KEYS.has(event.key)) return;
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-fan-item]:not(:disabled)"),
+    );
+    if (items.length === 0) return;
+    event.preventDefault();
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const forward =
+      event.key === "Tab"
+        ? !event.shiftKey
+        : event.key === "ArrowRight" || event.key === "ArrowDown";
+    const nextIndex =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? items.length - 1
+          : index === -1
+            ? forward
+              ? 0
+              : items.length - 1
+            : (index + (forward ? 1 : items.length - 1)) % items.length;
+    items[nextIndex]?.focus({ preventScroll: true });
+  };
+
+  const handleAnchorBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
+    if (!open || sessionRef.current !== null) return;
+    const next = event.relatedTarget;
+    if (next instanceof Node && !event.currentTarget.contains(next)) closeFan();
+  };
+
+  const fanItems: ReadonlyArray<SynapticCommandFanItem> = [
+    {
+      id: "threads",
+      label: "Threads",
+      hint: SIDEBAR_SHORTCUT,
+      current: false,
+      pressed: navOpen,
+      disabled: false,
+      badge: null,
+    },
+    {
+      id: "constellation",
+      label: "Constellation",
+      hint: "Alt+Shift+1",
+      current: activeLens === "constellation",
+      disabled: false,
+      badge: null,
+    },
+    {
+      id: "grid",
+      label: "Neural Grid",
+      hint: "Alt+Shift+5",
+      current: activeLens === "grid",
+      disabled: false,
+      badge: null,
+    },
+    {
+      id: "triage",
+      label: "Triage",
+      hint: "Alt+Shift+4",
+      current: activeLens === "triage",
+      disabled: false,
+      badge: globalNeedsYouCount > 0 ? pendingLabel : null,
+    },
+    {
+      id: "focus",
+      label: focusMode ? "Exit focus" : "Focus",
+      hint: "",
+      current: false,
+      disabled: onToggleFocus === undefined,
+      badge: null,
+    },
+  ];
 
   return (
     <nav
-      aria-label="Synaptic OS dock"
+      aria-label="Command strip"
       data-slot="synaptic-dock"
-      className="flex h-full w-12 shrink-0 flex-col items-center justify-between border-r border-[var(--hairline-subtle)] bg-[var(--surface-rail)] py-2 select-none"
+      data-focus-mode={focusMode ? "true" : undefined}
+      className="syn-strip"
     >
-      <div className="flex flex-col items-center gap-2">
+      <div
+        ref={anchorRef}
+        className="syn-fan-anchor"
+        data-fan-open={open ? "true" : undefined}
+        onKeyDown={handleAnchorKeyDown}
+        onBlur={handleAnchorBlur}
+      >
+        {open ? (
+          <PanelErrorBoundary panelName="Command fan" overlay onDismiss={closeFan}>
+            <Suspense fallback={null}>
+              <SynapticCommandFan
+                id={fanId}
+                items={fanItems}
+                highlighted={highlighted}
+                autoFocusFirst={autoFocusFirst}
+                returnFocusRef={triggerRef}
+                onActivate={activate}
+                onDismiss={closeFan}
+              />
+            </Suspense>
+          </PanelErrorBoundary>
+        ) : null}
         <button
+          ref={triggerRef}
           type="button"
-          onClick={handleOctopusClick}
-          title="Hobotnica Constellation (Alt+Shift+1)"
-          aria-label="Hobotnica Constellation"
-          className="inline-flex size-9 cursor-pointer items-center justify-center rounded-[var(--radius-card)] transition-colors hover:bg-[var(--surface-rail-hover)]"
+          data-fan-trigger="true"
+          aria-expanded={open}
+          aria-controls={open ? fanId : undefined}
+          aria-label={globalNeedsYouCount > 0 ? `Command, ${pendingLabel} pending` : "Command"}
+          title="Command (click, or press and drag toward a target)"
+          className="syn-crest-trigger"
+          onPointerEnter={preloadCommandFan}
+          onFocus={preloadCommandFan}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={cancelGesture}
+          onLostPointerCapture={cancelGesture}
+          onClick={handleClick}
         >
-          <SynapticOctopusMark className="h-7 w-7" posture={posture} />
-        </button>
-
-        <div className="h-px w-6 bg-[var(--hairline-subtle)]" aria-hidden="true" />
-
-        <div className="flex flex-col items-center gap-1.5" role="list">
-          {LENS_ITEMS.map((item) => {
-            const active = activeLens === item.id;
-            const showBadge = item.id === "triage" && globalNeedsYouCount > 0;
-            return (
-              <div key={item.id} role="listitem" className="relative">
-                <button
-                  type="button"
-                  data-lens-button={item.id}
-                  data-active={active ? "true" : "false"}
-                  data-tone={item.tone}
-                  aria-label={`${item.label} (${item.shortcut})`}
-                  aria-current={active ? "page" : undefined}
-                  title={`${item.label} (${item.shortcut})`}
-                  onClick={() => setActiveLens(item.id)}
-                  className="syn-dock-btn"
-                >
-                  {renderLensIcon(item.id)}
-                </button>
-                {showBadge ? (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-[var(--status-needs-you)] px-1 font-mono text-[9px] leading-4 font-bold text-[var(--status-needs-you-foreground)] tabular-nums"
-                  >
-                    {globalNeedsYouCount > 99 ? "99+" : globalNeedsYouCount}
-                  </span>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="flex flex-col items-center gap-1.5">
-        <button
-          type="button"
-          onClick={onToggleNav}
-          data-active={navOpen ? "true" : "false"}
-          aria-label={`Toggle thread sidebar (${SIDEBAR_SHORTCUT})`}
-          title={`Toggle thread sidebar (${SIDEBAR_SHORTCUT})`}
-          className="syn-dock-btn"
-        >
-          <PanelLeft className="h-4 w-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          onClick={onStartDraft}
-          aria-label="New mission"
-          title="New mission"
-          className="syn-dock-btn"
-        >
-          <SquarePen className="h-4 w-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setCommandPaletteOpen(true)}
-          aria-label={`Command palette (${PALETTE_SHORTCUT})`}
-          title={`Command palette (${PALETTE_SHORTCUT})`}
-          className="syn-dock-btn"
-        >
-          <Command className="h-4 w-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          onClick={() => openSettingsModal(hasProviderWarning ? "providers" : "general")}
-          aria-label={
-            hasProviderWarning
-              ? `Settings (${SETTINGS_SHORTCUT}), provider needs attention`
-              : `Settings (${SETTINGS_SHORTCUT})`
-          }
-          title={
-            hasProviderWarning
-              ? `Settings (${SETTINGS_SHORTCUT}) · provider needs attention`
-              : `Settings (${SETTINGS_SHORTCUT})`
-          }
-          className="syn-dock-btn relative"
-        >
-          <Settings className="h-4 w-4" aria-hidden="true" />
-          {hasProviderWarning ? (
-            <span
-              data-provider-health-dot="warning"
-              aria-hidden="true"
-              className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--status-needs-you)]"
-            />
+          <span ref={crestRef} className="syn-crest-mark">
+            <SynapticOctopusMark className="h-8 w-8" posture={posture} />
+          </span>
+          <span className="syn-crest-label">Command</span>
+          {globalNeedsYouCount > 0 ? (
+            <span aria-hidden="true" data-crest-pending="true" className="syn-crest-badge">
+              {pendingLabel}
+            </span>
           ) : null}
         </button>
       </div>
+
+      {focusMode ? (
+        onToggleFocus ? (
+          <button type="button" className="syn-strip-btn" onClick={onToggleFocus}>
+            <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Exit focus</span>
+          </button>
+        ) : null
+      ) : (
+        <>
+          <button
+            type="button"
+            className="syn-strip-btn"
+            aria-pressed={navOpen}
+            aria-label={`Threads (${SIDEBAR_SHORTCUT})`}
+            title={`Threads (${SIDEBAR_SHORTCUT})`}
+            onClick={onToggleNav}
+          >
+            <PanelLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="syn-strip-label">Threads</span>
+          </button>
+          {activeLens !== "synapse" ? (
+            <button
+              type="button"
+              className="syn-strip-btn"
+              aria-label="Back to workspace (Alt+Shift+2)"
+              title="Back to workspace (Alt+Shift+2)"
+              onClick={() => setActiveLens("synapse")}
+            >
+              <MessagesSquare className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="syn-strip-label">Workspace</span>
+            </button>
+          ) : null}
+        </>
+      )}
+
+      {children}
+
+      {focusMode ? null : (
+        <div className="syn-strip-end">
+          <button
+            type="button"
+            className="syn-strip-btn"
+            aria-label="New thread"
+            title="New thread"
+            onClick={onStartDraft}
+          >
+            <SquarePen className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="syn-strip-label">New</span>
+          </button>
+          <button
+            type="button"
+            className="syn-strip-btn"
+            aria-label={`Command palette (${PALETTE_SHORTCUT})`}
+            title={`Command palette (${PALETTE_SHORTCUT})`}
+            onClick={() => setCommandPaletteOpen(true)}
+          >
+            <Command className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="syn-strip-label">{PALETTE_SHORTCUT}</span>
+          </button>
+          <button
+            type="button"
+            className="syn-strip-btn syn-strip-icon"
+            onClick={() => openSettingsModal(hasProviderWarning ? "providers" : "general")}
+            aria-label={
+              hasProviderWarning
+                ? `Settings (${SETTINGS_SHORTCUT}), provider needs attention`
+                : `Settings (${SETTINGS_SHORTCUT})`
+            }
+            title={
+              hasProviderWarning
+                ? `Settings (${SETTINGS_SHORTCUT}) · provider needs attention`
+                : `Settings (${SETTINGS_SHORTCUT})`
+            }
+          >
+            <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+            {hasProviderWarning ? (
+              <span
+                data-provider-health-dot="warning"
+                aria-hidden="true"
+                className="syn-strip-dot"
+              />
+            ) : null}
+          </button>
+        </div>
+      )}
     </nav>
   );
 });

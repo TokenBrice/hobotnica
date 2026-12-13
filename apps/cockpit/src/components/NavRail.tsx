@@ -7,6 +7,7 @@ import {
   Archive,
   ArchiveRestore,
   ChevronRight,
+  Columns2,
   Command,
   Cpu,
   Folder,
@@ -49,6 +50,7 @@ import {
   openContextMenu,
   prefersNativeContextMenu,
   resolveContextMenuCoords,
+  type ContextMenuPayload,
   type ThreadMenuMove,
 } from "../state/contextMenu.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
@@ -75,6 +77,7 @@ import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import "../styles/nav-rail.css";
 import { AgentPortrait } from "./AgentPortrait.tsx";
+import { resolveContextMenuContent } from "./contextMenuBuilders.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
@@ -169,6 +172,8 @@ export interface NavRailProps {
   readonly isOverlay?: boolean;
   readonly onCloseOverlay?: () => void;
   readonly compactShellHeader?: boolean | undefined;
+  /** Opens the thread in a pane beside the current work instead of replacing it. */
+  readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }
 
 type SeatPipTone = "approval" | "input" | "working";
@@ -598,6 +603,7 @@ function ThreadRowActions({
   onToggleSettle,
   onConfirmDeleteChange,
   onDelete,
+  onOpenBeside,
 }: {
   readonly threadId: string;
   readonly settled: boolean;
@@ -608,6 +614,7 @@ function ThreadRowActions({
   readonly onToggleSettle: (threadId: string, settled: boolean) => void;
   readonly onConfirmDeleteChange: (threadId: string, open: boolean) => void;
   readonly onDelete: (threadId: string) => void;
+  readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
   const cancelDeleteButtonRef = useRef<HTMLButtonElement | null>(null);
   const deleteTriggerButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -652,6 +659,21 @@ function ThreadRowActions({
       }}
       className={`pointer-events-none absolute z-10 flex h-5 items-center gap-0.5 rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS} ${positionClassName}`}
     >
+      {onOpenBeside ? (
+        <button
+          type="button"
+          data-thread-open-beside="true"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenBeside(threadId);
+          }}
+          aria-label="Open beside"
+          title="Open beside"
+          className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--syn-cyan)]"
+        >
+          <Columns2 className="h-3 w-3" />
+        </button>
+      ) : null}
       <button
         type="button"
         onClick={(event) => {
@@ -701,6 +723,7 @@ const ThreadCard = memo(function ThreadCard({
   onConfirmDeleteChange,
   onDelete,
   onRenameEnd,
+  onOpenBeside,
 }: {
   readonly summary: FlatNavThreadSummary;
   readonly telemetrySummary: TelemetryChildSummary | undefined;
@@ -722,6 +745,7 @@ const ThreadCard = memo(function ThreadCard({
   readonly onConfirmDeleteChange: (threadId: string, open: boolean) => void;
   readonly onDelete: (threadId: string) => void;
   readonly onRenameEnd: (threadId: string, nextTitle?: string) => void;
+  readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
   const [actionsFocused, setActionsFocused] = useState(false);
 
@@ -772,8 +796,7 @@ const ThreadCard = memo(function ThreadCard({
   const resolvedEffort = extractPortraitEffort(thread.modelSelection.options);
   const portraitStatusPip = resolvePortraitStatusPip(status);
   const hideCurrentProviderIcon = showPortrait;
-  const showBranch =
-    primaryPullRequest === null && Boolean(thread.branch && thread.branch.length > 0);
+  const showBranch = Boolean(thread.branch && thread.branch.length > 0);
   const showProviderIcons = priorProviders.length > 0 || !hideCurrentProviderIcon;
   const hasMetaRow =
     hasGitHobotnicaDraft ||
@@ -812,12 +835,24 @@ const ThreadCard = memo(function ThreadCard({
         ? ""
         : status.kind === "failed"
           ? actionsFocused
-            ? "mr-[68px]"
-            : "group-hover:mr-[68px]"
+            ? onOpenBeside
+              ? "mr-[90px]"
+              : "mr-[68px]"
+            : onOpenBeside
+              ? "group-hover:mr-[90px]"
+              : "group-hover:mr-[68px]"
           : actionsFocused
             ? "opacity-0"
             : "group-hover:opacity-0";
 
+  // Static class strings so Tailwind sees every variant.
+  const reviewPadClass = onOpenBeside
+    ? actionsFocused
+      ? "pr-[78px]"
+      : "group-hover:pr-[78px]"
+    : actionsFocused
+      ? "pr-14"
+      : "group-hover:pr-14";
   const cardLines = (
     <>
       <div className="flex h-5 items-center gap-1.5">
@@ -851,9 +886,7 @@ const ThreadCard = memo(function ThreadCard({
         </div>
       </div>
 
-      <div
-        className={`mt-0.5 flex min-w-0 items-center ${canReview ? (actionsFocused ? "pr-14" : "group-hover:pr-14") : ""}`}
-      >
+      <div className={`mt-0.5 flex min-w-0 items-start ${canReview ? reviewPadClass : ""}`}>
         {isRenaming ? (
           <InlineTitleRenameForm
             initialTitle={thread.title}
@@ -862,7 +895,9 @@ const ThreadCard = memo(function ThreadCard({
           />
         ) : (
           <span
-            className={`min-w-0 flex-1 truncate text-ui leading-[1.3] ${
+            data-thread-title="true"
+            title={thread.title || undefined}
+            className={`line-clamp-2 min-w-0 flex-1 text-ui leading-[1.3] break-words ${
               isEmphasizedTitle
                 ? "font-medium text-[var(--ink-primary)]"
                 : "font-normal text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]"
@@ -924,10 +959,15 @@ const ThreadCard = memo(function ThreadCard({
                 {summary.pullRequestCount > 1 ? ` +${summary.pullRequestCount - 1}` : ""}
               </span>
             </span>
-          ) : showBranch ? (
-            <span className="inline-flex min-w-0 items-center gap-1 text-[var(--ink-muted)]">
+          ) : null}
+          {showBranch ? (
+            <span
+              data-thread-branch="true"
+              title={thread.branch ?? undefined}
+              className="inline-flex min-w-0 items-center gap-1 font-mono text-[var(--ink-muted)]"
+            >
               <GitBranch className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span className="max-w-[96px] truncate">{thread.branch}</span>
+              <span className="min-w-0 truncate">{thread.branch}</span>
             </span>
           ) : null}
 
@@ -1028,6 +1068,7 @@ const ThreadCard = memo(function ThreadCard({
         onToggleSettle={onToggleSettle}
         onConfirmDeleteChange={onConfirmDeleteChange}
         onDelete={onDelete}
+        onOpenBeside={onOpenBeside}
       />
     </div>
   );
@@ -1048,6 +1089,7 @@ function SettledThreadRow({
   onConfirmDeleteChange,
   onDelete,
   onRenameEnd,
+  onOpenBeside,
 }: {
   readonly summary: FlatNavThreadSummary;
   readonly nowMs: number;
@@ -1063,6 +1105,7 @@ function SettledThreadRow({
   readonly onConfirmDeleteChange: (threadId: string, open: boolean) => void;
   readonly onDelete: (threadId: string) => void;
   readonly onRenameEnd: (threadId: string, nextTitle?: string) => void;
+  readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
   const [actionsFocused, setActionsFocused] = useState(false);
 
@@ -1122,9 +1165,11 @@ function SettledThreadRow({
         >
           {portrait ?? favicon}
           <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-1.5">
+            <span className="flex items-start gap-1.5">
               <span
-                className={`min-w-0 flex-1 truncate text-xs ${
+                data-thread-title="true"
+                title={thread.title || undefined}
+                className={`line-clamp-2 min-w-0 flex-1 text-xs break-words ${
                   isSelected
                     ? "font-medium text-[var(--ink-primary)]"
                     : "text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]"
@@ -1152,6 +1197,16 @@ function SettledThreadRow({
               {hideProjectLabel ? null : (
                 <span className="min-w-0 truncate">{project?.title ?? "No project"}</span>
               )}
+              {thread.branch ? (
+                <span
+                  data-thread-branch="true"
+                  title={thread.branch}
+                  className="inline-flex min-w-0 items-center gap-1 font-mono"
+                >
+                  <GitBranch className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 truncate">{thread.branch}</span>
+                </span>
+              ) : null}
               {hasGitHobotnicaDraft ? (
                 <span
                   data-githobotnica-draft-badge="true"
@@ -1181,9 +1236,34 @@ function SettledThreadRow({
         onToggleSettle={onToggleSettle}
         onConfirmDeleteChange={onConfirmDeleteChange}
         onDelete={onDelete}
+        onOpenBeside={onOpenBeside}
       />
     </div>
   );
+}
+
+function withOpenBesideItem(
+  payload: ContextMenuPayload,
+  threadId: string,
+  onOpenBeside: (threadId: string) => void,
+): ContextMenuPayload {
+  const { label, items } = resolveContextMenuContent(payload);
+  if (items.length === 0) return payload;
+  const openIndex = items.findIndex((item) => item.id === "open-thread");
+  const openBeside = {
+    kind: "action" as const,
+    id: "open-beside",
+    label: "Open beside",
+    onSelect: () => onOpenBeside(threadId),
+  };
+  return {
+    kind: "custom",
+    label,
+    items:
+      openIndex === -1
+        ? [openBeside, { kind: "separator", id: "sep-open-beside" }, ...items]
+        : [...items.slice(0, openIndex + 1), openBeside, ...items.slice(openIndex + 1)],
+  };
 }
 
 export const NavRail = memo(function NavRail({
@@ -1192,6 +1272,7 @@ export const NavRail = memo(function NavRail({
   isOverlay = false,
   onCloseOverlay,
   compactShellHeader = false,
+  onOpenBeside,
 }: NavRailProps) {
   const shell = useCockpitStore((state) => state.shell);
   const providers = useCockpitStore((state) => state.providers);
@@ -1874,32 +1955,40 @@ export const NavRail = memo(function NavRail({
         ? rowEl
         : rowEl.querySelector<HTMLElement>(":scope > button");
     const { x, y } = resolveContextMenuCoords(event, rowButton ?? rowEl);
+    const rowPayload: ContextMenuPayload = {
+      kind: "nav-row",
+      rowEl,
+      onStartDraft: handleStartDraftFromNav,
+      onSelect: handleSelectThread,
+      onRename: (id) => {
+        setConfirmDeleteThreadId(null);
+        setRenamingThreadId(id);
+      },
+      onRequestDelete: (id) => {
+        setRenamingThreadId(null);
+        setConfirmDeleteThreadId(id);
+      },
+      ...(reorderable && cardId !== undefined && rowIndex !== -1
+        ? {
+            reorder: {
+              canMoveUp: rowIndex > 0,
+              canMoveDown: rowIndex < sectionIds.length - 1,
+              onMove: (move: ThreadMenuMove) => handleMoveThread(cardId, move),
+            },
+          }
+        : {}),
+    };
+    const rowThreadId =
+      cardId ??
+      rowEl.dataset.settledThreadRow ??
+      rowEl.dataset.remoteActiveRow ??
+      rowEl.dataset.remoteSettledRow;
     openContextMenu(
       x,
       y,
-      {
-        kind: "nav-row",
-        rowEl,
-        onStartDraft: handleStartDraftFromNav,
-        onSelect: handleSelectThread,
-        onRename: (id) => {
-          setConfirmDeleteThreadId(null);
-          setRenamingThreadId(id);
-        },
-        onRequestDelete: (id) => {
-          setRenamingThreadId(null);
-          setConfirmDeleteThreadId(id);
-        },
-        ...(reorderable && cardId !== undefined && rowIndex !== -1
-          ? {
-              reorder: {
-                canMoveUp: rowIndex > 0,
-                canMoveDown: rowIndex < sectionIds.length - 1,
-                onMove: (move: ThreadMenuMove) => handleMoveThread(cardId, move),
-              },
-            }
-          : {}),
-      },
+      onOpenBeside && rowThreadId
+        ? withOpenBesideItem(rowPayload, rowThreadId, onOpenBeside)
+        : rowPayload,
       rowButton ? { returnFocusTo: rowButton } : undefined,
     );
   };
@@ -2171,6 +2260,7 @@ export const NavRail = memo(function NavRail({
         onConfirmDeleteChange={handleConfirmDeleteChange}
         onDelete={handleDeleteThread}
         onRenameEnd={handleRenameEnd}
+        onOpenBeside={onOpenBeside}
       />
     );
   };
@@ -2495,6 +2585,7 @@ export const NavRail = memo(function NavRail({
                     onConfirmDeleteChange={handleConfirmDeleteChange}
                     onDelete={handleDeleteThread}
                     onRenameEnd={handleRenameEnd}
+                    onOpenBeside={onOpenBeside}
                   />
                 ))}
                 {isSettledShelfOpen
