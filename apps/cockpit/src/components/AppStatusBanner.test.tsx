@@ -228,7 +228,7 @@ describe("App-level status banner", () => {
 
   async function renderApp() {
     await Promise.all([
-      import("./StreamColumn.tsx"),
+      import("./ChatPane.tsx"),
       import("./NewThreadDraft.tsx"),
       import("./NavRail.tsx"),
       import("./CouncilCompare.tsx"),

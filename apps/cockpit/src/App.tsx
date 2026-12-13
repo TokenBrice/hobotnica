@@ -297,6 +297,11 @@ function CockpitWorkspace() {
 
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
   const [fanOpen, setFanOpen] = useState(false);
+  const fanOpenRef = useRef(false);
+  const changeFanOpen = useCallback((open: boolean) => {
+    fanOpenRef.current = open;
+    setFanOpen(open);
+  }, []);
   const [adding, setAdding] = useState(false);
   const [gridProvider, setGridProvider] = useState<string | null>(null);
   const [, setLocateWave] = useState<{ threadId: string; waveId: string } | null>(null);
@@ -862,8 +867,8 @@ function CockpitWorkspace() {
           currentState.dismissReplacement();
           return true;
         }
-        if (fanOpen) {
-          setFanOpen(false);
+        if (fanOpenRef.current) {
+          changeFanOpen(false);
           return true;
         }
         if (tier === "overlays") return false;
@@ -907,7 +912,7 @@ function CockpitWorkspace() {
       }
       return false;
     },
-    [fanOpen, setLightbox],
+    [changeFanOpen, setLightbox],
   );
 
   // Registered once at mount so this window capture listener runs before layer-local Escape
@@ -1538,7 +1543,7 @@ function CockpitWorkspace() {
           navOpen={activeLens === "synapse" && (layout.showNavInline || layout.showNavOverlay)}
           posture={shellPosture}
           fanOpen={fanOpen}
-          onFanOpenChange={setFanOpen}
+          onFanOpenChange={changeFanOpen}
           onToggleFocus={activeThreadId ? toggleFocus : undefined}
           focusMode={focusing}
         >

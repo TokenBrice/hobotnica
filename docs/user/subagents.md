@@ -53,7 +53,19 @@ For a single task, include the following guidance in the parent request. You can
 >
 > Follow `next` and grouped wakes. Fetch missing or truncated evidence before claiming a pass. Resume an eligible pause with `task_resume` using `taskId`, `expectedSourceRunId` from `pause.sourceRunId` and a new `clientRequestId`. Use a fresh `delegate_task` for independent review. Fix small issues yourself. Rerun affected checks and final gates on the integrated tree.
 
+## Check provider load and plan a roster
+
+Open **Neural Grid** from Command or press `Alt+Shift+5`. Under **Live load**, select a provider to trace the conversations using it. Select a conversation to see its providers instead. Root runs and active child seats are counted separately. Paused work, missing data and seats without an identifiable provider have separate indicators. Use **Open beside** to bring a conversation into the workspace.
+
+Quota gauges show the amount remaining in the named window. An unknown quota does not imply that the provider has run out. Check report age and reset information. Configured failover order is a policy. The available recovery choices for a limited thread depend on the current server offer.
+
+Select a project and **Roster preview** to see how the seats of a saved team would be distributed. Review parallelism, access, workspace isolation, inherited choices and quota warnings. A preview does not reserve capacity or start work. Save local changes before using the roster in a draft. For a shared ID, a local roster takes precedence over the project definition. **Diagnostics** contains runtime and provider settings links.
+
 ## Fleet Rail, Live Child Inspector, and Council Compare
+
+The execution stage distinguishes the selected wave from the total fleet for the thread. With no seat selected, its wave report shows activity or results, outstanding decisions and changed paths. Select a seat to inspect it. Close the inspector to return to the same wave. In a split workspace, open Fleet to see the stage and pin it beside the chats when space permits.
+
+Use **Compare** for the displayed wave or **Compare pinned** for your chosen seats. The verdict matrix summarizes reviews. Switch to columns to examine individual reports. A comparison digest goes into the owning conversation’s draft.
 
 Cockpit provides dedicated spatial panels for steering parallel agent waves:
 

@@ -47,7 +47,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 
 ### Everyday workflow
 
-- [Working with threads](./thread-sidebar.md) — Starting threads, worktrees, sidebar reordering, context menus, and searching.
+- [Working with threads](./thread-sidebar.md) covers the command fan, Focus, side-by-side conversations, worktrees and searching.
 - [Messages and context](./composer.md) — Composer, attachments, queueing/steering, slash commands, and model picker.
 - [Permission modes](./permission-modes.md) — Supervised, Auto-accept edits, Auto, Full access, push-hook prompts, and provider differences.
 - [Subagents and Fleet Rail](./subagents.md) — Parallel delegated and provider-native subagents, waves and team rosters, Live Child Inspector, Council Compare, and ClaudeVille bridge.

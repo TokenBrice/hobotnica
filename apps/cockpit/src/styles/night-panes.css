@@ -149,7 +149,8 @@
   background: var(--surface-canvas);
   box-shadow: none;
 }
-[data-chat-focus] :is(.syn-ribbon-line, .hud-composer::after) {
+[data-chat-focus] .syn-ribbon-line,
+[data-chat-focus] .hud-composer::after {
   display: none;
 }
 [data-chat-focus] .hud-composer {
@@ -176,5 +177,71 @@
   }
   .night-state {
     font-size: 10px;
+  }
+}
+
+[data-chat-focus]
+  :is(
+    .hud-operator-head,
+    .hud-operator-caret,
+    .hud-quota,
+    [data-narrative-focus-toggle],
+    [data-context-instrument-tone="default"]
+  ) {
+  display: none;
+}
+[data-chat-focus] .hud-operator-frame {
+  border: 0;
+  border-left: 2px solid var(--ink-muted);
+  background: none;
+  padding: 6px 16px;
+  border-radius: 0;
+  box-shadow: none;
+}
+[data-chat-focus] .hud-turn-assistant::before {
+  background: var(--hairline-strong);
+}
+[data-chat-focus] .syn-crest-mark {
+  filter: none;
+}
+[data-chat-focus] .hud-cta::before {
+  clip-path: none;
+  border-radius: var(--radius-control);
+}
+[data-chat-pane][data-split] .hud-operator-frame {
+  background: linear-gradient(105deg, var(--syn-brand-surface), var(--surface-panel));
+  border-left: 2px solid var(--accent-brand);
+  border-radius: 0;
+  box-shadow: none;
+}
+[data-chat-pane][data-split] .hud-operator-head {
+  color: color-mix(in oklab, var(--accent-brand) 58%, var(--ink-primary));
+  font-size: 11px;
+  margin-bottom: 5px;
+}
+[data-chat-pane][data-split] .hud-operator-head::before,
+[data-chat-pane][data-split] .hud-operator-head::after,
+[data-chat-pane][data-split] .hud-operator-caret {
+  display: none;
+}
+[data-chat-pane][data-split] .hud-operator-frame {
+  padding-inline: 14px;
+}
+[data-chat-pane][data-split]
+  .hud-turn-assistant:has([aria-label="Quote into another draft"])
+  > .transition-opacity {
+  opacity: 1;
+  flex-wrap: wrap;
+}
+[data-chat-pane][data-split] [aria-label="Quote into another draft"] {
+  color: var(--syn-cyan);
+}
+[data-chat-pane][data-split] [aria-label="Open thread workspace in editor"] {
+  color: var(--ink-secondary);
+  background: color-mix(in oklab, var(--surface-rail) 82%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-chat-pane] * {
+    transition-duration: 0s !important;
   }
 }

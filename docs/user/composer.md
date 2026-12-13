@@ -2,6 +2,12 @@
 
 Use the Cockpit composer (`Alt+2` to focus) to send prompts, attach images and files, pick models and reasoning options, invoke slash commands, and steer or queue follow-ups while an agent is working.
 
+## Quote an answer into another chat
+
+With [multiple conversations open](./thread-sidebar.md#work-across-projects), choose **Quote into…** beside a completed assistant answer. You can select a passage first, choose the reply, or pick a fenced code block. Check the destination project, branch and thread title, then review the text and choose **Add to draft**. This appends a blockquote with its source. Your existing draft and attachments stay in place. You decide when to send.
+
+The preview limits the length and filters some sensitive text. Check the excerpt yourself before sharing it across projects. You can undo the insertion from the source answer until the destination text changes.
+
 ## Send, queue, and steer
 
 - **`Enter`** sends when idle and **queues** a follow-up while a run is active.

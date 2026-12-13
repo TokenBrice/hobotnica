@@ -178,7 +178,7 @@ describe("streaming render performance", () => {
 
     const workspaceCommit = vi.fn();
     await act(async () => {
-      await Promise.all([import("./StreamColumn.tsx"), import("./NavRail.tsx")]);
+      await Promise.all([import("./ChatPane.tsx"), import("./NavRail.tsx")]);
       root.render(
         <Profiler id="workspace" onRender={workspaceCommit}>
           <App />

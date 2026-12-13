@@ -2,6 +2,18 @@
 
 Use a separate thread for each task. Choose **New worktree** when a task needs its own Git branch and working directory so parallel agents do not collide; threads sharing a checkout share its branch, so Hobotnica blocks branch switches while one is running.
 
+## Work across projects
+
+Choose **Two** or **Three** on the bottom command strip to arrange independent conversations side by side. Select a thread from the library for each empty position. You can also use **Open beside** on a thread row or press `Shift+Enter` on a thread result in the Command Palette. The new conversation opens to the right of the selected one. If you already have three open, choose which one to replace. Choosing an open thread brings it into view.
+
+Each conversation keeps its own draft, attachments, model, permissions, queue and reading position. Click inside a pane or focus its composer to select it. The lit frame, pane number and destination above the message tell you which project will receive your next message. Shortcuts follow the selected pane. Closing a pane leaves its thread and any running work intact.
+
+- **Focus** isolates the selected conversation and reduces the visual effects. Choose **Exit focus** to restore your arrangement. This is separate from **Summarize routine tools** in the thread header or its actions menu.
+- When the window narrows, use the numbered tabs to bring a hidden conversation back. Widen the window to see more of the same conversations at once. The palette also offers **Next pane** and **Previous pane**.
+- **Threads** (`Ctrl+B`) opens the searchable library. It can sit beside your conversations when they have room. In a narrow window it opens over the workspace.
+- Click **Command** at the lower left to open the fan, then choose Threads, Constellation, Neural Grid, Triage or Focus. You can also drag from the crest toward an action and release. Move back to the center to cancel. Use the arrow keys to move between commands and `Escape` to close.
+- Use `Alt+C` in a chat to compare subagents. `Alt+Shift+3` also opens Council when you need to find a comparison or prepare a review wave. See [Fleet and Council](./subagents.md#fleet-rail-live-child-inspector-and-council-compare).
+
 ## Start a thread
 
 - Click **New thread** in the Navigation Rail or run **New thread** from the Command Palette (`Ctrl+K`) to open a new thread draft.
@@ -11,7 +23,7 @@ Use a separate thread for each task. Choose **New worktree** when a task needs i
 
 ## Navigation Rail and thread status
 
-The Navigation Rail on the left (`Ctrl+B` to collapse/expand, `Alt+1` to focus search) organizes your projects and threads:
+The Threads library on the left (`Ctrl+B` to collapse/expand, `Alt+1` to focus search) organizes your projects and threads:
 
 - **Version badge** shows the version of the server the Cockpit is connected to.
 - **Project switcher**: Filter the rail to a single project or view all projects. Right-click a project in the switcher for **Select** or **Remove**; see [Remove a project](./project-settings.md#remove-a-project).

@@ -186,12 +186,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
 
   const showQuotaChips = !fusedStream && !compact && quotaChips.length > 0;
   const showHostInline = !fusedStream && !compact;
-  const needsYouLabel =
-    globalNeedsYouCount > 0
-      ? compact
-        ? String(globalNeedsYouCount)
-        : `${globalNeedsYouCount} NEEDS YOU`
-      : "0 PENDING";
+  const needsYouLabel = compact ? String(globalNeedsYouCount) : `${globalNeedsYouCount} NEEDS YOU`;
 
   return (
     <header
@@ -282,7 +277,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
           </div>
         ) : null}
 
-        {fusedStream && globalNeedsYouCount === 0 ? null : (
+        {globalNeedsYouCount === 0 ? null : (
           <button
             type="button"
             onClick={() => setActiveLens("triage")}

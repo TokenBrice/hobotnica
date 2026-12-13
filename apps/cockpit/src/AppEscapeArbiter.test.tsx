@@ -233,7 +233,7 @@ describe("App topmost-layer Escape arbiter", () => {
   });
 
   it("preserves /clear for its own thread across composer remounts until send succeeds", async () => {
-    await import("./components/StreamColumn.tsx");
+    await import("./components/ChatPane.tsx");
     const dispatchCommand = vi
       .fn()
       .mockResolvedValueOnce({ sequence: 1 })
@@ -527,7 +527,7 @@ describe("App topmost-layer Escape arbiter", () => {
 
   it("closes only the lightbox when it sits above an open inspector", async () => {
     await Promise.all([
-      import("./components/StreamColumn.tsx"),
+      import("./components/ChatPane.tsx"),
       import("./components/ImageLightbox.tsx"),
       import("./components/LiveChildInspector.tsx"),
     ]);
@@ -648,7 +648,7 @@ describe("App topmost-layer Escape arbiter", () => {
 
   it("closes a context menu opened over the image lightbox before the lightbox", async () => {
     await Promise.all([
-      import("./components/StreamColumn.tsx"),
+      import("./components/ChatPane.tsx"),
       import("./components/ImageLightbox.tsx"),
     ]);
     await act(async () => {
@@ -858,7 +858,7 @@ describe("App topmost-layer Escape arbiter", () => {
   });
   async function mountHtmlBoard() {
     await Promise.all([
-      import("./components/StreamColumn.tsx"),
+      import("./components/ChatPane.tsx"),
       import("./components/HtmlRenderFrame.tsx"),
     ]);
     const boardRow: WireOrchestrationV2ProjectedTurnItem = {

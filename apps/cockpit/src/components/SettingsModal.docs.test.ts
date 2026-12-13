@@ -7,9 +7,6 @@ import { KEYBINDING_REFERENCE_ROWS, NAV_TABS } from "./settings/KeybindingsTab.t
 
 const USER_DOCS = NodePath.resolve(import.meta.dirname, "../../../../docs/user");
 
-// Composer-only keys the guide documents but the global shortcut reference omits.
-const GUIDE_ONLY_SHORTCUTS = ["Shift+Enter"];
-
 const section = (file: string, heading: string) => {
   const markdown = NodeFS.readFileSync(NodePath.join(USER_DOCS, file), "utf8");
   const start = markdown.indexOf(`\n${heading}\n`);
@@ -32,7 +29,7 @@ describe("Settings modal docs parity", () => {
       ...section("keybindings.md", "## Cockpit workspace shortcuts").matchAll(/^\| `([^`]+)`/gm),
     ].map(([, shortcut]) => shortcut);
     expect(documented.toSorted()).toEqual(
-      [...KEYBINDING_REFERENCE_ROWS.map((row) => row.shortcut), ...GUIDE_ONLY_SHORTCUTS].toSorted(),
+      KEYBINDING_REFERENCE_ROWS.map((row) => row.shortcut).toSorted(),
     );
   });
 });

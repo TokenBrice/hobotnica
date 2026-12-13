@@ -1385,7 +1385,7 @@ describe("App overlays, composer focus, and lazy panel errors", () => {
     await Promise.all([
       import("./components/FleetRail.tsx"),
       import("./components/NeedsYouTray.tsx"),
-      import("./components/StreamColumn.tsx"),
+      import("./components/ChatPane.tsx"),
     ]);
 
     const threadId = "thread-overlay-needs-you";

@@ -1,6 +1,7 @@
 /* Synapse Execution Stage (lazy): wave graph, working-set matrix, inspector deck. The plan strip lives in synaptic-plan.css. */
 
 .syn-stage {
+  container: stage / inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -15,8 +16,10 @@
   flex-shrink: 0;
   align-items: center;
   gap: 0.625rem;
-  height: var(--topbar-height);
-  padding: 0 0.75rem;
+  flex-wrap: wrap;
+  min-height: var(--topbar-height);
+  padding: 7px 12px;
+  background: linear-gradient(110deg, var(--syn-cyan-surface), transparent 60%);
   border-bottom: 1px solid var(--hairline-subtle);
 }
 
@@ -291,7 +294,44 @@
   margin-left: auto;
   padding-left: 0.5rem;
   border-left: 1px solid var(--hairline-subtle);
-  color: var(--ink-faint);
+  color: var(--ink-secondary);
+}
+.syn-stage-header .syn-stage-eyebrow {
+  margin-right: auto;
+}
+.syn-stage-header .syn-stage-counts {
+  order: 2;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+.syn-stage-counts > span {
+  flex-shrink: 0;
+}
+@container stage (width<410px) {
+  .syn-stage-header {
+    gap: 6px;
+    padding-inline: 9px;
+  }
+  .syn-stage-header .syn-stage-kbd {
+    display: none;
+  }
+  .syn-stage-header .syn-stage-eyebrow {
+    letter-spacing: 0.05em;
+  }
+  .syn-stage-counts-total {
+    margin-left: 0;
+  }
+}
+@media (max-height: 580px) {
+  .syn-stage-body .syn-stage-deck {
+    min-height: 90px;
+  }
+  .syn-stage-top {
+    max-height: 50%;
+  }
 }
 
 /* Wave report: the idle deck projects the selected wave's outcomes instead of an empty inspector. */

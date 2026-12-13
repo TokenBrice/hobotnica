@@ -27,12 +27,12 @@ interface KeybindingReferenceRow {
 export const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = [
   { shortcut: "Ctrl+K", description: "Open Command Palette" },
   { shortcut: "Ctrl+,", description: "Open Settings" },
-  { shortcut: "Ctrl+B", description: "Toggle sidebar" },
+  { shortcut: "Ctrl+B", description: "Show or hide Threads" },
   { shortcut: "Alt+M", description: "Open Model Picker" },
   { shortcut: "Ctrl+1-9", description: "Select numbered visible model in Model Picker" },
   { shortcut: "Alt+1", description: "Focus or toggle Navigation Rail" },
-  { shortcut: "Alt+2", description: "Focus Composer" },
-  { shortcut: "Alt+3", description: "Toggle Fleet Rail" },
+  { shortcut: "Alt+2", description: "Focus the selected chat’s composer" },
+  { shortcut: "Alt+3", description: "Toggle Fleet for the selected chat" },
   { shortcut: "Alt+4", description: "Focus or toggle Live Child Inspector" },
   {
     shortcut: "Alt+Shift+1-5",
@@ -49,6 +49,10 @@ export const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = 
   {
     shortcut: "Ctrl+Enter",
     description: "Steer, Interrupt & restart, or Queue as shown (Send when idle)",
+  },
+  {
+    shortcut: "Shift+Enter",
+    description: "Open a palette thread beside this one, or insert a newline in the composer",
   },
   { shortcut: "Esc", description: "Close active modal, popover, or panel" },
 ];
