@@ -22,67 +22,96 @@ describe("composerSteering pure helpers", () => {
   });
 
   it("resolves idle, hydrated active, shell fallback, and unknown active run identities", () => {
-    expect(resolveRunIdentity(false, "run-1", "run-2")).toEqual({ phase: "idle", runId: null });
-    expect(resolveRunIdentity(true, "run-1", "run-2")).toEqual({
+    expect(resolveRunIdentity(false, "run-1", "run-2", "att-1")).toEqual({
+      phase: "idle",
+      runId: null,
+      activeAttemptId: null,
+    });
+    expect(resolveRunIdentity(true, "run-1", "run-2", "att-1")).toEqual({
       phase: "active",
       runId: "run-1",
+      activeAttemptId: "att-1",
     });
-    expect(resolveRunIdentity(true, null, "run-2")).toEqual({
+    expect(resolveRunIdentity(true, null, "run-2", "att-stale")).toEqual({
       phase: "active",
       runId: "run-2",
+      activeAttemptId: null,
     });
     expect(resolveRunIdentity(true, null, null)).toEqual({
       phase: "active_unknown",
       runId: null,
+      activeAttemptId: null,
     });
   });
 
-  it("detects run ended, replaced, and started while ignoring hydration from active_unknown", () => {
+  it("detects run ended, replaced, and started while ignoring hydration from active_unknown and unhydrated attempt", () => {
     const idle = resolveRunIdentity(false, null);
     const unknown = resolveRunIdentity(true, null);
-    const run1 = resolveRunIdentity(true, "run-1");
-    const run2 = resolveRunIdentity(true, "run-2");
+    const run1Unhydrated = resolveRunIdentity(true, null, "run-1");
+    const run1AttemptA = resolveRunIdentity(true, "run-1", null, "att-a");
+    const run1AttemptB = resolveRunIdentity(true, "run-1", null, "att-b");
+    const run2 = resolveRunIdentity(true, "run-2", null, "att-2");
 
-    expect(evaluateRunChange(null, run1)).toBeNull();
+    expect(evaluateRunChange(null, run1AttemptA)).toBeNull();
     expect(evaluateRunChange(idle, idle)).toBeNull();
-    expect(evaluateRunChange(run1, run1)).toBeNull();
-    expect(evaluateRunChange(unknown, run1)).toBeNull();
-    expect(shouldBindOrUpgradeAnchor(unknown, run1)).toBe(true);
-    expect(shouldBindOrUpgradeAnchor(run1, run2)).toBe(false);
+    expect(evaluateRunChange(run1AttemptA, run1AttemptA)).toBeNull();
+    expect(evaluateRunChange(unknown, run1AttemptA)).toBeNull();
+    expect(evaluateRunChange(run1Unhydrated, run1AttemptA)).toBeNull();
+    expect(shouldBindOrUpgradeAnchor(unknown, run1AttemptA)).toBe(true);
+    expect(shouldBindOrUpgradeAnchor(run1Unhydrated, run1AttemptA)).toBe(true);
+    expect(shouldBindOrUpgradeAnchor(run1AttemptA, run1Unhydrated)).toBe(false);
+    expect(shouldBindOrUpgradeAnchor(run1AttemptA, run1AttemptB)).toBe(false);
+    expect(shouldBindOrUpgradeAnchor(run1AttemptA, run2)).toBe(false);
 
-    expect(evaluateRunChange(run1, idle)).toEqual({
+    expect(evaluateRunChange(run1AttemptA, idle)).toEqual({
       kind: "run_ended",
       anchoredRunId: "run-1",
       currentRunId: null,
+      anchoredAttemptId: "att-a",
+      currentAttemptId: null,
     });
     expect(evaluateRunChange(unknown, idle)).toEqual({
       kind: "run_ended",
       anchoredRunId: null,
       currentRunId: null,
+      anchoredAttemptId: null,
+      currentAttemptId: null,
     });
-    expect(evaluateRunChange(run1, run2)).toEqual({
+    expect(evaluateRunChange(run1AttemptA, run2)).toEqual({
       kind: "run_replaced",
       anchoredRunId: "run-1",
       currentRunId: "run-2",
+      anchoredAttemptId: "att-a",
+      currentAttemptId: "att-2",
     });
-    expect(evaluateRunChange(idle, run1)).toEqual({
+    expect(evaluateRunChange(run1AttemptA, run1AttemptB)).toEqual({
+      kind: "run_replaced",
+      anchoredRunId: "run-1",
+      currentRunId: "run-1",
+      anchoredAttemptId: "att-a",
+      currentAttemptId: "att-b",
+    });
+    expect(evaluateRunChange(idle, run1AttemptA)).toEqual({
       kind: "run_started",
       anchoredRunId: null,
       currentRunId: "run-1",
+      anchoredAttemptId: null,
+      currentAttemptId: "att-a",
     });
   });
 
-  it("enforces live run consistency for steer, restart, queue, and send intents", () => {
+  it("enforces live run and attempt consistency for steer, restart, queue, and send intents", () => {
     const idle = resolveRunIdentity(false, null);
-    const run1 = resolveRunIdentity(true, "run-1");
-    const run2 = resolveRunIdentity(true, "run-2");
+    const run1AttemptA = resolveRunIdentity(true, "run-1", null, "att-a");
+    const run1AttemptB = resolveRunIdentity(true, "run-1", null, "att-b");
+    const run2 = resolveRunIdentity(true, "run-2", null, "att-2");
 
     expect(
       isSubmissionConsistentWithLiveRun({
         intent: "steer",
-        anchor: run1,
-        renderedRun: run1,
-        liveRun: run1,
+        anchor: run1AttemptA,
+        renderedRun: run1AttemptA,
+        liveRun: run1AttemptA,
       }),
     ).toBe(true);
 
@@ -90,9 +119,29 @@ describe("composerSteering pure helpers", () => {
     expect(
       isSubmissionConsistentWithLiveRun({
         intent: "steer",
-        anchor: run1,
-        renderedRun: run1,
+        anchor: run1AttemptA,
+        renderedRun: run1AttemptA,
         liveRun: run2,
+      }),
+    ).toBe(false);
+
+    // Same run ID restarted to a new attempt (e.g. provider switch) before React re-rendered.
+    expect(
+      isSubmissionConsistentWithLiveRun({
+        intent: "steer",
+        anchor: run1AttemptA,
+        renderedRun: run1AttemptA,
+        liveRun: run1AttemptB,
+      }),
+    ).toBe(false);
+
+    // Same run ID restarted to a new attempt after React re-rendered without review.
+    expect(
+      isSubmissionConsistentWithLiveRun({
+        intent: "steer",
+        anchor: run1AttemptA,
+        renderedRun: run1AttemptB,
+        liveRun: run1AttemptB,
       }),
     ).toBe(false);
 
@@ -100,8 +149,8 @@ describe("composerSteering pure helpers", () => {
     expect(
       isSubmissionConsistentWithLiveRun({
         intent: "restart",
-        anchor: run1,
-        renderedRun: run1,
+        anchor: run1AttemptA,
+        renderedRun: run1AttemptA,
         liveRun: idle,
       }),
     ).toBe(false);
@@ -112,7 +161,7 @@ describe("composerSteering pure helpers", () => {
         intent: "send",
         anchor: idle,
         renderedRun: idle,
-        liveRun: run1,
+        liveRun: run1AttemptA,
       }),
     ).toBe(false);
 
@@ -128,6 +177,7 @@ describe("composerSteering pure helpers", () => {
 
   it.each([
     ["Message accepted. Waiting for delivery details.", "accepted", "Accepted"],
+    ["Starting as a new turn", "accepted", "Starting"],
     ["Steer pending. Waiting for provider.", "requested", "Waiting"],
     ["Steer requested", "requested", "Requested"],
     ["Interrupt & restart requested", "warn", "Requested"],

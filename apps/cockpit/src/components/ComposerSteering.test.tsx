@@ -14,7 +14,9 @@ import {
   makeActiveRun,
   makeClaudeProvider,
   makeProjection,
+  makeProvider,
   makeRunningTurn,
+  makeThreadShell,
   setNativeValue,
   T0,
   useCockpitTestRoot,
@@ -578,5 +580,349 @@ describe("Composer graceful steering, changed-run review, and stable feedback", 
       container.querySelector<HTMLButtonElement>('[data-run-change-confirm="true"]')?.textContent,
     ).toBe("Настави");
     expect(textarea.value).toBe("Keep raw user text verbatim 42");
+  });
+
+  it("blocks submission across a same-run-ID restart with provider change from starting to running (EN and SR), while ignoring initial attempt hydration", async () => {
+    const codex = makeProvider();
+    const onSubmitMessage = vi
+      .fn<(payload: ComposerSubmitPayload) => Promise<string | void>>()
+      .mockResolvedValue(undefined);
+    const threadId = "thread-same-id-restart";
+
+    // Start with shell-only activeRunId (no hydrated projection yet) and type a draft.
+    useCockpitStore.setState({
+      providers: [provider, codex],
+      activeThreadId: threadId,
+      shell: {
+        ...useCockpitStore.getState().shell,
+        threadsById: {
+          [threadId]: makeThreadShell(threadId, { activeRunId: "run-1", status: "running" }),
+        },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: null,
+      },
+    });
+    renderComposer({ threadId, hasActiveRun: true, onSubmitMessage });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => setNativeValue(textarea, "Steer attempt A only"));
+
+    // Initial projection hydration binds attempt A without triggering a spurious review.
+    const attemptARun = {
+      ...makeActiveRun(threadId, "run-1"),
+      activeAttemptId: "att-a",
+      providerInstanceId: "claudeAgent",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+    };
+    act(() => {
+      useCockpitStore.setState({
+        providers: [provider, codex],
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId,
+          projection: makeProjection(
+            threadId,
+            makeRunningTurn(attemptARun, { supportsActiveSteering: true }),
+          ),
+        },
+      });
+    });
+    renderComposer({ threadId, hasActiveRun: true, onSubmitMessage });
+    expect(container.querySelector('[data-composer-feedback="run-change"]')).toBeNull();
+
+    // Another client restarts the SAME run.id with a new attempt B and provider switch: status starts as "starting".
+    const attemptBStarting = {
+      ...attemptARun,
+      activeAttemptId: "att-b",
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
+      status: "starting" as const,
+      startedAt: null,
+    };
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: makeProjection(threadId, {
+            runs: [attemptBStarting],
+          }),
+        },
+      }));
+    });
+    renderComposer({ threadId, hasActiveRun: true, onSubmitMessage });
+
+    const review = () =>
+      container.querySelector<HTMLElement>('[data-composer-feedback="run-change"]');
+    expect(review()).not.toBeNull();
+    expect(review()?.getAttribute("data-run-change-kind")).toBe("run_replaced");
+
+    // Attempt B transitions from "starting" to "running" on the new provider: review guard must remain active.
+    const attemptBRunning = {
+      ...attemptBStarting,
+      status: "running" as const,
+      startedAt: T0,
+    };
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: makeProjection(
+            threadId,
+            makeRunningTurn(attemptBRunning, { supportsActiveSteering: true }),
+          ),
+        },
+      }));
+    });
+    renderComposer({ threadId, hasActiveRun: true, onSubmitMessage });
+
+    expect(review()).not.toBeNull();
+    expect(review()?.getAttribute("data-run-change-kind")).toBe("run_replaced");
+
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(onSubmitMessage).not.toHaveBeenCalled();
+
+    // Verify live Serbian localization on the same-ID restart review before confirming.
+    await act(async () => {
+      await setLanguage("sr-Cyrl");
+    });
+    expect(review()?.textContent).toContain("Покретање промењено");
+    expect(textarea.value).toBe("Steer attempt A only");
+
+    // Confirming unlocks submission; then test synchronous live-store attempt replacement before re-render.
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-run-change-confirm="true"]')!.click();
+    });
+    expect(review()).toBeNull();
+
+    // Mutate store directly to attempt C without re-rendering Composer -> synchronous live guard aborts Ctrl+Enter.
+    const attemptCRunning = {
+      ...attemptBRunning,
+      activeAttemptId: "att-c",
+    };
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: makeProjection(
+            threadId,
+            makeRunningTurn(attemptCRunning, { supportsActiveSteering: true }),
+          ),
+        },
+      }));
+    });
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(onSubmitMessage).not.toHaveBeenCalled();
+    expect(textarea.value).toBe("Steer attempt A only");
+  });
+
+  it("keeps a steer-converted turn_start receipt starting (never Delivered) until the run starts, and shows Failed on startup failure in EN and SR", async () => {
+    const onSubmitMessage = vi
+      .fn<(payload: ComposerSubmitPayload) => Promise<string | void>>()
+      .mockResolvedValue("msg-converted");
+    const threadId = "thread-turn-start";
+    const baseProjection = seedActiveRun(threadId, "run-1", { supportsActiveSteering: true });
+    renderComposer({ threadId, hasActiveRun: true, onSubmitMessage });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => setNativeValue(textarea, "Late steer"));
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+      );
+      await Promise.resolve();
+    });
+
+    const convertedItem: WireOrchestrationV2TurnItem = {
+      id: "item-converted",
+      threadId,
+      runId: "run-2",
+      nodeId: "node-2",
+      providerThreadId: "pt-1",
+      providerTurnId: null,
+      ordinal: 200,
+      type: "user_message",
+      status: "completed",
+      title: null,
+      text: "Late steer",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+      messageId: "msg-converted",
+      inputIntent: "turn_start",
+      startedAt: T0,
+      updatedAt: T0,
+      completedAt: T0,
+      nativeItemRef: null,
+      parentItemId: null,
+    };
+    const startingRun = {
+      ...makeActiveRun(threadId, "run-2"),
+      userMessageId: "msg-converted",
+      status: "starting" as const,
+      startedAt: null,
+    };
+
+    // Server converts late steer to a new turn whose run is still starting (startedAt: null).
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: {
+            ...baseProjection,
+            runs: [startingRun],
+            turnItems: [convertedItem],
+          },
+        },
+      }));
+    });
+
+    const fb = () => container.querySelector<HTMLElement>("[data-composer-feedback]")!;
+    expect(fb().getAttribute("data-composer-feedback")).toBe("receipt");
+    expect(fb().getAttribute("data-feedback-phase")).toBe("accepted");
+    expect(fb().querySelector(".hud-feedback-stage")?.textContent).toBe("Starting");
+    expect(fb().textContent).toContain("Starting as a new turn");
+    expect(fb().textContent).not.toContain("Delivered");
+
+    await act(async () => {
+      await setLanguage("sr-Cyrl");
+    });
+    expect(fb().querySelector(".hud-feedback-stage")?.textContent).toBe("Покреће се");
+    expect(fb().textContent).toContain("Покреће се као нови потез");
+
+    // Startup fails before run ever starts -> transitions directly to Failed (never showed Delivered).
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: {
+            ...baseProjection,
+            runs: [{ ...startingRun, status: "failed" as const, startedAt: null }],
+            turnItems: [convertedItem],
+          },
+        },
+      }));
+    });
+    expect(fb().getAttribute("data-feedback-phase")).toBe("failed");
+    expect(fb().textContent).toContain("Покретање није успело пре почетка");
+
+    await act(async () => {
+      await setLanguage("en");
+    });
+    expect(fb().querySelector(".hud-feedback-stage")?.textContent).toBe("Failed");
+    expect(fb().textContent).toContain("Run failed before it started");
+  });
+
+  it("caps textarea and fallback inline height inside a short split pane so Continue stays within budget, with scroll fallback on extreme heights", () => {
+    const cssSupportsSpy =
+      typeof globalThis.CSS?.supports === "function"
+        ? vi.spyOn(globalThis.CSS, "supports").mockReturnValue(false)
+        : null;
+    try {
+      const threadId = "thread-short-pane";
+      seedActiveRun(threadId, "run-1", { supportsActiveSteering: true });
+      const textareaRef = createRef<HTMLTextAreaElement>();
+
+      const renderInShortPane = (hasActiveRun: boolean) => {
+        act(() => {
+          root.render(
+            <section
+              data-chat-pane={threadId}
+              data-split="true"
+              style={{ display: "flex", flexDirection: "column", height: "505px" }}
+            >
+              <header data-testid="pane-header" style={{ height: "62px", flexShrink: 0 }} />
+              <div data-testid="pane-timeline" style={{ flex: "1 1 0%", minHeight: "157px" }} />
+              <Composer
+                draftKey={threadId}
+                threadId={threadId}
+                recipient="To 01 / Hobotnica / Short split"
+                providers={[provider]}
+                modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+                runtimeMode="full-access"
+                interactionMode="default"
+                hasActiveRun={hasActiveRun}
+                textareaRef={textareaRef}
+                onChangeModelSelection={vi.fn()}
+                onChangeRuntimeMode={vi.fn()}
+                onChangeInteractionMode={vi.fn()}
+                onSubmitMessage={vi.fn(async () => undefined)}
+                onStopActiveRun={vi.fn()}
+              />
+            </section>,
+          );
+        });
+      };
+
+      renderInShortPane(true);
+
+      const pane = container.querySelector<HTMLElement>("[data-chat-pane]")!;
+      const header = container.querySelector<HTMLElement>('[data-testid="pane-header"]')!;
+      const shell = container.querySelector<HTMLElement>("[data-composer-shell]")!;
+      const bar = container.querySelector<HTMLElement>(".hud-composer-bar")!;
+      const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+
+      // Simulate 1003x561 split pane measurements: pane=505px, header=62px, timeline min=157px -> 286px for composer.
+      Object.defineProperty(pane, "clientHeight", { value: 505, configurable: true });
+      Object.defineProperty(header, "offsetHeight", { value: 62, configurable: true });
+      let barHeight = 80;
+      Object.defineProperty(bar, "offsetHeight", {
+        get: () => barHeight,
+        configurable: true,
+      });
+      // Simulate a 10-line draft (247px natural scrollHeight > 220px).
+      Object.defineProperty(textarea, "scrollHeight", { value: 247, configurable: true });
+
+      const tenLines = Array.from({ length: 10 }, (_, idx) => `Line ${idx + 1}`).join("\n");
+      act(() => setNativeValue(textarea, tenLines));
+
+      // Before run change: capped below 220px by available pane budget (286 - bar/chrome).
+      const maxBefore = Number.parseInt(
+        shell.style.getPropertyValue("--hud-composer-input-max"),
+        10,
+      );
+      const inlineBefore = Number.parseInt(textarea.style.height, 10);
+      expect(maxBefore).toBeLessThan(220);
+      expect(maxBefore).toBeGreaterThanOrEqual(48);
+      expect(inlineBefore).toBe(maxBefore);
+      expect(shell.hasAttribute("data-composer-scroll")).toBe(false);
+
+      // Run changes -> Continue review banner increases bar height from 80px to 150px.
+      barHeight = 150;
+      act(() => {
+        seedActiveRun(threadId, "run-2", { supportsActiveSteering: true });
+      });
+      renderInShortPane(true);
+
+      expect(container.querySelector('[data-run-change-confirm="true"]')).not.toBeNull();
+      const maxAfterReview = Number.parseInt(
+        shell.style.getPropertyValue("--hud-composer-input-max"),
+        10,
+      );
+      const inlineAfterReview = Number.parseInt(textarea.style.height, 10);
+      expect(maxAfterReview).toBeLessThan(maxBefore);
+      expect(inlineAfterReview).toBe(maxAfterReview);
+      expect(maxAfterReview + barHeight).toBeLessThanOrEqual(505 - 62 - 157);
+
+      // Extreme short pane (e.g. trays/attachments leave less than min textarea + bar) enables scroll fallback.
+      Object.defineProperty(pane, "clientHeight", { value: 360, configurable: true });
+      renderInShortPane(true);
+      expect(shell.getAttribute("data-composer-scroll")).toBe("true");
+      expect(Number.parseInt(textarea.style.height, 10)).toBe(48);
+    } finally {
+      cssSupportsSpy?.mockRestore();
+    }
   });
 });

@@ -367,6 +367,7 @@ export default {
   "Message delivery failed": "Испорука поруке није успела",
   "Message cancelled. Delivery unconfirmed.": "Порука је отказана. Испорука није потврђена.",
   "Queued turn started": "Потез из реда је покренут",
+  "Starting as a new turn": "Покреће се као нови потез",
   "Sent as a new turn": "Послато као нови потез",
   "Steer pending. Waiting for provider.": "Усмеравање на чекању. Чека се провајдер.",
   "Run failed after restart request": "Покретање није успело после захтева за поновно покретање",

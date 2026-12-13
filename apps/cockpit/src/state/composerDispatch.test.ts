@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
+import type { WireOrchestrationV2TurnItem } from "@hobotnica/contracts/cockpitWireTypes";
 
 import {
   makeActiveRun,
   makeCodexProjection,
   makeRunningTurn,
+  T0,
 } from "../testUtils/cockpitFixtures.ts";
-import { activeMessageAction } from "./composerDispatch.ts";
+import { activeMessageAction, deliveryReceipt } from "./composerDispatch.ts";
 import { buildMessageDispatch } from "./cockpitHelpers.ts";
 
 describe("active message policy", () => {
@@ -58,5 +60,64 @@ describe("active message policy", () => {
       explicitQueue: true,
       dispatchMode: { type: "queue_after_active" },
     });
+  });
+
+  it("keeps a turn_start receipt starting until the run starts, and reports startup failure cleanly", () => {
+    const messageId = "msg-steer-converted";
+    const turnItem: WireOrchestrationV2TurnItem = {
+      id: "item-turn-start",
+      threadId: run.threadId,
+      runId: "run-new",
+      nodeId: "node-new",
+      providerThreadId: "provider-thread",
+      providerTurnId: null,
+      ordinal: 200,
+      type: "user_message",
+      status: "completed",
+      title: null,
+      text: "converted steer",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+      messageId,
+      inputIntent: "turn_start",
+      startedAt: T0,
+      updatedAt: T0,
+      completedAt: T0,
+      nativeItemRef: null,
+      parentItemId: null,
+    };
+
+    const startingRun = {
+      ...makeActiveRun(run.threadId, "run-new"),
+      userMessageId: messageId,
+      status: "starting" as const,
+      startedAt: null,
+    };
+    const startingProjection = makeCodexProjection(run.threadId, {
+      runs: [startingRun],
+      turnItems: [turnItem],
+    });
+    expect(deliveryReceipt(startingProjection, messageId)).toBe("Starting as a new turn");
+
+    const preparingProjection = makeCodexProjection(run.threadId, {
+      runs: [{ ...startingRun, status: "preparing" as const }],
+      turnItems: [turnItem],
+    });
+    expect(deliveryReceipt(preparingProjection, messageId)).toBe("Starting as a new turn");
+
+    const failedBeforeStartProjection = makeCodexProjection(run.threadId, {
+      runs: [{ ...startingRun, status: "failed" as const, startedAt: null }],
+      turnItems: [turnItem],
+    });
+    expect(deliveryReceipt(failedBeforeStartProjection, messageId)).toBe(
+      "Run failed before it started",
+    );
+
+    const runningProjection = makeCodexProjection(run.threadId, {
+      runs: [{ ...startingRun, status: "running" as const, startedAt: T0 }],
+      turnItems: [turnItem],
+    });
+    expect(deliveryReceipt(runningProjection, messageId)).toBe("Sent as a new turn");
   });
 });

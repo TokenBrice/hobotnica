@@ -2,9 +2,9 @@ import type { ActiveMessageAction, ComposerSendIntent } from "./cockpitHelpers.t
 import { useCockpitStore } from "./cockpitStore.ts";
 
 export type RunIdentity =
-  | { readonly phase: "idle"; readonly runId: null }
-  | { readonly phase: "active"; readonly runId: string }
-  | { readonly phase: "active_unknown"; readonly runId: null };
+  | { readonly phase: "idle"; readonly runId: null; readonly activeAttemptId: null }
+  | { readonly phase: "active"; readonly runId: string; readonly activeAttemptId: string | null }
+  | { readonly phase: "active_unknown"; readonly runId: null; readonly activeAttemptId: null };
 
 export type RunChangeKind = "run_ended" | "run_replaced" | "run_started";
 
@@ -12,6 +12,8 @@ export interface RunChangeReview {
   readonly kind: RunChangeKind;
   readonly anchoredRunId: string | null;
   readonly currentRunId: string | null;
+  readonly anchoredAttemptId: string | null;
+  readonly currentAttemptId: string | null;
 }
 
 export type FeedbackPhase =
@@ -28,33 +30,52 @@ export interface ReceiptPresentation {
   readonly stageLabel: string;
 }
 
-const IDLE_RUN: RunIdentity = { phase: "idle", runId: null };
-const ACTIVE_UNKNOWN_RUN: RunIdentity = { phase: "active_unknown", runId: null };
+const IDLE_RUN: RunIdentity = { phase: "idle", runId: null, activeAttemptId: null };
+const ACTIVE_UNKNOWN_RUN: RunIdentity = {
+  phase: "active_unknown",
+  runId: null,
+  activeAttemptId: null,
+};
 const MAX_TRACKED_DRAFTS = 128;
 
 export function resolveRunIdentity(
   hasActiveRun: boolean,
   activeRunId: string | null,
   shellActiveRunId?: string | null,
+  activeAttemptId?: string | null,
 ): RunIdentity {
   if (!hasActiveRun) return IDLE_RUN;
   const resolvedId = activeRunId ?? shellActiveRunId ?? null;
-  if (resolvedId !== null) return { phase: "active", runId: resolvedId };
+  if (resolvedId !== null) {
+    return {
+      phase: "active",
+      runId: resolvedId,
+      activeAttemptId: activeRunId !== null ? (activeAttemptId ?? null) : null,
+    };
+  }
   return ACTIVE_UNKNOWN_RUN;
 }
 
 function sameRunIdentity(a: RunIdentity | null, b: RunIdentity | null): boolean {
   if (a === b) return true;
   if (a === null || b === null) return false;
-  return a.phase === b.phase && a.runId === b.runId;
+  return a.phase === b.phase && a.runId === b.runId && a.activeAttemptId === b.activeAttemptId;
 }
 
-/** True when a draft has no anchor yet, or when an unhydrated active run binds to its real ID. */
+/** True when a draft has no anchor yet, or when initial hydration binds a real run or attempt ID. */
 export function shouldBindOrUpgradeAnchor(
   anchor: RunIdentity | null,
   current: RunIdentity,
 ): boolean {
-  return anchor === null || (anchor.phase === "active_unknown" && current.phase === "active");
+  if (anchor === null) return true;
+  if (anchor.phase === "active_unknown" && current.phase === "active") return true;
+  return (
+    anchor.phase === "active" &&
+    current.phase === "active" &&
+    anchor.runId === current.runId &&
+    anchor.activeAttemptId === null &&
+    current.activeAttemptId !== null
+  );
 }
 
 export function evaluateRunChange(
@@ -64,13 +85,38 @@ export function evaluateRunChange(
   if (anchor === null) return null;
   if (anchor.phase === "idle") {
     if (current.phase === "idle") return null;
-    return { kind: "run_started", anchoredRunId: null, currentRunId: current.runId };
+    return {
+      kind: "run_started",
+      anchoredRunId: null,
+      currentRunId: current.runId,
+      anchoredAttemptId: null,
+      currentAttemptId: current.activeAttemptId,
+    };
   }
   if (current.phase === "idle") {
-    return { kind: "run_ended", anchoredRunId: anchor.runId, currentRunId: null };
+    return {
+      kind: "run_ended",
+      anchoredRunId: anchor.runId,
+      currentRunId: null,
+      anchoredAttemptId: anchor.activeAttemptId,
+      currentAttemptId: null,
+    };
   }
-  if (anchor.phase === "active" && current.phase === "active" && anchor.runId !== current.runId) {
-    return { kind: "run_replaced", anchoredRunId: anchor.runId, currentRunId: current.runId };
+  if (
+    anchor.phase === "active" &&
+    current.phase === "active" &&
+    (anchor.runId !== current.runId ||
+      (anchor.activeAttemptId !== null &&
+        current.activeAttemptId !== null &&
+        anchor.activeAttemptId !== current.activeAttemptId))
+  ) {
+    return {
+      kind: "run_replaced",
+      anchoredRunId: anchor.runId,
+      currentRunId: current.runId,
+      anchoredAttemptId: anchor.activeAttemptId,
+      currentAttemptId: current.activeAttemptId,
+    };
   }
   return null;
 }
@@ -107,6 +153,8 @@ export function classifyDeliveryReceipt(receipt: string | null): ReceiptPresenta
   switch (receipt) {
     case "Message accepted. Waiting for delivery details.":
       return { phase: "accepted", stageLabel: "Accepted" };
+    case "Starting as a new turn":
+      return { phase: "accepted", stageLabel: "Starting" };
     case "Steer pending. Waiting for provider.":
       return { phase: "requested", stageLabel: "Waiting" };
     case "Steer requested":
