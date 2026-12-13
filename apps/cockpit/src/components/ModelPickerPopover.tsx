@@ -206,6 +206,101 @@ function getVisibleSelectChoices(
   );
 }
 
+function selectChoices(
+  descriptor: Extract<WireProviderOptionDescriptor, { readonly type: "select" }>,
+  currentValue: unknown,
+) {
+  const visibleChoices = getVisibleSelectChoices(descriptor);
+  const defaultChoiceId =
+    visibleChoices.find((choice) => choice.isDefault)?.id ??
+    visibleChoices.find((choice) => choice.id === descriptor.currentValue)?.id ??
+    visibleChoices[0]?.id;
+  const activeChoice =
+    visibleChoices.find((choice) => choice.id === currentValue) ??
+    visibleChoices.find((choice) => choice.id === defaultChoiceId);
+  return { visibleChoices, defaultChoiceId, activeChoice };
+}
+
+function EffortDial({
+  row,
+  descriptor,
+  options,
+}: {
+  readonly row: PickerModelRow;
+  readonly descriptor: WireProviderOptionDescriptor;
+  readonly options: ReadonlyArray<WireProviderOptionSelection> | undefined;
+}) {
+  const t = useT("composer");
+  if (descriptor.type !== "select") return null;
+  const { visibleChoices, activeChoice } = selectChoices(
+    descriptor,
+    getOptionValue(options, descriptor.id),
+  );
+  if (!activeChoice || visibleChoices.length < 2 || visibleChoices.length > 16) return null;
+  const step = visibleChoices.indexOf(activeChoice) + 1;
+  const pitch = 270 / visibleChoices.length;
+  return (
+    <div className="mp-visual" aria-hidden="true">
+      <div
+        className="mp-dial"
+        style={
+          {
+            "--mp-dial-accent": getProviderAccentColor(row.provider, row.providerIconKey),
+          } as CSSProperties
+        }
+      >
+        <svg viewBox="0 0 352 150" fill="none" stroke="currentColor">
+          <path
+            d="M0 51H43L69 77H105M0 60H42L68 86H110M247 77H283L309 51H352M242 86H284L310 60H352"
+            opacity=".5"
+          />
+          <path
+            d="M16 68h20l27 27h50m126 0h50l27-27h20"
+            stroke="var(--accent-brand)"
+            strokeWidth="1.5"
+          />
+          <circle cx="176" cy="73" r="69" strokeDasharray="1 4" opacity=".5" />
+          <circle cx="176" cy="73" r="64" strokeDasharray="60 12 16 34" opacity=".8" />
+          <circle cx="176" cy="73" r="46" strokeDasharray="1 4" strokeWidth="5" opacity=".75" />
+          <circle cx="176" cy="73" r="37" stroke="var(--mp-dial-accent)" opacity=".5" />
+          <path d="M143 73 159 45H193L209 73 193 101H159Z" fill="var(--surface-rail)" />
+          {visibleChoices.map((choice, index) => (
+            <circle
+              key={choice.id}
+              cx="176"
+              cy="73"
+              r="55"
+              pathLength="360"
+              transform={`rotate(${137 + pitch * index} 176 73)`}
+              strokeDasharray={`${pitch - 4} 360`}
+              strokeWidth={index + 1 === step ? 11 : 6}
+              opacity={index < step ? 1 : 0.19}
+              stroke={
+                index + 1 === step
+                  ? "var(--ink-primary)"
+                  : index < step
+                    ? "var(--syn-cyan)"
+                    : "currentColor"
+              }
+            />
+          ))}
+        </svg>
+        <span className="mp-dial-mark">
+          <ProviderIcon
+            provider={resolveProviderIdentityKey(row.provider.driver, row.provider.instanceId)}
+            providerName={row.provider.displayName}
+            colored
+            size={25}
+          />
+        </span>
+        <span className="mp-dial-value">
+          <b>{localizeOptionLabel(activeChoice.label, t)}</b> {step}/{visibleChoices.length}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 function matchesSearchQuery(row: PickerModelRow, tokens: ReadonlyArray<string>): boolean {
   const canonicalAliases =
     row.providerIconKey === "glm"
@@ -882,7 +977,9 @@ export function ModelPickerPopover({
       row.display.localized ? row.display.original : null,
       showProviderOnRows && !isDuplicateName ? row.providerLabel : null,
       !isDuplicateName && row.model.subProvider ? row.model.subProvider : null,
-      row.model.isDefault ? t("Provider default") : null,
+      row.model.isDefault && !showProviderOnRows && !row.display.localized
+        ? t("Provider default")
+        : null,
     ].filter((part): part is string => Boolean(part));
     const slot = visibleIndex < QUICK_SELECT_SLOTS ? String(visibleIndex + 1) : null;
 
@@ -909,7 +1006,7 @@ export function ModelPickerPopover({
         <button
           type="button"
           tabIndex={-1}
-          title={`${row.model.name} (${row.model.slug})`}
+          title={`${row.model.name} (${row.model.slug})${row.model.isDefault ? " · " + t("Provider default") : ""}`}
           onClick={() => commitModelSelection(row, { close: true })}
           className="mp-row-main"
         >
@@ -995,6 +1092,9 @@ export function ModelPickerPopover({
       )
     : null;
 
+  const effortDescriptor = previewOptionDescriptors.find(
+    (d) => d.type === "select" && d.role === "reasoning",
+  );
   const renderDescriptor = (descriptor: WireProviderOptionDescriptor) => {
     const currentValue = getOptionValue(previewResolvedOptions, descriptor.id);
     const descriptorLabel = localizeOptionLabel(descriptor.label, t);
@@ -1019,21 +1119,12 @@ export function ModelPickerPopover({
       );
     }
 
-    const visibleChoices = getVisibleSelectChoices(descriptor);
-    if (visibleChoices.length === 0) return null;
-    const defaultChoiceId =
-      visibleChoices.find((choice) => choice.isDefault)?.id ??
-      (descriptor.currentValue &&
-      visibleChoices.some((choice) => choice.id === descriptor.currentValue)
-        ? descriptor.currentValue
-        : visibleChoices[0]?.id) ??
-      "";
-    const activeChoiceId =
-      typeof currentValue === "string" &&
-      visibleChoices.some((choice) => choice.id === currentValue)
-        ? currentValue
-        : defaultChoiceId;
-    const activeChoice = visibleChoices.find((choice) => choice.id === activeChoiceId);
+    const { visibleChoices, defaultChoiceId, activeChoice } = selectChoices(
+      descriptor,
+      currentValue,
+    );
+    if (!activeChoice) return null;
+    const activeChoiceId = activeChoice.id;
     const isLadder = descriptor.role === "reasoning";
 
     return (
@@ -1235,7 +1326,9 @@ export function ModelPickerPopover({
             <div className="mp-list-head">
               <span className="mp-list-title">{listTitle}</span>
               <span className="mp-list-count">
-                {t("{count} models", { count: visibleRows.length })}
+                {t(visibleRows.length === 1 ? "{count} model" : "{count} models", {
+                  count: visibleRows.length,
+                })}
               </span>
             </div>
             <div
@@ -1311,6 +1404,16 @@ export function ModelPickerPopover({
                 </>
               )}
             </div>
+            {effectiveHighlightedRow &&
+            effortDescriptor &&
+            visibleRows.length <= 4 &&
+            !providerActionNotice ? (
+              <EffortDial
+                row={effectiveHighlightedRow}
+                descriptor={effortDescriptor}
+                options={previewResolvedOptions}
+              />
+            ) : null}
           </div>
 
           <section

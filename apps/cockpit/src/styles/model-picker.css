@@ -331,6 +331,11 @@
 
 /* Centre: the model list. */
 .mp-list-column {
+  background: linear-gradient(
+    148deg,
+    transparent 48%,
+    color-mix(in oklab, var(--accent-brand) 6%, transparent)
+  );
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -690,6 +695,85 @@
 
 .mp-action:hover {
   border-color: var(--syn-cyan-border);
+}
+
+.mp-list-column:has(.mp-visual) .mp-list {
+  flex: 0 1 auto;
+}
+.mp-visual {
+  flex: 1 1 0;
+  container: picker-dial / size;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.mp-dial {
+  display: none;
+  position: relative;
+  color: var(--syn-cyan);
+  background:
+    radial-gradient(
+      ellipse closest-side,
+      color-mix(in oklab, var(--mp-dial-accent) 14%, transparent),
+      transparent
+    ),
+    radial-gradient(
+        circle,
+        color-mix(in oklab, var(--mp-dial-accent) 13%, transparent) 0.7px,
+        transparent 1px
+      )
+      center / 15px 15px;
+  width: min(100%, 220cqh);
+  aspect-ratio: 352/150;
+}
+@container picker-dial (min-height: 124px) {
+  .mp-dial {
+    display: block;
+  }
+}
+.mp-dial > svg {
+  filter: drop-shadow(
+    0 0 calc(4px * var(--hud-glow-scale, 1)) color-mix(in oklab, var(--syn-cyan) 48%, transparent)
+  );
+}
+.mp-dial-mark,
+.mp-dial-value {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+.mp-dial-mark {
+  top: 48.66%;
+}
+.mp-dial-value {
+  gap: 8px;
+  top: 88%;
+  font: 500 11px/1.2 var(--mp-mono);
+  letter-spacing: 0.06em;
+  padding: 5px 10px;
+  background: var(--surface-code);
+  color: var(--ink-secondary);
+  border-inline: 1px solid var(--mp-edge);
+  white-space: nowrap;
+  max-width: 90%;
+}
+.mp-dial-value b {
+  color: var(--syn-cyan);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-hud="stealth"] .mp-visual,
+[data-chat-focus] .mp-visual {
+  display: none;
+}
+@media (forced-colors: active) {
+  .mp-visual {
+    display: none;
+  }
 }
 
 /* Right deck: every option of the previewed model, laid out so all choices stay in view. */

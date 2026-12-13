@@ -115,6 +115,7 @@ describe("ModelPickerPopover", () => {
       ),
     ).toEqual(["Подразумевано", "План"]);
 
+    expect(container.querySelector(".mp-dial-value")?.textContent).toBe("Истрајно 7/7");
     const search = container.querySelector<HTMLInputElement>(
       'input[aria-label="Претражи моделе"]',
     )!;
@@ -126,6 +127,10 @@ describe("ModelPickerPopover", () => {
         );
         search.dispatchEvent(new Event("input", { bubbles: true }));
       });
+    type("Team Tuned");
+    expect(container.querySelector(".mp-dial-value")?.textContent).toBe("Средње 2/4");
+    type("No model matches");
+    expect(container.querySelector(".mp-dial-value")).toBeNull();
     for (const query of ["астра 6.3", "gpt-6.3-astra", "GPT-6.3 Astra"]) {
       type(query);
       expect(rows().map((row) => row.dataset.modelRow)).toEqual(["codex\u0000gpt-6.3-astra"]);

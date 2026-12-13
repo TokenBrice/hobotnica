@@ -80,6 +80,7 @@ export default {
   "Provider default": "Подразумевани модел провајдера",
   Active: "Активан",
   "Search results": "Резултати претраге",
+  "{count} model": "{count} модел",
   "{count} models": {
     one: "{count} модел",
     few: "{count} модела",
