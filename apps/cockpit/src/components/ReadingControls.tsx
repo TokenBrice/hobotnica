@@ -3,8 +3,9 @@ import { useLayoutEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { findAnchorElement } from "../state/passageAnchor.ts";
 import { useT } from "../i18n/index.ts";
+import { rootSession } from "../state/chatWorkspace.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import type { ThreadChanges } from "../state/threadReading.ts";
+import { checkpoint, type ThreadChanges } from "../state/threadReading.ts";
 import type { UseFollowBottomResult } from "../state/useFollowBottom.ts";
 import { changeDescription, formatClock } from "./threadChanges.ts";
 
@@ -31,7 +32,9 @@ export function ReadingMarker({
           event.currentTarget
             .closest<HTMLElement>('[role="region"]')
             ?.focus({ preventScroll: true });
-          useCockpitStore.getState().setThreadReading(id, { away: undefined });
+          const state = useCockpitStore.getState();
+          const rows = rootSession(state, id).projection?.visibleTurnItems;
+          state.setThreadReading(id, { away: rows ? checkpoint(rows, Date.now()) : undefined });
         }}
       >
         <Check size={15} />
@@ -133,11 +136,14 @@ export function ReadingControls({
 
   if (!showJumpLatest && !passage && !canJumpToChange) return null;
   const replies = changes?.replies ?? 0;
+  const jumpLabel = t("Jump to latest");
   const latestLabel = hasNewActivity
     ? replies && !changes?.partial
       ? t(replies === 1 ? "{count} new reply" : "{count} new replies", { count: replies })
       : t("New activity")
-    : t("Jump to latest");
+    : jumpLabel;
+  const latestAriaLabel =
+    latestLabel === jumpLabel ? jumpLabel : t("{label}: Jump to latest", { label: latestLabel });
   return (
     <div className="reading-controls">
       {missing && passage ? (
@@ -186,7 +192,7 @@ export function ReadingControls({
           <button
             type="button"
             data-jump-latest=""
-            aria-label={t("Jump to latest")}
+            aria-label={latestAriaLabel}
             onClick={() => {
               savePlace();
               jumpToLatest();
