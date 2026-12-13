@@ -66,6 +66,12 @@ import { CommandRow } from "./CommandRow.tsx";
 import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
 import { MessageAttachments } from "./MessageAttachments.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
+import {
+  QuoteIntoContext,
+  useQuoteIntoDraft,
+  type QuoteIntoContextValue,
+} from "./QuoteIntoDraft.tsx";
+import type { QuoteTarget } from "./quoteExcerpt.ts";
 import { groupToolRuns, useToolExpansion } from "./toolRowGrouping.ts";
 
 const DelegationWaveCard = retryableLazy(() =>
@@ -92,6 +98,9 @@ export interface TimelineProps {
   readonly hideRunControlBar?: boolean | undefined;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
+  /** Drafts of other open threads that assistant prose may be quoted into; the parent scopes them. */
+  readonly quoteTargets?: ReadonlyArray<QuoteTarget> | undefined;
+  readonly onQuoteTarget?: ((threadId: string) => void) | undefined;
 }
 
 function formatWallTime(iso: string | null | undefined): string | undefined {
@@ -483,6 +492,12 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
   const { copied, copy } = useCopyFeedback();
+  const proseRef = useRef<HTMLDivElement | null>(null);
+  const quote = useQuoteIntoDraft({
+    markdown: item.text,
+    proseRef,
+    disabled: isNarration || Boolean(item.streaming),
+  });
 
   const relativeAge = formatRelativeAge(item.updatedAt);
 
@@ -494,18 +509,20 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
       className="group hud-turn-assistant"
       style={{ "--hud-turn-tint": providerColorVar } as CSSProperties}
     >
-      <MarkdownContent
-        markdown={item.text}
-        threadId={threadId}
-        messageId={item.messageId}
-        allowLocalMedia
-        projectRoot={projectRoot}
-        compact={false}
-        streaming={Boolean(item.streaming)}
-        caretColorVar={providerColorVar}
-        className={isNarration ? "[--prose-ink:var(--ink-secondary)]" : undefined}
-        onOpenImage={onOpenImage}
-      />
+      <div ref={proseRef} className="contents">
+        <MarkdownContent
+          markdown={item.text}
+          threadId={threadId}
+          messageId={item.messageId}
+          allowLocalMedia
+          projectRoot={projectRoot}
+          compact={false}
+          streaming={Boolean(item.streaming)}
+          caretColorVar={providerColorVar}
+          className={isNarration ? "[--prose-ink:var(--ink-secondary)]" : undefined}
+          onOpenImage={onOpenImage}
+        />
+      </div>
 
       {item.attachments && item.attachments.length > 0 ? (
         <MessageAttachments
@@ -541,9 +558,11 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
             )}
             {copied ? "Copied" : "Copy"}
           </button>
+          {quote.trigger}
           {relativeAge ? <RelativeAgeBadge iso={item.updatedAt} relativeAge={relativeAge} /> : null}
         </div>
       ) : null}
+      {quote.panel}
     </div>
   );
 });
@@ -1098,6 +1117,8 @@ export const Timeline = memo(function Timeline({
   hideRunControlBar = false,
   onOpenImage,
   onForwardedShortcut,
+  quoteTargets,
+  onQuoteTarget,
 }: TimelineProps) {
   const scrollRestore = useCockpitStore((state) => state.attentionScrollRestores.timeline);
   const projection = useCockpitStore((state) => state.activeThread.projection);
@@ -1112,7 +1133,7 @@ export const Timeline = memo(function Timeline({
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const showRawDelegationTools = useCockpitStore((state) => state.uiPrefs.showRawDelegationTools);
   const synapseNarrativeFocus = useCockpitStore((state) => state.synapseNarrativeFocus);
-  const narrativeFocus = fleetVisible && synapseNarrativeFocus && !showRawDelegationTools;
+  const narrativeFocus = synapseNarrativeFocus && !showRawDelegationTools;
   const projectRoot = useCockpitStore((state) => {
     const proj = state.activeThread.projection;
     if (!proj) return null;
@@ -1492,6 +1513,13 @@ export const Timeline = memo(function Timeline({
   };
 
   const effectiveRightColumnVisible = rightColumnVisible ?? fleetVisible;
+  const quoteContext = useMemo<QuoteIntoContextValue | null>(
+    () =>
+      quoteTargets !== undefined && quoteTargets.length > 0 && onQuoteTarget !== undefined
+        ? { sourceThreadId: threadId, targets: quoteTargets, onQuoteTarget }
+        : null,
+    [onQuoteTarget, quoteTargets, threadId],
+  );
 
   const renderEntry = useCallback(
     (entry: TimelineDisplayEntry, spacingClass: string) => {
@@ -1644,106 +1672,112 @@ export const Timeline = memo(function Timeline({
   }, [displayEntries, hiddenCount]);
 
   return (
-    <div className="relative flex min-h-[min(160px,28vh)] flex-1 flex-col">
-      {shouldMountRunControlBar ? (
-        <PanelErrorBoundary panelName="Run controls" inline={true}>
-          <Suspense fallback={null}>
-            <RunControlBar threadId={threadId} fleetAgents={fleetAgents} fleetWaves={fleetWaves} />
-          </Suspense>
-        </PanelErrorBoundary>
-      ) : null}
-
-      <div
-        ref={scrollerRef}
-        onScroll={handleScroll}
-        onKeyDown={handleKeyDown}
-        tabIndex={0}
-        role="region"
-        aria-label="Thread history"
-        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-gutter-both px-4 pt-4 pb-10"
-      >
-        <div ref={contentRef} className="mx-auto w-full max-w-[var(--stream-measure)]">
-          {hasMoreHistory && hiddenCount === 0 ? (
-            <div className="flex justify-center pb-3">
-              <button
-                type="button"
-                disabled={loadingOlderHistory}
-                onClick={handleLoadOlder}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-              >
-                <History className="h-3.5 w-3.5" />
-                {loadingOlderHistory ? "Loading earlier history..." : "Load earlier history"}
-              </button>
-            </div>
-          ) : null}
-
-          {hiddenCount > 0 ? (
-            <div className="flex justify-center pb-3">
-              <button
-                type="button"
-                onClick={handleShowEarlier}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              >
-                <History className="h-3.5 w-3.5" />
-                Show earlier {hiddenCount} {hiddenCount === 1 ? "item" : "items"}
-              </button>
-            </div>
-          ) : null}
-
-          {projection === null && activeThreadError ? (
-            <div
-              role="alert"
-              className="rounded-[var(--radius-card)] border border-[var(--status-failed)]/30 border-l-2 border-l-[var(--status-failed)] bg-[var(--status-failed-surface)]/40 px-3 py-2 text-xs break-words text-[var(--status-failed)]"
-            >
-              {activeThreadError}
-            </div>
-          ) : projection === null ? (
-            <p role="status" className="py-6 text-center text-xs text-[var(--ink-muted)]">
-              Synchronizing thread stream...
-            </p>
-          ) : visibleRows.length === 0 ? (
-            <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
-              No messages on this thread yet. Send a prompt below to start.
-            </p>
-          ) : (
-            batches.map(({ key, entries, firstSpacing }) => (
-              <TimelineRowBatch
-                key={key}
-                entries={entries}
-                liveTail={
-                  layoutRows !== visibleRows && entries === batches.at(-1)?.entries
-                    ? lastRow
-                    : undefined
-                }
-                firstSpacing={firstSpacing}
-                renderEntry={renderEntry}
+    <QuoteIntoContext.Provider value={quoteContext}>
+      <div className="relative flex min-h-[min(160px,28vh)] flex-1 flex-col">
+        {shouldMountRunControlBar ? (
+          <PanelErrorBoundary panelName="Run controls" inline={true}>
+            <Suspense fallback={null}>
+              <RunControlBar
+                threadId={threadId}
+                fleetAgents={fleetAgents}
+                fleetWaves={fleetWaves}
               />
-            ))
-          )}
-        </div>
-      </div>
+            </Suspense>
+          </PanelErrorBoundary>
+        ) : null}
 
-      {showJumpLatest ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
-          <button
-            type="button"
-            onClick={jumpToLatest}
-            aria-label="Jump to latest"
-            className="pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-popover)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] shadow-[var(--shadow-popover)] hover:bg-[var(--surface-elevated)]"
-          >
-            {hasNewActivity ? (
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ backgroundColor: providerColorVar }}
-              />
+        <div
+          ref={scrollerRef}
+          onScroll={handleScroll}
+          onKeyDown={handleKeyDown}
+          tabIndex={0}
+          role="region"
+          aria-label="Thread history"
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-gutter-both px-4 pt-4 pb-10"
+        >
+          <div ref={contentRef} className="mx-auto w-full max-w-[var(--stream-measure)]">
+            {hasMoreHistory && hiddenCount === 0 ? (
+              <div className="flex justify-center pb-3">
+                <button
+                  type="button"
+                  disabled={loadingOlderHistory}
+                  onClick={handleLoadOlder}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  {loadingOlderHistory ? "Loading earlier history..." : "Load earlier history"}
+                </button>
+              </div>
+            ) : null}
+
+            {hiddenCount > 0 ? (
+              <div className="flex justify-center pb-3">
+                <button
+                  type="button"
+                  onClick={handleShowEarlier}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  Show earlier {hiddenCount} {hiddenCount === 1 ? "item" : "items"}
+                </button>
+              </div>
+            ) : null}
+
+            {projection === null && activeThreadError ? (
+              <div
+                role="alert"
+                className="rounded-[var(--radius-card)] border border-[var(--status-failed)]/30 border-l-2 border-l-[var(--status-failed)] bg-[var(--status-failed-surface)]/40 px-3 py-2 text-xs break-words text-[var(--status-failed)]"
+              >
+                {activeThreadError}
+              </div>
+            ) : projection === null ? (
+              <p role="status" className="py-6 text-center text-xs text-[var(--ink-muted)]">
+                Synchronizing thread stream...
+              </p>
+            ) : visibleRows.length === 0 ? (
+              <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
+                No messages on this thread yet. Send a prompt below to start.
+              </p>
             ) : (
-              <ArrowDown className="h-3.5 w-3.5" />
+              batches.map(({ key, entries, firstSpacing }) => (
+                <TimelineRowBatch
+                  key={key}
+                  entries={entries}
+                  liveTail={
+                    layoutRows !== visibleRows && entries === batches.at(-1)?.entries
+                      ? lastRow
+                      : undefined
+                  }
+                  firstSpacing={firstSpacing}
+                  renderEntry={renderEntry}
+                />
+              ))
             )}
-            {hasNewActivity ? "New activity" : "Jump to latest"}
-          </button>
+          </div>
         </div>
-      ) : null}
-    </div>
+
+        {showJumpLatest ? (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+            <button
+              type="button"
+              onClick={jumpToLatest}
+              aria-label="Jump to latest"
+              className="pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-popover)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] shadow-[var(--shadow-popover)] hover:bg-[var(--surface-elevated)]"
+            >
+              {hasNewActivity ? (
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: providerColorVar }}
+                />
+              ) : (
+                <ArrowDown className="h-3.5 w-3.5" />
+              )}
+              {hasNewActivity ? "New activity" : "Jump to latest"}
+            </button>
+          </div>
+        ) : null}
+      </div>
+    </QuoteIntoContext.Provider>
   );
 });

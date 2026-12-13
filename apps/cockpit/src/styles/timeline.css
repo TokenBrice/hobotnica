@@ -9,3 +9,222 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 140px;
 }
+
+/* Quote into…: inline picker under an assistant reply; appends to another open draft only. */
+.quote-into {
+  --quote-c: var(--syn-cyan, var(--accent-brand));
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline-strong);
+  border-left: 2px solid var(--quote-c);
+  border-radius: var(--radius-control);
+  background: var(--surface-panel);
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.quote-into-head,
+.quote-into-actions,
+.quote-into-receipt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quote-into-head {
+  justify-content: space-between;
+}
+
+.quote-into-legend {
+  padding: 0;
+  margin-bottom: 6px;
+  color: var(--ink-muted);
+  font: 11px var(--font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.quote-into-head .quote-into-legend {
+  margin: 0;
+  color: var(--quote-c);
+}
+
+.quote-into-group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.quote-into-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quote-into-targets {
+  display: grid;
+  gap: 4px;
+}
+
+.quote-into-chip,
+.quote-into-target {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.quote-into-chip {
+  font: 11px var(--font-mono);
+}
+
+.quote-into-chip:hover,
+.quote-into-target:hover {
+  background: var(--surface-hover);
+}
+
+.quote-into-chip[data-checked="true"],
+.quote-into-target[data-checked="true"] {
+  border-color: var(--quote-c);
+  color: var(--ink-primary);
+}
+
+.quote-into-chip input,
+.quote-into-target input {
+  accent-color: var(--quote-c);
+  margin: 0;
+}
+
+.quote-into-chip:focus-within,
+.quote-into-target:focus-within {
+  outline: 1px solid var(--quote-c);
+  outline-offset: 1px;
+}
+
+.quote-into-target-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quote-into-where {
+  display: inline-flex;
+  min-width: 0;
+  gap: 6px;
+  color: var(--ink-muted);
+  font: 11px var(--font-mono);
+  white-space: nowrap;
+}
+
+.quote-into-target .quote-into-where {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quote-into-branch {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quote-into-flag {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--status-needs-you);
+  color: var(--status-needs-you);
+  font: 10px var(--font-mono);
+  text-transform: uppercase;
+}
+
+.quote-into-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--ink-muted);
+}
+
+.quote-into-preview {
+  max-height: 168px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: var(--radius-control);
+  background: var(--surface-canvas);
+  color: var(--ink-secondary);
+  font: 11.5px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.quote-into-note {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.quote-into-actions .quote-into-note {
+  margin-right: auto;
+}
+
+.quote-into-error {
+  margin: 0;
+  color: var(--status-failed);
+}
+
+.quote-into-button,
+.quote-into-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-control);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.quote-into-icon {
+  padding: 3px;
+  border-color: transparent;
+}
+
+.quote-into-button:hover,
+.quote-into-icon:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+.quote-into-button[data-primary="true"] {
+  border-color: var(--quote-c);
+  color: var(--quote-c);
+}
+
+.quote-into-button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.quote-into-receipt {
+  justify-content: flex-end;
+  margin: 6px 0 0;
+  color: var(--ink-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.quote-into-receipt strong {
+  color: var(--ink-primary);
+  font-weight: 500;
+}

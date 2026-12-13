@@ -745,6 +745,9 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
       await Promise.resolve();
     });
     act(() => useCockpitStore.getState().setSynapseNarrativeFocus(true));
+    // Narrative focus no longer depends on the fleet rail; only raw tool rows turn it off.
+    expect(container.querySelectorAll("[data-work-log-group]")).toHaveLength(1);
+    act(() => useCockpitStore.getState().setShowRawDelegationTools(true));
     expect(container.querySelectorAll("[data-work-log-group]")).toHaveLength(0);
   });
 

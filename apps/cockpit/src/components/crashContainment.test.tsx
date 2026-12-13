@@ -402,6 +402,8 @@ describe("cockpit crash containment", () => {
         ],
       });
 
+      // Narrative focus would fold the lone row into a tool group; this case covers the Message boundary.
+      useCockpitStore.setState({ synapseNarrativeFocus: false });
       await act(async () => root.render(<Timeline threadId="history" onOpenImage={vi.fn()} />));
       const expandGroup = () => {
         const button = container.querySelector<HTMLButtonElement>("[data-work-log-group] button")!;

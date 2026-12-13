@@ -1459,6 +1459,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     ];
 
     useCockpitStore.setState({
+      synapseNarrativeFocus: false,
       activeThreadId: threadId,
       activeThread: {
         ...createInitialActiveThreadState(),
@@ -1975,6 +1976,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     };
 
     useCockpitStore.setState({
+      synapseNarrativeFocus: false,
       activeThreadId: threadId,
       activeThread: {
         ...createInitialActiveThreadState(),
