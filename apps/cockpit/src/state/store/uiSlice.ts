@@ -254,15 +254,24 @@ export function createUiSlice(ctx: StoreContext) {
             : state.activeLens,
       })),
 
-    openCompareWithKeys: (threadId, keys) =>
+    // Explicit seats stay exact (Council lists stale ones as missing); keys that all miss a known
+    // fleet belong to another owner and are refused rather than compared against the wrong root.
+    openCompareWithKeys: (threadId, keys) => {
+      const exactKeys = Array.from(new Set(keys));
+      if (exactKeys.length === 0) return;
+      const fleetKeys = new Set(selectThreadFleet(get(), threadId).map((agent) => agent.key));
+      if (fleetKeys.size > 0 && !exactKeys.some((key) => fleetKeys.has(key))) return;
+      if (get().activeThreadId !== threadId) {
+        get().selectThread(threadId);
+        // A workspace replacement prompt leaves the old root active; never compare against it.
+        if (get().activeThreadId !== threadId) return;
+      }
       set((state) => ({
-        compareSeatKeysByThreadId: {
-          ...state.compareSeatKeysByThreadId,
-          [threadId]: Array.from(new Set(keys)),
-        },
+        compareSeatKeysByThreadId: { ...state.compareSeatKeysByThreadId, [threadId]: exactKeys },
         compareOpen: true,
         activeLens: "council",
-      })),
+      }));
+    },
 
     setActiveLens: (lens) =>
       set((state) => ({

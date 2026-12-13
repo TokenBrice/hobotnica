@@ -154,6 +154,64 @@ describe("CommandPalette thread actions and combobox semantics", () => {
     expect(mocks.onOpenModelPicker).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves a fork in Threads when the user moved off its source before it landed", async () => {
+    const mocks = renderPalette(makeThreadShell("thread-1"));
+    let landFork: (value: { sequence: number }) => void = () => undefined;
+    mocks.dispatchCommand.mockReturnValueOnce(
+      new Promise<{ sequence: number }>((resolve) => {
+        landFork = resolve;
+      }),
+    );
+    act(() => {
+      findOption(container, "Fork thread")!.click();
+    });
+    useCockpitStore.setState({ activeThreadId: "thread-2" });
+    await act(async () => {
+      landFork({ sequence: 2 });
+      await Promise.resolve();
+    });
+    expect(mocks.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: "thread.fork", sourceThreadId: "thread-1" }),
+    );
+    expect(mocks.selectThread).not.toHaveBeenCalled();
+  });
+
+  it("gates and opens Council Compare with the shared resolver: selected wave over mismatched pins", () => {
+    const seat = (key: string, waveId: string, owningThreadId = "thread-1") =>
+      makeTelemetryEntry({ key, subagentId: key, owningThreadId, waveId });
+    renderPalette(makeThreadShell("thread-1"));
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: { "w0-a": seat("w0-a", "run-1:wave-0") },
+        pinnedCompareKeysByThreadId: { "thread-1": ["other-a", "w0-a"] },
+      });
+    });
+    expect(findOption(container, "Toggle Council Compare")!.getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+
+    act(() => {
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          "w0-a": seat("w0-a", "run-1:wave-0"),
+          "w0-b": seat("w0-b", "run-1:wave-0"),
+          "w1-a": seat("w1-a", "run-1:wave-1"),
+          "w1-b": seat("w1-b", "run-1:wave-1"),
+          "other-a": seat("other-a", "run-9:wave-0", "thread-9"),
+        },
+        pinnedCompareKeysByThreadId: { "thread-1": ["other-a", "w1-a", "w1-b"] },
+        selectedWaveIdByThreadId: { "thread-1": "run-1:wave-0" },
+      });
+    });
+    const compare = findOption(container, "Toggle Council Compare")!;
+    expect(compare.getAttribute("aria-disabled")).not.toBe("true");
+    act(() => compare.click());
+    const state = useCockpitStore.getState();
+    expect(state.compareOpen).toBe(true);
+    expect(state.compareSeatKeysByThreadId["thread-1"]).toEqual(["w0-a", "w0-b"]);
+    expect(state.pinnedCompareKeysByThreadId["thread-1"]).toEqual(["other-a", "w1-a", "w1-b"]);
+  });
+
   it("offers Switch model from a new-thread draft with no active thread", () => {
     const mocks = renderPalette(null);
     const draftGroup = container.querySelector('[role="group"][aria-label="Draft"]');

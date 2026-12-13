@@ -67,9 +67,9 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { useThreadSearch } from "./useThreadSearch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { resolveCouncilSeatKeys } from "../state/store/uiSlice.ts";
 import {
   groupFleetAgentsByWave,
-  resolveCompareCandidateKeys,
   selectFleetAgentsForThread,
   type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
@@ -113,7 +113,6 @@ const FILE_RESULT_LIMIT = 60;
 const RECENT_SEAT_WINDOW_MS = 30 * 60_000;
 const SEAT_CLOCK_TICK_MS = 15_000;
 const EMPTY_SUBAGENTS: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
-const EMPTY_PINNED_KEYS: ReadonlyArray<string> = [];
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const EMPTY_TAPE: NeuralTape = [];
 const ICON_CLASS = "h-3.5 w-3.5 text-[var(--ink-secondary)]";
@@ -659,10 +658,9 @@ export function CommandPalette({
       ? (state.threadSubagentsByThreadId[state.activeThreadId]?.entries ?? EMPTY_SUBAGENTS)
       : EMPTY_SUBAGENTS,
   );
-  const pinnedCompareKeys = useCockpitStore((state) =>
-    state.activeThreadId
-      ? (state.pinnedCompareKeysByThreadId[state.activeThreadId] ?? EMPTY_PINNED_KEYS)
-      : EMPTY_PINNED_KEYS,
+  // Same resolver as Alt+C and the stream header: selected multi-seat wave, then pins or latest wave.
+  const compareCandidateCount = useCockpitStore((state) =>
+    state.activeThreadId ? resolveCouncilSeatKeys(state, state.activeThreadId).length : 0,
   );
   const dismissedPlanKey = useCockpitStore((state) =>
     state.activeThreadId
@@ -735,23 +733,6 @@ export function CommandPalette({
       hasActiveThread && selectVisibleStickyTodoPlan(activeProjection, dismissedPlanKey) !== null,
     [activeProjection, dismissedPlanKey, hasActiveThread],
   );
-  const compareCandidateCount = useMemo(() => {
-    if (!activeThreadId) return 0;
-    const agents = selectFleetAgentsForThread({
-      threadId: activeThreadId,
-      telemetryByKey: subagentTelemetryByKey,
-      summaries: threadSubagents,
-      projection: activeProjection,
-    });
-    return resolveCompareCandidateKeys(agents, pinnedCompareKeys).length;
-  }, [
-    activeProjection,
-    activeThreadId,
-    pinnedCompareKeys,
-    subagentTelemetryByKey,
-    threadSubagents,
-  ]);
-
   const quickActions = useMemo<ReadonlyArray<QuickActionEntry>>(() => {
     const close = () => setCommandPaletteOpen(false);
     const canCompare = compareOpen || (hasActiveThread && compareCandidateCount >= 2);
@@ -952,17 +933,8 @@ export function CommandPalette({
           if (state.activeThreadId) {
             if (state.compareOpen) {
               setCompareOpen(false);
-            } else {
-              const agents = selectFleetAgentsForThread({
-                threadId: state.activeThreadId,
-                telemetryByKey: subagentTelemetryByKey,
-                summaries: threadSubagents,
-                projection: activeProjection,
-              });
-              const pinnedKeys = state.pinnedCompareKeysByThreadId[state.activeThreadId] ?? [];
-              if (resolveCompareCandidateKeys(agents, pinnedKeys).length >= 2) {
-                setCompareOpen(true);
-              }
+            } else if (resolveCouncilSeatKeys(state, state.activeThreadId).length >= 2) {
+              setCompareOpen(true);
             }
           }
           close();
@@ -1200,7 +1172,12 @@ export function CommandPalette({
             targetThreadId,
             sourcePoint: { type: "latest_stable" },
           })
-            .then(() => selectThread(targetThreadId))
+            .then(() => {
+              // Only follow the fork while its source is still current; otherwise it waits in Threads.
+              if (useCockpitStore.getState().activeThreadId === threadId) {
+                selectThread(targetThreadId);
+              }
+            })
             .catch(() => undefined);
         },
       },
