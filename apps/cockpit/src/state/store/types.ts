@@ -64,6 +64,7 @@ import type {
 import type { NeuralTapeBySeatKey } from "../neuralTape.ts";
 import type { ServerConfigState } from "../serverConfigReducer.ts";
 import type { ShellState } from "../shellReducer.ts";
+import type { ChatWorkspace, PaneId, PaneCount } from "../chatWorkspace.ts";
 import type { ActiveThreadState } from "../threadSync.ts";
 import type { HalfTileMode } from "../workspaceLayout.ts";
 
@@ -118,6 +119,7 @@ export type FocusNeedsYouInput = Pick<FocusNeedsYouTarget, "sourceAction"> &
 export type InspectorTab = "all" | "tools" | "final";
 
 export interface AttentionReturnPoint {
+  readonly workspace?: ChatWorkspace;
   readonly threadId: string | null;
   readonly draftKey: string;
   readonly scroll: ThreadScrollPosition | null;
@@ -263,7 +265,15 @@ export interface CockpitStoreState {
   readonly globalNeedsYouCount: number;
   readonly activeThreadId: string | null;
   readonly activeThread: ActiveThreadState;
-  /** Live tails keyed by `commandOutputKey(sourceThreadId, itemId)`. */
+  readonly rootThreadsById: Readonly<Record<string, ActiveThreadState>>;
+  readonly workspace: ChatWorkspace;
+  readonly openThreadBeside: (threadId: PaneId) => void;
+  readonly closePane: (threadId: PaneId) => void;
+  readonly replacePane: (target: PaneId) => void;
+  readonly dismissReplacement: () => void;
+  readonly setPaneCount: (count: PaneCount) => void;
+  readonly toggleFocus: () => void;
+  /** Live tails keyed by commandOutputKey(sourceThreadId, itemId). */
   readonly commandOutputsByItemId: Readonly<Record<string, CommandOutputTail>>;
   readonly worktreeSetupByThreadId: Readonly<Record<string, WireWorktreeSetupSnapshot | null>>;
   readonly subagentTelemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>;
@@ -360,8 +370,12 @@ export interface CockpitStoreState {
   readonly getQuotaPools: () => Promise<UnaryRpcResponse<"orchestration.getQuotaPools">>;
   readonly signInWithToken: (token: string) => Promise<void>;
   readonly selectThread: (threadId: string | null, options?: SelectThreadOptions) => void;
-  readonly loadOlderHistory: (signal?: AbortSignal) => Promise<void>;
-  readonly expandDeferredWork: (anchorCursor: string, anchorItemId?: string) => Promise<void>;
+  readonly loadOlderHistory: (signal?: AbortSignal, threadId?: string) => Promise<void>;
+  readonly expandDeferredWork: (
+    anchorCursor: string,
+    anchorItemId?: string,
+    threadId?: string,
+  ) => Promise<void>;
   readonly loadOlderSettledThreads: (
     projectIds?: ReadonlyArray<string>,
     limit?: number,

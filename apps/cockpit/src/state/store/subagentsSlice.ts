@@ -155,6 +155,7 @@ export function createSubagentsSlice(
             (id) =>
               id !== threadId &&
               id !== state.activeThreadId &&
+              !state.workspace.order.includes(id) &&
               id !== state.inspectedChild.target?.owningThreadId &&
               id !== state.inspectedChild.target?.childThreadId,
           );

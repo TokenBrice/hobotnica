@@ -1,3 +1,4 @@
+import { rootSession } from "./chatWorkspace.ts";
 import { create } from "zustand";
 import { useCockpitStore } from "./cockpitStore.ts";
 import type {
@@ -99,7 +100,10 @@ function projectionRequestStatus(
   threadId: string,
   requestId: string,
 ): "pending" | "closed" | "unloaded" {
-  const projections = [state.activeThread.projection, state.inspectedChild.activeThread.projection];
+  const projections = [
+    rootSession(state, threadId).projection,
+    state.inspectedChild.activeThread.projection,
+  ];
   let matched = false;
   for (const projection of projections) {
     if (projection === null || projection.thread.id !== threadId) continue;
@@ -171,7 +175,12 @@ useCockpitStore.subscribe((state, previous) => {
     [state.activeThread.projection, previous.activeThread.projection],
     [state.inspectedChild.activeThread.projection, previous.inspectedChild.activeThread.projection],
   ] as const;
-  if (!shellChanged && projections.every(([next, prior]) => next === prior)) return;
+  if (
+    !shellChanged &&
+    state.rootThreadsById === previous.rootThreadsById &&
+    projections.every(([next, prior]) => next === prior)
+  )
+    return;
 
   for (const key of Object.keys(questionDrafts.getState())) {
     const [threadId, requestId]: [string, string] = JSON.parse(key);

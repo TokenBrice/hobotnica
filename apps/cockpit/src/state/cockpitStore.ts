@@ -42,6 +42,16 @@ import {
   writePersistedBoardSelections,
   writePersistedNavigation,
 } from "./localPersistence.ts";
+import {
+  choosePane,
+  persistChatWorkspace,
+  readChatWorkspace,
+  removePane,
+  rootSession,
+  soloWorkspace,
+  type ChatWorkspace,
+  type PaneId,
+} from "./chatWorkspace.ts";
 import { ManagedRpcStream } from "./managedRpcStream.ts";
 import { createInitialServerConfigState } from "./serverConfigReducer.ts";
 import {
@@ -76,7 +86,10 @@ import {
 } from "./store/storeHelpers.ts";
 import { createSubagentsSlice, resolveFocusTarget } from "./store/subagentsSlice.ts";
 import { createThreadOutputsSlice } from "./store/threadOutputsSlice.ts";
-import { createThreadStreamController } from "./store/threadStreamController.ts";
+import {
+  createThreadStreamController,
+  type ThreadStreamController,
+} from "./store/threadStreamController.ts";
 import type {
   CockpitStoreDependencies,
   CockpitStoreState,
@@ -117,6 +130,8 @@ function createSessionResetState() {
     providers: [],
     modelRefreshErrors: {},
     settings: null,
+    rootThreadsById: {},
+    workspace: soloWorkspace(null),
     commandOutputsByItemId: {},
     worktreeSetupByThreadId: {},
     subagentTelemetryByKey: {},
@@ -190,7 +205,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
   );
   let shellResyncInFlight: symbol | null = null;
   let knownProjectIdentitiesSequence: number | null = null;
-  let unavailableThreadId: string | null = null;
+  let rootGeneration = 0;
   let initializeInFlight: Promise<WireLocalAuthSessionState> | null = null;
   let inspectedChildGenerationCounter = 0;
   let pendingFocus: { readonly threadId: string; readonly subagentId: string } | null = null;
@@ -223,6 +238,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       fleetOpenByThreadId: CockpitStoreState["fleetOpenByThreadId"],
       threadIds: ReadonlyArray<string>,
     ) =>
+      get().workspace.order.length > 1 ||
+      get().workspace.focus ||
       getViewportWidth() < SYNAPSE_STAGE_WITH_NAV_MIN_PX
         ? fleetOpenByThreadId
         : applyAutoOpenFleet(fleetOpenByThreadId, threadIds);
@@ -237,7 +254,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const next = typeof update === "function" ? update(state) : update;
         if (
           next.fleetOpenByThreadId === undefined ||
-          getViewportWidth() >= SYNAPSE_STAGE_WITH_NAV_MIN_PX
+          (state.workspace.order.length === 1 &&
+            !state.workspace.focus &&
+            getViewportWidth() >= SYNAPSE_STAGE_WITH_NAV_MIN_PX)
         ) {
           return next;
         }
@@ -264,7 +283,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       subscribeWorktreeSetup: (threadId) => outputs.subscribeWorktreeSetup(threadId),
     });
     const attention = createAttentionSlice(ctx, {
-      selectThread: (threadId) => selectThreadInternal(threadId),
+      selectThread: (threadId, workspace) =>
+        selectThreadInternal(threadId, undefined, { workspace }),
       inspect: (target, clearPending) => inspectSubagentInternal(target, clearPending),
       clearPendingFocus: () => {
         pendingFocus = null;
@@ -300,55 +320,74 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
     });
 
-    const activeThreadStream = createThreadStreamController(ctx, {
-      read: (state) => state.activeThread,
-      write: (_state, activeThread) => ({ activeThread }),
-      owns: (state, threadId) => state.activeThread.threadId === threadId,
-      reset: selectActiveThreadState,
-      regenerate: (applied) => applied.snapshotGeneration,
-      shouldResume: (state, threadId) =>
-        state.activeThreadId === threadId && unavailableThreadId !== threadId,
-      onFrames: (state, activeThread, threadId, frames) => {
-        const pendingCompareKeys =
-          !state.compareOpen &&
-          state.activeThread.projection === null &&
-          activeThread.projection !== null
-            ? state.compareSeatKeysByThreadId[threadId]
-            : undefined;
-        const compareKeys = pendingCompareKeys?.filter((key) =>
-          selectThreadFleet({ ...state, activeThread }, threadId).some(
-            (agent) => agent.key === key,
-          ),
-        );
-        return {
-          fleetOpenByThreadId:
-            activeThread.projection !== null && activeThread.projection.subagents.length > 0
-              ? autoOpenFleet(state.fleetOpenByThreadId, [threadId])
-              : state.fleetOpenByThreadId,
-          lastError: frames.some(
-            (frame) => frame.kind === "snapshot" || frame.kind === "synchronized",
-          )
-            ? null
-            : state.lastError,
-          ...(compareKeys === undefined
-            ? {}
-            : {
-                compareOpen: compareKeys.length >= 2,
-                compareSeatKeysByThreadId:
-                  compareKeys.length >= 2 ? { [threadId]: compareKeys } : {},
-                ...(compareKeys.length >= 2 ? { activeLens: "council" as const } : {}),
-              }),
-        };
-      },
-      afterFrames: () => reconcilePendingFocus(),
-      onStreamError: (threadId, error, unavailable) => {
-        if (!unavailable) return { lastError: error.message };
-        unavailableThreadId = threadId;
-        writePersistedNavigation({ activeThreadId: null }, storage);
-        return {};
-      },
+    const rootStreams = new Map<string, ThreadStreamController>();
+    const allocateRootGeneration = (generation: number) =>
+      (rootGeneration = Math.max(rootGeneration + 1, generation));
+    const newRoot = (id: PaneId): ActiveThreadState => ({
+      ...selectActiveThreadState(createInitialActiveThreadState(), id),
+      snapshotGeneration: allocateRootGeneration(1),
     });
+    function streamFor(id: string) {
+      const existing = rootStreams.get(id);
+      if (existing) return existing;
+      const stream = createThreadStreamController(ctx, {
+        read: (state) => rootSession(state, id),
+        write: (state, thread) =>
+          state.activeThreadId === id
+            ? { activeThread: thread }
+            : { rootThreadsById: { ...state.rootThreadsById, [id]: thread } },
+        owns: (state, threadId) => rootSession(state, id).threadId === threadId,
+        reset: () => newRoot(id),
+        regenerate: (applied) => allocateRootGeneration(applied.snapshotGeneration),
+        shouldResume: (state, threadId) =>
+          rootSession(state, id).threadId === threadId && !rootSession(state, id).unavailable,
+        onFrames: (state, activeThread, threadId, frames) => {
+          if (state.activeThreadId !== id) return {};
+          const pendingCompareKeys =
+            !state.compareOpen &&
+            state.activeThread.projection === null &&
+            activeThread.projection !== null
+              ? state.compareSeatKeysByThreadId[threadId]
+              : undefined;
+          const compareKeys = pendingCompareKeys?.filter((key) =>
+            selectThreadFleet({ ...state, activeThread }, threadId).some(
+              (agent) => agent.key === key,
+            ),
+          );
+          return {
+            fleetOpenByThreadId:
+              activeThread.projection !== null && activeThread.projection.subagents.length > 0
+                ? autoOpenFleet(state.fleetOpenByThreadId, [threadId])
+                : state.fleetOpenByThreadId,
+            lastError: frames.some(
+              (frame) => frame.kind === "snapshot" || frame.kind === "synchronized",
+            )
+              ? null
+              : state.lastError,
+            ...(compareKeys === undefined
+              ? {}
+              : {
+                  compareOpen: compareKeys.length >= 2,
+                  compareSeatKeysByThreadId:
+                    compareKeys.length >= 2 ? { [threadId]: compareKeys } : {},
+                  ...(compareKeys.length >= 2 ? { activeLens: "council" as const } : {}),
+                }),
+          };
+        },
+        afterFrames: () => {
+          if (get().activeThreadId === id) reconcilePendingFocus();
+        },
+        onStreamError: (threadId, error, unavailable) => {
+          if (get().activeThreadId !== threadId) return {};
+          if (!unavailable) return { lastError: error.message };
+          writePersistedNavigation({ activeThreadId: null }, storage);
+          return {};
+        },
+      });
 
+      rootStreams.set(id, stream);
+      return stream;
+    }
     const inspectedThreadStream = createThreadStreamController(ctx, {
       read: (state) => state.inspectedChild.activeThread,
       write: (state, activeThread) => ({
@@ -374,7 +413,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     function disposeCoreStreams() {
       serverSettings.serverConfigStream.dispose();
       shellStream.dispose();
-      activeThreadStream.stream.dispose();
+      for (const stream of rootStreams.values()) stream.stream.dispose();
       inspectedThreadStream.stream.dispose();
       telemetryStream.dispose();
       uiCommandsStream.dispose();
@@ -537,6 +576,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             const removedId =
               item.kind === "thread.removed" &&
               item.threadId !== state.activeThreadId &&
+              !state.workspace.order.includes(item.threadId) &&
               item.threadId !== state.inspectedChild.target?.owningThreadId &&
               item.threadId !== state.inspectedChild.target?.childThreadId
                 ? item.threadId
@@ -800,8 +840,15 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       ) {
         threadIds.add(activeThreadId);
       }
+      for (const [id, root] of Object.entries(state.rootThreadsById)) {
+        if (root.projection && projectIds.has(root.projection.thread.projectId)) threadIds.add(id);
+      }
       if (threadIds.size === 0) return;
-      if (activeThreadId !== null && threadIds.has(activeThreadId)) selectThreadInternal(null);
+      for (const id of state.workspace.order) {
+        if (id !== null && threadIds.has(id)) get().closePane(id);
+      }
+      const remaining = get().activeThreadId;
+      if (remaining !== null && threadIds.has(remaining)) selectThreadInternal(null);
       for (const threadId of threadIds) {
         if (Object.hasOwn(get().draftsByThreadId, threadId)) get().clearThreadDraft(threadId);
       }
@@ -820,23 +867,42 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       });
     }
 
+    function rememberWorkspace(workspace: ChatWorkspace, active: PaneId) {
+      if (storage === undefined) persistChatWorkspace(workspace, active);
+    }
+
     function selectThreadInternal(
-      threadId: string | null,
+      threadId: PaneId,
       snapshot?: WireOrchestrationV2ThreadBoundedSnapshot,
-      options?: { readonly keepLens?: boolean | undefined },
+      options?: {
+        readonly keepLens?: boolean | undefined;
+        readonly workspace?: ChatWorkspace | undefined;
+        readonly beside?: boolean;
+      },
     ): void {
       const keepLens = options?.keepLens === true;
-      const { activeThreadId: previousThreadId, activeThread } = get();
+      const before = get();
+      const previousThreadId = before.activeThreadId;
+      const workspace =
+        options?.workspace ??
+        choosePane(before.workspace, previousThreadId, threadId, options?.beside);
+      if (workspace.replacement) {
+        set({ workspace, navOverlayOpen: false });
+        return;
+      }
       if (
         previousThreadId === threadId &&
-        activeThreadStream.stream.active &&
-        (activeThread.projection !== null || activeThread.error === null)
+        !options?.workspace &&
+        !options?.beside &&
+        threadId !== null &&
+        rootStreams.get(threadId)?.stream.active &&
+        (before.activeThread.projection !== null || !before.activeThread.error)
       ) {
-        if (!keepLens && get().activeLens !== "synapse") {
+        if (!keepLens && before.activeLens !== "synapse") {
           set({ activeLens: "synapse", compareOpen: false, compareSeatKeysByThreadId: {} });
         } else if (keepLens) {
-          const compareOpen = get().activeLens === "council" && threadId !== null;
-          if (get().compareOpen !== compareOpen) set({ compareOpen });
+          const compareOpen = before.activeLens === "council";
+          if (before.compareOpen !== compareOpen) set({ compareOpen });
         }
         return;
       }
@@ -850,28 +916,53 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         // Browsing from Triage keeps a way back to the thread the user was working in.
         captureAttentionReturnPoint("synapse");
       }
-      unavailableThreadId = null;
-      activeThreadStream.resetHistoryRefresh();
       const switchingRootThread = previousThreadId !== threadId;
-      activeThreadStream.stream.dispose();
-      outputs.unsubscribeAllCommandOutputs(true);
+      for (const [id, stream] of rootStreams) {
+        if (!workspace.order.includes(id)) {
+          stream.stream.dispose();
+          rootStreams.delete(id);
+        }
+      }
+      const retained = workspace.order.some(
+        (id) => id !== null && before.workspace.order.includes(id),
+      );
+      if (!retained) outputs.unsubscribeAllCommandOutputs(true);
+      const rootThreadsById: Record<string, ActiveThreadState> = Object.create(null);
+      const hydrate: string[] = [];
+      let activeThread = before.activeThread;
+      for (const id of workspace.order) {
+        const current = rootSession(before, id);
+        const retry =
+          id === threadId &&
+          !switchingRootThread &&
+          (current.unavailable || current.error !== null);
+        const fresh = id === null || current.threadId !== id || retry;
+        let next = fresh ? newRoot(id) : current;
+        if (id !== null) {
+          const stream = streamFor(id);
+          if (fresh) stream.resetHistoryRefresh();
+          if (snapshot && id === threadId && fresh)
+            next = stream.fold(next, id, [{ kind: "snapshot", ...snapshot }]);
+          if (!stream.stream.active && !next.unavailable) hydrate.push(id);
+        }
+        if (id === threadId) activeThread = next;
+        else if (id !== null) rootThreadsById[id] = next;
+      }
       if (switchingRootThread) {
         pendingFocus = null;
         leaveInspectedChild();
       }
       const visitedAtIso = new Date().toISOString();
       set((state) => {
-        const nextThread = selectActiveThreadState(state.activeThread, threadId);
         return {
           activeThreadId: threadId,
           ...(!keepLens
             ? { activeLens: "synapse" as const, compareOpen: false, compareSeatKeysByThreadId: {} }
             : { compareOpen: state.activeLens === "council" && threadId !== null }),
-          activeThread:
-            snapshot && threadId
-              ? activeThreadStream.fold(nextThread, threadId, [{ kind: "snapshot", ...snapshot }])
-              : nextThread,
-          commandOutputsByItemId: {},
+          workspace,
+          activeThread,
+          rootThreadsById,
+          ...(!retained ? { commandOutputsByItemId: {} } : {}),
           lastVisitedAtByThreadId:
             previousThreadId === null && threadId === null
               ? state.lastVisitedAtByThreadId
@@ -901,19 +992,26 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             : {}),
         };
       });
-      writePersistedNavigation({ activeThreadId: threadId }, storage);
-      if (threadId !== null && ctx.connectedClient() !== null) {
-        activeThreadStream.subscribe(threadId, snapshot !== undefined);
-        if (get().shell.threadsById[threadId]?.status === "preparing") {
-          outputs.subscribeWorktreeSetup(threadId);
-        }
-        const subagentsCache = get().threadSubagentsByThreadId[threadId];
-        if (!subagentsCache?.loaded && !subagentsCache?.loading) {
+      rememberWorkspace(workspace, threadId);
+      writePersistedNavigation(
+        { activeThreadId: activeThread.unavailable ? null : threadId },
+        storage,
+      );
+      if (ctx.connectedClient() === null) return;
+      for (const id of hydrate) {
+        streamFor(id).subscribe(id, true);
+        if (get().shell.threadsById[id]?.status === "preparing") outputs.subscribeWorktreeSetup(id);
+        const cached = get().threadSubagentsByThreadId[id];
+        if (!cached?.loaded && !cached?.loading)
           void get()
-            .loadThreadSubagents(threadId, { reset: true })
+            .loadThreadSubagents(id, { reset: true })
             .catch(() => undefined);
-        }
       }
+    }
+
+    function updateWorkspace(workspace: ChatWorkspace) {
+      set({ workspace });
+      rememberWorkspace(workspace, get().activeThreadId);
     }
 
     async function applyPendingThreadLink() {
@@ -1047,11 +1145,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       startUiCommandsSubscription();
       startPullRequestsRefreshSubscription();
 
-      const { activeThreadId, inspectedChild } = get();
-      if (activeThreadId !== null && activeThreadId !== unavailableThreadId) {
-        activeThreadStream.subscribe(activeThreadId, true);
+      const { activeThreadId, inspectedChild, rootThreadsById } = get();
+      for (const id of [activeThreadId, ...Object.keys(rootThreadsById)]) {
+        if (id === null || rootSession(get(), id).unavailable) continue;
+        streamFor(id).subscribe(id, true);
         void get()
-          .loadThreadSubagents(activeThreadId, { reset: true })
+          .loadThreadSubagents(id, { reset: true })
           .catch(() => undefined);
       }
 
@@ -1067,7 +1166,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       for (const pool of streamPools) pool.reattachAll();
     }
 
-    const initialActiveThreadId = persistedNav.activeThreadId;
+    const workspace =
+      storage === undefined
+        ? readChatWorkspace(persistedNav.activeThreadId)
+        : soloWorkspace(persistedNav.activeThreadId);
+    const initialActiveThreadId = workspace.recent[0] ?? null;
     const pendingLaunch = launches.latestPendingLaunch();
     const persistedUiPrefs = readPersistedUiPrefs(storage);
 
@@ -1080,9 +1183,15 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       shell: createInitialShellState(),
       globalNeedsYouCount: 0,
       activeThreadId: initialActiveThreadId,
+      workspace,
+      rootThreadsById: Object.fromEntries(
+        workspace.order.flatMap((id) =>
+          id !== null && id !== initialActiveThreadId ? [[id, newRoot(id)]] : [],
+        ),
+      ),
       activeThread:
         initialActiveThreadId !== null
-          ? selectActiveThreadState(createInitialActiveThreadState(), initialActiveThreadId)
+          ? newRoot(initialActiveThreadId)
           : createInitialActiveThreadState(),
       inspectedChild: createInitialInspectedChildState(),
       boardSelectionsByKey: readPersistedBoardSelections(storage),
@@ -1188,8 +1297,41 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       selectThread: (threadId, options) => selectThreadInternal(threadId, undefined, options),
 
-      loadOlderHistory: activeThreadStream.loadOlderHistory,
-      expandDeferredWork: activeThreadStream.expandDeferredWork,
+      openThreadBeside: (id) => selectThreadInternal(id, undefined, { beside: true }),
+      closePane: (id) => {
+        const { workspace, activeThreadId } = get();
+        if (!workspace.order.includes(id)) return;
+        const next = removePane(workspace, id);
+        selectThreadInternal(
+          activeThreadId === id ? (next.recent[0] ?? null) : activeThreadId,
+          undefined,
+          { workspace: next },
+        );
+      },
+      replacePane: (target) => {
+        const { workspace } = get();
+        if (!workspace.replacement || !workspace.order.includes(target)) return;
+        const { threadId } = workspace.replacement;
+        selectThreadInternal(threadId, undefined, {
+          workspace: { ...choosePane(workspace, target, threadId), focus: false },
+        });
+      },
+      dismissReplacement: () => updateWorkspace({ ...get().workspace, replacement: null }),
+      setPaneCount: (count) => updateWorkspace({ ...get().workspace, count, focus: false }),
+      toggleFocus: () => {
+        const state = get();
+        if (state.activeThreadId === null) return;
+        updateWorkspace({ ...state.workspace, focus: !state.workspace.focus });
+        if (state.navOverlayOpen) set({ navOverlayOpen: false });
+      },
+      loadOlderHistory: (signal, id = get().activeThreadId ?? undefined) =>
+        id !== undefined && rootSession(get(), id).threadId === id
+          ? streamFor(id).loadOlderHistory(signal)
+          : Promise.resolve(),
+      expandDeferredWork: (cursor, item, id = get().activeThreadId ?? undefined) =>
+        id !== undefined && rootSession(get(), id).threadId === id
+          ? streamFor(id).expandDeferredWork(cursor, item)
+          : Promise.resolve(),
       loadInspectedChildOlderHistory: inspectedThreadStream.loadOlderHistory,
       expandInspectedChildDeferredWork: inspectedThreadStream.expandDeferredWork,
 
@@ -1375,7 +1517,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           };
         };
         const before = get();
-        const activeExpectation = expectation(before.activeThread);
+        const epoch = runtime.epoch;
+        const expectations = new Map(
+          [before.activeThread, ...Object.values(before.rootThreadsById)]
+            .filter(showsItem)
+            .map((thread) => [thread.threadId, expectation(thread)]),
+        );
         const childExpectation = expectation(before.inspectedChild.activeThread);
 
         const result = await client.callUnary("orchestration.getTurnItem", {
@@ -1384,37 +1531,37 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           ...(revision === undefined ? {} : { revision }),
         });
         const item = result.item;
-        if (item === null) return result;
-        const current = get();
-        const matchesActive = showsItem(current.activeThread);
-        const matchesChild = showsItem(current.inspectedChild.activeThread);
-        if (matchesActive || matchesChild) {
-          set((state) => ({
-            ...(matchesActive
-              ? {
-                  activeThread: applyFetchedTurnItem(
-                    state.activeThread,
-                    activeExpectation.generation,
-                    item,
-                    activeExpectation.expected,
-                  ),
-                }
+        if (item === null || runtime.epoch !== epoch) return result;
+        set((state) => {
+          const apply = (thread: ActiveThreadState, expected = expectations.get(thread.threadId)) =>
+            expected && showsItem(thread)
+              ? applyFetchedTurnItem(thread, expected.generation, item, expected.expected)
+              : thread;
+          const activeThread = apply(state.activeThread);
+          const updated: Record<string, ActiveThreadState> = {};
+          for (const [id, thread] of Object.entries(state.rootThreadsById)) {
+            const next = apply(thread);
+            if (next !== thread) updated[id] = next;
+          }
+          const rootThreadsById =
+            Object.keys(updated).length === 0
+              ? state.rootThreadsById
+              : { ...state.rootThreadsById, ...updated };
+          const child = apply(state.inspectedChild.activeThread, childExpectation);
+          if (
+            activeThread === state.activeThread &&
+            child === state.inspectedChild.activeThread &&
+            rootThreadsById === state.rootThreadsById
+          )
+            return state;
+          return {
+            activeThread,
+            rootThreadsById,
+            ...(child !== state.inspectedChild.activeThread
+              ? { inspectedChild: { ...state.inspectedChild, activeThread: child } }
               : {}),
-            ...(matchesChild
-              ? {
-                  inspectedChild: {
-                    ...state.inspectedChild,
-                    activeThread: applyFetchedTurnItem(
-                      state.inspectedChild.activeThread,
-                      childExpectation.generation,
-                      item,
-                      childExpectation.expected,
-                    ),
-                  },
-                }
-              : {}),
-          }));
-        }
+          };
+        });
         return result;
       },
 
@@ -1427,14 +1574,14 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         subagents.invalidateNativeWork();
         pendingFocus = null;
         ui.clearHighlightWaveTimer();
-        activeThreadStream.resetCursor();
+        rememberWorkspace(soloWorkspace(null), null);
         inspectedThreadStream.resetCursor();
         shellCursor = null;
         shellStreamError = null;
         threadSubagentsRequests.clear();
         serverSettings.resetSession();
         launches.clear();
-        unavailableThreadId = null;
+
         initializeInFlight = null;
         clearRootThemeTokens();
         applyHudIntensity(DEFAULT_PERSISTED_UI_PREFS.hudIntensity);
@@ -1443,6 +1590,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           globalThis.window.removeEventListener("pagehide", flushPersistedWorkOnPageHide);
         }
         teardownStreams(true);
+        rootStreams.clear();
         runtime.rpcClient?.close();
         runtime.rpcClient = null;
         knownProjectIdentitiesSequence = null;

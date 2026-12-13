@@ -1,3 +1,4 @@
+import type { ChatWorkspace } from "../chatWorkspace.ts";
 import { readAttentionScroll } from "../attentionScroll.ts";
 import { resolveCompareCandidateKeys, selectThreadFleet } from "../fleetReducer.ts";
 import { isLiveShellThread } from "../shellReducer.ts";
@@ -30,7 +31,7 @@ type AttentionActionKeys =
 export function createAttentionSlice(
   ctx: StoreContext,
   deps: {
-    readonly selectThread: (threadId: string | null) => void;
+    readonly selectThread: (threadId: string | null, workspace?: ChatWorkspace) => void;
     readonly inspect: (target: InspectedChildTarget | null, clearPending?: boolean) => void;
     readonly clearPendingFocus: () => void;
     readonly getViewportWidth: () => number;
@@ -59,6 +60,9 @@ export function createAttentionSlice(
     set({
       attentionReturnPoint: {
         threadId: origin,
+        ...(state.workspace.focus || state.workspace.order.length > 1
+          ? { workspace: state.workspace }
+          : {}),
         draftKey: origin ?? NEW_THREAD_DRAFT_KEY,
         scroll:
           origin === null
@@ -121,7 +125,8 @@ export function createAttentionSlice(
         return;
       }
       get().clearFocusNeedsYou();
-      if (state.activeThreadId !== threadId) deps.selectThread(threadId);
+      if (state.activeThreadId !== threadId || point.workspace)
+        deps.selectThread(threadId, point.workspace);
       let inspectorTarget: InspectedChildTarget | null = null;
       if (inspector) {
         const { owningThreadId, childThreadId, subagentId } = inspector.target;
@@ -190,6 +195,7 @@ export function createAttentionSlice(
       const requestId = typeof target?.requestId === "string" ? target.requestId : null;
       const width = deps.getViewportWidth();
       const dismissRightOverlay =
+        get().workspace.order.length > 1 ||
         width <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX ||
         (width < SYNAPSE_STAGE_WITH_NAV_MIN_PX && !get().uiPrefs.sidebarCollapsed);
       if (dismissRightOverlay && get().inspectedChild.target !== null) {

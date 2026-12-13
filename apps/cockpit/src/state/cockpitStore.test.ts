@@ -250,6 +250,84 @@ describe("cockpitStore", () => {
     vi.useRealTimers();
   });
 
+  it("keeps three root streams independent through activation, reconnect, and closing a pane", async () => {
+    const { createStore, initialize, sockets } = makeStoreHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    const { selectThread, openThreadBeside, closePane } = store.getState();
+    selectThread("a");
+    openThreadBeside("b");
+    openThreadBeside("c");
+    const topic = "orchestration.subscribeThread";
+    const requests = ws.findRequests(topic);
+    expect(requests.map((r) => r.payload.threadId)).toEqual(["a", "b", "c"]);
+    for (const [index, req] of requests.entries()) {
+      const threadId = String(req.payload.threadId);
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId: req.id,
+        values: [
+          {
+            kind: "snapshot",
+            snapshotSequence: index + 10,
+            projection: makeCommandProjection(threadId),
+          },
+          { kind: "synchronized" },
+        ],
+      });
+    }
+    selectThread("b");
+    expect(store.getState().activeThread.projection?.thread.id).toBe("b");
+    expect(store.getState().rootThreadsById["c"]?.projection?.thread.id).toBe("c");
+    expect(store.getState().workspace.order).toEqual(["a", "b", "c"]);
+    expect(ws.findRequests(topic)).toHaveLength(3);
+    openThreadBeside("d");
+    expect(store.getState().workspace.replacement?.threadId).toBe("d");
+    expect(ws.findRequests(topic)).toHaveLength(3);
+    closePane("a");
+    ws.dropConnection();
+    await vi.advanceTimersByTimeAsync(250);
+    const reconnected = sockets[1]!;
+    reconnected.open();
+    expect(
+      reconnected
+        .findRequests(topic)
+        .map((r) => [r.payload.threadId, r.payload.afterSequence])
+        .sort(),
+    ).toEqual([
+      ["b", 11],
+      ["c", 12],
+    ]);
+    selectThread("c");
+    expect(store.getState().activeThread.projection?.thread.id).toBe("c");
+    expect(store.getState().workspace.order).toEqual(["b", "c"]);
+    store.getState().reset();
+    expect(store.getState().rootThreadsById).toEqual({});
+  });
+
+  it("does not apply history pages from a closed session to the same reopened root", async () => {
+    const page =
+      Promise.withResolvers<
+        Awaited<ReturnType<NonNullable<CockpitStoreDependencies["fetchThreadHistory"]>>>
+      >();
+    const { createStore } = makeStoreHarness({ fetchThreadHistory: () => page.promise });
+    const store = createStore();
+    const { selectThread, openThreadBeside, closePane } = store.getState();
+    selectThread("a");
+    openThreadBeside("b");
+    store.setState((s) => ({
+      activeThread: { ...s.activeThread, hasMoreHistory: true, historyCursor: "older" },
+    }));
+    const pending = store.getState().loadOlderHistory();
+    closePane("b");
+    openThreadBeside("b");
+    page.reject(new Error("old session"));
+    await expect(pending).rejects.toThrow("old session");
+    expect(store.getState().activeThread.error).toBeNull();
+    expect(store.getState().lastError).toBeNull();
+    store.getState().reset();
+  });
+
   it("keeps an unavailable thread selected for recovery without persisting or resubscribing it", async () => {
     const storage = makeMemoryStorage();
     writePersistedNavigation({ activeThreadId: "missing" }, storage);

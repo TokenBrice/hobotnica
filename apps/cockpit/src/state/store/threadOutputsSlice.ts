@@ -162,10 +162,10 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
     worktreeSetups,
     subscribeWorktreeSetup,
     /**
-     * Closes every output stream. Reference counts survive so still-expanded surfaces
-     * resubscribe on reconnect (`clearDesired: false`) or on their next subscribe.
+     * Closes every output stream. Keep references only when a reconnect will reattach the existing panes.
      */
     unsubscribeAllCommandOutputs: (clearDesired: boolean) => {
+      if (clearDesired) commandOutputRefs.clear();
       commandOutputs.clear(clearDesired);
       commandOutputAttach.clear();
       commandOutputTrailingCr.clear();

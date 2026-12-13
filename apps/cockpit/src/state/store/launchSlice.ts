@@ -39,6 +39,12 @@ export function createLaunchSlice(
   const executePendingLaunch = async (pending: PendingLaunch, replay = false) => {
     const { input } = pending;
     const epoch = ctx.runtime.epoch;
+    const sourcePane = get().activeThreadId;
+    const openResult = (threadId: string) => {
+      const state = get();
+      if (state.activeThreadId === sourcePane) state.selectThread(threadId);
+      else state.openThreadBeside(threadId);
+    };
     let current = pending;
     const markMayHaveCommitted = () => {
       if (epoch !== ctx.runtime.epoch || current.mayHaveCommitted) return;
@@ -67,7 +73,7 @@ export function createLaunchSlice(
       if (epoch !== ctx.runtime.epoch) return result;
       rememberPendingLaunch(input.projectId, null);
       if (pending.edited && result.resumed) {
-        get().selectThread(result.threadId);
+        openResult(result.threadId);
         set({ lastError: EARLIER_LAUNCH_NOTICE });
         throw new Error(EARLIER_LAUNCH_NOTICE);
       }
@@ -82,7 +88,7 @@ export function createLaunchSlice(
         get().clearSubmittedDraft(NEW_THREAD_DRAFT_KEY, pending.draft);
       }
       if (replay) set({ lastError: null });
-      get().selectThread(result.threadId);
+      openResult(result.threadId);
       if (input.workspaceStrategy.type === "worktree") {
         deps.subscribeWorktreeSetup(result.threadId);
       }

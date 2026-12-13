@@ -272,6 +272,7 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
         ? row.sourceItemId === anchorItemId
         : row.item.deferredWork?.cursor === anchorCursor,
     );
+    const epoch = ctx.runtime.epoch;
     const resolvedAnchorItemId = anchorItemId ?? anchorRow?.sourceItemId;
     if (resolvedAnchorItemId === undefined) return;
     const threadId = thread.threadId;
@@ -288,10 +289,12 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
         throughEntryId: resolvedAnchorItemId,
         view: "work",
       });
+      if (ctx.runtime.epoch !== epoch) return;
       patchIfCurrent(threadId, generation, (current) =>
         mergeDeferredWorkPage(current, generation, resolvedAnchorItemId, page, anchorCursor),
       );
     } catch (error) {
+      if (ctx.runtime.epoch !== epoch) return;
       ctx.handleHttpAuthError(error);
       const latest = slot.read(get());
       // A failure for a thread the slot has since left is nobody's error.
