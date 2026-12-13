@@ -1350,7 +1350,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const owner = activeThreadId ?? id;
         selectThreadInternal(owner, undefined, {
           workspace: { ...workspace, order, recent, replacement: null },
-          keepLens: activeThreadId !== null,
+          keepLens: true,
         });
       },
       closePane: (id) => {
@@ -1523,6 +1523,23 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const epoch = runtime.epoch;
         const result = await ensureRpcClient().dispatchCommandWithRetry(command);
         if (command.type === "thread.delete" && !command.onlyIfUnused && epoch === runtime.epoch) {
+          // A successful command can precede the shell removal event. An immediate return must not reopen it.
+          const point = get().attentionReturnPoint;
+          if (
+            point &&
+            (point.threadId === command.threadId ||
+              point.workspace?.order.includes(command.threadId))
+          ) {
+            set({
+              attentionReturnPoint: {
+                ...point,
+                workspace: filterPanes(
+                  point.workspace ?? soloWorkspace(point.threadId),
+                  (id) => id !== command.threadId,
+                ),
+              },
+            });
+          }
           get().clearThreadDraft(command.threadId);
           get().closePane(command.threadId);
           evictThreadSubagentsFor([command.threadId]);

@@ -1,4 +1,4 @@
-import { filterPanes, type ChatWorkspace } from "../chatWorkspace.ts";
+import { filterPanes, rootSession, type ChatWorkspace } from "../chatWorkspace.ts";
 import { readAttentionScroll } from "../attentionScroll.ts";
 import { resolveCompareCandidateKeys, selectThreadFleet } from "../fleetReducer.ts";
 import { isLiveShellThread } from "../shellReducer.ts";
@@ -117,10 +117,17 @@ export function createAttentionSlice(
       const point = state.attentionReturnPoint;
       if (point === null) return;
       const { threadId, inspector, compare } = point;
-      const stillListed = (id: string | null) =>
-        id === null || isLiveShellThread(state.shell.threadsById[id]);
+      const stillListed = (id: string | null) => {
+        if (id === null) return true;
+        const session = rootSession(state, id);
+        return (
+          isLiveShellThread(state.shell.threadsById[id]) &&
+          !session.unavailable &&
+          session.projection?.thread.deletedAt == null
+        );
+      };
       const restored = point.workspace ? filterPanes(point.workspace, stillListed) : undefined;
-      if (!stillListed(threadId)) {
+      if (!stillListed(threadId) || (restored && !restored.order.includes(threadId))) {
         if (restored?.order.length)
           deps.selectThread(restored.recent[0] ?? null, { ...restored, focus: false });
         set({

@@ -10,7 +10,7 @@ import {
   sameDraftAttachments,
 } from "./pendingLaunch.ts";
 import { errorMessageOf } from "../valueHelpers.ts";
-import type { CockpitStoreState, PendingLaunch } from "./types.ts";
+import type { CockpitStoreState, MissionLaunchOrigin, PendingLaunch } from "./types.ts";
 
 /**
  * Thread launches with a tab-session receipt per project, so a reload or reconnect replays a
@@ -45,44 +45,57 @@ export function createLaunchSlice(
     );
   };
 
-  // Never overwrite a live pane and never move focus the user placed elsewhere mid-launch.
+  const matchesDraftProject = (id: string) =>
+    newThreadDraftProjectId === null || newThreadDraftProjectId === id;
+
   const openLaunched = (
     threadId: string,
-    origin: { readonly fromDraft: boolean; readonly sourcePane: string | null | undefined },
+    projectId: string,
+    fromDraft: boolean,
+    origin: MissionLaunchOrigin | null,
   ) => {
     const state = get();
-    const { workspace, activeThreadId } = state;
-    if (workspace.order.includes(threadId)) {
-      if (activeThreadId === origin.sourcePane) state.selectThread(threadId);
+    const { workspace, activeThreadId, activeLens } = state;
+    const unchanged =
+      origin !== null &&
+      origin.activeThreadId === activeThreadId &&
+      origin.activeLens === activeLens;
+    const emptyDraft = workspace.order.includes(null) && !draftSlotHasWork();
+    if (fromDraft && emptyDraft && matchesDraftProject(projectId)) {
+      state.completeDraftLaunch(threadId);
       return;
     }
-    if (!draftSlotHasWork() && (origin.fromDraft || activeThreadId === null)) {
+    if (workspace.order.includes(threadId)) {
+      if (!fromDraft && unchanged) state.selectThread(threadId);
+      return;
+    }
+    // A replay can occupy the initial blank workspace, never a new draft beside another chat.
+    if (
+      !fromDraft &&
+      origin === null &&
+      workspace.order.length === 1 &&
+      emptyDraft &&
+      matchesDraftProject(projectId)
+    ) {
       state.completeDraftLaunch(threadId);
-    } else if (
-      !origin.fromDraft &&
-      activeThreadId !== null &&
-      activeThreadId === origin.sourcePane &&
-      workspace.order.length === 1
-    ) {
-      state.selectThread(threadId);
-    } else if (
-      origin.sourcePane === undefined ||
-      origin.sourcePane !== activeThreadId ||
-      origin.fromDraft
-    ) {
+    } else if (fromDraft || !unchanged) {
       state.addBackgroundThread(threadId);
+    } else if (workspace.order.length === 1 && (activeThreadId !== null || emptyDraft)) {
+      state.selectThread(threadId);
     } else {
       state.openThreadBeside(threadId);
     }
   };
 
-  const executePendingLaunch = async (pending: PendingLaunch, replay = false) => {
+  const executePendingLaunch = async (
+    pending: PendingLaunch,
+    origin: MissionLaunchOrigin | null,
+  ) => {
     const { input } = pending;
     const epoch = ctx.runtime.epoch;
-    const fromDraft = pending.draft !== undefined;
-    // A replay has no live gesture: `undefined` never matches a pane, so it cannot claim focus.
-    const sourcePane = replay ? undefined : get().activeThreadId;
-    const openResult = (threadId: string) => openLaunched(threadId, { fromDraft, sourcePane });
+    const replay = origin === null;
+    const openResult = (threadId: string) =>
+      openLaunched(threadId, input.projectId, pending.draft !== undefined, origin);
     let current = pending;
     const markMayHaveCommitted = () => {
       if (epoch !== ctx.runtime.epoch || current.mayHaveCommitted) return;
@@ -118,7 +131,7 @@ export function createLaunchSlice(
       const draft = get().draftsByThreadId[NEW_THREAD_DRAFT_KEY];
       if (
         pending.draft !== undefined &&
-        (newThreadDraftProjectId === null || newThreadDraftProjectId === input.projectId) &&
+        matchesDraftProject(input.projectId) &&
         draft?.text === pending.draft.text &&
         sameDraftAttachments(draft, pending.draft.attachmentIds) &&
         !get().pendingUploadsByDraftKey[NEW_THREAD_DRAFT_KEY]?.length
@@ -143,14 +156,15 @@ export function createLaunchSlice(
         return;
       }
       if (pendingLaunches.get(pending.input.projectId) === pending) {
-        await executePendingLaunch(pending, true).catch(() => undefined);
+        await executePendingLaunch(pending, null).catch(() => undefined);
       }
     }
   };
 
   const actions: Pick<CockpitStoreState, "launchThread" | "setNewThreadDraftProjectId"> = {
-    launchThread: async (input) => {
-      const { launchingThreadId, shell, draftsByThreadId } = get();
+    launchThread: async (input, mission) => {
+      const { launchingThreadId, shell, draftsByThreadId, activeThreadId, activeLens } = get();
+      const origin = mission ?? { activeThreadId, activeLens };
       if (launchingThreadId !== null) throw new Error("A thread launch is already in progress.");
       const pendingLaunch = pendingLaunches.get(input.projectId);
       const fingerprint = launchFingerprint(input);
@@ -158,6 +172,7 @@ export function createLaunchSlice(
       const message = input.initialMessage;
       const attachmentIds = message?.attachments.map(({ id }) => id).toSorted() ?? [];
       const submittedDraft =
+        mission === undefined &&
         draft !== undefined &&
         draft.text.trim() === message?.text &&
         sameDraftAttachments(draft, attachmentIds)
@@ -166,7 +181,7 @@ export function createLaunchSlice(
       const withDraft = submittedDraft === undefined ? {} : { draft: submittedDraft };
       if (pendingLaunch !== undefined) {
         if (pendingLaunch.fingerprint === fingerprint) {
-          return executePendingLaunch({ ...pendingLaunch, ...withDraft });
+          return executePendingLaunch({ ...pendingLaunch, ...withDraft }, origin);
         }
         const threadId = pendingLaunch.input.threadId;
         if (
@@ -174,36 +189,36 @@ export function createLaunchSlice(
           Object.hasOwn(shell.archivedThreadsById, threadId)
         ) {
           rememberPendingLaunch(input.projectId, null);
-          openLaunched(threadId, {
-            fromDraft: submittedDraft !== undefined,
-            sourcePane: get().activeThreadId,
-          });
+          openLaunched(threadId, input.projectId, submittedDraft !== undefined, origin);
           set({ lastError: EARLIER_LAUNCH_NOTICE });
           throw new Error(EARLIER_LAUNCH_NOTICE);
         }
       }
-      return executePendingLaunch({
-        input: {
-          ...input,
-          commandId: pendingLaunch?.input.commandId ?? input.commandId ?? newClientId("cmd"),
-          threadId: pendingLaunch?.input.threadId ?? input.threadId ?? newClientId("thread"),
-          ...(message === undefined
-            ? {}
-            : {
-                initialMessage: {
-                  ...message,
-                  messageId:
-                    pendingLaunch?.input.initialMessage?.messageId ??
-                    message.messageId ??
-                    newClientId("msg"),
-                },
-              }),
+      return executePendingLaunch(
+        {
+          input: {
+            ...input,
+            commandId: pendingLaunch?.input.commandId ?? input.commandId ?? newClientId("cmd"),
+            threadId: pendingLaunch?.input.threadId ?? input.threadId ?? newClientId("thread"),
+            ...(message === undefined
+              ? {}
+              : {
+                  initialMessage: {
+                    ...message,
+                    messageId:
+                      pendingLaunch?.input.initialMessage?.messageId ??
+                      message.messageId ??
+                      newClientId("msg"),
+                  },
+                }),
+          },
+          fingerprint,
+          mayHaveCommitted: pendingLaunch?.mayHaveCommitted ?? false,
+          ...(pendingLaunch === undefined ? {} : { edited: true }),
+          ...withDraft,
         },
-        fingerprint,
-        mayHaveCommitted: pendingLaunch?.mayHaveCommitted ?? false,
-        ...(pendingLaunch === undefined ? {} : { edited: true }),
-        ...withDraft,
-      });
+        origin,
+      );
     },
 
     setNewThreadDraftProjectId: (projectId) => {

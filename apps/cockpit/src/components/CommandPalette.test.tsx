@@ -1093,6 +1093,10 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
         workspaceStrategy: { type: "root" },
         initialMessage: { text: "review: fix the auth flow", attachments: [] },
       }),
+      expect.objectContaining({
+        activeLens: expect.any(String),
+        activeThreadId: useCockpitStore.getState().activeThreadId,
+      }),
     );
   });
 

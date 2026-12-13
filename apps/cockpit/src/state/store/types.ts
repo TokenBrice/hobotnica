@@ -228,6 +228,11 @@ export type LaunchInput = Omit<WireOrchestrationV2ThreadLaunchInput, "commandId"
   readonly commandId?: string;
 };
 
+export interface MissionLaunchOrigin {
+  readonly activeThreadId: string | null;
+  readonly activeLens: SynapticLens;
+}
+
 export interface PendingLaunch {
   readonly input: WireOrchestrationV2ThreadLaunchInput & { readonly threadId: string };
   readonly fingerprint: string;
@@ -476,7 +481,10 @@ export interface CockpitStoreState {
   readonly dispatchCommand: (
     command: WirePublicOrchestrationV2Command,
   ) => Promise<WireOrchestrationV2DispatchCommandResult>;
-  readonly launchThread: (input: LaunchInput) => Promise<WireOrchestrationV2ThreadLaunchResult>;
+  readonly launchThread: (
+    input: LaunchInput,
+    mission?: MissionLaunchOrigin,
+  ) => Promise<WireOrchestrationV2ThreadLaunchResult>;
   readonly subscribeWorktreeSetup: (
     threadId: string,
     options?: SubscribeWorktreeSetupOptions,

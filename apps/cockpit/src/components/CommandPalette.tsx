@@ -604,23 +604,26 @@ async function dispatchRosterMission(
     startFromOrigin,
   );
   const firstLine = message.split("\n")[0]?.trim() ?? "";
-  await store.launchThread({
-    creationSource: "web",
-    projectId: project.id,
-    title: firstLine.slice(0, 72) || "New mission",
-    generateTitle: true,
-    modelSelection,
-    selectionSource: "default",
-    runtimeMode: resolveEffectiveDefaultRuntimeMode({
-      projectDefaultRuntimeMode: overrides?.defaultRuntimeMode,
-      settingsDefaultRuntimeMode: settings.defaultRuntimeMode,
-    }),
-    ...(overrides?.defaultInteractionMode === undefined
-      ? {}
-      : { interactionMode: overrides.defaultInteractionMode }),
-    workspaceStrategy,
-    initialMessage: { text: message, attachments: [] },
-  });
+  await store.launchThread(
+    {
+      creationSource: "web",
+      projectId: project.id,
+      title: firstLine.slice(0, 72) || "New mission",
+      generateTitle: true,
+      modelSelection,
+      selectionSource: "default",
+      runtimeMode: resolveEffectiveDefaultRuntimeMode({
+        projectDefaultRuntimeMode: overrides?.defaultRuntimeMode,
+        settingsDefaultRuntimeMode: settings.defaultRuntimeMode,
+      }),
+      ...(overrides?.defaultInteractionMode === undefined
+        ? {}
+        : { interactionMode: overrides.defaultInteractionMode }),
+      workspaceStrategy,
+      initialMessage: { text: message, attachments: [] },
+    },
+    { activeThreadId: store.activeThreadId, activeLens: store.activeLens },
+  );
   close();
 }
 

@@ -1762,6 +1762,92 @@ describe("cockpitStore", () => {
     store.getState().reset();
   });
 
+  it.each(["live", "replay", "different project"] as const)(
+    "keeps a new empty draft when a %s launch settles",
+    async (mode) => {
+      const { createStore, initialize, sockets } = makeLaunchHarness();
+      const store = createStore();
+      let ws = await initialize(store);
+      syncLaunchShell(ws);
+      const state = store.getState();
+      state.selectThread("alpha");
+      if (mode === "different project") {
+        state.openThreadBeside(null);
+        state.setNewThreadDraftProjectId(launchInput.projectId);
+        state.updateThreadDraft("__draft__", () => launchInput.initialMessage);
+      }
+      const launch = state.launchThread(launchInput);
+      const threadId = store.getState().pendingLaunch!.input.threadId;
+      if (mode === "different project") state.clearThreadDraft("__draft__");
+      else state.openThreadBeside(null);
+      state.setNewThreadDraftProjectId("proj-2");
+      if (mode === "replay") {
+        ws = await replayAfterReconnect(
+          sockets,
+          ws,
+          expect(launch).rejects.toMatchObject({ kind: "timeout" }),
+        );
+        finishLaunch(ws, true);
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        finishLaunch(ws, false);
+        await launch;
+      }
+      expect(store.getState().workspace.order).toEqual(["alpha", null, threadId]);
+      expect(store.getState().activeThreadId).toBeNull();
+      expect(store.getState().workspace.replacement).toBeNull();
+      store.getState().reset();
+    },
+  );
+
+  it.each(["grid", "triage", "constellation"] as const)(
+    "keeps %s open when the draft it covers becomes a thread",
+    async (lens) => {
+      const { createStore, initialize } = makeLaunchHarness();
+      const store = createStore();
+      const ws = await initialize(store);
+      syncLaunchShell(ws);
+      const state = store.getState();
+      state.setNewThreadDraftProjectId(launchInput.projectId);
+      state.updateThreadDraft("__draft__", () => launchInput.initialMessage);
+      const launch = state.launchThread(launchInput);
+      const threadId = store.getState().pendingLaunch!.input.threadId;
+      state.setActiveLens(lens);
+      finishLaunch(ws, false);
+      await launch;
+      expect(store.getState().activeLens).toBe(lens);
+      expect(store.getState().activeThreadId).toBe(threadId);
+      expect(store.getState().workspace.order).toEqual([threadId]);
+      expect(store.getState().draftsByThreadId["__draft__"]).toBeUndefined();
+      store.getState().reset();
+    },
+  );
+
+  it("keeps a separate draft with the same text as a mission launched from Constellation", async () => {
+    const { createStore, initialize } = makeLaunchHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    syncLaunchShell(ws);
+    const state = store.getState();
+    state.setNewThreadDraftProjectId(launchInput.projectId);
+    state.updateThreadDraft("__draft__", () => launchInput.initialMessage);
+    state.setActiveLens("constellation");
+    const launch = state.launchThread(launchInput, {
+      activeLens: "constellation",
+      activeThreadId: null,
+    });
+    const threadId = store.getState().pendingLaunch!.input.threadId;
+    state.setActiveLens("grid");
+    finishLaunch(ws, false);
+    await launch;
+    expect(store.getState().activeLens).toBe("grid");
+    expect(store.getState().workspace.order).toEqual([null, threadId]);
+    expect(store.getState().activeThreadId).toBeNull();
+    expect(store.getState().draftsByThreadId["__draft__"]?.text).toBe(
+      launchInput.initialMessage.text,
+    );
+    store.getState().reset();
+  });
   it("opens beside a draft slot that holds newer edits instead of replacing it", async () => {
     const { createStore, initialize } = makeLaunchHarness();
     const store = createStore();
@@ -4258,6 +4344,42 @@ describe("cockpitStore", () => {
     store.getState().reset();
   });
 
+  it.each(["origin", "sibling"] as const)(
+    "never restores a deleted %s between command acceptance and the shell event",
+    async (threadId) => {
+      const { createStore, initialize } = makeLaunchHarness();
+      const store = createStore();
+      const ws = await initialize(store);
+      syncLaunchShell(ws);
+      const threads = ["origin", "sibling", "review"].map((id) => makeThreadShell(id));
+      store.setState((state) => ({
+        shell: { ...state.shell, threadsById: Object.fromEntries(threads.map((t) => [t.id, t])) },
+      }));
+      const state = store.getState();
+      state.selectThread("origin");
+      state.openThreadBeside("sibling");
+      state.selectThread("origin");
+      state.jumpToAttention("review");
+      const deletion = state.dispatchCommand({
+        type: "thread.delete",
+        commandId: "delete-" + threadId,
+        threadId,
+      });
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: ws.findRequests("orchestration.dispatchCommand")[0]!.id,
+        exit: { _tag: "Success", value: { sequence: 11 } },
+      });
+      await deletion;
+      expect(store.getState().shell.threadsById[threadId]).toBeDefined();
+      state.returnToInterruptedWork();
+      const survivor = threadId === "origin" ? "sibling" : "origin";
+      expect(store.getState().workspace.order).toEqual([survivor]);
+      expect(store.getState().activeThreadId).toBe(survivor);
+      expect(store.getState().attentionReturnPoint).toBeNull();
+      store.getState().reset();
+    },
+  );
   it("returns to the original thread across chained jumps and reads its current draft", () => {
     const store = createCockpitStore({ storage: makeMemoryStorage(), getViewportWidth: () => 900 });
     const threads = ["original", "review", "secret", "child"].map((id) => makeThreadShell(id));
