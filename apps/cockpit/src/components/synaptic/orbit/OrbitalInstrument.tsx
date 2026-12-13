@@ -1,0 +1,784 @@
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+
+import "../../../styles/synaptic-orbit.css";
+import type { ConstellationCluster } from "../../../state/constellationSelectors.ts";
+import { useCockpitStore } from "../../../state/cockpitStore.ts";
+import { SynapticOctopusMark } from "../SynapticOctopusMark.tsx";
+import {
+  DEFAULT_ORBIT_TOKENS,
+  createOrbitPalette,
+  paintOrbitLive,
+  paintOrbitShell,
+  parseCssColor,
+  resolveBackingScale,
+  type OrbitPaletteTokens,
+  type OrbitRgb,
+} from "./orbitPainter.ts";
+import {
+  ORBIT_CX,
+  ORBIT_CY,
+  ORBIT_H,
+  ORBIT_LIFT,
+  ORBIT_RADIUS,
+  ORBIT_TILT,
+  ORBIT_W,
+  SEAT_STATE_LABEL,
+  buildOrbitScene,
+  curvePath,
+  planeOffset,
+  polylinePath,
+  resolveSceneMarkId,
+  seatBudgetForPlotWidth,
+  traceIds,
+  type OrbitFocusItem,
+  type OrbitPoint,
+  type OrbitScene,
+  type OrbitSelection,
+  type OrbitSeverity,
+  type OrbitVariant,
+} from "./orbitScene.ts";
+
+export interface ElementSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+const ZERO_SIZE: ElementSize = { width: 0, height: 0 };
+
+/** Content-box size from a ResizeObserver; zero until measured or where observers are missing. */
+export function useElementSize(ref: RefObject<HTMLElement | null>): ElementSize {
+  const [size, setSize] = useState<ElementSize>(ZERO_SIZE);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() =>
+      setSize((current) => {
+        const width = Math.round(el.clientWidth);
+        const height = Math.round(el.clientHeight);
+        return current.width === width && current.height === height ? current : { width, height };
+      }),
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref]);
+  return size;
+}
+
+function subscribeMedia(query: string) {
+  return (onChange: () => void) => {
+    const list = globalThis.matchMedia?.(query);
+    if (list === undefined) return () => {};
+    list.addEventListener("change", onChange);
+    return () => list.removeEventListener("change", onChange);
+  };
+}
+
+function useMediaQuery(query: string): boolean {
+  const subscribe = useMemo(() => subscribeMedia(query), [query]);
+  return useSyncExternalStore(
+    subscribe,
+    () => globalThis.matchMedia?.(query).matches ?? false,
+    () => false,
+  );
+}
+
+function subscribeVisibility(onChange: () => void) {
+  globalThis.document?.addEventListener("visibilitychange", onChange);
+  return () => globalThis.document?.removeEventListener("visibilitychange", onChange);
+}
+
+function subscribeRootTheme(onChange: () => void) {
+  const root = globalThis.document?.documentElement;
+  if (root === undefined || typeof MutationObserver === "undefined") return () => {};
+  const observer = new MutationObserver(onChange);
+  observer.observe(root, {
+    attributes: true,
+    attributeFilter: ["data-theme", "data-hud", "style"],
+  });
+  return () => observer.disconnect();
+}
+
+function rootThemeKey(): string {
+  const root = globalThis.document?.documentElement;
+  if (root === undefined) return "";
+  return `${root.getAttribute("data-theme") ?? ""}|${root.getAttribute("data-hud") ?? ""}|${root.getAttribute("style")?.length ?? 0}`;
+}
+
+function canvasAvailable(): boolean {
+  return typeof CanvasRenderingContext2D !== "undefined";
+}
+
+function resolveToken(el: HTMLElement, name: string, fallback: OrbitRgb): OrbitRgb {
+  const raw = getComputedStyle(el).getPropertyValue(name).trim();
+  if (raw.length === 0) return fallback;
+  const parsed = parseCssColor(raw);
+  if (parsed !== null) return parsed;
+  const probe = document.createElement("span");
+  probe.style.color = raw;
+  el.appendChild(probe);
+  const resolved = parseCssColor(getComputedStyle(probe).color);
+  probe.remove();
+  return resolved ?? fallback;
+}
+
+function readOrbitTokens(el: HTMLElement): OrbitPaletteTokens {
+  return {
+    cyan: resolveToken(el, "--syn-cyan", DEFAULT_ORBIT_TOKENS.cyan),
+    brand: resolveToken(el, "--accent-brand", DEFAULT_ORBIT_TOKENS.brand),
+    amber: resolveToken(el, "--status-needs-you", DEFAULT_ORBIT_TOKENS.amber),
+    rose: resolveToken(el, "--status-failed", DEFAULT_ORBIT_TOKENS.rose),
+    mint: resolveToken(el, "--status-success", DEFAULT_ORBIT_TOKENS.mint),
+  };
+}
+
+const pct = (point: OrbitPoint): CSSProperties => ({
+  left: `${(point.x / ORBIT_W) * 100}%`,
+  top: `${(point.y / ORBIT_H) * 100}%`,
+});
+
+const SEVERITY_WORD: Readonly<Record<OrbitSeverity, string>> = {
+  failed: "failure",
+  attention: "needs you",
+  active: "live",
+  quiet: "quiet",
+};
+
+function countWord(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function hexagonPoints(center: OrbitPoint, radius: number, sides: number): string {
+  return Array.from({ length: sides }, (_, index) => {
+    const angle = (index * Math.PI * 2) / sides;
+    return `${(center.x + radius * Math.sin(angle)).toFixed(2)},${(center.y - radius * Math.cos(angle)).toFixed(2)}`;
+  }).join(" ");
+}
+
+function bracketPath(center: OrbitPoint, half: number): string {
+  const arm = half * 0.45;
+  const { x, y } = center;
+  return [
+    `M ${x - half} ${y - half + arm} V ${y - half} H ${x - half + arm}`,
+    `M ${x + half - arm} ${y - half} H ${x + half} V ${y - half + arm}`,
+    `M ${x + half} ${y + half - arm} V ${y + half} H ${x + half - arm}`,
+    `M ${x - half + arm} ${y + half} H ${x - half} V ${y + half - arm}`,
+  ].join(" ");
+}
+
+function ringPath(variant: OrbitVariant, radius: number, offset: number): string {
+  const ry = radius * ORBIT_TILT[variant];
+  const cy = ORBIT_CY + offset;
+  return `M ${ORBIT_CX - radius} ${cy} A ${radius} ${ry} 0 1 0 ${ORBIT_CX + radius} ${cy} A ${radius} ${ry} 0 1 0 ${ORBIT_CX - radius} ${cy}`;
+}
+
+interface TraceSegment {
+  readonly key: string;
+  readonly d: string;
+  readonly kind: "link" | "fiber" | "leader" | "beam";
+}
+
+function traceSegments(scene: OrbitScene, id: string | null): ReadonlyArray<TraceSegment> {
+  if (id === null) return [];
+  const trace = traceIds(scene, id);
+  const segments: TraceSegment[] = scene.links
+    .filter((link) => trace.has(link.from) && trace.has(link.to))
+    .map((link) => ({ key: link.id, d: link.d, kind: "link" }));
+  const seat = scene.seats.find((mark) => mark.id === id);
+  if (seat !== undefined) {
+    segments.push({ key: `fiber:${seat.id}`, d: curvePath(seat.fiber), kind: "fiber" });
+    if (scene.variant === "holo") {
+      segments.push({
+        key: `beam:${seat.id}`,
+        d: polylinePath([seat.point, seat.ground]),
+        kind: "beam",
+      });
+    }
+  }
+  for (const project of scene.projects) {
+    if (trace.has(project.id) && project.label.shown && project.label.leader.length > 0) {
+      segments.push({
+        key: `leader:${project.id}`,
+        d: polylinePath(project.label.leader),
+        kind: "leader",
+      });
+    }
+  }
+  return segments;
+}
+
+function markCenter(
+  scene: OrbitScene,
+  id: string | null,
+): { point: OrbitPoint; half: number } | null {
+  if (id === null) return null;
+  const seat = scene.seats.find((mark) => mark.id === id);
+  if (seat !== undefined) return { point: seat.point, half: 15 };
+  const thread = scene.threads.find((mark) => mark.id === id || mark.hiddenSeats?.id === id);
+  if (thread !== undefined) return { point: thread.point, half: 17 };
+  const aggregate = scene.threadAggregates.find((mark) => mark.id === id);
+  if (aggregate !== undefined) return { point: aggregate.point, half: 15 };
+  const path = scene.paths.find((mark) => mark.id === id);
+  if (path !== undefined) return { point: path.point, half: 12 };
+  const project = scene.projects.find((mark) => mark.id === id);
+  if (project !== undefined) return { point: project.point, half: 21 };
+  return null;
+}
+
+function nextFocusId(order: ReadonlyArray<OrbitFocusItem>, currentId: string, key: string) {
+  const current = order.find((item) => item.id === currentId) ?? order[0];
+  if (current === undefined) return null;
+  const level = order.filter((item) => item.level === current.level);
+  const index = level.findIndex((item) => item.id === current.id);
+  switch (key) {
+    case "ArrowRight":
+      return level[(index + 1) % level.length]?.id ?? null;
+    case "ArrowLeft":
+      return level[(index - 1 + level.length) % level.length]?.id ?? null;
+    case "Home":
+      return level[0]?.id ?? null;
+    case "End":
+      return level.at(-1)?.id ?? null;
+    case "ArrowUp":
+      return current.parentId;
+    case "ArrowDown":
+      return order.find((item) => item.parentId === current.id)?.id ?? null;
+    default:
+      return null;
+  }
+}
+
+export interface OrbitalInstrumentProps {
+  readonly variant: OrbitVariant;
+  readonly clusters: ReadonlyArray<ConstellationCluster>;
+  readonly selection: OrbitSelection | null;
+  readonly onSelect: (selection: OrbitSelection | null) => void;
+  /** Scope line above the title, such as "All projects / Live". */
+  readonly heading: string;
+  readonly title: string;
+  /** Searchable index rail, shown beside the plot when the plot keeps at least 720 px. */
+  readonly index?: ReactNode;
+  readonly showIndex: boolean;
+}
+
+export function OrbitalInstrument({
+  variant,
+  clusters,
+  selection,
+  onSelect,
+  heading,
+  title,
+  index,
+  showIndex,
+}: OrbitalInstrumentProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const plotRef = useRef<HTMLDivElement | null>(null);
+  const shellRef = useRef<HTMLCanvasElement | null>(null);
+  const liveRef = useRef<HTMLCanvasElement | null>(null);
+  const transferRef = useRef<SVGPathElement | null>(null);
+  const itemRefs = useRef(new Map<string, HTMLButtonElement>());
+  const shellKeyRef = useRef("");
+  const stage = useElementSize(stageRef);
+  const intensity = useCockpitStore((state) => state.hudIntensity);
+  const forcedColors = useMediaQuery("(forced-colors: active)");
+  const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const visible = useSyncExternalStore(
+    subscribeVisibility,
+    () => globalThis.document?.visibilityState !== "hidden",
+    () => true,
+  );
+  const themeKey = useSyncExternalStore(subscribeRootTheme, rootThemeKey, () => "");
+  const [contextLost, setContextLost] = useState(false);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
+
+  const measured = stage.width > 0 && stage.height > 0;
+  const scale = measured ? Math.min(stage.width / ORBIT_W, stage.height / ORBIT_H) : 1;
+  const plotWidth = Math.round(ORBIT_W * scale);
+  const plotHeight = Math.round(ORBIT_H * scale);
+  const material = canvasAvailable() && !forcedColors && intensity !== "stealth" && !contextLost;
+  const rich = intensity === "overdrive";
+
+  const scene = useMemo(
+    () =>
+      buildOrbitScene(clusters, {
+        variant,
+        seatBudget: seatBudgetForPlotWidth(plotWidth),
+        scale,
+        selection,
+      }),
+    [clusters, plotWidth, scale, selection, variant],
+  );
+  const selectedId = resolveSceneMarkId(scene, selection);
+  const trace = useMemo(() => traceIds(scene, selectedId), [scene, selectedId]);
+  const selectedSegments = useMemo(() => traceSegments(scene, selectedId), [scene, selectedId]);
+  const previewSegments = useMemo(
+    () => (previewId === null || previewId === selectedId ? [] : traceSegments(scene, previewId)),
+    [previewId, scene, selectedId],
+  );
+  const transferSegment =
+    selectedSegments.find((segment) => segment.kind === "fiber") ??
+    selectedSegments.find((segment) => segment.kind === "link") ??
+    null;
+  const bracket = markCenter(scene, selectedId);
+  const order = scene.focusOrder;
+  const rovingId =
+    (focusId !== null && order.some((item) => item.id === focusId) ? focusId : null) ??
+    (selectedId !== null && order.some((item) => item.id === selectedId) ? selectedId : null) ??
+    order[0]?.id ??
+    null;
+
+  useEffect(() => {
+    if (!material || !measured || !visible) return;
+    const shell = shellRef.current;
+    const live = liveRef.current;
+    const plot = plotRef.current;
+    if (shell === null || live === null || plot === null) return;
+    const frame = requestAnimationFrame(() => {
+      const ratio = resolveBackingScale(plotWidth, plotHeight, globalThis.devicePixelRatio ?? 1);
+      const width = Math.round(plotWidth * ratio);
+      const height = Math.round(plotHeight * ratio);
+      const pixelScale = (plotWidth * ratio) / ORBIT_W;
+      const tokens = readOrbitTokens(plot);
+      const palette = createOrbitPalette(tokens);
+      const tokenKey = JSON.stringify(tokens);
+      const shellKey = `${width}x${height}:${variant}:${rich}:${themeKey}:${tokenKey}`;
+      const shellCtx = shell.getContext("2d");
+      const liveCtx = live.getContext("2d");
+      if (shellCtx === null || liveCtx === null) {
+        setContextLost(true);
+        return;
+      }
+      if (shellKeyRef.current !== shellKey) {
+        if (shell.width !== width || shell.height !== height) {
+          shell.width = width;
+          shell.height = height;
+        }
+        paintOrbitShell(shellCtx, { variant, palette, pixelScale, rich });
+        shellKeyRef.current = shellKey;
+      }
+      if (live.width !== width || live.height !== height) {
+        live.width = width;
+        live.height = height;
+      }
+      paintOrbitLive(liveCtx, scene, { variant, palette, pixelScale, rich, selectedId, trace });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    material,
+    measured,
+    visible,
+    plotWidth,
+    plotHeight,
+    variant,
+    rich,
+    scene,
+    selectedId,
+    trace,
+    themeKey,
+  ]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- drops to the flat SVG tier when WebKit discards the canvas context
+  useEffect(() => {
+    if (!material) return;
+    const canvases = [shellRef.current, liveRef.current].filter(
+      (canvas): canvas is HTMLCanvasElement => canvas !== null,
+    );
+    const onLost = () => setContextLost(true);
+    for (const canvas of canvases) canvas.addEventListener("contextlost", onLost);
+    return () => {
+      for (const canvas of canvases) canvas.removeEventListener("contextlost", onLost);
+    };
+  }, [material]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- one bounded light transfer per selection change, cancelled when the selection moves again
+  useEffect(() => {
+    const path = transferRef.current;
+    if (path === null || selectedId === null || reducedMotion || typeof path.animate !== "function")
+      return;
+    const length = typeof path.getTotalLength === "function" ? path.getTotalLength() : 0;
+    if (!(length > 0)) return;
+    const animation = path.animate(
+      [
+        { strokeDasharray: `${length}`, strokeDashoffset: `${length}`, opacity: 1 },
+        { strokeDasharray: `${length}`, strokeDashoffset: "0", opacity: 0.2 },
+      ],
+      { duration: 220, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)", fill: "forwards" },
+    );
+    return () => animation.cancel();
+  }, [selectedId, reducedMotion]);
+
+  const registerItem = (id: string) => (element: HTMLButtonElement | null) => {
+    if (element === null) itemRefs.current.delete(id);
+    else itemRefs.current.set(id, element);
+  };
+
+  const onMapKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (rovingId === null) return;
+    const next = nextFocusId(order, rovingId, event.key);
+    if (next === null) return;
+    event.preventDefault();
+    setFocusId(next);
+    itemRefs.current.get(next)?.focus();
+  };
+
+  const itemProps = (id: string, onActivate: () => void) => ({
+    ref: registerItem(id),
+    type: "button" as const,
+    tabIndex: rovingId === id ? 0 : -1,
+    "data-orbit-id": id,
+    "aria-pressed": selectedId === id,
+    "data-traced": trace.has(id) ? "true" : "false",
+    onClick: onActivate,
+    onFocus: () => {
+      setFocusId(id);
+      setPreviewId(id);
+    },
+    onBlur: () => setPreviewId((current) => (current === id ? null : current)),
+    onPointerEnter: () => setPreviewId(id),
+    onPointerLeave: () => setPreviewId((current) => (current === id ? null : current)),
+  });
+
+  const threadTitle = (threadId: string) =>
+    clusters.flatMap((cluster) => cluster.threads).find((node) => node.thread.id === threadId)
+      ?.thread.title ?? "thread";
+  const crestCenter: OrbitPoint = {
+    x: ORBIT_CX,
+    y: ORBIT_CY - 8 - (variant === "holo" ? ORBIT_LIFT : 0),
+  };
+  const attentionCount = scene.totals.seatCounts.attention + scene.totals.needsYouThreads;
+  const hiddenCount = scene.totals.seats - scene.totals.visibleSeats;
+  const plotStyle: CSSProperties | undefined = measured
+    ? { width: plotWidth, height: plotHeight }
+    : undefined;
+
+  return (
+    <div
+      className="syn-orbit-instrument"
+      data-slot="constellation-radar"
+      data-variant={variant}
+      data-index={showIndex && index !== undefined ? "shown" : "collapsed"}
+    >
+      {showIndex && index !== undefined ? (
+        <div className="syn-orbit-index-rail">{index}</div>
+      ) : null}
+      <div ref={stageRef} className="syn-orbit-stage">
+        <div
+          ref={plotRef}
+          className="syn-orbit-plot"
+          style={plotStyle}
+          data-material={material ? "canvas" : "flat"}
+          data-severity={scene.severity}
+        >
+          {material ? (
+            <>
+              <canvas ref={shellRef} className="syn-orbit-canvas" aria-hidden="true" />
+              <canvas ref={liveRef} className="syn-orbit-canvas" aria-hidden="true" />
+            </>
+          ) : null}
+          <svg
+            className="syn-orbit-svg"
+            viewBox={`0 0 ${ORBIT_W} ${ORBIT_H}`}
+            preserveAspectRatio="none"
+            aria-hidden="true"
+            data-slot="constellation-radar-svg"
+          >
+            {material ? null : (
+              <g className="syn-orbit-fallback">
+                <path
+                  className="syn-orbit-ring"
+                  data-orbit-ring="project"
+                  d={ringPath(variant, ORBIT_RADIUS.project, planeOffset(variant, "project"))}
+                />
+                <path
+                  className="syn-orbit-ring"
+                  data-orbit-ring="thread"
+                  d={ringPath(variant, ORBIT_RADIUS.thread, 0)}
+                />
+                <path
+                  className="syn-orbit-ring"
+                  data-orbit-ring="seat"
+                  d={ringPath(variant, ORBIT_RADIUS.seat, planeOffset(variant, "seat"))}
+                />
+                {scene.links.map((link) => (
+                  <path
+                    key={link.id}
+                    className="syn-orbit-link"
+                    data-link-kind={link.kind}
+                    data-link-from={link.from}
+                    data-link-to={link.to}
+                    d={link.d}
+                  />
+                ))}
+                {scene.projects.map((project) =>
+                  project.label.shown ? (
+                    <path
+                      key={`leader:${project.id}`}
+                      className="syn-orbit-leader"
+                      d={polylinePath(project.label.leader)}
+                    />
+                  ) : null,
+                )}
+                {scene.projects.map((project) => (
+                  <polygon
+                    key={project.id}
+                    className="syn-orbit-shape"
+                    data-severity={project.severity}
+                    points={hexagonPoints(project.point, 15, 6)}
+                  />
+                ))}
+                {scene.threads.map((thread) => (
+                  <polygon
+                    key={thread.id}
+                    className="syn-orbit-shape"
+                    data-severity={thread.severity}
+                    points={hexagonPoints(thread.point, 12, 4)}
+                  />
+                ))}
+                {scene.threadAggregates.map((aggregate) => (
+                  <polygon
+                    key={aggregate.id}
+                    className="syn-orbit-shape"
+                    data-aggregate="true"
+                    data-severity={aggregate.severity}
+                    points={hexagonPoints(aggregate.point, 10, 4)}
+                  />
+                ))}
+                {scene.paths.map((path) => (
+                  <polygon
+                    key={path.id}
+                    className="syn-orbit-shape"
+                    data-severity="attention"
+                    points={hexagonPoints(path.point, 7, 4)}
+                  />
+                ))}
+                {scene.seats.map((seat) => (
+                  <g key={seat.id} className="syn-orbit-seat-shape" data-state={seat.state}>
+                    <circle cx={seat.point.x} cy={seat.point.y} r={6} />
+                    {seat.state === "needs_you" || seat.state === "paused" ? (
+                      <polygon
+                        points={hexagonPoints(seat.point, 12, 3)}
+                        className="syn-orbit-request"
+                      />
+                    ) : null}
+                  </g>
+                ))}
+              </g>
+            )}
+            <g className="syn-orbit-trace" data-trace="preview">
+              {previewSegments.map((segment) => (
+                <path key={segment.key} d={segment.d} data-segment={segment.kind} />
+              ))}
+            </g>
+            <g className="syn-orbit-trace" data-trace="selected">
+              {selectedSegments.map((segment) => (
+                <path key={segment.key} d={segment.d} data-segment={segment.kind} />
+              ))}
+              {transferSegment !== null ? (
+                <path
+                  key={`transfer:${selectedId ?? ""}`}
+                  ref={transferRef}
+                  className="syn-orbit-transfer"
+                  d={transferSegment.d}
+                  data-orbit-transfer=""
+                />
+              ) : null}
+            </g>
+            {bracket !== null ? (
+              <path
+                className="syn-orbit-bracket"
+                data-orbit-bracket={selectedId ?? ""}
+                d={bracketPath(bracket.point, bracket.half)}
+              />
+            ) : null}
+          </svg>
+
+          <div className="syn-orbit-title">
+            <div className="syn-orbit-kicker">{heading}</div>
+            <strong>{title}</strong>
+          </div>
+          <div className="syn-orbit-tally" data-slot="constellation-radar-tally">
+            <span>
+              <b>{String(scene.totals.projects).padStart(2, "0")}</b> projects
+            </span>
+            <span>
+              <b>{String(scene.totals.threads).padStart(2, "0")}</b> threads
+            </span>
+            <span>
+              <b>{String(scene.totals.seats).padStart(2, "0")}</b> seats
+            </span>
+          </div>
+
+          <div
+            className="syn-orbit-marks"
+            role="group"
+            aria-label="Orbital map. Arrow keys move along a ring, Up and Down move between rings."
+            onKeyDown={onMapKeyDown}
+          >
+            {scene.projects.map((project) => {
+              const words = [
+                countWord(project.threadCount, "thread"),
+                countWord(project.seatCount, "seat"),
+                project.seatCounts.attention > 0
+                  ? `${project.seatCounts.attention} needs you`
+                  : null,
+                project.seatCounts.failed > 0 ? `${project.seatCounts.failed} failed` : null,
+              ].filter((part): part is string => part !== null);
+              const select = () => onSelect(project.selection);
+              if (!project.label.shown) {
+                return (
+                  <button
+                    key={project.id}
+                    {...itemProps(project.id, select)}
+                    className="syn-orbit-hit"
+                    data-kind="project"
+                    data-severity={project.severity}
+                    style={pct(project.point)}
+                    aria-label={`${project.title}, ${words.join(", ")}, ${SEVERITY_WORD[project.severity]}`}
+                    title={project.title}
+                  />
+                );
+              }
+              return (
+                <button
+                  key={project.id}
+                  {...itemProps(project.id, select)}
+                  className="syn-orbit-label"
+                  data-kind="project"
+                  data-side={project.label.side}
+                  data-severity={project.severity}
+                  style={{ top: `${(project.label.y / ORBIT_H) * 100}%` }}
+                  aria-label={`${project.title}, ${words.join(", ")}, ${SEVERITY_WORD[project.severity]}`}
+                >
+                  <span className="syn-orbit-label-name">{project.title}</span>
+                  <small>
+                    {words.slice(0, 2).join(" · ")}
+                    {project.severity === "attention" ? " · △ needs you" : null}
+                    {project.severity === "failed" ? " · ✕ failed" : null}
+                  </small>
+                </button>
+              );
+            })}
+            {scene.threads.map((thread) => (
+              <span key={thread.id} className="syn-orbit-thread-slot" style={pct(thread.point)}>
+                <button
+                  {...itemProps(thread.id, () => onSelect(thread.selection))}
+                  className="syn-orbit-hit"
+                  data-kind="thread"
+                  data-severity={thread.severity}
+                  aria-label={`${thread.node.thread.title}, ${thread.node.status.label ?? (thread.node.settled ? "Settled" : "Idle")}, ${countWord(thread.seatCount, "seat")}`}
+                  title={thread.node.thread.title}
+                />
+                {thread.hiddenSeats !== null ? (
+                  <button
+                    {...itemProps(thread.hiddenSeats.id, () =>
+                      onSelect(thread.hiddenSeats!.selection),
+                    )}
+                    className="syn-orbit-badge"
+                    data-kind="seats"
+                    data-severity={thread.hiddenSeats.severity}
+                    aria-label={`${countWord(thread.hiddenSeats.seatKeys.length, "more seat")} in ${thread.node.thread.title}${thread.hiddenSeats.counts.attention > 0 ? `, ${thread.hiddenSeats.counts.attention} needs you` : ""}${thread.hiddenSeats.counts.failed > 0 ? `, ${thread.hiddenSeats.counts.failed} failed` : ""}`}
+                  >
+                    +{thread.hiddenSeats.seatKeys.length}
+                  </button>
+                ) : null}
+              </span>
+            ))}
+            {scene.threadAggregates.map((aggregate) => (
+              <button
+                key={aggregate.id}
+                {...itemProps(aggregate.id, () => onSelect(aggregate.selection))}
+                className="syn-orbit-hit syn-orbit-aggregate"
+                data-kind="threads"
+                data-severity={aggregate.severity}
+                style={pct(aggregate.point)}
+                aria-label={`${countWord(aggregate.threadIds.length, "more thread")} with ${countWord(aggregate.seatCount, "seat")}${aggregate.counts.attention > 0 ? `, ${aggregate.counts.attention} needs you` : ""}${aggregate.counts.failed > 0 ? `, ${aggregate.counts.failed} failed` : ""}`}
+              >
+                +{aggregate.threadIds.length}
+              </button>
+            ))}
+            {scene.seats.map((seat) => (
+              <button
+                key={seat.id}
+                {...itemProps(seat.id, () => onSelect(seat.selection))}
+                className="syn-orbit-hit"
+                data-kind="seat"
+                data-state={seat.state}
+                style={pct(seat.point)}
+                aria-label={`${seat.label}, ${SEAT_STATE_LABEL[seat.state]}, in ${threadTitle(seat.threadId)}`}
+                title={`${seat.label} · ${SEAT_STATE_LABEL[seat.state]}`}
+              />
+            ))}
+            {scene.paths.map((path) => (
+              <button
+                key={path.id}
+                {...itemProps(path.id, () => onSelect(path.selection))}
+                className="syn-orbit-hit"
+                data-kind="path"
+                style={pct(path.point)}
+                aria-label={`Shared edit path ${path.collision.path}, ${countWord(path.collision.seatKeys.length, "editor")}`}
+                title={`Shared edit path · ${path.collision.path}`}
+              />
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className="syn-orbit-crest"
+            data-slot="constellation-crest"
+            data-posture={scene.severity}
+            style={pct(crestCenter)}
+            onClick={() => onSelect(null)}
+            aria-label="Fleet overview"
+            title="Fleet overview"
+          >
+            {material ? null : (
+              <SynapticOctopusMark
+                className="syn-orbit-crest-mark"
+                posture={
+                  scene.severity === "failed"
+                    ? "collision"
+                    : scene.severity === "attention"
+                      ? "hazard"
+                      : scene.severity === "active"
+                        ? "working"
+                        : "nominal"
+                }
+              />
+            )}
+          </button>
+
+          <div className="syn-orbit-legend" data-slot="constellation-radar-legend">
+            <span>
+              <em data-glyph="seat">●</em> Seat <em data-glyph="thread">◇</em> Thread{" "}
+              <em data-glyph="project">⬡</em> Project <em data-glyph="path">┄</em> Shared edit path
+            </span>
+            <span>
+              {attentionCount > 0 ? (
+                <em data-tone="attention">△ {attentionCount} needs you</em>
+              ) : null}
+              {scene.totals.seatCounts.failed > 0 ? (
+                <em data-tone="failed">✕ {scene.totals.seatCounts.failed} failed</em>
+              ) : null}
+              {hiddenCount > 0 ? (
+                <span data-orbit-overflow={hiddenCount}>
+                  {scene.totals.visibleSeats} of {scene.totals.seats} seats drawn · {hiddenCount}{" "}
+                  counted in +N marks
+                </span>
+              ) : null}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

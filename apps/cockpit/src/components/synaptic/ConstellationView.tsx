@@ -10,6 +10,8 @@ import {
   GitBranch,
   GitPullRequest,
   LayoutGrid,
+  ListTree,
+  Orbit,
   Plus,
   Radar,
   Rocket,
@@ -18,11 +20,13 @@ import {
 } from "lucide-react";
 import {
   memo,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type FormEvent,
-  type KeyboardEvent,
+  type ReactNode,
 } from "react";
 
 import "../../styles/cyber-hud.css";
@@ -44,9 +48,9 @@ import {
   type ConstellationProviderPool,
   type ConstellationThreadNode,
   type FiberCurve,
-  type FiberPhase,
-  type FiberPoint,
 } from "../../state/constellationSelectors.ts";
+import { groupFleetAgentsByWave, selectThreadFleet } from "../../state/fleetReducer.ts";
+import { resolveStorage } from "../../state/localPersistence.ts";
 import { pickDefaultModelSelection } from "../../state/modelSelection.ts";
 import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
 import {
@@ -54,30 +58,72 @@ import {
   resolveProviderIdentityMeta,
   type QuotaMicroBarWindow,
 } from "../../state/providerOptions.ts";
-import { describeAgentStatus } from "../../state/subagentFormat.ts";
+import {
+  describeAgentStatus,
+  resolveAgentCwd,
+  resolveTotalTokens,
+} from "../../state/subagentFormat.ts";
 import { ElapsedTimer } from "../ElapsedTimer.tsx";
 import { ProjectFavicon } from "../ProjectFavicon.tsx";
+import { OrbitInspector, OrbitIndex } from "./orbit/OrbitPanels.tsx";
+import { OrbitalInstrument, useElementSize } from "./orbit/OrbitalInstrument.tsx";
+import { classifySeat, seatSeverity, type OrbitSelection } from "./orbit/orbitScene.ts";
 import { DualTrackQuotaDial, type HudMeterTone } from "./SynapticMeters.tsx";
-import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 import { FiberTelemetryMarks } from "./SynapticWaveGraph.tsx";
+
+export interface ConstellationLocateWave {
+  readonly threadId: string;
+  readonly waveId: string;
+}
 
 export interface ConstellationViewProps {
   readonly onStartDraft: (projectId?: string | null) => void;
+  /** Opens a thread beside the current work under the workspace pane policy. */
+  readonly onOpenBeside?: (threadId: string) => void;
+  /** Opens Neural Grid scoped to one provider instance; defaults to the Grid lens. */
+  readonly onOpenProvider?: (instanceId: string) => void;
+  /** Enters wave review with the camera on that thread; a new value re-enters review. */
+  readonly locateWave?: ConstellationLocateWave | null;
 }
 
-type SettledScope = "active" | "all" | "settled";
-type ConstellationMode = "grid" | "radar";
+type SettledScope = "live" | "all" | "settled";
+type ConstellationMode = "holo" | "flat" | "index" | "cards";
 
 const MODE_OPTIONS: ReadonlyArray<{ readonly id: ConstellationMode; readonly label: string }> = [
-  { id: "grid", label: "GRID" },
-  { id: "radar", label: "ORBITAL RADAR" },
+  { id: "holo", label: "HOLO" },
+  { id: "flat", label: "FLAT" },
+  { id: "index", label: "INDEX" },
+  { id: "cards", label: "CARDS" },
 ];
 
 const SCOPE_OPTIONS: ReadonlyArray<{ readonly id: SettledScope; readonly label: string }> = [
-  { id: "active", label: "Active" },
+  { id: "live", label: "Live" },
   { id: "all", label: "All" },
   { id: "settled", label: "Settled" },
 ];
+
+const VIEW_STORAGE_KEY = "hobotnica.cockpit.v1.constellationView";
+
+function isConstellationMode(value: unknown): value is ConstellationMode {
+  return value === "holo" || value === "flat" || value === "index" || value === "cards";
+}
+
+function readPersistedView(): ConstellationMode | null {
+  try {
+    const value = resolveStorage()?.getItem(VIEW_STORAGE_KEY) ?? null;
+    return isConstellationMode(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedView(view: ConstellationMode): void {
+  try {
+    resolveStorage()?.setItem(VIEW_STORAGE_KEY, view);
+  } catch {
+    // Storage can be full or blocked; the view still switches for this session.
+  }
+}
 
 const MAX_SATELLITES = 6;
 const MAX_MISSION_CHIPS = 4;
@@ -439,10 +485,10 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
           className="syn-const-collision"
           data-slot="constellation-collision"
           onClick={() => openCollision(cluster, collision)}
-          title={`${collision.seatTitles.join(", ")} are editing ${collision.path}`}
+          title={`${collision.seatTitles.join(", ")} edit ${collision.path} (path match, not a detected conflict)`}
         >
           <TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="syn-const-collision-label">FILE COLLISION · {collision.path}</span>
+          <span className="syn-const-collision-label">SHARED EDIT PATH · {collision.path}</span>
           <span className="min-w-0 flex-1 truncate text-right">
             {collision.seatTitles.join(" ⇄ ")}
           </span>
@@ -450,7 +496,7 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
       ))}
       {cluster.collisions.length > MAX_COLLISION_BANNERS ? (
         <p className="mt-1 font-mono text-[10px] text-[var(--status-failed)]">
-          +{cluster.collisions.length - MAX_COLLISION_BANNERS} more colliding paths
+          +{cluster.collisions.length - MAX_COLLISION_BANNERS} more shared edit paths
         </p>
       ) : null}
     </section>
@@ -763,7 +809,13 @@ function poolDialTone(pool: ConstellationProviderPool): HudMeterTone {
   return pool.health === "strained" ? "warn" : "default";
 }
 
-function ProviderQuotaDial({ pool }: { readonly pool: ConstellationProviderPool }) {
+function ProviderQuotaDial({
+  pool,
+  onOpenProvider,
+}: {
+  readonly pool: ConstellationProviderPool;
+  readonly onOpenProvider: (instanceId: string) => void;
+}) {
   const remaining = pool.remainingPercent;
   const { primary, secondary } = splitPoolWindows(pool);
   const readout = remaining === null ? "n/a" : `${Math.round(remaining)}% left`;
@@ -778,7 +830,7 @@ function ProviderQuotaDial({ pool }: { readonly pool: ConstellationProviderPool 
       data-slot="constellation-provider-ring"
       data-health={pool.health}
       style={{ "--syn-seat-color": pool.colorVar } as CSSProperties}
-      onClick={() => useCockpitStore.getState().setActiveLens("grid")}
+      onClick={() => onOpenProvider(pool.instanceId)}
       data-quota-tone={tone}
       aria-label={`${pool.label} quota ${remaining === null ? "unreported" : `${Math.round(remaining)}% remaining`} · ${pool.status}`}
     >
@@ -812,7 +864,15 @@ function ProviderQuotaDial({ pool }: { readonly pool: ConstellationProviderPool 
   );
 }
 
-function FleetPulseHud({ pulse }: { readonly pulse: ConstellationFleetPulse }) {
+interface FleetPulseHudProps {
+  readonly pulse: ConstellationFleetPulse;
+  readonly onOpenProvider: (instanceId: string) => void;
+  readonly sinceLastVisit: VisitDiff | null;
+  /** Contextual detail for the current selection, kept above counts and launch affordances. */
+  readonly children?: ReactNode;
+}
+
+function FleetPulseHud({ pulse, onOpenProvider, sinceLastVisit, children }: FleetPulseHudProps) {
   const metrics = [
     { label: "Active seats", value: String(pulse.activeSeatCount) },
     { label: "Missions", value: String(pulse.activeRootThreadCount) },
@@ -823,8 +883,9 @@ function FleetPulseHud({ pulse }: { readonly pulse: ConstellationFleetPulse }) {
     <aside
       className="syn-const-dock syn-const-hud syn-surface"
       data-slot="constellation-hud"
-      aria-label="Fleet pulse and provider pools"
+      aria-label="Selection, fleet pulse and provider pools"
     >
+      {children}
       <header className="mb-2 flex items-center gap-2">
         <Radar className="h-3.5 w-3.5 text-[var(--syn-cyan)]" aria-hidden="true" />
         <span className="text-[11px] font-semibold tracking-wide text-[var(--ink-secondary)] uppercase">
@@ -841,6 +902,13 @@ function FleetPulseHud({ pulse }: { readonly pulse: ConstellationFleetPulse }) {
           </div>
         ))}
       </dl>
+      {sinceLastVisit !== null ? (
+        <p className="syn-const-since" data-slot="constellation-since-visit">
+          Since your visit {sinceLastVisit.minutesAgo} min ago: {sinceLastVisit.added} new ·{" "}
+          {sinceLastVisit.settled} left live · {sinceLastVisit.waiting} newly waiting
+          {sinceLastVisit.truncated ? " · partial baseline" : ""}
+        </p>
+      ) : null}
       <h3 className="mt-3 mb-1 text-[10px] font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
         Provider pools
       </h3>
@@ -849,7 +917,7 @@ function FleetPulseHud({ pulse }: { readonly pulse: ConstellationFleetPulse }) {
       ) : (
         <div className="flex flex-col gap-0.5">
           {pulse.providerPools.map((pool) => (
-            <ProviderQuotaDial key={pool.instanceId} pool={pool} />
+            <ProviderQuotaDial key={pool.instanceId} pool={pool} onOpenProvider={onOpenProvider} />
           ))}
         </div>
       )}
@@ -857,606 +925,27 @@ function FleetPulseHud({ pulse }: { readonly pulse: ConstellationFleetPulse }) {
   );
 }
 
-/* Orbital radar: a deterministic polar map; every coordinate derives from cluster order alone. */
-
-const ORBIT_W = 760;
-const ORBIT_H = 480;
-// Headroom above and below the ring so top and bottom repo labels never clip the viewBox.
-const ORBIT_PAD_Y = 24;
-const ORBIT_CX = ORBIT_W / 2;
-const ORBIT_CY = ORBIT_H / 2;
-const ORBIT_INNER_R = 84;
-const ORBIT_MID_R = 148;
-const ORBIT_OUTER_R = 210;
-const ORBIT_CREST = 72;
-const ORBIT_CREST_EDGE = 30;
-const ORBIT_SEAT_W = 26;
-const ORBIT_SEAT_H = 16;
-const ORBIT_MAX_SEATS = 16;
-const ORBIT_MAX_MISSIONS = 4;
-const ORBIT_MAX_FILES = 3;
-const ORBIT_LABEL_MAX = 16;
-
-const ORBIT_RINGS = [
-  { id: "inner", radius: ORBIT_INNER_R, label: "INNER: ACTIVE SEATS" },
-  { id: "mid", radius: ORBIT_MID_R, label: "MID: WORKTREES & MISSIONS" },
-  { id: "outer", radius: ORBIT_OUTER_R, label: "OUTER: REPOS & SHARED FILES" },
-] as const;
-
-// Degree reticles sit on the roomy intercardinals; the cardinal axes keep only the crosshair.
-const ORBIT_RETICLES = [45, 135, 225, 315] as const;
-// A reticle closer than this to a repo or file label is dropped instead of overprinting it.
-const ORBIT_RETICLE_CLEARANCE_DEG = 18;
-// Sector 0 centres midway between the 000° crosshair and the 045° reticle.
-const ORBIT_SECTOR_OFFSET_DEG = 22.5;
-
-const roundOrbit = (value: number) => Math.round(value * 100) / 100;
-
-function angularDistance(a: number, b: number): number {
-  const delta = Math.abs((((a - b) % 360) + 360) % 360);
-  return Math.min(delta, 360 - delta);
-}
-
-function polarPoint(radius: number, degrees: number): FiberPoint {
-  const rad = (degrees * Math.PI) / 180;
-  return {
-    x: roundOrbit(ORBIT_CX + radius * Math.sin(rad)),
-    y: roundOrbit(ORBIT_CY - radius * Math.cos(rad)),
-  };
-}
-
-function chamferPoints(center: FiberPoint, width: number, height: number, cut: number): string {
-  const left = center.x - width / 2;
-  const right = center.x + width / 2;
-  const top = center.y - height / 2;
-  const bottom = center.y + height / 2;
-  return [
-    [left + cut, top],
-    [right - cut, top],
-    [right, top + cut],
-    [right, bottom - cut],
-    [right - cut, bottom],
-    [left + cut, bottom],
-    [left, bottom - cut],
-    [left, top + cut],
-  ]
-    .map(([x, y]) => `${roundOrbit(x!)},${roundOrbit(y!)}`)
-    .join(" ");
-}
-
-function truncateLabel(label: string, max = ORBIT_LABEL_MAX): string {
-  return label.length > max ? `${label.slice(0, max - 1)}…` : label;
-}
-
-function seatMonogram(node: ConstellationAgentNode): string {
-  const source = node.agent.role ?? node.agent.title;
-  const letters = source.replace(/[^\p{L}\p{N}]+/gu, "");
-  return (letters.slice(0, 2) || "··").toUpperCase();
-}
-
-/** Outward label anchor: left half reads right-to-left so text never crosses the rings. */
-function outwardAnchor(point: FiberPoint): "start" | "middle" | "end" {
-  if (point.x > ORBIT_CX + 4) return "start";
-  if (point.x < ORBIT_CX - 4) return "end";
-  return "middle";
-}
-
-interface OrbitSeat {
-  readonly node: ConstellationAgentNode;
-  readonly cluster: ConstellationCluster;
-  readonly point: FiberPoint;
-  readonly curve: FiberCurve;
-  readonly phase: FiberPhase;
-  readonly strokeWidth: number;
-  readonly color: string;
-  readonly label: string;
-}
-
-interface OrbitMission {
-  readonly thread: ConstellationThreadNode;
-  readonly point: FiberPoint;
-  readonly repoPoint: FiberPoint;
-}
-
-interface OrbitRepo {
-  readonly cluster: ConstellationCluster;
-  readonly angle: number;
-  readonly point: FiberPoint;
-  readonly labelPoint: FiberPoint;
-}
-
-interface OrbitFile {
-  readonly cluster: ConstellationCluster;
-  readonly collision: ConstellationCollision;
-  readonly angle: number;
-  readonly point: FiberPoint;
-  readonly labelPoint: FiberPoint;
-}
-
-interface OrbitChord {
-  readonly key: string;
-  readonly cluster: ConstellationCluster;
-  readonly collision: ConstellationCollision;
-  readonly d: string;
-  readonly pill: FiberPoint | null;
-}
-
-interface OrbitLink {
-  readonly key: string;
-  readonly d: string;
-}
-
-interface OrbitalLayout {
-  readonly seats: ReadonlyArray<OrbitSeat>;
-  readonly missions: ReadonlyArray<OrbitMission & { readonly cluster: ConstellationCluster }>;
-  readonly repos: ReadonlyArray<OrbitRepo>;
-  readonly files: ReadonlyArray<OrbitFile>;
-  readonly chords: ReadonlyArray<OrbitChord>;
-  readonly links: ReadonlyArray<OrbitLink>;
-  readonly reticles: ReadonlyArray<number>;
-  readonly hiddenSeatCount: number;
-}
-
-function spread(start: number, span: number, count: number, index: number): number {
-  return start + (span * (index + 0.5)) / Math.max(1, count);
-}
-
-function layoutOrbitalRadar(clusters: ReadonlyArray<ConstellationCluster>): OrbitalLayout {
-  let seatBudget = ORBIT_MAX_SEATS;
-  let hiddenSeatCount = 0;
-  const plans = clusters.map((cluster) => {
-    const ordered = orderSatellites(cluster.agents);
-    const seats = ordered.slice(0, Math.max(0, seatBudget));
-    seatBudget -= seats.length;
-    hiddenSeatCount += ordered.length - seats.length;
-    const missions = cluster.threads.slice(0, ORBIT_MAX_MISSIONS);
-    const files = cluster.collisions.slice(0, ORBIT_MAX_FILES);
-    const weight = Math.max(1, seats.length, missions.length, files.length + 1);
-    return { cluster, seats, missions, files, weight };
-  });
-  const totalWeight = plans.reduce((sum, plan) => sum + plan.weight, 0) || 1;
-  const maxTokens = Math.max(
-    0,
-    ...plans.flatMap((plan) => plan.seats.map((node) => node.totalTokens ?? 0)),
-  );
-
-  const seats: OrbitSeat[] = [];
-  const missions: Array<OrbitMission & { readonly cluster: ConstellationCluster }> = [];
-  const repos: OrbitRepo[] = [];
-  const files: OrbitFile[] = [];
-  const links: OrbitLink[] = [];
-  // Sector 0 centres off the cardinal axes, where a wide viewBox has the least vertical room.
-  let cursor = ORBIT_SECTOR_OFFSET_DEG - (360 * (plans[0]?.weight ?? 1)) / totalWeight / 2;
-  for (const plan of plans) {
-    const span = (360 * plan.weight) / totalWeight;
-    const start = cursor;
-    cursor += span;
-    const centre = start + span / 2;
-    const { cluster } = plan;
-
-    const repoPoint = polarPoint(ORBIT_OUTER_R, centre);
-    repos.push({
-      cluster,
-      angle: roundOrbit(centre),
-      point: repoPoint,
-      labelPoint: polarPoint(ORBIT_OUTER_R + 18, centre),
-    });
-    plan.files.forEach((collision, index) => {
-      // Shared files flank their repo on the outer ring, alternating sides.
-      const step = Math.min(span / (plan.files.length + 1), 22);
-      const offset = (index % 2 === 0 ? 1 : -1) * step * (Math.floor(index / 2) + 1);
-      files.push({
-        cluster,
-        collision,
-        angle: roundOrbit(centre + offset),
-        point: polarPoint(ORBIT_OUTER_R, centre + offset),
-        labelPoint: polarPoint(ORBIT_OUTER_R + 14, centre + offset),
-      });
-    });
-
-    const missionPointById = new Map<string, FiberPoint>();
-    plan.missions.forEach((thread, index) => {
-      const point = polarPoint(ORBIT_MID_R, spread(start, span, plan.missions.length, index));
-      missionPointById.set(thread.thread.id, point);
-      missions.push({ cluster, thread, point, repoPoint });
-      links.push({
-        key: `mission:${thread.thread.id}`,
-        d: `M ${point.x} ${point.y} L ${repoPoint.x} ${repoPoint.y}`,
-      });
-    });
-
-    plan.seats.forEach((node, index) => {
-      const angle = spread(start, span, plan.seats.length, index);
-      const point = polarPoint(ORBIT_INNER_R, angle);
-      const curve: FiberCurve = [
-        polarPoint(ORBIT_CREST_EDGE, angle),
-        polarPoint(ORBIT_INNER_R * 0.48, angle - 18),
-        polarPoint(ORBIT_INNER_R * 0.78, angle + 12),
-        polarPoint(ORBIT_INNER_R - ORBIT_SEAT_H / 2, angle),
-      ];
-      seats.push({
-        node,
-        cluster,
-        point,
-        curve,
-        phase: resolveFiberPhase(node.agent),
-        strokeWidth: fiberStrokeWidth(node.totalTokens, maxTokens),
-        color: resolveProviderIdentityMeta(node.agent.providerDriver, node.agent.providerInstanceId)
-          .colorVar,
-        label: node.agent.role ? `${node.agent.role} · ${node.agent.title}` : node.agent.title,
-      });
-      const missionPoint =
-        missionPointById.get(node.owningThreadId) ?? missionPointById.values().next().value;
-      if (missionPoint !== undefined) {
-        links.push({
-          key: `seat:${node.agent.key}`,
-          d: `M ${point.x} ${point.y} L ${missionPoint.x} ${missionPoint.y}`,
-        });
-      }
-    });
-  }
-
-  const seatByKey = new Map(seats.map((seat) => [seat.node.agent.key, seat]));
-  const chords = clusters.flatMap((cluster) =>
-    cluster.collisions.flatMap((collision) => {
-      const placed = collision.seatKeys
-        .map((key) => seatByKey.get(key))
-        .filter((seat): seat is OrbitSeat => seat !== undefined);
-      return placed.slice(1).map((to, index): OrbitChord => {
-        const from = placed[index]!;
-        const control = {
-          x: roundOrbit(ORBIT_CX + ((from.point.x + to.point.x) / 2 - ORBIT_CX) * 0.35),
-          y: roundOrbit(ORBIT_CY + ((from.point.y + to.point.y) / 2 - ORBIT_CY) * 0.35),
-        };
-        // A quadratic chord's midpoint sits halfway between its chord midpoint and control.
-        const mid = {
-          x: roundOrbit(0.25 * from.point.x + 0.5 * control.x + 0.25 * to.point.x),
-          y: roundOrbit(0.25 * from.point.y + 0.5 * control.y + 0.25 * to.point.y),
-        };
-        return {
-          key: `${collision.threadId}:${collision.path}:${to.node.agent.key}`,
-          cluster,
-          collision,
-          d: `M ${from.point.x} ${from.point.y} Q ${control.x} ${control.y} ${to.point.x} ${to.point.y}`,
-          pill: index === 0 ? mid : null,
-        };
-      });
-    }),
-  );
-
-  const labelAngles = [...repos, ...files].map((node) => node.angle);
-  const reticles = ORBIT_RETICLES.filter((degrees) =>
-    labelAngles.every((angle) => angularDistance(angle, degrees) >= ORBIT_RETICLE_CLEARANCE_DEG),
-  );
-
-  return { seats, missions, repos, files, chords, links, reticles, hiddenSeatCount };
-}
-
-function activationProps(label: string, onActivate: () => void) {
-  return {
-    role: "button",
-    tabIndex: 0,
-    "aria-label": label,
-    onClick: onActivate,
-    onKeyDown: (event: KeyboardEvent<SVGGElement>) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      onActivate();
-    },
-  } as const;
-}
-
-function OrbitalRadar({ clusters }: { readonly clusters: ReadonlyArray<ConstellationCluster> }) {
-  const layout = useMemo(() => layoutOrbitalRadar(clusters), [clusters]);
-  const crestScale = ORBIT_CREST / ORBIT_H;
-  return (
-    <div className="syn-orbit-wrap" data-slot="constellation-radar">
-      <svg
-        className="syn-orbit"
-        viewBox={`0 ${-ORBIT_PAD_Y} ${ORBIT_W} ${ORBIT_H + 2 * ORBIT_PAD_Y}`}
-        preserveAspectRatio="xMidYMid meet"
-        role="group"
-        aria-label="Cephalopod orbital map"
-      >
-        <g className="syn-orbit-grid" aria-hidden="true">
-          {ORBIT_RINGS.map((ring) => (
-            <circle
-              key={ring.id}
-              className="syn-orbit-ring"
-              data-orbit-ring={ring.id}
-              cx={ORBIT_CX}
-              cy={ORBIT_CY}
-              r={ring.radius}
-            />
-          ))}
-          <path
-            className="syn-orbit-crosshair"
-            d={`M ${ORBIT_CX} ${ORBIT_CY - ORBIT_OUTER_R} V ${ORBIT_CY + ORBIT_OUTER_R} M ${ORBIT_CX - ORBIT_OUTER_R} ${ORBIT_CY} H ${ORBIT_CX + ORBIT_OUTER_R}`}
-          />
-          {layout.reticles.map((degrees) => {
-            const inner = polarPoint(ORBIT_OUTER_R + 3, degrees);
-            const outer = polarPoint(ORBIT_OUTER_R + 11, degrees);
-            const label = polarPoint(ORBIT_OUTER_R + 22, degrees);
-            return (
-              <g key={degrees} data-orbit-reticle={degrees}>
-                <line
-                  className="syn-orbit-reticle"
-                  x1={inner.x}
-                  y1={inner.y}
-                  x2={outer.x}
-                  y2={outer.y}
-                />
-                <text
-                  className="syn-orbit-reticle-label"
-                  x={label.x}
-                  y={label.y + 3}
-                  textAnchor={outwardAnchor(label)}
-                >
-                  {`${String(degrees).padStart(3, "0")}°`}
-                </text>
-              </g>
-            );
-          })}
-        </g>
-
-        <g className="syn-orbit-links" aria-hidden="true">
-          {layout.links.map((link) => (
-            <path key={link.key} className="syn-orbit-link" d={link.d} />
-          ))}
-        </g>
-
-        <g className="syn-orbit-chords" aria-hidden="true">
-          {layout.chords.map((chord) => (
-            <g key={chord.key} className="syn-orbit-chord" data-orbit-chord={chord.collision.path}>
-              <path className="syn-const-chord-outer" d={chord.d} />
-              <path className="syn-const-chord-inner" d={chord.d} />
-            </g>
-          ))}
-        </g>
-
-        {layout.seats.map((seat) => {
-          const { agent } = seat.node;
-          return (
-            <g
-              key={agent.key}
-              className="syn-orbit-seat"
-              data-orbit-seat={agent.key}
-              data-phase={seat.phase}
-              data-colliding={seat.node.colliding ? "true" : "false"}
-              style={
-                { color: seat.color, "--syn-fiber-w": `${seat.strokeWidth}px` } as CSSProperties
-              }
-            >
-              <path
-                className="syn-orbit-fiber"
-                data-orbit-fiber={agent.key}
-                data-stroke-width={seat.strokeWidth}
-                d={fiberCurvePath(seat.curve)}
-              />
-              <FiberTelemetryMarks
-                phase={seat.phase}
-                toolCount={agent.toolCount}
-                curve={seat.curve}
-              />
-              <g
-                className="syn-orbit-node"
-                data-orbit-node="seat"
-                {...activationProps(`Inspect ${seat.label}`, () => inspectAgent(seat.node))}
-              >
-                <title>{`${seat.label} · ${formatCompactTokens(seat.node.totalTokens ?? 0)} tok`}</title>
-                <polygon
-                  className="syn-orbit-node-focus"
-                  points={chamferPoints(seat.point, ORBIT_SEAT_W + 8, ORBIT_SEAT_H + 8, 6)}
-                />
-                <polygon
-                  className="syn-orbit-node-body"
-                  points={chamferPoints(seat.point, ORBIT_SEAT_W, ORBIT_SEAT_H, 4)}
-                />
-                <text
-                  className="syn-orbit-node-text"
-                  x={seat.point.x}
-                  y={seat.point.y + 3}
-                  textAnchor="middle"
-                >
-                  {seatMonogram(seat.node)}
-                </text>
-              </g>
-            </g>
-          );
-        })}
-
-        {layout.missions.map((mission) => (
-          <g
-            key={mission.thread.thread.id}
-            className="syn-orbit-node"
-            data-orbit-node="mission"
-            data-orbit-mission={mission.thread.thread.id}
-            data-tone={mission.thread.tone}
-            {...activationProps(`Open ${mission.thread.thread.title}`, () =>
-              openThread(mission.thread.thread.id),
-            )}
-          >
-            <title>
-              {[
-                mission.thread.thread.title,
-                mission.thread.thread.branch,
-                threadToneLabel(mission.thread),
-              ]
-                .filter((part) => part !== null && part !== undefined && part !== "")
-                .join(" · ")}
-            </title>
-            <polygon
-              className="syn-orbit-node-focus"
-              points={chamferPoints(mission.point, 24, 18, 5)}
-            />
-            <polygon
-              className="syn-orbit-node-body"
-              points={chamferPoints(mission.point, 16, 10, 3)}
-            />
-            <text
-              className="syn-orbit-node-label"
-              x={mission.point.x}
-              y={mission.point.y + 18}
-              textAnchor="middle"
-            >
-              {truncateLabel(mission.thread.thread.title)}
-            </text>
-          </g>
-        ))}
-
-        {layout.repos.map((repo) => (
-          <g
-            key={repo.cluster.projectId}
-            className="syn-orbit-node"
-            data-orbit-node="repo"
-            data-orbit-repo={repo.cluster.projectId}
-            data-orbit-angle={repo.angle}
-            data-collision={repo.cluster.collisions.length > 0 ? "true" : "false"}
-            {...activationProps(
-              `Open ${repo.cluster.title} mission ${repo.cluster.featured.thread.title}`,
-              () => openThread(repo.cluster.featured.thread.id),
-            )}
-          >
-            <title>{`${repo.cluster.title} · ${repo.cluster.threads.length} missions`}</title>
-            <polygon
-              className="syn-orbit-node-focus"
-              points={chamferPoints(repo.point, 32, 22, 7)}
-            />
-            <polygon
-              className="syn-orbit-node-body"
-              points={chamferPoints(repo.point, 24, 14, 5)}
-            />
-            <text
-              className="syn-orbit-node-label syn-orbit-repo-label"
-              x={repo.labelPoint.x}
-              y={repo.labelPoint.y + 3}
-              textAnchor={outwardAnchor(repo.labelPoint)}
-            >
-              {truncateLabel(repo.cluster.title.toUpperCase(), 20)}
-            </text>
-          </g>
-        ))}
-
-        {layout.files.map((file) => (
-          <g
-            key={`${file.collision.threadId}:${file.collision.path}`}
-            className="syn-orbit-node"
-            data-orbit-node="file"
-            data-orbit-file={file.collision.path}
-            data-orbit-angle={file.angle}
-            {...activationProps(`Resolve collision on ${file.collision.path}`, () =>
-              openCollision(file.cluster, file.collision),
-            )}
-          >
-            <title>{`${file.collision.path} · ${file.collision.seatTitles.join(" ⇄ ")}`}</title>
-            <polygon
-              className="syn-orbit-node-focus"
-              points={chamferPoints(file.point, 20, 20, 6)}
-            />
-            <polygon
-              className="syn-orbit-node-body"
-              points={chamferPoints(file.point, 12, 12, 4)}
-            />
-            <text
-              className="syn-orbit-node-label syn-orbit-file-label"
-              x={file.labelPoint.x}
-              y={file.labelPoint.y + 3}
-              textAnchor={outwardAnchor(file.labelPoint)}
-            >
-              {truncateLabel(pathTail(file.collision.path) ?? file.collision.path)}
-            </text>
-          </g>
-        ))}
-
-        {layout.chords.map((chord) =>
-          chord.pill === null ? null : (
-            <g
-              key={`pill:${chord.key}`}
-              className="syn-orbit-pill"
-              data-orbit-collision-pill={chord.collision.seatKeys.length}
-              {...activationProps(
-                `${chord.collision.seatKeys.length} seats colliding on ${chord.collision.path}`,
-                () => openCollision(chord.cluster, chord.collision),
-              )}
-            >
-              <polygon
-                className="syn-orbit-node-focus"
-                points={chamferPoints(chord.pill, 30, 20, 6)}
-              />
-              <polygon
-                className="syn-orbit-pill-body"
-                points={chamferPoints(chord.pill, 22, 13, 4)}
-              />
-              <text
-                className="syn-orbit-pill-text"
-                x={chord.pill.x}
-                y={chord.pill.y + 3}
-                textAnchor="middle"
-              >
-                {`${chord.collision.seatKeys.length}!`}
-              </text>
-            </g>
-          ),
-        )}
-
-        <g
-          className="syn-orbit-crest"
-          transform={`translate(${roundOrbit(ORBIT_CX * (1 - crestScale))} ${roundOrbit(ORBIT_CY * (1 - crestScale))}) scale(${roundOrbit(crestScale * 1000) / 1000})`}
-          aria-hidden="true"
-        >
-          <SynapticOctopusMark
-            className="syn-orbit-crest-mark"
-            posture={
-              layout.chords.length > 0
-                ? "collision"
-                : layout.seats.some((seat) => seat.phase === "gate")
-                  ? "hazard"
-                  : layout.seats.length > 0
-                    ? "working"
-                    : "nominal"
-            }
-          />
-        </g>
-      </svg>
-      <div className="syn-orbit-legend" data-slot="constellation-radar-legend">
-        {ORBIT_RINGS.map((ring) => (
-          <span key={ring.id} className="syn-orbit-legend-item">
-            <span
-              aria-hidden="true"
-              className="syn-orbit-legend-swatch"
-              data-orbit-legend={ring.id}
-            />
-            {ring.label}
-          </span>
-        ))}
-        {layout.hiddenSeatCount > 0 ? (
-          <span
-            className="syn-orbit-legend-item syn-orbit-legend-overflow"
-            data-orbit-overflow={layout.hiddenSeatCount}
-          >
-            {`+${layout.hiddenSeatCount} SEATS OFF-RADAR`}
-          </span>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
 interface EmptyConstellationProps {
   readonly hasProjects: boolean;
   readonly scope: SettledScope;
-  readonly onNewMission: () => void;
+  readonly onNewThread: () => void;
+  readonly onReviewWave: (() => void) | null;
 }
 
-function EmptyConstellation({ hasProjects, scope, onNewMission }: EmptyConstellationProps) {
+function EmptyConstellation({
+  hasProjects,
+  scope,
+  onNewThread,
+  onReviewWave,
+}: EmptyConstellationProps) {
   const title = !hasProjects
     ? "No projects in orbit"
     : scope === "settled"
-      ? "No settled missions"
-      : "All quiet in the constellation";
+      ? "No settled threads"
+      : "Nothing live in the constellation";
   const detail = !hasProjects
-    ? "Add a project to start launching missions."
-    : "No live missions match this view. Launch one to bring the fleet online.";
+    ? "Open a project to start a thread."
+    : "No thread in this view is running or waiting. Nothing is drawn that is not real.";
   return (
     <div className="syn-const-empty syn-surface" data-slot="constellation-empty">
       <Radar className="h-6 w-6 text-[var(--syn-cyan)]" aria-hidden="true" />
@@ -1469,27 +958,151 @@ function EmptyConstellation({ hasProjects, scope, onNewMission }: EmptyConstella
           onClick={() => useCockpitStore.getState().openAddProjectModal()}
         >
           <Plus className="h-3 w-3" aria-hidden="true" />
-          Add Project
+          Open a project
         </button>
-        <button type="button" className="syn-const-cta" onClick={onNewMission}>
+        <button type="button" className="syn-const-cta" onClick={onNewThread}>
           <Plus className="h-3 w-3" aria-hidden="true" />
-          New Mission
+          New thread
         </button>
+        {onReviewWave !== null ? (
+          <button type="button" className="syn-const-chip" onClick={onReviewWave}>
+            Review completed wave
+          </button>
+        ) : null}
       </div>
     </div>
   );
 }
 
-export function ConstellationView({ onStartDraft }: ConstellationViewProps) {
+/* Since-last-visit counts: a bounded in-memory baseline, dropped on disconnect or session change. */
+
+const MAX_BASELINE_KEYS = 512;
+
+interface VisitBaseline {
+  readonly seatKeys: ReadonlySet<string>;
+  readonly waitingKeys: ReadonlySet<string>;
+  readonly atMs: number;
+  readonly truncated: boolean;
+}
+
+interface VisitDiff {
+  readonly added: number;
+  readonly settled: number;
+  readonly waiting: number;
+  readonly minutesAgo: number;
+  readonly truncated: boolean;
+}
+
+let lastVisitBaseline: VisitBaseline | null = null;
+
+/* Return restores the same selection and filters within one auth session. */
+let rememberedSelection: OrbitSelection | null = null;
+let rememberedScope: SettledScope = "live";
+
+useCockpitStore.subscribe((state, previous) => {
+  const sessionChanged =
+    state.session !== previous.session || state.authStatus !== previous.authStatus;
+  if (sessionChanged) {
+    rememberedSelection = null;
+    rememberedScope = "live";
+  }
+  if (
+    sessionChanged ||
+    (state.connectionState !== previous.connectionState && state.connectionState !== "connected")
+  ) {
+    lastVisitBaseline = null;
+  }
+});
+
+function snapshotVisit(clusters: ReadonlyArray<ConstellationCluster>, atMs: number): VisitBaseline {
+  const seats = clusters.flatMap((cluster) => cluster.agents);
+  const keys = seats.map((node) => node.agent.key);
+  const waiting = seats
+    .filter((node) => seatSeverity(classifySeat(node.agent)) === "attention")
+    .map((node) => node.agent.key);
+  return {
+    seatKeys: new Set(keys.slice(0, MAX_BASELINE_KEYS)),
+    waitingKeys: new Set(waiting.slice(0, MAX_BASELINE_KEYS)),
+    atMs,
+    truncated: keys.length > MAX_BASELINE_KEYS,
+  };
+}
+
+function diffVisit(baseline: VisitBaseline | null, current: VisitBaseline): VisitDiff | null {
+  if (baseline === null) return null;
+  let added = 0;
+  let waiting = 0;
+  for (const key of current.seatKeys) if (!baseline.seatKeys.has(key)) added += 1;
+  for (const key of current.waitingKeys) if (!baseline.waitingKeys.has(key)) waiting += 1;
+  let settled = 0;
+  for (const key of baseline.seatKeys) if (!current.seatKeys.has(key)) settled += 1;
+  return {
+    added,
+    settled,
+    waiting,
+    minutesAgo: Math.max(1, Math.round((current.atMs - baseline.atMs) / 60_000)),
+    truncated: baseline.truncated || current.truncated,
+  };
+}
+
+type ReviewTarget = ConstellationLocateWave;
+
+function reviewKey(target: ReviewTarget | null | undefined): string | null {
+  return target === null || target === undefined ? null : `${target.threadId}\n${target.waveId}`;
+}
+
+export function ConstellationView({
+  onStartDraft,
+  onOpenBeside,
+  onOpenProvider,
+  locateWave = null,
+}: ConstellationViewProps) {
   const shell = useCockpitStore((state) => state.shell);
   const activeThread = useCockpitStore((state) => state.activeThread);
+  const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
   const providers = useCockpitStore((state) => state.providers);
+  const selectedWaveIdByThreadId = useCockpitStore((state) => state.selectedWaveIdByThreadId);
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
   const setSelectedProjectFilterId = useCockpitStore((state) => state.setSelectedProjectFilterId);
-  const [scope, setScope] = useState<SettledScope>("active");
-  const [mode, setMode] = useState<ConstellationMode>("grid");
+  const fieldRef = useRef<HTMLDivElement | null>(null);
+  const field = useElementSize(fieldRef);
+
+  const [scope, setScopeState] = useState<SettledScope>(rememberedScope);
+  const [persistedView, setPersistedView] = useState<ConstellationMode | null>(readPersistedView);
+  const [review, setReview] = useState<ReviewTarget | null>(locateWave);
+  const [appliedLocate, setAppliedLocate] = useState<string | null>(reviewKey(locateWave));
+  const [selection, setSelectionState] = useState<OrbitSelection | null>(
+    locateWave === null ? rememberedSelection : { kind: "thread", threadId: locateWave.threadId },
+  );
+
+  const setSelection = (next: OrbitSelection | null) => {
+    rememberedSelection = next;
+    setSelectionState(next);
+  };
+  const setScope = (next: SettledScope) => {
+    rememberedScope = next;
+    setScopeState(next);
+    setReview(null);
+  };
+
+  // A new locate request re-enters review even when the lens is already mounted.
+  const locateKey = reviewKey(locateWave);
+  if (locateKey !== appliedLocate) {
+    setAppliedLocate(locateKey);
+    if (locateWave !== null) {
+      setReview(locateWave);
+      setSelectionState({ kind: "thread", threadId: locateWave.threadId });
+    }
+  }
+
+  const narrow = field.width > 0 && field.width < 600;
+  const view: ConstellationMode = persistedView ?? (narrow ? "index" : "holo");
+  const chooseView = (next: ConstellationMode) => {
+    writePersistedView(next);
+    setPersistedView(next);
+  };
 
   const projectId =
     selectedProjectFilterId !== null && shell.projectsById[selectedProjectFilterId] !== undefined
@@ -1509,18 +1122,194 @@ export function ConstellationView({ onStartDraft }: ConstellationViewProps) {
     () =>
       selectConstellationClusters(source, {
         projectId,
-        includeSettled: scope !== "active",
+        includeSettled: scope !== "live",
         settledOnly: scope === "settled",
       }),
     [projectId, scope, source],
   );
+  const liveClusters = useMemo(() => selectConstellationClusters(source, {}), [source]);
   const pulse = useMemo(
     () => selectConstellationFleetPulse(source, { projectId }),
     [projectId, source],
   );
   const projects = useMemo(() => selectConstellationProjects({ shell }), [shell]);
   const attentionRows = useMemo(() => deriveAttentionInbox(shell), [shell]);
+
+  const waveFor = (threadId: string): ReviewTarget | null => {
+    const waves = groupFleetAgentsByWave(
+      selectThreadFleet(source, threadId),
+      "all",
+      shell.threadsById,
+    );
+    const preferred = selectedWaveIdByThreadId[threadId];
+    const wave = waves.find((entry) => entry.waveId === preferred) ?? waves[0];
+    return wave === undefined ? null : { threadId, waveId: wave.waveId };
+  };
+  const locate = (threadId: string) => {
+    const target = waveFor(threadId);
+    if (target === null) return;
+    setReview(target);
+    setSelection({ kind: "thread", threadId });
+  };
+
+  const reviewState = useMemo(() => {
+    if (review === null) return null;
+    const fleet = selectThreadFleet(source, review.threadId);
+    const waves = groupFleetAgentsByWave(fleet, "all", shell.threadsById);
+    const wave = waves.find((entry) => entry.waveId === review.waveId) ?? null;
+    const thread = shell.threadsById[review.threadId] ?? null;
+    let cluster: ConstellationCluster | null = null;
+    if (wave !== null && thread !== null) {
+      const base = selectConstellationClusters(source, {
+        projectId: thread.projectId,
+        includeSettled: true,
+      }).find((entry) => entry.projectId === thread.projectId);
+      const threadNode = base?.threads.find((node) => node.thread.id === thread.id);
+      if (base !== undefined && threadNode !== undefined) {
+        const agents: ConstellationAgentNode[] = wave.agents.map((agent) => ({
+          agent,
+          owningThreadId: thread.id,
+          cwd: resolveAgentCwd(agent, subagentTelemetryByKey, shell.threadsById),
+          totalTokens: resolveTotalTokens(agent.tokenUsage),
+          colliding: false,
+        }));
+        cluster = {
+          ...base,
+          threads: [threadNode],
+          featured: threadNode,
+          agents,
+          collisions: [],
+          needsYouCount: wave.needsYouCount,
+          tokenTotal: agents.reduce((sum, node) => sum + (node.totalTokens ?? 0), 0),
+        };
+      }
+    }
+    return { wave, thread, cluster, totalSeats: fleet.length };
+  }, [review, shell.threadsById, source, subagentTelemetryByKey]);
+
+  const inReview = reviewState !== null;
+  const shownClusters = useMemo<ReadonlyArray<ConstellationCluster>>(
+    () =>
+      reviewState === null ? clusters : reviewState.cluster === null ? [] : [reviewState.cluster],
+    [clusters, reviewState],
+  );
+
+  const [visitDiff] = useState(() =>
+    diffVisit(lastVisitBaseline, snapshotVisit(liveClusters, Date.now())),
+  );
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- refreshes the module-level last-visit baseline that outlives this lens
+  useEffect(() => {
+    lastVisitBaseline = snapshotVisit(liveClusters, Date.now());
+  }, [liveClusters]);
+
+  const openProvider = (instanceId: string) => {
+    if (onOpenProvider !== undefined) onOpenProvider(instanceId);
+    else useCockpitStore.getState().setActiveLens("grid");
+  };
+  const activeWave = activeThreadId === null ? null : waveFor(activeThreadId);
   const launchProjectId = projectId ?? clusters[0]?.projectId ?? null;
+  const projectTitle =
+    reviewState?.cluster?.title ??
+    (projectId === null ? "All projects" : (shell.projectsById[projectId]?.title ?? "Project"));
+  const scopeLabel = inReview
+    ? "Review wave"
+    : (SCOPE_OPTIONS.find((option) => option.id === scope)?.label ?? "Live");
+  const heading = `${projectTitle}　/　${scopeLabel}`;
+  const plotTitle =
+    reviewState?.wave != null ? `${reviewState.wave.label} review` : "Orbital radar";
+  const partial = scope !== "live" && !inReview && shell.olderSettledCursor !== null;
+  const showIndexRail = field.width === 0 || field.width - 276 >= 720;
+  const seatStates = shownClusters.flatMap((cluster) =>
+    cluster.agents.map((node) => classifySeat(node.agent)),
+  );
+  const overview = {
+    projects: shownClusters.length,
+    threads: shownClusters.reduce((sum, cluster) => sum + cluster.threads.length, 0),
+    seats: seatStates.length,
+    needsYou: seatStates.filter((state) => seatSeverity(state) === "attention").length,
+    failed: seatStates.filter((state) => state === "failed").length,
+  };
+
+  const index = (variant: "rail" | "full") => (
+    <OrbitIndex
+      clusters={shownClusters}
+      selection={selection}
+      onSelect={setSelection}
+      variant={variant}
+      partial={partial}
+    />
+  );
+
+  const renderField = () => {
+    if (reviewState !== null && reviewState.cluster === null) {
+      return (
+        <div className="syn-const-empty syn-surface" data-slot="constellation-review-missing">
+          <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
+            This wave is not loaded
+          </h2>
+          <p className="text-xs text-[var(--ink-muted)]">
+            Its seats are not in the current fleet data. Nothing is drawn in their place.
+          </p>
+          <button type="button" className="syn-const-chip" onClick={() => setReview(null)}>
+            Leave review
+          </button>
+        </div>
+      );
+    }
+    if (shownClusters.length === 0) {
+      return (
+        <EmptyConstellation
+          hasProjects={projects.length > 0}
+          scope={scope}
+          onNewThread={() => onStartDraft(projectId)}
+          onReviewWave={
+            activeWave === null
+              ? null
+              : () => {
+                  setReview(activeWave);
+                  setSelection({ kind: "thread", threadId: activeWave.threadId });
+                }
+          }
+        />
+      );
+    }
+    if (view === "cards") {
+      return (
+        <div className="syn-const-clusters">
+          {shownClusters.map((cluster) => (
+            <ConstellationClusterView key={cluster.projectId} cluster={cluster} />
+          ))}
+        </div>
+      );
+    }
+    if (view === "index") {
+      return (
+        <div className="syn-const-index-view">
+          {narrow ? (
+            <button type="button" className="syn-const-chip" onClick={() => chooseView("holo")}>
+              <Orbit className="h-3 w-3" aria-hidden="true" />
+              Show overview
+            </button>
+          ) : null}
+          {index("full")}
+        </div>
+      );
+    }
+    return (
+      <OrbitalInstrument
+        variant={view}
+        clusters={shownClusters}
+        selection={selection}
+        onSelect={setSelection}
+        heading={heading}
+        title={plotTitle}
+        index={index("rail")}
+        showIndex={showIndexRail}
+      />
+    );
+  };
+
+  const wave = reviewState?.wave ?? null;
 
   return (
     <section
@@ -1534,7 +1323,10 @@ export function ConstellationView({ onStartDraft }: ConstellationViewProps) {
           className="syn-const-chip"
           data-active={projectId === null ? "true" : "false"}
           aria-pressed={projectId === null}
-          onClick={() => setSelectedProjectFilterId(null)}
+          onClick={() => {
+            setReview(null);
+            setSelectedProjectFilterId(null);
+          }}
         >
           All projects
         </button>
@@ -1545,7 +1337,10 @@ export function ConstellationView({ onStartDraft }: ConstellationViewProps) {
             className="syn-const-chip"
             data-active={projectId === project.id ? "true" : "false"}
             aria-pressed={projectId === project.id}
-            onClick={() => setSelectedProjectFilterId(projectId === project.id ? null : project.id)}
+            onClick={() => {
+              setReview(null);
+              setSelectedProjectFilterId(projectId === project.id ? null : project.id);
+            }}
           >
             <ProjectFavicon project={project} size="xs" />
             <span className="truncate">{project.title}</span>
@@ -1555,7 +1350,7 @@ export function ConstellationView({ onStartDraft }: ConstellationViewProps) {
         <div
           className="syn-const-seg syn-const-mode"
           role="group"
-          aria-label="Constellation view mode"
+          aria-label="Constellation view"
           data-slot="constellation-mode"
         >
           {MODE_OPTIONS.map((option) => (
@@ -1563,57 +1358,90 @@ export function ConstellationView({ onStartDraft }: ConstellationViewProps) {
               key={option.id}
               type="button"
               className="syn-const-chip"
-              data-active={mode === option.id ? "true" : "false"}
+              data-active={view === option.id ? "true" : "false"}
               data-mode={option.id}
-              aria-pressed={mode === option.id}
-              onClick={() => setMode(option.id)}
+              aria-pressed={view === option.id}
+              onClick={() => chooseView(option.id)}
             >
-              {option.id === "grid" ? (
+              {option.id === "cards" ? (
                 <LayoutGrid className="h-3 w-3" aria-hidden="true" />
+              ) : option.id === "index" ? (
+                <ListTree className="h-3 w-3" aria-hidden="true" />
               ) : (
-                <Radar className="h-3 w-3" aria-hidden="true" />
+                <Orbit className="h-3 w-3" aria-hidden="true" />
               )}
               {option.label}
             </button>
           ))}
         </div>
-        <div className="syn-const-seg" role="group" aria-label="Mission scope">
+        <div
+          className="syn-const-seg"
+          role="group"
+          aria-label="Thread scope"
+          data-slot="constellation-scope"
+        >
           {SCOPE_OPTIONS.map((option) => (
             <button
               key={option.id}
               type="button"
               className="syn-const-chip"
-              data-active={scope === option.id ? "true" : "false"}
-              aria-pressed={scope === option.id}
+              data-active={!inReview && scope === option.id ? "true" : "false"}
+              aria-pressed={!inReview && scope === option.id}
               onClick={() => setScope(option.id)}
             >
               {option.label}
             </button>
           ))}
+          {inReview ? (
+            <button
+              type="button"
+              className="syn-const-chip"
+              data-active="true"
+              aria-pressed="true"
+              data-slot="constellation-review-chip"
+              onClick={() => setReview(null)}
+              aria-label="Review wave, select to leave review"
+            >
+              Review wave ×
+            </button>
+          ) : null}
         </div>
         <button type="button" className="syn-const-cta" onClick={() => onStartDraft(projectId)}>
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          New Mission
+          New thread
         </button>
       </div>
 
-      <div className="syn-const-body" data-slot="constellation-body" data-mode={mode}>
-        <div className="syn-const-field">
-          {clusters.length === 0 ? (
-            <EmptyConstellation
-              hasProjects={projects.length > 0}
-              scope={scope}
-              onNewMission={() => onStartDraft(projectId)}
-            />
-          ) : mode === "radar" ? (
-            <OrbitalRadar clusters={clusters} />
-          ) : (
-            <div className="syn-const-clusters">
-              {clusters.map((cluster) => (
-                <ConstellationClusterView key={cluster.projectId} cluster={cluster} />
-              ))}
-            </div>
-          )}
+      {reviewState !== null ? (
+        <div className="syn-const-review" data-slot="constellation-review" role="status">
+          <span className="syn-const-review-kicker">Review wave</span>
+          <strong>
+            {wave === null
+              ? "Wave not loaded"
+              : `${wave.label} · ${wave.completedCount} of ${wave.totalCount} done`}
+          </strong>
+          {wave !== null && wave.failedCount > 0 ? (
+            <span data-tone="failed">{wave.failedCount} failed</span>
+          ) : null}
+          {wave !== null && wave.activeCount > 0 ? (
+            <span>{wave.activeCount} still running</span>
+          ) : null}
+          <span>{reviewState.totalSeats} total in thread</span>
+          <span className="syn-const-review-note">Live totals are unchanged</span>
+          <button
+            type="button"
+            className="syn-const-chip ml-auto"
+            data-slot="constellation-leave-review"
+            onClick={() => setReview(null)}
+          >
+            Leave review
+          </button>
+        </div>
+      ) : null}
+
+      <div className="syn-const-body" data-slot="constellation-body" data-mode={view}>
+        <div ref={fieldRef} className="syn-const-field">
+          {renderField()}
         </div>
 
         <div className="syn-const-dock-row">
@@ -1624,7 +1452,22 @@ export function ConstellationView({ onStartDraft }: ConstellationViewProps) {
             onStartDraft={onStartDraft}
           />
         </div>
-        <FleetPulseHud pulse={pulse} />
+        <FleetPulseHud pulse={pulse} onOpenProvider={openProvider} sinceLastVisit={visitDiff}>
+          {view === "cards" ? null : (
+            <OrbitInspector
+              clusters={shownClusters}
+              selection={selection}
+              onSelect={setSelection}
+              attentionRows={attentionRows}
+              onLocateWave={locate}
+              canLocateWave={(threadId) => waveFor(threadId) !== null}
+              onOpenProvider={openProvider}
+              onOpenBeside={onOpenBeside}
+              onStartDraft={onStartDraft}
+              overview={overview}
+            />
+          )}
+        </FleetPulseHud>
       </div>
     </section>
   );

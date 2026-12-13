@@ -1,0 +1,853 @@
+/* Orbital instrument (lazy, Constellation only): canvas material, SVG trace, semantic marks. */
+
+.syn-orbit-instrument {
+  --orbit-cyan: var(--syn-cyan);
+  --orbit-violet: color-mix(in oklab, var(--accent-brand) 78%, var(--ink-primary));
+  --orbit-blue: color-mix(in oklab, var(--syn-cyan) 50%, var(--accent-brand));
+  --orbit-amber: var(--status-needs-you);
+  --orbit-rose: var(--status-failed);
+  --orbit-mint: var(--status-success);
+  --orbit-ink: color-mix(in oklab, var(--surface-rail) 82%, black);
+  --orbit-rim: color-mix(in oklab, var(--orbit-blue) 26%, var(--surface-rail));
+  --orbit-focus: var(--ink-primary);
+  --orbit-tone: var(--orbit-cyan);
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.syn-orbit-instrument[data-index="shown"] {
+  grid-template-columns: 260px minmax(0, 1fr);
+}
+
+[data-severity="failed"],
+[data-state="failed"] {
+  --orbit-tone: var(--orbit-rose);
+}
+
+[data-severity="attention"],
+[data-state="needs_you"],
+[data-state="paused"] {
+  --orbit-tone: var(--orbit-amber);
+}
+
+[data-severity="active"],
+[data-state="working"],
+[data-state="thinking"] {
+  --orbit-tone: var(--orbit-cyan);
+}
+
+[data-severity="quiet"],
+[data-state="idle"],
+[data-state="stopped"] {
+  --orbit-tone: var(--orbit-blue);
+}
+
+[data-state="done"] {
+  --orbit-tone: var(--orbit-mint);
+}
+
+.syn-orbit-index-rail {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.syn-orbit-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 320px;
+  overflow: hidden;
+}
+
+.syn-orbit-plot {
+  position: relative;
+  flex: none;
+  width: 100%;
+  max-height: 100%;
+  aspect-ratio: 1000 / 740;
+  overflow: hidden;
+  isolation: isolate;
+  container-type: inline-size;
+  background-color: var(--orbit-ink);
+  box-shadow: inset 0 0 0 1px var(--orbit-rim);
+  font-size: 13px;
+}
+
+.syn-orbit-canvas,
+.syn-orbit-svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.syn-orbit-svg {
+  overflow: visible;
+}
+
+.syn-orbit-svg path,
+.syn-orbit-svg polygon,
+.syn-orbit-svg circle {
+  vector-effect: non-scaling-stroke;
+}
+
+/* Flat SVG tier: functional geometry when canvas, acceleration or detail is unavailable. */
+.syn-orbit-ring {
+  fill: none;
+  stroke: color-mix(in oklab, var(--orbit-cyan) 32%, transparent);
+  stroke-width: 1;
+}
+
+.syn-orbit-ring[data-orbit-ring="project"] {
+  stroke: color-mix(in oklab, var(--orbit-violet) 40%, transparent);
+}
+
+.syn-orbit-link {
+  fill: none;
+  stroke: color-mix(in oklab, var(--orbit-blue) 60%, transparent);
+  stroke-width: 1.2;
+}
+
+.syn-orbit-link[data-link-kind="aggregate"] {
+  stroke-dasharray: 4 5;
+}
+
+.syn-orbit-link[data-link-kind="path"] {
+  stroke: var(--orbit-amber);
+  stroke-dasharray: 2 3;
+}
+
+.syn-orbit-leader {
+  fill: none;
+  stroke: color-mix(in oklab, var(--orbit-cyan) 55%, transparent);
+  stroke-width: 1;
+}
+
+.syn-orbit-shape {
+  fill: var(--surface-rail);
+  stroke: var(--orbit-tone);
+  stroke-width: 1.5;
+}
+
+.syn-orbit-shape[data-aggregate="true"] {
+  stroke-dasharray: 3 3;
+}
+
+.syn-orbit-seat-shape circle {
+  fill: var(--orbit-tone);
+  stroke: var(--surface-rail);
+  stroke-width: 2;
+}
+
+.syn-orbit-seat-shape[data-state="failed"] circle {
+  fill: none;
+  stroke: var(--orbit-rose);
+  stroke-dasharray: 3 3;
+}
+
+.syn-orbit-request {
+  fill: none;
+  stroke: var(--orbit-amber);
+  stroke-width: 1.5;
+}
+
+/* Trace: hover previews, a click locks. */
+.syn-orbit-trace path {
+  fill: none;
+  stroke-linecap: round;
+}
+
+.syn-orbit-trace[data-trace="preview"] path {
+  stroke: color-mix(in oklab, var(--orbit-cyan) 70%, transparent);
+  stroke-width: 1.4;
+  stroke-dasharray: 3 4;
+}
+
+.syn-orbit-trace[data-trace="selected"] path {
+  stroke: color-mix(in oklab, var(--orbit-cyan) 88%, var(--ink-primary));
+  stroke-width: 2;
+}
+
+.syn-orbit-trace path[data-segment="beam"] {
+  stroke-dasharray: 2 3;
+  opacity: 0.85;
+}
+
+.syn-orbit-trace path[data-segment="leader"] {
+  stroke-width: 1.4;
+}
+
+.syn-orbit-trace .syn-orbit-transfer {
+  stroke: color-mix(in oklab, var(--orbit-cyan) 40%, var(--ink-primary));
+  stroke-width: 3.2;
+  opacity: 0.2;
+}
+
+.syn-orbit-bracket {
+  fill: none;
+  stroke: var(--orbit-focus);
+  stroke-width: 1.6;
+}
+
+/* HTML text and controls stay DOM, positioned from the same artboard coordinates. */
+.syn-orbit-title {
+  position: absolute;
+  top: 4%;
+  left: 3%;
+  max-width: 40%;
+  pointer-events: none;
+}
+
+.syn-orbit-title strong {
+  display: block;
+  color: var(--ink-primary);
+  font-size: clamp(17px, 2.3cqw, 30px);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.04em;
+}
+
+.syn-orbit-kicker {
+  color: var(--orbit-cyan);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.syn-orbit-tally {
+  position: absolute;
+  top: 4%;
+  right: 3%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
+.syn-orbit-tally b {
+  color: var(--ink-primary);
+  font-size: 15px;
+}
+
+.syn-orbit-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.syn-orbit-hit {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--orbit-tone);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: auto;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  transition: box-shadow 120ms ease;
+}
+
+.syn-orbit-hit[data-kind="thread"],
+.syn-orbit-hit[data-kind="threads"] {
+  width: 32px;
+  height: 32px;
+}
+
+.syn-orbit-hit[data-kind="project"] {
+  width: 36px;
+  height: 36px;
+}
+
+.syn-orbit-hit[data-kind="path"] {
+  width: 24px;
+  height: 24px;
+}
+
+.syn-orbit-aggregate {
+  border: 1px dashed var(--orbit-tone);
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--surface-rail) 88%, transparent);
+}
+
+.syn-orbit-hit:hover {
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--orbit-tone) 70%, transparent);
+}
+
+.syn-orbit-thread-slot {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.syn-orbit-thread-slot > .syn-orbit-hit {
+  top: 0;
+  left: 0;
+}
+
+.syn-orbit-badge {
+  position: absolute;
+  top: -30px;
+  left: 12px;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 5px;
+  border: 1px solid var(--orbit-tone);
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--surface-rail) 92%, transparent);
+  color: var(--orbit-tone);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 22px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.syn-orbit-label {
+  --orbit-label-fill: color-mix(in oklab, var(--surface-rail) 94%, transparent);
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  max-width: 19%;
+  padding: 6px 10px;
+  border: 0;
+  border-left: 2px solid var(--orbit-tone);
+  background: linear-gradient(
+    90deg,
+    var(--orbit-label-fill),
+    color-mix(in oklab, var(--surface-rail) 55%, transparent)
+  );
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: clamp(11px, 1.3cqw, 15px);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.04em;
+  text-align: left;
+  text-transform: uppercase;
+  text-shadow: 0 1px 3px black;
+  pointer-events: auto;
+  cursor: pointer;
+  transform: translateY(-50%);
+  transition: background-color 120ms ease;
+}
+
+.syn-orbit-label[data-side="left"] {
+  left: 3%;
+}
+
+.syn-orbit-label[data-side="right"] {
+  right: 3%;
+  align-items: flex-end;
+  border-right: 2px solid var(--orbit-tone);
+  border-left: 0;
+  background: linear-gradient(
+    -90deg,
+    var(--orbit-label-fill),
+    color-mix(in oklab, var(--surface-rail) 55%, transparent)
+  );
+  text-align: right;
+}
+
+.syn-orbit-label-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-orbit-label small {
+  color: var(--orbit-tone);
+  font-size: 0.84em;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+.syn-orbit-label:hover,
+.syn-orbit-label[aria-pressed="true"] {
+  --orbit-label-fill: color-mix(in oklab, var(--orbit-tone) 22%, var(--surface-rail));
+}
+
+.syn-orbit-label[aria-pressed="true"]::after {
+  position: absolute;
+  inset: 0;
+  border: 1px solid color-mix(in oklab, var(--orbit-tone) 45%, transparent);
+  content: "";
+  pointer-events: none;
+}
+
+.syn-orbit-crest {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16%;
+  height: 22%;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+}
+
+.syn-orbit-crest-mark {
+  width: 56%;
+  height: auto;
+}
+
+.syn-orbit-legend {
+  position: absolute;
+  right: 3%;
+  bottom: 3%;
+  left: 3%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 4px 12px;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+.syn-orbit-legend > span {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.syn-orbit-legend em {
+  color: var(--ink-primary);
+  font-style: normal;
+}
+
+.syn-orbit-legend em[data-glyph="seat"] {
+  color: var(--orbit-cyan);
+}
+
+.syn-orbit-legend em[data-glyph="project"] {
+  color: var(--orbit-violet);
+}
+
+.syn-orbit-legend em[data-glyph="path"],
+.syn-orbit-legend em[data-tone="attention"] {
+  color: var(--orbit-amber);
+}
+
+.syn-orbit-legend em[data-tone="failed"] {
+  color: var(--orbit-rose);
+}
+
+.syn-orbit-hit:focus-visible,
+.syn-orbit-badge:focus-visible,
+.syn-orbit-label:focus-visible,
+.syn-orbit-crest:focus-visible,
+.syn-orbit-index-row:focus-visible,
+.syn-orbit-action:focus-visible,
+.syn-orbit-seat-row:focus-visible,
+.syn-orbit-provider:focus-visible {
+  outline: 2px solid var(--orbit-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--surface-rail);
+}
+
+/* Index: complete and keyboard-searchable regardless of map density. */
+.syn-orbit-index {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--hairline-subtle);
+  background-color: color-mix(in oklab, var(--surface-rail) 92%, transparent);
+}
+
+.syn-orbit-index[data-variant="full"] {
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+.syn-orbit-index-head {
+  padding: 10px;
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.syn-orbit-index-search {
+  width: 100%;
+}
+
+.syn-orbit-index-count {
+  margin: 6px 0 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.syn-orbit-index-empty {
+  padding: 12px;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.syn-orbit-index-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 4px 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.syn-orbit-index-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 0;
+  border-left: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.syn-orbit-index-row[data-level="0"] {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.syn-orbit-index-row[data-level="1"] {
+  padding-left: 24px;
+}
+
+.syn-orbit-index-row[data-level="2"] {
+  padding-left: 38px;
+}
+
+.syn-orbit-index-row:hover {
+  background-color: var(--surface-hover);
+}
+
+.syn-orbit-index-row[aria-current="true"] {
+  border-left-color: var(--orbit-cyan);
+  background-color: color-mix(in oklab, var(--orbit-cyan) 10%, transparent);
+  color: var(--ink-primary);
+}
+
+.syn-orbit-index-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-orbit-index-meta {
+  grid-column: 1 / -1;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.3;
+}
+
+.syn-orbit-index-row:is([data-severity="attention"], [data-severity="failed"])
+  .syn-orbit-index-meta {
+  color: var(--orbit-tone);
+}
+
+.syn-orbit-index-current {
+  grid-row: 1;
+  grid-column: 2;
+  color: var(--orbit-cyan);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Inspector: the rail's first section, above counts and launch affordances. */
+.syn-orbit-inspector {
+  position: relative;
+  margin: -12px -12px 14px;
+  padding: 16px 16px 12px;
+  border-bottom: 1px solid color-mix(in oklab, var(--orbit-cyan) 24%, transparent);
+  background: linear-gradient(
+    125deg,
+    color-mix(in oklab, var(--surface-popover) 85%, transparent),
+    transparent
+  );
+  transition:
+    opacity 150ms ease,
+    translate 150ms ease;
+}
+
+@starting-style {
+  .syn-orbit-inspector {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+
+.syn-orbit-inspector::before {
+  position: absolute;
+  top: -1px;
+  left: 0;
+  width: 18%;
+  height: 2px;
+  background: var(--orbit-cyan);
+  box-shadow: 0 1px calc(16px * var(--hud-glow-scale, 1)) var(--orbit-cyan);
+  content: "";
+}
+
+.syn-orbit-inspector-title {
+  margin: 4px 0;
+  color: var(--ink-primary);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.syn-orbit-status {
+  margin: 2px 0 6px;
+  color: var(--orbit-tone);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.syn-orbit-muted {
+  margin: 4px 0;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.syn-orbit-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 10px 0;
+  font-size: 12px;
+}
+
+.syn-orbit-facts dt {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.syn-orbit-facts dd {
+  margin: 0;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.syn-orbit-path {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.syn-orbit-tape {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.syn-orbit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0 4px;
+}
+
+.syn-orbit-action {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--hairline-strong);
+  background-color: var(--surface-chip);
+  color: var(--ink-primary);
+  font-size: 13px;
+  cursor: pointer;
+  clip-path: polygon(
+    0 0,
+    calc(100% - var(--hud-chamfer, 8px) / 2) 0,
+    100% calc(var(--hud-chamfer, 8px) / 2),
+    100% 100%,
+    0 100%
+  );
+}
+
+.syn-orbit-action:hover {
+  border-color: var(--orbit-cyan);
+}
+
+.syn-orbit-action[data-tone="primary"] {
+  border-color: var(--syn-cyan-border);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-orbit-action[data-tone="attention"] {
+  border-color: color-mix(in oklab, var(--orbit-amber) 55%, transparent);
+  color: var(--orbit-amber);
+}
+
+.syn-orbit-action[aria-pressed="true"] {
+  border-color: var(--orbit-cyan);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-orbit-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.syn-orbit-seat-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.syn-orbit-seat-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--hairline-subtle);
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.syn-orbit-seat-row:hover {
+  background-color: var(--surface-hover);
+}
+
+.syn-orbit-seat-row small {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.syn-orbit-seat-row > small.syn-orbit-path {
+  grid-column: 1 / -1;
+}
+
+.syn-orbit-seat-state {
+  color: var(--orbit-tone);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.syn-orbit-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 12px;
+  text-align: left;
+}
+
+button.syn-orbit-provider {
+  text-decoration: underline dotted color-mix(in oklab, var(--ink-muted) 70%, transparent);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.syn-orbit-provider-mark {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  background-color: var(--orbit-provider, var(--ink-muted));
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .syn-orbit-inspector,
+  .syn-orbit-hit,
+  .syn-orbit-label {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .syn-orbit-plot {
+    background: Canvas;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+
+  .syn-orbit-svg :is(path, polygon, circle) {
+    stroke: CanvasText;
+  }
+
+  .syn-orbit-seat-shape circle {
+    fill: CanvasText;
+  }
+
+  .syn-orbit-trace[data-trace="selected"] path,
+  .syn-orbit-bracket {
+    stroke: Highlight;
+  }
+}
+
+/* Stacked tracks have no height to meet, so the stage takes the artboard ratio. */
+@media (max-width: 1180px) {
+  .syn-orbit-instrument {
+    height: auto;
+  }
+
+  .syn-orbit-stage {
+    min-height: 0;
+    aspect-ratio: 1000 / 740;
+  }
+}
