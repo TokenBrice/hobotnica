@@ -687,6 +687,35 @@ function hasAltRun(entry: PaletteEntry | undefined): entry is SeatResultEntry & 
   return entry?.kind === "seat" && entry.altRun !== undefined;
 }
 
+function approvalRowIdFrom(node: EventTarget | null): string | null {
+  return node instanceof Element
+    ? (node.closest<HTMLElement>("[data-approval-entry-id]")?.dataset.approvalEntryId ?? null)
+    : null;
+}
+
+/** Inline Alt+Y/Alt+D act only when focus is in the search input or agrees with the highlighted row. */
+function approvalShortcutTargetMatches(
+  event: KeyboardEvent<HTMLDivElement>,
+  highlightedId: string,
+  inputEl: HTMLInputElement | null,
+  dialogEl: HTMLDivElement | null,
+): boolean {
+  const targetRowId = approvalRowIdFrom(event.target);
+  const active = globalThis.document?.activeElement ?? null;
+  const activeInsideDialog =
+    active instanceof Element && dialogEl !== null && dialogEl.contains(active);
+  const activeRowId = activeInsideDialog ? approvalRowIdFrom(active) : null;
+  if (targetRowId !== null || activeRowId !== null) {
+    if (targetRowId !== null && targetRowId !== highlightedId) return false;
+    if (activeRowId !== null && activeRowId !== highlightedId) return false;
+    return true;
+  }
+  if (activeInsideDialog && active !== inputEl) return false;
+  return (
+    event.target === inputEl || event.target === event.currentTarget || event.target === dialogEl
+  );
+}
+
 export function CommandPalette({
   onStartDraft,
   onOpenModelPicker,
@@ -1989,14 +2018,26 @@ export function CommandPalette({
     entry.run();
   };
 
-  const respondInline = (entryId: string, inline: InlineApproval, approve: boolean) => {
-    if (respondingKeys.has(entryId)) return;
-    setRespondingKeys((current) => new Set(current).add(entryId));
+  const respondInline = (entry: ApprovalResultEntry, approve: boolean) => {
+    if (entry.inline === null || respondingKeys.has(entry.id)) return;
+    const store = useCockpitStore.getState();
+    const verified = resolveInlineApproval(entry.row, [
+      store.activeThread.projection,
+      store.inspectedChild.activeThread.projection,
+    ]);
+    if (
+      verified === null ||
+      verified.threadId !== entry.inline.threadId ||
+      verified.requestId !== entry.inline.requestId
+    ) {
+      return;
+    }
+    setRespondingKeys((current) => new Set(current).add(entry.id));
     void dispatchCommand({
       type: "runtime-request.respond",
       commandId: newClientId("cmd"),
-      threadId: inline.threadId,
-      requestId: inline.requestId,
+      threadId: verified.threadId,
+      requestId: verified.requestId,
       decision: approve ? "accept" : "decline",
     })
       .catch((error: unknown) =>
@@ -2013,7 +2054,7 @@ export function CommandPalette({
       .finally(() =>
         setRespondingKeys((current) => {
           const next = new Set(current);
-          next.delete(entryId);
+          next.delete(entry.id);
           return next;
         }),
       );
@@ -2080,12 +2121,26 @@ export function CommandPalette({
       return;
     }
     const approve = matchesLetterShortcut(event, "y", "KeyY");
-    if (plainAlt && (approve || matchesLetterShortcut(event, "d", "KeyD"))) {
+    const deny = !approve && matchesLetterShortcut(event, "d", "KeyD");
+    if (plainAlt && (approve || deny)) {
       const entry = allEntries[clampedIndex];
-      if (entry?.kind === "approval" && entry.inline !== null) {
+      const active = globalThis.document?.activeElement ?? null;
+      const hasFocusedApprovalControl =
+        approvalRowIdFrom(event.target) !== null ||
+        (active instanceof Element &&
+          dialogRef.current?.contains(active) === true &&
+          approvalRowIdFrom(active) !== null);
+      if ((entry?.kind === "approval" && entry.inline !== null) || hasFocusedApprovalControl) {
         event.preventDefault();
         event.stopPropagation();
-        if (!event.repeat) respondInline(entry.id, entry.inline, approve);
+        if (
+          !event.repeat &&
+          entry?.kind === "approval" &&
+          entry.inline !== null &&
+          approvalShortcutTargetMatches(event, entry.id, inputRef.current, dialogRef.current)
+        ) {
+          respondInline(entry, approve);
+        }
         return;
       }
     }
@@ -2104,11 +2159,13 @@ export function CommandPalette({
     if (event.key === "ArrowDown") {
       event.preventDefault();
       moveSelection(1);
+      if (globalThis.document?.activeElement !== inputRef.current) inputRef.current?.focus();
       return;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
       moveSelection(-1);
+      if (globalThis.document?.activeElement !== inputRef.current) inputRef.current?.focus();
       return;
     }
     if (event.key === "Enter") {
@@ -2322,11 +2379,17 @@ export function CommandPalette({
     const props = operatorOptionProps(entry, flatIndex);
     // Inline actions sit beside the option, never inside it: an option may not own controls.
     return (
-      <div key={entry.id} role="none" className="ghost-cmd-approval">
+      <div
+        key={entry.id}
+        role="none"
+        className="ghost-cmd-approval"
+        data-approval-entry-id={entry.id}
+      >
         <button
           type="button"
           tabIndex={-1}
           {...props}
+          onFocus={() => setSelectedIndex(flatIndex)}
           className={`${props.className} ghost-cmd-hazard`}
           data-tone={entry.critical ? "critical" : undefined}
           aria-keyshortcuts={inline === null ? undefined : "Alt+Y Alt+D"}
@@ -2357,8 +2420,10 @@ export function CommandPalette({
               disabled={busy}
               aria-label={t("Approve {label}", { label: entry.label })}
               aria-keyshortcuts="Alt+Y"
+              onMouseEnter={() => setSelectedIndex(flatIndex)}
+              onFocus={() => setSelectedIndex(flatIndex)}
               onKeyDown={stopKeys}
-              onClick={() => respondInline(entry.id, inline, true)}
+              onClick={() => respondInline(entry, true)}
             >
               <kbd className="ghost-cmd-act-key">[ Alt+Y ]</kbd> {t("Approve")}
             </button>
@@ -2369,8 +2434,10 @@ export function CommandPalette({
               disabled={busy}
               aria-label={t("Deny {label}", { label: entry.label })}
               aria-keyshortcuts="Alt+D"
+              onMouseEnter={() => setSelectedIndex(flatIndex)}
+              onFocus={() => setSelectedIndex(flatIndex)}
               onKeyDown={stopKeys}
-              onClick={() => respondInline(entry.id, inline, false)}
+              onClick={() => respondInline(entry, false)}
             >
               <kbd className="ghost-cmd-act-key">[ Alt+D ]</kbd> {t("Deny")}
             </button>

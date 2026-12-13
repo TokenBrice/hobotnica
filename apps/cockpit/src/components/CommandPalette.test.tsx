@@ -760,10 +760,12 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
       readonly threads?: ReadonlyArray<WireOrchestrationV2ThreadShell>;
       readonly telemetry?: ReadonlyArray<WireSubagentTelemetryEntry>;
       readonly projection?: WireOrchestrationV2ThreadProjection | null;
+      readonly inspectedProjection?: WireOrchestrationV2ThreadProjection | null;
       readonly settings?: WireServerSettings | null;
     } = {},
   ) {
     const threads = options.threads ?? [makeThreadShell(THREAD_ID, { title: "Ops mission" })];
+    const inspectedProjection = options.inspectedProjection ?? null;
     useCockpitStore.setState({
       shell: {
         ...createInitialShellState(),
@@ -776,6 +778,27 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
         ...createInitialActiveThreadState(),
         threadId: THREAD_ID,
         projection: options.projection ?? null,
+      },
+      inspectedChild: {
+        target:
+          inspectedProjection === null
+            ? null
+            : {
+                key: inspectedProjection.thread.id,
+                owningThreadId: THREAD_ID,
+                subagentId: "sub-inspected",
+                childThreadId: inspectedProjection.thread.id,
+                origin: "app_owned",
+              },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: inspectedProjection?.thread.id ?? null,
+          projection: inspectedProjection,
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
       },
       subagentTelemetryByKey: Object.fromEntries(
         (options.telemetry ?? []).map((entry) => [entry.key, entry]),
@@ -1354,6 +1377,275 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     press("y", { altKey: true });
     await flush();
     expect(spies.dispatchCommand).toHaveBeenCalledTimes(2);
+  });
+
+  it("!ap aligns Tab-focused inline approval controls with highlight, refuses focus/highlight mismatch, and returns focus to input on arrows", async () => {
+    const spies = operatorSpies();
+    const CHILD_ID = "thread-child";
+    const makeLiveRequest = (
+      id: string,
+      createdAt: string,
+      kind: "command" | "file-change",
+      responseCapability: WireOrchestrationV2RuntimeRequest["responseCapability"] = {
+        type: "live",
+        providerSessionId: `session-${id}`,
+      },
+    ): WireOrchestrationV2RuntimeRequest => ({
+      kind,
+      id,
+      createdAt,
+      status: "pending",
+      nodeId: `node-${id}`,
+      providerTurnId: null,
+      nativeRequestRef: null,
+      responseCapability,
+      resolvedAt: null,
+    });
+    const makeApprovalItem = (
+      threadId: string,
+      requestId: string,
+      title: string,
+      requestKind: "command" | "file-change",
+    ): WireOrchestrationV2ApprovalRequestTurnItem => ({
+      type: "approval_request",
+      id: `item-${requestId}`,
+      runId: null,
+      status: "waiting",
+      startedAt: FIXTURE_T0,
+      updatedAt: FIXTURE_T0,
+      threadId,
+      title,
+      requestId,
+      nodeId: `node-${requestId}`,
+      providerTurnId: null,
+      providerThreadId: null,
+      completedAt: null,
+      ordinal: 1,
+      nativeItemRef: null,
+      parentItemId: null,
+      requestKind,
+      options: [
+        { decision: "accept", label: "Approve" },
+        { decision: "decline", label: "Deny" },
+      ],
+    });
+    const reqA = makeLiveRequest("req-a", FIXTURE_T0, "command");
+    const reqB = makeLiveRequest("req-b", T1, "file-change");
+    const itemA = makeApprovalItem(THREAD_ID, "req-a", "Run unit tests", "command");
+    const itemB = makeApprovalItem(CHILD_ID, "req-b", "Edit auth config", "file-change");
+
+    seed({
+      threads: [
+        makeThreadShell(THREAD_ID, {
+          title: "Ops mission",
+          pendingOperatorActionCount: 1,
+          pendingOperatorActions: [
+            { kind: "approval", id: "req-a", summary: "Run unit tests", createdAt: FIXTURE_T0 },
+          ],
+          pendingRuntimeRequest: { kind: "command", id: "req-a", createdAt: FIXTURE_T0 },
+        }),
+        makeThreadShell(CHILD_ID, {
+          title: "Auth worker",
+          pendingOperatorActionCount: 1,
+          pendingOperatorActions: [
+            { kind: "approval", id: "req-b", summary: "Edit auth config", createdAt: T1 },
+          ],
+          pendingRuntimeRequest: { kind: "file-change", id: "req-b", createdAt: T1 },
+        }),
+      ],
+      projection: makeProjection(THREAD_ID, { runtimeRequests: [reqA], turnItems: [itemA] }),
+      inspectedProjection: makeProjection(CHILD_ID, {
+        runtimeRequests: [reqB],
+        turnItems: [itemB],
+      }),
+    });
+    mount();
+
+    const pressOn = (target: HTMLElement, key: string, init: KeyboardEventInit = {}) =>
+      act(() => {
+        target.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
+        );
+      });
+
+    type("!ap");
+    const rows = options();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(rows[1]?.getAttribute("aria-selected")).toBe("false");
+
+    const approveA = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Approve Run unit tests"]',
+    )!;
+    const denyA = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Deny Run unit tests"]',
+    )!;
+    const approveB = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Approve Edit auth config"]',
+    )!;
+    const denyB = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Deny Edit auth config"]',
+    )!;
+    expect(approveA).not.toBeNull();
+    expect(denyA).not.toBeNull();
+    expect(approveB).not.toBeNull();
+    expect(denyB).not.toBeNull();
+
+    // Synthetic Alt+Y on B's button while A is highlighted and focus is still in input must refuse to act.
+    pressOn(approveB, "y", { code: "KeyY", altKey: true });
+    await flush();
+    expect(spies.dispatchCommand).not.toHaveBeenCalled();
+
+    // Tabbing/focusing B's Approve button unifies highlight onto B so Alt+Y answers B, never A.
+    act(() => {
+      approveB.focus();
+    });
+    expect(document.activeElement).toBe(approveB);
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("false");
+    expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(input().getAttribute("aria-activedescendant")).toBe(options()[1]?.id);
+
+    // Repeats and IME compositions on focused B controls must be ignored.
+    pressOn(approveB, "y", { code: "KeyY", altKey: true, repeat: true });
+    pressOn(approveB, "y", { code: "KeyY", altKey: true, isComposing: true });
+    pressOn(approveB, "d", { code: "KeyD", altKey: true, keyCode: 229 });
+    await flush();
+    expect(spies.dispatchCommand).not.toHaveBeenCalled();
+
+    // Alt+Y (Latin and non-Latin Cyrillic layout) approves B.
+    pressOn(approveB, "y", { code: "KeyY", altKey: true });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(1);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "runtime-request.respond",
+        threadId: CHILD_ID,
+        requestId: "req-b",
+        decision: "accept",
+      }),
+    );
+
+    pressOn(approveB, "з", { code: "KeyY", altKey: true });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(2);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: CHILD_ID, requestId: "req-b", decision: "accept" }),
+    );
+
+    // Tabbing/focusing B's Deny button keeps highlight on B and Alt+D (Latin and non-Latin) denies B.
+    act(() => {
+      denyB.focus();
+    });
+    expect(document.activeElement).toBe(denyB);
+    expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
+
+    pressOn(denyB, "d", { code: "KeyD", altKey: true, repeat: true });
+    pressOn(denyB, "d", { code: "KeyD", altKey: true, isComposing: true });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(2);
+
+    pressOn(denyB, "d", { code: "KeyD", altKey: true });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(3);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: CHILD_ID, requestId: "req-b", decision: "decline" }),
+    );
+
+    pressOn(denyB, "д", { code: "KeyD", altKey: true });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(4);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: CHILD_ID, requestId: "req-b", decision: "decline" }),
+    );
+
+    // Alt+A (Latin and Cyrillic) from a focused approval button still opens Triage without dispatching.
+    pressOn(approveB, "a", { code: "KeyA", altKey: true });
+    pressOn(denyB, "а", { code: "KeyA", altKey: true });
+    expect(spies.setActiveLens).toHaveBeenCalledTimes(2);
+    expect(spies.setActiveLens).toHaveBeenLastCalledWith("triage");
+    expect(spies.setCommandPaletteOpen).toHaveBeenCalledWith(false);
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(4);
+
+    // If pointer hover moves highlight to A while focus stays on B's button, Alt+Y / Alt+D must refuse to act.
+    act(() => {
+      approveB.focus();
+    });
+    act(() => {
+      options()[0]!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(document.activeElement).toBe(approveB);
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
+    pressOn(approveB, "y", { code: "KeyY", altKey: true });
+    pressOn(approveB, "з", { code: "KeyY", altKey: true });
+    pressOn(approveB, "d", { code: "KeyD", altKey: true });
+    pressOn(approveB, "д", { code: "KeyD", altKey: true });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(4);
+
+    // Arrow navigation after Tab moves highlight and returns focus to the search input.
+    act(() => {
+      input().focus();
+      approveB.focus();
+    });
+    expect(document.activeElement).toBe(approveB);
+    expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
+
+    pressOn(approveB, "ArrowUp");
+    expect(document.activeElement).toBe(input());
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(input().getAttribute("aria-activedescendant")).toBe(options()[0]?.id);
+
+    press("y", { code: "KeyY", altKey: true });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(5);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: THREAD_ID, requestId: "req-a", decision: "accept" }),
+    );
+
+    act(() => {
+      denyA.focus();
+    });
+    expect(document.activeElement).toBe(denyA);
+    pressOn(denyA, "ArrowDown");
+    expect(document.activeElement).toBe(input());
+    expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
+    press("d", { code: "KeyD", altKey: true });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(6);
+    expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: CHILD_ID, requestId: "req-b", decision: "decline" }),
+    );
+
+    // Enter after arrow navigation runs the highlighted row (B), not the previously focused Deny button on A.
+    press("Enter");
+    expect(spies.jumpToAttention).toHaveBeenCalledWith(
+      CHILD_ID,
+      expect.objectContaining({ requestId: "req-b" }),
+    );
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(6);
+
+    // Live-request verification: once B is no longer live, inline controls disappear and shortcuts do not dispatch.
+    act(() => {
+      const current = useCockpitStore.getState();
+      useCockpitStore.setState({
+        inspectedChild: {
+          ...current.inspectedChild,
+          activeThread: {
+            ...current.inspectedChild.activeThread,
+            projection: makeProjection(CHILD_ID, {
+              runtimeRequests: [makeLiveRequest("req-b", T1, "file-change", { type: "message" })],
+              turnItems: [itemB],
+            }),
+          },
+        },
+      });
+    });
+    expect(container.querySelector('button[aria-label="Approve Edit auth config"]')).toBeNull();
+    expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
+    press("y", { code: "KeyY", altKey: true });
+    press("d", { code: "KeyD", altKey: true });
+    await flush();
+    expect(spies.dispatchCommand).toHaveBeenCalledTimes(6);
   });
 
   it(">roster keeps the palette, prompt, and an inline error when the launch is rejected", async () => {
