@@ -799,6 +799,10 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [editorOpen, setEditorOpen] = useState(true);
   const [discardPromptOpen, setDiscardPromptOpen] = useState(false);
+  const [pendingEditTarget, setPendingEditTarget] = useState<{
+    readonly originalId: string | null;
+    readonly draft: RosterDraft;
+  } | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const keepEditingRef = useRef<HTMLButtonElement>(null);
@@ -838,22 +842,86 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
   }, [discardPromptOpen]);
 
   const startEditing = (originalId: string | null, draft: RosterDraft) => {
+    if (dirty) {
+      setPendingEditTarget({ originalId, draft });
+      setDiscardPromptOpen(true);
+      return;
+    }
     setSaveError(null);
     setDiscardPromptOpen(false);
+    setPendingEditTarget(null);
     setEditorOpen(true);
     setEditing({ originalId, initialDraft: draft, draft });
   };
 
   const discardEdits = () => {
+    const queued = pendingEditTarget;
     setDiscardPromptOpen(false);
+    setPendingEditTarget(null);
     setSaveError(null);
-    setEditing(null);
+    if (queued !== null) {
+      setEditorOpen(true);
+      setEditing({
+        originalId: queued.originalId,
+        initialDraft: queued.draft,
+        draft: queued.draft,
+      });
+    } else {
+      setEditing(null);
+    }
   };
 
   const requestCancel = () => {
+    setPendingEditTarget(null);
     if (dirty) setDiscardPromptOpen(true);
     else discardEdits();
   };
+
+  // Capture Escape anywhere in Grid while the inline roster editor is open (unless a top-level modal owns Escape).
+  useEffect(() => {
+    if (editing === null) return;
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      const state = useCockpitStore.getState();
+      if (
+        state.settingsModalOpen ||
+        state.addProjectModalOpen ||
+        state.commandPaletteOpen ||
+        state.attentionInboxOpen ||
+        state.saveRosterTarget !== null
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (discardPromptOpen) {
+        setDiscardPromptOpen(false);
+        setPendingEditTarget(null);
+      } else if (dirty) {
+        setPendingEditTarget(null);
+        setDiscardPromptOpen(true);
+      } else {
+        setDiscardPromptOpen(false);
+        setPendingEditTarget(null);
+        setSaveError(null);
+        setEditing(null);
+      }
+    };
+    globalThis.window?.addEventListener("keydown", onWindowKeyDown, true);
+    return () => {
+      globalThis.window?.removeEventListener("keydown", onWindowKeyDown, true);
+    };
+  }, [discardPromptOpen, dirty, editing]);
 
   // Layer-local Escape: consumed here so the App arbiter does not also leave the Grid lens.
   const handleEditorKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -870,8 +938,12 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
     }
     event.preventDefault();
     event.stopPropagation();
-    if (discardPromptOpen) setDiscardPromptOpen(false);
-    else requestCancel();
+    if (discardPromptOpen) {
+      setDiscardPromptOpen(false);
+      setPendingEditTarget(null);
+    } else {
+      requestCancel();
+    }
   };
 
   const handleSave = async () => {

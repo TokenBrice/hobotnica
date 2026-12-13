@@ -4524,7 +4524,8 @@ describe("cockpitStore", () => {
     store.getState().setSidebarCollapsed(false);
     store.getState().requestFocusNeedsYou();
     expect(store.getState().inspectedChild.target).toBeNull();
-    expect(store.getState().fleetOpenByThreadId["thread-overlay"]).toBe(true);
+    // Below SYNAPSE_STAGE_WITH_NAV_MIN_PX (1200px) with inline nav, Fleet also overlays the stream.
+    expect(store.getState().fleetOpenByThreadId["thread-overlay"]).toBe(false);
 
     // 2. Per-project loadOlderSettledThreads uses each project's independent cursor.
     const shellSubReq = ws.findRequests("orchestration.subscribeShell")[0]!;

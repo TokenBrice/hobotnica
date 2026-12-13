@@ -7,6 +7,7 @@ export const SIDEBAR_OVERLAY_BREAKPOINT_PX = 768;
 export const RIGHT_PANEL_OVERLAY_BREAKPOINT_PX = 992;
 export const HALF_TILE_BREAKPOINT_PX = 992;
 export const INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX = 1120;
+export const SYNAPSE_STAGE_WITH_NAV_MIN_PX = 1200;
 export const FOUR_ZONE_INSPECT_BREAKPOINT_PX = 1680;
 
 export function readViewportWidth(): number {

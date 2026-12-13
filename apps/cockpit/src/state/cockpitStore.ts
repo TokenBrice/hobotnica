@@ -808,7 +808,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         get().attentionReturnPoint === null
       ) {
         // Browsing from Triage keeps a way back to the thread the user was working in.
-        captureAttentionReturnPoint();
+        captureAttentionReturnPoint("synapse");
       }
       unavailableThreadId = null;
       activeThreadStream.resetHistoryRefresh();
@@ -824,7 +824,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const nextThread = selectActiveThreadState(state.activeThread, threadId);
         return {
           activeThreadId: threadId,
-          ...(!keepLens ? { activeLens: "synapse" as const } : {}),
+          ...(!keepLens
+            ? { activeLens: "synapse" as const, compareOpen: false, compareSeatKeysByThreadId: {} }
+            : { compareOpen: state.activeLens === "council" && threadId !== null }),
           activeThread:
             snapshot && threadId
               ? activeThreadStream.fold(nextThread, threadId, [{ kind: "snapshot", ...snapshot }])

@@ -47,7 +47,9 @@ import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.t
 import { isListedOrchestratorThread, isThreadSettled } from "../state/shellReducer.ts";
 import { selectVisibleStickyTodoPlan } from "../state/threadSync.ts";
 import {
+  RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
   SIDEBAR_OVERLAY_BREAKPOINT_PX,
+  SYNAPSE_STAGE_WITH_NAV_MIN_PX,
   readViewportWidth,
   resolveEffectiveFleetOpen,
 } from "../state/workspaceLayout.ts";
@@ -231,10 +233,15 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         run: () => {
           const state = useCockpitStore.getState();
           if (readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX) {
-            if (state.uiPrefs.sidebarCollapsed && state.navOverlayOpen) {
-              state.setNavOverlayOpen(false);
+            if (state.activeLens !== "synapse") {
+              state.setActiveLens("synapse");
+              if (state.uiPrefs.sidebarCollapsed) state.setSidebarCollapsed(false);
+            } else {
+              if (state.uiPrefs.sidebarCollapsed && state.navOverlayOpen) {
+                state.setNavOverlayOpen(false);
+              }
+              state.toggleSidebarCollapsed();
             }
-            state.toggleSidebarCollapsed();
           } else {
             state.setNavOverlayOpen(!state.navOverlayOpen);
           }
@@ -253,6 +260,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         run: () => {
           const state = useCockpitStore.getState();
           if (state.activeThreadId) {
+            const width = readViewportWidth();
             const agents = selectFleetAgentsForThread({
               threadId: state.activeThreadId,
               telemetryByKey: subagentTelemetryByKey,
@@ -260,11 +268,24 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
               projection: activeProjection,
             });
             const visible = resolveEffectiveFleetOpen(
-              readViewportWidth(),
+              width,
               agents.length,
               state.fleetOpenByThreadId[state.activeThreadId],
             );
-            setFleetRailOpen(state.activeThreadId, !visible);
+            const showNavInline =
+              width >= SIDEBAR_OVERLAY_BREAKPOINT_PX && !state.uiPrefs.sidebarCollapsed;
+            const inlineStageCapable =
+              width > RIGHT_PANEL_OVERLAY_BREAKPOINT_PX &&
+              (!showNavInline || width >= SYNAPSE_STAGE_WITH_NAV_MIN_PX);
+            if (state.activeLens !== "synapse") {
+              state.setActiveLens("synapse");
+              setFleetRailOpen(state.activeThreadId, true);
+            } else if (inlineStageCapable && (visible || state.inspectedChild.target !== null)) {
+              setFleetRailOpen(state.activeThreadId, false);
+              inspectSubagent(null);
+            } else {
+              setFleetRailOpen(state.activeThreadId, !visible);
+            }
           }
           close();
         },

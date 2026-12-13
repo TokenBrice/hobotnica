@@ -2,8 +2,8 @@ import { readAttentionScroll } from "../attentionScroll.ts";
 import { resolveCompareCandidateKeys, selectThreadFleet } from "../fleetReducer.ts";
 import { isLiveShellThread } from "../shellReducer.ts";
 import {
-  INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX,
   RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
+  SYNAPSE_STAGE_WITH_NAV_MIN_PX,
 } from "../workspaceLayout.ts";
 import type { StoreContext } from "./context.ts";
 import { NEW_THREAD_DRAFT_KEY } from "./pendingLaunch.ts";
@@ -14,6 +14,7 @@ import type {
   CockpitStoreState,
   FocusNeedsYouInput,
   InspectedChildTarget,
+  SynapticLens,
 } from "./types.ts";
 
 type AttentionActionKeys =
@@ -37,7 +38,7 @@ export function createAttentionSlice(
 ) {
   const { set, get } = ctx;
 
-  function captureAttentionReturnPoint() {
+  function captureAttentionReturnPoint(activeLensOverride?: SynapticLens) {
     const state = get();
     if (state.attentionReturnPoint) return;
     const origin = state.activeThreadId;
@@ -80,7 +81,8 @@ export function createAttentionSlice(
         compare,
         halfTileMode: state.halfTileMode,
         fleetOpen: origin === null ? undefined : state.fleetOpenByThreadId[origin],
-        activeLens: state.activeLens,
+        activeLens:
+          activeLensOverride ?? (state.activeLens === "triage" ? "synapse" : state.activeLens),
       },
     });
   }
@@ -165,7 +167,7 @@ export function createAttentionSlice(
         activeLens:
           !awaitingSnapshot && seatKeys.length >= 2
             ? "council"
-            : point.activeLens === "council"
+            : point.activeLens === "council" || point.activeLens === "triage"
               ? "synapse"
               : (point.activeLens ?? "synapse"),
         compareSeatKeysByThreadId:
@@ -187,11 +189,10 @@ export function createAttentionSlice(
       const childKey = typeof target?.childKey === "string" ? target.childKey : null;
       const requestId = typeof target?.requestId === "string" ? target.requestId : null;
       const width = deps.getViewportWidth();
-      const dismissRightOverlay = width <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX;
-      const inspectorCoversTray =
-        dismissRightOverlay ||
-        (width < INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX && !get().uiPrefs.sidebarCollapsed);
-      if (inspectorCoversTray && get().inspectedChild.target !== null) {
+      const dismissRightOverlay =
+        width <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX ||
+        (width < SYNAPSE_STAGE_WITH_NAV_MIN_PX && !get().uiPrefs.sidebarCollapsed);
+      if (dismissRightOverlay && get().inspectedChild.target !== null) {
         deps.inspect(null, true);
       }
       set((state) => {

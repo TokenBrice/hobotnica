@@ -525,4 +525,84 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     act(() => useCockpitStore.getState().setSynapseNarrativeFocus(true));
     expect(container.querySelectorAll("[data-work-log-group]")).toHaveLength(0);
   });
+
+  it("returns from Triage return points to Synapse, clears compareOpen on same-thread select, dismisses 1050px overlays on Alt+2, and switches lens on Alt+4", async () => {
+    seedWorkspace();
+    const { shell } = useCockpitStore.getState();
+    useCockpitStore.setState({
+      shell: {
+        ...shell,
+        threadsById: {
+          ...shell.threadsById,
+          "thread-2": makeThreadShell("thread-2", { title: "Second mission" }),
+        },
+      },
+      activeLens: "triage",
+      activeThreadId: "thread-1",
+    });
+
+    act(() => {
+      useCockpitStore.getState().selectThread("thread-2", { keepLens: true });
+    });
+    expect(useCockpitStore.getState().attentionReturnPoint?.threadId).toBe("thread-1");
+    expect(useCockpitStore.getState().attentionReturnPoint?.activeLens).toBe("synapse");
+    act(() => {
+      useCockpitStore.getState().returnToInterruptedWork();
+    });
+    expect(useCockpitStore.getState().activeThreadId).toBe("thread-1");
+    expect(useCockpitStore.getState().activeLens).toBe("synapse");
+
+    useCockpitStore.setState({ activeLens: "council", compareOpen: true });
+    act(() => {
+      useCockpitStore.getState().selectThread("thread-1");
+    });
+    expect(useCockpitStore.getState().activeLens).toBe("synapse");
+    expect(useCockpitStore.getState().compareOpen).toBe(false);
+
+    setWindowWidth(1050);
+    useCockpitStore.setState({
+      activeLens: "synapse",
+      fleetOpenByThreadId: { "thread-1": true },
+      inspectedChild: {
+        ...useCockpitStore.getState().inspectedChild,
+        target: {
+          key: "child-1",
+          owningThreadId: "thread-1",
+          subagentId: "sub-1",
+          childThreadId: "child-1",
+          origin: "app_owned",
+        },
+      },
+    });
+    await renderApp();
+
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "Digit2", key: "2", altKey: true, cancelable: true }),
+      );
+    });
+    expect(useCockpitStore.getState().fleetOpenByThreadId["thread-1"]).toBe(false);
+    expect(useCockpitStore.getState().inspectedChild.target).toBeNull();
+
+    setWindowWidth(1440);
+    useCockpitStore.setState({
+      activeLens: "grid",
+      inspectedChild: {
+        ...useCockpitStore.getState().inspectedChild,
+        target: {
+          key: "child-1",
+          owningThreadId: "thread-1",
+          subagentId: "sub-1",
+          childThreadId: "child-1",
+          origin: "app_owned",
+        },
+      },
+    });
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "Digit4", key: "4", altKey: true, cancelable: true }),
+      );
+    });
+    expect(useCockpitStore.getState().activeLens).toBe("synapse");
+  });
 });

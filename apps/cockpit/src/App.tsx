@@ -143,8 +143,8 @@ import {
 } from "./state/contextMenu.ts";
 import {
   HALF_TILE_BREAKPOINT_PX,
-  INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX,
   SIDEBAR_OVERLAY_BREAKPOINT_PX,
+  SYNAPSE_STAGE_WITH_NAV_MIN_PX,
   readViewportWidth,
   resolveEffectiveFleetOpen,
   resolveSpatialGridPreset,
@@ -210,7 +210,7 @@ function pickDefaultInspectTarget(
 }
 
 // The 48px SynapticDock plus inline nav leave too little room for Stream and Stage below this width.
-const SYNAPSE_STAGE_WITH_NAV_MIN_PX = 1200;
+// On 993-1199px with inline nav, SYNAPSE_STAGE_WITH_NAV_MIN_PX overlays the right panel so the stage never clips.
 const SYNAPSE_NAV_TRACK = "minmax(224px, 252px)";
 
 interface SynapseRightPanels {
@@ -611,19 +611,17 @@ function CockpitWorkspace() {
     if (currentState.navOverlayOpen) {
       currentState.setNavOverlayOpen(false);
     }
-    const inspectorAsOverlay =
-      isHalfTileNow ||
-      (viewportWidthNow < INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX &&
-        !currentState.uiPrefs.sidebarCollapsed);
-    if (isHalfTileNow) {
+    const { panels: currentPanels } = resolveCurrentSynapsePanels(currentState, viewportWidthNow);
+    if (isHalfTileNow || currentPanels.overlayFleet || currentPanels.overlayInspector) {
       if (currentState.halfTileMode === "inspect") {
         currentState.setHalfTileMode("orchestrate");
       }
       if (currentThreadId) {
         currentState.setFleetRailOpen(currentThreadId, false);
       }
-    } else if (inspectorAsOverlay && currentState.inspectedChild.target !== null) {
-      currentState.inspectSubagent(null);
+      if (currentState.inspectedChild.target !== null) {
+        currentState.inspectSubagent(null);
+      }
     }
     setModelPickerOpenNonce((prev) => prev + 1);
   }, []);
@@ -761,19 +759,20 @@ function CockpitWorkspace() {
           if (currentState.navOverlayOpen) {
             currentState.setNavOverlayOpen(false);
           }
-          const inspectorAsOverlay =
-            isHalfTileNow ||
-            (viewportWidthNow < INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX &&
-              !currentState.uiPrefs.sidebarCollapsed);
-          if (isHalfTileNow) {
+          const { panels: currentPanels } = resolveCurrentSynapsePanels(
+            currentState,
+            viewportWidthNow,
+          );
+          if (isHalfTileNow || currentPanels.overlayFleet || currentPanels.overlayInspector) {
             if (currentState.halfTileMode === "inspect") {
               currentState.setHalfTileMode("orchestrate");
             }
             if (currentThreadId) {
               currentState.setFleetRailOpen(currentThreadId, false);
             }
-          } else if (inspectorAsOverlay && currentState.inspectedChild.target !== null) {
-            currentState.inspectSubagent(null);
+            if (currentState.inspectedChild.target !== null) {
+              currentState.inspectSubagent(null);
+            }
           }
           composerTextareaRef.current?.focus();
           focusComposerAfterRender(currentThreadId);
@@ -816,6 +815,14 @@ function CockpitWorkspace() {
         if (shortcut.code === "Digit4") {
           pendingComposerFocusRef.current = null;
           if (currentState.inspectedChild.target !== null) {
+            if (currentState.activeLens !== "synapse") {
+              currentState.setActiveLens("synapse");
+              if (isHalfTileNow) {
+                currentState.setHalfTileMode("inspect");
+              }
+              focusPanelWhenMounted(inspectorRef);
+              return true;
+            }
             const activeEl = globalThis.document?.activeElement ?? null;
             const inspectorHasFocus = Boolean(
               inspectorRef.current && activeEl && inspectorRef.current.contains(activeEl),
