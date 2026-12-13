@@ -542,7 +542,8 @@ function CockpitWorkspace() {
       if (lightbox !== null) {
         return false;
       }
-      if (currentState.workspace.replacement) return false;
+      if (currentState.workspace.replacement || currentState.saveRosterTarget !== null)
+        return false;
       const modalOpen =
         currentState.settingsModalOpen ||
         currentState.addProjectModalOpen ||
@@ -1338,7 +1339,8 @@ function CockpitWorkspace() {
                 </PanelErrorBoundary>
               )}
             </div>
-          ) : (
+          ) : null}
+          <VisitedLens visible={!isFullLensActive}>
             <div
               data-spatial-preset={layout.preset}
               data-half-tile={layout.isHalfTile ? "true" : "false"}
@@ -1384,9 +1386,9 @@ function CockpitWorkspace() {
                 </main>
               ) : null}
 
-              {layout.showStream ? (
+              <VisitedLens visible={layout.showStream}>
                 <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
-                  {topBanners}
+                  {!isFullLensActive && layout.showStream ? topBanners : null}
                   <div
                     className="grid min-h-0 min-w-0 flex-1"
                     data-thread-panes={visible.length}
@@ -1557,11 +1559,11 @@ function CockpitWorkspace() {
                     })}
                   </div>
                 </main>
-              ) : null}
+              </VisitedLens>
 
               {showInlineSynapseStage ? stage : null}
             </div>
-          )}
+          </VisitedLens>
         </div>
         <SynapticDock
           onStartDraft={() => handleStartDraft()}

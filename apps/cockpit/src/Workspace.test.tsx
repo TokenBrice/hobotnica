@@ -217,6 +217,96 @@ describe("independent conversation workspace", () => {
     expect(store.getState().workspace.fleetDrawer).toBeFalsy();
   });
 
+  it("keeps the selected project, worktree and permissions through a Council and Grid detour", async () => {
+    seed();
+    const launchThread = vi.fn().mockResolvedValue({});
+    store.setState({
+      activeThreadId: null,
+      activeThread: createInitialActiveThreadState(),
+      rootThreadsById: {},
+      selectedProjectFilterId: "alpha",
+      workspace: { order: [null], recent: [null], count: 1, focus: false, replacement: null },
+      launchThread,
+      listVcsRefs: vi.fn().mockResolvedValue({ refs: [] }),
+      settings: { defaultRuntimeMode: "auto", defaultThreadEnvMode: "local" } as never,
+      draftsByThreadId: { __draft__: { text: "Review beta", attachments: [] } },
+    });
+    await import("./components/NewThreadDraft.tsx");
+    await mount();
+    const draft = container.querySelector<HTMLElement>('[data-chat-pane="draft"]')!;
+    expect(draft?.textContent).toContain("What should we build in");
+    const findButton = (label: string) =>
+      Array.from(draft.querySelectorAll("button")).find((b) => b.textContent === label)!;
+    act(() => draft.querySelector<HTMLButtonElement>('button[aria-label^="Project:"]')!.click());
+    act(() =>
+      Array.from(draft.querySelectorAll<HTMLElement>('[role="option"]'))
+        .find((b) => b.textContent?.includes("beta"))!
+        .click(),
+    );
+    await act(async () => findButton("Project root").click());
+    act(() => findButton("New worktree").click());
+    act(() =>
+      setNativeValue(draft.querySelector<HTMLInputElement>("#draft-custom-branch")!, "review/beta"),
+    );
+    act(() =>
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })),
+    );
+    act(() => draft.querySelector<HTMLButtonElement>("button.hud-perm")!.click());
+    act(() =>
+      draft.querySelector<HTMLButtonElement>('[data-option-mode="approval-required"]')!.click(),
+    );
+    expect(draft.querySelector('button[aria-label^="Project:"]')?.textContent).toContain("beta");
+    for (const key of ["c", "c", "e", "w"]) {
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key,
+            code: "Key" + key.toUpperCase(),
+            altKey: true,
+            cancelable: true,
+          }),
+        );
+        await vi.dynamicImportSettled();
+      });
+    }
+    expect(store.getState().activeLens).toBe("synapse");
+    await act(async () => button("Send message (Enter)").click());
+    expect(launchThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "beta",
+        runtimeMode: "approval-required",
+        workspaceStrategy: expect.objectContaining({ type: "worktree", branch: "review/beta" }),
+        initialMessage: expect.objectContaining({ text: "Review beta" }),
+      }),
+      expect.objectContaining({ draft: expect.objectContaining({ text: "Review beta" }) }),
+    );
+  });
+
+  it("keeps the Save as roster dialog on top when navigation shortcuts fire", async () => {
+    seed();
+    await mount();
+    const target = { threadId: "alpha", waveId: "test-wave" };
+    act(() => store.getState().openSaveRosterDialog(target));
+    for (const key of ["a", "w", "e", "c", "q"]) {
+      act(() =>
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key,
+            code: "Key" + key.toUpperCase(),
+            altKey: true,
+            cancelable: true,
+          }),
+        ),
+      );
+      expect(store.getState().activeLens).toBe("synapse");
+      expect(store.getState().saveRosterTarget).toEqual(target);
+    }
+    act(() =>
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })),
+    );
+    expect(store.getState().saveRosterTarget).toBeNull();
+  });
+
   it("uses one-hand lens keys including Cyrillic keyboard positions and preserves the selected pane", async () => {
     seed();
     await mount();

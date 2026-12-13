@@ -1,3 +1,4 @@
+import { hudSelectOwnsEscape } from "./hudSelectModel.ts";
 import { HudSelect } from "./HudSelect.tsx";
 import type {
   WireModelSelection,
@@ -408,7 +409,7 @@ export function NewThreadDraft({
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !hudSelectOwnsEscape(event.target)) {
         event.preventDefault();
         event.stopPropagation();
         setWorkspaceMenuOpen(false);
