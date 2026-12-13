@@ -461,7 +461,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     () => new Map(candidates.map((candidate) => [candidate.key, candidate])),
     [candidates],
   );
-  const batches = useMemo(() => groupCommandApprovalBatches(candidates), [candidates]);
+  const batches = useMemo(() => groupCommandApprovalBatches(candidates, t), [candidates, t]);
   const checked = candidates.filter((candidate) => checkedKeys.has(candidate.key));
 
   // A resolved item drops out of the queue: fall through to the item now at its position.
@@ -820,7 +820,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     );
   }
 
-  const summary = selectedRow ? deriveTriageBlastRadius(selectedRow, shell) : null;
+  const summary = selectedRow ? deriveTriageBlastRadius(selectedRow, shell, t) : null;
   const selectedMeta = selectedItem ? metaOf(selectedItem) : OVERFLOW_META;
   const isSecret = selectedRow?.action?.kind === "secret";
 
@@ -1113,7 +1113,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                           <WaitTimer row={item.row} />
                         ) : (
                           <span className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
-                            {formatFlatlineDuration(item.seat.flatlineMs)}
+                            {formatFlatlineDuration(item.seat.flatlineMs, t)}
                           </span>
                         )}
                       </span>
@@ -1305,7 +1305,7 @@ function StalledSeatStage({
   readonly onRecover: (action: "steer" | "stop" | "resume") => void;
 }) {
   const t = useT("approvals");
-  const flatline = formatFlatlineDuration(seat.flatlineMs);
+  const flatline = formatFlatlineDuration(seat.flatlineMs, t);
   const steerable = seat.origin === "app_owned" && seat.childThreadId !== null;
   const path = [project, owner, seat.title].filter(
     (segment): segment is string => typeof segment === "string" && segment.length > 0,

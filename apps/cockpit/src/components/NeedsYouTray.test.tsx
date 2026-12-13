@@ -1154,6 +1154,20 @@ describe("NeedsYouTray hazard strike deck", () => {
     expect(card.querySelector("[data-strike-critical]")).toBeNull();
   });
 
+  it("localizes the strike provenance in Serbian while keeping project and seat names", async () => {
+    renderStrike(makeStrikeApproval("command"));
+    const trail = () =>
+      [...(container.querySelector("[data-strike-provenance]")?.children ?? [])]
+        .slice(0, 3)
+        .map((part) => part.textContent);
+
+    await act(() => setLanguage("sr-Cyrl"));
+    expect(trail()).toEqual(["Hobotnica", "КОРЕН", "ИЗОЛОВАНО РАДНО СТАБЛО"]);
+
+    await act(() => setLanguage("en"));
+    expect(trail()).toEqual(["Hobotnica", "ROOT", "ISOLATED WORKTREE"]);
+  });
+
   it("traces the strike provenance to project, seat and checkout", () => {
     const card = renderStrike(makeStrikeApproval("command"));
     const trail = card.querySelector("[data-strike-provenance]");

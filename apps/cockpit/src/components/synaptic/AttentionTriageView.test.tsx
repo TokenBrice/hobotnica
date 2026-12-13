@@ -1126,6 +1126,10 @@ describe("AttentionTriageView", () => {
       "РАВНА ЛИНИЈА",
     ]);
     expect(cards()[0]?.textContent).toContain("Run pnpm install");
+    expect(cards()[2]?.textContent).toContain("4м");
+    const stalledStage = container.querySelector(".syn-triage-stage")?.textContent;
+    expect(stalledStage).toContain("4м без активности");
+    expect(stalledStage).toContain("РАВНА ЛИНИЈА 4м");
     expect(container.querySelector(".syn-triage-footer")?.textContent).toBe(
       "J/K Кретање · 1-9 Скок · Esc НазадA Одобри · D Одбиј · X Изабери · ⇧S Усмери · ⇧K Заустави · ⇧R Настави рад",
     );
@@ -1144,11 +1148,56 @@ describe("AttentionTriageView", () => {
     expect(notice()).toBe("Рад места Seat hung је настављен.");
 
     press("1");
-    expect(container.querySelector('[data-triage-metric="scope"]')?.textContent).toContain("Опсег");
+    const metric = (name: string) =>
+      container.querySelector(`[data-triage-metric="${name}"]`)?.textContent ?? "";
+    expect(metric("scope")).toContain("Опсег");
+    expect(metric("scope")).toContain("ГЛАВНА РАДНА КОПИЈА");
+    expect(metric("scope")).toContain("Главна радна копија пројекта");
+    expect(metric("origin")).toContain("КОРЕНСКИ ОРКЕСТРАТОР");
+    expect(metric("origin")).toContain("Ship Synaptic");
+    expect(
+      [...container.querySelectorAll('[data-triage-metric="policy"] .syn-triage-pill')].map(
+        (seal) => seal.textContent,
+      ),
+    ).toEqual(["АГЕНТ БЛОКИРАН ДО ОДЛУКЕ", "РЕЖИМ: FULL-ACCESS", "РАДИ У ГЛАВНОЈ РАДНОЈ КОПИЈИ"]);
+    expect(metric("policy")).toContain("НАДЗИРАНА КАПИЈА");
+    expect(metric("policy")).toContain("Режим извршавања: full-access.");
 
     await act(() => setLanguage("en"));
     expect(container.querySelector('[role="tab"]')?.textContent).toBe("All (3)");
-    expect(container.querySelector('[data-triage-metric="scope"]')?.textContent).toContain("Scope");
+    expect(metric("scope")).toContain("Scope");
+    expect(metric("scope")).toContain("MAIN CHECKOUT");
+    expect(metric("policy")).toContain("SUPERVISED GATE");
+  });
+
+  it("relabels batch strikes in Serbian while mounted without touching commands", async () => {
+    const { hydrate } = seedApprovals([
+      approvalItem("req-a", "vp test run"),
+      approvalItem("req-b", "vp test run"),
+      approvalItem("req-fix", "pnpm lint --fix"),
+      approvalItem("req-rm", "pnpm lint && rm -rf ~"),
+    ]);
+    render();
+    await hydrate();
+    const label = (selector: string) =>
+      container.querySelector(`${selector} .syn-triage-batch-label`)?.textContent;
+    expect(label('[data-batch-command="vp test run"]')).toBe("▣ 2× EXEC · IDENTICAL");
+
+    await act(() => setLanguage("sr-Cyrl"));
+    expect(label('[data-batch-command="vp test run"]')).toBe("▣ 2× ИЗВРШАВАЊЕ · ИДЕНТИЧНО");
+    expect(label('[data-discovery-prefix="pnpm lint"]')).toBe(
+      "◇ СЛИЧНО: 2 · pnpm lint … · РАЗЛИЧИТО: 2",
+    );
+    expect(
+      [...container.querySelectorAll(".syn-triage-batches .syn-triage-cmd")].map(
+        (cmd) => cmd.textContent,
+      ),
+    ).toEqual(["pnpm lint --fix", "pnpm lint && rm -rf ~", "vp test run"]);
+
+    await act(() => setLanguage("en"));
+    expect(label('[data-discovery-prefix="pnpm lint"]')).toBe(
+      "◇ 2 SIMILAR · pnpm lint … · 2 DISTINCT",
+    );
   });
 
   it("renders the inbox zero state when nothing is pending", () => {

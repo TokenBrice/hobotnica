@@ -3,7 +3,9 @@ import type {
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { getT, setLanguage } from "../i18n/index.ts";
 
 import {
   T0,
@@ -600,5 +602,118 @@ describe("approval strike safety", () => {
   it("asks for a second confirmation only above five strikes", () => {
     expect(requiresBatchConfirm(5)).toBe(false);
     expect(requiresBatchConfirm(6)).toBe(true);
+  });
+});
+
+describe("Serbian triage copy", () => {
+  afterEach(() => setLanguage("en"));
+
+  it("localizes blast radius labels, policy and seals while keeping codes and data intact", async () => {
+    await setLanguage("sr-Cyrl");
+    const approval = deriveTriageBlastRadius(rowOf("approval"), SHELL);
+    expect(approval).toMatchObject({
+      scopeLabel: "ГЛАВНА РАДНА КОПИЈА",
+      scopeDetail: "Главна радна копија пројекта",
+      scopeTone: "gold",
+      blastScope: "full-access",
+      originLabel: "КОРЕНСКИ ОРКЕСТРАТОР",
+      originDetail: "Ship Synaptic · claudeAgent / claude-opus-4-6",
+      policyLabel: "НАДЗИРАНА КАПИЈА",
+      policyDetail:
+        "Агент је блокиран док не одобрите или одбијете. Режим извршавања: full-access.",
+      securitySeals: [
+        "АГЕНТ БЛОКИРАН ДО ОДЛУКЕ",
+        "РЕЖИМ: FULL-ACCESS",
+        "РАДИ У ГЛАВНОЈ РАДНОЈ КОПИЈИ",
+      ],
+      provenancePath: ["Hobotnica", "Ship Synaptic", "feat/synaptic"],
+    });
+
+    const secret = deriveTriageBlastRadius(rowOf("secret"), SHELL, getT("approvals"));
+    expect(secret).toMatchObject({
+      scopeLabel: "ИЗОЛОВАНО РАДНО СТАБЛО",
+      scopeDetail: "child-abc123",
+      originLabel: "МЕСТО ПОДАГЕНТА",
+      policyLabel: "0600 TMPFS · БЕЗ ЦУРЕЊА",
+      securitySeals: [
+        "ИСПОРУКА: 0600 TMPFS ФАЈЛ",
+        "УКЛОЊЕНО ИЗ ЛОГОВА И ДОГАЂАЈА",
+        "HMAC ВЕЗАН ЗА НИТ",
+      ],
+    });
+    expect(deriveTriageBlastRadius(rowOf("question"), SHELL).securitySeals).toEqual([
+      "АГЕНТ БЛОКИРАН ДО ОДГОВОРА",
+      "ОДГОВОР ИДЕ У ОВУ НИТ",
+    ]);
+    expect(deriveTriageBlastRadius(rowOf("paused_task"), SHELL).policyLabel).toBe(
+      "ОГРАНИЧЕЊЕ ПОТЕЗА / МЕСТА",
+    );
+    const overflow = deriveTriageBlastRadius({ ...rowOf("approval"), action: null }, SHELL);
+    expect([overflow.policyLabel, overflow.securitySeals]).toEqual([
+      "РЕД ОПЕРАТЕРА",
+      ["РАДИ У ГЛАВНОЈ РАДНОЈ КОПИЈИ"],
+    ]);
+  });
+
+  it("tells a seat from the root by lineage, not by its translated origin label", async () => {
+    await setLanguage("sr-Cyrl");
+    expect(deriveTrayProvenance(SHELL, "child-1", "secret", "req-secret", T0)).toEqual({
+      project: "Hobotnica",
+      seat: "Seat · Audit",
+      checkout: "ИЗОЛОВАНО РАДНО СТАБЛО",
+    });
+    expect(deriveTrayProvenance(SHELL, "thread-1", "approval", "req-approval", T0)).toEqual({
+      project: "Hobotnica",
+      seat: "КОРЕН",
+      checkout: "ГЛАВНА РАДНА КОПИЈА",
+    });
+    const orphan = { ...SHELL, projectsById: {} };
+    expect(deriveTrayProvenance(orphan, "thread-1", "approval", "req", T0)?.project).toBe(
+      "Непознат пројекат",
+    );
+  });
+
+  it("localizes seat wait stamps with Serbian plural forms", async () => {
+    await setLanguage("sr-Cyrl");
+    expect(
+      [1, 3, 5, 11, 21].map((count) => formatSeatWaitState({ kind: "background", count })),
+    ).toEqual([
+      "⧗ ЧЕКА · 1 ПОЗАДИНСКИ ЗАДАТАК",
+      "⧗ ЧЕКА · 3 ПОЗАДИНСКА ЗАДАТКА",
+      "⧗ ЧЕКА · 5 ПОЗАДИНСКИХ ЗАДАТАКА",
+      "⧗ ЧЕКА · 11 ПОЗАДИНСКИХ ЗАДАТАКА",
+      "⧗ ЧЕКА · 21 ПОЗАДИНСКИ ЗАДАТАК",
+    ]);
+    expect(formatSeatWaitState({ kind: "thread_wait" })).toBe("⧗ ЧЕКА НИТ");
+    expect(formatSeatWaitState({ kind: "flatline", flatlineMs: 4 * 60_000 + 59_000 })).toBe(
+      "РАВНА ЛИНИЈА 4м",
+    );
+    expect(formatFlatlineDuration(125 * 60_000)).toBe("2ч 05м");
+
+    await setLanguage("en");
+    expect(formatSeatWaitState({ kind: "background", count: 2 })).toBe("⧗ WAITING · 2 BG TASKS");
+  });
+
+  it("localizes batch labels without touching command text or batch identity", async () => {
+    const input = [
+      candidate("req-1", { prompt: "echo {count} one" }),
+      candidate("req-2", { prompt: "echo {count} two" }),
+      candidate("req-3", { prompt: "vp test run" }),
+      candidate("req-4", { prompt: "vp test run" }),
+    ];
+    const english = groupCommandApprovalBatches(input);
+    await setLanguage("sr-Cyrl");
+    const serbian = groupCommandApprovalBatches(input);
+    expect(serbian.map((batch) => [batch.id, batch.kind, batch.prefix])).toEqual(
+      english.map((batch) => [batch.id, batch.kind, batch.prefix]),
+    );
+    expect(serbian.map((batch) => batch.label)).toEqual([
+      "◇ СЛИЧНО: 2 · echo {count} … · РАЗЛИЧИТО: 2",
+      "▣ 2× ИЗВРШАВАЊЕ · ИДЕНТИЧНО",
+    ]);
+    expect(serbian[0]!.strikes.map((strike) => strike.command)).toEqual([
+      "echo {count} one",
+      "echo {count} two",
+    ]);
   });
 });

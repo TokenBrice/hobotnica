@@ -5,6 +5,7 @@ import type {
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { getT, type Translator } from "../i18n/index.ts";
 import type { AttentionInboxRow } from "./attentionInbox.ts";
 import { computeSeatFlatlineMs } from "./neuralTape.ts";
 import { findChildAttentionOwner, isLiveShellThread, type ShellState } from "./shellReducer.ts";
@@ -36,12 +37,6 @@ export interface TriageBlastRadiusSummary {
   readonly provenancePath: ReadonlyArray<string>;
 }
 
-const SECRET_SECURITY_SEALS: ReadonlyArray<string> = [
-  "DELIVERY: 0600 TMPFS FILE",
-  "REDACTED FROM LOGS & EVENTS",
-  "THREAD-BOUND HMAC",
-];
-
 export function matchesTriageCategory(row: AttentionInboxRow, category: TriageCategory): boolean {
   return category === "all" || row.action?.kind === category;
 }
@@ -67,19 +62,21 @@ function pathBasename(path: string): string {
   return segments.at(-1) ?? path;
 }
 
+/** Pass the caller's `useT("approvals")` so a memoized summary relabels when the language changes. */
 export function deriveTriageBlastRadius(
   row: AttentionInboxRow,
   shell: ShellState,
+  t: Translator = getT("approvals"),
 ): TriageBlastRadiusSummary {
   const thread = shell.threadsById[row.thread.id] ?? row.thread;
   const isSeat = thread.lineage.relationshipToParent === "subagent";
   const worktree = thread.worktreePath === null ? null : pathBasename(thread.worktreePath);
   const model = thread.modelSelection.model;
   const runtime = thread.runtimeMode.toUpperCase();
-  const scopeSeal = worktree === null ? "RUNS IN MAIN CHECKOUT" : "RUNS IN ISOLATED WORKTREE";
+  const scopeSeal = t(worktree === null ? "RUNS IN MAIN CHECKOUT" : "RUNS IN ISOLATED WORKTREE");
 
   const ownerId = findChildAttentionOwner(shell.threadsById, thread);
-  const projectTitle = shell.projectsById[thread.projectId]?.title ?? "Unknown project";
+  const projectTitle = shell.projectsById[thread.projectId]?.title ?? t("Unknown project");
   // Breadcrumb segments are keyed by label, so a repeated title collapses into one crumb.
   const provenancePath = [
     ...new Set(
@@ -99,42 +96,54 @@ export function deriveTriageBlastRadius(
     switch (row.action?.kind) {
       case "secret":
         return {
-          policyLabel: "0600 TMPFS · ZERO-LEAK",
-          policyDetail:
+          policyLabel: t("0600 TMPFS · ZERO-LEAK"),
+          policyDetail: t(
             "The value is sealed into an owner-only tmpfs file for this thread and never enters transcripts, events or logs.",
-          securitySeals: SECRET_SECURITY_SEALS,
+          ),
+          securitySeals: [
+            t("DELIVERY: 0600 TMPFS FILE"),
+            t("REDACTED FROM LOGS & EVENTS"),
+            t("THREAD-BOUND HMAC"),
+          ],
         };
       case "approval":
         return {
-          policyLabel: "SUPERVISED GATE",
-          policyDetail: `The agent is blocked until you approve or deny. Runtime mode: ${thread.runtimeMode}.`,
-          securitySeals: ["AGENT BLOCKED UNTIL DECISION", `RUNTIME: ${runtime}`, scopeSeal],
+          policyLabel: t("SUPERVISED GATE"),
+          policyDetail: t("The agent is blocked until you approve or deny. Runtime mode: {mode}.", {
+            mode: thread.runtimeMode,
+          }),
+          securitySeals: [
+            t("AGENT BLOCKED UNTIL DECISION"),
+            t("RUNTIME: {mode}", { mode: runtime }),
+            scopeSeal,
+          ],
         };
       case "question":
         return {
-          policyLabel: "OPERATOR CLARIFICATION",
-          policyDetail: "The agent is waiting on your answer before it continues this turn.",
-          securitySeals: ["AGENT BLOCKED UNTIL ANSWER", "REPLY ROUTED TO THIS THREAD"],
+          policyLabel: t("OPERATOR CLARIFICATION"),
+          policyDetail: t("The agent is waiting on your answer before it continues this turn."),
+          securitySeals: [t("AGENT BLOCKED UNTIL ANSWER"), t("REPLY ROUTED TO THIS THREAD")],
         };
       case "paused_task":
         return {
-          policyLabel: "TURN / SEAT LIMIT",
-          policyDetail:
+          policyLabel: t("TURN / SEAT LIMIT"),
+          policyDetail: t(
             "The delegated seat stopped at its turn or seat budget. Continue it or let it settle.",
-          securitySeals: ["SEAT HALTED UNTIL CONTINUED", "PARTIAL SUMMARY PRESERVED"],
+          ),
+          securitySeals: [t("SEAT HALTED UNTIL CONTINUED"), t("PARTIAL SUMMARY PRESERVED")],
         };
       case undefined:
         return {
-          policyLabel: "OPERATOR QUEUE",
-          policyDetail: "More actions wait in this thread. Open it to resolve them in order.",
+          policyLabel: t("OPERATOR QUEUE"),
+          policyDetail: t("More actions wait in this thread. Open it to resolve them in order."),
           securitySeals: [scopeSeal],
         };
     }
   })();
 
   return {
-    scopeLabel: worktree === null ? "MAIN CHECKOUT" : "ISOLATED WORKTREE",
-    scopeDetail: worktree ?? "Primary workspace checkout",
+    scopeLabel: t(worktree === null ? "MAIN CHECKOUT" : "ISOLATED WORKTREE"),
+    scopeDetail: worktree ?? t("Primary workspace checkout"),
     scopeTone: worktree === null ? "gold" : "mint",
     blastScope:
       thread.runtimeMode === "full-access"
@@ -142,7 +151,7 @@ export function deriveTriageBlastRadius(
         : worktree === null
           ? "main"
           : "worktree",
-    originLabel: isSeat ? "SUBAGENT SEAT" : "ROOT ORCHESTRATOR",
+    originLabel: t(isSeat ? "SUBAGENT SEAT" : "ROOT ORCHESTRATOR"),
     originDetail: [thread.title, model ? `${thread.providerInstanceId} / ${model}` : null]
       .filter(Boolean)
       .join(" · "),
@@ -164,6 +173,7 @@ export function deriveTrayProvenance(
   kind: NonNullable<AttentionInboxRow["action"]>["kind"],
   requestId: string,
   createdAt: string,
+  t: Translator = getT("approvals"),
 ): TrayProvenance | null {
   const thread = shell.threadsById[threadId];
   if (thread === undefined) return null;
@@ -176,10 +186,11 @@ export function deriveTrayProvenance(
       destination: threadId,
     },
     shell,
+    t,
   );
   return {
-    project: summary.provenancePath[0] ?? "Unknown project",
-    seat: summary.originLabel === "SUBAGENT SEAT" ? thread.title : "ROOT",
+    project: summary.provenancePath[0] ?? t("Unknown project"),
+    seat: thread.lineage.relationshipToParent === "subagent" ? thread.title : t("ROOT"),
     checkout: summary.scopeLabel,
   };
 }
@@ -217,20 +228,31 @@ export function resolveSeatWaitState(
     : null;
 }
 
-export function formatFlatlineDuration(ms: number): string {
+export function formatFlatlineDuration(ms: number, t: Translator = getT("approvals")): string {
   const minutes = Math.max(0, Math.floor(ms / 60_000));
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+  if (minutes < 60) return t("{minutes}m", { minutes });
+  return t("{hours}h {minutes}m", {
+    hours: Math.floor(minutes / 60),
+    minutes: String(minutes % 60).padStart(2, "0"),
+  });
 }
 
-export function formatSeatWaitState(state: SeatWaitState): string {
+/** Pass the caller's `useT("approvals")` so a memoized label relabels when the language changes. */
+export function formatSeatWaitState(
+  state: SeatWaitState,
+  t: Translator = getT("approvals"),
+): string {
   switch (state.kind) {
     case "background":
-      return `⧗ WAITING · ${state.count} BG ${state.count === 1 ? "TASK" : "TASKS"}`;
+      return t(state.count === 1 ? "⧗ WAITING · {count} BG TASK" : "⧗ WAITING · {count} BG TASKS", {
+        count: state.count,
+      });
     case "thread_wait":
-      return "⧗ THREAD WAIT";
+      return t("⧗ THREAD WAIT");
     case "flatline":
-      return `FLATLINE ${formatFlatlineDuration(state.flatlineMs)}`;
+      return t("FLATLINE {duration}", {
+        duration: formatFlatlineDuration(state.flatlineMs, t),
+      });
   }
 }
 
@@ -441,6 +463,7 @@ export interface CommandApprovalBatch {
  */
 export function groupCommandApprovalBatches(
   candidates: ReadonlyArray<ApprovalStrikeCandidate>,
+  t: Translator = getT("approvals"),
 ): ReadonlyArray<CommandApprovalBatch> {
   const byPrefix = new Map<string, CommandApprovalStrike[]>();
   for (const candidate of candidates) {
@@ -477,7 +500,7 @@ export function groupCommandApprovalBatches(
           id: `identical:${[...identities][0]!}`,
           kind: "identical",
           prefix,
-          label: `▣ ${strikes.length}× EXEC · IDENTICAL`,
+          label: t("▣ {count}× EXEC · IDENTICAL", { count: strikes.length }),
           strikes,
         };
       }
@@ -485,7 +508,11 @@ export function groupCommandApprovalBatches(
         id: `discovery:${prefix}`,
         kind: "discovery",
         prefix,
-        label: `◇ ${strikes.length} SIMILAR · ${prefix} … · ${identities.size} DISTINCT`,
+        label: t("◇ {count} SIMILAR · {prefix} … · {distinct} DISTINCT", {
+          count: strikes.length,
+          prefix,
+          distinct: identities.size,
+        }),
         strikes,
       };
     })

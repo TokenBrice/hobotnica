@@ -8,6 +8,11 @@ const approvalCount = {
 const questionCount = { one: "{count} питање", few: "{count} питања", other: "{count} питања" };
 const secretCount = { one: "{count} тајна", few: "{count} тајне", other: "{count} тајни" };
 const fileCount = { one: "{count} фајл", few: "{count} фајла", other: "{count} фајлова" };
+const backgroundTaskCount = {
+  one: "⧗ ЧЕКА · {count} ПОЗАДИНСКИ ЗАДАТАК",
+  few: "⧗ ЧЕКА · {count} ПОЗАДИНСКА ЗАДАТКА",
+  other: "⧗ ЧЕКА · {count} ПОЗАДИНСКИХ ЗАДАТАКА",
+};
 
 export default {
   // Attention inbox rows and modal
@@ -247,4 +252,46 @@ export default {
   "Operator recovery": "Оператерски опоравак",
   'Steer "{text}"': "Усмери „{text}”",
   Resume: "Настави рад",
+
+  // Blast radius, tray provenance and seat wait states
+  "MAIN CHECKOUT": "ГЛАВНА РАДНА КОПИЈА",
+  "ISOLATED WORKTREE": "ИЗОЛОВАНО РАДНО СТАБЛО",
+  "Primary workspace checkout": "Главна радна копија пројекта",
+  "SUBAGENT SEAT": "МЕСТО ПОДАГЕНТА",
+  "ROOT ORCHESTRATOR": "КОРЕНСКИ ОРКЕСТРАТОР",
+  ROOT: "КОРЕН",
+  "RUNS IN MAIN CHECKOUT": "РАДИ У ГЛАВНОЈ РАДНОЈ КОПИЈИ",
+  "RUNS IN ISOLATED WORKTREE": "РАДИ У ИЗОЛОВАНОМ РАДНОМ СТАБЛУ",
+  "0600 TMPFS · ZERO-LEAK": "0600 TMPFS · БЕЗ ЦУРЕЊА",
+  "The value is sealed into an owner-only tmpfs file for this thread and never enters transcripts, events or logs.":
+    "Вредност се печати у tmpfs фајл доступан само власнику, за ову нит, и никад не улази у транскрипте, догађаје ни логове.",
+  "DELIVERY: 0600 TMPFS FILE": "ИСПОРУКА: 0600 TMPFS ФАЈЛ",
+  "REDACTED FROM LOGS & EVENTS": "УКЛОЊЕНО ИЗ ЛОГОВА И ДОГАЂАЈА",
+  "THREAD-BOUND HMAC": "HMAC ВЕЗАН ЗА НИТ",
+  "SUPERVISED GATE": "НАДЗИРАНА КАПИЈА",
+  "The agent is blocked until you approve or deny. Runtime mode: {mode}.":
+    "Агент је блокиран док не одобрите или одбијете. Режим извршавања: {mode}.",
+  "AGENT BLOCKED UNTIL DECISION": "АГЕНТ БЛОКИРАН ДО ОДЛУКЕ",
+  "RUNTIME: {mode}": "РЕЖИМ: {mode}",
+  "OPERATOR CLARIFICATION": "ПОЈАШЊЕЊЕ ОПЕРАТЕРА",
+  "The agent is waiting on your answer before it continues this turn.":
+    "Агент чека ваш одговор пре него што настави овај потез.",
+  "AGENT BLOCKED UNTIL ANSWER": "АГЕНТ БЛОКИРАН ДО ОДГОВОРА",
+  "REPLY ROUTED TO THIS THREAD": "ОДГОВОР ИДЕ У ОВУ НИТ",
+  "TURN / SEAT LIMIT": "ОГРАНИЧЕЊЕ ПОТЕЗА / МЕСТА",
+  "The delegated seat stopped at its turn or seat budget. Continue it or let it settle.":
+    "Делегирано место се зауставило на ограничењу потеза или места. Наставите га или га пустите да заврши.",
+  "SEAT HALTED UNTIL CONTINUED": "МЕСТО ЗАУСТАВЉЕНО ДО НАСТАВКА",
+  "PARTIAL SUMMARY PRESERVED": "ДЕЛИМИЧАН РЕЗИМЕ САЧУВАН",
+  "OPERATOR QUEUE": "РЕД ОПЕРАТЕРА",
+  "More actions wait in this thread. Open it to resolve them in order.":
+    "Још радњи чека у овој нити. Отворите је да их решите редом.",
+  "▣ {count}× EXEC · IDENTICAL": "▣ {count}× ИЗВРШАВАЊЕ · ИДЕНТИЧНО",
+  "◇ {count} SIMILAR · {prefix} … · {distinct} DISTINCT":
+    "◇ СЛИЧНО: {count} · {prefix} … · РАЗЛИЧИТО: {distinct}",
+  "⧗ WAITING · {count} BG TASK": backgroundTaskCount,
+  "⧗ WAITING · {count} BG TASKS": backgroundTaskCount,
+  "⧗ THREAD WAIT": "⧗ ЧЕКА НИТ",
+  "{minutes}m": "{minutes}м",
+  "{hours}h {minutes}m": "{hours}ч {minutes}м",
 } satisfies Messages;

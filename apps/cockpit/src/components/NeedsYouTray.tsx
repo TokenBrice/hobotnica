@@ -2150,6 +2150,7 @@ export function NeedsYouTray({
       kind,
       requestId,
       createdAt ?? "",
+      t,
     );
     if (provenance === null) return null;
     const waitingSinceMs = createdAt === null ? Number.NaN : Date.parse(createdAt);
