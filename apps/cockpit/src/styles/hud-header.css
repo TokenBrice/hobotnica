@@ -73,6 +73,29 @@
   text-transform: uppercase;
 }
 
+/*
+ * The title truncates before anything spills into the action cluster. Narrow slots then drop
+ * project detail and fold secondary actions into the Thread actions overflow menu, which lists
+ * whatever these rules hid when it opens.
+ */
+.hud-hdr-title {
+  min-width: 0;
+}
+
+@container header (width < 480px) {
+  .hud-hdr-project,
+  .hud-hdr-fold,
+  .hud-hdr-stop-label {
+    display: none;
+  }
+}
+
+@container header (width < 360px) {
+  .hud-hdr-tight {
+    display: none;
+  }
+}
+
 /* Context breakdown instrument. */
 .hud-ctx-popover {
   position: absolute;

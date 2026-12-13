@@ -92,6 +92,17 @@ it("keeps Caelestia dual-tone accents, a recessed code surface, and three distin
   }
 });
 
+it("leaves prose ink to the shared cascade so main prose reads at full ink", () => {
+  const mapped = mapCaelestiaScheme(scheme("121019", "dark", { secondary: "c5c4e0" }));
+  if (mapped.active !== "caelestia") throw new Error(`expected caelestia, got ${mapped.active}`);
+  const { tokens } = mapped;
+  // `.cockpit-prose` reads `--prose-ink` before `--ink-prose`; a root override would mute it.
+  expect(tokens).not.toHaveProperty("--prose-ink");
+  expect(tokens["--ink-prose"]).toBe(tokens["--ink-primary"]);
+  expect(tokens["--ink-prose"]).not.toBe(tokens["--ink-muted"]);
+  expect(tokens["--ink-secondary"]).not.toBe(tokens["--ink-prose"]);
+});
+
 it("accepts standard Material 3 Caelestia dark schemes without an info role", () => {
   expect(
     mapCaelestiaScheme(

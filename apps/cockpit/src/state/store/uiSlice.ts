@@ -8,6 +8,11 @@ import {
   writePersistedBoardSelections,
   type PersistedUiPrefs,
 } from "../localPersistence.ts";
+import {
+  groupFleetAgentsByWave,
+  resolveCompareCandidateKeys,
+  selectThreadFleet,
+} from "../fleetReducer.ts";
 import { applyHudIntensity } from "../themeSync.ts";
 import type { StoreContext } from "./context.ts";
 import {
@@ -38,8 +43,8 @@ type UiActionKeys =
   | "dismissCompletedPlan"
   | "setWaveExpandedOverride"
   | "setHalfTileMode"
-  | "setNavOverlayOpen"
   | "setCommandPaletteOpen"
+  | "setRuntimePopoverOpen"
   | "setSelectedProjectFilterId"
   | "openAddProjectModal"
   | "closeAddProjectModal"
@@ -89,6 +94,54 @@ function setBoundedEntry<V>(
   if (Object.hasOwn(record, key) && record[key] === value) return record;
   const entries = Object.entries({ ...omitKey(record, key), [key]: value });
   return Object.fromEntries(entries.slice(Math.max(0, entries.length - MAX_CONTINUITY_ENTRIES)));
+}
+
+type CouncilSeatState = Pick<
+  CockpitStoreState,
+  | "activeThread"
+  | "subagentTelemetryByKey"
+  | "threadSubagentsByThreadId"
+  | "shell"
+  | "selectedWaveIdByThreadId"
+  | "pinnedCompareKeysByThreadId"
+>;
+
+/** The seats of the wave selected in Synapse, when that wave has enough seats to compare. */
+function selectedWaveSeatKeys(
+  state: CouncilSeatState,
+  threadId: string,
+): ReadonlyArray<string> | null {
+  const waveId = state.selectedWaveIdByThreadId[threadId];
+  if (waveId === undefined) return null;
+  const wave = groupFleetAgentsByWave(selectThreadFleet(state, threadId), "all").find(
+    (entry) => entry.waveId === waveId,
+  );
+  return wave !== undefined && wave.agents.length >= 2
+    ? wave.agents.map((agent) => agent.key)
+    : null;
+}
+
+/** Council seats when no caller names them: the selected wave first, then pins or the latest wave. */
+export function resolveCouncilSeatKeys(
+  state: CouncilSeatState,
+  threadId: string,
+): ReadonlyArray<string> {
+  return (
+    selectedWaveSeatKeys(state, threadId) ??
+    resolveCompareCandidateKeys(
+      selectThreadFleet(state, threadId),
+      state.pinnedCompareKeysByThreadId[threadId] ?? [],
+    )
+  );
+}
+
+/** Pins the selected wave's seats so reopening Council keeps comparing it; otherwise Council resolves live. */
+function councilSeatKeysOnOpen(
+  state: CouncilSeatState,
+  threadId: string | null,
+): CockpitStoreState["compareSeatKeysByThreadId"] {
+  const keys = threadId === null ? null : selectedWaveSeatKeys(state, threadId);
+  return threadId === null || keys === null ? {} : { [threadId]: keys };
 }
 
 /** Local layout, modal, preference, and board state; no RPC and no thread streams. */
@@ -150,7 +203,12 @@ export function createUiSlice(ctx: StoreContext) {
     markChunkReloadRequired: (chunkReloadRequired) => set({ chunkReloadRequired }),
 
     saveFleetView: (threadId, view) => setEntry("fleetViewByThreadId", threadId, view),
-    setFleetRailOpen: (threadId, open) => setEntry("fleetOpenByThreadId", threadId, open),
+    // Fleet and the nav overlay never stack, and both drawers cover the runtime popover.
+    setFleetRailOpen: (threadId, open) =>
+      set((state) => ({
+        fleetOpenByThreadId: { ...state.fleetOpenByThreadId, [threadId]: open },
+        ...(open ? { navOverlayOpen: false, runtimePopoverOpen: false } : {}),
+      })),
 
     highlightWave: (waveId) => {
       clearHighlightWaveTimer();
@@ -175,7 +233,7 @@ export function createUiSlice(ctx: StoreContext) {
       set((state) => ({
         // Without a thread the Council lens shows its picker instead of an empty compare.
         compareOpen: open && state.activeThreadId !== null,
-        compareSeatKeysByThreadId: {},
+        compareSeatKeysByThreadId: open ? councilSeatKeysOnOpen(state, state.activeThreadId) : {},
         activeLens: open
           ? "council"
           : state.activeLens === "council"
@@ -200,6 +258,9 @@ export function createUiSlice(ctx: StoreContext) {
         navOverlayOpen: false,
         ...(state.activeLens === "council" && lens !== "council"
           ? { compareSeatKeysByThreadId: {} }
+          : {}),
+        ...(lens === "council" && state.activeLens !== "council"
+          ? { compareSeatKeysByThreadId: councilSeatKeysOnOpen(state, state.activeThreadId) }
           : {}),
         ...(lens === "triage" ? { attentionInboxOpen: false } : {}),
       })),
@@ -282,10 +343,16 @@ export function createUiSlice(ctx: StoreContext) {
     setWaveExpandedOverride: (key, expanded) =>
       setEntry("waveExpandedOverrideByKey", key, expanded),
 
-    setHalfTileMode: (halfTileMode) => set({ halfTileMode }),
+    // Half-tile Inspect mode shows the Inspector drawer, which never stacks over the nav overlay.
+    setHalfTileMode: (halfTileMode) =>
+      set(
+        halfTileMode === "inspect"
+          ? { halfTileMode, navOverlayOpen: false, runtimePopoverOpen: false }
+          : { halfTileMode },
+      ),
 
-    setNavOverlayOpen: (navOverlayOpen) => set({ navOverlayOpen }),
     setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+    setRuntimePopoverOpen: (runtimePopoverOpen) => set({ runtimePopoverOpen }),
     setSelectedProjectFilterId: (selectedProjectFilterId) => set({ selectedProjectFilterId }),
     openAddProjectModal: () => set({ addProjectModalOpen: true }),
     closeAddProjectModal: () => set({ addProjectModalOpen: false }),

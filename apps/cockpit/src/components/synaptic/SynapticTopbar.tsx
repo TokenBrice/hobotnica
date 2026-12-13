@@ -1,5 +1,5 @@
 import { AlertTriangle, Search } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
 import "../../styles/synaptic.css";
 import { IS_MAC } from "../../state/cockpitHelpers.ts";
@@ -67,9 +67,12 @@ export const SynapticTopbar = memo(function SynapticTopbar({
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const setCommandPaletteOpen = useCockpitStore((state) => state.setCommandPaletteOpen);
 
-  const [runtimeOpen, setRuntimeOpen] = useState(false);
+  // Escape closes the popover through the App's topmost-layer arbiter, not a local listener.
+  const runtimeOpen = useCockpitStore((state) => state.runtimePopoverOpen);
+  const setRuntimeOpen = useCockpitStore((state) => state.setRuntimePopoverOpen);
   const runtimeContainerRef = useRef<HTMLDivElement | null>(null);
   const runtimeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const runtimeWasOpenRef = useRef(false);
 
   useEffect(() => {
     if (!runtimeOpen) return;
@@ -77,19 +80,19 @@ export const SynapticTopbar = memo(function SynapticTopbar({
       if (runtimeContainerRef.current?.contains(event.target as Node)) return;
       setRuntimeOpen(false);
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      setRuntimeOpen(false);
-      runtimeTriggerRef.current?.focus();
-    };
     globalThis.document?.addEventListener("mousedown", handlePointerDown);
-    globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => {
       globalThis.document?.removeEventListener("mousedown", handlePointerDown);
-      globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
     };
+  }, [runtimeOpen, setRuntimeOpen]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- returns focus to the trigger when an Escape close removes the focused popover from the DOM
+  useLayoutEffect(() => {
+    const wasOpen = runtimeWasOpenRef.current;
+    runtimeWasOpenRef.current = runtimeOpen;
+    if (!wasOpen || runtimeOpen) return;
+    const active = globalThis.document?.activeElement ?? null;
+    if (active === null || active === globalThis.document?.body) runtimeTriggerRef.current?.focus();
   }, [runtimeOpen]);
 
   const fleetSummary = useMemo(() => {
@@ -294,7 +297,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
           <button
             ref={runtimeTriggerRef}
             type="button"
-            onClick={() => setRuntimeOpen((open) => !open)}
+            onClick={() => setRuntimeOpen(!runtimeOpen)}
             aria-haspopup="dialog"
             aria-expanded={runtimeOpen}
             aria-label={`Local runtime ${hostLabel} (${connectionState})`}
@@ -318,6 +321,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
             <div
               role="dialog"
               aria-label="Runtime status"
+              data-topmost-layer="runtime-popover"
               data-slot="synaptic-runtime-popover"
               className="absolute top-full right-0 z-[var(--z-popover)] mt-1.5 w-[264px] rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-3 shadow-[var(--shadow-popover)]"
             >

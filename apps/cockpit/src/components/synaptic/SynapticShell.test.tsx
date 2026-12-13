@@ -434,6 +434,108 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     expect(container.querySelector('[data-compact-live-monitor="true"]')).toBeNull();
   });
 
+  it("switches between the 990px Stage drawer and the nav overlay without stacking modals", async () => {
+    await preloadLenses();
+    setWindowWidth(990);
+    seedWorkspace();
+    // Hydration leaves Fleet unset below the inline Stage width.
+    useCockpitStore.setState({ fleetOpenByThreadId: {} });
+    await renderApp();
+
+    const monitor = () => container.querySelector('[data-compact-live-monitor="true"]');
+    const fleetDrawer = () => container.querySelector('[data-right-panel-overlay="fleet"]');
+    const navOverlay = () => container.querySelector('[data-nav-overlay="true"]');
+    const modalCount = () => document.querySelectorAll('[aria-modal="true"]').length;
+    const altDigit = (digit: number) =>
+      settle(() => pressKey({ code: `Digit${digit}`, key: String(digit), altKey: true }));
+    expect(monitor()).not.toBeNull();
+    expect(fleetDrawer()).toBeNull();
+
+    await settle(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Open Synapse Stage"]')!
+        .click(),
+    );
+    expect(fleetDrawer()).not.toBeNull();
+    expect(modalCount()).toBe(1);
+
+    await altDigit(1);
+    expect(navOverlay()).not.toBeNull();
+    expect(fleetDrawer()).toBeNull();
+    expect(modalCount()).toBe(1);
+
+    await settle(() => pressKey({ key: "Escape" }));
+    expect(navOverlay()).toBeNull();
+    expect(fleetDrawer()).toBeNull();
+    expect(monitor()).not.toBeNull();
+
+    // The reverse switch: Alt+3 from the nav overlay replaces it with the Stage drawer.
+    await altDigit(1);
+    await altDigit(3);
+    expect(navOverlay()).toBeNull();
+    expect(fleetDrawer()).not.toBeNull();
+    expect(modalCount()).toBe(1);
+
+    await settle(() => pressKey({ key: "Escape" }));
+    expect(fleetDrawer()).toBeNull();
+    expect(monitor()).not.toBeNull();
+  });
+
+  it("keeps an older selected wave's seats across Alt+C, inspecting a seat, and returning to Council", async () => {
+    await preloadLenses();
+    seedWorkspace();
+    const seat = (key: string, waveId: string, startedAtMs: number) =>
+      makeTelemetryEntry(
+        {
+          key,
+          subagentId: key,
+          owningThreadId: "thread-1",
+          childThreadId: key,
+          waveId,
+          title: key,
+          phase: "completed",
+          completedAtMs: startedAtMs + 5_000,
+        },
+        startedAtMs,
+      );
+    useCockpitStore.setState({
+      subagentTelemetryByKey: {
+        "old-a": seat("old-a", "run-1:wave-0", 1_700_000_000_000),
+        "old-b": seat("old-b", "run-1:wave-0", 1_700_000_001_000),
+        "new-a": seat("new-a", "run-2:wave-0", 1_700_000_050_000),
+        "new-b": seat("new-b", "run-2:wave-0", 1_700_000_051_000),
+      },
+      pinnedCompareKeysByThreadId: { "thread-1": ["new-a", "new-b"] },
+      selectedWaveIdByThreadId: { "thread-1": "run-1:wave-0" },
+    });
+    await renderApp();
+
+    const councilSeats = () =>
+      Array.from(container.querySelectorAll<HTMLElement>("[data-seat-key]")).map((node) =>
+        node.getAttribute("data-seat-key"),
+      );
+    const altC = () => settle(() => pressKey({ code: "KeyC", key: "c", altKey: true }));
+
+    await altC();
+    expect(useCockpitStore.getState().activeLens).toBe("council");
+    expect(councilSeats()).toEqual(["old-a", "old-b"]);
+
+    await settle(() =>
+      container.querySelector<HTMLButtonElement>('[data-seat-key="old-b"]')!.click(),
+    );
+    expect(useCockpitStore.getState().activeLens).toBe("synapse");
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("old-b");
+
+    await altC();
+    expect(useCockpitStore.getState().activeLens).toBe("council");
+    expect(councilSeats()).toEqual(["old-a", "old-b"]);
+
+    await settle(() => pressKey({ code: "Digit2", key: "@", altKey: true, shiftKey: true }));
+    await settle(() => pressKey({ code: "Digit3", key: "#", altKey: true, shiftKey: true }));
+    expect(useCockpitStore.getState().activeLens).toBe("council");
+    expect(councilSeats()).toEqual(["old-a", "old-b"]);
+  });
+
   it("shows the Council picker with completed multi-seat waves and opens a clean matrix topbar", async () => {
     await preloadLenses();
     seedWorkspace();

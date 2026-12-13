@@ -76,13 +76,16 @@ export function HudLedMeter({
   const edge = (index: number) => Math.round((index * (width + 1)) / segments);
   return (
     <svg
-      role="meter"
-      aria-label={ariaLabel}
-      aria-valuemin={0}
-      aria-valuemax={100}
+      // ARIA 1.2 requires aria-valuenow on role="meter", so unknown usage reads as a labelled image.
       {...(value === null
-        ? { "aria-valuetext": "No data" }
-        : { "aria-valuenow": Math.round(value) })}
+        ? { role: "img", "aria-label": `${ariaLabel}: No data` }
+        : {
+            role: "meter",
+            "aria-label": ariaLabel,
+            "aria-valuemin": 0,
+            "aria-valuemax": 100,
+            "aria-valuenow": Math.round(value),
+          })}
       data-tone={tone}
       width={width}
       height={height}
@@ -377,6 +380,7 @@ export function DiffTapeBar({
   return (
     <span
       data-slot="diff-tape"
+      role="img"
       aria-label={label || "No workspace diff"}
       className={`inline-flex items-center gap-1.5 font-mono text-2xs tabular-nums ${className ?? ""}`}
     >

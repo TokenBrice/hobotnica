@@ -27,6 +27,7 @@ import {
 } from "./localPersistence.ts";
 import { defaultSetDocumentTitle } from "./store/storeHelpers.ts";
 import type { CockpitStoreDependencies } from "./store/types.ts";
+import { resolveCouncilSeatKeys } from "./store/uiSlice.ts";
 import { resetThemeSyncForTest } from "./themeSync.ts";
 import {
   CODEX_SOL_THREAD,
@@ -5685,5 +5686,227 @@ describe("cockpitStore drain, build and verification RPCs", () => {
       resetThemeSyncForTest({ storage });
       vi.useRealTimers();
     }
+  });
+});
+
+describe("cockpitStore narrow overlays, Council wave continuity, and the runtime popover", () => {
+  const inspectTarget = (key: string, owningThreadId = "thread-1") => ({
+    key,
+    owningThreadId,
+    subagentId: key,
+    childThreadId: key,
+    origin: "app_owned" as const,
+  });
+
+  const projectionSeat = (childThreadId: string) => ({
+    id: `seat-${childThreadId}`,
+    threadId: "thread-1",
+    runId: "run-1",
+    parentNodeId: "node-1",
+    origin: "app_owned" as const,
+    createdBy: "agent" as const,
+    driver: "codex",
+    providerInstanceId: "codex",
+    providerThreadId: null,
+    childThreadId,
+    nativeTaskRef: null,
+    prompt: "Review",
+    title: childThreadId,
+    model: "gpt-6.2-sol",
+    status: "running" as const,
+    result: null,
+    startedAt: T0,
+    completedAt: null,
+    updatedAt: T0,
+  });
+
+  it("leaves Fleet unset at 990px across projection, telemetry, and subagent-page hydration", async () => {
+    let viewportWidth = 990;
+    const { createStore, initialize } = makeStoreHarness({
+      getViewportWidth: () => viewportWidth,
+    });
+    const store = createStore();
+    const ws = await initialize(store);
+    store.getState().selectThread("thread-1");
+
+    const threadReq = ws
+      .findRequests("orchestration.subscribeThread")
+      .find((request) => request.payload.threadId === "thread-1")!;
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: threadReq.id,
+      values: [
+        {
+          kind: "snapshot",
+          snapshotSequence: 1,
+          projection: {
+            ...makeCommandProjection("thread-1"),
+            subagents: [projectionSeat("child-a"), projectionSeat("child-b")],
+          },
+        },
+      ],
+    });
+    expect(store.getState().activeThread.projection?.subagents).toHaveLength(2);
+    expect(store.getState().fleetOpenByThreadId).not.toHaveProperty("thread-1");
+
+    const telemetryReq = ws.findRequests("orchestration.subscribeSubagentTelemetry")[0]!;
+    const sendTelemetry = () =>
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId: telemetryReq.id,
+        values: [
+          {
+            type: "upsert",
+            serverTimeMs: 100,
+            entries: [
+              makeTelemetryEntry({
+                key: "child-a",
+                subagentId: "child-a",
+                owningThreadId: "thread-1",
+              }),
+            ],
+          },
+        ],
+      });
+    sendTelemetry();
+    expect(store.getState().subagentTelemetryByKey["child-a"]).toBeDefined();
+    expect(store.getState().fleetOpenByThreadId).not.toHaveProperty("thread-1");
+
+    const pageReq = ws.findRequests("orchestration.getThreadSubagents")[0]!;
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: pageReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          entries: [
+            makeSubagentSummary({ key: "child-a", subagentId: "child-a", threadId: "thread-1" }),
+          ],
+          nextCursor: null,
+        },
+      },
+    });
+    await Promise.resolve();
+    expect(store.getState().threadSubagentsByThreadId["thread-1"]?.entries).toHaveLength(1);
+    expect(store.getState().fleetOpenByThreadId).not.toHaveProperty("thread-1");
+
+    // Where the Stage docks inline, hydration still pins Fleet open.
+    viewportWidth = 1440;
+    sendTelemetry();
+    expect(store.getState().fleetOpenByThreadId["thread-1"]).toBe(true);
+    store.getState().reset();
+  });
+
+  it("never stacks the nav overlay with half-tile Fleet or Inspector drawers", async () => {
+    let viewportWidth = 990;
+    const { createStore, initialize } = makeStoreHarness({
+      getViewportWidth: () => viewportWidth,
+    });
+    const store = createStore();
+    await initialize(store);
+    store.getState().selectThread("thread-1");
+
+    // Open Stage, then the nav overlay: Fleet returns to its width default instead of stacking.
+    store.getState().setFleetRailOpen("thread-1", true);
+    store.getState().setNavOverlayOpen(true);
+    expect(store.getState().navOverlayOpen).toBe(true);
+    expect(store.getState().fleetOpenByThreadId).not.toHaveProperty("thread-1");
+
+    // Opening a drawer closes the nav overlay.
+    store.getState().setFleetRailOpen("thread-1", true);
+    expect(store.getState().navOverlayOpen).toBe(false);
+    store.getState().setFleetRailOpen("thread-1", false);
+
+    store.getState().setNavOverlayOpen(true);
+    store.getState().inspectSubagent(inspectTarget("child-a"));
+    expect(store.getState().navOverlayOpen).toBe(false);
+    expect(store.getState().halfTileMode).toBe("inspect");
+
+    // The nav overlay hides the Inspector drawer as well, keeping the inspection for Alt+4.
+    store.getState().setNavOverlayOpen(true);
+    expect(store.getState().halfTileMode).toBe("orchestrate");
+    expect(store.getState().inspectedChild.target?.key).toBe("child-a");
+
+    store.getState().setHalfTileMode("inspect");
+    expect(store.getState().navOverlayOpen).toBe(false);
+    store.getState().setHalfTileMode("orchestrate");
+
+    // Wide layouts dock the Stage inline, so the nav overlay leaves it alone.
+    viewportWidth = 1440;
+    store.getState().setFleetRailOpen("thread-1", true);
+    store.getState().setNavOverlayOpen(true);
+    expect(store.getState().fleetOpenByThreadId["thread-1"]).toBe(true);
+    expect(store.getState().navOverlayOpen).toBe(true);
+    store.getState().reset();
+  });
+
+  it("keeps the selected wave's exact seats across Alt+C, inspecting a seat, and returning to Council", async () => {
+    const { createStore, initialize } = makeStoreHarness({ getViewportWidth: () => 1440 });
+    const store = createStore();
+    await initialize(store);
+    store.getState().selectThread("thread-1");
+    const seat = (key: string, waveId: string, startedAtMs: number) =>
+      makeTelemetryEntry(
+        { key, subagentId: key, owningThreadId: "thread-1", waveId, title: key },
+        startedAtMs,
+      );
+    store.setState({
+      subagentTelemetryByKey: {
+        "old-a": seat("old-a", "run-1:wave-0", 1_000),
+        "old-b": seat("old-b", "run-1:wave-0", 2_000),
+        "new-a": seat("new-a", "run-2:wave-0", 50_000),
+        "new-b": seat("new-b", "run-2:wave-0", 60_000),
+        solo: seat("solo", "run-3:wave-0", 90_000),
+      },
+      pinnedCompareKeysByThreadId: { "thread-1": ["new-a", "new-b"] },
+    });
+    const councilKeys = () => store.getState().compareSeatKeysByThreadId["thread-1"];
+
+    // Without an explicit wave Council resolves pins live, as before.
+    expect(resolveCouncilSeatKeys(store.getState(), "thread-1")).toEqual(["new-a", "new-b"]);
+    store.getState().setCompareOpen(true);
+    expect(store.getState().compareSeatKeysByThreadId).toEqual({});
+    store.getState().setCompareOpen(false);
+
+    // The wave switcher picks the older wave; pins from the newer wave no longer win.
+    store.getState().setSelectedWaveIdForThread("thread-1", "run-1:wave-0");
+    expect(resolveCouncilSeatKeys(store.getState(), "thread-1")).toEqual(["old-a", "old-b"]);
+    store.getState().setCompareOpen(true);
+    expect(store.getState().activeLens).toBe("council");
+    expect(councilKeys()).toEqual(["old-a", "old-b"]);
+
+    store.getState().inspectSubagent(inspectTarget("old-b"));
+    expect(store.getState().activeLens).toBe("synapse");
+    expect(store.getState().compareSeatKeysByThreadId).toEqual({});
+
+    store.getState().setCompareOpen(true);
+    expect(councilKeys()).toEqual(["old-a", "old-b"]);
+
+    store.getState().setActiveLens("synapse");
+    store.getState().setActiveLens("council");
+    expect(store.getState().compareOpen).toBe(true);
+    expect(councilKeys()).toEqual(["old-a", "old-b"]);
+
+    // A selected single-seat wave cannot be compared, so pins take over again.
+    store.getState().setActiveLens("synapse");
+    store.getState().setSelectedWaveIdForThread("thread-1", "run-3:wave-0");
+    expect(resolveCouncilSeatKeys(store.getState(), "thread-1")).toEqual(["new-a", "new-b"]);
+    store.getState().reset();
+  });
+
+  it("keeps the runtime popover in the store, closes it under covering layers, and resets it", () => {
+    const store = createCockpitStore({ storage: makeMemoryStorage(), getViewportWidth: () => 990 });
+    expect(store.getState().runtimePopoverOpen).toBe(false);
+    store.getState().setRuntimePopoverOpen(true);
+    store.getState().setNavOverlayOpen(true);
+    expect(store.getState().runtimePopoverOpen).toBe(false);
+
+    store.getState().setRuntimePopoverOpen(true);
+    store.getState().setFleetRailOpen("thread-1", true);
+    expect(store.getState().runtimePopoverOpen).toBe(false);
+
+    store.getState().setRuntimePopoverOpen(true);
+    store.getState().reset();
+    expect(store.getState().runtimePopoverOpen).toBe(false);
   });
 });

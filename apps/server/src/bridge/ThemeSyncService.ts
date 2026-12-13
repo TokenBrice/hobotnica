@@ -258,7 +258,6 @@ export function mapCaelestiaScheme(body: string): PaletteResult {
     "--surface-diff-add": alpha(success, 0.1),
     "--surface-diff-del": alpha(danger, 0.1),
     "--surface-diff-hunk": alpha(ink, 0.035),
-    "--prose-ink": muted,
   };
   const htmlRenderTheme = {
     "--background": canvas,

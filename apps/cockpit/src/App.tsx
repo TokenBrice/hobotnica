@@ -37,7 +37,6 @@ import {
 } from "./state/cockpitHelpers.ts";
 
 import {
-  resolveCompareCandidateKeys,
   hasPausedDelegatedTask,
   selectThreadFleet,
   type FleetAgentEntry,
@@ -45,6 +44,7 @@ import {
 import { handleModalFocusTrap, useRestoreFocus } from "./state/modalFocusTrap.ts";
 import { deriveShellPosture } from "./state/neuralTape.ts";
 import { indexChildNeedsYouCounts } from "./state/shellReducer.ts";
+import { resolveCouncilSeatKeys } from "./state/store/uiSlice.ts";
 import {
   hasPendingOperatorActions,
   selectVisibleStickyTodoPlan,
@@ -275,9 +275,9 @@ function CockpitWorkspace() {
   const activeThreadCompareCount = useCockpitStore((state) =>
     state.activeLens !== "council" || state.activeThreadId === null
       ? 0
-      : resolveCompareCandidateKeys(
-          selectThreadFleet(state, state.activeThreadId),
-          state.pinnedCompareKeysByThreadId[state.activeThreadId] ?? [],
+      : (
+          state.compareSeatKeysByThreadId[state.activeThreadId] ??
+          resolveCouncilSeatKeys(state, state.activeThreadId)
         ).length,
   );
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
@@ -448,8 +448,10 @@ function CockpitWorkspace() {
     activeLens === "synapse" && activeThreadId !== null,
   );
   const showInlineSynapseStage = synapsePanels.inlineStage;
-  const showFleetOverlay = synapsePanels.overlayFleet;
-  const showInspectorOverlay = synapsePanels.overlayInspector;
+  // The store hides drawers when the nav overlay opens; a resize into half-tile with both
+  // still set shows only the nav overlay rather than stacking two modals.
+  const showFleetOverlay = synapsePanels.overlayFleet && !layout.showNavOverlay;
+  const showInspectorOverlay = synapsePanels.overlayInspector && !layout.showNavOverlay;
   const hasRightPanelOverlay = showFleetOverlay || showInspectorOverlay;
   const isModalOverlayOpen = hasBlockingModalOpen || lightbox !== null;
   const isWorkspaceInert = isModalOverlayOpen || layout.showNavOverlay || hasRightPanelOverlay;
@@ -757,12 +759,8 @@ function CockpitWorkspace() {
           if (currentThreadId) {
             if (currentState.compareOpen) {
               currentState.setCompareOpen(false);
-            } else {
-              const pinnedKeys = currentState.pinnedCompareKeysByThreadId[currentThreadId] ?? [];
-              const candidateKeys = resolveCompareCandidateKeys(resolveCurrentAgents(), pinnedKeys);
-              if (candidateKeys.length >= 2) {
-                currentState.setCompareOpen(true);
-              }
+            } else if (resolveCouncilSeatKeys(currentState, currentThreadId).length >= 2) {
+              currentState.setCompareOpen(true);
             }
           }
           return true;
@@ -849,6 +847,10 @@ function CockpitWorkspace() {
         }
         if (currentState.commandPaletteOpen) {
           currentState.setCommandPaletteOpen(false);
+          return true;
+        }
+        if (currentState.runtimePopoverOpen) {
+          currentState.setRuntimePopoverOpen(false);
           return true;
         }
         if (tier === "overlays") return false;

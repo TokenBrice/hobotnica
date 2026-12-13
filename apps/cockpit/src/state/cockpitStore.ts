@@ -93,7 +93,7 @@ import {
   type ActiveThreadState,
 } from "./threadSync.ts";
 import { errorMessageOf } from "./valueHelpers.ts";
-import { HALF_TILE_BREAKPOINT_PX } from "./workspaceLayout.ts";
+import { HALF_TILE_BREAKPOINT_PX, SYNAPSE_STAGE_WITH_NAV_MIN_PX } from "./workspaceLayout.ts";
 
 export type {
   AttentionScrollRestore,
@@ -139,6 +139,7 @@ function createSessionResetState() {
     halfTileMode: "orchestrate",
     navOverlayOpen: false,
     commandPaletteOpen: false,
+    runtimePopoverOpen: false,
     selectedProjectFilterId: null,
     addProjectModalOpen: false,
     settingsModalOpen: false,
@@ -216,15 +217,47 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
     };
 
+    // Below the inline Stage width an auto-opened Fleet pops a modal drawer, so hydration leaves
+    // the thread unset and the width default keeps the compact live monitor instead.
+    const autoOpenFleet = (
+      fleetOpenByThreadId: CockpitStoreState["fleetOpenByThreadId"],
+      threadIds: ReadonlyArray<string>,
+    ) =>
+      getViewportWidth() < SYNAPSE_STAGE_WITH_NAV_MIN_PX
+        ? fleetOpenByThreadId
+        : applyAutoOpenFleet(fleetOpenByThreadId, threadIds);
+    // Subagent page loads auto-open Fleet inside their slice; its only Fleet write is that
+    // auto-open, so the same width gate drops it there.
+    const subagentsSet = ((
+      update:
+        | Partial<CockpitStoreState>
+        | ((state: CockpitStoreState) => Partial<CockpitStoreState>),
+    ) =>
+      set((state) => {
+        const next = typeof update === "function" ? update(state) : update;
+        if (
+          next.fleetOpenByThreadId === undefined ||
+          getViewportWidth() >= SYNAPSE_STAGE_WITH_NAV_MIN_PX
+        ) {
+          return next;
+        }
+        const gated = { ...next };
+        delete gated.fleetOpenByThreadId;
+        return gated;
+      })) as StoreContext["set"];
+
     const ui = createUiSlice(ctx);
     const drafts = createDraftsSlice(ctx);
     const serverSettings = createServerSettingsSlice(ctx);
     const outputs = createThreadOutputsSlice(ctx);
     const projects = createProjectsSlice(ctx, (before, ids) => forgetRemovedProjects(before, ids));
-    const subagents = createSubagentsSlice(ctx, {
-      requests: threadSubagentsRequests,
-      reconcilePendingFocus: () => reconcilePendingFocus(),
-    });
+    const subagents = createSubagentsSlice(
+      { ...ctx, set: subagentsSet },
+      {
+        requests: threadSubagentsRequests,
+        reconcilePendingFocus: () => reconcilePendingFocus(),
+      },
+    );
     let shellReadyForLaunch = false;
     const launches = createLaunchSlice(ctx, {
       isShellReady: () => shellReadyForLaunch,
@@ -290,7 +323,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         return {
           fleetOpenByThreadId:
             activeThread.projection !== null && activeThread.projection.subagents.length > 0
-              ? applyAutoOpenFleet(state.fleetOpenByThreadId, [threadId])
+              ? autoOpenFleet(state.fleetOpenByThreadId, [threadId])
               : state.fleetOpenByThreadId,
           lastError: frames.some(
             (frame) => frame.kind === "snapshot" || frame.kind === "synchronized",
@@ -610,7 +643,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                   };
                 }
               }
-              const fleetOpenByThreadId = applyAutoOpenFleet(
+              const fleetOpenByThreadId = autoOpenFleet(
                 state.fleetOpenByThreadId,
                 autoOpenThreadIds,
               );
@@ -1224,6 +1257,35 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         if (target !== null && (get().activeLens !== "synapse" || get().compareOpen)) {
           set({ activeLens: "synapse", compareOpen: false, compareSeatKeysByThreadId: {} });
         }
+        // The Inspector opens as a drawer at narrow widths: it never stacks over the nav overlay
+        // and covers the runtime popover.
+        if (target !== null && (get().navOverlayOpen || get().runtimePopoverOpen)) {
+          set({ navOverlayOpen: false, runtimePopoverOpen: false });
+        }
+      },
+
+      setNavOverlayOpen: (open) => {
+        if (!open) {
+          set({ navOverlayOpen: false });
+          return;
+        }
+        // At half-tile widths Fleet and the Inspector are drawers, so the nav overlay hides them
+        // instead of stacking a second modal: the inspection survives for Alt+4 and Fleet falls
+        // back to its width default. The overlay's scrim also covers the runtime popover.
+        const halfTile = getViewportWidth() <= HALF_TILE_BREAKPOINT_PX;
+        set((state) => {
+          const threadId = state.activeThreadId;
+          return {
+            navOverlayOpen: true,
+            runtimePopoverOpen: false,
+            ...(halfTile && state.halfTileMode === "inspect"
+              ? { halfTileMode: "orchestrate" as const }
+              : {}),
+            ...(halfTile && threadId !== null && state.fleetOpenByThreadId[threadId] === true
+              ? { fleetOpenByThreadId: omitKey(state.fleetOpenByThreadId, threadId) }
+              : {}),
+          };
+        });
       },
 
       ...attention.actions,

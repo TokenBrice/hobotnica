@@ -679,6 +679,67 @@ describe("App topmost-layer Escape arbiter", () => {
     expect(lightbox()).toBeNull();
   });
 
+  it("closes the runtime popover from the single arbiter, beneath modals and one layer per Escape", async () => {
+    await import("./components/CommandPalette.tsx");
+    await import("./components/CouncilCompare.tsx");
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    await act(async () => {
+      useCockpitStore.getState().setCompareOpen(true);
+      await vi.dynamicImportSettled();
+    });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-slot="synaptic-runtime-trigger"]',
+    )!;
+    act(() => trigger.click());
+    const popover = () => container.querySelector('[data-topmost-layer="runtime-popover"]');
+    expect(useCockpitStore.getState().runtimePopoverOpen).toBe(true);
+    expect(popover()?.getAttribute("role")).toBe("dialog");
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+
+    await act(async () => {
+      useCockpitStore.getState().setCommandPaletteOpen(true);
+      await vi.dynamicImportSettled();
+    });
+
+    pressEscape();
+    expect(useCockpitStore.getState().commandPaletteOpen).toBe(false);
+    expect(popover()).not.toBeNull();
+
+    pressEscape();
+    expect(popover()).toBeNull();
+    expect(useCockpitStore.getState().runtimePopoverOpen).toBe(false);
+    expect(useCockpitStore.getState().compareOpen).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+
+    pressEscape();
+    expect(useCockpitStore.getState().compareOpen).toBe(false);
+  });
+
+  it("closes the runtime popover when the nav overlay covers the topbar", async () => {
+    useCockpitStore.setState((state) => ({
+      uiPrefs: { ...state.uiPrefs, sidebarCollapsed: true },
+    }));
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-slot="synaptic-runtime-trigger"]')!.click(),
+    );
+    expect(useCockpitStore.getState().runtimePopoverOpen).toBe(true);
+    act(() => {
+      useCockpitStore.getState().setNavOverlayOpen(true);
+    });
+    expect(useCockpitStore.getState().runtimePopoverOpen).toBe(false);
+    expect(container.querySelector('[data-topmost-layer="runtime-popover"]')).toBeNull();
+
+    pressEscape();
+    expect(useCockpitStore.getState().navOverlayOpen).toBe(false);
+  });
+
   it("closes the nav overlay above Council Compare without also closing Compare", async () => {
     await import("./components/CouncilCompare.tsx");
     useCockpitStore.setState((state) => ({

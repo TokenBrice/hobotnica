@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit static stylesheet check.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import type {
   WireOrchestrationProjectShell,
   WireOrchestrationV2Run,
@@ -33,6 +36,27 @@ import {
   makeThreadShell,
   makeProjection,
 } from "../testUtils/cockpitFixtures.ts";
+
+function ContextMenuHost() {
+  const menu = useContextMenuState();
+  return menu ? <ContextMenu key={menu.id} menu={menu} /> : null;
+}
+
+/** The body of one `@container header <query>` block in a stylesheet. */
+function containerBlock(css: string, query: string): string {
+  const start = css.indexOf(`@container header ${query} {`);
+  if (start === -1) throw new Error(`missing @container header ${query}`);
+  const open = css.indexOf("{", start);
+  let depth = 0;
+  for (let index = open; index < css.length; index += 1) {
+    if (css[index] === "{") depth += 1;
+    if (css[index] === "}") {
+      depth -= 1;
+      if (depth === 0) return css.slice(open + 1, index);
+    }
+  }
+  throw new Error(`unterminated @container header ${query}`);
+}
 
 function StreamHeaderWithContextMenu() {
   const menu = useContextMenuState();
@@ -1248,7 +1272,7 @@ describe("StreamHeader destination and checkout drift", () => {
     );
   }
 
-  it("keeps project name and branch chip visible at every header width and stays calm when the checkout matches", async () => {
+  it("keeps the branch chip visible at every header width, folds the project name only in narrow slots, and stays calm when the checkout matches", async () => {
     const listVcsRefs = vi.fn().mockResolvedValue(
       refsResult({
         refs: [{ name: "feat/launch", current: true, isDefault: false, worktreePath: "/repo" }],
@@ -1265,6 +1289,7 @@ describe("StreamHeader destination and checkout drift", () => {
       (span) => span.textContent === "Hobotnica",
     );
     expect(projectName?.className).not.toContain("hidden");
+    expect(projectName?.className).toContain("hud-hdr-project");
   });
 
   it("shows an amber drift indicator when the live checkout moved to another branch", async () => {
@@ -1423,6 +1448,123 @@ describe("StreamHeader fused instrument header and context instrument", () => {
     }
   });
 
+  it("keeps a 390px header with a live wave, pending attention, and force stop inside its slot by folding secondary actions into the overflow menu", () => {
+    const threadId = "thread-narrow-1";
+    const setCompareOpen = vi.fn();
+    seedHeader(threadId, { usedTokens: 160_000, maxTokens: 200_000 });
+    useCockpitStore.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: {
+          [threadId]: makeHeaderThread(threadId, {
+            latestRunStopRequested: true,
+            pendingRuntimeRequest: { id: "req-narrow", kind: "command", createdAt: T0 },
+          }),
+        },
+      },
+      activeThread: {
+        ...state.activeThread,
+        projection: { ...state.activeThread.projection!, runs: [makeActiveRun(threadId)] },
+      },
+      subagentTelemetryByKey: {
+        "child-1": makeTelemetry("child-1", "sub-1", threadId),
+        "child-2": makeTelemetry("child-2", "sub-2", threadId),
+      },
+      setCompareOpen,
+    }));
+    act(() => {
+      root.render(
+        <>
+          <StreamHeader fleetVisible={true} showNavToggle={true} onOpenNav={vi.fn()} />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+
+    const header = container.querySelector("header")!;
+    const button = (label: string) =>
+      header.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    const titleButton = header.querySelector('button[aria-label^="Thread title:"]')!;
+    expect(titleButton.parentElement?.className).toContain("hud-hdr-title");
+    expect(header.innerHTML).not.toContain("min-w-[140px]");
+    expect(header.querySelector('[data-header-project-detail="title"]')?.className).toContain(
+      "hud-hdr-project",
+    );
+    expect(header.querySelector('[data-header-project-detail="favicon"]')?.className).toContain(
+      "hud-hdr-tight",
+    );
+    expect(button("Toggle Council Compare (Alt+C)").className).toContain("hud-hdr-fold");
+    expect(button("Narrative focus: fold low-level tool rows").className).toContain("hud-hdr-fold");
+    expect(button("Toggle Fleet Rail (Alt+3)").className).toContain("hud-hdr-tight");
+    const forceStop = button("Force stop thread");
+    expect(forceStop.querySelector(".hud-hdr-stop-label")?.textContent).toBe("Force stop");
+
+    // The rename form shrinks with the slot too.
+    act(() => button("Rename thread").click());
+    expect(header.querySelector("form")?.className).toContain("hud-hdr-title");
+    act(() => {
+      header
+        .querySelector("input")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+
+    const css = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "../styles/hud-header.css"),
+      "utf8",
+    );
+    expect(css).toMatch(/\.hud-hdr-title \{\s*min-width: 0;\s*\}/u);
+    const narrowRules = [
+      containerBlock(css, "(width < 480px)"),
+      containerBlock(css, "(width < 360px)"),
+    ].join("\n");
+    for (const selector of [".hud-hdr-project", ".hud-hdr-fold", ".hud-hdr-stop-label"]) {
+      expect(containerBlock(css, "(width < 480px)")).toContain(selector);
+    }
+    expect(containerBlock(css, "(width < 360px)")).toContain(".hud-hdr-tight");
+
+    // jsdom has no container queries, so apply the sub-360px slot rules a 390px viewport reaches.
+    const narrowSlot = document.createElement("style");
+    narrowSlot.textContent = narrowRules;
+    document.head.append(narrowSlot);
+    try {
+      const shown = (element: Element) => getComputedStyle(element).display !== "none";
+      expect(shown(button("Toggle Council Compare (Alt+C)"))).toBe(false);
+      expect(shown(button("Toggle Fleet Rail (Alt+3)"))).toBe(false);
+      expect(shown(forceStop)).toBe(true);
+      expect(shown(forceStop.querySelector(".hud-hdr-stop-label")!)).toBe(false);
+      expect(shown(button("Thread actions"))).toBe(true);
+      expect(shown(header.querySelector('[data-header-project-detail="title"]')!)).toBe(false);
+
+      act(() => button("Thread actions").click());
+      expect(button("Thread actions").getAttribute("aria-expanded")).toBe("true");
+      const labels = Array.from(
+        container.querySelectorAll('[data-context-menu="primary"] [role^="menuitem"] > span'),
+      )
+        .filter((span) => span.className.includes("truncate"))
+        .map((span) => span.textContent);
+      expect(labels.slice(0, 3)).toEqual(["Hide Fleet", "Council Compare", "Show all tool rows"]);
+      expect(labels).toContain("Rename thread");
+      expect(labels).toContain("Force stop");
+
+      const compareItem = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]'),
+      ).find((item) => item.textContent?.startsWith("Council Compare"));
+      act(() => compareItem!.click());
+      expect(setCompareOpen).toHaveBeenCalledWith(true);
+    } finally {
+      narrowSlot.remove();
+    }
+
+    // Wide slots keep the plain thread menu.
+    act(() => button("Thread actions").click());
+    const wideLabels = Array.from(
+      container.querySelectorAll('[data-context-menu="primary"] [role^="menuitem"]'),
+    ).map((item) => item.textContent);
+    expect(wideLabels).not.toContain("Council Compare");
+    expect(wideLabels[0]).toBe("Settle");
+    closeContextMenu();
+  });
+
   it("always shows the segmented LED gauge with honest tones, cached cells, and a hollow track for unknown windows", () => {
     const threadId = "thread-led-1";
     seedHeader(threadId, {
@@ -1489,8 +1631,11 @@ describe("StreamHeader fused instrument header and context instrument", () => {
     act(() => {
       root.render(<StreamHeader />);
     });
-    const hollow = instrumentMeter("full");
-    expect(hollow?.getAttribute("aria-valuetext")).toBe("No data");
+    expect(instrumentMeter("full")).toBeNull();
+    const hollow = container.querySelector<SVGElement>(
+      'button[aria-label^="Context window"] [data-context-instrument="full"] svg[role="img"]',
+    );
+    expect(hollow?.getAttribute("aria-label")).toMatch(/: No data$/u);
     expect(hollow?.hasAttribute("aria-valuenow")).toBe(false);
     expect(hollow?.querySelectorAll('rect[data-cell="lit"]')).toHaveLength(0);
     expect(hollow?.querySelectorAll('rect[data-cell="unlit"]')).toHaveLength(24);

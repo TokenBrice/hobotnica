@@ -293,6 +293,8 @@ export interface CockpitStoreState {
   readonly halfTileMode: HalfTileMode;
   readonly navOverlayOpen: boolean;
   readonly commandPaletteOpen: boolean;
+  /** Topbar runtime status popover; Escape closes it through the App arbiter. */
+  readonly runtimePopoverOpen: boolean;
   readonly attentionInboxOpen: boolean;
   readonly attentionReturnPoint: AttentionReturnPoint | null;
   readonly attentionScrollRestores: Partial<
@@ -400,6 +402,7 @@ export interface CockpitStoreState {
   readonly setHalfTileMode: (mode: HalfTileMode) => void;
   readonly setNavOverlayOpen: (open: boolean) => void;
   readonly setCommandPaletteOpen: (open: boolean) => void;
+  readonly setRuntimePopoverOpen: (open: boolean) => void;
   readonly setSelectedProjectFilterId: (projectId: string | null) => void;
   readonly openAddProjectModal: () => void;
   readonly closeAddProjectModal: () => void;

@@ -59,11 +59,14 @@ describe("SynapticMeters", () => {
     expect(notch.getAttribute("fill")).toBe("var(--status-needs-you)");
   });
 
-  it("renders hollow cells without a fabricated fill when usage is unknown", () => {
+  it("renders hollow cells as a labelled image without meter ARIA when usage is unknown", () => {
     render(<HudLedMeter percent={null} segments={10} ariaLabel="Quota" />);
-    const meter = container.querySelector('[role="meter"]')!;
-    expect(meter.hasAttribute("aria-valuenow")).toBe(false);
-    expect(meter.getAttribute("aria-valuetext")).toBe("No data");
+    expect(container.querySelector('[role="meter"]')).toBeNull();
+    const meter = container.querySelector('svg[role="img"]')!;
+    expect(meter.getAttribute("aria-label")).toBe("Quota: No data");
+    for (const attribute of ["aria-valuenow", "aria-valuemin", "aria-valuemax", "aria-valuetext"]) {
+      expect(meter.hasAttribute(attribute)).toBe(false);
+    }
     expect(cells("unlit")).toBe(10);
     expect(cells("lit") + cells("cached")).toBe(0);
     expect(container.querySelector("[data-threshold]")).toBeNull();
@@ -148,15 +151,16 @@ describe("SynapticMeters", () => {
       />,
     );
     const tape = container.querySelector('[data-slot="diff-tape"]')!;
+    expect(tape.getAttribute("role")).toBe("img");
     expect(tape.textContent).toBe("+412 -88· 3c · 2 dirty");
     expect(tape.getAttribute("aria-label")).toBe("+412 -88, 3c, 2 dirty");
     expect(cells("add")).toBe(8);
     expect(cells("del")).toBe(2);
 
     render(<DiffTapeBar stat={null} />);
-    expect(container.querySelector('[data-slot="diff-tape"]')?.getAttribute("aria-label")).toBe(
-      "No workspace diff",
-    );
+    const empty = container.querySelector('[data-slot="diff-tape"]')!;
+    expect(empty.getAttribute("role")).toBe("img");
+    expect(empty.getAttribute("aria-label")).toBe("No workspace diff");
     expect(cells("add") + cells("del")).toBe(0);
   });
 

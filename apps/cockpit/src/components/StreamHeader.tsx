@@ -42,10 +42,12 @@ import {
   prefersNativeContextMenu,
   resolveContextMenuCoords,
   useIsContextMenuOpen,
+  type ContextMenuItem,
   type OpenContextMenuOptions,
 } from "../state/contextMenu.ts";
-import { resolveCompareCandidateKeys, selectThreadFleet } from "../state/fleetReducer.ts";
+import { selectThreadFleet } from "../state/fleetReducer.ts";
 import { isThreadSettled, selectGlobalNeedsYouCount } from "../state/shellReducer.ts";
+import { resolveCouncilSeatKeys } from "../state/store/uiSlice.ts";
 import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
 import {
   selectActiveRun,
@@ -54,6 +56,7 @@ import {
 } from "../state/threadSync.ts";
 import { readViewportWidth, resolveEffectiveFleetOpen } from "../state/workspaceLayout.ts";
 import "../styles/hud-header.css";
+import { resolveContextMenuContent } from "./contextMenuBuilders.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { HudLedMeter, type HudMeterTone } from "./synaptic/SynapticMeters.tsx";
@@ -68,7 +71,8 @@ const ContextBreakdownPopover = retryableLazy(() =>
   })),
 );
 
-const EMPTY_STRINGS: ReadonlyArray<string> = [];
+/** Named after its trigger so the header can tell its own overflow menu is open. */
+const OVERFLOW_MENU_LABEL = "Thread actions";
 
 export interface StreamHeaderProps {
   readonly isHalfTile?: boolean | undefined;
@@ -145,10 +149,8 @@ export const StreamHeader = memo(function StreamHeader({
     useShallow((state) => selectContextWindowUsage(state.activeThread.projection)),
   );
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, state.activeThreadId));
-  const pinnedCompareKeys = useCockpitStore((state) =>
-    state.activeThreadId
-      ? (state.pinnedCompareKeysByThreadId[state.activeThreadId] ?? EMPTY_STRINGS)
-      : EMPTY_STRINGS,
+  const compareCandidateCount = useCockpitStore((state) =>
+    state.activeThreadId ? resolveCouncilSeatKeys(state, state.activeThreadId).length : 0,
   );
   const fleetOpen = useCockpitStore((state) =>
     state.activeThreadId === null ? undefined : state.fleetOpenByThreadId[state.activeThreadId],
@@ -187,6 +189,9 @@ export const StreamHeader = memo(function StreamHeader({
   } | null>(null);
 
   const menuWasOpenOnPressRef = useRef(false);
+  const fleetToggleRef = useRef<HTMLButtonElement | null>(null);
+  const compareToggleRef = useRef<HTMLButtonElement | null>(null);
+  const narrativeToggleRef = useRef<HTMLButtonElement | null>(null);
   const contextContainerRef = useRef<HTMLDivElement | null>(null);
   const contextTriggerRef = useRef<HTMLButtonElement | null>(null);
   const titleButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -194,7 +199,9 @@ export const StreamHeader = memo(function StreamHeader({
   const restoreTitleFocusRef = useRef(false);
 
   const menuOpen = useIsContextMenuOpen(
-    (payload) => payload.kind === "thread" && payload.threadId === activeThreadId,
+    (payload) =>
+      (payload.kind === "thread" && payload.threadId === activeThreadId) ||
+      (payload.kind === "custom" && payload.label === OVERFLOW_MENU_LABEL),
   );
   const contextPopoverOpen = activeThreadId !== null && contextPopoverThreadId === activeThreadId;
 
@@ -246,11 +253,6 @@ export const StreamHeader = memo(function StreamHeader({
     [fleetAgents, threadsById],
   );
 
-  const compareCandidateKeys = useMemo(
-    () => resolveCompareCandidateKeys(fleetAgents, pinnedCompareKeys),
-    [fleetAgents, pinnedCompareKeys],
-  );
-
   const globalNeedsYouCount = useMemo(
     () => selectGlobalNeedsYouCount({ threadsById }),
     [threadsById],
@@ -265,7 +267,6 @@ export const StreamHeader = memo(function StreamHeader({
     (thread as { readonly latestRunStopRequested?: boolean }).latestRunStopRequested === true;
   const totalAgentCount = fleetSummary.total;
   const activeAgentCount = fleetSummary.running + fleetSummary.needsYou;
-  const compareCandidateCount = compareCandidateKeys.length;
   const effectiveInspectorVisible = inspectorVisible ?? inspectedChildTarget !== null;
 
   const effectiveFleetVisible =
@@ -401,6 +402,64 @@ export const StreamHeader = memo(function StreamHeader({
     );
   };
 
+  // Narrow slots hide secondary actions with container queries; the overflow menu lists the ones
+  // the layout hid at the moment it opens.
+  const collapsedHeaderActions = (): ReadonlyArray<ContextMenuItem> => {
+    const hidden = (element: HTMLElement | null) =>
+      element !== null && globalThis.getComputedStyle?.(element).display === "none";
+    const items: ContextMenuItem[] = [];
+    if (hidden(fleetToggleRef.current)) {
+      items.push({
+        kind: "action",
+        id: "header-fleet",
+        label: effectiveFleetVisible ? "Hide Fleet" : "Show Fleet",
+        shortcut: "Alt+3",
+        onSelect: handleToggleFleet,
+      });
+    }
+    if (hidden(compareToggleRef.current)) {
+      items.push({
+        kind: "action",
+        id: "header-compare",
+        label: compareOpen ? "Close Council Compare" : "Council Compare",
+        shortcut: "Alt+C",
+        onSelect: handleToggleCompare,
+      });
+    }
+    if (hidden(narrativeToggleRef.current)) {
+      items.push({
+        kind: "action",
+        id: "header-narrative-focus",
+        label: synapseNarrativeFocus ? "Show all tool rows" : "Fold low-level tool rows",
+        onSelect: () => setSynapseNarrativeFocus(!synapseNarrativeFocus),
+      });
+    }
+    return items;
+  };
+
+  const openOverflowMenu = (x: number, y: number, options: OpenContextMenuOptions) => {
+    const collapsed = collapsedHeaderActions();
+    if (collapsed.length === 0) {
+      openThreadMenu(x, y, options);
+      return;
+    }
+    const threadMenu = resolveContextMenuContent({
+      kind: "thread",
+      threadId: thread.id,
+      onRename: startEditingTitle,
+    });
+    openContextMenu(
+      x,
+      y,
+      {
+        kind: "custom",
+        label: OVERFLOW_MENU_LABEL,
+        items: [...collapsed, { kind: "separator", id: "sep-header-actions" }, ...threadMenu.items],
+      },
+      options,
+    );
+  };
+
   const handleHeaderContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
     if (prefersNativeContextMenu(event) || isNativeEditableContextTarget(event.target)) return;
     event.preventDefault();
@@ -495,23 +554,33 @@ export const StreamHeader = memo(function StreamHeader({
           </div>
         ) : null}
 
-        <span className="inline-flex shrink-0 items-center" title={project?.workspaceRoot}>
+        <span
+          data-header-project-detail="favicon"
+          className="hud-hdr-tight inline-flex shrink-0 items-center"
+          title={project?.workspaceRoot}
+        >
           <ProjectFavicon project={project} title={project?.title ?? "Scratch"} size="sm" />
         </span>
 
         {project ? (
           <>
-            <span className="min-w-0 max-w-[140px] truncate text-xs text-[var(--ink-muted)]">
+            <span
+              data-header-project-detail="title"
+              className="hud-hdr-project min-w-0 max-w-[140px] truncate text-xs text-[var(--ink-muted)]"
+            >
               {project.title}
             </span>
-            <span aria-hidden="true" className="shrink-0 text-xs text-[var(--ink-faint)]">
+            <span
+              aria-hidden="true"
+              className="hud-hdr-project shrink-0 text-xs text-[var(--ink-faint)]"
+            >
               /
             </span>
           </>
         ) : null}
 
         {editingTitle ? (
-          <form onSubmit={commitTitle} className="min-w-[140px] flex-1">
+          <form onSubmit={commitTitle} className="hud-hdr-title flex-1">
             <input
               type="text"
               autoFocus
@@ -533,7 +602,7 @@ export const StreamHeader = memo(function StreamHeader({
             />
           </form>
         ) : (
-          <div className="group/title flex min-w-[140px] flex-1 items-center gap-1">
+          <div className="hud-hdr-title group/title flex flex-1 items-center gap-1">
             <button
               ref={titleButtonRef}
               type="button"
@@ -670,6 +739,7 @@ export const StreamHeader = memo(function StreamHeader({
                   height={10}
                   tone={contextTone}
                   ariaLabel="Context window usage"
+                  className="hud-hdr-tight"
                 />
                 <span
                   data-context-warn-badge={contextWarn ? "true" : undefined}
@@ -716,13 +786,14 @@ export const StreamHeader = memo(function StreamHeader({
 
         {fleetVisible === true && !showRawDelegationTools ? (
           <button
+            ref={narrativeToggleRef}
             type="button"
             data-narrative-focus-toggle=""
             onClick={() => setSynapseNarrativeFocus(!synapseNarrativeFocus)}
             aria-pressed={synapseNarrativeFocus}
             aria-label="Narrative focus: fold low-level tool rows"
             title={synapseNarrativeFocus ? "Show all tool rows" : "Fold low-level tool rows"}
-            className={`hud-hdr-bracket inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 font-mono text-2xs transition-colors ${
+            className={`hud-hdr-bracket hud-hdr-fold inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 font-mono text-2xs transition-colors ${
               synapseNarrativeFocus
                 ? "bg-[var(--syn-cyan-surface)] text-[var(--syn-cyan)]"
                 : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -737,11 +808,12 @@ export const StreamHeader = memo(function StreamHeader({
 
         {showFleetToggle ? (
           <button
+            ref={fleetToggleRef}
             type="button"
             onClick={handleToggleFleet}
             aria-label="Toggle Fleet Rail (Alt+3)"
             aria-pressed={effectiveFleetVisible}
-            className={`hud-hdr-bracket inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] text-xs transition-colors ${
+            className={`hud-hdr-bracket hud-hdr-tight inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] text-xs transition-colors ${
               totalAgentCount > 0 ? "px-2" : "w-7"
             } ${
               effectiveFleetVisible
@@ -773,11 +845,12 @@ export const StreamHeader = memo(function StreamHeader({
 
         {compareCandidateCount >= 2 || compareOpen ? (
           <button
+            ref={compareToggleRef}
             type="button"
             onClick={handleToggleCompare}
             aria-label="Toggle Council Compare (Alt+C)"
             aria-pressed={compareOpen}
-            className={`hud-hdr-bracket inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-xs ${
+            className={`hud-hdr-bracket hud-hdr-fold inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-xs ${
               compareOpen
                 ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
                 : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -798,7 +871,7 @@ export const StreamHeader = memo(function StreamHeader({
             className="hud-hdr-bracket hud-hdr-urgent inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-2 text-xs font-medium text-[var(--status-failed)] hover:bg-[var(--status-failed)]/20 disabled:opacity-50"
           >
             <OctagonX className="h-3.5 w-3.5 shrink-0" />
-            <span>{stopping ? "Stopping..." : "Force stop"}</span>
+            <span className="hud-hdr-stop-label">{stopping ? "Stopping..." : "Force stop"}</span>
           </button>
         ) : null}
 
@@ -831,7 +904,7 @@ export const StreamHeader = memo(function StreamHeader({
             // Keyboard activation (detail 0) never follows that press, so it always opens.
             if (event.detail !== 0 && menuWasOpenOnPress) return;
             const rect = event.currentTarget.getBoundingClientRect();
-            openThreadMenu(rect.right, rect.bottom + 6, {
+            openOverflowMenu(rect.right, rect.bottom + 6, {
               returnFocusTo: event.currentTarget,
               align: "end",
             });
