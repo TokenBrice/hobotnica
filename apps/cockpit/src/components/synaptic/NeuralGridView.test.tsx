@@ -26,6 +26,7 @@ import {
   makeThreadShell,
   setNativeValue,
   T0,
+  T0_MS,
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
 import { NeuralGridView, type NeuralGridViewProps } from "./NeuralGridView.tsx";
@@ -331,17 +332,18 @@ describe("NeuralGridView", () => {
     ]);
     render({ onOpenBeside: openBeside });
 
-    const sourceIds = Array.from(
-      container.querySelectorAll<HTMLElement>("[data-provider-card]"),
-    ).map((entry) => entry.dataset.providerCard);
-    expect(sourceIds).toEqual([
-      "codex",
-      "claudeAgent",
-      "gemini",
-      "gemini-work",
-      "ghost",
-      "unknown",
-    ]);
+    const column = (name: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          `[data-port-column="${name}"] [data-provider-card]`,
+        ),
+      ).map((entry) => entry.dataset.providerCard);
+    // Loaded and unattributed sources get routed rows; idle ones wait in the standby rack.
+    expect(column("source")).toEqual(["codex", "claudeAgent", "ghost", "unknown"]);
+    expect(column("standby")).toEqual(["gemini", "gemini-work"]);
+    expect(container.querySelector("[data-grid-standby]")?.textContent).toContain("Standby2 idle");
+    expect(port("gemini").dataset.variant).toBe("tile");
+    expect(port("gemini").querySelector(".syn-grid-socket")).toBeNull();
     expect(port("ghost").dataset.sourceKind).toBe("missing");
     expect(port("unknown").textContent).toContain("Attribution unknown");
     const liveCount = (id: string) =>
@@ -366,6 +368,9 @@ describe("NeuralGridView", () => {
       "00",
     ]);
     expect(container.querySelector('[data-grid-total="unreported"]')).toBeNull();
+    // Ghost and the ambiguous driver carry two seats no configured provider can claim.
+    expect(container.querySelector('[data-grid-total="unattributed"] dd')?.textContent).toBe("02");
+    expect(container.querySelector('[data-grid-total="providers"] dd')?.textContent).toBe("02/04");
 
     const consumers = Array.from(container.querySelectorAll<HTMLElement>("[data-grid-consumer]"));
     expect(consumers.map((entry) => entry.dataset.gridConsumer)).toEqual(["root-a", "root-b"]);
@@ -1502,6 +1507,13 @@ describe("NeuralGridView", () => {
       );
     });
     expect(document.activeElement).toBe(port("codex"));
+    // Both idle providers wait in the wrapping rack, which also reads Left and Right.
+    act(() => {
+      port("codex").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      );
+    });
+    expect(document.activeElement).toBe(port("claudeAgent"));
   });
 
   it("cancels the inline roster editor on Escape and confirms before discarding edits", () => {
@@ -1624,6 +1636,228 @@ describe("NeuralGridView", () => {
     expect(reload.textContent).toBe("Reload for new bundle");
     click(reload);
     expect(reloadUi).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes a sparse roster level from its provider, racks the rest and keeps the rail in view", () => {
+    const glmPair: WireTeamRoster = {
+      id: "glm-pair",
+      name: "GLM Pair",
+      keywords: ["glm pair"],
+      seats: [{ id: "seat-1", count: 2, target: { providerInstanceId: "glm" } }],
+    };
+    seedStore(makeSettings({ teamRosters: [REVIEW_COUNCIL, glmPair] }));
+    useCockpitStore.setState({
+      providers: [
+        makeProvider(),
+        makeClaudeProvider(),
+        makeProvider({ instanceId: "gemini", driver: "gemini", displayName: "Gemini" }),
+        makeProvider({ instanceId: "glm", driver: "glm", displayName: "GLM" }),
+      ],
+    });
+    render();
+    preview();
+    expect(container.querySelector(".syn-grid-layout")?.hasAttribute("data-grid-rail")).toBe(true);
+    click(container.querySelector('[role="tab"][data-roster-tab="glm-pair"]'));
+
+    const column = (name: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(`[data-port-column="${name}"] [data-port]`),
+      ).map((entry) => entry.dataset.portKey);
+    // The origin provider shares the first row with its only role, so the cable runs level.
+    expect(column("source")).toEqual(["instance:glm"]);
+    expect(column("dest")).toEqual(["slot:seat-1"]);
+    expect(column("standby")).toEqual([
+      "instance:codex",
+      "instance:claudeAgent",
+      "instance:gemini",
+    ]);
+    expect(container.querySelector("[data-grid-standby]")?.textContent).toContain(
+      "Not in this roster3",
+    );
+    const core = container
+      .querySelector('[data-route="instance:glm>seat-1"] .syn-grid-route-core')!
+      .getAttribute("d")!;
+    const [, startY, endY] = /^M0 ([\d.]+) .* ([\d.]+) H240$/u.exec(core)!;
+    expect(startY).toBe(endY);
+    expect(container.querySelector('[data-roster-seat-card="seat-1"]')?.textContent).toContain(
+      "×2",
+    );
+
+    const socket = port("glm").querySelector<HTMLElement>(".syn-grid-socket")!;
+    expect([socket.dataset.socket, socket.hasAttribute("data-socket-hot")]).toEqual([
+      "planned",
+      true,
+    ]);
+    expect(inspector().dataset.inspectorKey).toBe("instance:glm");
+    const total = (key: string) =>
+      container.querySelector(`[data-grid-total="${key}"] dd`)?.textContent;
+    expect([total("seats"), total("providers"), total("checks")]).toEqual(["02", "01", "00"]);
+    // Readiness sits in the rail under the actions it gates, not below the fold.
+    const rail = container.querySelector("[data-roster-architect]")!;
+    expect(rail.querySelector("[data-readiness]")?.textContent).toBe("Ready for a draft");
+    expect(rail.querySelector('[data-wave-spec-hub="glm-pair"]')).not.toBeNull();
+  });
+
+  it("keeps focus on a provider that telemetry promotes and holds its row while the scope is busy", () => {
+    seedStore(makeSettings());
+    useCockpitStore.setState({
+      providers: [makeProvider(), makeClaudeProvider()],
+      subagentTelemetryByKey: {},
+    });
+    seedThreads([makeNavThread("root-a", "proj-1", { title: "Orbital layout" })]);
+    render();
+    expect(container.querySelector('[data-grid-idle="live"]')?.textContent).toContain(
+      "No live load in All projects",
+    );
+    expect([port("codex").dataset.variant, port("claudeAgent").dataset.variant]).toEqual([
+      "tile",
+      "tile",
+    ]);
+
+    const claudeSeat = makeTelemetryEntry({
+      key: "c",
+      subagentId: "c",
+      owningThreadId: "root-a",
+      providerInstanceId: "claudeAgent",
+      providerDriver: "claudeAgent",
+    });
+    const codexSeat = makeTelemetryEntry({ key: "x", subagentId: "x", owningThreadId: "root-a" });
+    const telemetry = (entries: Record<string, typeof claudeSeat>) =>
+      act(() => useCockpitStore.setState({ subagentTelemetryByKey: entries }));
+    telemetry({ c: claudeSeat });
+    expect(port("claudeAgent").dataset.variant).toBe("row");
+    expect(port("codex").dataset.variant).toBe("tile");
+
+    port("codex").focus();
+    telemetry({ c: claudeSeat, x: codexSeat });
+    expect(port("codex").dataset.variant).toBe("row");
+    expect(document.activeElement).toBe(port("codex"));
+
+    // The codex seat settles while Claude still works: the row and the focus both stay put.
+    telemetry({ c: claudeSeat, x: { ...codexSeat, phase: "completed", completedAtMs: T0_MS + 5 } });
+    expect(port("codex").dataset.variant).toBe("row");
+    expect(port("codex").querySelector("[data-live-count]")?.textContent).toBe("Idle");
+    expect(port("codex").querySelector<HTMLElement>(".syn-grid-socket")?.dataset.socket).toBe(
+      "open",
+    );
+    expect(document.activeElement).toBe(port("codex"));
+
+    // With nothing left in scope the grid idles and every provider stands by again.
+    telemetry({});
+    expect(container.querySelector('[data-grid-idle="live"]')).not.toBeNull();
+    expect(port("codex").dataset.variant).toBe("tile");
+    expect(document.activeElement).toBe(port("codex"));
+  });
+
+  it("dims unrelated endpoints only while the operator traces a pick", () => {
+    seedStore(makeSettings());
+    useCockpitStore.setState({
+      providers: [makeProvider(), makeClaudeProvider()],
+      subagentTelemetryByKey: {
+        a: makeTelemetryEntry({ key: "a", subagentId: "a", owningThreadId: "root-a" }),
+        b: makeTelemetryEntry({
+          key: "b",
+          subagentId: "b",
+          owningThreadId: "root-b",
+          providerInstanceId: "claudeAgent",
+          providerDriver: "claudeAgent",
+        }),
+      },
+    });
+    seedThreads([
+      makeNavThread("root-a", "proj-1", { title: "Orbital layout" }),
+      makeNavThread("root-b", "proj-1", { title: "Portrait cache" }),
+    ]);
+    render();
+    const dimmed = () =>
+      Array.from(container.querySelectorAll<HTMLElement>("[data-port][data-dim]")).map(
+        (entry) => entry.dataset.portKey,
+      );
+    // The arrival default traces codex without fading anything.
+    expect(port("codex").getAttribute("aria-pressed")).toBe("true");
+    expect(dimmed()).toEqual([]);
+
+    click(container.querySelector('[data-grid-consumer="root-b"]'));
+    expect(port("claudeAgent").hasAttribute("data-lit")).toBe(true);
+    expect(dimmed()).toEqual(["instance:codex", "consumer:root-a"]);
+    expect(
+      container.querySelector<HTMLElement>('[data-grid-consumer="root-b"] .syn-grid-socket')
+        ?.dataset.socketHot,
+    ).toBe("");
+  });
+
+  it("fades unselected routes to ghosts in a dense grid instead of dropping them", () => {
+    seedStore(makeSettings());
+    useCockpitStore.setState({ providers: [makeProvider(), makeClaudeProvider()] });
+    seedThreads(
+      Array.from({ length: 10 }, (_, index) =>
+        makeNavThread(`t-${index}`, `p-${index}`, {
+          title: `Thread ${index}`,
+          providerInstanceId: index % 2 === 0 ? "codex" : "claudeAgent",
+          activeRunId: `run-${index}`,
+        }),
+      ),
+    );
+    render();
+
+    expect(container.querySelectorAll("[data-grid-project]")).toHaveLength(10);
+    expect(container.querySelector("[data-routes-collapsed]")).not.toBeNull();
+    const routes = Array.from(container.querySelectorAll<SVGGElement>("[data-route]"));
+    expect(routes).toHaveLength(10);
+    const ghosts = routes.filter((route) => route.hasAttribute("data-ghost"));
+    expect(ghosts.map((route) => route.dataset.route!.split(">")[0])).toEqual(
+      Array(5).fill("instance:claudeAgent"),
+    );
+    expect(container.querySelector("[data-grid-consumer-index]")).not.toBeNull();
+
+    click(port("claudeAgent"));
+    expect(
+      routes
+        .filter((route) => route.isConnected && route.hasAttribute("data-ghost"))
+        .map((route) => route.dataset.route!.split(">")[0]),
+    ).toEqual(Array(5).fill("instance:codex"));
+  });
+
+  it("walks saved rosters with arrow keys from one tab stop and flags the edited one", () => {
+    seedStore(makeSettings({ teamRosters: [REVIEW_COUNCIL, SECURITY_SWEEP] }));
+    render();
+    preview();
+    const tablist = container.querySelector<HTMLElement>('[role="tablist"]')!;
+    expect(tablist.getAttribute("aria-orientation")).toBe("vertical");
+    const tabs = () => Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
+    const key = (target: Element, value: string) =>
+      act(() => {
+        target.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true }));
+      });
+    expect(tabs().map((tab) => tab.tabIndex)).toEqual([0, -1]);
+
+    tabs()[0]!.focus();
+    key(tabs()[0]!, "ArrowDown");
+    expect(tabs()[1]!.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tabs()[1]);
+    expect(tabs().map((tab) => tab.tabIndex)).toEqual([-1, 0]);
+    expect(container.querySelector('[data-wave-spec-hub="security-sweep"]')).not.toBeNull();
+    key(tabs()[1]!, "ArrowDown");
+    expect(document.activeElement).toBe(tabs()[1]);
+    key(tabs()[1]!, "Home");
+    expect(document.activeElement).toBe(tabs()[0]);
+    expect(container.querySelector("h1")?.textContent).toBe("Review Council");
+
+    click(findButtonByText(container, "Edit Roster"));
+    act(() => {
+      setNativeValue(
+        container.querySelector<HTMLInputElement>(
+          '[data-roster-inline-editor] input[aria-label="Roster name"]',
+        )!,
+        "Review Council Prime",
+      );
+    });
+    expect(tabs()[0]!.hasAttribute("data-roster-edited")).toBe(true);
+    expect(tabs()[1]!.hasAttribute("data-roster-edited")).toBe(false);
+    click(container.querySelector('[data-grid-mode-toggle="live"]'));
+    expect(
+      container.querySelector('[data-grid-mode-toggle="preview"] .syn-grid-mode-dot'),
+    ).not.toBeNull();
   });
 
   it("keeps the grid free of horizontal card trains and decorative motion", () => {

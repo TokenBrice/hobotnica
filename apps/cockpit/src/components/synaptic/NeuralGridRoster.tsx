@@ -3,6 +3,7 @@ import { matchRosters } from "@hobotnica/shared/rosterMatch";
 import { ChevronDown, ChevronUp, Copy, FileCode2, Pencil, Plus, Rocket, Users } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   useEffect,
   useId,
   useMemo,
@@ -349,34 +350,29 @@ function WaveSpecHub({
   const hiddenKeywords = roster.keywords.length - shownKeywords.length;
   return (
     <div className="syn-grid-hub" data-wave-spec-hub={roster.id}>
-      <div className="flex items-center gap-2">
-        <SynapticOctopusMark className="h-7 w-7 shrink-0" />
+      <div className="syn-grid-hub-head">
         <div className="min-w-0">
           <div className="syn-grid-eyebrow">Wave spec</div>
-          <div className="truncate text-sm font-semibold text-[var(--ink-primary)]">
-            {roster.name}
-          </div>
+          <div className="syn-grid-hub-name">{roster.name}</div>
         </div>
+        <span className="syn-grid-hub-count tabular-nums">
+          {rosterSeatCount(roster)} seats · {roster.seats.length}{" "}
+          {roster.seats.length === 1 ? "slot" : "slots"}
+        </span>
       </div>
-      <div className="tabular-nums text-xs text-[var(--ink-secondary)]">
-        {rosterSeatCount(roster)} seats · {roster.seats.length}{" "}
-        {roster.seats.length === 1 ? "slot" : "slots"}
-      </div>
-      <div className="text-xs text-[var(--ink-muted)]">
+      <div className="syn-grid-fine">
         Parallel · {roster.maxParallel ?? "all"} ·{" "}
         {WAKE_POLICY_LABEL[roster.wakePolicy ?? "all_settled"]}
       </div>
-      <div className="flex flex-wrap gap-1">
-        {shownKeywords.map((keyword) => (
-          <Pill key={keyword} tone="cyan">
-            {keyword}
-          </Pill>
-        ))}
-        {hiddenKeywords > 0 ? <Pill>+{hiddenKeywords}</Pill> : null}
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {source.kind === "repo" ? (
-          <>
+      {shownKeywords.length > 0 || source.kind === "repo" ? (
+        <div className="flex flex-wrap gap-1">
+          {shownKeywords.map((keyword) => (
+            <Pill key={keyword} tone="cyan">
+              {keyword}
+            </Pill>
+          ))}
+          {hiddenKeywords > 0 ? <Pill>+{hiddenKeywords}</Pill> : null}
+          {source.kind === "repo" ? (
             <span data-roster-read-only="">
               <Pill
                 tone="cyan"
@@ -386,33 +382,15 @@ function WaveSpecHub({
                 hobotnica.json · read-only
               </Pill>
             </span>
-            {entry.shadowed ? (
-              <span data-roster-shadowed="">
-                <Pill tone="warn">Shadowed by local roster</Pill>
-              </span>
-            ) : (
-              <button
-                type="button"
-                className="syn-grid-btn"
-                data-roster-override={roster.id}
-                title="Copy into a local roster with the same ID, which then overrides this one"
-                onClick={() => workbench.startEditing(null, draftFromRoster(roster))}
-              >
-                <Copy className="h-3 w-3" aria-hidden="true" />
-                Override locally
-              </button>
-            )}
-          </>
-        ) : (
-          <button
-            type="button"
-            className="syn-grid-btn"
-            onClick={() => workbench.startEditing(roster.id, draftFromRoster(roster))}
-          >
-            <Pencil className="h-3 w-3" aria-hidden="true" />
-            Edit Roster
-          </button>
-        )}
+          ) : null}
+          {source.kind === "repo" && entry.shadowed ? (
+            <span data-roster-shadowed="">
+              <Pill tone="warn">Shadowed by local roster</Pill>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="syn-grid-hub-actions">
         <button
           type="button"
           className="syn-grid-btn"
@@ -422,12 +400,33 @@ function WaveSpecHub({
           title={readiness.blocked ?? `Start a mission draft tagged "${readiness.keyword}"`}
           onClick={useInDraft}
         >
-          <Rocket className="h-3 w-3" aria-hidden="true" />
+          <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
           Use in draft
         </button>
+        {source.kind === "local" ? (
+          <button
+            type="button"
+            className="syn-grid-btn"
+            onClick={() => workbench.startEditing(roster.id, draftFromRoster(roster))}
+          >
+            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+            Edit Roster
+          </button>
+        ) : entry.shadowed ? null : (
+          <button
+            type="button"
+            className="syn-grid-btn"
+            data-roster-override={roster.id}
+            title="Copy into a local roster with the same ID, which then overrides this one"
+            onClick={() => workbench.startEditing(null, draftFromRoster(roster))}
+          >
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+            Override locally
+          </button>
+        )}
       </div>
       {readiness.blocked !== null && readiness.keyword !== null ? (
-        <p className="text-2xs text-[var(--status-needs-you)]" data-draft-blocked="">
+        <p className="syn-grid-hub-blocked" data-draft-blocked="">
           {readiness.blocked}
         </p>
       ) : null}
@@ -435,14 +434,24 @@ function WaveSpecHub({
   );
 }
 
+const TAB_NEXT = new Set(["ArrowDown", "ArrowRight"]);
+const TAB_PREVIOUS = new Set(["ArrowUp", "ArrowLeft"]);
+
+/**
+ * Roster rail: pick a roster, act on it, edit it in place and read its readiness. Tabs follow the
+ * vertical tabs pattern with one tab stop; arrows select as they move.
+ */
 export function RosterArchitectPanel({
   workbench,
   onOpenTab,
   onStartDraft,
+  readiness,
 }: {
   readonly workbench: RosterWorkbench;
   readonly onOpenTab: OpenSettingsTab;
   readonly onStartDraft?: StartDraft | undefined;
+  /** Plan readiness for the shown roster, placed under the actions it gates. */
+  readonly readiness?: ReactNode;
 }) {
   const {
     entries,
@@ -462,6 +471,27 @@ export function RosterArchitectPanel({
   const providers = useCockpitStore((state) => state.providers);
   const keepEditingRef = useRef<HTMLButtonElement>(null);
   const idBase = useId();
+  const tabId = (index: number) => `${idBase}-tab-${index}`;
+
+  const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const last = entries.length - 1;
+    const target =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? last
+          : TAB_NEXT.has(event.key)
+            ? Math.min(last, selectedIndex + 1)
+            : TAB_PREVIOUS.has(event.key)
+              ? Math.max(0, selectedIndex - 1)
+              : null;
+    if (target === null) return;
+    event.preventDefault();
+    const entry = entries[target];
+    if (entry === undefined) return;
+    workbench.selectKey(entry.key);
+    globalThis.document?.getElementById(tabId(target))?.focus();
+  };
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- moves DOM focus to the safe choice when the discard prompt appears
   useEffect(() => {
@@ -535,11 +565,15 @@ export function RosterArchitectPanel({
         : `Editing ${rosters.find((roster) => roster.id === editing.originalId)?.name ?? editing.originalId}`;
 
   return (
-    <section className="syn-grid-panel" aria-label="Roster architect" data-roster-architect="">
+    <section
+      className="syn-grid-panel syn-grid-rail-panel"
+      aria-label="Roster architect"
+      data-roster-architect=""
+    >
       <header className="syn-grid-panel-head">
         <div className="min-w-0">
           <h2 className="syn-grid-eyebrow">Roster architect</h2>
-          <div className="tabular-nums text-xs text-[var(--ink-muted)]">
+          <div className="syn-grid-fine tabular-nums">
             {rosters.length} saved {rosters.length === 1 ? "roster" : "rosters"}
             {repoRosterCount > 0 ? ` · ${repoRosterCount} from hobotnica.json` : ""}
           </div>
@@ -551,30 +585,39 @@ export function RosterArchitectPanel({
             data-tone="brand"
             onClick={() => workbench.startEditing(null, NEW_ROSTER_DRAFT)}
           >
-            <Plus className="h-3 w-3" aria-hidden="true" />
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             New Roster
           </button>
           <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("teams")}>
-            <Users className="h-3 w-3" aria-hidden="true" />
+            <Users className="h-3.5 w-3.5" aria-hidden="true" />
             Manage in Settings
           </button>
         </div>
       </header>
 
       {entries.length > 0 ? (
-        <div role="tablist" aria-label="Saved rosters" className="syn-roster-tabs">
+        <div
+          role="tablist"
+          aria-label="Saved rosters"
+          aria-orientation="vertical"
+          className="syn-roster-tabs"
+        >
           {entries.map((entry, index) => {
             const isSelected = index === selectedIndex;
+            const edited =
+              dirty && entry.source.kind === "local" && editing?.originalId === entry.roster.id;
             return (
               <button
                 key={entry.key}
-                id={`${idBase}-tab-${index}`}
+                id={tabId(index)}
                 type="button"
                 role="tab"
                 aria-selected={isSelected}
                 aria-controls={`${idBase}-panel`}
+                tabIndex={isSelected ? 0 : -1}
                 data-roster-tab={entry.roster.id}
                 data-roster-source={entry.source.kind}
+                data-roster-edited={edited ? "" : undefined}
                 className="syn-roster-tab"
                 title={
                   entry.source.kind === "repo"
@@ -582,16 +625,18 @@ export function RosterArchitectPanel({
                     : undefined
                 }
                 onClick={() => workbench.selectKey(entry.key)}
+                onKeyDown={handleTabKeyDown}
               >
-                <span className="truncate">{entry.roster.name}</span>
-                <span className="font-mono text-[var(--ink-muted)] tabular-nums">
-                  {rosterSeatCount(entry.roster)}
-                </span>
+                <span className="syn-roster-tab-name">{entry.roster.name}</span>
+                {edited ? <span className="syn-roster-source-badge">edited</span> : null}
                 {entry.source.kind === "repo" ? (
                   <span className="syn-roster-source-badge">
                     {entry.shadowed ? "shadowed" : "hobotnica.json"}
                   </span>
                 ) : null}
+                <span className="syn-roster-tab-count tabular-nums">
+                  {rosterSeatCount(entry.roster)}
+                </span>
               </button>
             );
           })}
@@ -599,11 +644,7 @@ export function RosterArchitectPanel({
       ) : null}
 
       {selected !== null ? (
-        <div
-          id={`${idBase}-panel`}
-          role="tabpanel"
-          aria-labelledby={`${idBase}-tab-${selectedIndex}`}
-        >
+        <div id={`${idBase}-panel`} role="tabpanel" aria-labelledby={tabId(selectedIndex)}>
           <WaveSpecHub workbench={workbench} entry={selected} onStartDraft={onStartDraft} />
         </div>
       ) : editing === null ? (
@@ -633,13 +674,13 @@ export function RosterArchitectPanel({
           data-dirty={dirty ? "" : undefined}
           onKeyDown={handleEditorKeyDown}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="syn-roster-editor-head">
             <button
               type="button"
               aria-expanded={editorOpen}
               aria-controls={`${idBase}-editor`}
               onClick={workbench.toggleEditor}
-              className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]"
+              className="syn-roster-editor-toggle"
             >
               {editorOpen ? (
                 <ChevronUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -664,8 +705,8 @@ export function RosterArchitectPanel({
             </div>
           </div>
           {dirty ? (
-            <p className="mt-1 text-2xs text-[var(--ink-muted)]" data-roster-draft-note="">
-              Local draft. The preview above shows it; nothing is saved or launched until you save.
+            <p className="syn-grid-fine mt-1" data-roster-draft-note="">
+              Local draft. The route preview shows it; nothing is saved or launched until you save.
             </p>
           ) : null}
           {discardPromptOpen ? (
@@ -706,12 +747,13 @@ export function RosterArchitectPanel({
             </div>
           ) : null}
           {saveError !== null ? (
-            <div role="alert" className="mt-2 text-2xs text-[var(--status-failed)]">
+            <div role="alert" className="syn-mesh-refresh-error mt-2">
               {saveError}
             </div>
           ) : null}
         </div>
       ) : null}
+      {readiness}
     </section>
   );
 }

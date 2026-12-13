@@ -1,5 +1,12 @@
 import type { WireProviderStatus, WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
-import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import {
+  type CSSProperties,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+} from "react";
 
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import type { QuotaMicroBarWindow } from "../../state/providerOptions.ts";
@@ -194,9 +201,13 @@ export interface GridRoute {
   readonly state?: "limited" | "paused" | "inferred" | undefined;
 }
 
+const PLUG_UNITS = 12;
+
 /**
  * Static luminous bundle between two aligned port columns. The viewbox scales with the row
  * count while strokes stay screen-sized, so CSS can change row height without re-measuring.
+ * Each cable stacks a sheath, a core and a filament, with plugs seated in the port sockets;
+ * dense views keep unselected cables as faint ghosts so no relationship disappears.
  */
 export function GridRoutes({
   rows,
@@ -208,16 +219,17 @@ export function GridRoutes({
   readonly collapsed: boolean;
 }) {
   const height = Math.max(1, rows) * ROUTE_ROW_UNITS;
-  const visible = collapsed ? routes.filter((route) => route.hot) : routes;
-  const placed = placeRoutes(visible);
-  const byId = new Map(visible.map((route) => [route.id, route]));
+  const placed = placeRoutes(routes);
+  const byId = new Map(routes.map((route) => [route.id, route]));
+  const layer = (route: GridRoute) => (route.hot ? 2 : collapsed ? 0 : 1);
   const ordered = placed.toSorted(
-    (left, right) => Number(byId.get(left.id)?.hot) - Number(byId.get(right.id)?.hot),
+    (left, right) => layer(byId.get(left.id)!) - layer(byId.get(right.id)!),
   );
+  const w = ROUTE_VIEW_WIDTH;
   return (
     <svg
       className="syn-grid-routes"
-      viewBox={`0 0 ${ROUTE_VIEW_WIDTH} ${height}`}
+      viewBox={`0 0 ${w} ${height}`}
       preserveAspectRatio="none"
       aria-hidden="true"
       data-routes-collapsed={collapsed ? "" : undefined}
@@ -225,7 +237,14 @@ export function GridRoutes({
     >
       {ordered.map((route) => {
         const meta = byId.get(route.id)!;
-        const stroke = { stroke: meta.colorVar } as CSSProperties;
+        const ghost = collapsed && !meta.hot;
+        const dash = meta.planned
+          ? "6 4"
+          : meta.state === "paused"
+            ? "3 5"
+            : meta.state === "inferred"
+              ? "2 4"
+              : undefined;
         return (
           <g
             key={route.id}
@@ -233,51 +252,77 @@ export function GridRoutes({
             data-route={route.id}
             data-hot={meta.hot ? "" : undefined}
             data-planned={meta.planned ? "" : undefined}
+            data-ghost={ghost ? "" : undefined}
             data-state={meta.state}
             data-count={route.count}
+            style={{ "--grid-route-color": meta.colorVar } as CSSProperties}
           >
-            {meta.hot ? (
+            {ghost ? (
+              <path
+                d={route.d}
+                className="syn-grid-route-ghost"
+                vectorEffect="non-scaling-stroke"
+              />
+            ) : (
               <>
                 <path
                   d={route.d}
-                  className="syn-grid-route-bloom"
-                  style={stroke}
-                  strokeWidth={route.width + 9}
+                  className="syn-grid-route-sheath"
+                  strokeWidth={route.width + (meta.hot ? 14 : 7)}
+                  vectorEffect="non-scaling-stroke"
+                />
+                {meta.hot ? (
+                  <>
+                    <path
+                      d={route.d}
+                      className="syn-grid-route-bloom"
+                      strokeWidth={route.width + 5}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    <path
+                      d={route.d}
+                      className="syn-grid-route-rail"
+                      transform="translate(0 -5)"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    <path
+                      d={route.d}
+                      className="syn-grid-route-rail"
+                      transform="translate(0 5)"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  </>
+                ) : null}
+                <path
+                  d={route.d}
+                  className="syn-grid-route-core"
+                  strokeWidth={route.width}
+                  strokeDasharray={dash}
                   vectorEffect="non-scaling-stroke"
                 />
                 <path
                   d={route.d}
-                  className="syn-grid-route-rail"
-                  style={stroke}
-                  transform="translate(0 -5)"
+                  className="syn-grid-route-filament"
+                  strokeDasharray={dash}
                   vectorEffect="non-scaling-stroke"
                 />
+                {meta.hot ? (
+                  <path
+                    d={route.d}
+                    className="syn-grid-route-spark"
+                    strokeDasharray="9 130"
+                    strokeDashoffset="-44"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : null}
                 <path
-                  d={route.d}
-                  className="syn-grid-route-rail"
-                  style={stroke}
-                  transform="translate(0 5)"
+                  d={`M0 ${route.y}H${PLUG_UNITS}M${w - PLUG_UNITS} ${route.z}H${w}`}
+                  className="syn-grid-route-plug"
+                  strokeWidth={route.width + 3}
                   vectorEffect="non-scaling-stroke"
                 />
               </>
-            ) : null}
-            <path
-              d={route.d}
-              className="syn-grid-route-core"
-              style={stroke}
-              strokeWidth={route.width}
-              strokeDasharray={meta.planned ? "6 4" : undefined}
-              vectorEffect="non-scaling-stroke"
-            />
-            {meta.hot ? (
-              <path
-                d={route.d}
-                className="syn-grid-route-spark"
-                strokeDasharray="9 130"
-                strokeDashoffset="-44"
-                vectorEffect="non-scaling-stroke"
-              />
-            ) : null}
+            )}
           </g>
         );
       })}
@@ -285,11 +330,22 @@ export function GridRoutes({
   );
 }
 
-/** Arrow keys move between ports of one column; Home and End jump to its ends. */
+const PORT_NEXT = new Set(["ArrowDown", "ArrowRight"]);
+const PORT_PREVIOUS = new Set(["ArrowUp", "ArrowLeft"]);
+
+/**
+ * Arrow keys walk the ports of one column in order; the wrapping standby rack also takes Left and
+ * Right. Home and End jump to the ends.
+ */
 export function handlePortKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
-  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-  const column = event.currentTarget.closest("[data-port-column]");
+  const forward = PORT_NEXT.has(event.key);
+  if (!forward && !PORT_PREVIOUS.has(event.key) && event.key !== "Home" && event.key !== "End") {
+    return;
+  }
+  const column = event.currentTarget.closest<HTMLElement>("[data-port-column]");
   if (column === null) return;
+  const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+  if (horizontal && column.dataset.portColumn !== "standby") return;
   const ports = Array.from(column.querySelectorAll<HTMLElement>("[data-port]"));
   const index = ports.indexOf(event.currentTarget);
   const next =
@@ -297,10 +353,41 @@ export function handlePortKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
       ? ports[0]
       : event.key === "End"
         ? ports.at(-1)
-        : ports[index + (event.key === "ArrowDown" ? 1 : -1)];
+        : ports[index + (forward ? 1 : -1)];
   if (next === undefined) return;
   event.preventDefault();
   next.focus();
+}
+
+/**
+ * Keeps keyboard focus on a port that telemetry re-parented, for example a provider promoted from
+ * the standby rack to a routed row. Focus only follows when it fell to the page, never when the
+ * operator moved it elsewhere.
+ */
+export function usePortFocusKeeper() {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const last = useRef<{ readonly element: HTMLElement; readonly key: string } | null>(null);
+  const onFocus = (event: ReactFocusEvent<HTMLElement>) => {
+    const key = event.target.dataset.portKey;
+    last.current = key === undefined ? null : { element: event.target, key };
+  };
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores DOM focus after a port is re-parented between routed rows and the standby rack
+  useLayoutEffect(() => {
+    const remembered = last.current;
+    if (remembered === null || remembered.element.isConnected) return;
+    const doc = globalThis.document;
+    const active = doc?.activeElement ?? null;
+    const next = Array.from(
+      rootRef.current?.querySelectorAll<HTMLElement>("[data-port-key]") ?? [],
+    ).find((element) => element.dataset.portKey === remembered.key);
+    if (next === undefined || (active !== null && active !== doc?.body)) {
+      last.current = null;
+      return;
+    }
+    next.focus({ preventScroll: true });
+    last.current = { element: next, key: remembered.key };
+  });
+  return { rootRef, onFocus };
 }
 
 export function openThread(threadId: string) {

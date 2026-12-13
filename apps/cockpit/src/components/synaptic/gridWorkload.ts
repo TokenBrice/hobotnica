@@ -712,6 +712,9 @@ export interface RouteSpec {
 export interface PlacedRoute extends RouteSpec {
   readonly d: string;
   readonly width: number;
+  /** Endpoint heights in viewbox units, for the plugs drawn at each socket. */
+  readonly y: number;
+  readonly z: number;
 }
 
 /** Capped width scale so one huge fleet cannot swallow the bundle. */
@@ -751,6 +754,8 @@ export function placeRoutes(routes: ReadonlyArray<RouteSpec>): ReadonlyArray<Pla
     const w = ROUTE_VIEW_WIDTH;
     return {
       ...route,
+      y,
+      z,
       width: routeWidth(route.count),
       d: `M0 ${y} H16 C${w * 0.47} ${y} ${w * 0.53} ${z} ${w - 16} ${z} H${w}`,
     };
