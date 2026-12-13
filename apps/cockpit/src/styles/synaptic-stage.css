@@ -129,6 +129,66 @@
   border-bottom: 1px solid var(--hairline-subtle);
 }
 
+/* Wave-wide steer: one input fans a steer message out to every live seat in the selected wave. */
+.syn-stage-steer {
+  --hud-cut: 6px;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.375rem 0.5rem 0;
+  padding: 0.1875rem 0.25rem 0.1875rem 0.625rem;
+  border: 1px solid color-mix(in oklab, var(--syn-cyan) 38%, transparent);
+  background: color-mix(in oklab, var(--syn-cyan) 6%, var(--surface-popover));
+}
+
+.syn-stage-steer:focus-within {
+  border-color: color-mix(in oklab, var(--syn-cyan) 70%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--syn-cyan) 40%, transparent);
+}
+
+.syn-stage-steer-label {
+  flex-shrink: 0;
+  font: 600 0.5625rem / 1 var(--font-mono);
+  letter-spacing: 0.14em;
+  color: var(--syn-cyan);
+  white-space: nowrap;
+}
+
+.syn-stage-steer-input {
+  min-width: 0;
+  flex: 1;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  font-size: 0.75rem;
+  color: var(--ink-primary);
+  outline: none;
+}
+
+.syn-stage-steer-input::placeholder {
+  color: var(--ink-faint);
+}
+
+.syn-stage-steer-outcome {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: 0.625rem var(--font-mono);
+  color: var(--ink-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-stage-steer-outcome[data-steer-outcome="ok"] {
+  color: var(--status-success);
+}
+
+.syn-stage-steer-outcome[data-steer-outcome="partial"],
+.syn-stage-steer-outcome[data-steer-outcome="fail"] {
+  color: var(--status-failed);
+}
+
 .syn-stage-top-scroll {
   min-height: 0;
   overflow-x: hidden;
@@ -334,11 +394,31 @@
 }
 
 .syn-graph-body {
-  --syn-seat-h: 3.25rem;
+  --syn-seat-h: 4.25rem;
   --syn-seat-gap: 0.375rem;
+  --hud-rim-fill: var(--surface-panel);
   display: grid;
   grid-template-columns: 5.5rem 3.5rem minmax(0, 1fr);
   align-items: center;
+  padding: 0.375rem;
+}
+
+.syn-graph-body[data-graph-frame="live"] {
+  box-shadow: 0 0 calc(22px * var(--hud-glow-scale)) -12px
+    color-mix(in oklab, var(--syn-cyan) 55%, transparent);
+}
+
+.syn-graph-sigma {
+  flex-shrink: 0;
+  padding: 0 0.375rem;
+  border: 1px solid color-mix(in oklab, var(--syn-cyan) 35%, transparent);
+  border-radius: var(--radius-chip);
+  background: color-mix(in oklab, var(--syn-cyan) 8%, transparent);
+  font: 500 0.625rem / 1rem var(--font-mono);
+  letter-spacing: 0.04em;
+  color: var(--syn-cyan);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .syn-graph-hub {
@@ -393,9 +473,17 @@
 .syn-fiber-core {
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.4;
+  stroke-width: var(--syn-fiber-w, 1.4px);
   stroke-opacity: 0.85;
   stroke-linecap: round;
+}
+
+.syn-fiber[data-phase="thinking"] .syn-fiber-core {
+  stroke-dasharray: 1.5 3;
+}
+
+.syn-fiber [data-fiber-packets] {
+  filter: drop-shadow(0 0 calc(3px * var(--hud-glow-scale)) currentColor);
 }
 
 .syn-fiber[data-state="idle"] .syn-fiber-core {
@@ -408,7 +496,7 @@
 }
 
 .syn-fiber[data-selected="true"] .syn-fiber-core {
-  stroke-width: 2.2;
+  stroke-width: calc(var(--syn-fiber-w, 1.4px) + 0.8px);
   stroke-opacity: 1;
   stroke-dasharray: none;
 }
@@ -429,6 +517,7 @@
 }
 
 .syn-seat {
+  --syn-seat-laser: var(--ink-faint);
   position: relative;
   display: flex;
   height: var(--syn-seat-h);
@@ -442,6 +531,43 @@
   transition:
     border-color 120ms ease,
     box-shadow 120ms ease;
+}
+
+/* 3px phase laser along the seat floor; color follows the phase stamp tone. */
+.syn-seat::after {
+  content: "";
+  position: absolute;
+  inset: auto 0.375rem 0 0.375rem;
+  height: 3px;
+  border-radius: 1px 1px 0 0;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--syn-seat-laser) 92%, transparent),
+    color-mix(in oklab, var(--syn-seat-laser) 25%, transparent)
+  );
+  box-shadow: 0 0 calc(8px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--syn-seat-laser) 55%, transparent);
+  pointer-events: none;
+}
+
+.syn-seat[data-phase-tone="tool"] {
+  --syn-seat-laser: var(--syn-cyan);
+}
+
+.syn-seat[data-phase-tone="thinking"] {
+  --syn-seat-laser: var(--accent-brand);
+}
+
+.syn-seat[data-phase-tone="gate"] {
+  --syn-seat-laser: var(--status-needs-you);
+}
+
+.syn-seat[data-phase-tone="failed"] {
+  --syn-seat-laser: var(--status-failed);
+}
+
+.syn-seat[data-phase-tone="done"] {
+  --syn-seat-laser: var(--status-success);
 }
 
 .syn-seat:hover {
@@ -522,6 +648,86 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.syn-seat-stamp {
+  --syn-stamp-c: var(--ink-muted);
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  max-width: 8.5rem;
+  padding: 0 0.375rem;
+  overflow: hidden;
+  border: 1px solid color-mix(in oklab, var(--syn-stamp-c) 55%, transparent);
+  border-radius: var(--radius-chip);
+  background: color-mix(in oklab, var(--syn-stamp-c) 12%, transparent);
+  font: 600 0.5625rem / 0.95rem var(--font-mono);
+  letter-spacing: 0.1em;
+  color: var(--syn-stamp-c);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-shadow: 0 0 calc(6px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--syn-stamp-c) 45%, transparent);
+}
+
+.syn-seat-stamp[data-tone="tool"] {
+  --syn-stamp-c: var(--syn-cyan);
+}
+
+.syn-seat-stamp[data-tone="thinking"] {
+  --syn-stamp-c: var(--accent-brand);
+}
+
+.syn-seat-stamp[data-tone="gate"] {
+  --syn-stamp-c: var(--status-needs-you);
+}
+
+.syn-seat-stamp[data-tone="failed"] {
+  --syn-stamp-c: var(--status-failed);
+}
+
+.syn-seat-stamp[data-tone="done"] {
+  --syn-stamp-c: var(--status-success);
+}
+
+.syn-seat-telemetry {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+  overflow: hidden;
+  padding-bottom: 3px;
+}
+
+.syn-seat-pips {
+  flex-shrink: 0;
+}
+
+.syn-seat-pips rect {
+  fill: color-mix(in oklab, var(--ink-faint) 35%, transparent);
+}
+
+.syn-seat-pips rect[data-lit="passed"] {
+  fill: color-mix(in oklab, var(--syn-seat-laser) 40%, transparent);
+}
+
+.syn-seat-pips rect[data-lit="current"] {
+  fill: var(--syn-seat-laser);
+}
+
+.syn-seat-pips[data-tone="failed"] rect {
+  fill: color-mix(in oklab, var(--status-failed) 45%, transparent);
+}
+
+.syn-seat-tape {
+  flex-shrink: 0;
+}
+
+.syn-seat-diff {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-secondary);
+  white-space: nowrap;
 }
 
 .syn-status-pill {
@@ -611,7 +817,8 @@
     margin-left: 6.25rem;
   }
 
-  .syn-seat-role {
+  .syn-seat-role,
+  .syn-seat-diff {
     display: none;
   }
 }
@@ -657,7 +864,13 @@
 }
 
 .syn-matrix-table tr[data-collision="true"] > * {
-  background: var(--status-failed-surface);
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      color-mix(in oklab, var(--status-failed) 12%, transparent) 0 4px,
+      transparent 4px 9px
+    ),
+    var(--status-failed-surface);
 }
 
 .syn-matrix-table tr[data-collision="true"] > :first-child {
@@ -762,33 +975,36 @@ button.syn-matrix-file:hover .syn-matrix-file-name {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-chip);
+  color: var(--syn-seat-color, var(--ink-secondary));
   cursor: pointer;
 }
 
-.syn-matrix-dot::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--syn-seat-color, var(--ink-secondary));
-  box-shadow: 0 0 6px -1px var(--syn-seat-color, transparent);
+.syn-matrix-dot > svg {
+  opacity: var(--syn-matrix-recency, 1);
 }
 
-.syn-matrix-dot[data-op="read"]::before {
-  background: transparent;
-  border: 1.5px solid var(--syn-seat-color, var(--ink-muted));
-  box-shadow: none;
-  opacity: 0.7;
+.syn-matrix-glyph-fill {
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1;
+  filter: drop-shadow(0 0 calc(3px * var(--hud-glow-scale)) currentColor);
 }
 
-.syn-matrix-dot[data-collision="true"]::before {
-  background: var(--status-failed);
-  box-shadow:
-    0 0 0 2px color-mix(in oklab, var(--status-failed) 25%, transparent),
-    0 0 10px var(--status-failed);
+.syn-matrix-glyph-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+}
+
+.syn-matrix-dot[data-glyph="collision"] {
+  color: var(--status-failed);
+}
+
+.syn-matrix-dot[data-glyph="collision"] .syn-matrix-glyph-line {
+  fill: color-mix(in oklab, var(--status-failed) 30%, transparent);
 }
 
 .syn-matrix-dot:hover {
@@ -796,7 +1012,23 @@ button.syn-matrix-file:hover .syn-matrix-file-name {
 }
 
 .syn-matrix-dot[aria-current="true"] {
-  box-shadow: 0 0 0 1px var(--syn-cyan-border);
+  box-shadow: inset 0 0 0 1px var(--syn-cyan-border);
+}
+
+.syn-matrix-churn {
+  flex-shrink: 0;
+}
+
+.syn-matrix-churn-track {
+  fill: color-mix(in oklab, var(--ink-faint) 14%, transparent);
+}
+
+.syn-matrix-legend-collision {
+  color: var(--status-failed);
+}
+
+.syn-matrix-legend-dim {
+  opacity: 0.6;
 }
 
 .syn-matrix-legend {

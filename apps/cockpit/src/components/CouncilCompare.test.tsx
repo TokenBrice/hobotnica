@@ -1635,6 +1635,63 @@ describe("paused seats in compare and store dispatch", () => {
     );
   });
 
+  it("CouncilCompare shows a diff tape in seat headers whose worktree has changes", () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 1440,
+      configurable: true,
+      writable: true,
+    });
+    useCockpitStore.setState({
+      activeThreadId: PARENT_THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [PARENT_THREAD_ID]: ["diffed", "clean"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: PARENT_THREAD_ID,
+        projection: makeParentProjection({
+          subagents: [
+            makeSubagentRecord({
+              id: "sub-diffed",
+              threadId: PARENT_THREAD_ID,
+              childThreadId: "diffed",
+              workspace: {
+                status: "ready",
+                branch: "hobotnica/diffed",
+                worktreePath: "/wt/diffed",
+                baseCommitSha: "a".repeat(40),
+                headCommitSha: "b".repeat(40),
+                commitCount: 2,
+                dirtyFileCount: 1,
+                diffStat: " 3 files changed, 412 insertions(+), 88 deletions(-)",
+              },
+            }),
+            makeSubagentRecord({
+              id: "sub-clean",
+              threadId: PARENT_THREAD_ID,
+              childThreadId: "clean",
+              workspace: { status: "unavailable", reason: "shared root" },
+            }),
+          ],
+        }),
+      },
+      subagentTelemetryByKey: {
+        diffed: makeSeatTelemetry("diffed"),
+        clean: makeSeatTelemetry("clean"),
+      },
+    });
+    act(() => {
+      root.render(<CouncilCompare threadId={PARENT_THREAD_ID} />);
+    });
+    const tape = container.querySelector(
+      'article[data-compare-column-key="diffed"] [data-slot="diff-tape"]',
+    );
+    expect(tape).not.toBeNull();
+    expect(tape?.getAttribute("aria-label")).toContain("412");
+    expect(
+      container.querySelector('article[data-compare-column-key="clean"] [data-slot="diff-tape"]'),
+    ).toBeNull();
+  });
+
   it("CouncilCompare shows Timed out copy for execution_timeout paused and cancelled seats", () => {
     Object.defineProperty(window, "innerWidth", {
       value: 1440,

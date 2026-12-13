@@ -1,0 +1,254 @@
+/*
+ * GHOST//CMD tactical command palette. Imported only by the lazy CommandPalette chunk, so it adds
+ * zero entry CSS. Colors derive from tokens through color-mix; no animations, keyframes, or blur.
+ */
+
+/* Chamfered frame: dual rim over the popover fill with a whisper-subtle static scanline. */
+.ghost-cmd.hud-rim-dual {
+  --hud-rim-fill: var(--surface-popover);
+  background:
+    repeating-linear-gradient(
+        0deg,
+        color-mix(in oklab, var(--syn-cyan) 3%, transparent) 0 1px,
+        transparent 1px 4px
+      )
+      padding-box,
+    linear-gradient(var(--hud-rim-fill), var(--hud-rim-fill)) padding-box,
+    linear-gradient(
+        135deg,
+        color-mix(in oklab, var(--syn-cyan) 62%, transparent),
+        color-mix(in oklab, var(--accent-brand) 62%, transparent)
+      )
+      border-box;
+}
+
+.ghost-cmd-eyebrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px 0;
+}
+
+.ghost-cmd-brand {
+  color: var(--syn-cyan);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.24em;
+  text-shadow: 0 0 calc(6px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--syn-cyan) 40%, transparent);
+}
+
+.ghost-cmd-brand-sep {
+  color: color-mix(in oklab, var(--accent-brand) 80%, transparent);
+}
+
+/* Verb prefix hint bar. */
+.ghost-cmd-hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.ghost-cmd-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-chip);
+  background-color: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.ghost-cmd-hint:hover,
+.ghost-cmd-hint[data-active="true"] {
+  border-color: color-mix(in oklab, var(--syn-cyan) 55%, transparent);
+  background-color: color-mix(in oklab, var(--syn-cyan) 8%, transparent);
+  color: var(--syn-cyan);
+}
+
+.ghost-cmd-hint:focus-visible,
+.ghost-cmd-act:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
+}
+
+.ghost-cmd-hint-verb {
+  color: var(--ink-secondary);
+}
+
+/* Stamp tones; the base box comes from .hud-stamp. */
+.ghost-cmd-stamp[data-tone="working"] {
+  --hud-stamp-c: var(--status-working);
+}
+
+.ghost-cmd-stamp[data-tone="warn"] {
+  --hud-stamp-c: var(--status-needs-you);
+}
+
+.ghost-cmd-stamp[data-tone="critical"] {
+  --hud-stamp-c: var(--status-failed);
+}
+
+.ghost-cmd-stamp[data-tone="success"] {
+  --hud-stamp-c: var(--status-success);
+}
+
+.ghost-cmd-stamp[data-tone="muted"] {
+  --hud-stamp-c: var(--ink-muted);
+}
+
+.ghost-cmd-stamp[data-tone="brand"] {
+  --hud-stamp-c: var(--accent-brand);
+}
+
+.ghost-cmd-stamp[data-tone="cyan"] {
+  --hud-stamp-c: var(--syn-cyan);
+}
+
+.ghost-cmd-stamp {
+  flex-shrink: 0;
+  max-width: 180px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Operator result rows. */
+.ghost-cmd-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.ghost-cmd-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ghost-cmd-meta {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ghost-cmd-sub {
+  overflow: hidden;
+  padding-left: 22px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ghost-cmd-path {
+  overflow: hidden;
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ghost-cmd-path-dir {
+  color: var(--ink-muted);
+}
+
+/* Diagonal amber hazard rail along the left edge of approval rows. */
+.ghost-cmd-hazard {
+  position: relative;
+  padding-left: 16px;
+}
+
+.ghost-cmd-hazard::before {
+  content: "";
+  position: absolute;
+  inset-block: 4px;
+  left: 4px;
+  width: 4px;
+  border-radius: 1px;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--status-needs-you) 82%, transparent) 0 3px,
+    transparent 3px 6px
+  );
+}
+
+.ghost-cmd-hazard[data-tone="critical"]::before {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--status-failed) 88%, transparent) 0 3px,
+    transparent 3px 6px
+  );
+}
+
+/* Inline [ A ] Approve / [ D ] Deny controls; unclipped so focus rings stay visible. */
+.ghost-cmd-act {
+  --ghost-act-c: var(--ink-secondary);
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in oklab, var(--ghost-act-c) 55%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--ghost-act-c) 10%, transparent);
+  color: var(--ghost-act-c);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 18px;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+
+.ghost-cmd-act[data-tone="approve"] {
+  --ghost-act-c: var(--status-success);
+}
+
+.ghost-cmd-act[data-tone="deny"] {
+  --ghost-act-c: var(--status-failed);
+}
+
+.ghost-cmd-act:hover:not(:disabled) {
+  background-color: color-mix(in oklab, var(--ghost-act-c) 20%, transparent);
+}
+
+.ghost-cmd-act:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.ghost-cmd-readout {
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 calc(5px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--posture-accent) 40%, transparent);
+}
+
+.ghost-cmd-empty-hint {
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}

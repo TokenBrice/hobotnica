@@ -1,17 +1,22 @@
 import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpitWireTypes";
 import { ArrowDownToLine, Check, Columns2, Waves, X } from "lucide-react";
-import { useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
 
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-council.css";
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
+import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
+  buildCouncilConsensusRadar,
   buildCouncilMatrix,
   buildPickedSynthesisDigest,
   buildRemediationWaveDirective,
+  COUNCIL_PICKS_TOUCHED_KEY,
   COUNCIL_SEVERITY_LABELS,
+  councilSeverityPips,
   indexCouncilFindings,
   isPickableCell,
+  readPersistedCouncilPicks,
   selectDefaultCouncilRow,
   selectDefaultSynthesisPicks,
   type CouncilCellSeverity,
@@ -21,6 +26,8 @@ import {
   type CouncilPickedFinding,
 } from "../../state/councilMatrix.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
+import { parseWorkspaceDiffStat } from "../../state/neuralTape.ts";
+import { DiffTapeBar } from "./SynapticMeters.tsx";
 
 export interface CouncilVerdictMatrixSeatInput {
   readonly agent: FleetAgentEntry;
@@ -41,6 +48,36 @@ export interface CouncilVerdictMatrixProps {
 type SeatPillTone = "approve" | "block" | "changes" | "working" | "neutral";
 
 const ICON_SIZE = 14;
+// Consensus arc radar geometry (viewBox 160x86, hub at the bottom center).
+const RADAR_CX = 80;
+const RADAR_CY = 78;
+const RADAR_OUTER_R = 58;
+const RADAR_LED_R = 45;
+const RADAR_SPIKE_R = 64;
+const BAND_COLOR = {
+  approve: "var(--status-success)",
+  changes: "var(--status-needs-you)",
+  block: "var(--status-failed)",
+  pending: "var(--ink-faint)",
+} as const;
+
+function polar(radius: number, fraction: number): { readonly x: number; readonly y: number } {
+  const theta = Math.PI * (1 - fraction);
+  return {
+    x: Math.round((RADAR_CX + radius * Math.cos(theta)) * 100) / 100,
+    y: Math.round((RADAR_CY - radius * Math.sin(theta)) * 100) / 100,
+  };
+}
+
+/** Clockwise arc over the top between two sweep fractions, trimmed by `gapPx` at each end. */
+function radarArcPath(radius: number, start: number, end: number, gapPx: number): string {
+  const trim = gapPx / (Math.PI * radius);
+  const from = Math.min(start + trim, (start + end) / 2);
+  const to = Math.max(end - trim, (start + end) / 2);
+  const a = polar(radius, from);
+  const b = polar(radius, to);
+  return `M ${a.x} ${a.y} A ${radius} ${radius} 0 0 1 ${b.x} ${b.y}`;
+}
 
 function seatColorStyle(colorVar: string): CSSProperties {
   return { "--syn-seat-color": colorVar } as CSSProperties;
@@ -77,8 +114,16 @@ function SeverityPill({
   readonly severity: CouncilCellSeverity;
   readonly title?: string | undefined;
 }) {
+  const pips = councilSeverityPips(severity);
   return (
-    <span className="syn-sev" data-sev={severity} title={title}>
+    <span className="syn-sev" data-sev={severity} data-pips={pips} title={title}>
+      {pips > 0 ? (
+        <span className="syn-sev-pips" aria-hidden="true">
+          {Array.from({ length: pips }, (_, index) => (
+            <i key={index} />
+          ))}
+        </span>
+      ) : null}
       {COUNCIL_SEVERITY_LABELS[severity]}
     </span>
   );
@@ -94,6 +139,8 @@ function SeatVerdictCard({
   readonly onInspectSeat: (agent: FleetAgentEntry) => void;
 }) {
   const pill = resolveSeatPill(seat, input);
+  const workspace = input?.agent.workspace?.status === "ready" ? input.agent.workspace : null;
+  const diffStat = workspace === null ? null : parseWorkspaceDiffStat(workspace.diffStat);
   const meta = [
     seat.modelLabel,
     seat.tokenCount === null ? null : `${formatCompactTokens(seat.tokenCount)} tok`,
@@ -114,17 +161,32 @@ function SeatVerdictCard({
     >
       <span className="syn-council-seat-title">{seat.title}</span>
       <span className="syn-council-seat-meta">{meta || seat.providerKey}</span>
-      <span className="syn-council-verdict" data-tone={pill.tone}>
-        {pill.label}
+      <span className="syn-council-seat-foot">
+        <span className="syn-council-verdict" data-tone={pill.tone}>
+          {pill.label}
+        </span>
+        {workspace !== null && (diffStat !== null || workspace.commitCount > 0) ? (
+          <DiffTapeBar
+            stat={diffStat}
+            commitCount={workspace.commitCount}
+            dirtyFileCount={workspace.dirtyFileCount}
+            className="syn-council-seat-diff"
+          />
+        ) : null}
       </span>
     </button>
   );
 }
 
-const GAUGE_ARC = "M 12 62 A 48 48 0 0 1 108 62";
-
-function ConsensusGauge({ matrix }: { readonly matrix: CouncilMatrixData }) {
+function ConsensusGauge({
+  matrix,
+  pendingSeatKeys,
+}: {
+  readonly matrix: CouncilMatrixData;
+  readonly pendingSeatKeys: ReadonlySet<string>;
+}) {
   const percent = matrix.alignedPercent;
+  const radar = buildCouncilConsensusRadar(matrix, pendingSeatKeys);
   const blockerDivergence = matrix.rows.filter(
     (row) => row.hasDivergence && row.highestSeverity === "blocker",
   ).length;
@@ -134,20 +196,75 @@ function ConsensusGauge({ matrix }: { readonly matrix: CouncilMatrixData }) {
       : matrix.divergenceCount > 0
         ? `${matrix.divergenceCount} DIVERGENT ${matrix.divergenceCount === 1 ? "TOPIC" : "TOPICS"}`
         : "FULL CONSENSUS";
+  const cellSpan = 1 / radar.totalCells;
   return (
     <div
-      className="syn-council-gauge syn-surface"
+      className="syn-council-gauge syn-surface hud-chamfer-sm"
       data-split={matrix.splitVerdict ? "true" : "false"}
     >
-      <svg viewBox="0 0 120 70" role="img" aria-label={`Consensus ${percent}% aligned`}>
-        <path className="syn-council-gauge-track" d={GAUGE_ARC} pathLength={100} />
+      <svg
+        viewBox="0 0 160 86"
+        width={160}
+        height={86}
+        role="img"
+        aria-label={`Consensus ${percent}% aligned`}
+        data-consensus-radar=""
+      >
         <path
-          className="syn-council-gauge-value"
-          d={GAUGE_ARC}
-          pathLength={100}
-          strokeDasharray={`${percent} 100`}
+          className="syn-council-radar-track"
+          d={radarArcPath(RADAR_OUTER_R, 0, 1, 0)}
+          strokeWidth={9}
         />
-        <text className="syn-council-gauge-pct" x="60" y="58" textAnchor="middle">
+        <g data-radar-arcs="">
+          {radar.arcs.map((arc) => (
+            <g key={arc.seatKey} data-radar-arc={arc.seatKey} data-band={arc.band}>
+              <title>{`${arc.title} · ${arc.band.toUpperCase()}`}</title>
+              <path
+                d={radarArcPath(RADAR_OUTER_R, arc.startFraction, arc.endFraction, 1)}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={7}
+                className="syn-council-radar-arc"
+                style={{ color: arc.providerColorVar }}
+              />
+              <path
+                d={radarArcPath(RADAR_OUTER_R - 6.5, arc.startFraction, arc.endFraction, 1)}
+                fill="none"
+                stroke={BAND_COLOR[arc.band]}
+                strokeWidth={1.5}
+              />
+            </g>
+          ))}
+        </g>
+        <g data-radar-leds={radar.litCells}>
+          {Array.from({ length: radar.totalCells }, (_, index) => (
+            <path
+              key={index}
+              data-lit={index < radar.litCells ? "true" : "false"}
+              d={radarArcPath(RADAR_LED_R, index * cellSpan, (index + 1) * cellSpan, 0.9)}
+              className="syn-council-radar-led"
+              strokeWidth={5}
+            />
+          ))}
+        </g>
+        <g data-radar-spikes={radar.spikes.length}>
+          {radar.spikes.map((spike) => {
+            const tip = polar(RADAR_SPIKE_R + 3 + 9 * spike.weight, spike.fraction);
+            const left = polar(RADAR_SPIKE_R, spike.fraction - 0.012);
+            const right = polar(RADAR_SPIKE_R, spike.fraction + 0.012);
+            return (
+              <polygon
+                key={spike.topicKey}
+                data-radar-spike={spike.tone}
+                points={`${left.x},${left.y} ${tip.x},${tip.y} ${right.x},${right.y}`}
+                fill={spike.tone === "blocker" ? "var(--status-failed)" : "var(--status-needs-you)"}
+              >
+                <title>{spike.topicLabel}</title>
+              </polygon>
+            );
+          })}
+        </g>
+        <text className="syn-council-gauge-pct" x={RADAR_CX} y={RADAR_CY - 6} textAnchor="middle">
           {`${percent}%`}
         </text>
       </svg>
@@ -207,6 +324,7 @@ function AlignmentMatrix({
               aria-pressed={row.topicKey === selectedKey}
               data-topic-key={row.topicKey}
               data-divergent={row.hasDivergence ? "true" : "false"}
+              data-severity={row.highestSeverity}
               onClick={() => onSelect(row.topicKey)}
             >
               <span className="syn-council-topic">
@@ -365,27 +483,82 @@ function EvidenceDrawer({
   );
 }
 
-function FiberConnectorAccent() {
-  const gradientId = `syn-fiber-${useId().replace(/[^a-zA-Z0-9_-]/gu, "")}`;
-  const stroke = `url(#${gradientId})`;
+const FUNNEL_W = 44;
+const FUNNEL_H = 34;
+const FUNNEL_CORE = { x: 35, y: 17 } as const;
+const FUNNEL_CORE_CELLS = 6;
+
+/** One provider fiber per seat represented in the picks, converging into a segmented core. */
+function SynthesisFunnel({
+  picks,
+  seats,
+}: {
+  readonly picks: ReadonlyArray<CouncilPickedFinding>;
+  readonly seats: ReadonlyArray<CouncilMatrixSeat>;
+}) {
+  const pickedSeatKeys = new Set(picks.map((pick) => pick.seatKey));
+  const sources = seats.filter((seat) => pickedSeatKeys.has(seat.key));
+  const lit = Math.min(FUNNEL_CORE_CELLS, picks.length);
+  const span = (2 * Math.PI) / FUNNEL_CORE_CELLS;
+  const cell = (index: number) => {
+    const from = index * span - Math.PI / 2 + 0.18;
+    const to = (index + 1) * span - Math.PI / 2 - 0.18;
+    const r = 5;
+    const p = (angle: number) =>
+      `${Math.round((FUNNEL_CORE.x + r * Math.cos(angle)) * 100) / 100} ${Math.round((FUNNEL_CORE.y + r * Math.sin(angle)) * 100) / 100}`;
+    return `M ${p(from)} A ${r} ${r} 0 0 1 ${p(to)}`;
+  };
   return (
-    <svg className="syn-council-fiber" viewBox="0 0 30 34" aria-hidden="true" focusable="false">
-      <defs>
-        <linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0%" className="syn-council-fiber-stop-b" />
-          <stop offset="100%" className="syn-council-fiber-stop-a" />
-        </linearGradient>
-      </defs>
-      <path d="M1 4 C 12 4, 14 17, 27 17" stroke={stroke} />
-      <path d="M1 17 L 27 17" stroke={stroke} />
-      <path d="M1 30 C 12 30, 14 17, 27 17" stroke={stroke} />
-      <circle cx="27" cy="17" r="2.4" />
+    <svg
+      className="syn-council-funnel"
+      viewBox={`0 0 ${FUNNEL_W} ${FUNNEL_H}`}
+      width={FUNNEL_W}
+      height={FUNNEL_H}
+      aria-hidden="true"
+      focusable="false"
+      data-funnel-seats={sources.length}
+    >
+      {sources.length === 0 ? (
+        <path
+          d={`M 1 ${FUNNEL_CORE.y} L ${FUNNEL_CORE.x - 7} ${FUNNEL_CORE.y}`}
+          className="syn-council-funnel-idle"
+        />
+      ) : (
+        sources.map((seat, index) => {
+          const y =
+            sources.length === 1
+              ? FUNNEL_CORE.y
+              : 3 + (index * (FUNNEL_H - 6)) / (sources.length - 1);
+          return (
+            <path
+              key={seat.key}
+              data-funnel-fiber={seat.key}
+              d={`M 1 ${Math.round(y * 100) / 100} C 14 ${Math.round(y * 100) / 100}, 18 ${FUNNEL_CORE.y}, ${FUNNEL_CORE.x - 7} ${FUNNEL_CORE.y}`}
+              stroke="currentColor"
+              className="syn-council-funnel-fiber"
+              style={{ color: seat.providerColorVar }}
+            />
+          );
+        })
+      )}
+      <g data-funnel-core={lit}>
+        {Array.from({ length: FUNNEL_CORE_CELLS }, (_, index) => (
+          <path
+            key={index}
+            d={cell(index)}
+            data-lit={index < lit ? "true" : "false"}
+            className="syn-council-funnel-cell"
+          />
+        ))}
+      </g>
+      <circle cx={FUNNEL_CORE.x} cy={FUNNEL_CORE.y} r={1.8} className="syn-council-funnel-hub" />
     </svg>
   );
 }
 
 function SynthesisBuffer({
   picks,
+  seats,
   isAutoPicked,
   digest,
   onRemove,
@@ -394,6 +567,7 @@ function SynthesisBuffer({
   onInsertDigest,
 }: {
   readonly picks: ReadonlyArray<CouncilPickedFinding>;
+  readonly seats: ReadonlyArray<CouncilMatrixSeat>;
   readonly isAutoPicked: boolean;
   readonly digest: string;
   readonly onRemove: (findingId: string) => void;
@@ -408,7 +582,7 @@ function SynthesisBuffer({
       className="syn-council-panel syn-council-buffer syn-surface-brand"
     >
       <div className="syn-council-panel-head syn-council-buffer-head syn-council-mono">
-        <FiberConnectorAccent />
+        <SynthesisFunnel picks={picks} seats={seats} />
         <span>{`SYNTHESIS BUFFER · ${picks.length} PICKED ${picks.length === 1 ? "FINDING" : "FINDINGS"}`}</span>
       </div>
       <div className="syn-council-auto">
@@ -468,7 +642,7 @@ function SynthesisBuffer({
           onClick={onSpawnWave}
         >
           <Waves size={ICON_SIZE} aria-hidden="true" />
-          Spawn Remediation Wave
+          Draft remediation wave
         </button>
         <button
           type="button"
@@ -495,21 +669,21 @@ export function CouncilVerdictMatrix({
   const matrix = useMemo(() => buildCouncilMatrix(seats), [seats]);
   const findingIndex = useMemo(() => indexCouncilFindings(matrix), [matrix]);
   const autoPicks = useMemo(() => selectDefaultSynthesisPicks(matrix), [matrix]);
-  // Both selections are scoped to the thread they were made in, so switching threads resets them.
-  const [selection, setSelection] = useState<{
-    readonly threadId: string;
-    readonly topicKey: string;
-  } | null>(null);
-  const [pickState, setPickState] = useState<{
-    readonly threadId: string;
-    readonly ids: ReadonlyArray<string>;
-  } | null>(null);
+  // Topic and picks live in the store per thread, so inspecting a seat (which closes Compare)
+  // or switching lenses never wipes the operator's synthesis.
+  const storedTopicKey = useCockpitStore(
+    (state) => state.councilTopicKeyByThreadId[threadId] ?? null,
+  );
+  const storedPicks = useCockpitStore((state) => state.councilPicksByThreadId[threadId]);
+  const setCouncilTopicKeyForThread = useCockpitStore((state) => state.setCouncilTopicKeyForThread);
+  const setCouncilPickForThread = useCockpitStore((state) => state.setCouncilPickForThread);
 
   const selectedRow =
-    (selection?.threadId === threadId
-      ? matrix.rows.find((row) => row.topicKey === selection.topicKey)
-      : undefined) ?? selectDefaultCouncilRow(matrix.rows);
-  const userPickIds = pickState?.threadId === threadId ? pickState.ids : null;
+    (storedTopicKey === null
+      ? undefined
+      : matrix.rows.find((row) => row.topicKey === storedTopicKey)) ??
+    selectDefaultCouncilRow(matrix.rows);
+  const userPickIds = readPersistedCouncilPicks(storedPicks);
   const picks =
     userPickIds === null
       ? autoPicks
@@ -520,13 +694,30 @@ export function CouncilVerdictMatrix({
   const pickedIds = new Set(picks.map((pick) => pick.id));
   const digest = buildPickedSynthesisDigest(picks, matrix);
   const inputsByKey = new Map(seats.map((seat) => [seat.agent.key, seat]));
+  const pendingSeatKeys = new Set(
+    seats.filter((seat) => seat.agent.isActive || seat.isLoading).map((seat) => seat.agent.key),
+  );
+
+  // The first edit copies the auto picks into the store so later toggles build on them.
+  const touchPicks = (): ReadonlyArray<string> => {
+    if (userPickIds !== null) return userPickIds;
+    setCouncilPickForThread(threadId, COUNCIL_PICKS_TOUCHED_KEY, "1");
+    for (const pick of autoPicks) setCouncilPickForThread(threadId, pick.id, pick.seatKey);
+    return autoPicks.map((pick) => pick.id);
+  };
 
   const togglePick = (findingId: string) => {
-    const base = userPickIds ?? autoPicks.map((pick) => pick.id);
-    setPickState({
+    const base = touchPicks();
+    setCouncilPickForThread(
       threadId,
-      ids: base.includes(findingId) ? base.filter((id) => id !== findingId) : [...base, findingId],
-    });
+      findingId,
+      base.includes(findingId) ? null : (findingIndex.get(findingId)?.seatKey ?? findingId),
+    );
+  };
+
+  const clearPicks = () => {
+    const base = touchPicks();
+    for (const id of base) setCouncilPickForThread(threadId, id, null);
   };
 
   return (
@@ -546,7 +737,7 @@ export function CouncilVerdictMatrix({
             />
           ))}
         </div>
-        <ConsensusGauge matrix={matrix} />
+        <ConsensusGauge matrix={matrix} pendingSeatKeys={pendingSeatKeys} />
         {onSwitchToRawColumns ? (
           <button type="button" className="syn-council-ghost-btn" onClick={onSwitchToRawColumns}>
             <Columns2 size={ICON_SIZE} aria-hidden="true" />
@@ -559,7 +750,7 @@ export function CouncilVerdictMatrix({
           <AlignmentMatrix
             matrix={matrix}
             selectedKey={selectedRow?.topicKey ?? null}
-            onSelect={(topicKey) => setSelection({ threadId, topicKey })}
+            onSelect={(topicKey) => setCouncilTopicKeyForThread(threadId, topicKey)}
           />
           <EvidenceDrawer
             row={selectedRow}
@@ -570,10 +761,11 @@ export function CouncilVerdictMatrix({
         </div>
         <SynthesisBuffer
           picks={picks}
+          seats={matrix.seats}
           isAutoPicked={userPickIds === null}
           digest={digest}
           onRemove={togglePick}
-          onClear={() => setPickState({ threadId, ids: [] })}
+          onClear={clearPicks}
           onSpawnWave={() => onInsertDigest(buildRemediationWaveDirective(picks, threadTitle))}
           onInsertDigest={() => onInsertDigest(digest)}
         />

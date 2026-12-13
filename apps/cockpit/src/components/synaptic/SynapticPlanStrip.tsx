@@ -11,8 +11,15 @@ export interface SynapticPlanStripProps {
   readonly threadId: string;
 }
 
-// Above eight steps dots crowd a 440px StreamColumn, so progress switches to a segmented bar.
-const MAX_PLAN_DOTS = 8;
+// Above twelve steps per-step cells crowd a 440px StreamColumn, so cells start aggregating steps.
+const MAX_PLAN_CELLS = 12;
+const CELL_W = 8;
+const CELL_H = 8;
+const CELL_SKEW = 3;
+const CELL_PITCH = CELL_W + 2;
+const TICK_PAD = 3;
+
+type PlanCellStatus = "completed" | "running" | "failed" | "pending" | "skipped";
 
 function describeActiveStep(plan: StickyTodoPlan): string {
   if (plan.currentStep !== null) {
@@ -25,6 +32,84 @@ function describeActiveStep(plan: StickyTodoPlan): string {
   return plan.explanation ?? "Mission plan";
 }
 
+/** Splits `cells` LED cells across the plan buckets; any non-empty bucket keeps at least one cell. */
+function aggregatePlanCells(
+  counts: {
+    readonly completed: number;
+    readonly running: number;
+    readonly failed: number;
+    readonly total: number;
+  },
+  cells: number = MAX_PLAN_CELLS,
+): ReadonlyArray<PlanCellStatus> {
+  const total = Math.max(1, counts.total);
+  const result: PlanCellStatus[] = [];
+  let cursor = 0;
+  let consumed = 0;
+  for (const [status, count] of [
+    ["completed", counts.completed],
+    ["running", counts.running],
+    ["failed", counts.failed],
+  ] as const) {
+    if (count <= 0) continue;
+    consumed += count;
+    const edge = Math.min(cells, Math.max(cursor + 1, Math.round((consumed / total) * cells)));
+    for (; cursor < edge; cursor += 1) result.push(status);
+  }
+  for (; cursor < cells; cursor += 1) result.push("pending");
+  return result;
+}
+
+function cellPoints(index: number): string {
+  const x = index * CELL_PITCH;
+  const top = TICK_PAD;
+  const bottom = TICK_PAD + CELL_H;
+  return `${x + CELL_SKEW},${top} ${x + CELL_SKEW + CELL_W},${top} ${x + CELL_W},${bottom} ${x},${bottom}`;
+}
+
+function PlanLedCells({
+  statuses,
+  attribute,
+}: {
+  readonly statuses: ReadonlyArray<{ readonly key: string; readonly status: PlanCellStatus }>;
+  readonly attribute: "data-plan-dot" | "data-segment";
+}) {
+  const width = statuses.length * CELL_PITCH + CELL_SKEW;
+  const height = CELL_H + TICK_PAD * 2;
+  return (
+    <svg
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      shapeRendering="crispEdges"
+      aria-hidden="true"
+      className="syn-plan-leds"
+    >
+      {statuses.map(({ key, status }, index) => {
+        const cellAttr = { [attribute]: status };
+        const x = index * CELL_PITCH + CELL_SKEW / 2;
+        return (
+          <g key={key} data-status={status} className="syn-plan-led" {...cellAttr}>
+            <polygon points={cellPoints(index)} />
+            {status === "running" ? (
+              <>
+                <rect className="syn-plan-led-tick" x={x + 1} y={0} width={CELL_W - 2} height={1} />
+                <rect
+                  className="syn-plan-led-tick"
+                  x={x + 1}
+                  y={height - 1}
+                  width={CELL_W - 2}
+                  height={1}
+                />
+              </>
+            ) : null}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
 function PlanProgress({ plan }: { readonly plan: StickyTodoPlan }) {
   const common = {
     role: "progressbar",
@@ -33,36 +118,23 @@ function PlanProgress({ plan }: { readonly plan: StickyTodoPlan }) {
     "aria-valuenow": plan.completed,
     "aria-valuemax": plan.total,
   } as const;
-  if (plan.total <= MAX_PLAN_DOTS) {
+  if (plan.total <= MAX_PLAN_CELLS) {
     return (
       <span {...common} className="syn-plan-dots">
-        {plan.steps.map((step) => (
-          <span
-            key={step.id}
-            data-plan-dot={step.status}
-            data-status={step.status}
-            className="syn-plan-dot"
-          />
-        ))}
+        <PlanLedCells
+          attribute="data-plan-dot"
+          statuses={plan.steps.map((step) => ({ key: step.id, status: step.status }))}
+        />
       </span>
     );
   }
-  const segments = [
-    ["completed", plan.completed],
-    ["running", plan.running],
-    ["failed", plan.failed],
-  ] as const;
+  const cells = aggregatePlanCells(plan);
   return (
     <span {...common} className="syn-plan-bar">
-      {segments.map(([segment, count]) =>
-        count > 0 ? (
-          <span
-            key={segment}
-            data-segment={segment}
-            style={{ width: `${(count / plan.total) * 100}%` }}
-          />
-        ) : null,
-      )}
+      <PlanLedCells
+        attribute="data-segment"
+        statuses={cells.map((status, index) => ({ key: String(index), status }))}
+      />
     </span>
   );
 }

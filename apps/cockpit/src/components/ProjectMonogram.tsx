@@ -13,7 +13,7 @@ const PROJECT_MONOGRAM_PALETTE: ReadonlyArray<string> = [
   "#94a3b8",
   "#34d399",
   "#38bdf8",
-  "#a78bfa",
+  "#b08cff",
   "#e0835a",
   "#fbbf24",
   "#f472b6",
@@ -36,7 +36,7 @@ const PROJECT_ICON_COLOR_HEX: Readonly<Record<WireProjectIconColor, string>> = {
   sky: "#38bdf8",
   blue: "#60a5fa",
   indigo: "#818cf8",
-  violet: "#a78bfa",
+  violet: "#b08cff",
   purple: "#c084fc",
   fuchsia: "#e879f9",
   pink: "#f472b6",
@@ -139,13 +139,24 @@ export function ProjectMonogram({
       className={wrapperClass}
       style={{ color: colorHex }}
     >
-      <svg
-        viewBox="0 0 16 16"
-        className={`h-full w-full overflow-hidden ${radiusClass} font-mono select-none`}
-        style={{
-          backgroundColor: "color-mix(in srgb, currentColor 16%, transparent)",
-        }}
-      >
+      <svg viewBox="0 0 16 16" className="h-full w-full font-mono select-none">
+        <path
+          data-jewel="plate"
+          d="M3.5 .5H15.5V12.5L12.5 15.5H.5V3.5Z"
+          fill="currentColor"
+          fillOpacity={0.16}
+          stroke="currentColor"
+          strokeOpacity={0.5}
+        />
+        <path
+          data-jewel="facet"
+          d="M.5 3.5L3.5 .5H9"
+          fill="none"
+          stroke="currentColor"
+          strokeOpacity={0.95}
+          strokeLinecap="square"
+        />
+        <path d="M15.5 9.5V12.5L12.5 15.5" fill="none" stroke="currentColor" strokeOpacity={0.8} />
         <text
           x="8"
           y="10.8"

@@ -1,4 +1,5 @@
 import type {
+  WireChildWorkspaceArtifact,
   WireOrchestrationV2AssistantMessageTurnItem,
   WireOrchestrationV2CommandExecutionTurnItem,
   WireOrchestrationV2NativeChildWork,
@@ -16,6 +17,7 @@ import {
   findButtonByText,
   flushMarkdownRender,
   makeActiveRun,
+  makeChildShell,
   makeCodexProjection,
   makeFleetTelemetry,
   makeSubagentRecord,
@@ -1129,5 +1131,195 @@ describe("LiveChildInspector", () => {
     } finally {
       observer.restore();
     }
+  });
+});
+
+describe("LiveChildInspector diff ledger and seat signals", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { hidePortraits: true });
+
+  const NOW = T0_MS + 30 * 60_000;
+  const READY_WORKSPACE: WireChildWorkspaceArtifact = {
+    status: "ready",
+    branch: "seat/one",
+    worktreePath: "/repo/.worktrees/seat-one",
+    baseCommitSha: "abc1234",
+    headCommitSha: "def5678",
+    commitCount: 3,
+    dirtyFileCount: 2,
+    diffStat: " 7 files changed, 412 insertions(+), 88 deletions(-)",
+  };
+
+  function renderSeat({
+    workspace = READY_WORKSPACE,
+    lastTurnActivityAtMs = NOW - 5 * 60_000,
+    backgroundTasks = 0,
+  }: {
+    readonly workspace?: WireChildWorkspaceArtifact;
+    readonly lastTurnActivityAtMs?: number;
+    readonly backgroundTasks?: number;
+  } = {}) {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    const openInEditor = vi.fn().mockResolvedValue(undefined);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      shell: {
+        ...useCockpitStore.getState().shell,
+        threadsById: {
+          "child-1": makeChildShell("child-1", {
+            pendingBackgroundTasks: Array.from({ length: backgroundTasks }, (_, index) => ({
+              kind: "background_task" as const,
+              taskId: `bg-${index}`,
+            })),
+          }),
+        },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: makeCodexProjection("thread-1", {
+          subagents: [
+            makeSubagentRecord({
+              id: "sub-1",
+              threadId: "thread-1",
+              childThreadId: "child-1",
+              runId: "run-1",
+              waveId: "run-1:wave-0",
+              status: "running",
+              completedAt: null,
+              workspace,
+            }),
+          ],
+        }),
+      },
+      subagentTelemetryByKey: {
+        "child-1": makeFleetTelemetry({
+          key: "child-1",
+          subagentId: "sub-1",
+          owningThreadId: "thread-1",
+          childThreadId: "child-1",
+          title: "Seat One",
+          phase: "thinking",
+          startedAtMs: NOW - 10 * 60_000,
+          updatedAtMs: NOW,
+          lastTurnActivityAtMs,
+          workingSet: [
+            { path: "src/read.ts", op: "read", at: NOW - 50_000, source: "push" },
+            { path: "src/edit.ts", op: "edit", at: NOW - 40_000, source: "push" },
+            { path: "src/write.ts", op: "write", at: NOW - 30_000, source: "push" },
+            { path: "scripts/run.sh", op: "exec", at: NOW - 10_000, source: "push" },
+            { path: "src/search.ts", op: "search", at: NOW - 20_000, source: "push" },
+          ],
+        }),
+      },
+      neuralTapeBySeatKey: {
+        "child-1": [
+          { kind: "tool", intensity: 0.6, atMs: NOW - 6 * 60_000 },
+          { kind: "edit", intensity: 0.8, atMs: NOW - 5 * 60_000 },
+        ],
+      },
+      inspectedChild: {
+        target: {
+          key: "child-1",
+          owningThreadId: "thread-1",
+          subagentId: "sub-1",
+          childThreadId: "child-1",
+          origin: "app_owned",
+        },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "child-1",
+          synchronized: true,
+          projection: makeCodexProjection("child-1"),
+        },
+        nativeWork: null,
+        nativeLoading: false,
+        nativeError: null,
+        nativeRefreshedAtMs: null,
+      },
+      openInEditor,
+    });
+    act(() => {
+      root.render(<LiveChildInspector onBack={vi.fn()} backLabel="Fleet" />);
+    });
+    return { openInEditor, writeText };
+  }
+
+  it("shows the worktree diff ledger and opens or copies the seat diff", async () => {
+    const { openInEditor, writeText } = renderSeat();
+    const ledger = container.querySelector('[data-inspector-diff-ledger="true"]')!;
+    expect(ledger.getAttribute("aria-label")).toBe("Worktree diff ledger");
+    expect(ledger.querySelector('[data-slot="diff-tape"]')?.getAttribute("aria-label")).toBe(
+      "+412 -88, 3c, 2 dirty",
+    );
+
+    act(() => {
+      ledger.querySelector<HTMLButtonElement>('[aria-label="Open worktree in editor"]')?.click();
+    });
+    expect(openInEditor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cwd: "/repo/.worktrees/seat-one",
+        projectRoot: "/repo/.worktrees/seat-one",
+      }),
+    );
+
+    await act(async () => {
+      ledger.querySelector<HTMLButtonElement>('[aria-label="Copy diff command"]')?.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith("git diff abc1234..def5678");
+    expect(container.querySelector('[role="status"].hud-cv-stamp')?.textContent).toBe(
+      "Copied diff",
+    );
+  });
+
+  it("hides the ledger when the seat workspace is unavailable", () => {
+    renderSeat({ workspace: { status: "unavailable", reason: "No worktree" } });
+    expect(container.querySelector('[data-inspector-diff-ledger="true"]')).toBeNull();
+    expect(container.querySelector('[data-slot="diff-tape"]')).toBeNull();
+  });
+
+  it("tails the three latest working set paths with op glyphs", () => {
+    renderSeat();
+    const tail = container.querySelector('[data-inspector-working-set-tail="true"]')!;
+    expect(
+      [...tail.querySelectorAll(".hud-op-glyph")].map((glyph) => [
+        glyph.getAttribute("data-op"),
+        glyph.textContent,
+      ]),
+    ).toEqual([
+      ["exec", "X"],
+      ["search", "S"],
+      ["write", "W"],
+    ]);
+    expect(tail.textContent).toContain("run.sh");
+    expect(tail.textContent).not.toContain("read.ts");
+  });
+
+  it("stamps a flatlined seat and shows its stalled neural tape in the header", () => {
+    renderSeat();
+    const header = container.querySelector("aside > header")!;
+    const stamp = header.querySelector("[data-inspector-seat-wait]");
+    expect(stamp?.getAttribute("data-inspector-seat-wait")).toBe("flatline");
+    expect(stamp?.textContent).toBe("FLATLINE 5m");
+    const spark = header.querySelector('svg[aria-label="Seat One activity tape, stalled"]');
+    expect(spark?.getAttribute("data-stalled")).toBe("true");
+  });
+
+  it("keeps a seat waiting on background tasks calm instead of flatlined", () => {
+    renderSeat({ backgroundTasks: 1 });
+    const stamp = container.querySelector("aside > header [data-inspector-seat-wait]");
+    expect(stamp?.getAttribute("data-inspector-seat-wait")).toBe("background");
+    expect(stamp?.textContent).toBe("⧗ WAITING · 1 BG TASK");
+    expect(
+      container.querySelector('aside > header svg[aria-label="Seat One activity tape"]'),
+    ).not.toBeNull();
   });
 });

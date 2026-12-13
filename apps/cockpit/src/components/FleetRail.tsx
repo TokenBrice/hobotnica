@@ -20,10 +20,14 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type RefObject,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
+
+import "../styles/cyber-hud.css";
+import "../styles/hud-rail.css";
 import { reviewFleetAgent } from "../state/attentionInbox.ts";
 
 import {
@@ -55,10 +59,13 @@ import {
   resolveWaveCompletedAtMs,
   summarizeFleet,
 } from "../state/subagentFormat.ts";
+import { parseWorkspaceDiffStat } from "../state/neuralTape.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
+import { formatSeatWaitState, resolveSeatWaitState } from "../state/triageBlastRadius.ts";
 import { AgentRow, AgentRowPortrait, resolveAgentCompletedAtMs } from "./AgentRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { TurnProgress } from "./PausedTaskContinue.tsx";
+import { DiffTapeBar, NeuralTapeSpark } from "./synaptic/SynapticMeters.tsx";
 import { useTimedFeedback } from "./useTimedFeedback.ts";
 
 export interface FleetRailProps {
@@ -71,6 +78,104 @@ const EMPTY_RECORD: Readonly<Record<string, string | null>> = {};
 const EMPTY_COLLISIONS: ReadonlyArray<WorkingSetCollision> = [];
 const CV_FEEDBACK_DURATION_MS = 2_400;
 const FLEET_WAVE_ROW_WINDOW = 16;
+/** Flatline and fuse readings refresh on this coarse tick while any seat runs. */
+const SEAT_CLOCK_TICK_MS = 15_000;
+const MAX_PLAN_TICKS = 24;
+
+type PlanTickStatus = NonNullable<
+  NonNullable<FleetAgentEntry["planProgress"]>["steps"]
+>[number]["status"];
+
+function resolvePlanTicks(agent: FleetAgentEntry): ReadonlyArray<PlanTickStatus> {
+  const progress = agent.planProgress;
+  if (progress === null) return [];
+  if (progress.steps && progress.steps.length > 0) {
+    return progress.steps.slice(0, MAX_PLAN_TICKS).map((step) => step.status);
+  }
+  const total = Math.min(MAX_PLAN_TICKS, Math.max(0, progress.total));
+  return Array.from({ length: total }, (_, index) =>
+    index < progress.completed
+      ? "completed"
+      : index === progress.completed && agent.isActive
+        ? "running"
+        : "pending",
+  );
+}
+
+const clampPercent = (value: number) => Math.min(100, Math.max(0, value));
+
+/** Three 2px laser bars under a seat: plan ticks, token burn against the wave, timeout fuse. */
+function SeatUnderBars({
+  agent,
+  totalTokens,
+  waveMaxTokens,
+  nowMs,
+}: {
+  readonly agent: FleetAgentEntry;
+  readonly totalTokens: number | null;
+  readonly waveMaxTokens: number;
+  readonly nowMs: number;
+}) {
+  const ticks = resolvePlanTicks(agent);
+  const burn =
+    totalTokens !== null && totalTokens > 0 && waveMaxTokens > 0
+      ? clampPercent((totalTokens / waveMaxTokens) * 100)
+      : null;
+  const timeoutMs = agent.executionTimeoutMs;
+  const fuse =
+    timeoutMs !== undefined && timeoutMs > 0 && agent.startedAtMs > 0
+      ? clampPercent((((agent.completedAtMs ?? nowMs) - agent.startedAtMs) / timeoutMs) * 100)
+      : null;
+  if (ticks.length === 0 && burn === null && fuse === null) return null;
+  const done = ticks.filter((status) => status === "completed" || status === "skipped").length;
+  return (
+    <div className="hud-rail-bars" data-seat-bars="">
+      {ticks.length > 0 ? (
+        <div
+          className="hud-rail-ticks"
+          data-bar="plan"
+          role="img"
+          aria-label={`Plan ${done} of ${ticks.length} steps done`}
+        >
+          {ticks.map((status, index) => (
+            // oxlint-disable-next-line react/no-array-index-key -- plan steps have no ids; a tick is its position
+            <span key={index} className="hud-rail-tick" data-status={status} />
+          ))}
+        </div>
+      ) : null}
+      {burn !== null ? (
+        <div
+          className="hud-laser-track"
+          data-bar="burn"
+          role="meter"
+          aria-label="Token burn against the wave peak"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(burn)}
+        >
+          <span
+            className="hud-laser-seg"
+            style={{ "--hud-seg-size": `${burn.toFixed(1)}%` } as CSSProperties}
+          />
+        </div>
+      ) : null}
+      {fuse !== null ? (
+        <div
+          className="hud-rail-fuse"
+          data-bar="fuse"
+          data-tone={fuse >= 90 ? "critical" : fuse >= 75 ? "warn" : undefined}
+          role="meter"
+          aria-label="Execution timeout runway used"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(fuse)}
+        >
+          <span style={{ "--hud-fill": `${fuse.toFixed(1)}%` } as CSSProperties} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 function windowFleetRows(
   agents: readonly FleetAgentEntry[],
@@ -116,6 +221,8 @@ const FleetAgentRow = memo(function FleetAgentRow({
   isInspected,
   isPinned,
   resolvedRunId,
+  waveMaxTokens,
+  nowMs,
   onInspect,
   onOpenFullThread,
   onReview,
@@ -123,6 +230,8 @@ const FleetAgentRow = memo(function FleetAgentRow({
 }: {
   readonly threadId: string;
   readonly agent: FleetAgentEntry;
+  readonly waveMaxTokens: number;
+  readonly nowMs: number;
   readonly childShell: WireOrchestrationV2ThreadShell | null;
   readonly sharedModel: boolean;
   readonly hasSeparateWorktree: boolean;
@@ -137,6 +246,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
 }) {
   const stopSubagent = useCockpitStore((state) => state.stopSubagent);
   const focusInClaudeVille = useCockpitStore((state) => state.focusInClaudeVille);
+  const tape = useCockpitStore((state) => state.neuralTapeBySeatKey[agent.key]);
 
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
@@ -178,6 +288,16 @@ const FleetAgentRow = memo(function FleetAgentRow({
   const firstOpPending = agent.operatorPendingActions[0] ?? null;
   const awaitingAge =
     firstOpPending !== null ? formatRelativeAge(firstOpPending.awaitingSinceMs) : "";
+  const waitState = resolveSeatWaitState(
+    agent,
+    agent.isActive &&
+      !agent.isPaused &&
+      !status.needsOperatorAttention &&
+      agent.phase !== "awaiting_approval",
+    nowMs,
+  );
+  const workspace = agent.workspace?.status === "ready" ? agent.workspace : null;
+  const hasTape = tape !== undefined && tape.length > 0 && !status.isTerminal;
 
   const handleStop = async () => {
     if (stopping) return;
@@ -245,82 +365,118 @@ const FleetAgentRow = memo(function FleetAgentRow({
       rowAttributes={{ "data-fleet-agent-key": agent.key }}
       footer={
         /* Tier 4: Live detail / Operator Needs You / Failure / Completed preview / Collisions */
-        <div className="space-y-1 pl-8 empty:hidden">
-          {status.needsOperatorAttention ? (
-            <div
-              className={`flex items-center justify-between gap-2 rounded-[var(--radius-card)] px-2 py-1 text-2xs ${
-                status.tone === "input"
-                  ? "bg-[var(--status-input-surface)] text-[var(--status-input)]"
-                  : "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]"
-              }`}
-            >
-              <span className="min-w-0 flex-1 truncate">
-                {status.detail ?? status.label}
-                {awaitingAge ? (
-                  <span className="tabular-nums ml-1 font-mono opacity-80">· {awaitingAge}</span>
-                ) : null}
-              </span>
-              <button
-                type="button"
-                data-fleet-focus={`review:${agent.key}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onReview(agent);
-                }}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--surface-canvas)]/70 px-1.5 py-0.5 text-2xs font-medium text-current hover:bg-[var(--surface-canvas)]"
+        <>
+          <div className="space-y-1 pl-8 empty:hidden">
+            {status.needsOperatorAttention ? (
+              <div
+                className={`flex items-center justify-between gap-2 rounded-[var(--radius-card)] px-2 py-1 text-2xs ${
+                  status.tone === "input"
+                    ? "bg-[var(--status-input-surface)] text-[var(--status-input)]"
+                    : "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]"
+                }`}
               >
-                <AlertTriangle className="h-2.5 w-2.5" />
-                Review
-              </button>
-            </div>
-          ) : status.isActive ? (
-            <div className="flex min-w-0 items-center gap-1.5">
-              <p className="min-w-0 flex-1 truncate text-xs text-[var(--ink-secondary)]">
-                {status.detail ?? status.label}
+                <span className="min-w-0 flex-1 truncate">
+                  {status.detail ?? status.label}
+                  {awaitingAge ? (
+                    <span className="tabular-nums ml-1 font-mono opacity-80">· {awaitingAge}</span>
+                  ) : null}
+                </span>
+                <button
+                  type="button"
+                  data-fleet-focus={`review:${agent.key}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onReview(agent);
+                  }}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--surface-canvas)]/70 px-1.5 py-0.5 text-2xs font-medium text-current hover:bg-[var(--surface-canvas)]"
+                >
+                  <AlertTriangle className="h-2.5 w-2.5" />
+                  Review
+                </button>
+              </div>
+            ) : status.isActive ? (
+              <div className="flex min-w-0 items-center gap-1.5">
+                <p className="min-w-0 flex-1 truncate text-xs text-[var(--ink-secondary)]">
+                  {status.detail ?? status.label}
+                </p>
+                {status.kind !== "asked_parent" && status.kind !== "waiting_children" ? (
+                  <ElapsedTimer
+                    startedAtMs={agent.updatedAtMs}
+                    completedAtMs={null}
+                    format="quiet"
+                    className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-muted)]"
+                  />
+                ) : null}
+              </div>
+            ) : status.kind === "failed" && status.detail && status.detail !== status.label ? (
+              <p className="line-clamp-2 text-xs text-[var(--status-failed)]">{status.detail}</p>
+            ) : status.kind === "done" && status.detail ? (
+              <p className="truncate text-xs text-[var(--ink-muted)]">{status.detail}</p>
+            ) : null}
+
+            {collisions.length > 0 ? (
+              <div className="flex flex-wrap gap-1">
+                {collisions.map((collision) => (
+                  <span
+                    key={collision.path}
+                    data-working-set-collision={collision.path}
+                    className="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 font-mono text-2xs text-[var(--status-needs-you)]"
+                  >
+                    <span className="truncate">
+                      ⚠ {collision.path} also edited by {collision.peerTitles.join(", ")}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+
+            {cvFeedback ? (
+              <p role="status" className="font-mono text-2xs text-[var(--ink-muted)]">
+                ClaudeVille: {cvFeedback}
               </p>
-              {status.kind !== "asked_parent" && status.kind !== "waiting_children" ? (
-                <ElapsedTimer
-                  startedAtMs={agent.updatedAtMs}
-                  completedAtMs={null}
-                  format="quiet"
-                  className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-2xs text-[var(--ink-muted)]"
+            ) : null}
+
+            {stopError ? (
+              <p role="alert" className="break-words text-2xs text-[var(--status-failed)]">
+                {stopError}
+              </p>
+            ) : null}
+          </div>
+          {hasTape || waitState !== null || workspace !== null ? (
+            <div className="hud-rail-signal pl-8" data-seat-signal="">
+              {hasTape ? (
+                <NeuralTapeSpark
+                  samples={tape}
+                  stalled={waitState?.kind === "flatline"}
+                  width={56}
+                  height={12}
+                  ariaLabel={`${agent.title} activity tape`}
+                />
+              ) : null}
+              {waitState !== null ? (
+                <span
+                  className={`hud-stamp ${waitState.kind === "flatline" ? "hud-flatline-stamp" : "hud-wait-stamp"}`}
+                  data-seat-wait={waitState.kind}
+                >
+                  {formatSeatWaitState(waitState)}
+                </span>
+              ) : null}
+              {workspace !== null ? (
+                <DiffTapeBar
+                  stat={parseWorkspaceDiffStat(workspace.diffStat)}
+                  commitCount={workspace.commitCount}
+                  dirtyFileCount={workspace.dirtyFileCount}
                 />
               ) : null}
             </div>
-          ) : status.kind === "failed" && status.detail && status.detail !== status.label ? (
-            <p className="line-clamp-2 text-xs text-[var(--status-failed)]">{status.detail}</p>
-          ) : status.kind === "done" && status.detail ? (
-            <p className="truncate text-xs text-[var(--ink-muted)]">{status.detail}</p>
           ) : null}
-
-          {collisions.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
-              {collisions.map((collision) => (
-                <span
-                  key={collision.path}
-                  data-working-set-collision={collision.path}
-                  className="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 font-mono text-2xs text-[var(--status-needs-you)]"
-                >
-                  <span className="truncate">
-                    ⚠ {collision.path} also edited by {collision.peerTitles.join(", ")}
-                  </span>
-                </span>
-              ))}
-            </div>
-          ) : null}
-
-          {cvFeedback ? (
-            <p role="status" className="font-mono text-2xs text-[var(--ink-muted)]">
-              ClaudeVille: {cvFeedback}
-            </p>
-          ) : null}
-
-          {stopError ? (
-            <p role="alert" className="break-words text-2xs text-[var(--status-failed)]">
-              {stopError}
-            </p>
-          ) : null}
-        </div>
+          <SeatUnderBars
+            agent={agent}
+            totalTokens={totalTokens}
+            waveMaxTokens={waveMaxTokens}
+            nowMs={nowMs}
+          />
+        </>
       }
     >
       <div className="relative flex min-h-6 min-w-0 items-center gap-2">
@@ -579,6 +735,15 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
 
   const waveHeaderRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const filterTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  // One coarse clock for every row: memoized rows re-render once per tick, not on every frame.
+  const hasLiveSeat = allAgents.some((agent) => agent.isActive);
+  const [nowMs, setNowMs] = useState(Date.now);
+  useEffect(() => {
+    if (!hasLiveSeat) return;
+    const timer = setInterval(() => setNowMs(Date.now()), SEAT_CLOCK_TICK_MS);
+    return () => clearInterval(timer);
+  }, [hasLiveSeat]);
 
   const collisionsByAgentKey = useMemo(() => detectWorkingSetCollisions(allAgents), [allAgents]);
 
@@ -1030,6 +1195,10 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
               wholeWave,
               wholeWave.activeCount > 0,
             );
+            const waveMaxTokens = wholeWave.agents.reduce(
+              (max, agent) => Math.max(max, resolveTotalTokens(agent.tokenUsage) ?? 0),
+              0,
+            );
             const confirming = confirmWaveId === wave.waveId;
             const stopCount = wholeWave.activeCount + wholeWave.pausedCount;
             const hiddenStopCount =
@@ -1245,6 +1414,8 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                           isInspected={inspectedKey === agent.key}
                           isPinned={pinnedSet.has(agent.key)}
                           resolvedRunId={resolveSubagentRunId(agent, projectedRunId, shellThread)}
+                          waveMaxTokens={waveMaxTokens}
+                          nowMs={nowMs}
                           onInspect={handleInspect}
                           onOpenFullThread={handleOpenFullThread}
                           onReview={handleReview}

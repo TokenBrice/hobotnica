@@ -22,6 +22,7 @@ import {
   makeActiveRun,
   makeCodexProjection,
   makeFleetTelemetry,
+  makeNavThread,
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
 import { mockResizeObserver } from "../../testUtils/mockResizeObserver.ts";
@@ -198,7 +199,7 @@ describe("SynapticPlanStrip", () => {
     expect(document.activeElement).toBe(toggle);
   });
 
-  it("caps progress dots at eight and switches to a segmented bar above that", () => {
+  it("caps LED cells at twelve and aggregates longer plans into a twelve-cell bar", () => {
     const steps = (count: number): ReadonlyArray<WireOrchestrationV2PlanStep> =>
       Array.from({ length: count }, (_, index) => ({
         id: `s${index}`,
@@ -206,30 +207,34 @@ describe("SynapticPlanStrip", () => {
         status: index < 3 ? "completed" : index === 3 ? "running" : "pending",
       }));
 
-    seedStore([], planProjection(steps(8), "run-1"));
+    seedStore([], planProjection(steps(12), "run-1"));
     act(() => root.render(<SynapticPlanStrip threadId={THREAD_ID} />));
     let strip = container.querySelector<HTMLElement>("[data-synaptic-plan-strip]")!;
     expect(strip.classList.contains("syn-plan")).toBe(true);
-    expect(strip.querySelectorAll("[data-plan-dot]")).toHaveLength(8);
+    const cells = strip.querySelectorAll<SVGGElement>("[data-plan-dot]");
+    expect(cells).toHaveLength(12);
+    // Skewed parallelogram LEDs: each cell is a four-point polygon.
+    expect(cells[0]!.querySelector("polygon")?.getAttribute("points")?.split(" ")).toHaveLength(4);
+    // Only the running step carries the dual top/bottom reticle ticks.
+    expect(cells[3]!.querySelectorAll(".syn-plan-led-tick")).toHaveLength(2);
+    expect(cells[0]!.querySelectorAll(".syn-plan-led-tick")).toHaveLength(0);
     expect(strip.querySelector(".syn-plan-bar")).toBeNull();
     expect(strip.querySelector(".syn-plan-eyebrow")?.textContent).toBe("Mission plan");
 
-    seedStore([], planProjection(steps(9), "run-1"));
+    seedStore([], planProjection(steps(13), "run-1"));
     act(() => root.render(<SynapticPlanStrip threadId={THREAD_ID} />));
     strip = container.querySelector<HTMLElement>("[data-synaptic-plan-strip]")!;
     expect(strip.querySelectorAll("[data-plan-dot]")).toHaveLength(0);
     const bar = strip.querySelector<HTMLElement>('.syn-plan-bar[role="progressbar"]')!;
-    expect(bar.getAttribute("aria-valuemax")).toBe("9");
-    expect(
-      Array.from(bar.querySelectorAll<HTMLElement>("[data-segment]")).map((segment) => [
-        segment.dataset.segment,
-        segment.style.width,
-      ]),
-    ).toEqual([
-      ["completed", `${(3 / 9) * 100}%`],
-      ["running", `${(1 / 9) * 100}%`],
-    ]);
-    expect(strip.querySelector("[data-plan-count]")?.textContent).toBe("3/9 steps");
+    expect(bar.getAttribute("aria-valuemax")).toBe("13");
+    const segments = Array.from(bar.querySelectorAll<SVGElement>("[data-segment]")).map(
+      (segment) => segment.dataset.segment,
+    );
+    expect(segments).toHaveLength(12);
+    expect(segments.filter((status) => status === "completed")).toHaveLength(3);
+    expect(segments.filter((status) => status === "running")).toHaveLength(1);
+    expect(segments.slice(4).every((status) => status === "pending")).toBe(true);
+    expect(strip.querySelector("[data-plan-count]")?.textContent).toBe("3/13 steps");
   });
 
   it("dismisses a completed plan from an earlier run", () => {
@@ -324,14 +329,71 @@ describe("SynapticWaveGraph", () => {
     ).toBe("claude");
     expect(liveCard.textContent).toContain("opus-5.5 · high");
     expect(liveCard.querySelector("[data-seat-tokens]")?.textContent).toBe("15.4k tok");
-    expect(liveCard.querySelector("[data-seat-status]")?.textContent).toBe("Thinking");
+    expect(liveCard.querySelector("[data-seat-status]")?.textContent).toBe("THINKING");
+    expect(liveCard.dataset.phaseTone).toBe("thinking");
     expect(
       graph.querySelector('li[data-seat-key="done-gemini"] [data-seat-status]')?.textContent,
-    ).toBe("Done");
+    ).toBe("DONE");
 
     act(() => graph.querySelector<HTMLButtonElement>('[data-seat-select="done-gemini"]')!.click());
     expect(onSelectSeat).toHaveBeenCalledTimes(1);
     expect(onSelectSeat.mock.calls[0]![0].key).toBe("done-gemini");
+  });
+
+  it("encodes live telemetry on fibers, phase stamps, pips and the wave frame", () => {
+    seedStore([
+      seat("tooler", {
+        phase: "tool_running",
+        activeToolName: "grep",
+        toolCallCount: 7,
+        tokenUsage: { totalTokens: 120_000 },
+      }),
+      seat("gated", {
+        startedAtMs: T0_MS + 60_001,
+        phase: "awaiting_approval",
+        tokenUsage: { totalTokens: 60_000 },
+      }),
+      seat("broken", {
+        startedAtMs: T0_MS + 60_002,
+        phase: "failed",
+        completedAtMs: T0_MS + 70_000,
+        tokenUsage: { totalTokens: 4_000 },
+      }),
+    ]);
+    act(() => root.render(<GraphHarness inspectedKey={null} onSelectSeat={vi.fn()} />));
+    const graph = container.querySelector<HTMLElement>("[data-synaptic-wave-graph]")!;
+
+    expect(graph.querySelector("[data-wave-total-tokens]")?.textContent).toBe("Σ 184k tok");
+    const frame = graph.querySelector<HTMLElement>("[data-graph-frame]")!;
+    expect(frame.dataset.graphFrame).toBe("live");
+    expect(frame.classList.contains("hud-chamfer-sm")).toBe(true);
+    expect(frame.classList.contains("hud-rim-dual")).toBe(true);
+
+    const fiber = (key: string) =>
+      graph.querySelector<SVGGElement>(`svg[data-wave-fibers] g[data-fiber="${key}"]`)!;
+    expect(fiber("tooler").dataset.phase).toBe("tool");
+    expect(fiber("tooler").dataset.strokeWidth).toBe("3.2");
+    expect(fiber("tooler").querySelectorAll("[data-fiber-packets] polygon")).toHaveLength(3);
+    expect(fiber("gated").dataset.phase).toBe("gate");
+    expect(fiber("gated").querySelector("[data-fiber-gate]")).not.toBeNull();
+    expect(fiber("broken").dataset.phase).toBe("failed");
+    expect(fiber("broken").querySelectorAll("[data-fiber-fault] line")).toHaveLength(2);
+    // Glyphs are polygons and lines, so each fiber keeps exactly its glow and core paths.
+    expect(fiber("tooler").querySelectorAll("path")).toHaveLength(2);
+
+    const card = (key: string) => graph.querySelector<HTMLElement>(`li[data-seat-key="${key}"]`)!;
+    expect(card("tooler").querySelector("[data-seat-status]")?.textContent).toBe("TOOL · grep");
+    expect(card("tooler").querySelector("[data-phase-pips]")?.getAttribute("data-phase-pips")).toBe(
+      "TOOL",
+    );
+    expect(
+      Array.from(card("tooler").querySelectorAll<SVGRectElement>("[data-pip]")).map(
+        (pip) => pip.dataset.lit ?? "",
+      ),
+    ).toEqual(["passed", "passed", "current", "", ""]);
+    expect(card("gated").querySelector("[data-seat-status]")?.textContent).toMatch(/^GATE/u);
+    expect(card("gated").dataset.phaseTone).toBe("gate");
+    expect(card("broken").querySelector("[data-seat-status]")?.textContent).toBe("FLATLINE");
   });
 
   it("switches waves, filters seats and pins seats without a duplicate Compare button", () => {
@@ -449,13 +511,75 @@ describe("WorkingSetMatrix", () => {
     ).toEqual(["alpha", "beta", "gamma"]);
   });
 
+  it("aggregates every op per seat into churn sparkbars, recency fades and glyphs", () => {
+    seedStore([
+      seat("alpha", {
+        workingSet: [
+          edit("src/app.ts", T0_MS + 1_000),
+          read("src/app.ts", T0_MS + 2_000),
+          edit("src/app.ts", T0_MS + 9_000),
+          read("docs/old.md", T0_MS),
+        ],
+      }),
+      seat("beta", {
+        startedAtMs: T0_MS + 60_001,
+        workingSet: [edit("src/app.ts", T0_MS + 5_000)],
+      }),
+      seat("gamma", {
+        startedAtMs: T0_MS + 60_002,
+        phase: "completed",
+        completedAtMs: T0_MS + 90_000,
+        workingSet: [edit("src/done.ts", T0_MS + 4_500)],
+      }),
+    ]);
+    act(() =>
+      root.render(<WorkingSetMatrix agents={fleet()} inspectedKey={null} onSelectSeat={vi.fn()} />),
+    );
+
+    const row = (path: string) =>
+      container.querySelector<HTMLElement>(`tr[data-matrix-file="${path}"]`)!;
+    const sparkbar = row("src/app.ts").querySelector<SVGSVGElement>("[data-churn-sparkbar]")!;
+    expect(sparkbar.getAttribute("data-churn-sparkbar")).toBe("4");
+    expect(sparkbar.getAttribute("width")).toBe("44");
+    expect(sparkbar.getAttribute("height")).toBe("10");
+    expect(
+      Array.from(sparkbar.querySelectorAll<SVGRectElement>("[data-churn-op]")).map((bar) => [
+        bar.dataset.churnSeat,
+        bar.dataset.churnOp,
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["alpha", "write"],
+        ["alpha", "read"],
+        ["beta", "write"],
+      ]),
+    );
+
+    const dot = (id: string) => container.querySelector<HTMLElement>(`[data-matrix-dot="${id}"]`)!;
+    expect(dot("alpha:src/app.ts").dataset.glyph).toBe("collision");
+    expect(dot("alpha:src/app.ts").getAttribute("aria-label")).toContain("edited src/app.ts");
+    expect(dot("alpha:docs/old.md").dataset.glyph).toBe("read");
+    expect(dot("alpha:docs/old.md").dataset.op).toBe("read");
+    expect(dot("gamma:src/done.ts").dataset.glyph).toBe("earlier-write");
+    expect(
+      dot("alpha:src/app.ts").querySelector("svg[data-glyph-svg]")?.getAttribute("width"),
+    ).toBe("14");
+    // Recency fades from 1.0 at the newest touch down to 0.45 at the oldest; no clock involved.
+    expect(dot("alpha:src/app.ts").dataset.recency).toBe("1");
+    expect(dot("alpha:docs/old.md").dataset.recency).toBe("0.45");
+    const mid = Number(dot("beta:src/app.ts").dataset.recency);
+    expect(mid).toBeGreaterThan(0.45);
+    expect(mid).toBeLessThan(1);
+    expect(dot("beta:src/app.ts").style.getPropertyValue("--syn-matrix-recency")).toBe(String(mid));
+  });
+
   it("shows a compact empty state before any file is touched", () => {
     seedStore([seat("idle")]);
     act(() =>
       root.render(<WorkingSetMatrix agents={fleet()} inspectedKey={null} onSelectSeat={vi.fn()} />),
     );
     expect(container.querySelector("[data-working-set-empty]")?.textContent).toBe(
-      "No file edits recorded in this wave yet",
+      "No file touches recorded in this wave yet",
     );
     expect(container.querySelector("table")).toBeNull();
   });
@@ -523,6 +647,10 @@ describe("SynapseExecutionStage", () => {
 
     act(() => stage.querySelector<HTMLButtonElement>("[data-stage-compare]")!.click());
     expect(useCockpitStore.getState().compareOpen).toBe(true);
+    expect(useCockpitStore.getState().compareSeatKeysByThreadId[THREAD_ID]).toEqual([
+      "lead",
+      "worker",
+    ]);
 
     act(() =>
       stage.querySelector<HTMLButtonElement>('[aria-label="Close execution stage"]')!.click(),
@@ -571,6 +699,149 @@ describe("SynapseExecutionStage", () => {
     expect(useCockpitStore.getState().inspectedChild.target).toBeNull();
     expect(graph().dataset.waveId).toBe(WAVE_OLD);
     expect(stage.querySelector("[data-stage-counts]")?.textContent).toContain("1 seats");
+  });
+
+  it("persists the selected wave per thread and compares exactly that wave's seats", () => {
+    seedStore([
+      seat("old-1", {
+        waveId: WAVE_OLD,
+        startedAtMs: T0_MS,
+        phase: "completed",
+        completedAtMs: T0_MS + 2_000,
+      }),
+      seat("old-2", {
+        waveId: WAVE_OLD,
+        startedAtMs: T0_MS + 1,
+        phase: "completed",
+        completedAtMs: T0_MS + 2_000,
+      }),
+      seat("alpha"),
+      seat("beta", { startedAtMs: T0_MS + 60_001 }),
+    ]);
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    const stage = () => container.querySelector<HTMLElement>("[data-synapse-execution-stage]")!;
+    const graph = () => stage().querySelector<HTMLElement>("[data-synaptic-wave-graph]")!;
+    const compare = () => stage().querySelector<HTMLButtonElement>("[data-stage-compare]")!;
+
+    selectWave(
+      graph().querySelector<HTMLSelectElement>('select[aria-label="Select wave"]')!,
+      WAVE_OLD,
+    );
+    expect(useCockpitStore.getState().selectedWaveIdByThreadId[THREAD_ID]).toBe(WAVE_OLD);
+    expect(compare().getAttribute("aria-label")).toContain("seats (Alt+C)");
+
+    // A remount (lens switch) restores the persisted wave rather than the newest one.
+    act(() => root.render(<div />));
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    expect(graph().dataset.waveId).toBe(WAVE_OLD);
+
+    act(() => compare().click());
+    expect(useCockpitStore.getState().compareOpen).toBe(true);
+    expect(useCockpitStore.getState().compareSeatKeysByThreadId[THREAD_ID]).toEqual([
+      "old-1",
+      "old-2",
+    ]);
+  });
+
+  it("fans a STEER WAVE message out to every live app-owned seat of the active wave", async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue(undefined);
+    seedStore([
+      seat("alpha", { childThreadId: "child-alpha" }),
+      seat("beta", { startedAtMs: T0_MS + 60_001, childThreadId: "child-beta" }),
+      seat("native", { startedAtMs: T0_MS + 60_002, origin: "provider_native" }),
+      seat("done", {
+        startedAtMs: T0_MS + 60_003,
+        childThreadId: "child-done",
+        phase: "completed",
+        completedAtMs: T0_MS + 70_000,
+      }),
+    ]);
+    useCockpitStore.setState((state) => ({
+      dispatchCommand,
+      shell: {
+        ...state.shell,
+        threadsById: {
+          "child-alpha": makeNavThread("child-alpha", "proj-1", { activeRunId: "run-alpha" }),
+        },
+      },
+    }));
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    const bar = container.querySelector<HTMLFormElement>("[data-stage-wave-steer]")!;
+    expect(bar.dataset.stageWaveSteer).toBe(WAVE_NEW);
+    expect(bar.textContent).toContain("STEER WAVE ▸");
+    expect(bar.textContent).toContain("1 native skipped");
+    const send = bar.querySelector<HTMLButtonElement>("[data-stage-wave-steer-send]")!;
+    expect(send.disabled).toBe(true);
+    expect(send.textContent).toBe("Steer 2");
+
+    const input = bar.querySelector<HTMLInputElement>('input[aria-label="Wave steer message"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        input,
+        "  Focus on the failing test  ",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(send.disabled).toBe(false);
+    await act(async () => send.click());
+    await flushMicrotasks();
+
+    expect(dispatchCommand).toHaveBeenCalledTimes(2);
+    const commands = dispatchCommand.mock.calls.map(([command]) => command);
+    expect(
+      commands.map((command) => [command.threadId, command.text, command.dispatchMode]),
+    ).toEqual([
+      [
+        "child-alpha",
+        "Focus on the failing test",
+        { type: "steer_active", targetRunId: "run-alpha" },
+      ],
+      ["child-beta", "Focus on the failing test", { type: "start_immediately" }],
+    ]);
+    expect(bar.querySelector('[data-steer-outcome="ok"]')?.textContent).toBe("Steered 2 seats");
+    expect(input.value).toBe("");
+  });
+
+  it("reports partial steer delivery and hides the bar on settled waves", async () => {
+    const dispatchCommand = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("thread busy"));
+    seedStore([
+      seat("alpha", { childThreadId: "child-alpha" }),
+      seat("beta", { startedAtMs: T0_MS + 60_001, childThreadId: "child-beta" }),
+    ]);
+    useCockpitStore.setState({ dispatchCommand });
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    const bar = container.querySelector<HTMLFormElement>("[data-stage-wave-steer]")!;
+    const input = bar.querySelector<HTMLInputElement>("input")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        input,
+        "Rebase first",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => bar.querySelector<HTMLButtonElement>("button[type=submit]")!.click());
+    await flushMicrotasks();
+    const outcome = bar.querySelector<HTMLElement>("[data-steer-outcome]")!;
+    expect(outcome.dataset.steerOutcome).toBe("partial");
+    expect(outcome.getAttribute("role")).toBe("alert");
+    expect(outcome.textContent).toBe("Steered 1 of 2 · thread busy");
+    // The draft stays so the operator can retry the seat that missed it.
+    expect(input.value).toBe("Rebase first");
+
+    act(() => root.render(<div />));
+    seedStore([
+      seat("old-1", { phase: "completed", completedAtMs: T0_MS + 70_000 }),
+      seat("old-2", {
+        startedAtMs: T0_MS + 60_001,
+        phase: "completed",
+        completedAtMs: T0_MS + 70_000,
+      }),
+    ]);
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    expect(container.querySelector("[data-stage-wave-steer]")).toBeNull();
   });
 
   it("auto-compacts the top layer while inspecting unless the operator pins Expand", async () => {

@@ -2,8 +2,18 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { useCockpitStore } from "../../state/cockpitStore.ts";
+import { COUNCIL_PICKS_TOUCHED_KEY } from "../../state/councilMatrix.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
-import { findButtonByText, useCockpitTestRoot } from "../../testUtils/cockpitFixtures.ts";
+import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
+import {
+  findButtonByText,
+  makeNavThread,
+  makeProject,
+  setNativeValue,
+  useCockpitTestRoot,
+} from "../../testUtils/cockpitFixtures.ts";
+import { CouncilLensPicker } from "./CouncilLensPicker.tsx";
 import {
   CouncilVerdictMatrix,
   type CouncilVerdictMatrixProps,
@@ -168,6 +178,47 @@ describe("CouncilVerdictMatrix", () => {
     expect(props.onInspectSeat).toHaveBeenCalledWith(CODEX_AGENT);
   });
 
+  it("draws a 160x86 consensus arc radar with ordered seat arcs, LEDs and divergence spikes", () => {
+    render();
+
+    const radar = container.querySelector<SVGSVGElement>("svg[data-consensus-radar]")!;
+    expect(radar.getAttribute("width")).toBe("160");
+    expect(radar.getAttribute("height")).toBe("86");
+    const arcs = Array.from(radar.querySelectorAll<SVGGElement>("[data-radar-arc]"));
+    expect(arcs.map((arc) => [arc.dataset.radarArc, arc.dataset.band])).toEqual([
+      ["seat-codex", "approve"],
+      ["seat-claude", "block"],
+      ["seat-glm", "pending"],
+    ]);
+    expect(arcs[1]!.querySelector("path")?.getAttribute("style")).toContain(
+      "var(--provider-claude)",
+    );
+    const leds = radar.querySelector<SVGGElement>("[data-radar-leds]")!;
+    expect(leds.querySelectorAll("path")).toHaveLength(20);
+    expect(leds.dataset.radarLeds).toBe("10");
+    expect(leds.querySelectorAll('[data-lit="true"]')).toHaveLength(10);
+    expect(
+      Array.from(radar.querySelectorAll<SVGElement>("[data-radar-spike]")).map(
+        (spike) => spike.dataset.radarSpike,
+      ),
+    ).toEqual(["blocker", "minor"]);
+  });
+
+  it("stamps chamfered severity pills with pips and hazard-stripes divergent blocker rows", () => {
+    render();
+
+    const auth = matrixRow("Auth token handling")!;
+    expect(auth.dataset.severity).toBe("blocker");
+    const pills = Array.from(auth.querySelectorAll<HTMLElement>(".syn-sev"));
+    expect(pills.map((pill) => [pill.dataset.sev, pill.dataset.pips])).toEqual([
+      ["blocker", "3"],
+      ["pass", "0"],
+      ["na", "0"],
+    ]);
+    expect(pills[0]!.querySelectorAll(".syn-sev-pips i")).toHaveLength(3);
+    expect(matrixRow("Error paths")?.dataset.severity).toBe("major");
+  });
+
   it("selects the highest-severity divergent row and shows its evidence drawer", () => {
     render();
 
@@ -232,7 +283,7 @@ describe("CouncilVerdictMatrix", () => {
     expect(digest.startsWith("## Council Synthesis")).toBe(true);
     expect(digest).toBe(text("pre.syn-council-preview"));
 
-    click(findButtonByText(container, "Spawn Remediation Wave"));
+    click(findButtonByText(container, "Draft remediation wave"));
     const directive = props.onInsertDigest.mock.calls[1]![0];
     expect(directive).toContain('for "Harden auth refresh"');
     expect(directive).toContain(
@@ -243,13 +294,136 @@ describe("CouncilVerdictMatrix", () => {
     expect(props.onSwitchToRawColumns).toHaveBeenCalledTimes(1);
 
     click(findButtonByText(container, "Clear"));
-    expect(findButtonByText(container, "Spawn Remediation Wave")?.disabled).toBe(true);
+    expect(findButtonByText(container, "Draft remediation wave")?.disabled).toBe(true);
     expect(findButtonByText(container, "Insert into Parent Composer")?.disabled).toBe(true);
+  });
+
+  it("feeds the synthesis funnel one fiber per picked seat", () => {
+    render();
+
+    const funnel = () => container.querySelector<SVGSVGElement>("svg[data-funnel-seats]")!;
+    // Both auto picks come from the Claude seat.
+    expect(funnel().dataset.funnelSeats).toBe("1");
+    expect(
+      Array.from(funnel().querySelectorAll<SVGPathElement>("[data-funnel-fiber]")).map(
+        (fiber) => fiber.dataset.funnelFiber,
+      ),
+    ).toEqual(["seat-claude"]);
+
+    click(matrixRow("Error paths"));
+    click(
+      container
+        .querySelector('article[aria-label="Codex seat on Error paths"]')
+        ?.querySelector("button.syn-council-add"),
+    );
+    expect(funnel().dataset.funnelSeats).toBe("2");
+
+    click(findButtonByText(container, "Clear"));
+    expect(funnel().dataset.funnelSeats).toBe("0");
+    expect(funnel().querySelector("[data-funnel-fiber]")).toBeNull();
+  });
+
+  it("persists the selected topic and picks per thread across remounts", () => {
+    render();
+
+    click(matrixRow("Error paths"));
+    expect(useCockpitStore.getState().councilTopicKeyByThreadId["thread-council"]).toBe(
+      "error paths",
+    );
+    click(findButtonByText(container, "Clear"));
+    expect(useCockpitStore.getState().councilPicksByThreadId["thread-council"]).toEqual({
+      [COUNCIL_PICKS_TOUCHED_KEY]: "1",
+    });
+    click(
+      container
+        .querySelector('article[aria-label="Codex seat on Error paths"]')
+        ?.querySelector("button.syn-council-add"),
+    );
+    expect(useCockpitStore.getState().councilPicksByThreadId["thread-council"]).toEqual({
+      [COUNCIL_PICKS_TOUCHED_KEY]: "1",
+      "seat-codex::error paths": "seat-codex",
+    });
+
+    act(() => root.render(<div />));
+    render();
+    expect(matrixRow("Error paths")?.getAttribute("aria-pressed")).toBe("true");
+    expect(text(".syn-council-buffer-head")).toBe("SYNTHESIS BUFFER · 1 PICKED FINDING");
+    expect(text(".syn-council-auto")).not.toContain("Auto-picked");
+
+    // Another thread keeps its own auto picks.
+    act(() => root.render(<div />));
+    render({ threadId: "thread-other" });
+    expect(text(".syn-council-buffer-head")).toBe("SYNTHESIS BUFFER · 2 PICKED FINDINGS");
+    expect(matrixRow("Auth token handling")?.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("omits the raw columns toggle when no handler is provided", () => {
     render({ onSwitchToRawColumns: undefined });
 
     expect(findButtonByText(container, "Raw Columns")).toBeUndefined();
+  });
+});
+
+describe("CouncilLensPicker review wave builder", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => {
+    ({ container, root } = view);
+  });
+
+  it("prefills project, branch, roster and seat count into a one-click review-wave draft", () => {
+    const selectThread = vi.fn();
+    useCockpitStore.setState((state) => ({
+      selectThread,
+      activeThreadId: "alpha-run",
+      settings: {
+        ...state.settings,
+        teamRosters: [
+          {
+            id: "review-council",
+            name: "Review Council",
+            keywords: ["review council"],
+            seats: [{ id: "s1", count: 2 }, { id: "s2" }],
+          },
+        ],
+      } as never,
+      shell: {
+        ...state.shell,
+        projectsById: {
+          "proj-a": makeProject({ id: "proj-a", title: "Alpha", workspaceRoot: "/repo/alpha" }),
+        },
+        threadsById: {
+          "alpha-run": makeNavThread("alpha-run", "proj-a", {
+            title: "Ship alpha",
+            status: "running",
+            branch: "feat/review",
+          }),
+        },
+      },
+    }));
+    act(() => root.render(<CouncilLensPicker onOpenThread={vi.fn()} onOpenLens={vi.fn()} />));
+
+    const builder = container.querySelector<HTMLFormElement>("[data-review-wave-builder]")!;
+    expect(builder.classList.contains("hud-chamfer")).toBe(true);
+    expect(builder.querySelector<HTMLElement>("[data-review-branch]")?.dataset.reviewBranch).toBe(
+      "feat/review",
+    );
+    const cta = builder.querySelector<HTMLButtonElement>("[data-review-wave-draft]")!;
+    expect(cta.textContent).toBe("Draft 3-seat review wave");
+
+    const seats = builder.querySelector<HTMLInputElement>('input[type="number"]')!;
+    act(() => setNativeValue(seats, "12"));
+    expect(cta.textContent).toBe("Draft 8-seat review wave");
+    act(() => setNativeValue(seats, "4"));
+    expect(cta.textContent).toBe("Draft 4-seat review wave");
+
+    act(() => cta.click());
+    const draft = useCockpitStore.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]?.text ?? "";
+    expect(draft.split("\n")[0]).toBe(
+      "review council: Run a council review wave on branch `feat/review` in Alpha with 4 parallel review seats from the Review Council roster.",
+    );
+    expect(draft).toContain("Do not edit files");
+    expect(useCockpitStore.getState().selectedProjectFilterId).toBe("proj-a");
+    expect(selectThread).toHaveBeenCalledWith(null);
   });
 });

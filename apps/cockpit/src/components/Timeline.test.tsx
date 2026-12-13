@@ -3354,3 +3354,176 @@ describe("Timeline lazy DelegationWaveCard errors", () => {
     }
   });
 });
+
+describe("Timeline signal spine and HUD stamps", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { hidePortraits: true });
+
+  const threadId = "thread-spine";
+  const base = (id: string, ordinal: number) => ({
+    id,
+    threadId,
+    runId: "run-1",
+    nodeId: `node-${id}`,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal,
+    title: null,
+    startedAt: T0,
+    updatedAt: T0,
+  });
+  const row = (item: WireOrchestrationV2ProjectedTurnItem["item"]) =>
+    ({
+      position: item.ordinal,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: item.id,
+      item,
+    }) satisfies WireOrchestrationV2ProjectedTurnItem;
+  const command = (
+    id: string,
+    ordinal: number,
+    input: string,
+    status: "completed" | "failed" | "running",
+    exitCode?: number,
+  ): WireOrchestrationV2ProjectedTurnItem["item"] => ({
+    ...base(id, ordinal),
+    type: "command_execution",
+    status,
+    input,
+    ...(exitCode === undefined ? {} : { exitCode }),
+    completedAt: status === "running" ? null : T0,
+  });
+
+  it("colors each tool family's 2px spine and stamps running, failed, and edit rows", () => {
+    const items: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem["item"]> = [
+      command("cmd-run", 1, "FOO=1 /usr/bin/grep -rn spine src", "running"),
+      command("cmd-fail", 2, "vp build", "failed", 1),
+      {
+        ...base("edit-1", 3),
+        type: "file_change",
+        status: "completed",
+        completedAt: T0,
+        fileName: "/repo/src/Timeline.tsx",
+        additions: 42,
+        deletions: 7,
+      },
+      {
+        ...base("find-1", 4),
+        type: "file_search",
+        status: "completed",
+        completedAt: T0,
+        pattern: "hud-signal",
+      },
+      {
+        ...base("web-1", 5),
+        type: "web_search",
+        status: "completed",
+        completedAt: T0,
+        patterns: ["nightrunner"],
+      },
+    ];
+    act(() => {
+      root.render(
+        <>
+          {items.map((item) => (
+            <CommandRow key={item.id} threadId={threadId} item={item} onOpenImage={vi.fn()} />
+          ))}
+        </>,
+      );
+    });
+
+    const signals = Array.from(container.querySelectorAll<HTMLElement>("button.hud-signal")).map(
+      (button) => [button.dataset.signal, button.dataset.running ?? null],
+    );
+    expect(signals).toEqual([
+      ["command", "true"],
+      ["failed", null],
+      ["file_change", null],
+      ["search", null],
+      ["web", null],
+    ]);
+
+    const tags = Array.from(container.querySelectorAll<HTMLElement>(".hud-tag")).map((tag) => [
+      tag.dataset.tone,
+      tag.textContent,
+    ]);
+    expect(tags).toEqual([
+      ["cyan", "TOOL_RUN · grep"],
+      ["fail", "Fail · exit 1"],
+    ]);
+
+    const editRow = container.querySelectorAll("button.hud-signal")[2]!;
+    expect(editRow.textContent).toContain("+42 −7");
+    expect(editRow.querySelector("[data-diff-ratio]")?.getAttribute("data-diff-ratio")).toBe(
+      "9/10",
+    );
+    expect(editRow.querySelector("[data-diff-ratio]")?.getAttribute("height")).toBe("6");
+  });
+
+  it("frames operator turns with a mono index, tints the assistant spine by provider, and stamps edit groups", () => {
+    const rows: WireOrchestrationV2ProjectedTurnItem[] = [
+      {
+        ...makeUserRow(threadId, "u1", 0, "Ship it"),
+        item: {
+          ...makeUserRow(threadId, "u1", 0, "Ship it").item,
+          freshContext: true,
+          inputIntent: "steer",
+          providerTurnId: "turn-1",
+        },
+      },
+      row({
+        ...base("fc-a", 1),
+        type: "file_change",
+        status: "completed",
+        completedAt: T0,
+        fileName: "/repo/a.ts",
+        additions: 10,
+        deletions: 10,
+      }),
+      row({
+        ...base("fc-b", 2),
+        type: "file_change",
+        status: "completed",
+        completedAt: T0,
+        fileName: "/repo/b.ts",
+        additions: 5,
+        deletions: 0,
+      }),
+      makeAssistantRow(threadId, "a1", 3, { text: "Done." }),
+    ];
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeTimelineProjection(threadId, rows),
+      },
+    });
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+
+    const user = container.querySelector<HTMLElement>('[data-message-role="user"]')!;
+    const frame = user.firstElementChild as HTMLElement;
+    expect(frame.className).toContain("hud-chamfer-sm");
+    expect(frame.querySelector(".hud-operator-head")?.textContent).toBe("Operator");
+    expect(frame.querySelector(".hud-operator-head")?.getAttribute("aria-hidden")).toBe("true");
+    const provenance = Array.from(user.querySelectorAll<HTMLElement>(".hud-tag")).map(
+      (tag) => tag.textContent,
+    );
+    expect(provenance).toEqual(["steer", "fresh context"]);
+
+    const assistant = container.querySelector<HTMLElement>('[data-message-role="assistant"]')!;
+    expect(assistant.className).toContain("hud-turn-assistant");
+    expect(assistant.style.getPropertyValue("--hud-turn-tint")).toBe("var(--provider-claude)");
+
+    const group = container.querySelector<HTMLElement>('[data-work-log-group="true"] button')!;
+    expect(group.dataset.signal).toBe("file_change");
+    expect(group.querySelector(".hud-tag")?.textContent).toBe("Edit · 2 files");
+    expect(group.querySelector("[data-diff-ratio]")?.getAttribute("data-diff-ratio")).toBe("6/10");
+  });
+});

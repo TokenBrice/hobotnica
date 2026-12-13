@@ -631,3 +631,126 @@ describe("live run-ledger frames", () => {
     expect(activeThread.projection?.runLedger?.runs).toBe(3);
   });
 });
+
+describe("DelegationWaveCard HUD frame and laser bars", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+  });
+
+  function renderLiveWave(lastTurnActivityAtMs: number) {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-a": makeFleetTelemetry({
+        key: "child-a",
+        subagentId: "sub-a",
+        owningThreadId: "thread-1",
+        childThreadId: "child-a",
+        title: "Seat Alpha",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+        phase: "thinking",
+        planProgress: { completed: 1, total: 4, currentStep: "Audit guards" },
+        tokenUsage: { totalTokens: 12_000 },
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 1_000,
+      }),
+      "child-b": makeFleetTelemetry({
+        key: "child-b",
+        subagentId: "sub-b",
+        owningThreadId: "thread-1",
+        childThreadId: "child-b",
+        title: "Seat Beta",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        phase: "tool_running",
+        activeToolName: "grep",
+        tokenUsage: { inputTokens: 3_000, outputTokens: 500 },
+        lastTurnActivityAtMs,
+        startedAtMs: T0_MS + 30_000,
+        updatedAtMs: T0_MS + 31_000,
+      }),
+    };
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-1",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+    useCockpitStore.setState({
+      neuralTapeBySeatKey: {
+        "child-a": [
+          { kind: "read", intensity: 0.4, atMs: T0_MS },
+          { kind: "tool", intensity: 0.9, atMs: T0_MS + 1_000 },
+        ],
+      },
+    });
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={false} />);
+    });
+  }
+
+  const laser = (key: string) =>
+    container.querySelector<HTMLElement>(`[data-wave-child-key="${key}"] [data-agent-laser]`);
+  const stamp = (key: string) =>
+    container.querySelector<HTMLElement>(`[data-wave-child-key="${key}"] [data-agent-stamp]`);
+
+  it("frames a live council wave, totals its tokens, and draws plan and elapsed lasers per seat", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(T0_MS + 60_000);
+    renderLiveWave(T0_MS + 50_000);
+
+    const card = container.querySelector<HTMLElement>("[data-delegation-wave-id]")!;
+    expect(card.className).toContain("hud-rim-dual");
+    expect(card.getAttribute("data-wave-framed")).toBe("true");
+    expect(container.querySelector("button[aria-expanded]")?.closest("[data-wave-hud-head]")).toBe(
+      null,
+    );
+    const head = container.querySelector<HTMLElement>("[data-wave-hud-head]")!;
+    expect(head.querySelector(".hud-wave-head-title")?.textContent).toBe("Council wave · 2 seats");
+    expect(head.querySelector("[data-wave-token-total]")?.textContent).toBe("15.5k tok");
+
+    const planLaser = laser("child-a")!;
+    expect(planLaser.getAttribute("data-agent-laser")).toBe("plan");
+    expect(planLaser.getAttribute("data-tone")).toBe("default");
+    const planSeg = planLaser.querySelector<HTMLElement>(".hud-laser-seg")!;
+    expect(planSeg.style.getPropertyValue("--hud-seg-start")).toBe("0%");
+    expect(planSeg.style.getPropertyValue("--hud-seg-size")).toBe("25%");
+    expect(container.textContent).toContain("1/4");
+
+    const elapsedLaser = laser("child-b")!;
+    expect(elapsedLaser.getAttribute("data-agent-laser")).toBe("elapsed");
+    const elapsedSeg = elapsedLaser.querySelector<HTMLElement>(".hud-laser-seg")!;
+    expect(elapsedSeg.style.getPropertyValue("--hud-seg-start")).toContain("var(--wave-duration)");
+    expect(elapsedSeg.style.getPropertyValue("--hud-seg-size")).toContain("calc(100% - ");
+
+    expect(stamp("child-a")?.textContent).toBe("THINKING");
+    expect(stamp("child-b")?.textContent).toBe("TOOL_RUN");
+    expect(stamp("child-b")?.getAttribute("data-tone")).toBe("cyan");
+    expect(
+      container.querySelector('[data-wave-child-key="child-b"] [data-provider-bar="claude"]')
+        ?.className,
+    ).toBe("hud-provider-rail");
+    expect(
+      container
+        .querySelector('[data-wave-child-key="child-a"] [data-agent-telemetry] svg')
+        ?.getAttribute("aria-label"),
+    ).toBe("Seat Alpha activity");
+
+    // A tool seat silent for two minutes flatlines once, from a single timer rather than a tick.
+    act(() => {
+      vi.advanceTimersByTime(109_999);
+    });
+    expect(stamp("child-b")?.textContent).toBe("TOOL_RUN");
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(stamp("child-b")?.textContent).toBe("FLATLINE");
+    expect(stamp("child-b")?.getAttribute("data-tone")).toBe("fail");
+    expect(laser("child-b")?.getAttribute("data-tone")).toBe("fail");
+    expect(stamp("child-a")?.textContent).toBe("THINKING");
+    vi.useRealTimers();
+  });
+});

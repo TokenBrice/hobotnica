@@ -7,21 +7,14 @@ import {
   Archive,
   ArchiveRestore,
   ChevronRight,
-  CircleAlert,
-  CircleCheck,
-  CircleDashed,
-  CircleDotDashed,
-  CirclePause,
   Command,
   Cpu,
   Folder,
   GitBranch,
   GitPullRequest,
-  MessageCircleQuestion,
   PanelLeftClose,
   Search,
   Settings,
-  ShieldQuestion,
   SquarePen,
   Trash2,
   X,
@@ -78,6 +71,8 @@ import {
   planThreadReorder,
   type ThreadDropPlacement,
 } from "../state/threadOrder.ts";
+import "../styles/cyber-hud.css";
+import "../styles/hud-workspace.css";
 import "../styles/nav-rail.css";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
@@ -176,9 +171,44 @@ export interface NavRailProps {
   readonly compactShellHeader?: boolean | undefined;
 }
 
+type SeatPipTone = "approval" | "input" | "working";
+
 interface TelemetryChildSummary {
   readonly activeCount: number;
   readonly needsApproval: boolean;
+  /** Up to four live seat tones, most urgent first, for the rail's seat strip. */
+  readonly pips: ReadonlyArray<SeatPipTone>;
+}
+
+const SEAT_PIP_SLOTS = 4;
+const EMPTY_SEAT_PIPS: ReadonlyArray<SeatPipTone> = [];
+const SEAT_PIP_PRIORITY: Readonly<Record<SeatPipTone, number>> = {
+  approval: 0,
+  input: 1,
+  working: 2,
+};
+
+function SeatPipStrip({
+  activeCount,
+  pips,
+  fallbackTone,
+}: {
+  readonly activeCount: number;
+  readonly pips: ReadonlyArray<SeatPipTone>;
+  readonly fallbackTone: SeatPipTone;
+}) {
+  const lit = Math.min(SEAT_PIP_SLOTS, activeCount);
+  return (
+    <span aria-hidden="true" data-seat-pips={lit} className="hud-seat-pips">
+      {Array.from({ length: SEAT_PIP_SLOTS }, (_, index) => (
+        <span
+          key={index}
+          className="hud-seat-pip"
+          data-pip={index < lit ? (pips[index] ?? fallbackTone) : "off"}
+        />
+      ))}
+    </span>
+  );
 }
 
 interface RemoteNavSearchRow {
@@ -355,8 +385,7 @@ function ThreadCardStatusBadge({
     case "approval":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-needs-you)] tabular-nums">
-          <ShieldQuestion className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>
+          <span className="hud-rail-tag">
             {status.attentionCount > 1 ? `Approval · ${status.attentionCount}` : "Approval"}
           </span>
         </span>
@@ -364,22 +393,23 @@ function ThreadCardStatusBadge({
     case "input":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-input)] tabular-nums">
-          <MessageCircleQuestion className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{status.attentionCount > 1 ? `Input · ${status.attentionCount}` : "Input"}</span>
+          <span className="hud-rail-tag">
+            {status.attentionCount > 1 ? `Input · ${status.attentionCount}` : "Input"}
+          </span>
         </span>
       );
     case "paused":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-needs-you)] tabular-nums">
-          <CirclePause className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{status.attentionCount > 1 ? `Paused · ${status.attentionCount}` : "Paused"}</span>
+          <span className="hud-rail-tag">
+            {status.attentionCount > 1 ? `Paused · ${status.attentionCount}` : "Paused"}
+          </span>
         </span>
       );
     case "preparing":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-working)]">
-          <CircleDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>Setting up</span>
+          <span className="hud-rail-tag">Setting up</span>
           {status.startedAtMs !== null ? (
             <ElapsedTimer
               startedAtMs={status.startedAtMs}
@@ -393,8 +423,7 @@ function ThreadCardStatusBadge({
     case "goal":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-working)]">
-          <CircleDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>Goal</span>
+          <span className="hud-rail-tag">Goal</span>
           {status.startedAtMs !== null ? (
             <ElapsedTimer
               startedAtMs={status.startedAtMs}
@@ -408,8 +437,7 @@ function ThreadCardStatusBadge({
     case "working":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-working)]">
-          <CircleDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>Working</span>
+          <span className="hud-rail-tag">Working</span>
           {status.startedAtMs !== null ? (
             <ElapsedTimer
               startedAtMs={status.startedAtMs}
@@ -423,8 +451,7 @@ function ThreadCardStatusBadge({
     case "waiting":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--ink-muted)]">
-          <CircleDotDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>Waiting</span>
+          <span className="hud-rail-tag">Waiting</span>
           {status.startedAtMs !== null ? (
             <ElapsedTimer
               startedAtMs={status.startedAtMs}
@@ -438,22 +465,19 @@ function ThreadCardStatusBadge({
     case "limited":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-needs-you)]">
-          <CircleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>Limited</span>
+          <span className="hud-rail-tag">Limited</span>
         </span>
       );
     case "failed":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-failed)]">
-          <CircleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>Failed</span>
+          <span className="hud-rail-tag">Failed</span>
         </span>
       );
     case "done":
       return (
         <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-success)]">
-          <CircleCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>Done</span>
+          <span className="hud-rail-tag">Done</span>
         </span>
       );
     case "idle":
@@ -876,6 +900,17 @@ const ThreadCard = memo(function ThreadCard({
             >
               <Cpu className="h-[11px] w-[11px] shrink-0" aria-hidden="true" />
               <span>{effectiveActiveChildCount}</span>
+              <SeatPipStrip
+                activeCount={effectiveActiveChildCount}
+                pips={telemetrySummary?.pips ?? EMPTY_SEAT_PIPS}
+                fallbackTone={
+                  effectiveChildNeedsApproval || effectiveChildHasPausedTask
+                    ? "approval"
+                    : effectiveChildNeedsInput
+                      ? "input"
+                      : "working"
+                }
+              />
             </span>
           ) : null}
 
@@ -1309,6 +1344,7 @@ export const NavRail = memo(function NavRail({
         {
           readonly updatedAtMs: number;
           readonly needsApproval: boolean;
+          readonly tone: SeatPipTone;
         }
       >
     >();
@@ -1318,6 +1354,7 @@ export const NavRail = memo(function NavRail({
       canonicalKey: string,
       updatedAtMs: number,
       needsApproval: boolean,
+      tone: SeatPipTone,
     ) => {
       let bucket = dedupedByRoot.get(rootId);
       if (bucket === undefined) {
@@ -1326,7 +1363,7 @@ export const NavRail = memo(function NavRail({
       }
       const existing = bucket.get(canonicalKey);
       if (existing === undefined || updatedAtMs >= existing.updatedAtMs) {
-        bucket.set(canonicalKey, { updatedAtMs, needsApproval });
+        bucket.set(canonicalKey, { updatedAtMs, needsApproval, tone });
       }
     };
 
@@ -1339,19 +1376,31 @@ export const NavRail = memo(function NavRail({
         entry.pendingActions.length > 0
           ? operatorActions.some((action) => action.kind !== "question")
           : entry.phase === "awaiting_approval";
-      recordForRoot(entry.owningThreadId, canonicalKey, entry.updatedAtMs, needsApproval);
+      const tone: SeatPipTone = needsApproval
+        ? "approval"
+        : operatorActions.length > 0
+          ? "input"
+          : "working";
+      recordForRoot(entry.owningThreadId, canonicalKey, entry.updatedAtMs, needsApproval, tone);
       if (entry.parentThreadId && entry.parentThreadId !== entry.owningThreadId) {
-        recordForRoot(entry.parentThreadId, canonicalKey, entry.updatedAtMs, needsApproval);
+        recordForRoot(entry.parentThreadId, canonicalKey, entry.updatedAtMs, needsApproval, tone);
       }
     }
 
     const result = new Map<string, TelemetryChildSummary>();
     for (const [rootId, bucket] of dedupedByRoot) {
       let needsApproval = false;
+      const tones: SeatPipTone[] = [];
       for (const child of bucket.values()) {
         if (child.needsApproval) needsApproval = true;
+        tones.push(child.tone);
       }
-      result.set(rootId, { activeCount: bucket.size, needsApproval });
+      tones.sort((left, right) => SEAT_PIP_PRIORITY[left] - SEAT_PIP_PRIORITY[right]);
+      result.set(rootId, {
+        activeCount: bucket.size,
+        needsApproval,
+        pips: tones.slice(0, SEAT_PIP_SLOTS),
+      });
     }
     return result;
   }, [subagentTelemetryByKey]);

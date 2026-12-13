@@ -1,5 +1,6 @@
 import type {
   WireChatFileAttachment,
+  WireOrchestrationV2ApprovalRequestTurnItem,
   WireOrchestrationV2SecretRequestTurnItem,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
@@ -43,6 +44,8 @@ import {
   T0_MS,
   findButton,
   makeLaunchShell,
+  makeProject,
+  makeThreadShell,
   makeParentProjection,
   makePause,
   makePausedTelemetry,
@@ -957,6 +960,216 @@ describe("NeedsYouTray question box", () => {
     expect(sqliteLabel.textContent?.match(/SQLite/gu)).toHaveLength(1);
     expect(postgresLabel.textContent).toContain("Server-backed");
     expect(memoryLabel.querySelectorAll(".text-2xs")).toHaveLength(0);
+  });
+});
+
+function makeStrikeApproval(
+  requestKind: WireOrchestrationV2ApprovalRequestTurnItem["requestKind"],
+  overrides: Partial<WireOrchestrationV2ApprovalRequestTurnItem> = {},
+): WireOrchestrationV2ThreadProjection {
+  return makeProjection(
+    "thread-1",
+    {
+      runtimeRequests: [
+        {
+          id: "req-strike",
+          nodeId: "node-1",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: requestKind,
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: "sess-1" },
+          createdAt: T0,
+          resolvedAt: null,
+        },
+      ],
+      turnItems: [
+        {
+          id: "item-strike",
+          type: "approval_request",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-1",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: "Run the gate",
+          startedAt: T0,
+          completedAt: null,
+          updatedAt: T0,
+          requestId: "req-strike",
+          requestKind,
+          prompt: "vp test run",
+          ...overrides,
+        },
+      ],
+    },
+    { title: "Ship Synaptic", runtimeMode: "approval-required", branch: "main" },
+  );
+}
+
+describe("NeedsYouTray hazard strike deck", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  function renderStrike(projection: WireOrchestrationV2ThreadProjection, withShell = true) {
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: { ...createInitialActiveThreadState(), threadId: "thread-1", projection },
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeProject({ title: "Hobotnica" }) },
+        threadsById: withShell
+          ? {
+              "thread-1": makeThreadShell("thread-1", {
+                title: "Ship Synaptic",
+                worktreePath: "/repo/.worktrees/ship",
+                runtimeMode: "approval-required",
+              }),
+            }
+          : {},
+      },
+    });
+    act(() => {
+      root.render(<NeedsYouTray threadId="thread-1" />);
+    });
+    return container.querySelector<HTMLElement>(".hud-strike-card")!;
+  }
+
+  it.each([
+    ["command", "▲ APPROVAL // COMMAND"],
+    ["file-change", "▲ APPROVAL // FILE CHANGE"],
+    ["file-read", "▲ APPROVAL // FILE READ"],
+  ] as const)("labels a %s approval with its mono strike header", (kind, label) => {
+    const card = renderStrike(makeStrikeApproval(kind));
+    expect(card.getAttribute("data-strike-kind")).toBe(kind);
+    expect(card.classList.contains("hud-chamfer")).toBe(true);
+    expect(card.querySelector(".hud-hazard-rail")?.getAttribute("aria-hidden")).toBe("true");
+    expect(card.querySelector("[data-strike-head]")?.textContent).toContain(label);
+    expect(card.querySelector("[data-request-kind]")?.textContent).toBe(kind);
+  });
+
+  it("styles Approve, Session and Deny as strike buttons without autofocusing Approve", () => {
+    const card = renderStrike(
+      makeStrikeApproval("command", {
+        options: [
+          { decision: "accept", label: "Approve" },
+          { decision: "acceptForSession", label: "Approve for session" },
+          { decision: "decline", label: "Deny" },
+        ],
+      }),
+    );
+    const variants = [
+      ...card.querySelectorAll<HTMLButtonElement>(".hud-strike-actions button"),
+    ].map((button) => [button.textContent, button.dataset.variant, button.dataset.warned ?? null]);
+    expect(variants).toEqual([
+      ["Approve", "approve", null],
+      ["Approve for session", "session", null],
+      ["Deny", "deny", null],
+    ]);
+    expect(findButton(card, "Approve")?.hasAttribute("autofocus")).toBe(false);
+    expect(document.activeElement?.textContent).not.toBe("Approve");
+    expect(card.hasAttribute("data-critical")).toBe(false);
+    expect(card.querySelector("[data-strike-critical]")).toBeNull();
+  });
+
+  it("traces the strike provenance to project, seat and checkout", () => {
+    const card = renderStrike(makeStrikeApproval("command"));
+    const trail = card.querySelector("[data-strike-provenance]");
+    expect([...(trail?.children ?? [])].slice(0, 3).map((part) => part.textContent)).toEqual([
+      "Hobotnica",
+      "ROOT",
+      "ISOLATED WORKTREE",
+    ]);
+    expect(trail?.textContent).toContain("⧗");
+
+    act(() => root.render(<></>));
+    expect(
+      renderStrike(makeStrikeApproval("command"), false).querySelector("[data-strike-provenance]"),
+    ).toBeNull();
+  });
+
+  it.each([
+    [{ fullAccessOverride: "ask_rule" }, ["▲ FULL ACCESS"]],
+    [{ pushHooks: { branch: "main", files: [], commands: [] } }, ["▲ PUSH HOOK"]],
+    [
+      {
+        fullAccessOverride: "provider_check",
+        pushHooks: { branch: "main", files: [], commands: [] },
+      },
+      ["▲ FULL ACCESS", "▲ PUSH HOOK"],
+    ],
+  ] satisfies ReadonlyArray<
+    readonly [Partial<WireOrchestrationV2ApprovalRequestTurnItem>, ReadonlyArray<string>]
+  >)("raises the critical band for escalated requests (%o)", (overrides, stamps) => {
+    const card = renderStrike(makeStrikeApproval("command", overrides));
+    expect(card.getAttribute("data-critical")).toBe("true");
+    const band = card.querySelector('[role="note"][aria-label="Escalated request"]');
+    expect(band?.classList.contains("hud-hazard-critical")).toBe(true);
+    expect([...(band?.children ?? [])].map((stamp) => stamp.textContent)).toEqual(stamps);
+  });
+
+  it("stripes a warned Session option and stamps the card with an escalation warning", () => {
+    const card = renderStrike(
+      makeStrikeApproval("command", {
+        options: [
+          { decision: "accept", label: "Approve" },
+          {
+            decision: "acceptForSession",
+            label: "Approve for session",
+            warning: "Allows every command",
+          },
+          { decision: "decline", label: "Deny" },
+        ],
+      }),
+    );
+    expect(card.getAttribute("data-critical")).toBe("true");
+    expect(card.querySelector("[data-stamp]")?.getAttribute("data-stamp")).toBe("warning");
+    const session = findButton(card, "Approve for session");
+    expect(session?.dataset.variant).toBe("session");
+    expect(session?.dataset.warned).toBe("true");
+    expect(session?.getAttribute("aria-describedby")).toBe(
+      "approval-warning-req-strike-acceptForSession",
+    );
+  });
+
+  it("gives questions and secrets their own strike headers", () => {
+    const question = makeQuestionProjection([
+      { id: "q", header: "Rollout", question: "Which ring?", options: [] },
+    ]);
+    renderStrike(question);
+    expect(container.querySelector("[data-strike-head]")?.textContent).toContain(
+      "▲ QUESTION // INPUT",
+    );
+    expect(container.querySelector(".hud-strike-card")?.getAttribute("data-strike-kind")).toBe(
+      "question",
+    );
+
+    const original = question.turnItems[0];
+    if (original?.type !== "user_input_request") throw new Error("Expected a question fixture");
+    act(() => root.render(<></>));
+    renderStrike({
+      ...question,
+      runtimeRequests: [],
+      turnItems: [
+        {
+          ...original,
+          type: "secret_request",
+          label: "GitHub token",
+          reason: "Push the release.",
+          secretStatus: "pending",
+        } satisfies WireOrchestrationV2SecretRequestTurnItem,
+      ],
+    });
+    expect(container.querySelector("[data-strike-head]")?.textContent).toContain(
+      "▲ SECRET // VAULT",
+    );
   });
 });
 

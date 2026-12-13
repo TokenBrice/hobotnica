@@ -4,8 +4,17 @@ import { useEffect, useState } from "react";
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { formatResetCountdown } from "../state/providerOptions.ts";
+import "../styles/cyber-hud.css";
+import "../styles/hud-workspace.css";
 
 type Offer = WireWsUnaryRpcMap["orchestration.getQuotaSwitchOffer"]["response"];
+type OfferTarget = NonNullable<Offer>["targets"][number];
+type QuotaConfidence = OfferTarget["quota"];
+
+const ROUTE_GROUPS: ReadonlyArray<{ readonly quota: QuotaConfidence; readonly label: string }> = [
+  { quota: "confirmed", label: "Confirmed" },
+  { quota: "unknown", label: "Available fallbacks" },
+];
 
 const pill =
   "cursor-pointer rounded-full bg-[var(--surface-chip)] px-2 py-0.5 font-medium disabled:cursor-not-allowed disabled:opacity-50";
@@ -35,9 +44,8 @@ export function LimitedThreadStrip({
   const switchQuota = useCockpitStore((state) => state.switchQuotaAndContinue);
   const openSettings = useCockpitStore((state) => state.openSettingsModal);
   const [offer, setOffer] = useState<Offer>(null);
-  const [targetIndex, setTargetIndex] = useState(0);
   const [refresh, setRefresh] = useState(0);
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingTarget, setSubmittingTarget] = useState<OfferTarget | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [loadError, setLoadError] = useState(false);
 
@@ -51,7 +59,6 @@ export function LimitedThreadStrip({
           if (cancelled) return;
           setOffer(next);
           setLoadError(false);
-          setTargetIndex(0);
         },
         () => {
           if (cancelled) return;
@@ -65,13 +72,12 @@ export function LimitedThreadStrip({
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- provider snapshots, settings and a stale command invalidate the server offer
   }, [getOffer, threadId, providers, settings, refresh]);
 
-  const target = offer?.targets[targetIndex];
-  const labelFor = (selection: NonNullable<typeof target>["selection"]) =>
+  const labelFor = (selection: OfferTarget["selection"]) =>
     `${providers.find(({ instanceId }) => instanceId === selection.instanceId)?.displayName || selection.instanceId} · ${selection.model}`;
 
-  const submit = async () => {
-    if (offer === null || target === undefined || submitting) return;
-    setSubmitting(true);
+  const submit = async (target: OfferTarget) => {
+    if (offer === null || submittingTarget !== null) return;
+    setSubmittingTarget(target);
     setFeedback(null);
     try {
       const result = await switchQuota({
@@ -88,7 +94,7 @@ export function LimitedThreadStrip({
     } catch {
       setFeedback("Could not switch providers. Try again.");
     } finally {
-      setSubmitting(false);
+      setSubmittingTarget(null);
     }
   };
 
@@ -101,34 +107,45 @@ export function LimitedThreadStrip({
         Limited
       </span>
       {resetAt ? <ResetCountdown resetAt={resetAt} /> : null}
-      {offer !== null && offer.targets.length > 1 ? (
-        <select
-          aria-label="Quota switch target"
-          className="min-w-0 max-w-full"
-          value={targetIndex}
-          onChange={(event) => setTargetIndex(Number(event.currentTarget.value))}
-        >
-          {offer.targets.map(({ selection, quota }, index) => (
-            <option key={JSON.stringify(selection)} value={index}>
-              {labelFor(selection)}
-              {quota === "unknown" ? " (quota unknown)" : ""}
-            </option>
-          ))}
-        </select>
-      ) : null}
-      {target === undefined ? null : (
-        <button
-          type="button"
-          className={`${pill} max-w-full break-words`}
-          disabled={submitting}
-          onClick={() => void submit()}
-        >
-          {submitting ? "Switching…" : `Switch & Continue with ${labelFor(target.selection)}`}
-        </button>
+      {offer === null ? null : (
+        <div className="hud-failover" data-failover-route="true">
+          <span className="hud-failover-node" data-state="exhausted">
+            <span className="hud-failover-key">Exhausted</span>
+            <span className="hud-failover-val">{labelFor(offer.sourceSelection)}</span>
+          </span>
+          {ROUTE_GROUPS.map(({ quota, label }) => {
+            const targets = offer.targets.filter((target) => target.quota === quota);
+            if (targets.length === 0) return null;
+            return (
+              <span key={quota} className="hud-failover-group" data-quota={quota}>
+                <span className="hud-failover-arrow" aria-hidden="true">
+                  ▸
+                </span>
+                <span className="hud-failover-key">{label}</span>
+                {targets.map((target) => (
+                  <button
+                    key={JSON.stringify(target.selection)}
+                    type="button"
+                    data-quota={quota}
+                    className="hud-failover-switch"
+                    disabled={submittingTarget !== null}
+                    onClick={() => void submit(target)}
+                  >
+                    <span>
+                      {submittingTarget === target
+                        ? "Switching…"
+                        : `Switch & Continue with ${labelFor(target.selection)}`}
+                    </span>
+                    {quota === "unknown" ? (
+                      <span className="hud-failover-quota">Quota unknown</span>
+                    ) : null}
+                  </button>
+                ))}
+              </span>
+            );
+          })}
+        </div>
       )}
-      {target?.quota === "unknown" && offer?.targets.length === 1 ? (
-        <span>Quota unknown</span>
-      ) : null}
       <button type="button" className={pill} onClick={() => openSettings("providers")}>
         Providers &amp; Auth
       </button>

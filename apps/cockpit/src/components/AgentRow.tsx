@@ -1,14 +1,19 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 
+import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { FleetAgentEntry } from "../state/fleetReducer.ts";
+import { parseWorkspaceDiffStat, type NeuralTape } from "../state/neuralTape.ts";
 import {
   resolveProviderIdentityKey,
   resolveProviderIdentityMeta,
 } from "../state/providerOptions.ts";
 import { deriveAgentPortraitMood, type AgentStatusDescription } from "../state/subagentFormat.ts";
+import "../styles/cyber-hud.css";
+import "../styles/hud-workspace.css";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { PlanStepIcon } from "./PlanStepIcon.tsx";
+import { DiffTapeBar, NeuralTapeSpark } from "./synaptic/SynapticMeters.tsx";
 
 /** Fleet rail rows sit on the rail surface; wave-card rows sit inside a panel card. */
 type AgentRowVariant = "fleet" | "wave";
@@ -18,15 +23,115 @@ const VARIANT_STYLES = {
     frame: "group/row relative",
     portraitIcon: 15,
     portraitRing: "ring-[var(--surface-rail)]",
-    planBar: "w-14",
   },
   wave: {
     frame: "wave-agent",
     portraitIcon: 13,
     portraitRing: "ring-[var(--surface-panel)]",
-    planBar: "w-12",
   },
 } as const;
+
+/** A working seat that reported no turn activity for this long reads as flatlined. */
+const SEAT_FLATLINE_AFTER_MS = 120_000;
+
+type AgentStampTone = "cyan" | "brand" | "success" | "warn" | "input" | "fail" | "muted";
+
+interface AgentStamp {
+  readonly code: string;
+  readonly tone: AgentStampTone;
+}
+
+/** Mono status code for a seat: TOOL_RUN, THINKING, APPROVAL, DONE, FAIL, FLATLINE. */
+export function resolveAgentStamp(status: AgentStatusDescription, flatlined: boolean): AgentStamp {
+  const code = (label: string) => label.toUpperCase().replace(/\s+/gu, "_");
+  switch (status.kind) {
+    case "paused":
+      return { code: status.label, tone: "warn" };
+    case "failed":
+      return { code: "FAIL", tone: "fail" };
+    case "stopped":
+    case "interrupted":
+      return { code: code(status.label), tone: "muted" };
+    case "done":
+      return { code: "DONE", tone: "success" };
+    case "needs_you":
+      return {
+        code: code(status.label.replace(/^Needs\s+/u, "")),
+        tone: status.tone === "input" ? "input" : "warn",
+      };
+    case "asked_parent":
+      return { code: "ASKED_PARENT", tone: "input" };
+    default:
+      break;
+  }
+  if (flatlined) return { code: "FLATLINE", tone: "fail" };
+  if (status.kind === "tool") return { code: "TOOL_RUN", tone: "cyan" };
+  if (status.kind === "thinking") return { code: "THINKING", tone: "brand" };
+  if (status.kind === "waiting_children") return { code: "WAITING", tone: "cyan" };
+  return { code: "STARTING", tone: "muted" };
+}
+
+export function AgentStampTag({
+  stamp,
+  children,
+}: {
+  readonly stamp: AgentStamp;
+  readonly children?: ReactNode;
+}) {
+  return (
+    <span data-agent-stamp={stamp.code} data-tone={stamp.tone} className="hud-stamp hud-tag">
+      {children ?? stamp.code}
+    </span>
+  );
+}
+
+/**
+ * True once an active seat has been silent for SEAT_FLATLINE_AFTER_MS. One timer per row fires
+ * at the crossing instead of a ticking clock, and new activity re-arms it.
+ */
+export function useSeatFlatline(
+  lastTurnActivityAtMs: number | null | undefined,
+  active: boolean,
+): boolean {
+  const [flatlinedAt, setFlatlinedAt] = useState<number | null>(null);
+  const armed = active && typeof lastTurnActivityAtMs === "number" && lastTurnActivityAtMs > 0;
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- one-shot wall-clock timer marks the flatline crossing without a ticking clock
+  useEffect(() => {
+    if (!armed) return;
+    const delay = Math.max(0, lastTurnActivityAtMs + SEAT_FLATLINE_AFTER_MS - Date.now());
+    const timer = setTimeout(() => setFlatlinedAt(lastTurnActivityAtMs), delay);
+    return () => clearTimeout(timer);
+  }, [armed, lastTurnActivityAtMs]);
+  return armed && flatlinedAt === lastTurnActivityAtMs;
+}
+
+const EMPTY_TAPE: NeuralTape = [];
+
+function selectSeatTape(
+  tapes: Readonly<Record<string, NeuralTape>>,
+  agent: FleetAgentEntry,
+): NeuralTape {
+  return (
+    tapes[agent.key] ??
+    (agent.childThreadId !== null ? tapes[agent.childThreadId] : undefined) ??
+    tapes[agent.subagentId] ??
+    EMPTY_TAPE
+  );
+}
+
+type LaserTone = "default" | "done" | "warn" | "fail";
+
+function resolveLaserTone(
+  agent: FleetAgentEntry,
+  status: AgentStatusDescription | undefined,
+  flatlined: boolean,
+): LaserTone {
+  if (status === undefined) return agent.isActive ? "default" : "done";
+  if (status.kind === "failed" || flatlined) return "fail";
+  if (status.needsOperatorAttention || status.kind === "paused") return "warn";
+  if (status.kind === "done") return "done";
+  return "default";
+}
 
 /** Terminal and paused agents freeze their timer at the last update when no completion is known. */
 export function resolveAgentCompletedAtMs(
@@ -45,6 +150,9 @@ export function AgentRow({
   agent,
   isInspected,
   rowAttributes,
+  status,
+  flatlined = false,
+  laserStart,
   children,
   footer,
 }: {
@@ -52,6 +160,11 @@ export function AgentRow({
   readonly agent: FleetAgentEntry;
   readonly isInspected: boolean;
   readonly rowAttributes: Readonly<Record<`data-${string}`, string>>;
+  /** Tints the bottom laser; rows without it fall back to the agent's active flag. */
+  readonly status?: AgentStatusDescription | undefined;
+  readonly flatlined?: boolean | undefined;
+  /** CSS offset where an active seat's elapsed laser starts, such as its wave-relative start. */
+  readonly laserStart?: string | undefined;
   /** Header rows rendered above the plan progress. */
   readonly children: ReactNode;
   /** Detail rows rendered below the plan progress. */
@@ -59,28 +172,77 @@ export function AgentRow({
 }) {
   const styles = VARIANT_STYLES[variant];
   const providerMeta = resolveProviderIdentityMeta(agent.providerDriver, agent.providerInstanceId);
+  const tape = useCockpitStore((state) => selectSeatTape(state.neuralTapeBySeatKey, agent));
+  const diffStat =
+    agent.workspace?.status === "ready" ? parseWorkspaceDiffStat(agent.workspace.diffStat) : null;
+  const plan = agent.planProgress;
+  const active = status?.isActive ?? agent.isActive;
+  const laser =
+    plan && plan.total > 0
+      ? {
+          mode: "plan",
+          start: "0%",
+          size: `${Math.min(100, Math.max(0, (plan.completed / plan.total) * 100))}%`,
+        }
+      : active
+        ? {
+            mode: "elapsed",
+            start: laserStart ?? "0%",
+            size: `calc(100% - ${laserStart ?? "0%"})`,
+          }
+        : null;
   return (
     <div
       {...rowAttributes}
-      className={`${styles.frame} flex items-stretch gap-2 rounded-[var(--radius-card)] px-2 py-1.5 ${
+      className={`${styles.frame} hud-agent-row flex items-stretch gap-2 rounded-[var(--radius-card)] px-2 py-1.5 ${
         isInspected ? "bg-[var(--surface-active)]" : "hover:bg-[var(--surface-hover)]"
       }`}
     >
-      {variant === "fleet" ? (
-        <span
-          aria-hidden="true"
-          data-provider-bar={providerMeta.key}
-          className="my-1 w-[2px] shrink-0 rounded-full opacity-50"
-          style={{ backgroundColor: providerMeta.colorVar }}
-        />
-      ) : null}
+      <span
+        aria-hidden="true"
+        data-provider-bar={providerMeta.key}
+        className="hud-provider-rail"
+        style={{ "--hud-rail-c": providerMeta.colorVar } as CSSProperties}
+      />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         {children}
-        {agent.planProgress ? (
-          <AgentPlanProgress planProgress={agent.planProgress} barWidthClass={styles.planBar} />
+        {tape.length > 0 || diffStat !== null ? (
+          <div className="hud-agent-telemetry pl-8" data-agent-telemetry="">
+            {tape.length > 0 ? (
+              <NeuralTapeSpark
+                samples={tape}
+                stalled={flatlined}
+                ariaLabel={`${agent.title} activity`}
+              />
+            ) : null}
+            {diffStat !== null && agent.workspace?.status === "ready" ? (
+              <DiffTapeBar
+                stat={diffStat}
+                commitCount={agent.workspace.commitCount}
+                dirtyFileCount={agent.workspace.dirtyFileCount}
+              />
+            ) : null}
+          </div>
         ) : null}
+        {plan ? <AgentPlanProgress planProgress={plan} /> : null}
         {footer}
       </div>
+      {laser === null ? null : (
+        <span
+          aria-hidden="true"
+          data-agent-laser={laser.mode}
+          data-laser={laser.mode}
+          data-tone={resolveLaserTone(agent, status, flatlined)}
+          className="hud-laser-track hud-agent-laser"
+        >
+          <span
+            className="hud-laser-seg"
+            style={
+              { "--hud-seg-start": laser.start, "--hud-seg-size": laser.size } as CSSProperties
+            }
+          />
+        </span>
+      )}
     </div>
   );
 }
@@ -129,29 +291,15 @@ function keyPlanSteps<T extends { readonly text: string }>(
 
 function AgentPlanProgress({
   planProgress,
-  barWidthClass,
 }: {
   readonly planProgress: NonNullable<FleetAgentEntry["planProgress"]>;
-  readonly barWidthClass: string;
 }) {
   const [stepsExpanded, setStepsExpanded] = useState(false);
   const planSteps = planProgress.steps ?? [];
-  const planPercent =
-    planProgress.total > 0
-      ? Math.min(100, Math.max(0, Math.round((planProgress.completed / planProgress.total) * 100)))
-      : 0;
 
   return (
     <div className="space-y-1 pl-1">
       <div className="flex min-w-0 items-center gap-2 text-2xs">
-        <div
-          className={`h-[2px] ${barWidthClass} shrink-0 overflow-hidden rounded-full bg-[var(--surface-active)]`}
-        >
-          <div
-            className="h-full rounded-full bg-[var(--status-working)]"
-            style={{ width: `${planPercent}%` }}
-          />
-        </div>
         {planSteps.length > 0 ? (
           <button
             type="button"

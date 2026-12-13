@@ -1,8 +1,16 @@
 import type {
   WireOrchestrationProjectShell,
+  WireOrchestrationV2ApprovalRequestTurnItem,
   WireOrchestrationV2SubagentSummary,
+  WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
+  WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
+  WireProviderApprovalDecision,
+  WireSubagentTelemetryEntry,
+  WireSubagentWorkingSetEntry,
+  WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { resolveRosters } from "@hobotnica/shared/rosterMatch";
 import {
   AlertTriangle,
   Activity,
@@ -14,12 +22,14 @@ import {
   Command,
   Cpu,
   ExternalLink,
+  FileCode2,
   FolderPlus,
   GitFork,
   Keyboard,
   LayoutPanelLeft,
   ListTodo,
   Network,
+  OctagonX,
   PanelRight,
   Plus,
   Radio,
@@ -28,6 +38,8 @@ import {
   Server,
   Settings,
   SplitSquareHorizontal,
+  Users,
+  Waves,
 } from "lucide-react";
 import {
   useEffect,
@@ -39,13 +51,36 @@ import {
   type ReactNode,
 } from "react";
 
-import { newClientId, resolvePreferredEditor } from "../state/cockpitHelpers.ts";
+import "../styles/cyber-hud.css";
+import "../styles/hud-palette.css";
+import { deriveAttentionInbox, type AttentionInboxRow } from "../state/attentionInbox.ts";
+import {
+  formatCompactTokens,
+  newClientId,
+  resolvePreferredEditor,
+} from "../state/cockpitHelpers.ts";
 import { useThreadSearch } from "./useThreadSearch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { resolveCompareCandidateKeys, selectFleetAgentsForThread } from "../state/fleetReducer.ts";
+import {
+  groupFleetAgentsByWave,
+  resolveCompareCandidateKeys,
+  selectFleetAgentsForThread,
+  type FleetWaveGroup,
+} from "../state/fleetReducer.ts";
+import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
+import { pickDefaultModelSelection } from "../state/modelSelection.ts";
+import { computeSeatFlatlineMs, type NeuralTape } from "../state/neuralTape.ts";
+import { resolveEffectiveDefaultRuntimeMode } from "../state/providerOptions.ts";
 import { isListedOrchestratorThread, isThreadSettled } from "../state/shellReducer.ts";
-import { selectVisibleStickyTodoPlan } from "../state/threadSync.ts";
+import { NEW_THREAD_DRAFT_KEY } from "../state/store/pendingLaunch.ts";
+import type { InspectedChildTarget } from "../state/store/types.ts";
+import { rosterSeatCount } from "../state/teamRosters.ts";
+import {
+  selectContextWindowUsage,
+  selectVisibleStickyTodoPlan,
+  type ThreadContextWindowUsage,
+} from "../state/threadSync.ts";
 import {
   RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
   SIDEBAR_OVERLAY_BREAKPOINT_PX,
@@ -53,17 +88,54 @@ import {
   readViewportWidth,
   resolveEffectiveFleetOpen,
 } from "../state/workspaceLayout.ts";
+import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
+import { ProviderIcon } from "./ProviderIcons.tsx";
+import { HudLedMeter, NeuralTapeSpark, resolveQuotaTone } from "./synaptic/SynapticMeters.tsx";
 
 const SEARCH_DEBOUNCE_MS = 150;
 const EMPTY_QUERY_PRIMARY_ACTION_COUNT = 6;
+const EMPTY_QUERY_SEAT_LIMIT = 4;
+const FUZZY_SEAT_LIMIT = 6;
+const SEAT_RESULT_LIMIT = 40;
+const FILE_RESULT_LIMIT = 60;
+const RECENT_SEAT_WINDOW_MS = 30 * 60_000;
+const SEAT_FLATLINE_MS = 90_000;
 const EMPTY_SUBAGENTS: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 const EMPTY_PINNED_KEYS: ReadonlyArray<string> = [];
+const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
+const EMPTY_TAPE: NeuralTape = [];
 const ICON_CLASS = "h-3.5 w-3.5 text-[var(--ink-secondary)]";
+const ROW_BASE_CLASS =
+  "flex w-full cursor-pointer flex-col gap-0.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left transition-colors";
+const ROW_ACTIVE_CLASS = "bg-[var(--surface-active)] text-[var(--ink-primary)]";
+const ROW_IDLE_CLASS =
+  "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]";
+const TERMINAL_SEAT_PHASES = new Set<WireSubagentTelemetryEntry["phase"]>([
+  "completed",
+  "failed",
+  "interrupted",
+]);
+// Only plain command and file requests may be answered from the palette; everything else goes to Triage.
+const INLINE_APPROVAL_KINDS: ReadonlySet<string> = new Set(["command", "file-change", "file-read"]);
+const DEFAULT_APPROVAL_DECISIONS: ReadonlyArray<WireProviderApprovalDecision> = [
+  "accept",
+  "acceptForSession",
+  "decline",
+];
 
 export interface CommandPaletteProps {
   readonly onStartDraft: (projectId?: string | null) => void;
   readonly onOpenModelPicker?: (() => void) | undefined;
+}
+
+type PaletteMode = "default" | "seats" | "approvals" | "context" | "verbs" | "waves" | "files";
+type StampTone = "working" | "warn" | "critical" | "success" | "muted" | "brand" | "cyan";
+
+interface ParsedPaletteQuery {
+  readonly mode: PaletteMode;
+  readonly term: string;
+  readonly rosterOnly: boolean;
 }
 
 interface QuickActionEntry {
@@ -90,12 +162,389 @@ interface ThreadResultEntry {
   readonly snippet: string | null;
 }
 
-type PaletteEntry = QuickActionEntry | ThreadResultEntry;
+interface SeatStamp {
+  readonly label: string;
+  readonly tone: StampTone;
+}
+
+type InspectableSeat = WireSubagentTelemetryEntry & {
+  readonly origin: InspectedChildTarget["origin"];
+};
+
+interface SeatResultEntry {
+  readonly kind: "seat";
+  readonly id: string;
+  readonly seat: InspectableSeat;
+  readonly title: string;
+  readonly threadTitle: string;
+  readonly stamp: SeatStamp;
+  readonly tokens: number | null;
+  readonly flatline: boolean;
+  readonly run: () => void;
+  readonly altRun?: () => void;
+}
+
+interface InlineApproval {
+  readonly threadId: string;
+  readonly requestId: string;
+}
+
+interface ApprovalResultEntry {
+  readonly kind: "approval";
+  readonly id: string;
+  readonly row: AttentionInboxRow;
+  readonly label: string;
+  readonly kindLabel: string;
+  readonly threadTitle: string;
+  readonly projectTitle: string | null;
+  readonly inline: InlineApproval | null;
+  readonly critical: boolean;
+  readonly run: () => void;
+}
+
+interface ContextResultEntry {
+  readonly kind: "context";
+  readonly id: string;
+  readonly rank: number;
+  readonly title: string;
+  readonly isSeat: boolean;
+  readonly usedTokens: number;
+  readonly maxTokens: number;
+  readonly percent: number;
+  readonly cachedPercent: number | null;
+  readonly thresholdPercent: number | null;
+  readonly run: () => void;
+}
+
+interface RosterResultEntry {
+  readonly kind: "roster";
+  readonly id: string;
+  readonly roster: WireTeamRoster;
+  readonly source: "saved" | "repo";
+  readonly recent: boolean;
+  readonly prompt: string | null;
+  readonly run: () => void;
+}
+
+interface FileResultEntry {
+  readonly kind: "file";
+  readonly id: string;
+  readonly path: string;
+  readonly op: WireSubagentWorkingSetEntry["op"];
+  readonly seatTitles: ReadonlyArray<string>;
+  readonly collision: boolean;
+  readonly run: () => void;
+}
+
+interface WaveResultEntry {
+  readonly kind: "wave";
+  readonly id: string;
+  readonly label: string;
+  readonly threadTitle: string;
+  readonly activeCount: number;
+  readonly totalCount: number;
+  readonly needsYouCount: number;
+  readonly run: () => void;
+}
+
+type OperatorEntry =
+  | SeatResultEntry
+  | ApprovalResultEntry
+  | ContextResultEntry
+  | RosterResultEntry
+  | FileResultEntry
+  | WaveResultEntry;
+
+type PaletteEntry = QuickActionEntry | ThreadResultEntry | OperatorEntry;
 
 interface PaletteSection {
   readonly label: string;
   readonly entries: ReadonlyArray<PaletteEntry>;
   readonly offset: number;
+}
+
+const MODE_STAMPS: Readonly<Record<PaletteMode, SeatStamp>> = {
+  default: { label: "READY", tone: "cyan" },
+  seats: { label: "@SEAT", tone: "working" },
+  approvals: { label: "!AP", tone: "warn" },
+  context: { label: "CTX", tone: "brand" },
+  verbs: { label: ">VERB", tone: "brand" },
+  waves: { label: "#WAVE", tone: "cyan" },
+  files: { label: "/FILE", tone: "cyan" },
+};
+
+const VERB_HINTS: ReadonlyArray<{
+  readonly mode: PaletteMode;
+  readonly sigil: string;
+  readonly verb: string;
+  readonly insert: string;
+}> = [
+  { mode: "seats", sigil: "@", verb: "seat", insert: "@" },
+  { mode: "approvals", sigil: "!", verb: "ap", insert: "!ap " },
+  { mode: "waves", sigil: "#", verb: "wave", insert: "#" },
+  { mode: "files", sigil: "/", verb: "file", insert: "/" },
+  { mode: "verbs", sigil: ">", verb: "roster", insert: ">roster " },
+  { mode: "context", sigil: "", verb: "ctx", insert: "ctx " },
+];
+
+const EMPTY_MODE_COPY: Readonly<Record<PaletteMode, string>> = {
+  default: "No matching commands or threads.",
+  seats: "No live seats match.",
+  approvals: "No pending approvals.",
+  context: "No live thread reports context usage yet.",
+  verbs: "No rosters or wave actions match.",
+  waves: "No waves match.",
+  files: "No working-set files match.",
+};
+
+/** Splits a leading verb sigil (`@`, `!ap`, `#wave`, `/`, `>roster`, `ctx`) from its search term. */
+function parsePaletteQuery(raw: string): ParsedPaletteQuery {
+  const trimmed = raw.trim();
+  const stripWord = (rest: string, word: string) =>
+    new RegExp(`^${word}(?![\\p{L}\\p{N}_])`, "iu").test(rest) ? rest.slice(word.length) : rest;
+  const head = trimmed.charAt(0);
+  const rest = trimmed.slice(1);
+  if (head === "@") return { mode: "seats", term: rest.trim(), rosterOnly: false };
+  if (head === "!")
+    return { mode: "approvals", term: stripWord(rest, "ap").trim(), rosterOnly: false };
+  if (head === "#")
+    return { mode: "waves", term: stripWord(rest, "wave").trim(), rosterOnly: false };
+  if (head === "/") return { mode: "files", term: rest.trim(), rosterOnly: false };
+  if (head === ">") {
+    const verbs = rest.trimStart();
+    const rosterTerm = stripWord(verbs, "roster");
+    return { mode: "verbs", term: rosterTerm.trim(), rosterOnly: rosterTerm !== verbs };
+  }
+  if (/^ctx(?:\s|$)/iu.test(trimmed)) {
+    return { mode: "context", term: trimmed.slice(3).trim(), rosterOnly: false };
+  }
+  return { mode: "default", term: trimmed, rosterOnly: false };
+}
+
+function matchesTerm(term: string, fields: ReadonlyArray<string | null | undefined>): boolean {
+  const tokens = term
+    .toLowerCase()
+    .split(/\s+/u)
+    .filter((token) => token.length > 0);
+  if (tokens.length === 0) return true;
+  const haystack = fields
+    .filter((field): field is string => typeof field === "string" && field.length > 0)
+    .join(" ")
+    .toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
+
+function isInspectableSeat(entry: WireSubagentTelemetryEntry): entry is InspectableSeat {
+  return entry.origin !== "root";
+}
+
+function isSeatLive(seat: WireSubagentTelemetryEntry): boolean {
+  return seat.completedAtMs === null && !TERMINAL_SEAT_PHASES.has(seat.phase);
+}
+
+function isSeatFlatlined(seat: WireSubagentTelemetryEntry, nowMs: number): boolean {
+  if (!isSeatLive(seat) || seat.workState === "paused") return false;
+  const quietMs = computeSeatFlatlineMs(seat.lastTurnActivityAtMs, nowMs);
+  return quietMs !== null && quietMs >= SEAT_FLATLINE_MS;
+}
+
+function describeSeatStamp(seat: WireSubagentTelemetryEntry, flatline: boolean): SeatStamp {
+  if (seat.workState === "paused") return { label: "PAUSED", tone: "warn" };
+  if (seat.phase === "failed") return { label: "FAILED", tone: "critical" };
+  if (seat.phase === "interrupted") return { label: "STOPPED", tone: "muted" };
+  if (seat.phase === "completed" || seat.completedAtMs !== null) {
+    return { label: "DONE", tone: "success" };
+  }
+  if (seat.phase === "awaiting_approval" || seat.pendingActions.length > 0) {
+    return { label: "GATE", tone: "warn" };
+  }
+  if (flatline) return { label: "FLATLINE", tone: "critical" };
+  if (seat.phase === "tool_running") {
+    return {
+      label: seat.activeToolName ? `TOOL_RUN · ${seat.activeToolName}` : "TOOL_RUN",
+      tone: "working",
+    };
+  }
+  if (seat.phase === "thinking") return { label: "THINKING", tone: "working" };
+  return { label: "STARTING", tone: "cyan" };
+}
+
+function seatTitle(seat: WireSubagentTelemetryEntry): string {
+  return seat.title?.trim() || seat.role?.trim() || seat.rosterName?.trim() || seat.subagentId;
+}
+
+function seatTokenCount(seat: WireSubagentTelemetryEntry): number | null {
+  const usage = seat.tokenUsage;
+  if (usage === null) return null;
+  if (usage.totalTokens !== undefined) return usage.totalTokens;
+  const summed = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+  return summed > 0 ? summed : null;
+}
+
+function normalizeWorkingPath(path: string): string {
+  return path
+    .trim()
+    .replace(/\\/gu, "/")
+    .replace(/\/+/gu, "/")
+    .replace(/^(?:\.\/)+/u, "")
+    .replace(/\/+$/u, "");
+}
+
+function splitPath(path: string): { readonly dir: string; readonly base: string } {
+  const index = path.lastIndexOf("/");
+  return index === -1
+    ? { dir: "", base: path }
+    : { dir: path.slice(0, index + 1), base: path.slice(index + 1) };
+}
+
+function findApprovalItem(
+  projection: WireOrchestrationV2ThreadProjection,
+  requestId: string,
+): WireOrchestrationV2ApprovalRequestTurnItem | null {
+  for (const item of projection.turnItems) {
+    if (item.type === "approval_request" && item.requestId === requestId) return item;
+  }
+  for (const projected of projection.visibleTurnItems) {
+    const item = projected.item;
+    if (item.type === "approval_request" && item.requestId === requestId) return item;
+  }
+  return null;
+}
+
+/**
+ * Inline approval is offered only when the loaded projection proves a live, pending command or
+ * file request whose options carry no warning, no full-access override, and no push hooks.
+ */
+function resolveInlineApproval(
+  row: AttentionInboxRow,
+  projections: ReadonlyArray<WireOrchestrationV2ThreadProjection | null>,
+): InlineApproval | null {
+  const action = row.action;
+  if (action === null || action.kind !== "approval") return null;
+  const projection = projections.find((candidate) => candidate?.thread.id === row.thread.id);
+  if (!projection) return null;
+  const request = projection.runtimeRequests.find((candidate) => candidate.id === action.id);
+  if (
+    request === undefined ||
+    request.status !== "pending" ||
+    !INLINE_APPROVAL_KINDS.has(request.kind) ||
+    request.responseCapability.type !== "live"
+  ) {
+    return null;
+  }
+  const item = findApprovalItem(projection, action.id);
+  if (
+    item === null ||
+    !INLINE_APPROVAL_KINDS.has(item.requestKind) ||
+    item.fullAccessOverride ||
+    item.pushHooks
+  ) {
+    return null;
+  }
+  const options = item.options ?? DEFAULT_APPROVAL_DECISIONS.map((decision) => ({ decision }));
+  const warned = options.some(
+    (option) =>
+      "warning" in option && typeof option.warning === "string" && option.warning.trim() !== "",
+  );
+  if (warned) return null;
+  const decisions = new Set(options.map((option) => option.decision));
+  if (!decisions.has("accept") || !decisions.has("decline")) return null;
+  return { threadId: row.thread.id, requestId: action.id };
+}
+
+function inspectSeatAndClose(seat: InspectableSeat, close: () => void): void {
+  const store = useCockpitStore.getState();
+  store.selectThread(seat.owningThreadId);
+  store.setFleetRailOpen(seat.owningThreadId, true);
+  store.inspectSubagent({
+    key: seat.key,
+    owningThreadId: seat.owningThreadId,
+    subagentId: seat.subagentId,
+    childThreadId: seat.childThreadId,
+    origin: seat.origin,
+  });
+  close();
+}
+
+function appendDraftText(current: string, text: string): string {
+  return current.trim().length === 0 ? text : `${current.trimEnd()}\n\n${text}`;
+}
+
+async function resolveLaunchWorkspaceStrategy(
+  root: string,
+  useWorktree: boolean,
+  startFromOrigin: boolean,
+): Promise<WireOrchestrationV2ThreadLaunchWorkspaceStrategy> {
+  if (!useWorktree) return { type: "root" };
+  let baseRef = "";
+  try {
+    const { refs } = await useCockpitStore
+      .getState()
+      .listVcsRefs(root, { includeMatchingRemoteRefs: true, limit: 60 });
+    baseRef =
+      refs.find((ref) => ref.isDefault && ref.isRemote === startFromOrigin)?.name ??
+      refs.find((ref) => ref.isDefault)?.name ??
+      refs[0]?.name ??
+      "";
+  } catch {
+    baseRef = "";
+  }
+  return { type: "worktree", baseRef: baseRef || "main", startFromOrigin };
+}
+
+/** Launches a roster mission like the Constellation launcher; falls back to a prefilled draft. */
+async function dispatchRosterMission(
+  projectId: string | null,
+  message: string,
+  onStartDraft: (projectId?: string | null) => void,
+): Promise<void> {
+  const store = useCockpitStore.getState();
+  const continueInDraft = () => {
+    store.updateThreadDraft(NEW_THREAD_DRAFT_KEY, (current) => ({
+      ...current,
+      text: appendDraftText(current.text, message),
+    }));
+    onStartDraft(projectId);
+  };
+  const project = projectId === null ? null : (store.shell.projectsById[projectId] ?? null);
+  const settings = store.settings;
+  if (project === null || settings === null) return continueInDraft();
+  const overrides = settings.projectSettingsOverrides?.[project.id];
+  const modelSelection = pickDefaultModelSelection(
+    store.providers,
+    settings,
+    overrides?.defaultModelSelection ?? project.defaultModelSelection,
+  );
+  if (modelSelection === null) return continueInDraft();
+  const useWorktree =
+    (overrides?.defaultThreadEnvMode ??
+      project.defaultThreadEnvMode ??
+      settings.defaultThreadEnvMode) === "worktree";
+  const startFromOrigin =
+    overrides?.newWorktreesStartFromOrigin ?? settings.newWorktreesStartFromOrigin ?? true;
+  const workspaceStrategy = await resolveLaunchWorkspaceStrategy(
+    project.workspaceRoot,
+    useWorktree,
+    startFromOrigin,
+  );
+  const firstLine = message.split("\n")[0]?.trim() ?? "";
+  await store.launchThread({
+    creationSource: "web",
+    projectId: project.id,
+    title: firstLine.slice(0, 72) || "New mission",
+    generateTitle: true,
+    modelSelection,
+    selectionSource: "default",
+    runtimeMode: resolveEffectiveDefaultRuntimeMode({
+      projectDefaultRuntimeMode: overrides?.defaultRuntimeMode,
+      settingsDefaultRuntimeMode: settings.defaultRuntimeMode,
+    }),
+    ...(overrides?.defaultInteractionMode === undefined
+      ? {}
+      : { interactionMode: overrides.defaultInteractionMode }),
+    workspaceStrategy,
+    initialMessage: { text: message, attachments: [] },
+  });
 }
 
 function isEntryDisabled(entry: PaletteEntry): boolean {
@@ -105,6 +554,12 @@ function isEntryDisabled(entry: PaletteEntry): boolean {
 function findFirstEnabledIndex(entries: ReadonlyArray<PaletteEntry>): number {
   const index = entries.findIndex((entry) => !isEntryDisabled(entry));
   return index === -1 ? 0 : index;
+}
+
+function hasAltRun(entry: PaletteEntry | undefined): entry is SeatResultEntry & {
+  readonly altRun: () => void;
+} {
+  return entry?.kind === "seat" && entry.altRun !== undefined;
 }
 
 export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPaletteProps) {
@@ -144,20 +599,41 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const openInEditor = useCockpitStore((state) => state.openInEditor);
+  const neuralTapeBySeatKey = useCockpitStore((state) => state.neuralTapeBySeatKey);
+  const inspectedTarget = useCockpitStore((state) => state.inspectedChild.target);
+  const inspectedProjection = useCockpitStore(
+    (state) => state.inspectedChild.activeThread.projection,
+  );
+  const localRosters = useCockpitStore((state) => state.settings?.teamRosters ?? EMPTY_ROSTERS);
+  const rosterProjectId = useCockpitStore(
+    (state) =>
+      state.selectedProjectFilterId ??
+      (state.activeThreadId
+        ? (state.shell.threadsById[state.activeThreadId]?.projectId ?? null)
+        : null),
+  );
+  const repoRosters = useCockpitStore((state) =>
+    rosterProjectId === null
+      ? EMPTY_ROSTERS
+      : (state.shell.projectsById[rosterProjectId]?.repoTeamRosters ?? EMPTY_ROSTERS),
+  );
 
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [nowMs] = useState(() => Date.now());
+  const [respondingKeys, setRespondingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const parsed = useMemo(() => parsePaletteQuery(query), [query]);
+  const mode = parsed.mode;
   const {
     data: activeRemoteData,
     loading: searching,
     error: activeRemoteError,
     continueSearch,
-  } = useThreadSearch(query.trim(), SEARCH_DEBOUNCE_MS);
+  } = useThreadSearch(mode === "default" ? query.trim() : "", SEARCH_DEBOUNCE_MS);
 
   const listboxId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useRestoreFocus(true, inputRef);
 
@@ -748,30 +1224,503 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     return [...byThreadId.values()];
   }, [activeRemoteData, shell.projectsById, shell.threadsById, trimmedQuery]);
 
-  const sections = useMemo<ReadonlyArray<PaletteSection>>(() => {
-    const groups: ReadonlyArray<Omit<PaletteSection, "offset">> = isEmptyQuery
-      ? [
-          {
-            label: "Quick Actions",
-            entries: quickActions.slice(0, EMPTY_QUERY_PRIMARY_ACTION_COUNT),
-          },
-          { label: activeThread ? "This Thread" : "Draft", entries: threadActions },
-          { label: "Recent Threads", entries: threadResults },
-          { label: "More Actions", entries: quickActions.slice(EMPTY_QUERY_PRIMARY_ACTION_COUNT) },
-        ]
-      : [
-          { label: "Actions", entries: filteredActions },
-          { label: "Threads", entries: threadResults },
-        ];
-    let offset = 0;
-    return groups
-      .filter((group) => group.entries.length > 0)
-      .map((group) => {
-        const section = { ...group, offset };
-        offset += group.entries.length;
-        return section;
+  const indexedSeats = useMemo<ReadonlyArray<InspectableSeat>>(() => {
+    if (mode !== "default" && mode !== "seats" && mode !== "files") return [];
+    return Object.values(subagentTelemetryByKey)
+      .filter(isInspectableSeat)
+      .filter((seat) => isSeatLive(seat) || nowMs - seat.updatedAtMs <= RECENT_SEAT_WINDOW_MS)
+      .toSorted(
+        (left, right) =>
+          Number(isSeatLive(right)) - Number(isSeatLive(left)) ||
+          right.updatedAtMs - left.updatedAtMs,
+      );
+  }, [mode, nowMs, subagentTelemetryByKey]);
+
+  const seatEntries = useMemo<ReadonlyArray<SeatResultEntry>>(() => {
+    if (mode !== "default" && mode !== "seats") return [];
+    const close = () => setCommandPaletteOpen(false);
+    const term = mode === "seats" ? parsed.term : trimmedQuery;
+    // The empty palette only surfaces seats that are still working.
+    const candidates =
+      mode === "default" && term.length === 0 ? indexedSeats.filter(isSeatLive) : indexedSeats;
+    const limit =
+      mode === "seats"
+        ? SEAT_RESULT_LIMIT
+        : term.length === 0
+          ? EMPTY_QUERY_SEAT_LIMIT
+          : FUZZY_SEAT_LIMIT;
+    const entries: Array<SeatResultEntry> = [];
+    for (const seat of candidates) {
+      if (entries.length >= limit) break;
+      const threadTitle = shell.threadsById[seat.owningThreadId]?.title || "Untitled thread";
+      const title = seatTitle(seat);
+      const fields = [
+        title,
+        seat.role,
+        seat.rosterName,
+        seat.model,
+        seat.providerDriver,
+        seat.providerInstanceId,
+        seat.currentActivityLabel,
+        seat.activeToolName,
+        threadTitle,
+      ];
+      if (!matchesTerm(term, fields)) continue;
+      const flatline = isSeatFlatlined(seat, nowMs);
+      const workspacePath =
+        seat.cwd ??
+        (seat.childThreadId === null
+          ? null
+          : (shell.threadsById[seat.childThreadId]?.worktreePath ?? null));
+      entries.push({
+        kind: "seat",
+        id: `seat:${seat.key}`,
+        seat,
+        title,
+        threadTitle,
+        stamp: describeSeatStamp(seat, flatline),
+        tokens: seatTokenCount(seat),
+        flatline,
+        run: () => inspectSeatAndClose(seat, close),
+        ...(workspacePath === null
+          ? {}
+          : {
+              altRun: () => {
+                close();
+                const editor = resolvePreferredEditor(availableEditors);
+                void openInEditor({ editor, cwd: workspacePath }).catch(() => undefined);
+              },
+            }),
       });
-  }, [activeThread, filteredActions, isEmptyQuery, quickActions, threadActions, threadResults]);
+    }
+    return entries;
+  }, [
+    availableEditors,
+    indexedSeats,
+    mode,
+    nowMs,
+    openInEditor,
+    parsed.term,
+    setCommandPaletteOpen,
+    shell.threadsById,
+    trimmedQuery,
+  ]);
+
+  const approvalEntries = useMemo<ReadonlyArray<ApprovalResultEntry>>(() => {
+    if (mode !== "approvals") return [];
+    const projections = [activeProjection, inspectedProjection];
+    const entries: Array<ApprovalResultEntry> = [];
+    for (const row of deriveAttentionInbox(shell)) {
+      const destination = shell.threadsById[row.destination] ?? row.thread;
+      const project = shell.projectsById[row.thread.projectId] ?? null;
+      const kindLabel = row.action === null ? "MORE" : row.action.kind.toUpperCase();
+      const threadTitle = destination.title || "Untitled thread";
+      if (!matchesTerm(parsed.term, [row.label, kindLabel, threadTitle, project?.title])) continue;
+      const inline = resolveInlineApproval(row, projections);
+      const action = row.action;
+      const toTriage =
+        action !== null &&
+        (action.kind === "secret" ||
+          action.kind === "question" ||
+          (action.kind === "approval" && inline === null));
+      entries.push({
+        kind: "approval",
+        id: `approval:${row.key}`,
+        row,
+        label: row.label,
+        kindLabel,
+        threadTitle,
+        projectTitle: project?.title ?? null,
+        inline,
+        critical: action?.kind === "secret",
+        run: () => {
+          setCommandPaletteOpen(false);
+          const store = useCockpitStore.getState();
+          if (toTriage) {
+            store.setActiveLens("triage");
+          } else {
+            store.jumpToAttention(row.destination, row.focus);
+          }
+        },
+      });
+    }
+    return entries;
+  }, [activeProjection, inspectedProjection, mode, parsed.term, setCommandPaletteOpen, shell]);
+
+  const contextEntries = useMemo<ReadonlyArray<ContextResultEntry>>(() => {
+    if (mode !== "context") return [];
+    const candidates: Array<{
+      readonly projection: WireOrchestrationV2ThreadProjection;
+      readonly target: InspectedChildTarget | null;
+    }> = [];
+    if (activeProjection !== null) candidates.push({ projection: activeProjection, target: null });
+    if (inspectedProjection !== null && inspectedTarget !== null) {
+      candidates.push({ projection: inspectedProjection, target: inspectedTarget });
+    }
+    const seen = new Set<string>();
+    const rows: Array<Omit<ContextResultEntry, "rank">> = [];
+    for (const { projection, target } of candidates) {
+      const threadId = projection.thread.id;
+      if (seen.has(threadId)) continue;
+      seen.add(threadId);
+      const usage: ThreadContextWindowUsage | null = selectContextWindowUsage(projection);
+      if (usage === null || usage.percent === null || usage.maxTokens === null) continue;
+      if (usage.maxTokens <= 0) continue;
+      const title = projection.thread.title || "Untitled thread";
+      if (!matchesTerm(parsed.term, [title])) continue;
+      const maxTokens = usage.maxTokens;
+      rows.push({
+        kind: "context",
+        id: `context:${threadId}`,
+        title,
+        isSeat: target !== null,
+        usedTokens: usage.usedTokens,
+        maxTokens,
+        percent: usage.percent,
+        cachedPercent:
+          usage.cachedInputTokens === undefined
+            ? null
+            : (usage.cachedInputTokens / maxTokens) * 100,
+        thresholdPercent:
+          usage.autoCompactThreshold === undefined
+            ? null
+            : (usage.autoCompactThreshold / maxTokens) * 100,
+        run: () => {
+          setCommandPaletteOpen(false);
+          const store = useCockpitStore.getState();
+          if (target === null) {
+            store.selectThread(threadId);
+            return;
+          }
+          if (store.activeThreadId !== target.owningThreadId) {
+            store.selectThread(target.owningThreadId);
+          }
+          store.inspectSubagent(target);
+        },
+      });
+    }
+    return rows
+      .toSorted((left, right) => right.percent - left.percent)
+      .map((row, index) => ({ ...row, rank: index + 1 }));
+  }, [
+    activeProjection,
+    inspectedProjection,
+    inspectedTarget,
+    mode,
+    parsed.term,
+    setCommandPaletteOpen,
+  ]);
+
+  const rosterEntries = useMemo<ReadonlyArray<RosterResultEntry>>(() => {
+    if (mode !== "verbs") return [];
+    const colon = parsed.term.indexOf(":");
+    const nameTerm = colon === -1 ? parsed.term : parsed.term.slice(0, colon);
+    const prompt = colon === -1 ? "" : parsed.term.slice(colon + 1).trim();
+    const lastUsedByName = new Map<string, number>();
+    for (const seat of Object.values(subagentTelemetryByKey)) {
+      const name = seat.rosterName?.trim().toLowerCase();
+      if (!name) continue;
+      lastUsedByName.set(name, Math.max(lastUsedByName.get(name) ?? 0, seat.startedAtMs));
+    }
+    const localIds = new Set(localRosters.map((roster) => roster.id));
+    const lastUsed = (roster: WireTeamRoster) =>
+      lastUsedByName.get(roster.name.trim().toLowerCase()) ?? 0;
+    return resolveRosters(localRosters, repoRosters)
+      .filter((roster) => roster.keywords.length > 0)
+      .filter((roster) => matchesTerm(nameTerm, [roster.id, roster.name, ...roster.keywords]))
+      .toSorted((left, right) => lastUsed(right) - lastUsed(left))
+      .map((roster) => {
+        const keyword = roster.keywords[0]!;
+        return {
+          kind: "roster" as const,
+          id: `roster:${roster.id}`,
+          roster,
+          source: localIds.has(roster.id) ? ("saved" as const) : ("repo" as const),
+          recent: lastUsed(roster) > 0,
+          prompt: prompt.length > 0 ? prompt : null,
+          run: () => {
+            setCommandPaletteOpen(false);
+            if (prompt.length > 0) {
+              void dispatchRosterMission(
+                rosterProjectId,
+                `${keyword}: ${prompt}`,
+                onStartDraft,
+              ).catch((error: unknown) =>
+                useCockpitStore
+                  .getState()
+                  .setLastError(
+                    `Could not dispatch ${roster.name}: ${error instanceof Error ? error.message : String(error)}`,
+                  ),
+              );
+              return;
+            }
+            useCockpitStore.getState().updateThreadDraft(NEW_THREAD_DRAFT_KEY, (current) => ({
+              ...current,
+              text: appendDraftText(current.text, `${keyword}: `),
+            }));
+            onStartDraft(rosterProjectId);
+          },
+        };
+      });
+  }, [
+    localRosters,
+    mode,
+    onStartDraft,
+    parsed.term,
+    repoRosters,
+    rosterProjectId,
+    setCommandPaletteOpen,
+    subagentTelemetryByKey,
+  ]);
+
+  const activeWaves = useMemo<ReadonlyArray<FleetWaveGroup>>(() => {
+    if (mode !== "verbs" || parsed.rosterOnly || activeThreadId === null) return [];
+    const agents = selectFleetAgentsForThread({
+      threadId: activeThreadId,
+      telemetryByKey: subagentTelemetryByKey,
+      summaries: threadSubagents,
+      projection: activeProjection,
+    });
+    return groupFleetAgentsByWave(agents, "all", shell.threadsById).toSorted(
+      (left, right) => right.startedAtMs - left.startedAtMs,
+    );
+  }, [
+    activeProjection,
+    activeThreadId,
+    mode,
+    parsed.rosterOnly,
+    shell.threadsById,
+    subagentTelemetryByKey,
+    threadSubagents,
+  ]);
+
+  const waveVerbEntries = useMemo<ReadonlyArray<QuickActionEntry>>(() => {
+    if (activeThreadId === null || activeWaves.length === 0) return [];
+    const threadId = activeThreadId;
+    const verbs: Array<QuickActionEntry> = [];
+    for (const wave of activeWaves) {
+      const label = deriveWaveDisplayLabel(wave);
+      const stoppable = wave.agents.filter((agent) => agent.isActive || agent.isPaused);
+      if (stoppable.length === 0) continue;
+      verbs.push({
+        kind: "action",
+        id: `wave-stop:${wave.waveId}`,
+        label: `Stop wave · ${label}`,
+        keywords: `stop wave halt cancel kill ${stoppable.length} active`,
+        icon: <OctagonX className="h-3.5 w-3.5 text-[var(--status-failed)]" />,
+        run: () => {
+          setCommandPaletteOpen(false);
+          const store = useCockpitStore.getState();
+          const ids = stoppable.map((agent) => agent.subagentId);
+          const durable = wave.agents.some((agent) => agent.seatIndex !== undefined);
+          void (
+            durable
+              ? store.stopSubagentWave(threadId, ids, wave.waveId)
+              : store.stopSubagentWave(threadId, ids)
+          )
+            .then((result) => {
+              if (result.failed.length > 0) {
+                store.setLastError(
+                  `Stopped ${result.stopped.length} of ${ids.length} seats in ${label}.`,
+                );
+              }
+            })
+            .catch((error: unknown) =>
+              store.setLastError(
+                `Could not stop ${label}: ${error instanceof Error ? error.message : String(error)}`,
+              ),
+            );
+        },
+      });
+    }
+    for (const wave of activeWaves.slice(0, 3)) {
+      const label = deriveWaveDisplayLabel(wave);
+      verbs.push({
+        kind: "action",
+        id: `wave-review:${wave.waveId}`,
+        label: `Draft review · ${label}`,
+        keywords: "draft review synthesize digest compare wave",
+        icon: <Waves className={ICON_CLASS} />,
+        run: () => {
+          setCommandPaletteOpen(false);
+          useCockpitStore.getState().updateThreadDraft(threadId, (current) => ({
+            ...current,
+            text: appendDraftText(
+              current.text,
+              `Review wave "${label}": compare the ${wave.totalCount} seat results, flag disagreements and risks, and propose one synthesis.`,
+            ),
+            updatedAtMs: Date.now(),
+          }));
+        },
+      });
+    }
+    return verbs.filter((verb) => matchesTerm(parsed.term, [verb.label, verb.keywords]));
+  }, [activeThreadId, activeWaves, parsed.term, setCommandPaletteOpen]);
+
+  const waveEntries = useMemo<ReadonlyArray<WaveResultEntry>>(() => {
+    if (mode !== "waves") return [];
+    const groups = new Map<
+      string,
+      { threadId: string; waveId: string; seats: Array<WireSubagentTelemetryEntry> }
+    >();
+    for (const seat of Object.values(subagentTelemetryByKey)) {
+      if (!isInspectableSeat(seat) || seat.waveId === null) continue;
+      const key = JSON.stringify([seat.owningThreadId, seat.waveId]);
+      const group = groups.get(key);
+      if (group === undefined) {
+        groups.set(key, { threadId: seat.owningThreadId, waveId: seat.waveId, seats: [seat] });
+      } else {
+        group.seats.push(seat);
+      }
+    }
+    const rows = [...groups.values()].map(({ threadId, waveId, seats }) => {
+      const threadTitle = shell.threadsById[threadId]?.title || "Untitled thread";
+      const rosterName = seats.find((seat) => seat.rosterName)?.rosterName ?? null;
+      return {
+        kind: "wave" as const,
+        id: `wave:${threadId}:${waveId}`,
+        label: rosterName ?? `Wave · ${seats.length} seats`,
+        threadTitle,
+        activeCount: seats.filter(isSeatLive).length,
+        totalCount: seats.length,
+        needsYouCount: seats.filter(
+          (seat) => seat.phase === "awaiting_approval" || seat.pendingActions.length > 0,
+        ).length,
+        latestMs: Math.max(...seats.map((seat) => seat.updatedAtMs)),
+        searchable: [rosterName, threadTitle, waveId, ...seats.map(seatTitle)],
+        run: () => {
+          setCommandPaletteOpen(false);
+          const store = useCockpitStore.getState();
+          store.selectThread(threadId);
+          store.setFleetRailOpen(threadId, true);
+          store.setSelectedWaveIdForThread(threadId, waveId);
+        },
+      };
+    });
+    return rows
+      .filter((row) => matchesTerm(parsed.term, row.searchable))
+      .toSorted(
+        (left, right) =>
+          Number(right.activeCount > 0) - Number(left.activeCount > 0) ||
+          right.latestMs - left.latestMs,
+      )
+      .map(({ latestMs: _latestMs, searchable: _searchable, ...row }) => row);
+  }, [mode, parsed.term, setCommandPaletteOpen, shell.threadsById, subagentTelemetryByKey]);
+
+  const fileEntries = useMemo<ReadonlyArray<FileResultEntry>>(() => {
+    if (mode !== "files") return [];
+    interface Touch {
+      readonly seat: InspectableSeat;
+      readonly op: WireSubagentWorkingSetEntry["op"];
+      readonly at: number;
+    }
+    const touchesByPath = new Map<string, Map<string, Touch>>();
+    for (const seat of indexedSeats) {
+      for (const item of seat.workingSet) {
+        const path = normalizeWorkingPath(item.path);
+        if (path.length === 0) continue;
+        const bySeat = touchesByPath.get(path) ?? new Map<string, Touch>();
+        const previous = bySeat.get(seat.key);
+        if (previous === undefined || item.at >= previous.at) {
+          bySeat.set(seat.key, { seat, op: item.op, at: item.at });
+        }
+        touchesByPath.set(path, bySeat);
+      }
+    }
+    const rows: Array<FileResultEntry & { readonly at: number }> = [];
+    for (const [path, bySeat] of touchesByPath) {
+      if (!matchesTerm(parsed.term, [path])) continue;
+      const touches = [...bySeat.values()].toSorted((left, right) => right.at - left.at);
+      const latest = touches[0]!;
+      // Two live seats writing the same path in one checkout (cwd, else mission) collide.
+      const writersByScope = new Map<string, number>();
+      for (const touch of touches) {
+        if (!isSeatLive(touch.seat) || (touch.op !== "edit" && touch.op !== "write")) continue;
+        const scope = touch.seat.cwd ?? touch.seat.owningThreadId;
+        writersByScope.set(scope, (writersByScope.get(scope) ?? 0) + 1);
+      }
+      const collision = [...writersByScope.values()].some((count) => count > 1);
+      const target = touches.find((touch) => isSeatLive(touch.seat)) ?? latest;
+      rows.push({
+        kind: "file",
+        id: `file:${path}`,
+        path,
+        op: latest.op,
+        seatTitles: touches.map((touch) => seatTitle(touch.seat)),
+        collision,
+        at: latest.at,
+        run: () => inspectSeatAndClose(target.seat, () => setCommandPaletteOpen(false)),
+      });
+    }
+    return rows
+      .toSorted(
+        (left, right) => Number(right.collision) - Number(left.collision) || right.at - left.at,
+      )
+      .slice(0, FILE_RESULT_LIMIT)
+      .map(({ at: _at, ...row }) => row);
+  }, [indexedSeats, mode, parsed.term, setCommandPaletteOpen]);
+
+  const sections = useMemo<ReadonlyArray<PaletteSection>>(() => {
+    const groupsByMode = (): ReadonlyArray<Omit<PaletteSection, "offset">> => {
+      switch (mode) {
+        case "seats":
+          return [{ label: "Live Seats", entries: seatEntries }];
+        case "approvals":
+          return [{ label: "Pending Approvals", entries: approvalEntries }];
+        case "context":
+          return [{ label: "Context Pressure", entries: contextEntries }];
+        case "verbs":
+          return [
+            { label: "Wave Actions", entries: waveVerbEntries },
+            { label: "Rosters", entries: rosterEntries },
+          ];
+        case "waves":
+          return [{ label: "Waves", entries: waveEntries }];
+        case "files":
+          return [{ label: "Working Set", entries: fileEntries }];
+        case "default":
+          return isEmptyQuery
+            ? [
+                {
+                  label: "Quick Actions",
+                  entries: quickActions.slice(0, EMPTY_QUERY_PRIMARY_ACTION_COUNT),
+                },
+                { label: activeThread ? "This Thread" : "Draft", entries: threadActions },
+                { label: "Live Seats", entries: seatEntries },
+                { label: "Recent Threads", entries: threadResults },
+                {
+                  label: "More Actions",
+                  entries: quickActions.slice(EMPTY_QUERY_PRIMARY_ACTION_COUNT),
+                },
+              ]
+            : [
+                { label: "Actions", entries: filteredActions },
+                { label: "Live Seats", entries: seatEntries },
+                { label: "Threads", entries: threadResults },
+              ];
+      }
+    };
+    const groups = groupsByMode().filter((group) => group.entries.length > 0);
+    return groups.map((group, index) => ({
+      ...group,
+      offset: groups.slice(0, index).reduce((sum, prior) => sum + prior.entries.length, 0),
+    }));
+  }, [
+    activeThread,
+    approvalEntries,
+    contextEntries,
+    fileEntries,
+    filteredActions,
+    isEmptyQuery,
+    mode,
+    quickActions,
+    rosterEntries,
+    seatEntries,
+    threadActions,
+    threadResults,
+    waveEntries,
+    waveVerbEntries,
+  ]);
 
   const allEntries = useMemo(() => sections.flatMap((section) => section.entries), [sections]);
 
@@ -788,18 +1737,50 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps keyboard-highlighted palette option scrolled into view inside overflow listbox
   useEffect(() => {
-    const activeEl = optionRefs.current[clampedIndex];
+    const activeEl = globalThis.document?.getElementById(`${listboxId}-${clampedIndex}`);
     activeEl?.scrollIntoView?.({ block: "nearest" });
-  }, [clampedIndex]);
+  }, [clampedIndex, listboxId]);
 
   const executeEntry = (entry: PaletteEntry | undefined) => {
     if (!entry || isEntryDisabled(entry)) return;
-    if (entry.kind === "action") {
-      entry.run();
+    if (entry.kind === "thread") {
+      selectThread(entry.threadId);
+      setCommandPaletteOpen(false);
       return;
     }
-    selectThread(entry.threadId);
-    setCommandPaletteOpen(false);
+    entry.run();
+  };
+
+  const respondInline = (entryId: string, inline: InlineApproval, approve: boolean) => {
+    if (respondingKeys.has(entryId)) return;
+    setRespondingKeys((current) => new Set(current).add(entryId));
+    void dispatchCommand({
+      type: "runtime-request.respond",
+      commandId: newClientId("cmd"),
+      threadId: inline.threadId,
+      requestId: inline.requestId,
+      decision: approve ? "accept" : "decline",
+    })
+      .catch((error: unknown) =>
+        useCockpitStore
+          .getState()
+          .setLastError(
+            `Could not ${approve ? "approve" : "deny"} request: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+      )
+      .finally(() =>
+        setRespondingKeys((current) => {
+          const next = new Set(current);
+          next.delete(entryId);
+          return next;
+        }),
+      );
+  };
+
+  const applyVerbHint = (insert: string) => {
+    setQuery(insert);
+    setSelectedIndex(0);
+    inputRef.current?.focus();
   };
 
   const moveSelection = (delta: 1 | -1) => {
@@ -828,6 +1809,18 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
       setCommandPaletteOpen(false);
       return;
     }
+    if (
+      (event.key === "j" || event.key === "k") &&
+      query.length === 0 &&
+      event.target === inputRef.current &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    ) {
+      event.preventDefault();
+      moveSelection(event.key === "j" ? 1 : -1);
+      return;
+    }
     if (event.key === "ArrowDown") {
       event.preventDefault();
       moveSelection(1);
@@ -841,7 +1834,12 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     if (event.key === "Enter") {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.preventDefault();
-      executeEntry(allEntries[clampedIndex]);
+      const entry = allEntries[clampedIndex];
+      if (event.altKey && hasAltRun(entry)) {
+        entry.altRun();
+        return;
+      }
+      executeEntry(entry);
     }
   };
 
@@ -851,9 +1849,6 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
       <button
         key={action.id}
         id={`${listboxId}-${flatIndex}`}
-        ref={(el) => {
-          optionRefs.current[flatIndex] = el;
-        }}
         type="button"
         tabIndex={-1}
         role="option"
@@ -898,9 +1893,6 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
       <button
         key={entry.id}
         id={`${listboxId}-${flatIndex}`}
-        ref={(el) => {
-          optionRefs.current[flatIndex] = el;
-        }}
         type="button"
         tabIndex={-1}
         role="option"
@@ -953,6 +1945,257 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     );
   };
 
+  const operatorOptionProps = (entry: OperatorEntry, flatIndex: number) => {
+    const isActive = flatIndex === clampedIndex;
+    return {
+      id: `${listboxId}-${flatIndex}`,
+      role: "option",
+      "aria-selected": isActive,
+      "data-palette-kind": entry.kind,
+      onMouseEnter: () => setSelectedIndex(flatIndex),
+      onClick: () => executeEntry(entry),
+      className: `${ROW_BASE_CLASS} ${isActive ? ROW_ACTIVE_CLASS : ROW_IDLE_CLASS}`,
+    } as const;
+  };
+
+  const renderStamp = (stamp: SeatStamp) => (
+    <span className="hud-stamp ghost-cmd-stamp" data-tone={stamp.tone}>
+      {stamp.label}
+    </span>
+  );
+
+  const renderSeatRow = (entry: SeatResultEntry, flatIndex: number) => {
+    const { seat } = entry;
+    const subline = [
+      entry.threadTitle,
+      seat.rosterName ?? seat.role,
+      seat.currentActivityLabel ?? seat.latestSnippet,
+    ]
+      .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+      .join(" · ");
+    return (
+      <button key={entry.id} type="button" tabIndex={-1} {...operatorOptionProps(entry, flatIndex)}>
+        <span className="ghost-cmd-line">
+          <span className="ghost-cmd-cluster">
+            <ProviderIcon provider={seat.providerDriver ?? seat.providerInstanceId} size={14} />
+            <span className="truncate font-medium text-[var(--ink-primary)]">{entry.title}</span>
+            {renderStamp(entry.stamp)}
+          </span>
+          <span className="ghost-cmd-meta">
+            <NeuralTapeSpark
+              samples={neuralTapeBySeatKey[seat.key] ?? EMPTY_TAPE}
+              stalled={entry.flatline}
+              width={56}
+              height={12}
+              ariaLabel={`${entry.title} activity tape`}
+            />
+            {entry.tokens === null ? null : <span>{formatCompactTokens(entry.tokens)} tok</span>}
+            <ElapsedTimer
+              startedAtMs={seat.startedAtMs}
+              completedAtMs={seat.completedAtMs}
+              format="compact"
+            />
+          </span>
+        </span>
+        {subline.length > 0 ? <span className="ghost-cmd-sub">{subline}</span> : null}
+      </button>
+    );
+  };
+
+  const renderApprovalRow = (entry: ApprovalResultEntry, flatIndex: number) => {
+    const { inline } = entry;
+    const busy = respondingKeys.has(entry.id);
+    const stopKeys = (event: KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+    };
+    const props = operatorOptionProps(entry, flatIndex);
+    return (
+      <div
+        key={entry.id}
+        {...props}
+        className={`${props.className} ghost-cmd-hazard`}
+        data-tone={entry.critical ? "critical" : undefined}
+      >
+        <span className="ghost-cmd-line">
+          <span className="ghost-cmd-cluster">
+            {renderStamp({ label: entry.kindLabel, tone: entry.critical ? "critical" : "warn" })}
+            <span className="truncate font-medium text-[var(--ink-primary)]">{entry.label}</span>
+          </span>
+          <span className="ghost-cmd-meta">
+            {inline === null ? (
+              renderStamp({ label: "TRIAGE", tone: "muted" })
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="ghost-cmd-act"
+                  data-tone="approve"
+                  disabled={busy}
+                  aria-label={`Approve ${entry.label}`}
+                  onKeyDown={stopKeys}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    respondInline(entry.id, inline, true);
+                  }}
+                >
+                  [ A ] Approve
+                </button>
+                <button
+                  type="button"
+                  className="ghost-cmd-act"
+                  data-tone="deny"
+                  disabled={busy}
+                  aria-label={`Deny ${entry.label}`}
+                  onKeyDown={stopKeys}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    respondInline(entry.id, inline, false);
+                  }}
+                >
+                  [ D ] Deny
+                </button>
+              </>
+            )}
+          </span>
+        </span>
+        <span className="ghost-cmd-sub">
+          {entry.projectTitle ? `${entry.projectTitle} · ${entry.threadTitle}` : entry.threadTitle}
+        </span>
+      </div>
+    );
+  };
+
+  const renderContextRow = (entry: ContextResultEntry, flatIndex: number) => (
+    <button key={entry.id} type="button" tabIndex={-1} {...operatorOptionProps(entry, flatIndex)}>
+      <span className="ghost-cmd-line">
+        <span className="ghost-cmd-cluster">
+          <span className="hud-index">{String(entry.rank).padStart(2, "0")}</span>
+          <span className="truncate font-medium text-[var(--ink-primary)]">{entry.title}</span>
+          {entry.isSeat ? renderStamp({ label: "SEAT", tone: "working" }) : null}
+        </span>
+        <span className="ghost-cmd-meta">
+          <HudLedMeter
+            percent={entry.percent}
+            cachedPercent={entry.cachedPercent}
+            thresholdPercent={entry.thresholdPercent}
+            segments={10}
+            tone={resolveQuotaTone(entry.percent)}
+            width={72}
+            height={8}
+            ariaLabel={`${entry.title} context ${Math.round(entry.percent)}%`}
+          />
+          <span className="ghost-cmd-readout">
+            {formatCompactTokens(entry.usedTokens)}/{formatCompactTokens(entry.maxTokens)}
+          </span>
+          <span>{Math.round(entry.percent)}%</span>
+        </span>
+      </span>
+    </button>
+  );
+
+  const renderRosterRow = (entry: RosterResultEntry, flatIndex: number) => {
+    const seats = rosterSeatCount(entry.roster);
+    return (
+      <button key={entry.id} type="button" tabIndex={-1} {...operatorOptionProps(entry, flatIndex)}>
+        <span className="ghost-cmd-line">
+          <span className="ghost-cmd-cluster">
+            <Users className={ICON_CLASS} />
+            <span className="truncate font-medium text-[var(--ink-primary)]">
+              {entry.prompt === null ? entry.roster.name : `Dispatch ${entry.roster.name}`}
+            </span>
+            {entry.recent ? renderStamp({ label: "RECENT", tone: "cyan" }) : null}
+            {renderStamp({
+              label: entry.source === "repo" ? "REPO" : "SAVED",
+              tone: entry.source === "repo" ? "brand" : "muted",
+            })}
+          </span>
+          <span className="ghost-cmd-meta">
+            <span>
+              {seats} {seats === 1 ? "seat" : "seats"}
+            </span>
+            {entry.roster.keywords.slice(0, 3).map((keyword) => (
+              <span key={keyword} className="hud-stamp ghost-cmd-stamp" data-tone="working">
+                {keyword}
+              </span>
+            ))}
+          </span>
+        </span>
+        <span className="ghost-cmd-sub">
+          {entry.prompt === null
+            ? `Start a mission draft with ${entry.roster.keywords[0]}:`
+            : `${entry.roster.keywords[0]}: ${entry.prompt}`}
+        </span>
+      </button>
+    );
+  };
+
+  const renderFileRow = (entry: FileResultEntry, flatIndex: number) => {
+    const { dir, base } = splitPath(entry.path);
+    return (
+      <button key={entry.id} type="button" tabIndex={-1} {...operatorOptionProps(entry, flatIndex)}>
+        <span className="ghost-cmd-line">
+          <span className="ghost-cmd-cluster">
+            <FileCode2 className={ICON_CLASS} />
+            <span className="ghost-cmd-path" title={entry.path}>
+              <span className="ghost-cmd-path-dir">{dir}</span>
+              {base}
+            </span>
+          </span>
+          <span className="ghost-cmd-meta">
+            {entry.collision ? renderStamp({ label: "COLLISION", tone: "critical" }) : null}
+            {renderStamp({ label: entry.op.toUpperCase(), tone: "muted" })}
+          </span>
+        </span>
+        <span className="ghost-cmd-sub">{entry.seatTitles.join(" · ")}</span>
+      </button>
+    );
+  };
+
+  const renderWaveRow = (entry: WaveResultEntry, flatIndex: number) => (
+    <button key={entry.id} type="button" tabIndex={-1} {...operatorOptionProps(entry, flatIndex)}>
+      <span className="ghost-cmd-line">
+        <span className="ghost-cmd-cluster">
+          <Waves className={ICON_CLASS} />
+          <span className="truncate font-medium text-[var(--ink-primary)]">{entry.label}</span>
+          {entry.needsYouCount > 0
+            ? renderStamp({ label: `GATE ${entry.needsYouCount}`, tone: "warn" })
+            : null}
+        </span>
+        <span className="ghost-cmd-meta">
+          <span className="ghost-cmd-readout">
+            {entry.activeCount}/{entry.totalCount}
+          </span>
+          <span>live</span>
+        </span>
+      </span>
+      <span className="ghost-cmd-sub">{entry.threadTitle}</span>
+    </button>
+  );
+
+  const renderEntry = (entry: PaletteEntry, flatIndex: number) => {
+    switch (entry.kind) {
+      case "action":
+        return renderActionRow(entry, flatIndex);
+      case "thread":
+        return renderThreadRow(entry, flatIndex);
+      case "seat":
+        return renderSeatRow(entry, flatIndex);
+      case "approval":
+        return renderApprovalRow(entry, flatIndex);
+      case "context":
+        return renderContextRow(entry, flatIndex);
+      case "roster":
+        return renderRosterRow(entry, flatIndex);
+      case "file":
+        return renderFileRow(entry, flatIndex);
+      case "wave":
+        return renderWaveRow(entry, flatIndex);
+    }
+  };
+
+  const highlighted = allEntries[clampedIndex];
+  const modeStamp = MODE_STAMPS[mode];
+
   return (
     <div
       className="fixed inset-0 z-[var(--z-modal)] flex items-start justify-center bg-[var(--surface-scrim)] px-4 pt-[12vh]"
@@ -968,8 +2211,15 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        className="w-full max-w-xl overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)]"
+        data-palette-mode={mode}
+        className="ghost-cmd hud-chamfer hud-rim-dual w-full max-w-xl overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)]"
       >
+        <div className="ghost-cmd-eyebrow">
+          <span className="ghost-cmd-brand">
+            GHOST<span className="ghost-cmd-brand-sep">{"//"}</span>CMD
+          </span>
+          {renderStamp(modeStamp)}
+        </div>
         <div className="flex items-center gap-2 border-b border-[var(--hairline-subtle)] px-3.5 py-2.5 transition-colors focus-within:border-[var(--ring-focus)]">
           <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
           <input
@@ -981,7 +2231,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
               setQuery(nextValue);
               setSelectedIndex(0);
             }}
-            placeholder="Type a command or search threads..."
+            placeholder="Search fleet, threads, or spawn wave..."
             aria-label="Search commands and threads"
             role="combobox"
             aria-expanded={allEntries.length > 0}
@@ -998,6 +2248,26 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
             </span>
           ) : null}
           <kbd className="cockpit-kbd shrink-0">Esc</kbd>
+        </div>
+
+        <div className="ghost-cmd-hints" aria-label="Verb prefixes">
+          {VERB_HINTS.map((hint) => (
+            <button
+              key={hint.insert}
+              type="button"
+              tabIndex={-1}
+              className="ghost-cmd-hint"
+              data-active={mode === hint.mode ? "true" : undefined}
+              aria-label={`Filter by ${hint.sigil}${hint.verb}`}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+              }}
+              onClick={() => applyVerbHint(hint.insert)}
+            >
+              {hint.sigil ? <span>{hint.sigil}</span> : null}
+              <span className="ghost-cmd-hint-verb">{hint.verb}</span>
+            </button>
+          ))}
         </div>
 
         {activeRemoteError ? (
@@ -1041,7 +2311,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
                 ? "Searching threads..."
                 : continueSearch
                   ? "Search incomplete."
-                  : "No matching commands or threads."}
+                  : EMPTY_MODE_COPY[mode]}
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -1052,9 +2322,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
                   </div>
                   <div className="space-y-0.5">
                     {section.entries.map((entry, index) =>
-                      entry.kind === "action"
-                        ? renderActionRow(entry, section.offset + index)
-                        : renderThreadRow(entry, section.offset + index),
+                      renderEntry(entry, section.offset + index),
                     )}
                   </div>
                 </div>
@@ -1068,12 +2336,19 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
             <Command className="h-3 w-3 shrink-0" />
             <span className="inline-flex items-center gap-1">
               <kbd className="cockpit-kbd">↑↓</kbd>
+              <kbd className="cockpit-kbd">J K</kbd>
               <span>Navigate</span>
             </span>
             <span className="inline-flex items-center gap-1">
               <kbd className="cockpit-kbd">Enter</kbd>
               <span>Run</span>
             </span>
+            {hasAltRun(highlighted) ? (
+              <span className="inline-flex items-center gap-1">
+                <kbd className="cockpit-kbd">Alt+Enter</kbd>
+                <span>Worktree</span>
+              </span>
+            ) : null}
             <span className="inline-flex items-center gap-1">
               <kbd className="cockpit-kbd">Esc</kbd>
               <span>Close</span>

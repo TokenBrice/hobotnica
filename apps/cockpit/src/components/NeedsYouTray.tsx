@@ -10,6 +10,7 @@ import type {
   WireOrchestrationV2UserInputRequestTurnItem,
   WireProviderApprovalDecision,
   WireProviderApprovalOption,
+  WireProviderRequestKind,
   WireUserInputAttachments,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -38,6 +39,8 @@ import {
   type ReactNode,
 } from "react";
 
+import "../styles/cyber-hud.css";
+import "../styles/hud-rail.css";
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
@@ -66,6 +69,8 @@ import {
   selectPendingOperatorActions,
   type ThreadPendingOperatorAction,
 } from "../state/threadSync.ts";
+import { deriveTrayProvenance, type TrayProvenance } from "../state/triageBlastRadius.ts";
+import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { PausedTaskContinue } from "./PausedTaskContinue.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 
@@ -109,11 +114,92 @@ interface TrayCardDescriptor {
 
 const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary> = [];
 
-const CARD_SHELL_NEEDS_YOU =
-  "overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-strong)] border-l-2 border-l-[var(--status-needs-you)] bg-[var(--surface-panel)] px-3.5 py-3 shadow-[var(--edge-light)]";
+const STRIKE_CARD_CLASS = "hud-strike-card hud-chamfer";
 
-const CARD_SHELL_INPUT =
-  "overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-strong)] border-l-2 border-l-[var(--status-input)] bg-[var(--surface-panel)] px-3.5 py-3 shadow-[var(--edge-light)]";
+type StrikeKind = WireProviderRequestKind | "secret" | "question" | "paused";
+
+const APPROVAL_KIND_LABEL: Readonly<Record<WireProviderRequestKind, string>> = {
+  command: "COMMAND",
+  "file-change": "FILE CHANGE",
+  "file-read": "FILE READ",
+  "mcp-elicitation": "MCP INPUT",
+  permission: "PERMISSION",
+};
+
+function toStrikeApprovalKind(kind: string): WireProviderRequestKind {
+  return Object.hasOwn(APPROVAL_KIND_LABEL, kind)
+    ? (kind as WireProviderRequestKind)
+    : "permission";
+}
+
+/** Where a strike card's request came from and when it started waiting. */
+interface TrayStrikeTrail {
+  readonly provenance: TrayProvenance;
+  readonly waitingSinceMs: number | null;
+}
+
+function StrikeRail() {
+  return <span aria-hidden="true" className="hud-hazard-rail hud-strike-rail" />;
+}
+
+function StrikeHeader({ label, meta }: { readonly label: string; readonly meta?: ReactNode }) {
+  return (
+    <div className="hud-strike-head" data-strike-head="">
+      <span className="hud-strike-label">{label}</span>
+      {meta ? <span className="hud-strike-meta">{meta}</span> : null}
+    </div>
+  );
+}
+
+function StrikeTrail({ trail }: { readonly trail: TrayStrikeTrail | null | undefined }) {
+  if (!trail) return null;
+  return (
+    <p className="hud-strike-prov" data-strike-provenance="">
+      <span>{trail.provenance.project}</span>
+      <span>{trail.provenance.seat}</span>
+      <span className="hud-strike-prov-checkout">{trail.provenance.checkout}</span>
+      {trail.waitingSinceMs === null ? null : (
+        <span>
+          {"⧗ "}
+          <ElapsedTimer startedAtMs={trail.waitingSinceMs} completedAtMs={null} format="compact" />
+        </span>
+      )}
+    </p>
+  );
+}
+
+type StrikeStamp = "full-access" | "push-hook" | "warning";
+
+const STRIKE_STAMP_LABEL: Readonly<Record<StrikeStamp, string>> = {
+  "full-access": "FULL ACCESS",
+  "push-hook": "PUSH HOOK",
+  warning: "ESCALATION WARNING",
+};
+
+function StrikeCriticalBand({ stamps }: { readonly stamps: ReadonlyArray<StrikeStamp> }) {
+  return (
+    <div
+      className="hud-hazard hud-hazard-critical hud-strike-band"
+      data-strike-critical=""
+      role="note"
+      aria-label="Escalated request"
+    >
+      {stamps.map((stamp) => (
+        <span key={stamp} className="hud-strike-band-stamp" data-stamp={stamp}>
+          ▲ {STRIKE_STAMP_LABEL[stamp]}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function strikeCardProps(kind: StrikeKind, critical = false) {
+  return {
+    className: STRIKE_CARD_CLASS,
+    "data-strike-kind": kind,
+    ...(critical ? { "data-critical": "true" } : {}),
+  };
+}
 
 const NEEDS_YOU_SHOW_ALL_PAGE = 10;
 // Typed decline reasons outlive their card, which unmounts when a person steps to another one.
@@ -266,7 +352,7 @@ function SubagentProvenanceHeader({
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
 
   return (
-    <div className="-mx-3.5 -mt-3 mb-2.5 flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-3.5 py-1.5">
+    <div className="hud-strike-seat">
       <div className="flex min-w-0 items-center gap-1.5 text-xs">
         <ProviderIcon provider={provenance.provider} size={13} colored />
         <span className="truncate">
@@ -299,7 +385,9 @@ function PausedTaskCard({
 }) {
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   return (
-    <div className={CARD_SHELL_NEEDS_YOU} data-paused-task={agent.subagentId}>
+    <div {...strikeCardProps("paused")} data-paused-task={agent.subagentId}>
+      <StrikeRail />
+      <StrikeHeader label="▲ PAUSED // SEAT LIMIT" />
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0 text-xs">
           <div className="truncate font-medium text-[var(--ink-primary)]">{agent.title}</div>
@@ -324,11 +412,11 @@ function PausedTaskCard({
         </button>
       </div>
       {agent.pause.partialSummary ? (
-        <p className="mt-1.5 line-clamp-2 text-xs text-[var(--ink-secondary)]">
+        <p className="line-clamp-2 text-xs text-[var(--ink-secondary)]">
           {agent.pause.partialSummary}
         </p>
       ) : null}
-      <div className="mt-2">
+      <div>
         <PausedTaskContinue
           parentThreadId={threadId}
           taskId={agent.subagentId}
@@ -345,6 +433,7 @@ function ApprovalCard({
   request,
   item,
   provenance,
+  trail,
   fallbackSummary,
   itemLoadState = "ready",
   itemLoadError,
@@ -354,6 +443,7 @@ function ApprovalCard({
   readonly request: WireOrchestrationV2RuntimeRequest;
   readonly item: WireOrchestrationV2ApprovalRequestTurnItem | null;
   readonly provenance?: ChildSubagentProvenance | null | undefined;
+  readonly trail?: TrayStrikeTrail | null | undefined;
   readonly fallbackSummary?: string | null | undefined;
   readonly itemLoadState?: ItemLoadState;
   readonly itemLoadError?: string | null | undefined;
@@ -406,10 +496,22 @@ function ApprovalCard({
       : item?.fullAccessOverride === "provider_check"
         ? "Safety check required"
         : null;
+  const strikeKind = toStrikeApprovalKind(item?.requestKind ?? request.kind);
+  const stamps: StrikeStamp[] = [];
+  if (item?.fullAccessOverride !== undefined) stamps.push("full-access");
+  if (item?.pushHooks !== undefined) stamps.push("push-hook");
+  if (stamps.length === 0 && warnedOptions.length > 0) stamps.push("warning");
 
   return (
-    <div className={`space-y-2.5 ${CARD_SHELL_NEEDS_YOU}`}>
+    <div {...strikeCardProps(strikeKind, stamps.length > 0)}>
+      <StrikeRail />
+      {stamps.length > 0 ? <StrikeCriticalBand stamps={stamps} /> : null}
+      <StrikeHeader
+        label={`▲ APPROVAL // ${APPROVAL_KIND_LABEL[strikeKind]}`}
+        meta={<span data-request-kind="">{item?.requestKind ?? request.kind}</span>}
+      />
       {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
+      <StrikeTrail trail={trail} />
 
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
@@ -432,9 +534,6 @@ function ApprovalCard({
             </span>
           ) : null}
         </div>
-        <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-muted)]">
-          {item?.requestKind ?? request.kind}
-        </span>
       </div>
 
       {item === null && itemLoadState === "loading" ? (
@@ -452,7 +551,8 @@ function ApprovalCard({
             <button
               type="button"
               onClick={onRetryLoad}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
+              data-size="sm"
+              className="hud-strike-btn shrink-0"
             >
               <RefreshCw className="h-3 w-3" aria-hidden="true" />
               Retry
@@ -554,7 +654,7 @@ function ApprovalCard({
           </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="hud-strike-actions">
           {options.map((option) => {
             const isDecline = option.decision === "decline" || option.decision === "cancel";
             const isPrimary = option.decision === "accept";
@@ -565,14 +665,13 @@ function ApprovalCard({
             const warningId = hasWarning
               ? `approval-warning-${request.id}-${option.decision}`
               : undefined;
-
-            const buttonClass = isPrimary
-              ? "bg-[var(--status-success)] text-[var(--status-success-foreground)] shadow-[var(--shadow-cta)] hover:opacity-90"
+            const variant = isPrimary
+              ? "approve"
               : isDecline
-                ? "border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] text-[var(--status-failed)] hover:bg-[var(--status-failed)]/20"
-                : isEscalating && hasWarning
-                  ? "border border-[var(--status-needs-you)]/40 bg-[var(--status-needs-you-surface)]/60 text-[var(--ink-primary)] hover:border-[var(--status-needs-you)]/70"
-                  : "border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]";
+                ? "deny"
+                : isEscalating
+                  ? "session"
+                  : "neutral";
 
             return (
               <button
@@ -581,7 +680,9 @@ function ApprovalCard({
                 disabled={busy}
                 aria-describedby={warningId}
                 onClick={() => void respond(option.decision)}
-                className={`cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${buttonClass}`}
+                data-variant={variant}
+                data-warned={hasWarning ? "true" : undefined}
+                className="hud-strike-btn"
               >
                 {option.label}
               </button>
@@ -623,7 +724,8 @@ function TrayResponseFooter({
             type="button"
             disabled={busy}
             onClick={onRetry}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)] disabled:opacity-50"
+            data-size="sm"
+            className="hud-strike-btn"
           >
             <RefreshCw className="h-3 w-3" aria-hidden="true" />
             Retry
@@ -633,11 +735,8 @@ function TrayResponseFooter({
           type="button"
           disabled={busy}
           onClick={onDismiss}
-          className={`cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors disabled:opacity-50 ${
-            dismissLabel === "Decline"
-              ? "hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)]"
-              : "hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-          }`}
+          data-variant={dismissLabel === "Decline" ? "deny" : "ghost"}
+          className="hud-strike-btn"
         >
           {dismissLabel}
         </button>
@@ -652,6 +751,7 @@ function QuestionCard({
   request,
   item,
   provenance,
+  trail,
   fallbackSummary,
   itemLoadState = "ready",
   itemLoadError,
@@ -661,6 +761,7 @@ function QuestionCard({
   readonly request: WireOrchestrationV2RuntimeRequest;
   readonly item: WireOrchestrationV2UserInputRequestTurnItem | null;
   readonly provenance?: ChildSubagentProvenance | null | undefined;
+  readonly trail?: TrayStrikeTrail | null | undefined;
   readonly fallbackSummary?: string | null | undefined;
   readonly itemLoadState?: ItemLoadState;
   readonly itemLoadError?: string | null | undefined;
@@ -899,9 +1000,12 @@ function QuestionCard({
   if (currentQuestion === null) {
     const isUnavailable = itemLoadState === "unavailable";
     return (
-      <div className={`space-y-2.5 text-xs ${CARD_SHELL_INPUT}`}>
+      <div {...strikeCardProps("question")}>
+        <StrikeRail />
+        <StrikeHeader label="▲ QUESTION // INPUT" />
         {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
-        <p className="text-[var(--ink-secondary)]">
+        <StrikeTrail trail={trail} />
+        <p className="text-xs text-[var(--ink-secondary)]">
           {isUnavailable
             ? `Request details unavailable${itemLoadError ? `: ${itemLoadError}` : "."}`
             : fallbackSummary || "Loading question details..."}
@@ -926,11 +1030,20 @@ function QuestionCard({
   const promoteNext = safeIndex < questions.length - 1 && hasRemainingUnansweredRequired;
 
   return (
-    <form
-      onSubmit={(event) => void handleSubmit(event)}
-      className={`space-y-2.5 ${CARD_SHELL_INPUT}`}
-    >
+    <form onSubmit={(event) => void handleSubmit(event)} {...strikeCardProps("question")}>
+      <StrikeRail />
+      <StrikeHeader
+        label="▲ QUESTION // INPUT"
+        meta={
+          questions.length > 1 ? (
+            <span className="tabular-nums">
+              {safeIndex + 1}/{questions.length}
+            </span>
+          ) : null
+        }
+      />
       {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
+      <StrikeTrail trail={trail} />
 
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -1176,11 +1289,8 @@ function QuestionCard({
             <button
               type="button"
               onClick={() => setQuestionIndex((prev) => Math.min(questions.length - 1, prev + 1))}
-              className={`cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors ${
-                promoteNext
-                  ? "bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] hover:bg-[var(--accent-primary-hover)]"
-                  : "border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
-              }`}
+              data-variant={promoteNext ? "submit" : "neutral"}
+              className="hud-strike-btn"
             >
               Next
             </button>
@@ -1188,11 +1298,8 @@ function QuestionCard({
           <button
             type="submit"
             disabled={busy || hasUnfinishedUploads}
-            className={`cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
-              promoteNext
-                ? "border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
-                : "bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] hover:bg-[var(--accent-primary-hover)]"
-            }`}
+            data-variant={promoteNext ? "neutral" : "submit"}
+            className="hud-strike-btn"
           >
             {busy ? "Sending..." : isMessageMode ? "Send Answer" : "Submit"}
           </button>
@@ -1207,6 +1314,7 @@ function SecretRequestCard({
   turnItemId,
   item,
   provenance,
+  trail,
   fallbackSummary,
   itemLoadState = "ready",
   itemLoadError,
@@ -1216,6 +1324,7 @@ function SecretRequestCard({
   readonly turnItemId: string;
   readonly item: WireOrchestrationV2SecretRequestTurnItem | null;
   readonly provenance?: ChildSubagentProvenance | null | undefined;
+  readonly trail?: TrayStrikeTrail | null | undefined;
   readonly fallbackSummary?: string | null | undefined;
   readonly itemLoadState?: ItemLoadState;
   readonly itemLoadError?: string | null | undefined;
@@ -1285,16 +1394,19 @@ function SecretRequestCard({
   if (item === null) {
     const isUnavailable = itemLoadState === "unavailable";
     return (
-      <div className={`space-y-2.5 text-xs ${CARD_SHELL_NEEDS_YOU}`}>
+      <div {...strikeCardProps("secret")}>
+        <StrikeRail />
+        <StrikeHeader label="▲ SECRET // VAULT" />
         {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
-        <div className="flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
+        <StrikeTrail trail={trail} />
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
           <KeyRound
             className="h-3.5 w-3.5 shrink-0 text-[var(--status-needs-you)]"
             aria-hidden="true"
           />
           <span className="truncate">{fallbackSummary || "Secret required"}</span>
         </div>
-        <p className="text-[var(--ink-secondary)]">
+        <p className="text-xs text-[var(--ink-secondary)]">
           {isUnavailable
             ? `Request details unavailable${itemLoadError ? `: ${itemLoadError}` : "."}`
             : "Loading secret request details..."}
@@ -1311,11 +1423,11 @@ function SecretRequestCard({
   }
 
   return (
-    <form
-      onSubmit={(event) => void handleSave(event)}
-      className={`space-y-2.5 ${CARD_SHELL_NEEDS_YOU}`}
-    >
+    <form onSubmit={(event) => void handleSave(event)} {...strikeCardProps("secret")}>
+      <StrikeRail />
+      <StrikeHeader label="▲ SECRET // VAULT" />
       {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
+      <StrikeTrail trail={trail} />
 
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
@@ -1432,7 +1544,8 @@ function SecretRequestCard({
         <button
           type="submit"
           disabled={busy || answer === null}
-          className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-50"
+          data-variant="submit"
+          className="hud-strike-btn"
         >
           {busy ? "Saving..." : "Submit"}
         </button>
@@ -1956,6 +2069,24 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     }));
   };
 
+  const trailFor = (
+    sourceThreadId: string,
+    kind: "approval" | "question" | "secret",
+    requestId: string,
+    createdAt: string | null,
+  ): TrayStrikeTrail | null => {
+    const provenance = deriveTrayProvenance(
+      shell,
+      sourceThreadId,
+      kind,
+      requestId,
+      createdAt ?? "",
+    );
+    if (provenance === null) return null;
+    const waitingSinceMs = createdAt === null ? Number.NaN : Date.parse(createdAt);
+    return { provenance, waitingSinceMs: Number.isFinite(waitingSinceMs) ? waitingSinceMs : null };
+  };
+
   const renderCardContent = (card: TrayCardDescriptor) => {
     if (card.pausedAgent !== undefined) {
       return <PausedTaskCard threadId={threadId} agent={card.pausedAgent} />;
@@ -1975,6 +2106,12 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
             threadId={threadId}
             request={action.runtimeRequest}
             item={action.item}
+            trail={trailFor(
+              threadId,
+              "approval",
+              action.requestId,
+              action.runtimeRequest.createdAt,
+            )}
             itemLoadState={loadInfo.state}
             itemLoadError={loadInfo.error}
             onRetryLoad={() => handleRetryLoad(threadId, itemId, false)}
@@ -1996,6 +2133,12 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
             threadId={threadId}
             request={action.runtimeRequest}
             item={action.item}
+            trail={trailFor(
+              threadId,
+              "question",
+              action.requestId,
+              action.runtimeRequest.createdAt,
+            )}
             itemLoadState={loadInfo.state}
             itemLoadError={loadInfo.error}
             onRetryLoad={() => handleRetryLoad(threadId, itemId, false)}
@@ -2003,7 +2146,17 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
         );
       }
       return (
-        <SecretRequestCard threadId={threadId} turnItemId={action.turnItemId} item={action.item} />
+        <SecretRequestCard
+          threadId={threadId}
+          turnItemId={action.turnItemId}
+          item={action.item}
+          trail={trailFor(
+            threadId,
+            "secret",
+            action.turnItemId,
+            action.item.startedAt ?? action.item.updatedAt,
+          )}
+        />
       );
     }
 
@@ -2011,6 +2164,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
     const itemId = resolveChildActionItemId(child);
     const key = `${child.threadId}:${itemId}`;
     const fetchedItem = childItemsByKey[key] ?? null;
+    const childTrail = trailFor(child.threadId, child.kind, child.id, child.createdAt);
 
     if (child.kind === "secret") {
       const secretItem = fetchedItem?.type === "secret_request" ? fetchedItem : null;
@@ -2021,6 +2175,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
           turnItemId={itemId}
           item={secretItem}
           provenance={card.provenance}
+          trail={childTrail}
           fallbackSummary={child.summary}
           itemLoadState={loadInfo.state}
           itemLoadError={loadInfo.error}
@@ -2041,6 +2196,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
           request={cardRequest}
           item={questionItem}
           provenance={card.provenance}
+          trail={childTrail}
           fallbackSummary={child.summary}
           itemLoadState={loadInfo.state}
           itemLoadError={loadInfo.error}
@@ -2057,6 +2213,7 @@ export function NeedsYouTray({ threadId }: NeedsYouTrayProps) {
         request={cardRequest}
         item={approvalItem}
         provenance={card.provenance}
+        trail={childTrail}
         fallbackSummary={child.summary}
         itemLoadState={loadInfo.state}
         itemLoadError={loadInfo.error}

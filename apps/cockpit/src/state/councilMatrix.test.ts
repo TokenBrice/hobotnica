@@ -2,8 +2,12 @@ import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpit
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  COUNCIL_PICKS_TOUCHED_KEY,
+  buildCouncilConsensusRadar,
   buildCouncilMatrix,
   buildPickedSynthesisDigest,
+  councilSeverityPips,
+  readPersistedCouncilPicks,
   buildRemediationWaveDirective,
   selectDefaultCouncilRow,
   selectDefaultSynthesisPicks,
@@ -381,5 +385,80 @@ describe("synthesis output", () => {
       /^Spawn a remediation wave to fix the council findings below\.\n/u,
     );
     expect(buildRemediationWaveDirective([])).toBe("");
+  });
+});
+
+describe("consensus arc radar", () => {
+  it("orders seat arcs APPROVE, CHANGES, BLOCK with equal shares", () => {
+    const radar = buildCouncilConsensusRadar(alignedCouncil());
+
+    expect(
+      radar.arcs.map((arc) => [arc.seatKey, arc.band, arc.startFraction, arc.endFraction]),
+    ).toEqual([
+      ["seat-codex", "approve", 0, 0.5],
+      ["seat-claude", "block", 0.5, 1],
+    ]);
+    expect(radar.arcs[1]!.providerColorVar).toBe("var(--provider-claude)");
+  });
+
+  it("lights the 20-cell LED bar from alignedPercent and spikes each divergent topic", () => {
+    const radar = buildCouncilConsensusRadar(alignedCouncil());
+
+    expect(radar.totalCells).toBe(20);
+    // 67% aligned of 20 cells rounds to 13.
+    expect(radar.litCells).toBe(13);
+    expect(radar.spikes).toEqual([
+      {
+        topicKey: "auth token handling",
+        topicLabel: "Auth token handling",
+        tone: "blocker",
+        fraction: 0.25,
+        weight: 1,
+      },
+      {
+        topicKey: "error paths",
+        topicLabel: "Error paths",
+        tone: "minor",
+        fraction: 0.75,
+        weight: 0.8,
+      },
+    ]);
+  });
+
+  it("parks running seats in a trailing pending band", () => {
+    const radar = buildCouncilConsensusRadar(alignedCouncil(), new Set(["seat-codex"]));
+
+    expect(radar.arcs.map((arc) => [arc.seatKey, arc.band])).toEqual([
+      ["seat-claude", "block"],
+      ["seat-codex", "pending"],
+    ]);
+  });
+
+  it("keeps an empty council dark", () => {
+    const radar = buildCouncilConsensusRadar(buildCouncilMatrix([]));
+
+    expect(radar).toMatchObject({ arcs: [], spikes: [], litCells: 0 });
+  });
+});
+
+describe("severity pips and persisted picks", () => {
+  it("maps severities to three, two or one pip", () => {
+    expect(councilSeverityPips("blocker")).toBe(3);
+    expect(councilSeverityPips("major")).toBe(2);
+    expect(councilSeverityPips("risk")).toBe(2);
+    expect(councilSeverityPips("minor")).toBe(1);
+    expect(councilSeverityPips("pass")).toBe(0);
+  });
+
+  it("distinguishes never-edited picks from an operator-emptied buffer", () => {
+    expect(readPersistedCouncilPicks(undefined)).toBeNull();
+    expect(readPersistedCouncilPicks({})).toBeNull();
+    expect(readPersistedCouncilPicks({ [COUNCIL_PICKS_TOUCHED_KEY]: "1" })).toEqual([]);
+    expect(
+      readPersistedCouncilPicks({
+        [COUNCIL_PICKS_TOUCHED_KEY]: "1",
+        "seat-codex::error paths": "seat-codex",
+      }),
+    ).toEqual(["seat-codex::error paths"]);
   });
 });

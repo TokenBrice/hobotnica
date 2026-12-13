@@ -17,3 +17,56 @@
     100% 100%;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
+
+/* Bracketed mono status tags: [WORKING], [APPROVAL · 2]. The brackets stay out of textContent. */
+.hud-rail-tag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 14px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.hud-rail-tag::before {
+  content: "[";
+  margin-right: 1px;
+  opacity: 0.55;
+}
+
+.hud-rail-tag::after {
+  content: "]";
+  margin-left: 1px;
+  opacity: 0.55;
+}
+
+/* Four-slot live seat strip beside the subagent count. */
+.hud-seat-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+}
+
+.hud-seat-pip {
+  --hud-pip-c: var(--status-working);
+  width: 4px;
+  height: 7px;
+  background-color: var(--hud-pip-c);
+  box-shadow: 0 0 calc(3px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--hud-pip-c) 60%, transparent);
+  transform: skewX(-14deg);
+}
+
+.hud-seat-pip[data-pip="approval"] {
+  --hud-pip-c: var(--status-needs-you);
+}
+
+.hud-seat-pip[data-pip="input"] {
+  --hud-pip-c: var(--status-input);
+}
+
+.hud-seat-pip[data-pip="off"] {
+  background-color: color-mix(in oklab, var(--ink-faint) 55%, transparent);
+  box-shadow: none;
+}

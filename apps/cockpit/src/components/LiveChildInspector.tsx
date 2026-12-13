@@ -1,6 +1,7 @@
 import { reviewFleetAgent } from "../state/attentionInbox.ts";
 import type {
   WireDelegatedStructuredResult,
+  WireSubagentWorkingSetEntry,
   WireOrchestrationV2NativeChildStep,
   WireOrchestrationV2PlanStep,
   WireOrchestrationV2ProjectedTurnItem,
@@ -44,6 +45,9 @@ import {
 } from "react";
 import { copyWithFeedback, useCopyFeedback, useTimedFeedback } from "./useTimedFeedback.ts";
 
+import "../styles/cyber-hud.css";
+import "../styles/hud-rail.css";
+
 import {
   BoardFeedbackRoutingContext,
   buildChildSteerBoardRouting,
@@ -68,6 +72,7 @@ import {
 } from "../state/composerDispatch.ts";
 import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
 import { findFleetTask, selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
+import { parseWorkspaceDiffStat } from "../state/neuralTape.ts";
 import { resolveProviderIdentityKey } from "../state/providerOptions.ts";
 import {
   formatCompactModelEffort,
@@ -86,6 +91,7 @@ import {
   selectPendingOperatorActions,
   selectStickyTodoPlan,
 } from "../state/threadSync.ts";
+import { formatSeatWaitState, resolveSeatWaitState } from "../state/triageBlastRadius.ts";
 import { useFollowBottom } from "../state/useFollowBottom.ts";
 import { readIsHalfTileViewport } from "../state/workspaceLayout.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
@@ -94,6 +100,7 @@ import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { PausedTaskContinue, TurnProgress } from "./PausedTaskContinue.tsx";
 import { PlanStepIcon } from "./PlanStepIcon.tsx";
+import { DiffTapeBar, NeuralTapeSpark } from "./synaptic/SynapticMeters.tsx";
 import { groupToolRuns, useToolExpansion } from "./toolRowGrouping.ts";
 
 export interface LiveChildInspectorProps {
@@ -125,6 +132,16 @@ const EMPTY_STRINGS: ReadonlyArray<string> = [];
 const CV_FEEDBACK_DURATION_MS = 2_400;
 const BRIEF_COLLAPSE_CHAR_THRESHOLD = 300;
 const BRIEF_COLLAPSE_LINE_THRESHOLD = 4;
+/** Flatline readings refresh on this coarse tick while the seat runs. */
+const SEAT_CLOCK_TICK_MS = 15_000;
+const WORKING_SET_TAIL = 3;
+const OP_GLYPH: Readonly<Record<WireSubagentWorkingSetEntry["op"], string>> = {
+  read: "R",
+  edit: "E",
+  write: "W",
+  exec: "X",
+  search: "S",
+};
 const NOOP_OPEN_IMAGE = (_images: ReadonlyArray<LightboxImage>, _index: number) => undefined;
 const MENU_ITEM_CLASS =
   "flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]";
@@ -483,6 +500,11 @@ function LiveChildInspectorBody({
   const moreMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuListRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const tape = useCockpitStore((state) => {
+    const key = state.inspectedChild.target?.key;
+    return key === undefined ? undefined : state.neuralTapeBySeatKey[key];
+  });
+  const [nowMs, setNowMs] = useState(Date.now);
 
   const target = inspectedChild.target;
 
@@ -537,6 +559,12 @@ function LiveChildInspectorBody({
 
   const matchedEntry =
     currentSiblingIndex >= 0 ? (siblingEntries[currentSiblingIndex] ?? null) : null;
+  const seatLive = matchedEntry?.isActive === true;
+  useEffect(() => {
+    if (!seatLive) return;
+    const timer = setInterval(() => setNowMs(Date.now()), SEAT_CLOCK_TICK_MS);
+    return () => clearInterval(timer);
+  }, [seatLive]);
   const resultItemId = matchedEntry?.origin === "app_owned" ? matchedEntry.turnItemId : null;
   const resultThreadId = target?.owningThreadId;
   const resultReady = matchedEntry?.turnItemSettled === true;
@@ -856,6 +884,22 @@ function LiveChildInspectorBody({
   })();
 
   const workingSet = matchedEntry?.workingSet ?? [];
+  const workingSetTail = workingSet
+    .toSorted((left, right) => right.at - left.at)
+    .slice(0, WORKING_SET_TAIL);
+  const workspace = matchedEntry?.workspace?.status === "ready" ? matchedEntry.workspace : null;
+  const waitState =
+    matchedEntry === null
+      ? null
+      : resolveSeatWaitState(
+          matchedEntry,
+          matchedEntry.isActive &&
+            !matchedEntry.isPaused &&
+            status?.needsOperatorAttention !== true &&
+            matchedEntry.phase !== "awaiting_approval",
+          nowMs,
+        );
+  const showTape = tape !== undefined && tape.length > 0;
 
   const switchToSibling = (entry: FleetAgentEntry) => {
     pendingSiblingFocusRef.current = true;
@@ -896,6 +940,22 @@ function LiveChildInspectorBody({
 
   const handleCopySubagentId = () => {
     void copyWithFeedback(target.subagentId, () => showCvFeedback("Copied ID"));
+  };
+
+  const openWorktree = () => {
+    if (workspace === null) return;
+    void openInEditor({
+      editor: resolvePreferredEditor(availableEditors),
+      cwd: workspace.worktreePath,
+      projectRoot: workspace.worktreePath,
+    }).catch(() => undefined);
+  };
+
+  const copyDiffCommand = () => {
+    if (workspace === null) return;
+    void copyWithFeedback(`git diff ${workspace.baseCommitSha}..${workspace.headCommitSha}`, () =>
+      showCvFeedback("Copied diff"),
+    );
   };
 
   const resolveStopRunId = (): string | null => {
@@ -1304,6 +1364,24 @@ function LiveChildInspectorBody({
               {phasePill.label}
             </span>
             <TurnProgress pause={matchedEntry?.pause ?? null} />
+            {showTape ? (
+              <NeuralTapeSpark
+                samples={tape}
+                stalled={waitState?.kind === "flatline"}
+                width={48}
+                height={12}
+                ariaLabel={`${title} activity tape`}
+                className="shrink-0"
+              />
+            ) : null}
+            {waitState !== null ? (
+              <span
+                className={`hud-stamp shrink-0 ${waitState.kind === "flatline" ? "hud-flatline-stamp" : "hud-wait-stamp"}`}
+                data-inspector-seat-wait={waitState.kind}
+              >
+                {formatSeatWaitState(waitState)}
+              </span>
+            ) : null}
             {modelEffort ? <span className="min-w-0 truncate">{modelEffort}</span> : null}
             <ElapsedTimer
               startedAtMs={startedAtMs}
@@ -1315,7 +1393,7 @@ function LiveChildInspectorBody({
               <span className="tabular-nums shrink-0">{formatCompactTokens(totalTokens)} tok</span>
             ) : null}
             {cvFeedback ? (
-              <span role="status" className="shrink-0 text-[var(--ink-secondary)]">
+              <span role="status" className="hud-stamp hud-cv-stamp shrink-0">
                 {cvFeedback}
               </span>
             ) : null}
@@ -1431,6 +1509,48 @@ function LiveChildInspectorBody({
               </div>
             ) : null}
 
+            {workspace !== null ? (
+              <div
+                className="hud-diff-ledger"
+                role="group"
+                aria-label="Worktree diff ledger"
+                data-inspector-diff-ledger="true"
+              >
+                <span className="hud-diff-ledger-head">
+                  <span className="hud-diff-ledger-title">DIFF LEDGER</span>
+                  <DiffTapeBar
+                    stat={parseWorkspaceDiffStat(workspace.diffStat)}
+                    commitCount={workspace.commitCount}
+                    dirtyFileCount={workspace.dirtyFileCount}
+                  />
+                </span>
+                <span className="hud-strike-actions">
+                  <button
+                    type="button"
+                    className="hud-strike-btn"
+                    data-size="sm"
+                    data-variant="cyan"
+                    aria-label="Open worktree in editor"
+                    title={workspace.worktreePath}
+                    onClick={openWorktree}
+                  >
+                    OPEN WT
+                  </button>
+                  <button
+                    type="button"
+                    className="hud-strike-btn"
+                    data-size="sm"
+                    data-variant="cyan"
+                    aria-label="Copy diff command"
+                    title={`git diff ${workspace.baseCommitSha}..${workspace.headCommitSha}`}
+                    onClick={copyDiffCommand}
+                  >
+                    COPY DIFF
+                  </button>
+                </span>
+              </div>
+            ) : null}
+
             {workingSet.length > 0 ? (
               <div
                 data-inspector-working-set="true"
@@ -1455,6 +1575,23 @@ function LiveChildInspectorBody({
                     Working set ({workingSet.length})
                   </span>
                 </button>
+
+                {!workingSetExpanded ? (
+                  <div
+                    className="hud-ws-tail pb-1"
+                    data-inspector-working-set-tail="true"
+                    aria-label="Latest working set paths"
+                  >
+                    {workingSetTail.map((entry) => (
+                      <span key={`${entry.op}:${entry.path}:${entry.at}`} className="hud-ws-row">
+                        <span className="hud-op-glyph" data-op={entry.op} title={entry.op}>
+                          {OP_GLYPH[entry.op]}
+                        </span>
+                        <span className="min-w-0 truncate">{shortFileName(entry.path)}</span>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
 
                 {workingSetExpanded ? (
                   <div className="flex flex-wrap gap-1 pt-1 pb-1">

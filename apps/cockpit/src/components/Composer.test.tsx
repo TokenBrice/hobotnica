@@ -11,12 +11,15 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import { createInitialShellState } from "../state/shellReducer.ts";
+import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { NewThreadDraft } from "./NewThreadDraft.tsx";
 import { SettingsModal } from "./SettingsModal.tsx";
 import {
   findButton,
+  makeProjection,
   makeProvider,
   makeRepoProject,
+  makeThreadShell,
   setNativeValue,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
@@ -377,5 +380,202 @@ describe("run ledger metadata", () => {
       root.render(<ContextBreakdownPopover usage={usage} onClose={vi.fn()} />);
     });
     expect(container.querySelector("[data-run-ledger]")).toBeNull();
+  });
+});
+
+describe("tactical composer instruments", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { hidePortraits: true });
+
+  const quotaProvider: WireProviderStatus = {
+    ...provider,
+    usageLimits: {
+      checkedAt: "2026-11-29T10:00:00.000Z",
+      windows: [
+        {
+          id: "5h",
+          kind: "session",
+          label: "5h session",
+          usedPercent: 40,
+          resetsAt: "2026-11-29T12:00:00.000Z",
+          windowDurationMins: 300,
+        },
+        {
+          id: "weekly",
+          kind: "weekly",
+          label: "Weekly",
+          usedPercent: 86,
+          resetsAt: "2026-12-03T10:00:00.000Z",
+          windowDurationMins: 10_080,
+        },
+      ],
+    },
+  };
+
+  function seedThread(usedTokens: number) {
+    const projection = makeProjection(
+      "thread-hud",
+      {
+        providerThreads: [
+          {
+            id: "pt-1",
+            driver: "claudeAgent",
+            providerInstanceId: "claudeAgent",
+            providerSessionId: null,
+            appThreadId: "thread-hud",
+            ownerNodeId: null,
+            nativeThreadRef: null,
+            nativeConversationHeadRef: null,
+            status: "active",
+            firstRunOrdinal: 1,
+            lastRunOrdinal: 1,
+            handoffIds: [],
+            forkedFrom: null,
+            createdAt: "2026-11-29T10:00:00.000Z",
+            updatedAt: "2026-11-29T10:00:00.000Z",
+            contextUsage: { usedTokens, maxTokens: 100_000, autoCompactThreshold: 90_000 },
+          },
+        ],
+      },
+      { activeProviderThreadId: "pt-1" },
+    );
+    useCockpitStore.setState({
+      providers: [quotaProvider],
+      shell: {
+        ...createInitialShellState(),
+        threadsById: {
+          "thread-hud": makeThreadShell("thread-hud", {
+            branch: "feat/hud",
+            worktreePath: "/work/hud",
+          }),
+        },
+      },
+      activeThread: { ...createInitialActiveThreadState(), threadId: "thread-hud", projection },
+    });
+  }
+
+  function renderComposer() {
+    act(() => {
+      root.render(
+        <Composer
+          draftKey="thread-hud"
+          threadId="thread-hud"
+          providers={[quotaProvider]}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          runtimeMode="auto"
+          interactionMode="default"
+          hasActiveRun={false}
+          textareaRef={createRef<HTMLTextAreaElement>()}
+          onChangeModelSelection={vi.fn()}
+          onChangeInteractionMode={vi.fn()}
+          onSubmitMessage={vi.fn()}
+        />,
+      );
+    });
+  }
+
+  it("frames the card, keys the footer chips, and lights 5H/7D quota LEDs with a warning-only percent", () => {
+    seedThread(20_000);
+    renderComposer();
+
+    const card = container.querySelector<HTMLElement>('[data-composer-card="true"]')!;
+    expect(card.className).toContain("hud-composer");
+    expect(card.className).toContain("hud-rim-dual");
+    expect(card.querySelector("textarea")?.className).toContain("overflow-x-hidden");
+
+    const chipKeys = Array.from(card.querySelectorAll(".hud-chip-key")).map((el) => el.textContent);
+    expect(chipKeys).toEqual(["WT", "MODE", "MDL"]);
+    expect(card.querySelector('[data-chip="wt"]')?.textContent).toContain("feat/hud");
+    expect(
+      card.querySelector('[data-chip="mdl"] [aria-label="Select provider and model"]'),
+    ).not.toBeNull();
+
+    const session = card.querySelector<HTMLElement>('[data-quota-window="session"]')!;
+    expect(session.getAttribute("aria-label")).toBe("5h session: 60% remaining");
+    expect(session.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("40");
+    expect(session.textContent).toBe("5h ");
+    const weekly = card.querySelector<HTMLElement>('[data-quota-window="weekly"]')!;
+    expect(weekly.getAttribute("data-tone")).toBe("warn");
+    expect(weekly.textContent).toBe("7d 14%");
+    expect(card.querySelector("[data-context-alert]")).toBeNull();
+
+    const transmit = card.querySelector<HTMLButtonElement>(
+      'button[aria-label="Send message (Enter)"]',
+    )!;
+    expect(transmit.getAttribute("data-hud-cta")).toBe("transmit");
+    expect(transmit.className).toBe("hud-cta");
+    expect(transmit.textContent).toBe("Transmit");
+    expect(transmit.disabled).toBe(true);
+  });
+
+  it("warns with a 10-segment context LED and compact-soon pill once usage enters the warning band", () => {
+    seedThread(89_000);
+    renderComposer();
+
+    const alert = container.querySelector<HTMLElement>("[data-context-alert]")!;
+    expect(alert.getAttribute("data-context-alert")).toBe("warn");
+    expect(alert.getAttribute("role")).toBe("status");
+    expect(alert.textContent).toBe("89% · compact soon");
+    const meter = alert.querySelector('[role="meter"]')!;
+    expect(meter.querySelectorAll('[data-cell="lit"]')).toHaveLength(9);
+    expect(meter.querySelector("[data-threshold]")?.getAttribute("data-threshold")).toBe("90");
+
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: {
+            ...state.activeThread.projection!,
+            providerThreads: state.activeThread.projection!.providerThreads.map((thread) => ({
+              ...thread,
+              contextUsage: { usedTokens: 95_000, maxTokens: 100_000 },
+            })),
+          },
+        },
+      }));
+    });
+    expect(container.querySelector("[data-context-alert]")?.getAttribute("data-tone")).toBe(
+      "critical",
+    );
+    expect(container.querySelector("[data-context-alert]")?.textContent).toBe("95% · compact soon");
+  });
+
+  it("swaps Transmit for a hazard Stop block on an idle active run and keeps Steer distinct from Queue", () => {
+    seedThread(20_000);
+    const onStopActiveRun = vi.fn();
+    const render = () =>
+      act(() => {
+        root.render(
+          <Composer
+            draftKey="thread-hud"
+            threadId="thread-hud"
+            providers={[quotaProvider]}
+            modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+            interactionMode="default"
+            hasActiveRun={true}
+            textareaRef={createRef<HTMLTextAreaElement>()}
+            onChangeModelSelection={vi.fn()}
+            onSubmitMessage={vi.fn()}
+            onStopActiveRun={onStopActiveRun}
+          />,
+        );
+      });
+    render();
+    const stop = container.querySelector<HTMLButtonElement>('button[data-hud-cta="stop"]')!;
+    expect(stop.getAttribute("aria-label")).toBe("Stop active run");
+    expect(stop.className).toBe("hud-stop");
+    expect(stop.textContent).toBe("Stop");
+    expect(container.querySelector('[data-hud-cta="transmit"]')).toBeNull();
+    act(() => stop.click());
+    expect(onStopActiveRun).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      setNativeValue(container.querySelector<HTMLTextAreaElement>("textarea")!, "follow up");
+    });
+    const queue = container.querySelector<HTMLButtonElement>('[data-hud-cta="queue"]')!;
+    expect(queue.className).toBe("hud-cta");
+    expect(queue.getAttribute("aria-label")).toMatch(/^Queue message \(Enter/u);
+    expect(container.querySelector('[data-hud-cta="stop"]')).toBeNull();
   });
 });

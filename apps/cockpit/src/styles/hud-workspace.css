@@ -1,0 +1,861 @@
+/*
+ * Nightrunner workspace chrome: composer, timeline rows, wave cards, agent rows, and portraits.
+ * Only lazy chunks import this file, so it adds zero entry CSS. Every tint derives from tokens
+ * through color-mix; cuts scale with --hud-chamfer and glows with --hud-glow-scale, so the
+ * stealth intensity flattens both without extra rules. Nothing here animates.
+ */
+
+/* Bracketed mono tag on top of the cyber-hud stamp: [ TOOL_RUN ]. data-tone picks the tint. */
+.hud-stamp.hud-tag {
+  --hud-tag-c: var(--ink-secondary);
+  --hud-tag-g: linear-gradient(
+      color-mix(in oklab, var(--hud-tag-c) 72%, transparent),
+      color-mix(in oklab, var(--hud-tag-c) 72%, transparent)
+    )
+    no-repeat;
+  --hud-stamp-c: var(--hud-tag-c);
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 0;
+  background:
+    var(--hud-tag-g) 0 0 / 1px 100%,
+    var(--hud-tag-g) 0 0 / 3px 1px,
+    var(--hud-tag-g) 0 100% / 3px 1px,
+    var(--hud-tag-g) 100% 0 / 1px 100%,
+    var(--hud-tag-g) 100% 0 / 3px 1px,
+    var(--hud-tag-g) 100% 100% / 3px 1px,
+    var(--hud-tag-fill, color-mix(in oklab, var(--hud-tag-c) 9%, transparent));
+  color: var(--hud-tag-c);
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.hud-stamp.hud-tag {
+  cursor: pointer;
+}
+
+button.hud-stamp.hud-tag:hover {
+  --hud-tag-fill: color-mix(in oklab, var(--hud-tag-c) 18%, transparent);
+}
+
+.hud-tag[data-tone="cyan"] {
+  --hud-tag-c: var(--syn-cyan);
+}
+
+.hud-tag[data-tone="brand"] {
+  --hud-tag-c: var(--accent-brand);
+}
+
+.hud-tag[data-tone="success"] {
+  --hud-tag-c: var(--status-success);
+}
+
+.hud-tag[data-tone="warn"] {
+  --hud-tag-c: var(--status-needs-you);
+}
+
+.hud-tag[data-tone="input"] {
+  --hud-tag-c: var(--status-input);
+}
+
+.hud-tag[data-tone="fail"] {
+  --hud-tag-c: var(--status-failed);
+}
+
+.hud-tag[data-tone="muted"] {
+  --hud-tag-c: var(--ink-muted);
+}
+
+/* Timeline signal spine: a 2px rail on the row's left edge, color-coded by tool family. */
+.hud-signal {
+  --hud-signal-c: var(--ink-faint);
+  position: relative;
+}
+
+.hud-signal::before {
+  content: "";
+  position: absolute;
+  inset-block: 4px;
+  left: 0;
+  width: 2px;
+  background-color: color-mix(in oklab, var(--hud-signal-c) 78%, transparent);
+  pointer-events: none;
+}
+
+.hud-signal > svg:first-child {
+  color: color-mix(in oklab, var(--hud-signal-c) 72%, transparent);
+}
+
+.hud-signal[data-signal="command"] {
+  --hud-signal-c: var(--syn-cyan);
+}
+
+.hud-signal[data-signal="file_change"] {
+  --hud-signal-c: var(--status-success);
+}
+
+.hud-signal[data-signal="search"] {
+  --hud-signal-c: var(--accent-brand);
+}
+
+.hud-signal[data-signal="web"] {
+  --hud-signal-c: var(--provider-deepseek);
+}
+
+.hud-signal[data-signal="tool"] {
+  --hud-signal-c: color-mix(in oklab, var(--syn-cyan) 70%, var(--accent-brand));
+}
+
+.hud-signal[data-signal="mixed"] {
+  --hud-signal-c: var(--syn-cyan);
+}
+
+.hud-signal[data-signal="mixed"]::before {
+  background-image: linear-gradient(
+    color-mix(in oklab, var(--syn-cyan) 78%, transparent),
+    color-mix(in oklab, var(--accent-brand) 78%, transparent)
+  );
+}
+
+.hud-signal[data-signal="failed"] {
+  --hud-signal-c: var(--status-failed);
+}
+
+.hud-signal[data-running="true"]::before {
+  background-color: var(--hud-signal-c);
+  box-shadow: 0 0 calc(6px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--hud-signal-c) 60%, transparent);
+}
+
+/* Diff ratio micro-bar sits on the text baseline so rows keep their intrinsic height. */
+.hud-diff-ratio {
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+/* Operator turn: mono header index above the prompt; the caret moves down to the first line. */
+.hud-operator-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+  color: color-mix(in oklab, var(--syn-cyan) 72%, transparent);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 12px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.hud-operator-head::before {
+  content: "▍";
+  margin-right: -2px;
+  color: var(--syn-cyan);
+  letter-spacing: 0;
+}
+
+.hud-operator-head::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--syn-cyan) 26%, transparent),
+    transparent
+  );
+}
+
+.hud-operator-frame > .hud-operator-caret {
+  top: 24px;
+  color: color-mix(in oklab, var(--syn-cyan) 64%, transparent);
+}
+
+/* Assistant turn: a calm provider-tinted spine; the prose itself stays untouched. */
+.hud-turn-assistant {
+  position: relative;
+  padding-left: 12px;
+}
+
+.hud-turn-assistant::before {
+  content: "";
+  position: absolute;
+  inset-block: 3px;
+  left: 0;
+  width: 2px;
+  background-image: linear-gradient(
+    color-mix(in oklab, var(--hud-turn-tint, var(--syn-cyan)) 72%, transparent),
+    color-mix(in oklab, var(--hud-turn-tint, var(--syn-cyan)) 6%, transparent)
+  );
+  pointer-events: none;
+}
+
+.hud-turn-assistant[data-assistant-narration="true"]::before {
+  opacity: 0.45;
+}
+
+/* Composer shell: dual rim, square top-right corner, and a chamfer drawn as an overlay so the
+ * card never clips its popovers or focus rings. */
+.hud-composer {
+  --hud-composer-cut: calc(var(--hud-chamfer) * 0.75 + 1px);
+  --hud-composer-diag: color-mix(in oklab, var(--accent-brand) 60%, transparent);
+  position: relative;
+  border-top-right-radius: 0;
+}
+
+.hud-composer.hud-rim-dual {
+  --hud-rim-fill: var(--surface-panel);
+}
+
+.hud-composer.hud-rim-dual:focus-within {
+  --hud-composer-diag: color-mix(in oklab, var(--accent-brand) 88%, transparent);
+  background:
+    linear-gradient(var(--hud-rim-fill), var(--hud-rim-fill)) padding-box,
+    linear-gradient(
+        135deg,
+        color-mix(in oklab, var(--syn-cyan) 92%, transparent),
+        color-mix(in oklab, var(--accent-brand) 92%, transparent)
+      )
+      border-box;
+  box-shadow:
+    var(--shadow-composer),
+    0 0 calc(18px * var(--hud-glow-scale)) -8px
+      color-mix(in oklab, var(--syn-cyan) 55%, transparent);
+}
+
+.hud-composer.hud-rim-dual[data-ultrathink="true"] {
+  --hud-composer-diag: color-mix(in oklab, var(--provider-claude) 60%, transparent);
+  background:
+    linear-gradient(var(--hud-rim-fill), var(--hud-rim-fill)) padding-box,
+    linear-gradient(
+        135deg,
+        color-mix(in oklab, var(--provider-claude) 70%, transparent),
+        color-mix(in oklab, var(--provider-claude) 38%, transparent)
+      )
+      border-box;
+}
+
+.hud-composer.hud-rim-dual[data-ultrathink="true"]:focus-within {
+  --hud-composer-diag: color-mix(in oklab, var(--provider-claude) 90%, transparent);
+  background:
+    linear-gradient(var(--hud-rim-fill), var(--hud-rim-fill)) padding-box,
+    linear-gradient(
+        135deg,
+        color-mix(in oklab, var(--provider-claude) 95%, transparent),
+        color-mix(in oklab, var(--provider-claude) 60%, transparent)
+      )
+      border-box;
+  box-shadow:
+    var(--shadow-composer),
+    0 0 calc(18px * var(--hud-glow-scale)) -8px
+      color-mix(in oklab, var(--provider-claude) 55%, transparent);
+}
+
+.hud-composer.hud-rim-dual[data-drag-over="true"] {
+  --hud-rim-fill: color-mix(in oklab, var(--accent-brand) 7%, var(--surface-panel));
+  background:
+    linear-gradient(var(--hud-rim-fill), var(--hud-rim-fill)) padding-box,
+    linear-gradient(var(--accent-brand), var(--accent-brand)) border-box;
+}
+
+.hud-composer::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: var(--hud-composer-cut);
+  height: var(--hud-composer-cut);
+  background-image: linear-gradient(
+    to bottom left,
+    var(--surface-canvas) calc(50% - 0.5px),
+    var(--hud-composer-diag) calc(50% - 0.5px) calc(50% + 0.5px),
+    transparent calc(50% + 0.5px)
+  );
+  pointer-events: none;
+}
+
+[data-hud="stealth"] .hud-composer {
+  border-top-right-radius: var(--radius-shell);
+}
+
+[data-hud="stealth"] .hud-composer::after {
+  display: none;
+}
+
+/* Footer instrument row: mono keyed chips, quota LEDs, and the context warning pill. */
+.hud-chip {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hud-chip-key {
+  flex-shrink: 0;
+  padding: 1px 3px;
+  border: 1px solid color-mix(in oklab, var(--ink-muted) 30%, transparent);
+  border-radius: 2px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 500;
+  line-height: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.hud-chip-val {
+  min-width: 0;
+  max-width: 9rem;
+  overflow: hidden;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hud-chip[data-chip="wt"] .hud-chip-key {
+  border-color: color-mix(in oklab, var(--status-success) 45%, transparent);
+  color: color-mix(in oklab, var(--status-success) 85%, transparent);
+}
+
+.hud-chip[data-chip="roster"] .hud-chip-key {
+  border-color: color-mix(in oklab, var(--accent-brand) 45%, transparent);
+  color: color-mix(in oklab, var(--accent-brand) 88%, transparent);
+}
+
+.hud-instruments {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.hud-quota {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  line-height: 12px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.hud-quota[data-tone="warn"] {
+  color: var(--status-needs-you);
+}
+
+.hud-quota[data-tone="critical"] {
+  color: var(--status-failed);
+}
+
+.hud-context-alert {
+  --hud-context-c: var(--status-needs-you);
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in oklab, var(--hud-context-c) 42%, transparent);
+  background-color: color-mix(in oklab, var(--hud-context-c) 10%, transparent);
+  color: var(--hud-context-c);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
+  clip-path: polygon(
+    calc(var(--hud-chamfer) * 0.5) 0,
+    100% 0,
+    100% calc(100% - var(--hud-chamfer) * 0.5),
+    calc(100% - var(--hud-chamfer) * 0.5) 100%,
+    0 100%,
+    0 calc(var(--hud-chamfer) * 0.5)
+  );
+}
+
+.hud-context-alert[data-tone="critical"] {
+  --hud-context-c: var(--status-failed);
+}
+
+/* Primary CTA: chamfered cyan-to-violet block. Focus rings sit inside the cut. */
+.hud-cta,
+.hud-cta-ghost,
+.hud-stop {
+  --hud-cta-cut: calc(var(--hud-chamfer) * 0.75);
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  cursor: pointer;
+  clip-path: polygon(
+    var(--hud-cta-cut) 0,
+    100% 0,
+    100% calc(100% - var(--hud-cta-cut)),
+    calc(100% - var(--hud-cta-cut)) 100%,
+    0 100%,
+    0 var(--hud-cta-cut)
+  );
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    opacity 120ms ease;
+}
+
+.hud-cta:focus-visible,
+.hud-cta-ghost:focus-visible,
+.hud-stop:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: -4px;
+}
+
+.hud-cta {
+  background-color: var(--syn-cyan);
+  background-image: linear-gradient(
+    100deg,
+    color-mix(in oklab, var(--syn-cyan) 94%, transparent),
+    color-mix(in oklab, var(--accent-brand) 94%, transparent)
+  );
+  color: var(--surface-canvas);
+}
+
+.hud-cta:hover:not(:disabled) {
+  background-image: linear-gradient(
+    100deg,
+    color-mix(in oklab, var(--syn-cyan) 100%, transparent),
+    color-mix(in oklab, var(--accent-brand) 100%, transparent)
+  );
+}
+
+.hud-cta:disabled,
+.hud-cta-ghost:disabled {
+  background-color: var(--surface-active);
+  background-image: none;
+  color: var(--ink-muted);
+  cursor: not-allowed;
+}
+
+.hud-cta-ghost {
+  background-color: color-mix(in oklab, var(--syn-cyan) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--syn-cyan) 48%, transparent);
+  color: var(--syn-cyan);
+}
+
+.hud-cta-ghost:hover:not(:disabled) {
+  background-color: color-mix(in oklab, var(--syn-cyan) 18%, transparent);
+}
+
+.hud-cta-label::before {
+  content: "[";
+  margin-right: 5px;
+  opacity: 0.55;
+}
+
+.hud-cta-label::after {
+  content: "]";
+  margin-left: 5px;
+  opacity: 0.55;
+}
+
+.hud-cta .hud-cta-icon {
+  display: none;
+}
+
+/* Hazard-striped crimson stop block. */
+.hud-stop {
+  padding: 0 10px;
+  background-color: var(--status-failed-solid);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--surface-canvas) 34%, transparent) 0 4px,
+    transparent 4px 8px
+  );
+  color: var(--ink-primary);
+}
+
+.hud-stop:hover:not(:disabled) {
+  background-color: var(--status-failed);
+}
+
+.hud-stop:disabled {
+  cursor: wait;
+  opacity: 0.5;
+}
+
+[data-hud="stealth"] :is(.hud-cta, .hud-cta-ghost, .hud-stop) {
+  border-radius: var(--radius-control);
+}
+
+@container composer (width < 560px) {
+  .hud-chip-key,
+  .hud-cta-label,
+  .hud-stop-label {
+    display: none;
+  }
+
+  .hud-cta .hud-cta-icon {
+    display: inline-block;
+  }
+
+  .hud-cta,
+  .hud-stop {
+    padding: 0 9px;
+  }
+}
+
+/* Delegation wave frame and council header. */
+.hud-wave-frame {
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+}
+
+.hud-wave-frame.hud-rim-dual {
+  --hud-rim-fill: var(--surface-panel);
+}
+
+.hud-wave-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 14px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.hud-wave-head-title {
+  min-width: 0;
+  overflow: hidden;
+  color: color-mix(in oklab, var(--syn-cyan) 86%, transparent);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hud-wave-head-title::before {
+  content: "▍";
+  margin-right: 4px;
+  letter-spacing: 0;
+}
+
+.hud-wave-head .hud-readout {
+  margin-left: auto;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+.hud-wave-hairline {
+  filter: drop-shadow(
+    0 0 calc(3px * var(--hud-glow-scale)) color-mix(in oklab, var(--syn-cyan) 45%, transparent)
+  );
+}
+
+/* Agent rows: full-intensity provider rail, telemetry line, and a bottom laser. */
+.hud-agent-row {
+  position: relative;
+}
+
+.hud-provider-rail {
+  flex-shrink: 0;
+  width: 2px;
+  margin-block: 4px;
+  background-color: var(--hud-rail-c, var(--ink-muted));
+  box-shadow: 0 0 calc(5px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--hud-rail-c, var(--ink-muted)) 55%, transparent);
+}
+
+.hud-agent-telemetry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 16px;
+}
+
+.hud-agent-telemetry:empty {
+  display: none;
+}
+
+.hud-laser-track.hud-agent-laser {
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  left: 8px;
+}
+
+.hud-agent-laser[data-laser="elapsed"] .hud-laser-seg {
+  opacity: 0.55;
+}
+
+.hud-agent-laser[data-tone="done"] .hud-laser-seg {
+  background-image: none;
+  background-color: color-mix(in oklab, var(--status-success) 82%, transparent);
+  box-shadow: none;
+}
+
+.hud-agent-laser[data-tone="warn"] .hud-laser-seg {
+  background-image: none;
+  background-color: color-mix(in oklab, var(--status-needs-you) 88%, transparent);
+  box-shadow: 0 0 calc(5px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--status-needs-you) 50%, transparent);
+}
+
+.hud-agent-laser[data-tone="fail"] .hud-laser-seg {
+  background-image: none;
+  background-color: color-mix(in oklab, var(--status-failed) 88%, transparent);
+  box-shadow: none;
+}
+
+.hud-agent-row .wave-state .hud-tag {
+  min-width: 0;
+}
+
+/* Tactical reticle portrait: chamfered plate, provider-tinted L-brackets, notched LED. */
+.hud-portrait {
+  --hud-portrait-c: var(--ink-secondary);
+  --hud-portrait-cut: calc(var(--hud-chamfer) * 0.375);
+  isolation: isolate;
+}
+
+.hud-portrait[data-framed="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  z-index: -1;
+  background-color: var(--surface-canvas);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--hud-portrait-c) 20%, transparent);
+  clip-path: polygon(
+    var(--hud-portrait-cut) 0,
+    100% 0,
+    100% calc(100% - var(--hud-portrait-cut)),
+    calc(100% - var(--hud-portrait-cut)) 100%,
+    0 100%,
+    0 var(--hud-portrait-cut)
+  );
+}
+
+.hud-portrait[data-framed="true"]::after {
+  --hud-portrait-tick: max(4px, 28%);
+  --hud-portrait-g: linear-gradient(
+      color-mix(in oklab, var(--hud-portrait-c) 88%, transparent),
+      color-mix(in oklab, var(--hud-portrait-c) 88%, transparent)
+    )
+    no-repeat;
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background:
+    var(--hud-portrait-g) 0 0 / var(--hud-portrait-tick) 1px,
+    var(--hud-portrait-g) 0 0 / 1px var(--hud-portrait-tick),
+    var(--hud-portrait-g) 100% 0 / var(--hud-portrait-tick) 1px,
+    var(--hud-portrait-g) 100% 0 / 1px var(--hud-portrait-tick),
+    var(--hud-portrait-g) 0 100% / var(--hud-portrait-tick) 1px,
+    var(--hud-portrait-g) 0 100% / 1px var(--hud-portrait-tick),
+    var(--hud-portrait-g) 100% 100% / var(--hud-portrait-tick) 1px,
+    var(--hud-portrait-g) 100% 100% / 1px var(--hud-portrait-tick);
+  pointer-events: none;
+}
+
+.hud-portrait[data-framed="true"] {
+  padding: 1px;
+}
+
+.hud-portrait[data-framed="true"] > img:not(.hidden) {
+  clip-path: polygon(
+    var(--hud-portrait-cut) 0,
+    100% 0,
+    100% calc(100% - var(--hud-portrait-cut)),
+    calc(100% - var(--hud-portrait-cut)) 100%,
+    0 100%,
+    0 var(--hud-portrait-cut)
+  );
+}
+
+.hud-portrait-led {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  z-index: 2;
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.hud-portrait-led[data-led="active"] {
+  filter: drop-shadow(0 0 calc(3px * var(--hud-glow-scale)) currentColor);
+}
+
+.hud-portrait-led[data-led="idle"]::after {
+  content: "";
+  position: absolute;
+  inset: 1.5px;
+  border-radius: inherit;
+  background-color: var(--surface-canvas);
+}
+
+.hud-portrait-led:is([data-led="hazard"], [data-led="fault"]) {
+  width: 8px;
+  height: 8px;
+  filter: drop-shadow(0 0 calc(4px * var(--hud-glow-scale)) currentColor);
+}
+
+.hud-portrait-led[data-led="hazard"]::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  background-color: color-mix(in oklab, var(--surface-canvas) 85%, transparent);
+}
+
+/* Antigravity mark: a luminous token rim, on request or under overdrive and Caelestia. */
+:is([data-hud="overdrive"], [data-theme="caelestia"])
+  [data-provider-icon="gemini"]
+  [data-mark-rim] {
+  stroke: color-mix(in oklab, var(--provider-gemini) 82%, transparent);
+}
+
+[data-hud="overdrive"] [data-provider-icon="gemini"][fill="none"] {
+  filter: drop-shadow(
+    0 0 calc(2px * var(--hud-glow-scale))
+      color-mix(in oklab, var(--provider-gemini) 45%, transparent)
+  );
+}
+
+/* Quota failover routing strip. */
+.hud-failover {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.hud-failover-key {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 500;
+  line-height: 12px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.hud-failover-node,
+.hud-failover-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.hud-failover-node[data-state="exhausted"] .hud-failover-key {
+  color: var(--status-failed);
+}
+
+.hud-failover-node[data-state="exhausted"] .hud-failover-val {
+  color: color-mix(in oklab, var(--status-failed) 80%, transparent);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in oklab, var(--status-failed) 55%, transparent);
+}
+
+.hud-failover-group[data-quota="confirmed"] > .hud-failover-key {
+  color: var(--status-success);
+}
+
+.hud-failover-group[data-quota="unknown"] > .hud-failover-key {
+  color: var(--status-needs-you);
+}
+
+.hud-failover-arrow {
+  color: var(--syn-cyan);
+  font-size: 10px;
+}
+
+.hud-failover-val {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+}
+
+.hud-failover-switch {
+  --hud-failover-c: var(--status-success);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 0;
+  background-color: color-mix(in oklab, var(--hud-failover-c) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--hud-failover-c) 46%, transparent);
+  color: var(--ink-primary);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  text-align: left;
+  cursor: pointer;
+  clip-path: polygon(
+    calc(var(--hud-chamfer) * 0.5) 0,
+    100% 0,
+    100% calc(100% - var(--hud-chamfer) * 0.5),
+    calc(100% - var(--hud-chamfer) * 0.5) 100%,
+    0 100%,
+    0 calc(var(--hud-chamfer) * 0.5)
+  );
+}
+
+.hud-failover-switch[data-quota="unknown"] {
+  --hud-failover-c: var(--status-needs-you);
+}
+
+.hud-failover-switch:hover:not(:disabled) {
+  background-color: color-mix(in oklab, var(--hud-failover-c) 20%, transparent);
+}
+
+.hud-failover-switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.hud-failover-switch:focus-visible {
+  outline-offset: -3px;
+}
+
+.hud-failover-quota {
+  color: var(--hud-failover-c);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}

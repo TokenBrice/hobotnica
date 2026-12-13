@@ -51,62 +51,50 @@
   border-color: var(--hairline-subtle);
 }
 
-.syn-plan-dots {
+.syn-plan-dots,
+.syn-plan-bar {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 4px;
+  line-height: 0;
 }
 
-.syn-plan-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ink-faint);
+/* Skewed LED cells: pending cells are hollow, lit cells glow by status, running wears reticle ticks. */
+.syn-plan-led > polygon {
+  fill: color-mix(in oklab, var(--ink-faint) 22%, transparent);
+  stroke: color-mix(in oklab, var(--ink-faint) 80%, transparent);
+  stroke-width: 1;
 }
 
-.syn-plan-dot[data-status="running"] {
-  background: var(--syn-cyan);
-  box-shadow:
-    0 0 0 2px var(--syn-cyan-surface),
-    0 0 8px var(--syn-cyan);
+.syn-plan-led[data-status="completed"] > polygon {
+  fill: var(--status-success);
+  stroke: color-mix(in oklab, var(--status-success) 70%, transparent);
+  filter: drop-shadow(
+    0 0 calc(2px * var(--hud-glow-scale))
+      color-mix(in oklab, var(--status-success) 60%, transparent)
+  );
 }
 
-.syn-plan-dot[data-status="completed"] {
-  background: var(--status-success);
-  box-shadow: 0 0 6px -1px var(--status-success);
+.syn-plan-led[data-status="running"] > polygon {
+  fill: var(--syn-cyan);
+  stroke: color-mix(in oklab, var(--syn-cyan) 75%, transparent);
+  filter: drop-shadow(
+    0 0 calc(3px * var(--hud-glow-scale)) color-mix(in oklab, var(--syn-cyan) 80%, transparent)
+  );
 }
 
-.syn-plan-dot[data-status="failed"] {
-  background: var(--status-failed);
-  box-shadow: 0 0 6px -1px var(--status-failed);
+.syn-plan-led[data-status="failed"] > polygon {
+  fill: var(--status-failed);
+  stroke: color-mix(in oklab, var(--status-failed) 70%, transparent);
 }
 
-.syn-plan-dot[data-status="skipped"] {
-  background: transparent;
-  border: 1px solid var(--ink-faint);
+.syn-plan-led[data-status="skipped"] > polygon {
+  fill: transparent;
+  stroke-dasharray: 2 2;
 }
 
-.syn-plan-bar {
-  display: flex;
-  flex-shrink: 0;
-  width: 4.5rem;
-  height: 4px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: var(--surface-active);
-}
-
-.syn-plan-bar > [data-segment="completed"] {
-  background: var(--status-success);
-}
-
-.syn-plan-bar > [data-segment="running"] {
-  background: var(--syn-cyan);
-}
-
-.syn-plan-bar > [data-segment="failed"] {
-  background: var(--status-failed);
+.syn-plan-led-tick {
+  fill: var(--syn-cyan);
 }
 
 .syn-plan-count {
