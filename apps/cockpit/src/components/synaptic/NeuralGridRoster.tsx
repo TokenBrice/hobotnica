@@ -1,3 +1,4 @@
+import { hudSelectOwnsEscape } from "../hudSelectModel.ts";
 import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
 import { matchRosters } from "@hobotnica/shared/rosterMatch";
 import { ChevronDown, ChevronUp, Copy, FileCode2, Pencil, Plus, Rocket, Users } from "lucide-react";
@@ -536,6 +537,7 @@ export function RosterArchitectPanel({
     const onWindowKeyDown = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
+        hudSelectOwnsEscape(event.target) ||
         event.defaultPrevented ||
         event.isComposing ||
         event.altKey ||

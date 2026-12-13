@@ -320,6 +320,18 @@ describe("Composer domain Serbian Cyrillic localization", () => {
     expect(container.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain(
       "main (подразумевано)",
     );
+    const escape = () =>
+      act(() =>
+        trigger.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        ),
+      );
+    escape();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.isConnected).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+    escape();
+    expect(trigger.isConnected).toBe(false);
   });
 
   it("localizes ContextBreakdownPopover, QueueTray, RunControlBar, and WorktreeSetupStrip with Serbian plural forms", async () => {

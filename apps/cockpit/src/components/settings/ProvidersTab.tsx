@@ -710,7 +710,16 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
                 <span>{t("Configuration")}</span>
                 <span className="stg-disclosure-hint">{configHint}</span>
               </button>
-              <div id={configPanelId} hidden={!configOpen} className="stg-disclosure-panel">
+              <div
+                id={configPanelId}
+                hidden={!configOpen}
+                className="stg-disclosure-panel"
+                onFocusCapture={() => {
+                  if (configOpenByCard[cardKey] === undefined) {
+                    setConfigOpenByCard((current) => ({ ...current, [cardKey]: true }));
+                  }
+                }}
+              >
                 {isGlm ? (
                   <GlmConfigControls
                     key={glmId}

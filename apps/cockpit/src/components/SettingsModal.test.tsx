@@ -3569,6 +3569,11 @@ describe("SettingsModal", () => {
     expect(broken.card.getAttribute("data-tone")).toBe("fail");
     expect(broken.button.getAttribute("aria-expanded")).toBe("true");
     expect(broken.panel.hidden).toBe(false);
+    const path = broken.panel.querySelector<HTMLInputElement>('input[placeholder="grok"]')!;
+    act(() => path.focus());
+    act(() => useCockpitStore.setState({ providers: [grok, { ...brokenGrok, status: "ready" }] }));
+    expect(broken.panel.hidden).toBe(false);
+    expect(document.activeElement).toBe(path);
     act(() => {
       broken.button.click();
     });

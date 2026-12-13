@@ -1634,6 +1634,13 @@ describe("NeuralGridView", () => {
     };
 
     click(findButtonByText(container, "Edit Roster"));
+    const picker = editor()!.querySelector<HTMLButtonElement>("[data-hud-select-trigger]")!;
+    click(picker);
+    expect(picker.getAttribute("aria-expanded")).toBe("true");
+    expect(escape(picker).defaultPrevented).toBe(true);
+    expect(editor()).not.toBeNull();
+    expect(picker.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(picker);
     expect(escape(nameInput()).defaultPrevented).toBe(true);
     expect(editor()).toBeNull();
 
@@ -1641,6 +1648,13 @@ describe("NeuralGridView", () => {
     act(() => {
       setNativeValue(nameInput(), "Review Council Prime");
     });
+    const scope = container.querySelector<HTMLButtonElement>(
+      ".syn-grid-scope [data-hud-select-trigger]",
+    )!;
+    click(scope);
+    escape(scope);
+    expect(prompt()).toBeNull();
+    expect(nameInput().value).toBe("Review Council Prime");
     escape(nameInput());
     expect(editor()).not.toBeNull();
     expect(prompt()?.textContent).toContain("Discard unsaved roster edits?");
