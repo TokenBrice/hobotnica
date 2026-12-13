@@ -14,11 +14,14 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Timer,
+  SquareTerminal,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { useT } from "../../i18n/index.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
+import { formatDashboardMoney, balanceSummary } from "../../state/quotaDisplay.ts";
+import { ReleaseStack } from "./ReleaseStack.tsx";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import type { CockpitRpcConnectionState } from "../../wire/rpcClient.ts";
 import {
@@ -354,9 +357,23 @@ function ProviderControls({
                   <span className="syn-guard-dot" data-tone={tone} aria-hidden="true" />
                   <span className="syn-diag-provider-name">{name}</span>
                   {version !== null ? (
-                    <span className="syn-diag-provider-ver">{version}</span>
+                    <span className="syn-diag-provider-ver" title={version}>
+                      {version}
+                    </span>
                   ) : null}
                   <span className="syn-diag-provider-end">
+                    {entry.provider.dashboardBalance ? (
+                      <span
+                        className="syn-diag-provider-cash"
+                        title={balanceSummary(entry.provider.dashboardBalance, t)}
+                      >
+                        {formatDashboardMoney(entry.provider.dashboardBalance.balance)}
+                      </span>
+                    ) : quotaPercent !== null ? (
+                      <span className="syn-diag-gauge" data-tone={quotaTone} aria-hidden="true">
+                        <i style={{ width: Math.min(100, Math.max(0, quotaPercent)) + "%" }} />
+                      </span>
+                    ) : null}
                     {quotaPercent !== null ? (
                       <span className="syn-diag-provider-quota tabular-nums" data-tone={quotaTone}>
                         {t("{percent}% left", { percent: quotaPercent })}
@@ -582,14 +599,9 @@ function RuntimeGuard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
   );
 }
 
-function ServiceRelease({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
-  const t = useT("grid");
+function useReleaseInfo() {
   const bundleBuildInfo = useCockpitStore((state) => state.bundleBuildInfo);
-  const reloadUi = useCockpitStore((state) => state.reloadUi);
   const liveBuildInfo = useCockpitStore((state) => state.serverConfig.config?.buildInfo ?? null);
-  const observability = useCockpitStore(
-    (state) => state.serverConfig.config?.observability ?? null,
-  );
   const serverVersion = useCockpitStore(
     (state) =>
       state.environment?.serverVersion ??
@@ -607,6 +619,22 @@ function ServiceRelease({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) 
     bundleBuildInfo !== null &&
     liveBuildInfo !== null &&
     bundleBuildInfo.commitSha !== liveBuildInfo.commitSha;
+  return { bundleBuildInfo, liveBuildInfo, serverVersion, build, staged, bundleStale };
+}
+
+function ServiceRelease({
+  onOpenTab,
+  release,
+}: {
+  readonly onOpenTab: OpenSettingsTab;
+  readonly release: ReturnType<typeof useReleaseInfo>;
+}) {
+  const t = useT("grid");
+  const reloadUi = useCockpitStore((state) => state.reloadUi);
+  const { bundleBuildInfo, liveBuildInfo, serverVersion, build, staged, bundleStale } = release;
+  const observability = useCockpitStore(
+    (state) => state.serverConfig.config?.observability ?? null,
+  );
   const otlpActive =
     observability !== null &&
     (observability.otlpTracesEnabled ||
@@ -616,7 +644,7 @@ function ServiceRelease({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) 
     ? "stale"
     : staged
       ? "staged"
-      : build !== null
+      : liveBuildInfo !== null && bundleBuildInfo !== null
         ? "synced"
         : "pending";
 
@@ -638,6 +666,7 @@ function ServiceRelease({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) 
         ) : null}
       </div>
 
+      <ReleaseStack bundle={bundleBuildInfo?.commitSha} server={liveBuildInfo?.commitSha} />
       <div className="syn-diag-release-card" data-release-state={releaseState}>
         <div className="syn-diag-release-top">
           <span className="syn-diag-version tabular-nums">
@@ -713,19 +742,13 @@ export function GridDiagnostics({
   const t = useT("grid");
   const connectionState = useCockpitStore((state) => state.connectionState);
   const focusMode = useCockpitStore((state) => state.workspace.focus);
-  const bundleBuildInfo = useCockpitStore((state) => state.bundleBuildInfo);
-  const liveBuildInfo = useCockpitStore((state) => state.serverConfig.config?.buildInfo ?? null);
+  const release = useReleaseInfo();
+  const { serverVersion, build, staged, bundleStale } = release;
   const drainDraining = useCockpitStore(
     (state) => state.serverConfig.config?.drainState?.draining === true,
   );
   const hasEventLoopStall = useCockpitStore(
     (state) => state.serverConfig.config?.lastEventLoopStall != null,
-  );
-  const serverVersion = useCockpitStore(
-    (state) =>
-      state.environment?.serverVersion ??
-      state.serverConfig.config?.environment.serverVersion ??
-      null,
   );
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
@@ -735,24 +758,16 @@ export function GridDiagnostics({
   );
   const issues =
     entries.filter((entry) => entry.health !== "ok" || entry.refreshError !== null).length +
-    (connectionState === "connected" ? 0 : 1);
-  const staged =
-    liveBuildInfo !== null &&
-    ((liveBuildInfo.stagedCommitSha !== undefined &&
-      liveBuildInfo.stagedCommitSha !== liveBuildInfo.commitSha) ||
-      (liveBuildInfo.stagedArtifactId !== undefined &&
-        liveBuildInfo.stagedArtifactId !== liveBuildInfo.artifactId));
-  const bundleStale =
-    bundleBuildInfo !== null &&
-    liveBuildInfo !== null &&
-    bundleBuildInfo.commitSha !== liveBuildInfo.commitSha;
-  const build = liveBuildInfo ?? bundleBuildInfo;
+    (connectionState === "connected" ? 0 : 1) +
+    Number(refreshError !== null) +
+    Number(drainDraining) +
+    Number(hasEventLoopStall);
   const connection = CONNECTION_META[connectionState];
 
   const posture: DiagPosture =
     connection.tone === "fail" || hasProviderFault || refreshError !== null
       ? "fault"
-      : issues > 0 || bundleStale || staged || drainDraining || hasEventLoopStall
+      : issues > 0 || bundleStale || staged
         ? "attention"
         : "nominal";
   const issueTone: Tone = issues === 0 ? "ok" : posture === "fault" ? "fail" : "warn";
@@ -769,6 +784,7 @@ export function GridDiagnostics({
           <span className="syn-diag-chevron" aria-hidden="true">
             <ChevronRight className="h-3.5 w-3.5" />
           </span>
+          <SquareTerminal className="syn-diag-prompt" size={18} aria-hidden="true" />
           <span className="syn-grid-eyebrow syn-diag-title">{t("Diagnostics")}</span>
           <span
             className="syn-diag-posture-pill"
@@ -815,7 +831,7 @@ export function GridDiagnostics({
             refreshError={refreshError}
             onRefreshErrorChange={setRefreshError}
           />
-          <ServiceRelease onOpenTab={onOpenTab} />
+          <ServiceRelease onOpenTab={onOpenTab} release={release} />
         </div>
       </div>
     </details>

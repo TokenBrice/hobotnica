@@ -568,7 +568,7 @@
 }
 
 .syn-diag-provider-ver {
-  flex-shrink: 0;
+  flex-shrink: 1;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-muted);
@@ -753,6 +753,198 @@
   .syn-diag-bay-release {
     border-top: 0;
     border-left: 1px solid var(--diag-bulkhead);
+  }
+}
+
+.syn-grid-diagnostics .syn-diag-title {
+  color: var(--diag-accent);
+  font-size: 13px;
+  letter-spacing: 0.15em;
+}
+
+.syn-diag-prompt {
+  color: var(--diag-accent);
+  filter: drop-shadow(0 0 calc(5px * var(--hud-glow-scale, 1)) var(--diag-accent));
+}
+
+.syn-diag-bay-head .syn-grid-eyebrow {
+  font: 600 12px/1.4 var(--font-mono);
+  letter-spacing: 0.105em;
+}
+
+.syn-diag-bay-providers {
+  container: diag-providers / inline-size;
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--syn-cyan) 4%, transparent),
+    transparent 45%
+  );
+}
+
+.syn-diag-provider-ver {
+  min-width: 0;
+  max-width: 25%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.syn-diag-provider-cash {
+  color: var(--syn-cyan);
+  font: 600 12px/1.25 var(--font-mono);
+}
+
+.syn-diag-gauge {
+  display: none;
+  height: 9px;
+  width: clamp(48px, 14cqw, 106px);
+  color: var(--syn-cyan);
+  background: color-mix(in oklab, var(--hairline-strong) 70%, transparent);
+  mask-image: repeating-linear-gradient(
+    90deg,
+    #000 0 calc(10% - 2px),
+    transparent calc(10% - 2px) 10%
+  );
+  transform: skew(-14deg);
+}
+
+.syn-diag-gauge[data-tone="warn"] {
+  color: var(--status-needs-you);
+}
+.syn-diag-gauge[data-tone="fail"] {
+  color: var(--status-failed);
+}
+.syn-diag-gauge i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, currentColor 60%, var(--surface-panel)),
+    currentColor
+  );
+}
+
+@container diag-providers (min-width: 420px) {
+  .syn-diag-gauge {
+    display: block;
+  }
+  .syn-diag-provider-row {
+    padding: 12px;
+  }
+  .syn-diag-provider-line {
+    font-size: 14px;
+  }
+  .syn-diag-provider-quota {
+    font-size: 12px;
+  }
+  .syn-diag-provider-end {
+    gap: 12px;
+  }
+  .syn-diag-ratio-big {
+    font-size: 30px;
+  }
+  .syn-diag-provider-hero {
+    padding: 15px 14px;
+  }
+}
+
+.syn-build-stack {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: 1;
+  min-height: 175px;
+  background:
+    radial-gradient(
+      ellipse closest-side,
+      color-mix(in oklab, var(--accent-brand) 16%, transparent),
+      transparent
+    ),
+    radial-gradient(
+        circle,
+        color-mix(in oklab, var(--syn-cyan) 14%, transparent) 0.7px,
+        transparent 1px
+      )
+      center / 15px 15px,
+    linear-gradient(120deg, var(--diag-well), transparent);
+  border-block: 1px solid var(--diag-bulkhead);
+}
+
+.syn-build-stack svg {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  max-height: 320px;
+  filter: drop-shadow(
+    0 0 calc(5px * var(--hud-glow-scale, 1)) color-mix(in oklab, var(--syn-cyan) 24%, transparent)
+  );
+}
+
+.syn-stack-ui {
+  color: var(--syn-cyan);
+}
+.syn-build-stack[data-build-drift] .syn-stack-ui {
+  color: var(--status-needs-you);
+}
+.syn-stack-server {
+  color: color-mix(in oklab, var(--accent-brand) 84%, var(--ink-primary));
+}
+.syn-build-stack dl {
+  width: 100%;
+}
+.syn-build-stack dl > div {
+  position: absolute;
+  padding: 5px 8px;
+  font: 500 11px/1.25 var(--font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background-color: color-mix(in oklab, var(--diag-well) 88%, transparent);
+}
+.syn-build-stack dl .syn-stack-ui {
+  top: 6px;
+  left: 0;
+  border-left: 2px solid;
+}
+.syn-build-stack dl .syn-stack-server {
+  bottom: 6px;
+  right: 0;
+  border-right: 2px solid;
+  text-align: right;
+}
+.syn-build-stack dd {
+  margin: 3px 0 0;
+  color: var(--ink-primary);
+  font-size: 13px;
+  text-transform: none;
+}
+
+@container (max-width: 1479px) {
+  .syn-diag-bay-release .syn-build-stack {
+    min-height: 142px;
+  }
+}
+
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-build-stack,
+.syn-grid-diagnostics[data-focus-mode="true"] .syn-build-stack {
+  flex: none;
+  background: none;
+  min-height: 60px;
+}
+
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-build-stack svg,
+.syn-grid-diagnostics[data-focus-mode="true"] .syn-build-stack svg {
+  display: none;
+}
+
+@media (forced-colors: active) {
+  .syn-build-stack svg,
+  .syn-diag-gauge {
+    display: none;
+  }
+  .syn-build-stack {
+    min-height: 60px;
+    flex: none;
   }
 }
 

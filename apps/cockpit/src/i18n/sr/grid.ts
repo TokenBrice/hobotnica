@@ -472,6 +472,8 @@ export default {
   Policy: "Политика",
   "Live probes": "Мерења уживо",
   "Enforced policies": "Примењене политике",
+  "Cockpit build": "Интерфејс",
+  "Server build": "Сервер",
   "Bundle stale": "Стара верзија",
   "No providers reported yet": "Ниједан провајдер још није пријављен",
   "{ready} of {total} providers ready": "{ready} од {total} провајдера спремно",

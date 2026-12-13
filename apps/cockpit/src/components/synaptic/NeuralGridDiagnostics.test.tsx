@@ -150,6 +150,12 @@ describe("GridDiagnostics control terminal", () => {
     const release = terminal.querySelector("[data-service-release]")!;
     expect(release.textContent).toContain("Bundle 1111111 → Server 2222222");
     expect(release.textContent).toContain("Staged 3333333");
+    expect(release.querySelector("[data-build-drift] .syn-stack-ui dd")?.textContent).toBe(
+      "1111111",
+    );
+    expect(release.querySelector("[data-build-drift] .syn-stack-server dd")?.textContent).toBe(
+      "2222222",
+    );
     expect(release.textContent).toContain("Local tracing on · OTLP active");
   });
 
@@ -196,6 +202,9 @@ describe("GridDiagnostics control terminal", () => {
     const terminal = container.querySelector<HTMLDetailsElement>("[data-grid-diagnostics]")!;
     expect(terminal.dataset.focusMode).toBe("true");
     expect(terminal.dataset.diagPosture).toBe("attention");
+    expect(terminal.querySelector("[data-diagnostics-issues]")?.textContent).not.toBe(
+      "No reported issues",
+    );
     expect(terminal.querySelector('[data-guard-row="DRAIN STATE"]')?.textContent).toContain(
       "Draining · 2 active",
     );
