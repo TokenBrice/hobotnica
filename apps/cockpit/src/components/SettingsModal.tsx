@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useT } from "../i18n/index.ts";
 import { findProviderForCanonicalKey } from "../state/cockpitHelpers.ts";
 import { type SettingsModalTab, useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
@@ -48,6 +49,7 @@ function readinessTone(ready: number, total: number): SettingsTone {
 }
 
 export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModalProps) {
+  const t = useT("preferences");
   const providers = useCockpitStore((state) => state.providers);
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
   const settingsDirty = useCockpitStore((state) => state.settingsDirty);
@@ -167,6 +169,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
   // The legacy "bridge" deep link always lands on Integrations until another section is picked.
   const activeGeneralSection = tab === "bridge" ? "integrations" : generalSection;
   const readyTone = readinessTone(providerCounts.ready, providerCounts.total);
+  const failoverBadge = failoverMode === null ? undefined : FAILOVER_MODE_BADGES[failoverMode];
 
   const selectGeneralSection = (next: GeneralSectionId) => {
     setGeneralSection(next);
@@ -203,7 +206,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
       return (
         <span className="stg-tab-badge" data-tone="warn">
           <span className="stg-dot" aria-hidden="true" />
-          <span className="sr-only">Unsaved edits</span>
+          <span className="sr-only">{t("Unsaved edits")}</span>
         </span>
       );
     }
@@ -216,7 +219,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
           data-provider-readiness="true"
         >
           {providerCounts.ready}/{providerCounts.total}
-          <span className="sr-only"> ready</span>
+          <span className="sr-only"> {t("ready")}</span>
         </span>
       );
     }
@@ -224,7 +227,10 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
       return (
         <span className="stg-stamp" data-tone="muted" data-mono="true">
           {rosterCount}
-          <span className="sr-only"> {rosterCount === 1 ? "roster" : "rosters"}</span>
+          <span className="sr-only">
+            {" "}
+            {t(rosterCount === 1 ? "roster" : "rosters", { count: rosterCount })}
+          </span>
         </span>
       );
     }
@@ -233,25 +239,26 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
 
   return (
     <ModalShell
-      label="Settings"
+      label={t("Settings")}
       dialogRef={dialogRef}
       onDismiss={requestClose}
       focusable
       className="stg-console"
     >
       <nav
-        aria-label="Settings sections"
+        aria-label={t("Settings sections")}
         className="stg-rail max-sm:overflow-x-auto max-sm:overflow-y-hidden"
       >
         <div className="stg-rail-brand">
           <span className="stg-kicker">
-            Hobotnica<span className="stg-kicker-sep">{"//"}</span>Console
+            Hobotnica<span className="stg-kicker-sep">{"//"}</span>
+            {t("Console")}
           </span>
-          <span className="stg-rail-title">Settings</span>
+          <span className="stg-rail-title">{t("Settings")}</span>
         </div>
         <div
           role="tablist"
-          aria-label="Settings tabs"
+          aria-label={t("Settings tabs")}
           aria-orientation="vertical"
           className="stg-tablist"
         >
@@ -279,10 +286,10 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
                   {Icon ? <Icon className="h-4 w-4" /> : item.icon}
                 </span>
                 <span className="stg-tab-text">
-                  <span className="stg-tab-label">{item.label}</span>
+                  <span className="stg-tab-label">{t(item.label)}</span>
                   {meta ? (
                     <span className="stg-tab-blurb" aria-hidden="true">
-                      {meta.blurb}
+                      {t(meta.blurb)}
                     </span>
                   ) : null}
                 </span>
@@ -294,9 +301,9 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
         <div className="stg-rail-foot" aria-hidden="true">
           <kbd className="cockpit-kbd">↑</kbd>
           <kbd className="cockpit-kbd">↓</kbd>
-          <span>switch</span>
+          <span>{t("switch")}</span>
           <kbd className="cockpit-kbd">Esc</kbd>
-          <span>close</span>
+          <span>{t("close")}</span>
         </div>
       </nav>
 
@@ -308,10 +315,16 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
             </span>
           ) : null}
           <div className="min-w-0 flex-1">
-            <p className="stg-kicker m-0">{activeSection ? activeNav.label : "Settings"}</p>
-            <h2 className="stg-head-title truncate">{activeSection?.label ?? activeNav.label}</h2>
+            <p className="stg-kicker m-0">{t(activeSection ? activeNav.label : "Settings")}</p>
+            <h2 className="stg-head-title truncate">
+              {t(activeSection?.label ?? activeNav.label)}
+            </h2>
             <p className="stg-head-desc">
-              {activeSection?.description ?? activeMeta?.description ?? null}
+              {activeSection
+                ? t(activeSection.description)
+                : activeMeta
+                  ? t(activeMeta.description)
+                  : null}
             </p>
           </div>
           <div className="stg-head-actions">
@@ -324,13 +337,13 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
                 data-variant="ghost"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                {refreshingAll ? "Refreshing..." : "Refresh All"}
+                {refreshingAll ? t("Refreshing...") : t("Refresh All")}
               </button>
             ) : null}
             <button
               type="button"
               onClick={requestClose}
-              aria-label="Close settings"
+              aria-label={t("Close settings")}
               className="stg-btn"
               data-variant="ghost"
               data-size="icon"
@@ -342,7 +355,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
 
         {activeTab === "general" ? (
           <SettingsSubnav
-            label="General sections"
+            label={t("General sections")}
             sections={GENERAL_SECTIONS}
             active={activeGeneralSection}
             badges={
@@ -355,7 +368,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
         ) : null}
         {activeTab === "providers" ? (
           <SettingsSubnav
-            label="Providers & Auth sections"
+            label={t("Providers & Auth sections")}
             sections={PROVIDER_SECTIONS}
             active={providersSection}
             badges={{
@@ -363,8 +376,8 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
                 text: `${providerCounts.ready}/${providerCounts.total}`,
                 tone: readyTone,
               },
-              ...(failoverMode !== null && FAILOVER_MODE_BADGES[failoverMode]
-                ? { limits: FAILOVER_MODE_BADGES[failoverMode] }
+              ...(failoverBadge
+                ? { limits: { ...failoverBadge, text: t(failoverBadge.text) } }
                 : {}),
             }}
             onSelect={setProvidersSection}
@@ -375,13 +388,13 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
         {discardPrompt !== null ? (
           <div
             role="alertdialog"
-            aria-label="Discard unsaved edits"
+            aria-label={t("Discard unsaved edits")}
             className="stg-banner"
             data-tone="warn"
           >
             <span className="stg-banner-text">
               <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-              <span>Discard unsaved edits?</span>
+              <span>{t("Discard unsaved edits?")}</span>
             </span>
             <span className="flex items-center gap-1.5">
               <button
@@ -391,7 +404,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
                 className="stg-btn"
                 data-size="sm"
               >
-                Keep editing
+                {t("Keep editing")}
               </button>
               <button
                 type="button"
@@ -400,7 +413,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
                 data-variant="danger"
                 data-size="sm"
               >
-                Discard
+                {t("Discard")}
               </button>
             </span>
           </div>

@@ -1,5 +1,6 @@
 import type { WireModelSelection } from "@hobotnica/contracts/cockpitWireTypes";
 import { useState, type ReactNode } from "react";
+import { useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { CANONICAL_PROVIDER_META, type CanonicalProviderKey } from "../../state/providerOptions.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
@@ -196,6 +197,7 @@ export function SettingsSwitchRow({
   nested,
   onToggle,
 }: SettingsSwitchRowProps) {
+  const t = useT("preferences");
   const labelId = `${id}-label`;
   const descId = `${id}-desc`;
   return (
@@ -209,7 +211,7 @@ export function SettingsSwitchRow({
       control={
         <span className="stg-switch-wrap">
           <span className="stg-switch-state" data-on={checked} aria-hidden="true">
-            {checked ? "On" : "Off"}
+            {checked ? t("On") : t("Off")}
           </span>
           <button
             id={id}
@@ -249,7 +251,7 @@ interface SegmentedControlProps<T extends string> {
   readonly onSelect: (next: T) => void;
 }
 
-/** Mutually exclusive toggle buttons; selecting the current option is a no-op. */
+/** Mutually exclusive toggle buttons; option labels are static copy translated here. */
 export function SegmentedControl<T extends string>({
   label,
   value,
@@ -258,6 +260,7 @@ export function SegmentedControl<T extends string>({
   variant,
   onSelect,
 }: SegmentedControlProps<T>) {
+  const t = useT("preferences");
   return (
     <div role="group" aria-label={label} className="stg-seg" data-variant={variant}>
       {options.map((option) => {
@@ -275,7 +278,7 @@ export function SegmentedControl<T extends string>({
           >
             {option.preview}
             {option.icon}
-            <span>{option.label}</span>
+            <span>{t(option.label)}</span>
             {option.hint ? <span className="stg-seg-hint">{option.hint}</span> : null}
           </button>
         );

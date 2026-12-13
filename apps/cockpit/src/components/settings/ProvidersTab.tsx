@@ -15,7 +15,8 @@ import {
   Settings2,
   TriangleAlert,
 } from "lucide-react";
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
+import { useT, type Translator } from "../../i18n/index.ts";
 import { findProviderForCanonicalKey } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
@@ -70,6 +71,40 @@ function statusLabelFor(provider: WireProviderStatus | null): string {
 
 const ICON_CLASS = "h-3.5 w-3.5 shrink-0";
 
+/** Whole-sentence install guidance, so translations never stitch fragments around the binary. */
+function installHintTemplate(input: {
+  readonly binaryIsPath: boolean;
+  readonly pathField: boolean;
+  readonly isGlm: boolean;
+}): string {
+  const { binaryIsPath, pathField, isGlm } = input;
+  if (binaryIsPath) {
+    if (pathField) {
+      return "Check that {binary} exists and is executable, or set the binary path above or add it to PATH, then refresh.";
+    }
+    return isGlm
+      ? "Check that {binary} exists and is executable, then Save & Test."
+      : "Check that {binary} exists and is executable, then refresh.";
+  }
+  if (pathField)
+    return "Install {binary} or set the binary path above or add it to PATH, then refresh.";
+  return isGlm
+    ? "Install {binary} or set the executable path above, then Save & Test."
+    : "Install {binary} or add it to PATH, then refresh.";
+}
+
+function renderInstallHint(t: Translator, template: string, binary: string | null): ReactNode {
+  if (binary === null) return t(template, { binary: t("the provider CLI") });
+  const [before = "", after = ""] = t(template, { binary: "\u0000" }).split("\u0000");
+  return (
+    <>
+      {before}
+      <code>{binary}</code>
+      {after}
+    </>
+  );
+}
+
 function ToneGlyph({ tone, off }: { readonly tone: SettingsTone; readonly off?: boolean }) {
   if (tone === "ready") return <CircleCheck className={ICON_CLASS} aria-hidden="true" />;
   if (tone === "warn") return <TriangleAlert className={ICON_CLASS} aria-hidden="true" />;
@@ -97,6 +132,7 @@ interface ProviderSignalChainProps {
 
 /** Binary, Account, and Models read as one chain: each stage gates the next. */
 function ProviderSignalChain({ provider, configuredCommandPath }: ProviderSignalChainProps) {
+  const t = useT("preferences");
   const isDisabled = provider !== null && !provider.enabled;
   const binaryText =
     provider === null
@@ -143,9 +179,9 @@ function ProviderSignalChain({ provider, configuredCommandPath }: ProviderSignal
       <div className="stg-chain-cell" data-tone={binaryTone}>
         <ToneGlyph tone={binaryTone} off={isDisabled} />
         <div className="min-w-0">
-          <div className="stg-chain-label">Binary</div>
+          <div className="stg-chain-label">{t("Binary")}</div>
           <div className="stg-chain-value">
-            <span data-tone-text="true">{binaryText}</span>
+            <span data-tone-text="true">{t(binaryText)}</span>
           </div>
           {binaryDetail ? <span className="stg-chain-detail">{binaryDetail}</span> : null}
         </div>
@@ -153,9 +189,9 @@ function ProviderSignalChain({ provider, configuredCommandPath }: ProviderSignal
       <div className="stg-chain-cell" data-tone={accountTone}>
         <ToneGlyph tone={accountTone} />
         <div className="min-w-0">
-          <div className="stg-chain-label">Account</div>
+          <div className="stg-chain-label">{t("Account")}</div>
           <div className="stg-chain-value">
-            <span data-tone-text="true">{accountLabel}</span>
+            <span data-tone-text="true">{t(accountLabel)}</span>
           </div>
           {accountDetail ? <span className="stg-chain-detail">{accountDetail}</span> : null}
         </div>
@@ -163,12 +199,14 @@ function ProviderSignalChain({ provider, configuredCommandPath }: ProviderSignal
       <div className="stg-chain-cell" data-tone={modelTone}>
         <ToneGlyph tone={modelTone} />
         <div className="min-w-0">
-          <div className="stg-chain-label">Models</div>
+          <div className="stg-chain-label">{t("Models")}</div>
           <div className="stg-chain-value">
             <span className="tabular-nums font-mono">
-              {modelCount} {modelCount === 1 ? "model" : "models"}
+              {t(modelCount === 1 ? "{count} model" : "{count} models", { count: modelCount })}
             </span>
-            {zeroModelsWarning ? <SettingsStamp tone="warn">Catalog empty</SettingsStamp> : null}
+            {zeroModelsWarning ? (
+              <SettingsStamp tone="warn">{t("Catalog empty")}</SettingsStamp>
+            ) : null}
           </div>
         </div>
       </div>
@@ -228,6 +266,7 @@ function providerCardDomId(cardKey: string): string {
 }
 
 export function ProvidersTab({ refreshingAll, activeSection, onActionError }: ProvidersTabProps) {
+  const t = useT("preferences");
   const providers = useCockpitStore((state) => state.providers);
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
   const settings = useCockpitStore((state) => state.settings);
@@ -544,10 +583,10 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
     const configHint = isGrok
       ? savedGrokPath.length > 0
         ? savedGrokPath
-        : "Binary path"
+        : t("Binary path")
       : isGlm
-        ? "API key, executable, limits"
-        : "API key, binary, sessions";
+        ? t("API key, executable, limits")
+        : t("API key, binary, sessions");
     const hasDiagnostic = binaryMissing || (diagnosticText && provider?.status !== "ready");
     const diagnosticFails = provider?.status === "error" && !binaryMissing;
 
@@ -575,7 +614,7 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
           ) : null}
           <span className="stg-stamp" data-tone={tone} data-provider-status="true">
             <ToneGlyph tone={tone} off={provider !== null && !provider.enabled} />
-            {statusLabelFor(provider)}
+            {t(statusLabelFor(provider))}
           </span>
 
           <div className="stg-provider-actions">
@@ -584,8 +623,10 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
                 type="button"
                 disabled={isRefreshing}
                 onClick={() => void handleRefreshOne(provider.instanceId)}
-                aria-label={`Refresh ${provider.displayName || provider.instanceId}`}
-                title="Refresh status and models"
+                aria-label={t("Refresh {name}", {
+                  name: provider.displayName || provider.instanceId,
+                })}
+                title={t("Refresh status and models")}
                 className="stg-btn"
                 data-variant="ghost"
                 data-size="icon"
@@ -605,10 +646,10 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
               {isBusy
                 ? "..."
                 : provider === null
-                  ? "Enable"
+                  ? t("Enable")
                   : provider.enabled
-                    ? "Disable"
-                    : "Enable"}
+                    ? t("Disable")
+                    : t("Enable")}
             </button>
           </div>
         </div>
@@ -618,12 +659,12 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
 
           {showCliLoginChip ? (
             <div className="stg-signin">
-              <span>Sign in from a terminal:</span>
+              <span>{t("Sign in from a terminal:")}</span>
               <button
                 type="button"
                 onClick={() => handleCopyLogin(cardKey, loginCommand)}
-                aria-label={`Copy ${displayName} login command`}
-                title="Copy command"
+                aria-label={t("Copy {name} login command", { name: displayName })}
+                title={t("Copy command")}
                 className="stg-cmd"
               >
                 <span className="stg-cmd-prompt" aria-hidden="true">
@@ -666,7 +707,7 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
               >
                 <ChevronRight className="stg-disclosure-chev h-4 w-4" aria-hidden="true" />
                 <Settings2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Configuration</span>
+                <span>{t("Configuration")}</span>
                 <span className="stg-disclosure-hint">{configHint}</span>
               </button>
               <div id={configPanelId} hidden={!configOpen} className="stg-disclosure-panel">
@@ -702,7 +743,7 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
                     className="flex flex-wrap items-end gap-2 pt-3"
                   >
                     <label className="stg-field min-w-0 flex-1">
-                      <span className="stg-field-label">Binary path</span>
+                      <span className="stg-field-label">{t("Binary path")}</span>
                       <input
                         type="text"
                         value={grokPath}
@@ -720,7 +761,7 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
                       disabled={busyProviderId !== null || grokPath.trim() === savedGrokPath}
                       className="stg-btn"
                     >
-                      Save
+                      {t("Save")}
                     </button>
                   </form>
                 ) : null}
@@ -739,17 +780,11 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
               {diagnosticText && binaryMissing ? " " : null}
               {binaryMissing ? (
                 <span className="block" data-provider-install-hint="true">
-                  {binaryIsPath ? "Check that " : "Install "}
-                  {expectedBinary ? <code>{expectedBinary}</code> : "the provider CLI"}
-                  {binaryIsPath ? " exists and is executable" : null}
-                  {isGrok || isDeepSeek
-                    ? `${binaryIsPath ? "," : ""} or set the binary path above or add it to PATH`
-                    : binaryIsPath
-                      ? null
-                      : isGlm
-                        ? " or set the executable path above"
-                        : " or add it to PATH"}
-                  {isGlm ? ", then Save & Test." : ", then refresh."}
+                  {renderInstallHint(
+                    t,
+                    installHintTemplate({ binaryIsPath, pathField: isGrok || isDeepSeek, isGlm }),
+                    expectedBinary,
+                  )}
                 </span>
               ) : null}
             </p>
@@ -757,7 +792,7 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
 
           {modelRefreshError !== null ? (
             <p role="status" data-model-refresh-error="true" className="stg-note" data-tone="warn">
-              Model refresh failed: {modelRefreshError}
+              {t("Model refresh failed: {error}", { error: modelRefreshError })}
             </p>
           ) : null}
         </div>
@@ -792,14 +827,14 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
       <SettingsSectionPanel id="connections" active={activeSection === "connections"}>
         <div className="stg-fleet">
           <div className="stg-fleet-readout">
-            <span className="stg-kicker">Fleet</span>
+            <span className="stg-kicker">{t("Fleet")}</span>
             <span className="stg-fleet-count">
               {readyCount}
               <span>/{allRows.length}</span>
             </span>
-            <span className="text-[var(--ink-secondary)]">ready</span>
+            <span className="text-[var(--ink-secondary)]">{t("ready")}</span>
           </div>
-          <ul className="stg-fleet-list" aria-label="Jump to provider">
+          <ul className="stg-fleet-list" aria-label={t("Jump to provider")}>
             {allRows.map((row) => {
               const tone = providerTone(row.provider);
               return (
@@ -808,7 +843,7 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
                     type="button"
                     data-tone={tone}
                     onClick={() => jumpToCard(row.cardKey)}
-                    title={`${row.label}: ${statusLabelFor(row.provider)}`}
+                    title={`${row.label}: ${t(statusLabelFor(row.provider))}`}
                     className="stg-fleet-chip"
                   >
                     <ProviderIcon
@@ -819,7 +854,7 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
                     />
                     <span>{row.label}</span>
                     <span className="stg-dot" aria-hidden="true" />
-                    <span className="sr-only">{statusLabelFor(row.provider)}</span>
+                    <span className="sr-only">{t(statusLabelFor(row.provider))}</span>
                   </button>
                 </li>
               );
@@ -829,7 +864,7 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
 
         <section aria-labelledby="settings-providers-built-in" className="stg-stack">
           <h3 id="settings-providers-built-in" className="stg-section-label">
-            Built-in providers
+            {t("Built-in providers")}
           </h3>
           <ul className="stg-provider-list">
             {canonicalRows.map(({ spec, provider }) =>
@@ -847,7 +882,7 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
         {customProviders.length > 0 ? (
           <section aria-labelledby="settings-providers-additional" className="stg-stack">
             <h3 id="settings-providers-additional" className="stg-section-label">
-              Additional providers
+              {t("Additional providers")}
             </h3>
             <ul className="stg-provider-list">
               {customProviders.map((provider) =>
@@ -872,7 +907,7 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
           />
         ) : (
           <p className="stg-note" data-tone="muted">
-            Quota settings load with the server settings.
+            {t("Quota settings load with the server settings.")}
           </p>
         )}
       </SettingsSectionPanel>

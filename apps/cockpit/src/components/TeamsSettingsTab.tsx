@@ -2,6 +2,7 @@ import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
 import { Copy, FileCode2, GitBranch, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { useT } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
   availableRosterId,
@@ -31,10 +32,11 @@ interface RepoRosterGroup {
 }
 
 function RosterSummary({ roster }: { readonly roster: WireTeamRoster }) {
+  const t = useT("preferences");
   return (
     <>
       <div className="stg-list-title">
-        {roster.name} · {rosterSeatCount(roster)} seats
+        {t("{name} · {count} seats", { name: roster.name, count: rosterSeatCount(roster) })}
       </div>
       {roster.keywords.length > 0 ? (
         <div className="stg-chips">
@@ -63,6 +65,7 @@ export function TeamsSettingsTab({
 }: {
   readonly onActionError: (message: string | null) => void;
 }) {
+  const t = useT("preferences");
   const rosters = useCockpitStore((state) => state.settings?.teamRosters ?? EMPTY_ROSTERS);
   const savedGuidance = useCockpitStore((state) => state.settings?.delegationGuidance ?? "");
   const settingsLoaded = useCockpitStore((state) => state.settings !== null);
@@ -176,9 +179,9 @@ export function TeamsSettingsTab({
         <SettingsGroup
           id="settings-group-roster-editor"
           icon={<Pencil className="h-4 w-4" />}
-          title={editing.originalId === null ? "New roster" : "Edit roster"}
-          description="Seats expand into delegated agents when a message mentions a keyword."
-          meta={rosterDirty ? <SettingsStamp tone="warn">Unsaved</SettingsStamp> : null}
+          title={editing.originalId === null ? t("New roster") : t("Edit roster")}
+          description={t("Seats expand into delegated agents when a message mentions a keyword.")}
+          meta={rosterDirty ? <SettingsStamp tone="warn">{t("Unsaved")}</SettingsStamp> : null}
           padded
         >
           <RosterEditor
@@ -194,7 +197,7 @@ export function TeamsSettingsTab({
               className="stg-btn"
               data-variant="ghost"
             >
-              Cancel
+              {t("Cancel")}
             </button>
             <button
               type="button"
@@ -203,7 +206,7 @@ export function TeamsSettingsTab({
               className="stg-btn"
               data-variant="primary"
             >
-              {saving ? "Saving..." : "Save roster"}
+              {saving ? t("Saving...") : t("Save roster")}
             </button>
           </div>
         </SettingsGroup>
@@ -217,8 +220,10 @@ export function TeamsSettingsTab({
       <SettingsGroup
         id="settings-group-rosters"
         icon={<Users className="h-4 w-4" />}
-        title="Rosters"
-        description="A roster defines a named set of agent models and efforts. When a message mentions one of its keywords, the orchestrating agent can delegate across those seats."
+        title={t("Rosters")}
+        description={t(
+          "A roster defines a named set of agent models and efforts. When a message mentions one of its keywords, the orchestrating agent can delegate across those seats.",
+        )}
         meta={
           <button
             type="button"
@@ -228,12 +233,12 @@ export function TeamsSettingsTab({
             data-size="sm"
           >
             <Plus className={ICON_CLASS} aria-hidden="true" />
-            New roster
+            {t("New roster")}
           </button>
         }
       >
         {rosters.length === 0 ? (
-          <p className="stg-row-desc py-3">No rosters yet.</p>
+          <p className="stg-row-desc py-3">{t("No rosters yet.")}</p>
         ) : (
           <ul className="stg-list">
             {rosters.map((roster) => (
@@ -248,7 +253,7 @@ export function TeamsSettingsTab({
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
                   {repoRosterIds.has(roster.id) ? (
-                    <SettingsStamp tone="brand">Overrides hobotnica.json</SettingsStamp>
+                    <SettingsStamp tone="brand">{t("Overrides hobotnica.json")}</SettingsStamp>
                   ) : null}
                   {confirmingDeleteId === roster.id ? (
                     <>
@@ -259,11 +264,11 @@ export function TeamsSettingsTab({
                         data-variant="ghost"
                         data-size="sm"
                       >
-                        Cancel
+                        {t("Cancel")}
                       </button>
                       <button
                         type="button"
-                        aria-label={`Confirm delete ${roster.name}`}
+                        aria-label={t("Confirm delete {name}", { name: roster.name })}
                         disabled={saving || !settingsLoaded}
                         onClick={() =>
                           void persist(rosters.filter((entry) => entry.id !== roster.id)).then(
@@ -277,25 +282,25 @@ export function TeamsSettingsTab({
                         data-size="sm"
                       >
                         <Trash2 className={ICON_CLASS} aria-hidden="true" />
-                        Confirm delete
+                        {t("Confirm delete")}
                       </button>
                     </>
                   ) : (
                     <>
                       <button
                         type="button"
-                        aria-label={`Edit ${roster.name}`}
+                        aria-label={t("Edit {name}", { name: roster.name })}
                         onClick={() => startEditing(roster.id, draftFromRoster(roster))}
                         className="stg-btn"
                         data-variant="ghost"
                         data-size="sm"
                       >
                         <Pencil className={ICON_CLASS} aria-hidden="true" />
-                        Edit
+                        {t("Edit")}
                       </button>
                       <button
                         type="button"
-                        aria-label={`Duplicate ${roster.name}`}
+                        aria-label={t("Duplicate {name}", { name: roster.name })}
                         onClick={() =>
                           startEditing(null, {
                             ...draftFromRoster(roster),
@@ -308,11 +313,11 @@ export function TeamsSettingsTab({
                         data-size="sm"
                       >
                         <Copy className={ICON_CLASS} aria-hidden="true" />
-                        Duplicate
+                        {t("Duplicate")}
                       </button>
                       <button
                         type="button"
-                        aria-label={`Delete ${roster.name}`}
+                        aria-label={t("Delete {name}", { name: roster.name })}
                         disabled={saving || !settingsLoaded}
                         onClick={() => setConfirmingDeleteId(roster.id)}
                         className="stg-btn"
@@ -320,7 +325,7 @@ export function TeamsSettingsTab({
                         data-size="sm"
                       >
                         <Trash2 className={ICON_CLASS} aria-hidden="true" />
-                        Delete
+                        {t("Delete")}
                       </button>
                     </>
                   )}
@@ -337,7 +342,9 @@ export function TeamsSettingsTab({
           id={`settings-group-repo-rosters-${group.projectId}`}
           icon={<FileCode2 className="h-4 w-4" />}
           title={group.projectTitle}
-          description="Shared by this repository in hobotnica.json. Override one to change it locally."
+          description={t(
+            "Shared by this repository in hobotnica.json. Override one to change it locally.",
+          )}
         >
           <ul className="stg-list">
             {group.rosters.map((roster) => (
@@ -346,20 +353,20 @@ export function TeamsSettingsTab({
                   <RosterSummary roster={roster} />
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-                  <SettingsStamp tone="muted">Defined in hobotnica.json</SettingsStamp>
+                  <SettingsStamp tone="muted">{t("Defined in hobotnica.json")}</SettingsStamp>
                   {localRosterIds.has(roster.id) ? (
-                    <SettingsStamp tone="brand">Overridden locally</SettingsStamp>
+                    <SettingsStamp tone="brand">{t("Overridden locally")}</SettingsStamp>
                   ) : (
                     <button
                       type="button"
-                      aria-label={`Override ${roster.name} locally`}
+                      aria-label={t("Override {name} locally", { name: roster.name })}
                       onClick={() => startEditing(null, draftFromRoster(roster))}
                       className="stg-btn"
                       data-variant="ghost"
                       data-size="sm"
                     >
                       <GitBranch className={ICON_CLASS} aria-hidden="true" />
-                      Override locally
+                      {t("Override locally")}
                     </button>
                   )}
                 </div>

@@ -1,5 +1,6 @@
 import { Archive, Check, FolderGit2, FolderRoot, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { projectRemovalBlock } from "../../state/projectRemoval.ts";
 import { ProjectFavicon } from "../ProjectFavicon.tsx";
@@ -7,11 +8,14 @@ import { shortenHomePath } from "../ProjectSwitcher.tsx";
 import { RemoveProjectConfirm } from "../RemoveProjectConfirm.tsx";
 import { SettingsGroup, SettingsStamp, SettingsSwitchRow, useSettingsPatch } from "./shared.tsx";
 
+const AUTO_SETTLE_INVALID = "Auto-settle days must be a positive whole number or blank to disable.";
+
 function SavedMark() {
+  const t = useT("preferences");
   return (
     <span role="status" className="stg-saved">
       <Check className="h-3.5 w-3.5" aria-hidden="true" />
-      Saved
+      {t("Saved")}
     </span>
   );
 }
@@ -22,6 +26,7 @@ export function ProjectsSection({
 }: {
   readonly onActionError: (message: string | null) => void;
 }) {
+  const t = useT("preferences");
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
   const settings = useCockpitStore((state) => state.settings);
   const serverConfig = useCockpitStore((state) => state.serverConfig.config);
@@ -121,7 +126,7 @@ export function ProjectsSection({
     }
     const parsed = Number.parseInt(trimmed, 10);
     if (!/^\d+$/u.test(trimmed) || !Number.isFinite(parsed) || parsed <= 0) {
-      setAutoSettleError("Auto-settle days must be a positive whole number or blank to disable.");
+      setAutoSettleError(AUTO_SETTLE_INVALID);
       return;
     }
     saveAutoSettleDays(parsed);
@@ -132,16 +137,16 @@ export function ProjectsSection({
       <SettingsGroup
         id="settings-group-locations"
         icon={<FolderRoot className="h-4 w-4" />}
-        title="Locations"
-        description="Where Hobotnica clones, creates, and isolates project work."
+        title={t("Locations")}
+        description={t("Where Hobotnica clones, creates, and isolates project work.")}
       >
         <form onSubmit={handleSaveBaseDir} className="stg-row">
           <div className="stg-row-main">
             <div className="stg-row-text">
               <label htmlFor="settings-project-base-dir" className="stg-row-label">
-                Clone / Add Project base directory
+                {t("Clone / Add Project base directory")}
               </label>
-              <p className="stg-row-desc">Where the Clone and Add Project dialogs start.</p>
+              <p className="stg-row-desc">{t("Where the Clone and Add Project dialogs start.")}</p>
             </div>
             <div className="stg-row-control">
               {savedField === "addProjectBaseDirectory" && !baseDirDirty ? <SavedMark /> : null}
@@ -164,7 +169,7 @@ export function ProjectsSection({
                 disabled={!baseDirDirty || savingField === "addProjectBaseDirectory"}
                 className="stg-btn"
               >
-                {savingField === "addProjectBaseDirectory" ? "Saving..." : "Save"}
+                {savingField === "addProjectBaseDirectory" ? t("Saving...") : t("Save")}
               </button>
             </div>
           </div>
@@ -175,18 +180,18 @@ export function ProjectsSection({
           ) : null}
         </form>
         <dl className="stg-facts">
-          <dt>New projects root</dt>
-          <dd>{serverConfig?.newProjectsRoot || "Not configured"}</dd>
-          <dt>Worktrees directory</dt>
-          <dd>{settings?.worktreesDirectory || "Default"}</dd>
+          <dt>{t("New projects root")}</dt>
+          <dd>{serverConfig?.newProjectsRoot || t("Not configured")}</dd>
+          <dt>{t("Worktrees directory")}</dt>
+          <dd>{settings?.worktreesDirectory || t("Default")}</dd>
         </dl>
       </SettingsGroup>
 
       <SettingsGroup
         id="settings-group-projects"
         icon={<FolderGit2 className="h-4 w-4" />}
-        title="Registered projects"
-        description="Removing a project unregisters it. Its folder on disk is kept."
+        title={t("Registered projects")}
+        description={t("Removing a project unregisters it. Its folder on disk is kept.")}
         meta={
           <SettingsStamp tone="muted" mono>
             {registeredProjects.length}
@@ -194,17 +199,17 @@ export function ProjectsSection({
         }
       >
         {registeredProjects.length === 0 ? (
-          <p className="stg-row-desc py-3">No projects registered yet.</p>
+          <p className="stg-row-desc py-3">{t("No projects registered yet.")}</p>
         ) : (
           <ul className="stg-list">
             {registeredProjects.map((project) => {
               const block = projectRemovalBlock(project, serverConfig);
               const removeLabel =
                 block === "built-in"
-                  ? "Built-in scratch workspace cannot be removed"
+                  ? t("Built-in scratch workspace cannot be removed")
                   : block === "loading"
-                    ? "Projects can be removed once server settings load"
-                    : `Remove project ${project.title}`;
+                    ? t("Projects can be removed once server settings load")
+                    : t("Remove project {title}", { title: project.title });
               return (
                 <li
                   key={project.id}
@@ -226,7 +231,9 @@ export function ProjectsSection({
                       setProjectRemoval({ projectId: project.id, pending: false });
                     }}
                     aria-label={removeLabel}
-                    title={block === null ? "Remove project (files on disk are kept)" : removeLabel}
+                    title={
+                      block === null ? t("Remove project (files on disk are kept)") : removeLabel
+                    }
                     className="stg-btn"
                     data-variant="danger"
                     data-size="icon"
@@ -259,17 +266,17 @@ export function ProjectsSection({
       <SettingsGroup
         id="settings-group-lifecycle"
         icon={<Archive className="h-4 w-4" />}
-        title="Thread lifecycle"
-        description="When threads move to Settled on their own."
+        title={t("Thread lifecycle")}
+        description={t("When threads move to Settled on their own.")}
       >
         <form onSubmit={handleSaveAutoSettleDays} className="stg-row">
           <div className="stg-row-main">
             <div className="stg-row-text">
               <label htmlFor="settings-auto-settle-days" className="stg-row-label">
-                Auto-settle inactive threads after (days)
+                {t("Auto-settle inactive threads after (days)")}
               </label>
               <p className="stg-row-desc">
-                Leave blank to keep threads active until settled manually.
+                {t("Leave blank to keep threads active until settled manually.")}
               </p>
             </div>
             <div className="stg-row-control">
@@ -288,7 +295,7 @@ export function ProjectsSection({
                   setAutoSettleError(null);
                   if (savedField === "sidebarAutoSettleAfterDays") setSavedField(null);
                 }}
-                placeholder="Off"
+                placeholder={t("Off")}
                 className="stg-input tabular-nums"
                 data-mono="true"
               />
@@ -297,20 +304,20 @@ export function ProjectsSection({
                 disabled={!autoSettleDirty || savingField === "sidebarAutoSettleAfterDays"}
                 className="stg-btn"
               >
-                {savingField === "sidebarAutoSettleAfterDays" ? "Saving..." : "Save"}
+                {savingField === "sidebarAutoSettleAfterDays" ? t("Saving...") : t("Save")}
               </button>
             </div>
           </div>
           {autoSettleError ? (
             <p role="alert" className="stg-note" data-tone="fail" data-strong="true">
-              {autoSettleError}
+              {autoSettleError === AUTO_SETTLE_INVALID ? t(AUTO_SETTLE_INVALID) : autoSettleError}
             </p>
           ) : null}
         </form>
         <SettingsSwitchRow
           id="settings-auto-settle-merge"
-          title="Auto-settle thread on PR merge"
-          description="Move threads to Settled automatically once their linked PR merges."
+          title={t("Auto-settle thread on PR merge")}
+          description={t("Move threads to Settled automatically once their linked PR merges.")}
           checked={sidebarAutoSettleOnMerge}
           disabled={savingField === "sidebarAutoSettleOnMerge"}
           onToggle={(nextChecked) => {

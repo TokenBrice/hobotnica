@@ -17,6 +17,7 @@ import {
   refreshClaudeVillePortraitStatus,
   useClaudeVillePortraitStatus,
 } from "../../state/claudevillePortraitCache.ts";
+import { useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import {
@@ -59,6 +60,7 @@ type BridgeProbeState =
   | { readonly kind: "error"; readonly message: string };
 
 function BridgeProbeResult({ state }: { readonly state: BridgeProbeState }) {
+  const t = useT("preferences");
   if (state.kind === "error") {
     return (
       <p role="alert" className="stg-note" data-tone="fail" data-strong="true">
@@ -74,7 +76,7 @@ function BridgeProbeResult({ state }: { readonly state: BridgeProbeState }) {
       <div role="status" className="stg-note" data-tone="ready">
         <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
         <div>
-          <div className="font-medium text-[var(--status-success)]">Connected / Focused</div>
+          <div className="font-medium text-[var(--status-success)]">{t("Connected / Focused")}</div>
           {result.detail ? <div>{result.detail}</div> : null}
         </div>
       </div>
@@ -86,7 +88,7 @@ function BridgeProbeResult({ state }: { readonly state: BridgeProbeState }) {
         <AlertTriangle className="h-4 w-4" aria-hidden="true" />
         <div>
           <div className="font-medium text-[var(--status-needs-you)]">
-            Offline / Unreachable: start ClaudeVille on 127.0.0.1:4000
+            {t("Offline / Unreachable: start ClaudeVille on 127.0.0.1:4000")}
           </div>
           {result.detail ? <div>{result.detail}</div> : null}
         </div>
@@ -96,7 +98,11 @@ function BridgeProbeResult({ state }: { readonly state: BridgeProbeState }) {
   return (
     <p role="alert" className="stg-note" data-tone="fail" data-strong="true">
       <CircleAlert className="h-4 w-4" aria-hidden="true" />
-      <span>Bridge rejected request{result.detail ? `: ${result.detail}` : "."}</span>
+      <span>
+        {result.detail
+          ? t("Bridge rejected request: {detail}", { detail: result.detail })
+          : t("Bridge rejected request.")}
+      </span>
     </p>
   );
 }
@@ -107,6 +113,7 @@ export function IntegrationsSection({
 }: {
   readonly onActionError: (message: string | null) => void;
 }) {
+  const t = useT("preferences");
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const settings = useCockpitStore((state) => state.settings);
   const showClaudeVillePortraits = useCockpitStore(
@@ -143,7 +150,7 @@ export function IntegrationsSection({
   };
 
   const bridgeFacts: ReadonlyArray<{ readonly label: string; readonly value: ReactNode }> = [
-    { label: "Loopback URL", value: CLAUDEVILLE_LOOPBACK_URL },
+    { label: "Loopback URL", value: t(CLAUDEVILLE_LOOPBACK_URL) },
     { label: "Protocol", value: CLAUDEVILLE_PROTOCOL },
     { label: "Hyprland WMClass", value: CLAUDEVILLE_HYPRLAND_WMCLASS },
     { label: "Token path", value: CLAUDEVILLE_TOKEN_PATH_HINT },
@@ -156,7 +163,9 @@ export function IntegrationsSection({
           </span>
           <span className="text-[var(--ink-muted)]">
             {" "}
-            (excludes provider-native, {telemetryCounts.total} total tracked)
+            {t("(excludes provider-native, {total} total tracked)", {
+              total: telemetryCounts.total,
+            })}
           </span>
         </>
       ),
@@ -169,7 +178,7 @@ export function IntegrationsSection({
       data-claudeville-status={portraitStatus.available ? "available" : "unavailable"}
       title={
         portraitStatus.available && portraitStatus.assetVersion
-          ? `Portrait asset version: ${portraitStatus.assetVersion}`
+          ? t("Portrait asset version: {version}", { version: portraitStatus.assetVersion })
           : undefined
       }
       className="stg-stamp"
@@ -179,9 +188,9 @@ export function IntegrationsSection({
       <span>
         {portraitStatus.available
           ? portraitStatus.assetVersion
-            ? `Portraits: Available · ${portraitStatus.assetVersion}`
-            : "Portraits: Available"
-          : "Portraits: Unavailable"}
+            ? t("Portraits: Available · {version}", { version: portraitStatus.assetVersion })
+            : t("Portraits: Available")
+          : t("Portraits: Unavailable")}
       </span>
     </span>
   );
@@ -191,15 +200,17 @@ export function IntegrationsSection({
       <SettingsGroup
         id="settings-group-desktop"
         icon={<MonitorDot className="h-4 w-4" />}
-        title="Desktop"
-        description="Local signals outside the cockpit window."
+        title={t("Desktop")}
+        description={t("Local signals outside the cockpit window.")}
       >
         <SettingsRow
-          label="Desktop notifications"
-          description="Send local notify-send alerts when Hobotnica is unfocused. Needs you notifies only on approvals, questions, secrets, and paused tasks; All also notifies when runs or waves finish."
+          label={t("Desktop notifications")}
+          description={t(
+            "Send local notify-send alerts when Hobotnica is unfocused. Needs you notifies only on approvals, questions, secrets, and paused tasks; All also notifies when runs or waves finish.",
+          )}
           control={
             <SegmentedControl
-              label="Desktop notifications"
+              label={t("Desktop notifications")}
               value={desktopNotifications}
               options={NOTIFICATION_OPTIONS}
               disabled={savingField === "desktopNotifications"}
@@ -211,8 +222,10 @@ export function IntegrationsSection({
         />
         <SettingsSwitchRow
           id="settings-wayland-presence"
-          title="Wayland / Hyprland presence"
-          description="Publish local workspace status for Waybar, tray badges, and Hyprland desktop integrations."
+          title={t("Wayland / Hyprland presence")}
+          description={t(
+            "Publish local workspace status for Waybar, tray badges, and Hyprland desktop integrations.",
+          )}
           checked={waylandPresence}
           disabled={savingField === "waylandPresence"}
           onToggle={(nextChecked) => {
@@ -224,20 +237,22 @@ export function IntegrationsSection({
       <SettingsGroup
         id="settings-group-claudeville"
         icon={<Radio className="h-4 w-4" />}
-        title="ClaudeVille bridge"
-        description="Streams app-owned subagent telemetry to ClaudeVille over loopback only."
+        title={t("ClaudeVille bridge")}
+        description={t("Streams app-owned subagent telemetry to ClaudeVille over loopback only.")}
         meta={portraitBadge}
       >
         <SettingsSwitchRow
           id="settings-claudeville-portraits"
-          title="Show ClaudeVille agent portraits"
-          description="Display pixel-art ClaudeVille villager portraits in the navigation rail, fleet, waves, and inspector when ClaudeVille is running on loopback."
+          title={t("Show ClaudeVille agent portraits")}
+          description={t(
+            "Display pixel-art ClaudeVille villager portraits in the navigation rail, fleet, waves, and inspector when ClaudeVille is running on loopback.",
+          )}
           checked={showClaudeVillePortraits}
           onToggle={(nextChecked) => setShowClaudeVillePortraits(nextChecked)}
         />
         <SettingsRow
-          label="Connection check"
-          description="Ping ClaudeVille on loopback and raise its window if running."
+          label={t("Connection check")}
+          description={t("Ping ClaudeVille on loopback and raise its window if running.")}
           control={
             <button
               type="button"
@@ -246,17 +261,17 @@ export function IntegrationsSection({
               className="stg-btn"
             >
               <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-              {testing ? "Testing..." : "Test Connection / Focus ClaudeVille"}
+              {testing ? t("Testing...") : t("Test Connection / Focus ClaudeVille")}
             </button>
           }
           footer={<BridgeProbeResult state={probeState} />}
         />
         <div className="stg-row">
-          <div className="stg-row-label">Connection details</div>
+          <div className="stg-row-label">{t("Connection details")}</div>
           <dl className="stg-facts">
             {bridgeFacts.map((fact) => (
               <div key={fact.label} className="contents">
-                <dt>{fact.label}</dt>
+                <dt>{t(fact.label)}</dt>
                 <dd>{fact.value}</dd>
               </div>
             ))}

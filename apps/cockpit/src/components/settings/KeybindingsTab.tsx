@@ -1,5 +1,6 @@
 import { Keyboard, Server, SlidersHorizontal, Users } from "lucide-react";
 import type { ReactNode } from "react";
+import { useT } from "../../i18n/index.ts";
 import type { SettingsModalTab } from "../../state/cockpitStore.ts";
 
 interface NavTabItem {
@@ -62,19 +63,21 @@ export const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = 
 ];
 
 export function KeybindingsTab() {
+  const t = useT("preferences");
   return (
     <div className="space-y-4 text-xs">
       <p className="text-2xs text-[var(--ink-secondary)]">
-        Letter shortcuts follow your keyboard layout (AZERTY-safe). Number shortcuts use the number
-        row keys on any layout.
+        {t(
+          "Letter shortcuts follow your keyboard layout (AZERTY-safe). Number shortcuts use the number row keys on any layout.",
+        )}
       </p>
 
       <div className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] shadow-[var(--edge-light)]">
         <table className="w-full border-collapse text-left">
           <thead>
             <tr className="border-b border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] text-2xs uppercase tracking-wide text-[var(--ink-muted)]">
-              <th className="px-3 py-2 font-semibold">Shortcut</th>
-              <th className="px-3 py-2 font-semibold">Action</th>
+              <th className="px-3 py-2 font-semibold">{t("Shortcut")}</th>
+              <th className="px-3 py-2 font-semibold">{t("Action")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--hairline-subtle)]">
@@ -83,7 +86,7 @@ export function KeybindingsTab() {
                 <td className="w-[132px] px-3 py-2 align-middle">
                   <kbd className="cockpit-kbd">{row.shortcut}</kbd>
                 </td>
-                <td className="px-3 py-2 text-[var(--ink-secondary)]">{row.description}</td>
+                <td className="px-3 py-2 text-[var(--ink-secondary)]">{t(row.description)}</td>
               </tr>
             ))}
           </tbody>

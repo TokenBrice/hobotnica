@@ -1,1 +1,398 @@
-export default {};
+import type { Messages } from "../index.ts";
+
+const MODELS = { one: "{count} модел", few: "{count} модела", other: "{count} модела" };
+const ROSTERS = { one: "састав", few: "састава", other: "састава" };
+const ROSTER_SEATS = {
+  one: "{name} · {count} место",
+  few: "{name} · {count} места",
+  other: "{name} · {count} места",
+};
+
+export default {
+  // Settings console chrome
+  "Unsaved edits": "Несачуване измене",
+  ready: "спремно",
+  roster: ROSTERS,
+  rosters: ROSTERS,
+  "Settings sections": "Одељци подешавања",
+  Console: "Конзола",
+  "Settings tabs": "Картице подешавања",
+  switch: "промени",
+  close: "затвори",
+  "Refreshing...": "Освежавање...",
+  "Refresh All": "Освежи све",
+  "Close settings": "Затвори подешавања",
+  "General sections": "Одељци општих подешавања",
+  "Providers & Auth sections": "Одељци провајдера и пријаве",
+  "Discard unsaved edits": "Одбаци несачуване измене",
+  "Discard unsaved edits?": "Одбацити несачуване измене?",
+  "Keep editing": "Настави уређивање",
+  Discard: "Одбаци",
+  Manual: "Ручно",
+  "Same driver": "Исти драјвер",
+  "Cross-provider": "Међу провајдерима",
+  On: "Укључено",
+  Off: "Искључено",
+  Saved: "Сачувано",
+  "Saving...": "Чување...",
+  Unsaved: "Несачувано",
+
+  // Tabs and sections
+  "Sign-in, binaries, limits": "Пријава, програми, ограничења",
+  "Provider connections, sign-in, and quota routing.":
+    "Везе провајдера, пријава и усмеравање квота.",
+  "Interface, defaults, projects": "Интерфејс, подразумевано, пројекти",
+  "How the cockpit looks and how new work starts.": "Како кокпит изгледа и како почиње нови рад.",
+  "Rosters and delegation": "Састави и делегирање",
+  "Named agent rosters the orchestrator can delegate across, and the guidance it reads.":
+    "Именовани састави агената међу којима оркестратор може да делегира и смернице које чита.",
+  "Shortcut reference": "Преглед пречица",
+  "Every cockpit shortcut, read-only.": "Све пречице кокпита, само за читање.",
+  Interface: "Интерфејс",
+  "Theme, HUD chrome, and how the thread stream reads.":
+    "Тема, HUD оквир и начин на који се чита ток нити.",
+  Defaults: "Подразумевано",
+  "The model, permissions, and workspace every new thread starts with.":
+    "Модел, дозволе и радни простор са којима почиње свака нова нит.",
+  Projects: "Пројекти",
+  "Where projects live, which are registered, and when threads settle.":
+    "Где се пројекти налазе, који су регистровани и када се нити завршавају.",
+  Integrations: "Интеграције",
+  "Desktop notifications, Wayland presence, and the ClaudeVille bridge.":
+    "Обавештења на радној површини, Wayland присуство и ClaudeVille мост.",
+  System: "Систем",
+  "The running server build and the raw settings file.":
+    "Покренута верзија сервера и сирова датотека подешавања.",
+  Connections: "Везе",
+  "Binaries, sign-in, and per-provider configuration.":
+    "Програми, пријава и конфигурација појединачних провајдера.",
+  "Limits & routing": "Ограничења и усмеравање",
+  "Quota failover policy, the fallback chain, and quota reports.":
+    "Правило резервног пребацивања, резервни ланац и извештаји о квоти.",
+
+  // Keybindings reference
+  "Letter shortcuts follow your keyboard layout (AZERTY-safe). Number shortcuts use the number row keys on any layout.":
+    "Словне пречице прате ваш распоред тастатуре (безбедно и за AZERTY). Бројчане пречице користе тастере из реда бројева на сваком распореду.",
+  Shortcut: "Пречица",
+  Action: "Радња",
+  "Open Command Palette": "Отвори палету команди",
+  "Open Settings": "Отвори подешавања",
+  "Show or hide Threads": "Прикажи или сакриј нити",
+  "Open Model Picker": "Отвори избор модела",
+  "Select numbered visible model in Model Picker":
+    "Изабери нумерисани видљиви модел у избору модела",
+  "Focus or toggle Navigation Rail": "Фокусирај, прикажи или сакриј навигациону траку",
+  "Focus the selected chat’s composer": "Фокусирај поље за поруку изабраног разговора",
+  "Toggle Fleet for the selected chat": "Прикажи или сакриј Флоту за изабрани разговор",
+  "Focus or toggle Live Child Inspector": "Фокусирај, прикажи или сакриј праћење подагента уживо",
+  "Switch Synaptic OS lens (Constellation, Synapse, Council, Triage, Neural Grid)":
+    "Промени Synaptic OS приказ (Сазвежђе, Синапса, Веће, Тријажа, Неуронска мрежа)",
+  "Open Constellation": "Отвори Сазвежђе",
+  "Return to the conversation workspace": "Врати се у радни простор разговора",
+  "Open Neural Grid": "Отвори Неуронску мрежу",
+  "Open Triage": "Отвори Тријажу",
+  "Toggle task list / run bar": "Прикажи или сакриј листу задатака / траку покретања",
+  "Toggle Half-tile Split": "Укључи или искључи поделу на пола",
+  "Open Council or compare the selected seats": "Отвори Веће или упореди изабрана места",
+  "Pin active subagent to Compare": "Закачи активног подагента у Упореди",
+  "Jump to oldest Needs You item": "Иди на најстарији захтев који чека на вас",
+  "Open Attention Inbox": "Отвори сандуче пажње",
+  "Return to Interrupted Work": "Врати се на прекинути рад",
+  "Send message (or Queue while active)": "Пошаљи поруку (или стави у ред док ради)",
+  "Steer, Interrupt & restart, or Queue as shown (Send when idle)":
+    "Усмери, прекини и поново покрени или стави у ред, како је приказано (пошаљи када мирује)",
+  "Open a palette thread beside this one, or insert a newline in the composer":
+    "Отвори нит из палете поред ове или убаци нови ред у поље за поруку",
+  "Close active modal, popover, or panel": "Затвори активни модални прозор, облачић или панел",
+
+  // General > Interface
+  "Nightrunner (default)": "Nightrunner (подразумевано)",
+  "Caelestia M3 (live)": "Caelestia M3 (уживо)",
+  Stealth: "Прикривено",
+  Tactical: "Тактичко",
+  Overdrive: "Појачано",
+  Comfortable: "Удобна",
+  Wide: "Широка",
+  Full: "Пуна",
+  "Active scheme: {scheme}": "Активна шема: {scheme}",
+  "Active scheme: Caelestia M3": "Активна шема: Caelestia M3",
+  "Fallback to {theme}: {reason}": "Враћено на {theme}: {reason}",
+  Display: "Приказ",
+  "Palette and chrome for the whole cockpit.": "Палета и оквир за цео кокпит.",
+  Theme: "Тема",
+  "Nightrunner navy HUD, the neutral Obsidian charcoal, or live dark Material 3 tokens from Caelestia.":
+    "Nightrunner HUD у тамноплавој, неутрални угљеносиви Obsidian или живи тамни Material 3 токени из Caelestia.",
+  "HUD intensity": "Интензитет HUD-а",
+  "How loud the HUD chrome is: quiet edges, balanced, or sharp luminous trims.":
+    "Колико је HUD оквир наглашен: тихе ивице, уравнотежено или оштре светлеће ивице.",
+  Reading: "Читање",
+  "How the thread stream lays out.": "Како је распоређен ток нити.",
+  "Stream width": "Ширина тока",
+  "Maximum reading measure for the thread stream and composer.":
+    "Највећа ширина за читање тока нити и поља за поруку.",
+  "Show raw delegation tool calls in timeline":
+    "Прикажи сирове позиве алата за делегирање на временској линији",
+  "Display low-level subagent dispatch and status tool rows alongside wave cards.":
+    "Приказује редове алата нижег нивоа за слање и статус подагената уз картице таласа.",
+
+  // General > Defaults
+  "Local root": "Локални корен",
+  "New worktree": "Ново радно стабло",
+  Plan: "План",
+  "Model & permissions": "Модел и дозволе",
+  "What a new thread runs and how much it may do without asking.":
+    "Шта нова нит покреће и колико сме да ради без питања.",
+  "Default model": "Подразумевани модел",
+  "Automatic uses the first ready provider.": "Аутоматски избор користи први спреман провајдер.",
+  "Automatic (first ready provider)": "Аутоматски (први спреман провајдер)",
+  "Default permissions": "Подразумеване дозволе",
+  "Accept Edits": "Прихвати измене",
+  "Ask Always": "Увек питај",
+  "Run commands and edit files without approval prompts.":
+    "Покреће команде и уређује датотеке без упита за одобрење.",
+  "Approve routine edits and safe commands automatically.":
+    "Аутоматски одобрава рутинске измене и безбедне команде.",
+  "Auto-approve file edits while prompting before shell commands.":
+    "Аутоматски одобрава измене датотека, а тражи потврду пре команди шкољке.",
+  "Require explicit approval before commands and file changes.":
+    "Захтева изричито одобрење пре команди и измена датотека.",
+  "Workspace & mode": "Радни простор и режим",
+  "Where new threads start and how they begin.": "Где нове нити почињу и како започињу.",
+  "Default workspace mode": "Подразумевани режим радног простора",
+  "Start new threads in the repository root or an isolated git worktree.":
+    "Покрећите нове нити у корену репозиторијума или у изолованом git радном стаблу.",
+  "New worktrees fetch latest remote ref": "Нова радна стабла преузимају најновију удаљену ref",
+  "Fetch and branch from origin when creating isolated worktrees.":
+    "Преузима и прави грану из origin при прављењу изолованих радних стабала.",
+  "Default interaction mode": "Подразумевани режим рада",
+  "Start new threads in Plan mode or work directly. Project defaults still apply.":
+    "Покрећите нове нити у режиму плана или радите директно. Подразумевана подешавања пројекта и даље важе.",
+
+  // General > Projects
+  "Auto-settle days must be a positive whole number or blank to disable.":
+    "Број дана за аутоматско завршавање мора бити позитиван цео број или празно поље за искључивање.",
+  Locations: "Локације",
+  "Where Hobotnica clones, creates, and isolates project work.":
+    "Где Hobotnica клонира, прави и изолује рад на пројектима.",
+  "Clone / Add Project base directory": "Основни директоријум за клонирање / додавање пројекта",
+  "Where the Clone and Add Project dialogs start.":
+    "Одакле почињу дијалози за клонирање и додавање пројекта.",
+  "New projects root": "Корен нових пројеката",
+  "Not configured": "Није подешено",
+  "Worktrees directory": "Директоријум радних стабала",
+  "Registered projects": "Регистровани пројекти",
+  "Removing a project unregisters it. Its folder on disk is kept.":
+    "Уклањањем пројекта поништава се његова регистрација. Фасцикла на диску остаје.",
+  "No projects registered yet.": "Још нема регистрованих пројеката.",
+  "Built-in scratch workspace cannot be removed":
+    "Уграђени привремени радни простор не може да се уклони",
+  "Projects can be removed once server settings load":
+    "Пројекти могу да се уклоне када се учитају подешавања сервера",
+  "Remove project {title}": "Уклони пројекат {title}",
+  "Remove project (files on disk are kept)": "Уклони пројекат (датотеке на диску остају)",
+  "Thread lifecycle": "Животни циклус нити",
+  "When threads move to Settled on their own.": "Када нити саме прелазе у завршене.",
+  "Auto-settle inactive threads after (days)": "Аутоматски заврши неактивне нити након (дана)",
+  "Leave blank to keep threads active until settled manually.":
+    "Оставите празно да нити остану активне док их ручно не завршите.",
+  "Auto-settle thread on PR merge": "Аутоматски заврши нит при спајању PR-а",
+  "Move threads to Settled automatically once their linked PR merges.":
+    "Аутоматски премешта нити у завршене када се повезани PR споји.",
+
+  // General > Integrations
+  "Loopback default (127.0.0.1:4000)": "Подразумевани loopback (127.0.0.1:4000)",
+  "Connected / Focused": "Повезано / Фокусирано",
+  "Offline / Unreachable: start ClaudeVille on 127.0.0.1:4000":
+    "Ван мреже / Недоступно: покрените ClaudeVille на 127.0.0.1:4000",
+  "Bridge rejected request: {detail}": "Мост је одбио захтев: {detail}",
+  "Bridge rejected request.": "Мост је одбио захтев.",
+  "Loopback URL": "Loopback адреса",
+  Protocol: "Протокол",
+  "Token path": "Путања токена",
+  "Eligible subagents": "Подобни подагенти",
+  "(excludes provider-native, {total} total tracked)":
+    "(без изворних подагената провајдера, укупно праћених: {total})",
+  "Portrait asset version: {version}": "Верзија ресурса портрета: {version}",
+  "Portraits: Available · {version}": "Портрети: доступни · {version}",
+  "Portraits: Available": "Портрети: доступни",
+  "Portraits: Unavailable": "Портрети: недоступни",
+  Desktop: "Радна површина",
+  "Local signals outside the cockpit window.": "Локални сигнали ван прозора кокпита.",
+  "Desktop notifications": "Обавештења на радној површини",
+  "Send local notify-send alerts when Hobotnica is unfocused. Needs you notifies only on approvals, questions, secrets, and paused tasks; All also notifies when runs or waves finish.":
+    "Шаље локална notify-send упозорења када Hobotnica није у фокусу. „Чека на вас“ обавештава само о одобрењима, питањима, тајнама и паузираним задацима; „Све“ обавештава и када се покретања или таласи заврше.",
+  "Wayland / Hyprland presence": "Wayland / Hyprland присуство",
+  "Publish local workspace status for Waybar, tray badges, and Hyprland desktop integrations.":
+    "Објављује локални статус радног простора за Waybar, ознаке у системској палети и Hyprland интеграције радне површине.",
+  "ClaudeVille bridge": "ClaudeVille мост",
+  "Streams app-owned subagent telemetry to ClaudeVille over loopback only.":
+    "Шаље телеметрију подагената апликације у ClaudeVille искључиво преко loopback-а.",
+  "Show ClaudeVille agent portraits": "Прикажи портрете агената из ClaudeVille-а",
+  "Display pixel-art ClaudeVille villager portraits in the navigation rail, fleet, waves, and inspector when ClaudeVille is running on loopback.":
+    "Приказује пиксел-арт портрете становника ClaudeVille-а у навигационој траци, Флоти, таласима и инспектору када ClaudeVille ради на loopback-у.",
+  "Connection check": "Провера везе",
+  "Ping ClaudeVille on loopback and raise its window if running.":
+    "Пингује ClaudeVille на loopback-у и подиже његов прозор ако ради.",
+  "Testing...": "Тестирање...",
+  "Test Connection / Focus ClaudeVille": "Тестирај везу / Фокусирај ClaudeVille",
+  "Connection details": "Детаљи везе",
+
+  // General > System
+  "Settings file": "Датотека подешавања",
+  "Advanced server settings, opened in your configured editor.":
+    "Напредна подешавања сервера, отварају се у подешеном уређивачу.",
+  "Waiting for the server": "Чека се сервер",
+  "Open settings.json in editor": "Отвори settings.json у уређивачу",
+
+  // Providers & Auth > Connections
+  "Not installed": "Није инсталирано",
+  Warning: "Упозорење",
+  Error: "Грешка",
+  Installed: "Инсталирано",
+  "Not found": "Није пронађено",
+  Authenticated: "Пријављено",
+  Unauthenticated: "Није пријављено",
+  Binary: "Програм",
+  Account: "Налог",
+  Models: "Модели",
+  "{count} model": MODELS,
+  "{count} models": MODELS,
+  "Catalog empty": "Каталог је празан",
+  "Binary path": "Путања програма",
+  "API key, executable, limits": "API кључ, извршни програм, ограничења",
+  "API key, binary, sessions": "API кључ, програм, сесије",
+  "Refresh {name}": "Освежи {name}",
+  "Refresh status and models": "Освежи статус и моделе",
+  Enable: "Укључи",
+  Disable: "Искључи",
+  "Sign in from a terminal:": "Пријавите се из терминала:",
+  "Copy {name} login command": "Копирај команду за пријаву за {name}",
+  "Copy command": "Копирај команду",
+  Configuration: "Конфигурација",
+  "the provider CLI": "CLI провајдера",
+  "Check that {binary} exists and is executable, or set the binary path above or add it to PATH, then refresh.":
+    "Проверите да ли {binary} постоји и да ли је извршив или подесите путању програма изнад или га додајте у PATH, па освежите.",
+  "Check that {binary} exists and is executable, then Save & Test.":
+    "Проверите да ли {binary} постоји и да ли је извршив, па изаберите „Сачувај и тестирај“.",
+  "Check that {binary} exists and is executable, then refresh.":
+    "Проверите да ли {binary} постоји и да ли је извршив, па освежите.",
+  "Install {binary} or set the binary path above or add it to PATH, then refresh.":
+    "Инсталирајте {binary} или подесите путању програма изнад или га додајте у PATH, па освежите.",
+  "Install {binary} or set the executable path above, then Save & Test.":
+    "Инсталирајте {binary} или подесите путању извршног програма изнад, па изаберите „Сачувај и тестирај“.",
+  "Install {binary} or add it to PATH, then refresh.":
+    "Инсталирајте {binary} или га додајте у PATH, па освежите.",
+  "Model refresh failed: {error}": "Освежавање модела није успело: {error}",
+  "Jump to provider": "Иди на провајдера",
+  "Built-in providers": "Уграђени провајдери",
+  "Additional providers": "Додатни провајдери",
+  "Quota settings load with the server settings.":
+    "Подешавања квоте се учитавају са подешавањима сервера.",
+
+  // Providers & Auth > Limits & routing
+  "A limited thread waits for you to choose how it continues.":
+    "Ограничена нит чека да изаберете како ће наставити.",
+  "A limited run continues on the next eligible chain entry with the same driver.":
+    "Ограничено покретање наставља на следећој подобној ставци ланца са истим драјвером.",
+  "A limited run continues on the next eligible chain entry from any provider.":
+    "Ограничено покретање наставља на следећој подобној ставци ланца било ког провајдера.",
+  "Failover policy": "Правило резервног пребацивања",
+  "What a thread does when its model hits a quota limit.":
+    "Шта нит ради када њен модел достигне ограничење квоте.",
+  "Automatic failover": "Аутоматско пребацивање",
+  "Manual only": "Само ручно",
+  "Same provider driver": "Исти драјвер провајдера",
+  "Across eligible providers": "Међу подобним провајдерима",
+  "Resume limited threads after reset": "Настави ограничене нити после ресетовања",
+  "Continue automatically when the provider reports a reset time.":
+    "Аутоматски наставља када провајдер пријави време ресетовања.",
+  "Failover chain": "Резервни ланац",
+  "When the current model hits a quota limit, try these models in order (up to {max} layers).":
+    "Када тренутни модел достигне ограничење квоте, ови модели се пробају редом (највише {max} нивоа).",
+  "Current model": "Тренутни модел",
+  "The model a thread runs when it is limited.": "Модел који нит користи када је ограничена.",
+  Effort: "Напор",
+  "Fallback {index}": "Резерва {index}",
+  Unavailable: "Недоступно",
+  "Set fallback {index} first.": "Прво подесите резерву {index}.",
+  "Optional. Pick a provider to add it.": "Опционо. Изаберите провајдера да бисте је додали.",
+  "Fallback {index} provider": "Провајдер резерве {index}",
+  "{id} (unavailable)": "{id} (недоступно)",
+  "Fallback {index} model": "Модел резерве {index}",
+  "Select provider": "Изаберите провајдера",
+  "Fallback {index} {option}": "{option} за резерву {index}",
+  "Quota reports": "Извештаји о квоти",
+  "Usage windows from every account currently reporting quota.":
+    "Периоди потрошње са свих налога који тренутно пријављују квоту.",
+  "Could not load quota reports.": "Учитавање извештаја о квоти није успело.",
+  "No accounts are reporting quota.": "Ниједан налог не пријављује квоту.",
+
+  // Teams & Rosters
+  "{name} · {count} seats": ROSTER_SEATS,
+  "New roster": "Нови састав",
+  "Edit roster": "Уреди састав",
+  "Seats expand into delegated agents when a message mentions a keyword.":
+    "Места се претварају у делегиране агенте када порука помене кључну реч.",
+  "Save roster": "Сачувај састав",
+  Rosters: "Састави",
+  "A roster defines a named set of agent models and efforts. When a message mentions one of its keywords, the orchestrating agent can delegate across those seats.":
+    "Састав дефинише именовани скуп модела агената и нивоа напора. Када порука помене неку од његових кључних речи, оркестрирајући агент може да делегира међу тим местима.",
+  "No rosters yet.": "Још нема састава.",
+  "Overrides hobotnica.json": "Замењује hobotnica.json",
+  "Confirm delete {name}": "Потврди брисање: {name}",
+  "Confirm delete": "Потврди брисање",
+  "Edit {name}": "Уреди {name}",
+  "Duplicate {name}": "Дуплирај {name}",
+  Duplicate: "Дуплирај",
+  "Delete {name}": "Обриши {name}",
+  "Shared by this repository in hobotnica.json. Override one to change it locally.":
+    "Овај репозиторијум их дели у hobotnica.json. Замените један локално да бисте га изменили.",
+  "Defined in hobotnica.json": "Дефинисан у hobotnica.json",
+  "Overridden locally": "Замењен локално",
+  "Override {name} locally": "Замени {name} локално",
+  "Override locally": "Замени локално",
+  "Delegation guidance": "Смернице за делегирање",
+  "Operator rules the orchestrating agent reads before it delegates.":
+    "Правила оператора која оркестрирајући агент чита пре делегирања.",
+  "The orchestrating agent reads this as operatorGuidance each time it calls orchestrator_capabilities, so an edit reaches a thread on its next call. At most 1,000 characters. A repository can add its own delegationGuidance in hobotnica.json, returned beside it as projectGuidance; this text wins a conflict.":
+    "Оркестрирајући агент ово чита као operatorGuidance сваки пут када позове orchestrator_capabilities, па измена стиже до нити при следећем позиву. Највише 1.000 знакова. Репозиторијум може да дода сопствени delegationGuidance у hobotnica.json, који се враћа уз ово као projectGuidance; у случају сукоба предност има овај текст.",
+  "Save guidance": "Сачувај смернице",
+
+  // Roster editor
+  Name: "Назив",
+  "Roster name": "Назив састава",
+  "Roster ID": "ID састава",
+  "Keywords (comma separated)": "Кључне речи (одвојене зарезом)",
+  "Roster keywords": "Кључне речи састава",
+  "review council, security sweep": "веће за преглед, безбедносна провера",
+  "{keywords} may match ordinary messages. Prefer a phrase.": {
+    one: "Кључна реч {keywords} може да се поклопи са обичним порукама. Боље користите фразу.",
+    few: "Кључне речи {keywords} могу да се поклопе са обичним порукама. Боље користите фразу.",
+    other: "Кључне речи {keywords} могу да се поклопе са обичним порукама. Боље користите фразу.",
+  },
+  "Max parallel": "Највише паралелно",
+  "Seats · {count}/{max}": "Места · {count}/{max}",
+  "Add seat": "Додај место",
+  "Seat {index} provider": "Провајдер места {index}",
+  "Seat {index} model": "Модел места {index}",
+  "Provider default": "Подразумевано за провајдера",
+  "Seat {index} {option}": "{option} за место {index}",
+  Count: "Број",
+  "Seat {index} count": "Број за место {index}",
+  "Provider {id} is not available right now.": "Провајдер {id} тренутно није доступан.",
+  "Model {model} is not in the {provider} catalog.":
+    "Модел {model} није у каталогу провајдера {provider}.",
+  "Remove seat {index}": "Уклони место {index}",
+  "Remove seat": "Уклони место",
+  "Name is required.": "Назив је обавезан.",
+  "ID is required.": "ID је обавезан.",
+  'Another roster already uses the ID "{id}".': "Други састав већ користи ID „{id}“.",
+  "Add at least one keyword.": "Додајте бар једну кључну реч.",
+  "Add at least one seat.": "Додајте бар једно место.",
+  "Seat counts must be positive whole numbers.": "Број места мора бити позитиван цео број.",
+  "A roster can expand to at most {max} seats.": "Састав може да има највише {max} места.",
+  "Waking after each seat allows at most {max} seats.":
+    "Буђење после сваког места дозвољава највише {max} места.",
+  "Max parallel must be a positive whole number.":
+    "Највише паралелно мора бити позитиван цео број.",
+} satisfies Messages;

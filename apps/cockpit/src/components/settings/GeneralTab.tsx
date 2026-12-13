@@ -1,4 +1,5 @@
 import { FileCog, FileCode2 } from "lucide-react";
+import { useT } from "../../i18n/index.ts";
 import { resolvePreferredEditor } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
@@ -20,6 +21,7 @@ function SystemSection({
 }: {
   readonly onActionError: (message: string | null) => void;
 }) {
+  const t = useT("preferences");
   const serverConfig = useCockpitStore((state) => state.serverConfig.config);
   const openInEditor = useCockpitStore((state) => state.openInEditor);
   const settingsPath = serverConfig?.settingsPath ?? null;
@@ -39,13 +41,15 @@ function SystemSection({
       <SettingsGroup
         id="settings-group-settings-file"
         icon={<FileCog className="h-4 w-4" />}
-        title="Settings file"
-        description="Advanced server settings, opened in your configured editor."
+        title={t("Settings file")}
+        description={t("Advanced server settings, opened in your configured editor.")}
       >
         <SettingsRow
           label="settings.json"
           description={
-            <span className="stg-mono break-all">{settingsPath ?? "Waiting for the server"}</span>
+            <span className="stg-mono break-all">
+              {settingsPath ?? t("Waiting for the server")}
+            </span>
           }
           control={
             <button
@@ -55,7 +59,7 @@ function SystemSection({
               className="stg-btn"
             >
               <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Open settings.json in editor
+              {t("Open settings.json in editor")}
             </button>
           }
         />

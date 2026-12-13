@@ -13,6 +13,7 @@ import {
   Users,
 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useRef } from "react";
+import { useT } from "../../i18n/index.ts";
 import type { SettingsModalTab } from "../../state/cockpitStore.ts";
 import type { SettingsTone } from "./shared.tsx";
 
@@ -157,6 +158,7 @@ export function SettingsSubnav<T extends string>({
   readonly badges?: Partial<Record<T, SettingsSubnavBadge>> | undefined;
   readonly onSelect: (next: T) => void;
 }) {
+  const t = useT("preferences");
   const tabRefs = useRef<Partial<Record<T, HTMLButtonElement | null>>>({});
 
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -195,7 +197,7 @@ export function SettingsSubnav<T extends string>({
             className="stg-subtab"
           >
             <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{section.label}</span>
+            <span>{t(section.label)}</span>
             {badge ? (
               <span className="stg-stamp" data-tone={badge.tone} data-mono="true">
                 {badge.text}

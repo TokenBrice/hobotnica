@@ -2,6 +2,7 @@ import { HudSelect } from "../HudSelect.tsx";
 import type { WireRuntimeMode, WireThreadEnvMode } from "@hobotnica/contracts/cockpitWireTypes";
 import { Bot, FolderRoot, GitBranch, ListChecks, MessageSquare, Workflow } from "lucide-react";
 import { useMemo } from "react";
+import { useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { RUNTIME_MODE_OPTIONS } from "../../state/providerOptions.ts";
 import {
@@ -50,6 +51,7 @@ export function DefaultsSection({
 }: {
   readonly onActionError: (message: string | null) => void;
 }) {
+  const t = useT("preferences");
   const providers = useCockpitStore((state) => state.providers);
   const settings = useCockpitStore((state) => state.settings);
   const { savingField, runPatch } = useSettingsPatch(onActionError);
@@ -81,17 +83,17 @@ export function DefaultsSection({
       <SettingsGroup
         id="settings-group-model"
         icon={<Bot className="h-4 w-4" />}
-        title="Model & permissions"
-        description="What a new thread runs and how much it may do without asking."
+        title={t("Model & permissions")}
+        description={t("What a new thread runs and how much it may do without asking.")}
       >
         <SettingsRow
-          label="Default model"
+          label={t("Default model")}
           labelFor="settings-default-model"
-          description="Automatic uses the first ready provider."
+          description={t("Automatic uses the first ready provider.")}
           control={
             <HudSelect
               id="settings-default-model"
-              aria-label="Default model"
+              aria-label={t("Default model")}
               value={currentModelValue}
               disabled={savingField === "defaultModelSelection"}
               onChange={(event) => {
@@ -100,7 +102,7 @@ export function DefaultsSection({
               }}
               className="w-full"
             >
-              <option value="">Automatic (first ready provider)</option>
+              <option value="">{t("Automatic (first ready provider)")}</option>
               {!hasCurrentModelOption && settings?.defaultModelSelection ? (
                 <option value={currentModelValue}>
                   {settings.defaultModelSelection.instanceId} /{" "}
@@ -129,13 +131,13 @@ export function DefaultsSection({
           }
         />
         <SettingsRow
-          label="Default permissions"
+          label={t("Default permissions")}
           labelFor="settings-default-permissions"
-          description={currentRuntimeMeta?.description}
+          description={currentRuntimeMeta ? t(currentRuntimeMeta.description) : undefined}
           control={
             <HudSelect
               id="settings-default-permissions"
-              aria-label="Default permissions"
+              aria-label={t("Default permissions")}
               value={currentRuntimeMode}
               disabled={savingField === "defaultRuntimeMode"}
               onChange={(event) => {
@@ -148,7 +150,7 @@ export function DefaultsSection({
                 const meta = RUNTIME_MODE_OPTIONS.find((item) => item.id === modeId);
                 return (
                   <option key={modeId} value={modeId}>
-                    {meta?.label ?? modeId}
+                    {meta ? t(meta.label) : modeId}
                   </option>
                 );
               })}
@@ -160,15 +162,15 @@ export function DefaultsSection({
       <SettingsGroup
         id="settings-group-workspace"
         icon={<Workflow className="h-4 w-4" />}
-        title="Workspace & mode"
-        description="Where new threads start and how they begin."
+        title={t("Workspace & mode")}
+        description={t("Where new threads start and how they begin.")}
       >
         <SettingsRow
-          label="Default workspace mode"
-          description="Start new threads in the repository root or an isolated git worktree."
+          label={t("Default workspace mode")}
+          description={t("Start new threads in the repository root or an isolated git worktree.")}
           control={
             <SegmentedControl
-              label="Default workspace mode"
+              label={t("Default workspace mode")}
               value={currentEnvMode}
               options={ENV_MODE_OPTIONS}
               disabled={savingField === "defaultThreadEnvMode"}
@@ -181,8 +183,8 @@ export function DefaultsSection({
         <SettingsSwitchRow
           id="settings-worktrees-origin"
           nested
-          title="New worktrees fetch latest remote ref"
-          description="Fetch and branch from origin when creating isolated worktrees."
+          title={t("New worktrees fetch latest remote ref")}
+          description={t("Fetch and branch from origin when creating isolated worktrees.")}
           checked={newWorktreesStartFromOrigin}
           disabled={savingField === "newWorktreesStartFromOrigin"}
           onToggle={(nextChecked) => {
@@ -192,11 +194,13 @@ export function DefaultsSection({
           }}
         />
         <SettingsRow
-          label="Default interaction mode"
-          description="Start new threads in Plan mode or work directly. Project defaults still apply."
+          label={t("Default interaction mode")}
+          description={t(
+            "Start new threads in Plan mode or work directly. Project defaults still apply.",
+          )}
           control={
             <SegmentedControl
-              label="Default interaction mode"
+              label={t("Default interaction mode")}
               value={currentInteractionMode}
               options={INTERACTION_MODE_OPTIONS}
               disabled={savingField === "defaultInteractionMode"}

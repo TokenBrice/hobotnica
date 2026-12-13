@@ -7,6 +7,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { Gauge, ShieldAlert, Waypoints } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { formatResetCountdown } from "../../state/providerOptions.ts";
 import { reasoningDescriptorFor } from "../../state/teamRosters.ts";
@@ -31,6 +32,7 @@ export function QuotasAndFailover({
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly onActionError: (message: string | null) => void;
 }) {
+  const t = useT("preferences");
   const getQuotaPools = useCockpitStore((state) => state.getQuotaPools);
   const updateSettings = useCockpitStore((state) => state.updateSettings);
   const [pools, setPools] = useState<
@@ -88,24 +90,25 @@ export function QuotasAndFailover({
     void save({ quotaFailoverChain: nextChain });
   };
 
-  const modeHint = FAILOVER_MODE_HINTS[settings.quotaFailoverMode] ?? null;
+  const modeHintSource = FAILOVER_MODE_HINTS[settings.quotaFailoverMode];
+  const modeHint = modeHintSource === undefined ? null : t(modeHintSource);
 
   return (
     <div className="stg-stack" data-quotas-failover-section="true">
       <SettingsGroup
         id="settings-group-failover-policy"
         icon={<ShieldAlert className="h-4 w-4" />}
-        title="Failover policy"
-        description="What a thread does when its model hits a quota limit."
+        title={t("Failover policy")}
+        description={t("What a thread does when its model hits a quota limit.")}
       >
         <SettingsRow
-          label="Automatic failover"
+          label={t("Automatic failover")}
           labelFor="quota-failover-mode"
           description={modeHint}
           control={
             <HudSelect
               id="quota-failover-mode"
-              aria-label="Automatic failover"
+              aria-label={t("Automatic failover")}
               className="w-full"
               value={settings.quotaFailoverMode}
               disabled={saving}
@@ -116,16 +119,16 @@ export function QuotasAndFailover({
                 })
               }
             >
-              <option value="manual">Manual only</option>
-              <option value="same-driver">Same provider driver</option>
-              <option value="cross-provider">Across eligible providers</option>
+              <option value="manual">{t("Manual only")}</option>
+              <option value="same-driver">{t("Same provider driver")}</option>
+              <option value="cross-provider">{t("Across eligible providers")}</option>
             </HudSelect>
           }
         />
         <SettingsSwitchRow
           id="quota-auto-resume"
-          title="Resume limited threads after reset"
-          description="Continue automatically when the provider reports a reset time."
+          title={t("Resume limited threads after reset")}
+          description={t("Continue automatically when the provider reports a reset time.")}
           checked={settings.autoResumeLimitedThreads}
           disabled={saving}
           onToggle={(checked) => void save({ autoResumeLimitedThreads: checked })}
@@ -135,8 +138,11 @@ export function QuotasAndFailover({
       <SettingsGroup
         id="settings-group-failover-chain"
         icon={<Waypoints className="h-4 w-4" />}
-        title="Failover chain"
-        description={`When the current model hits a quota limit, try these models in order (up to ${MAX_FAILOVER_CHAIN_LAYERS} layers).`}
+        title={t("Failover chain")}
+        description={t(
+          "When the current model hits a quota limit, try these models in order (up to {max} layers).",
+          { max: MAX_FAILOVER_CHAIN_LAYERS },
+        )}
         meta={
           <SettingsStamp tone={chain.length > 0 ? "info" : "muted"} mono>
             {chain.length}/{MAX_FAILOVER_CHAIN_LAYERS}
@@ -150,8 +156,10 @@ export function QuotasAndFailover({
             </span>
             <div className="stg-route-card">
               <div className="stg-route-title">
-                Current model
-                <span className="stg-route-hint">The model a thread runs when it is limited.</span>
+                {t("Current model")}
+                <span className="stg-route-hint">
+                  {t("The model a thread runs when it is limited.")}
+                </span>
               </div>
             </div>
           </li>
@@ -173,7 +181,7 @@ export function QuotasAndFailover({
               descriptor && entry
                 ? entry.options?.find((option) => option.id === descriptor.id)?.value
                 : undefined;
-            const effortLabel = descriptor?.label ?? "Effort";
+            const effortLabel = descriptor?.label ?? t("Effort");
             const state = entry !== null ? "set" : locked ? "locked" : "open";
 
             return (
@@ -188,21 +196,25 @@ export function QuotasAndFailover({
                 </span>
                 <div className="stg-route-card">
                   <div className="stg-route-title">
-                    Fallback {index + 1}
+                    {t("Fallback {index}", { index: index + 1 })}
                     {entry !== null && (providerMissing || modelMissing) ? (
-                      <SettingsStamp tone="warn">Unavailable</SettingsStamp>
+                      <SettingsStamp tone="warn">{t("Unavailable")}</SettingsStamp>
                     ) : null}
                     {locked ? (
-                      <span className="stg-route-hint">Set fallback {index} first.</span>
+                      <span className="stg-route-hint">
+                        {t("Set fallback {index} first.", { index })}
+                      </span>
                     ) : entry === null ? (
-                      <span className="stg-route-hint">Optional. Pick a provider to add it.</span>
+                      <span className="stg-route-hint">
+                        {t("Optional. Pick a provider to add it.")}
+                      </span>
                     ) : null}
                   </div>
                   <div className="stg-route-fields">
                     <label className="stg-field">
-                      <span className="stg-field-label">Provider</span>
+                      <span className="stg-field-label">{t("Provider")}</span>
                       <HudSelect
-                        aria-label={`Fallback ${index + 1} provider`}
+                        aria-label={t("Fallback {index} provider", { index: index + 1 })}
                         className="w-full"
                         value={entry?.instanceId ?? ""}
                         disabled={slotDisabled}
@@ -223,9 +235,11 @@ export function QuotasAndFailover({
                           });
                         }}
                       >
-                        <option value="">None</option>
+                        <option value="">{t("None")}</option>
                         {providerMissing && entry !== null ? (
-                          <option value={entry.instanceId}>{entry.instanceId} (unavailable)</option>
+                          <option value={entry.instanceId}>
+                            {t("{id} (unavailable)", { id: entry.instanceId })}
+                          </option>
                         ) : null}
                         {providers.map((candidate) => (
                           <option
@@ -239,9 +253,9 @@ export function QuotasAndFailover({
                       </HudSelect>
                     </label>
                     <label className="stg-field">
-                      <span className="stg-field-label">Model</span>
+                      <span className="stg-field-label">{t("Model")}</span>
                       <HudSelect
-                        aria-label={`Fallback ${index + 1} model`}
+                        aria-label={t("Fallback {index} model", { index: index + 1 })}
                         className="w-full"
                         value={entry?.model ?? ""}
                         disabled={saving || entry === null}
@@ -255,9 +269,11 @@ export function QuotasAndFailover({
                           });
                         }}
                       >
-                        {entry === null ? <option value="">Select provider</option> : null}
+                        {entry === null ? <option value="">{t("Select provider")}</option> : null}
                         {entry !== null && (providerMissing || modelMissing) ? (
-                          <option value={entry.model}>{entry.model} (unavailable)</option>
+                          <option value={entry.model}>
+                            {t("{id} (unavailable)", { id: entry.model })}
+                          </option>
                         ) : null}
                         {(provider?.models ?? []).map((candidate) => (
                           <option key={candidate.slug} value={candidate.slug}>
@@ -269,7 +285,10 @@ export function QuotasAndFailover({
                     <label className="stg-field">
                       <span className="stg-field-label">{effortLabel}</span>
                       <HudSelect
-                        aria-label={`Fallback ${index + 1} ${effortLabel}`}
+                        aria-label={t("Fallback {index} {option}", {
+                          index: index + 1,
+                          option: effortLabel,
+                        })}
                         className="w-full"
                         value={typeof effort === "string" ? effort : ""}
                         disabled={saving || entry === null || descriptor === null}
@@ -300,7 +319,7 @@ export function QuotasAndFailover({
                           );
                         }}
                       >
-                        <option value="">Default</option>
+                        <option value="">{t("Default")}</option>
                         {(descriptor?.options ?? []).map((choice) => (
                           <option key={choice.id} value={choice.id}>
                             {choice.label}
@@ -319,18 +338,18 @@ export function QuotasAndFailover({
       <SettingsGroup
         id="settings-group-quota-reports"
         icon={<Gauge className="h-4 w-4" />}
-        title="Quota reports"
-        description="Usage windows from every account currently reporting quota."
+        title={t("Quota reports")}
+        description={t("Usage windows from every account currently reporting quota.")}
         padded
       >
         <div className="stg-stack">
           {poolError ? (
             <p role="status" className="stg-note" data-tone="warn">
-              Could not load quota reports.
+              {t("Could not load quota reports.")}
             </p>
           ) : null}
           {pools?.length === 0 ? (
-            <p className="stg-row-desc">No accounts are reporting quota.</p>
+            <p className="stg-row-desc">{t("No accounts are reporting quota.")}</p>
           ) : null}
           {pools?.map(({ driver, reportingAccounts, windows }) => (
             <div key={driver} className="flex flex-col gap-1.5">

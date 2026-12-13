@@ -6,6 +6,7 @@ import type {
   WireTeamRosterSeat,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { getT } from "../i18n/index.ts";
 import { EFFORT_OPTION_IDS, resolveModelOptionDescriptors } from "./providerOptions.ts";
 
 // Mirrors MAX_WAVE_SEATS in @hobotnica/contracts (cockpit imports contracts as types only).
@@ -97,28 +98,30 @@ export function validateRosterDraft(
   draft: RosterDraft,
   otherRosters: ReadonlyArray<WireTeamRoster>,
 ): string | null {
+  // Callers validate during render, so the message follows the current interface language.
+  const t = getT("preferences");
   const roster = rosterFromDraft(draft);
-  if (roster.name.length === 0) return "Name is required.";
-  if (roster.id.length === 0) return "ID is required.";
+  if (roster.name.length === 0) return t("Name is required.");
+  if (roster.id.length === 0) return t("ID is required.");
   if (otherRosters.some((other) => other.id === roster.id)) {
-    return `Another roster already uses the ID "${roster.id}".`;
+    return t('Another roster already uses the ID "{id}".', { id: roster.id });
   }
-  if (roster.keywords.length === 0) return "Add at least one keyword.";
-  if (roster.seats.length === 0) return "Add at least one seat.";
+  if (roster.keywords.length === 0) return t("Add at least one keyword.");
+  if (roster.seats.length === 0) return t("Add at least one seat.");
   if (roster.seats.some((seat) => !Number.isInteger(seat.count ?? 1) || (seat.count ?? 1) < 1)) {
-    return "Seat counts must be positive whole numbers.";
+    return t("Seat counts must be positive whole numbers.");
   }
   if (rosterSeatCount(roster) > MAX_ROSTER_SEATS) {
-    return `A roster can expand to at most ${MAX_ROSTER_SEATS} seats.`;
+    return t("A roster can expand to at most {max} seats.", { max: MAX_ROSTER_SEATS });
   }
   if (roster.wakePolicy === "each" && rosterSeatCount(roster) > MAX_EACH_WAKE_SEATS) {
-    return `Waking after each seat allows at most ${MAX_EACH_WAKE_SEATS} seats.`;
+    return t("Waking after each seat allows at most {max} seats.", { max: MAX_EACH_WAKE_SEATS });
   }
   if (
     draft.maxParallelText.trim().length > 0 &&
     (!Number.isInteger(roster.maxParallel) || (roster.maxParallel ?? 0) < 1)
   ) {
-    return "Max parallel must be a positive whole number.";
+    return t("Max parallel must be a positive whole number.");
   }
   return null;
 }

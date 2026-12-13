@@ -1,6 +1,7 @@
 import { LanguagePicker } from "./LanguagePicker.tsx";
 import { BookOpenText, Crosshair, EyeOff, Palette, Zap } from "lucide-react";
 import type { CSSProperties } from "react";
+import { useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import type { CockpitStreamWidth, HudIntensity } from "../../state/localPersistence.ts";
 import {
@@ -71,6 +72,7 @@ export function InterfaceSection({
 }: {
   readonly onActionError: (message: string | null) => void;
 }) {
+  const t = useT("preferences");
   const settings = useCockpitStore((state) => state.settings);
   const serverTheme = useCockpitStore((state) => state.serverTheme);
   const uiPrefs = useCockpitStore((state) => state.uiPrefs);
@@ -87,13 +89,15 @@ export function InterfaceSection({
     serverTheme?.active === "caelestia" ? (
       <p role="status" data-theme-status="caelestia" className="stg-note" data-tone="ready">
         {serverTheme.schemeName
-          ? `Active scheme: ${serverTheme.schemeName}`
-          : "Active scheme: Caelestia M3"}
+          ? t("Active scheme: {scheme}", { scheme: serverTheme.schemeName })
+          : t("Active scheme: Caelestia M3")}
       </p>
     ) : serverTheme?.fallbackReason ? (
       <p role="status" data-theme-status="fallback" className="stg-note" data-tone="warn">
-        Fallback to {serverTheme.active === "obsidian" ? "Obsidian" : "Nightrunner"}:{" "}
-        {serverTheme.fallbackReason}
+        {t("Fallback to {theme}: {reason}", {
+          theme: serverTheme.active === "obsidian" ? "Obsidian" : "Nightrunner",
+          reason: serverTheme.fallbackReason,
+        })}
       </p>
     ) : null;
 
@@ -102,17 +106,19 @@ export function InterfaceSection({
       <SettingsGroup
         id="settings-group-display"
         icon={<Palette className="h-4 w-4" />}
-        title="Display"
-        description="Palette and chrome for the whole cockpit."
+        title={t("Display")}
+        description={t("Palette and chrome for the whole cockpit.")}
       >
         <LanguagePicker />
         <SettingsRow
           stacked
-          label="Theme"
-          description="Nightrunner navy HUD, the neutral Obsidian charcoal, or live dark Material 3 tokens from Caelestia."
+          label={t("Theme")}
+          description={t(
+            "Nightrunner navy HUD, the neutral Obsidian charcoal, or live dark Material 3 tokens from Caelestia.",
+          )}
           control={
             <SegmentedControl
-              label="Theme"
+              label={t("Theme")}
               variant="tiles"
               value={currentThemePreference}
               options={THEME_OPTIONS}
@@ -123,11 +129,13 @@ export function InterfaceSection({
           footer={themeStatus}
         />
         <SettingsRow
-          label="HUD intensity"
-          description="How loud the HUD chrome is: quiet edges, balanced, or sharp luminous trims."
+          label={t("HUD intensity")}
+          description={t(
+            "How loud the HUD chrome is: quiet edges, balanced, or sharp luminous trims.",
+          )}
           control={
             <SegmentedControl
-              label="HUD intensity"
+              label={t("HUD intensity")}
               value={hudIntensity}
               options={HUD_INTENSITY_OPTIONS}
               onSelect={setHudIntensity}
@@ -139,15 +147,15 @@ export function InterfaceSection({
       <SettingsGroup
         id="settings-group-reading"
         icon={<BookOpenText className="h-4 w-4" />}
-        title="Reading"
-        description="How the thread stream lays out."
+        title={t("Reading")}
+        description={t("How the thread stream lays out.")}
       >
         <SettingsRow
-          label="Stream width"
-          description="Maximum reading measure for the thread stream and composer."
+          label={t("Stream width")}
+          description={t("Maximum reading measure for the thread stream and composer.")}
           control={
             <SegmentedControl
-              label="Stream width"
+              label={t("Stream width")}
               value={currentStreamWidth}
               options={STREAM_WIDTH_OPTIONS}
               onSelect={setStreamWidth}
@@ -156,8 +164,10 @@ export function InterfaceSection({
         />
         <SettingsSwitchRow
           id="settings-raw-delegation-tools"
-          title="Show raw delegation tool calls in timeline"
-          description="Display low-level subagent dispatch and status tool rows alongside wave cards."
+          title={t("Show raw delegation tool calls in timeline")}
+          description={t(
+            "Display low-level subagent dispatch and status tool rows alongside wave cards.",
+          )}
           checked={uiPrefs.showRawDelegationTools}
           onToggle={(nextChecked) => setShowRawDelegationTools(nextChecked)}
         />

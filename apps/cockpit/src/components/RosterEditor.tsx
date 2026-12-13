@@ -2,6 +2,7 @@ import { HudSelect } from "./HudSelect.tsx";
 import type { WireProviderStatus, WireTeamRosterSeat } from "@hobotnica/contracts/cockpitWireTypes";
 import { AlertTriangle, Plus, Trash2 } from "lucide-react";
 import type { Ref } from "react";
+import { useT } from "../i18n/index.ts";
 
 import {
   genericRosterKeywords,
@@ -34,6 +35,7 @@ export function RosterEditor({
   nameInputRef,
   onChange,
 }: RosterEditorProps) {
+  const t = useT("preferences");
   const genericKeywords = genericRosterKeywords(parseRosterKeywords(draft.keywordsText));
   const totalSeats = rosterSeatCount(draft);
 
@@ -64,10 +66,10 @@ export function RosterEditor({
     <div className="space-y-3 text-xs">
       <div className="flex flex-wrap gap-2">
         <label className={`${LABEL_CLASS} flex-1`}>
-          <span className={LABEL_TEXT_CLASS}>Name</span>
+          <span className={LABEL_TEXT_CLASS}>{t("Name")}</span>
           <input
             ref={nameInputRef}
-            aria-label="Roster name"
+            aria-label={t("Roster name")}
             value={draft.name}
             onChange={(event) => {
               const name = event.target.value;
@@ -81,9 +83,9 @@ export function RosterEditor({
           />
         </label>
         <label className={`${LABEL_CLASS} flex-1`}>
-          <span className={LABEL_TEXT_CLASS}>ID</span>
+          <span className={LABEL_TEXT_CLASS}>{t("ID")}</span>
           <input
-            aria-label="Roster ID"
+            aria-label={t("Roster ID")}
             value={draft.id}
             onChange={(event) => onChange({ ...draft, id: event.target.value, idTouched: true })}
             className={`${FIELD_CLASS} font-mono`}
@@ -92,28 +94,31 @@ export function RosterEditor({
       </div>
 
       <label className={LABEL_CLASS}>
-        <span className={LABEL_TEXT_CLASS}>Keywords (comma separated)</span>
+        <span className={LABEL_TEXT_CLASS}>{t("Keywords (comma separated)")}</span>
         <input
-          aria-label="Roster keywords"
+          aria-label={t("Roster keywords")}
           value={draft.keywordsText}
-          placeholder="review council, security sweep"
+          placeholder={t("review council, security sweep")}
           onChange={(event) => onChange({ ...draft, keywordsText: event.target.value })}
           className={FIELD_CLASS}
         />
         {genericKeywords.length > 0 ? (
           <span role="note" className="text-2xs text-[var(--status-needs-you)]">
-            {genericKeywords.join(", ")} may match ordinary messages. Prefer a phrase.
+            {t("{keywords} may match ordinary messages. Prefer a phrase.", {
+              keywords: genericKeywords.join(", "),
+              count: genericKeywords.length,
+            })}
           </span>
         ) : null}
       </label>
 
       <label className={`${LABEL_CLASS} w-24`}>
-        <span className={LABEL_TEXT_CLASS}>Max parallel</span>
+        <span className={LABEL_TEXT_CLASS}>{t("Max parallel")}</span>
         <input
-          aria-label="Max parallel"
+          aria-label={t("Max parallel")}
           inputMode="numeric"
           value={draft.maxParallelText}
-          placeholder="All"
+          placeholder={t("All")}
           onChange={(event) => onChange({ ...draft, maxParallelText: event.target.value })}
           className={FIELD_CLASS}
         />
@@ -122,7 +127,7 @@ export function RosterEditor({
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <span className={LABEL_TEXT_CLASS}>
-            Seats · {totalSeats}/{MAX_ROSTER_SEATS}
+            {t("Seats · {count}/{max}", { count: totalSeats, max: MAX_ROSTER_SEATS })}
           </span>
           <button
             type="button"
@@ -136,7 +141,7 @@ export function RosterEditor({
             className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Plus className="h-3 w-3" />
-            Add seat
+            {t("Add seat")}
           </button>
         </div>
 
@@ -153,7 +158,6 @@ export function RosterEditor({
           const effort = descriptor
             ? seat.target?.options?.find((option) => option.id === descriptor.id)?.value
             : undefined;
-          const seatName = `seat ${index + 1}`;
           return (
             <div
               key={seat.id}
@@ -162,9 +166,9 @@ export function RosterEditor({
             >
               <div className="flex flex-wrap gap-2">
                 <label className={`${LABEL_CLASS} flex-1`}>
-                  <span className={LABEL_TEXT_CLASS}>Provider</span>
+                  <span className={LABEL_TEXT_CLASS}>{t("Provider")}</span>
                   <HudSelect
-                    aria-label={`Seat ${index + 1} provider`}
+                    aria-label={t("Seat {index} provider", { index: index + 1 })}
                     value={providerId ?? ""}
                     onChange={(event) =>
                       updateTarget(
@@ -175,9 +179,11 @@ export function RosterEditor({
                     }
                     className="w-full"
                   >
-                    <option value="">Inherit</option>
+                    <option value="">{t("Inherit")}</option>
                     {providerMissing ? (
-                      <option value={providerId}>{providerId} (unavailable)</option>
+                      <option value={providerId}>
+                        {t("{id} (unavailable)", { id: providerId })}
+                      </option>
                     ) : null}
                     {providers.map((entry) => (
                       <option key={entry.instanceId} value={entry.instanceId}>
@@ -187,9 +193,9 @@ export function RosterEditor({
                   </HudSelect>
                 </label>
                 <label className={`${LABEL_CLASS} flex-1`}>
-                  <span className={LABEL_TEXT_CLASS}>Model</span>
+                  <span className={LABEL_TEXT_CLASS}>{t("Model")}</span>
                   <HudSelect
-                    aria-label={`Seat ${index + 1} model`}
+                    aria-label={t("Seat {index} model", { index: index + 1 })}
                     value={model ?? ""}
                     disabled={providerId === undefined}
                     onChange={(event) =>
@@ -200,11 +206,12 @@ export function RosterEditor({
                     }
                     className="w-full"
                   >
-                    <option value="">Provider default</option>
+                    <option value="">{t("Provider default")}</option>
                     {model !== undefined && (provider === null || modelMissing) ? (
                       <option value={model}>
-                        {model}
-                        {modelMissing || providerMissing ? " (unavailable)" : ""}
+                        {modelMissing || providerMissing
+                          ? t("{id} (unavailable)", { id: model })
+                          : model}
                       </option>
                     ) : null}
                     {(provider?.models ?? []).map((entry) => (
@@ -218,7 +225,10 @@ export function RosterEditor({
                   <label className={`${LABEL_CLASS} flex-1`}>
                     <span className={LABEL_TEXT_CLASS}>{descriptor.label}</span>
                     <HudSelect
-                      aria-label={`Seat ${index + 1} ${descriptor.label}`}
+                      aria-label={t("Seat {index} {option}", {
+                        index: index + 1,
+                        option: descriptor.label,
+                      })}
                       value={typeof effort === "string" ? effort : ""}
                       onChange={(event) => {
                         const others = (seat.target?.options ?? []).filter(
@@ -237,7 +247,7 @@ export function RosterEditor({
                       }}
                       className="w-full"
                     >
-                      <option value="">Default</option>
+                      <option value="">{t("Default")}</option>
                       {descriptor.options.map((choice) => (
                         <option key={choice.id} value={choice.id}>
                           {choice.label}
@@ -247,9 +257,9 @@ export function RosterEditor({
                   </label>
                 ) : null}
                 <label className={`${LABEL_CLASS} w-20`}>
-                  <span className={LABEL_TEXT_CLASS}>Count</span>
+                  <span className={LABEL_TEXT_CLASS}>{t("Count")}</span>
                   <input
-                    aria-label={`Seat ${index + 1} count`}
+                    aria-label={t("Seat {index} count", { index: index + 1 })}
                     type="number"
                     min={1}
                     max={MAX_ROSTER_SEATS}
@@ -272,8 +282,11 @@ export function RosterEditor({
                   <AlertTriangle className="h-3 w-3 shrink-0" />
                   <span>
                     {providerMissing
-                      ? `Provider ${providerId} is not available right now.`
-                      : `Model ${model} is not in the ${provider?.displayName ?? providerId} catalog.`}
+                      ? t("Provider {id} is not available right now.", { id: providerId })
+                      : t("Model {model} is not in the {provider} catalog.", {
+                          model: model ?? "",
+                          provider: provider?.displayName ?? providerId ?? "",
+                        })}
                   </span>
                 </div>
               ) : null}
@@ -282,7 +295,7 @@ export function RosterEditor({
                 <button
                   type="button"
                   disabled={draft.seats.length <= 1}
-                  aria-label={`Remove ${seatName}`}
+                  aria-label={t("Remove seat {index}", { index: index + 1 })}
                   onClick={() =>
                     onChange({
                       ...draft,
@@ -292,7 +305,7 @@ export function RosterEditor({
                   className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Trash2 className="h-3 w-3" />
-                  Remove seat
+                  {t("Remove seat")}
                 </button>
               </div>
             </div>

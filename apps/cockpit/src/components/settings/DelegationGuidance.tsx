@@ -1,5 +1,6 @@
 import { ScrollText } from "lucide-react";
 import type { CSSProperties } from "react";
+import { useT } from "../../i18n/index.ts";
 import { SettingsGroup, settingsGroupTitleId } from "./shared.tsx";
 
 // Mirrors MAX_DELEGATION_GUIDANCE_LENGTH in @hobotnica/contracts (cockpit imports contracts as types only).
@@ -23,17 +24,18 @@ export function DelegationGuidance({
   onChange,
   onSave,
 }: DelegationGuidanceProps) {
+  const t = useT("preferences");
   const usage = value.length / MAX_DELEGATION_GUIDANCE_LENGTH;
   return (
     <SettingsGroup
       id={GROUP_ID}
       icon={<ScrollText className="h-4 w-4" />}
-      title="Delegation guidance"
-      description="Operator rules the orchestrating agent reads before it delegates."
+      title={t("Delegation guidance")}
+      description={t("Operator rules the orchestrating agent reads before it delegates.")}
       meta={
         dirty ? (
           <span className="stg-stamp" data-tone="warn">
-            Unsaved
+            {t("Unsaved")}
           </span>
         ) : null
       }
@@ -41,10 +43,9 @@ export function DelegationGuidance({
     >
       <div className="flex flex-col gap-2">
         <p id="settings-delegation-guidance-hint" className="stg-row-desc">
-          The orchestrating agent reads this as operatorGuidance each time it calls
-          orchestrator_capabilities, so an edit reaches a thread on its next call. At most 1,000
-          characters. A repository can add its own delegationGuidance in hobotnica.json, returned
-          beside it as projectGuidance; this text wins a conflict.
+          {t(
+            "The orchestrating agent reads this as operatorGuidance each time it calls orchestrator_capabilities, so an edit reaches a thread on its next call. At most 1,000 characters. A repository can add its own delegationGuidance in hobotnica.json, returned beside it as projectGuidance; this text wins a conflict.",
+          )}
         </p>
         <textarea
           id="settings-delegation-guidance"
@@ -74,7 +75,7 @@ export function DelegationGuidance({
             className="stg-btn"
             data-variant={dirty ? "primary" : undefined}
           >
-            Save guidance
+            {t("Save guidance")}
           </button>
         </div>
       </div>
