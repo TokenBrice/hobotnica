@@ -1,11 +1,13 @@
-import { AlertTriangle, Command, Search } from "lucide-react";
+import { AlertTriangle, Search } from "lucide-react";
 import { memo, useMemo } from "react";
 
 import "../../styles/synaptic.css";
+import { IS_MAC } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
   resolveProviderIdentityMeta,
   selectProviderQuotaWindows,
+  type QuotaMicroBarWindow,
 } from "../../state/providerOptions.ts";
 import { isLiveShellThread } from "../../state/shellReducer.ts";
 
@@ -17,6 +19,8 @@ const PROVIDER_ABBR: Readonly<Record<string, string>> = {
   grok: "GK",
   glm: "GL",
 };
+
+const PALETTE_SHORTCUT = IS_MAC ? "⌘K" : "Ctrl+K";
 
 export const SynapticTopbar = memo(function SynapticTopbar() {
   const activeLens = useCockpitStore((state) => state.activeLens);
@@ -30,19 +34,20 @@ export const SynapticTopbar = memo(function SynapticTopbar() {
   const setCommandPaletteOpen = useCockpitStore((state) => state.setCommandPaletteOpen);
 
   const fleetSummary = useMemo(() => {
-    const repoCount = Object.keys(projectsById).length;
-    let activeThreads = 0;
+    let repoCount = 0;
+    for (const project of Object.values(projectsById)) {
+      if (project.archivedAt == null) repoCount += 1;
+    }
+    // Root threads already count their live child seats; child threads would count them twice.
     let activeSeats = 0;
     for (const thread of Object.values(threadsById)) {
-      if (!isLiveShellThread(thread)) continue;
-      if (thread.lineage.relationshipToParent === "subagent") {
-        if (thread.status === "running" || thread.status === "preparing") activeSeats += 1;
-      } else if (thread.status === "running" || thread.status === "preparing") {
-        activeThreads += 1;
+      if (!isLiveShellThread(thread) || thread.lineage.relationshipToParent === "subagent") {
+        continue;
       }
+      if (projectsById[thread.projectId]?.archivedAt != null) continue;
       activeSeats += thread.activeSubagentCount ?? 0;
     }
-    return { repoCount, activeThreads, activeSeats };
+    return { repoCount, activeSeats };
   }, [projectsById, threadsById]);
 
   const activeThread = activeThreadId ? (threadsById[activeThreadId] ?? null) : null;
@@ -58,9 +63,13 @@ export const SynapticTopbar = memo(function SynapticTopbar() {
       readonly isWarning: boolean;
     }> = [];
     for (const provider of providers) {
-      const windows = selectProviderQuotaWindows(provider);
-      const tightest = windows[0];
-      if (!tightest) continue;
+      if (!provider.enabled || provider.status === "disabled") continue;
+      const tightest = selectProviderQuotaWindows(provider).reduce<QuotaMicroBarWindow | null>(
+        (lowest, window) =>
+          lowest === null || window.remainingPercent < lowest.remainingPercent ? window : lowest,
+        null,
+      );
+      if (tightest === null) continue;
       const identity = resolveProviderIdentityMeta(provider.driver, provider.instanceId);
       const displayName = provider.displayName ?? provider.instanceId;
       items.push({
@@ -138,9 +147,7 @@ export const SynapticTopbar = memo(function SynapticTopbar() {
           <Search className="h-3 w-3 shrink-0 text-[var(--syn-cyan)]" aria-hidden="true" />
           <span className="truncate">Search fleet, threads, or spawn wave...</span>
         </span>
-        <kbd className="cockpit-kbd shrink-0">
-          <Command className="mr-0.5 h-2.5 w-2.5" aria-hidden="true" />K
-        </kbd>
+        <kbd className="cockpit-kbd shrink-0">{PALETTE_SHORTCUT}</kbd>
       </button>
 
       <div className="flex shrink-0 items-center gap-2">

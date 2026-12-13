@@ -8,6 +8,7 @@
   --syn-sev-note: var(--syn-cyan);
   --syn-sev-pass: var(--status-success);
   --syn-sev-na: var(--ink-muted);
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -754,7 +755,8 @@
   background-color: var(--syn-cyan-surface);
 }
 
-@media (max-width: 960px) {
+/* Stacks by the matrix width, not the viewport, so inline nav and docks never crush the columns. */
+@container (width < 880px) {
   .syn-council-body {
     grid-template-columns: minmax(0, 1fr);
     grid-auto-rows: max-content;

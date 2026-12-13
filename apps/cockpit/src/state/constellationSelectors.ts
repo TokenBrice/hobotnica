@@ -16,10 +16,13 @@ import {
   type QuotaMicroBarWindow,
 } from "./providerOptions.ts";
 import {
+  indexChildNeedsYouCounts,
   isListedOrchestratorThread,
   isLiveShellThread,
   isThreadSettled,
   resolveThreadCardStatus,
+  selectChildPendingOperatorActionsForRoot,
+  type ResolveThreadCardStatusOptions,
   type ThreadCardStatus,
 } from "./shellReducer.ts";
 import { detectWorkingSetCollisions } from "./subagentDetails.ts";
@@ -171,12 +174,38 @@ function selectRootThreads(
   });
 }
 
+type ChildAttentionOptions = Pick<
+  ResolveThreadCardStatusOptions,
+  "childPendingCount" | "childNeedsApproval" | "childNeedsInput" | "childHasPausedTask"
+>;
+
+/** Pending subagent approvals, questions, secrets, and paused tasks owned by a root thread. */
+function resolveChildAttention(
+  state: ConstellationSourceState,
+  threadId: string,
+): ChildAttentionOptions {
+  const childPendingCount = indexChildNeedsYouCounts(state.shell.threadsById).get(threadId) ?? 0;
+  if (childPendingCount === 0) return {};
+  // Paused tasks count toward the index but are not listed as child operator actions.
+  const actions = selectChildPendingOperatorActionsForRoot(state.shell, threadId);
+  return {
+    childPendingCount,
+    childNeedsApproval: actions.some(
+      (action) => action.kind === "approval" || action.kind === "secret",
+    ),
+    childNeedsInput: actions.some((action) => action.kind === "question"),
+    childHasPausedTask: childPendingCount > actions.length,
+  };
+}
+
 function buildThreadNode(
+  state: ConstellationSourceState,
   thread: WireOrchestrationV2ThreadShell,
   activeAgentCount: number,
 ): ConstellationThreadNode {
   const status = resolveThreadCardStatus(thread, {
     activeChildCount: Math.max(activeAgentCount, thread.activeSubagentCount ?? 0),
+    ...resolveChildAttention(state, thread.id),
   });
   return {
     thread,
@@ -281,7 +310,7 @@ export function selectConstellationClusters(
   const clusters: ConstellationCluster[] = [];
   for (const [projectId, slices] of slicesByProject) {
     const threads = slices
-      .map(({ thread, agents }) => buildThreadNode(thread, agents.length))
+      .map(({ thread, agents }) => buildThreadNode(state, thread, agents.length))
       .toSorted(compareThreadNodes);
     const featured = threads[0];
     if (featured === undefined) continue;
@@ -371,7 +400,7 @@ export function selectConstellationFleetPulse(
   let running = 0;
   let needsYou = 0;
   for (const { thread, agents } of slices) {
-    const tone = buildThreadNode(thread, agents.length).tone;
+    const tone = buildThreadNode(state, thread, agents.length).tone;
     if (tone === "running") running += 1;
     if (tone === "needs_you") needsYou += 1;
     const path = normalizePath(thread.worktreePath);

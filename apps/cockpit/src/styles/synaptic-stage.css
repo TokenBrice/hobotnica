@@ -1,4 +1,4 @@
-/* Synapse Execution Stage (lazy): plan strip, wave graph, working-set matrix, inspector deck. */
+/* Synapse Execution Stage (lazy): wave graph, working-set matrix, inspector deck. The plan strip lives in synaptic-plan.css. */
 
 .syn-stage {
   display: flex;
@@ -6,6 +6,7 @@
   height: 100%;
   min-height: 0;
   min-width: 0;
+  border-left: 1px solid var(--hairline-subtle);
   color: var(--ink-primary);
 }
 
@@ -103,12 +104,35 @@
 
 .syn-stage-top {
   container: syn-stage-top / inline-size;
+  display: flex;
   flex-shrink: 0;
+  flex-direction: column;
   max-height: 48%;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-shell);
+}
+
+/* Inspecting a seat hands the deck ~68% of the body unless the operator pinned Expand. */
+.syn-stage[data-inspecting="true"]:not([data-top-density="expanded"]) .syn-stage-top,
+.syn-stage[data-top-density="compact"] .syn-stage-top {
+  max-height: 32%;
+}
+
+.syn-stage-top-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2rem;
+  padding: 0.1875rem 0.375rem 0.1875rem 0.75rem;
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.syn-stage-top-scroll {
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  border-radius: var(--radius-shell);
 }
 
 .syn-stage-top-grid {
@@ -116,19 +140,63 @@
   grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
 }
 
+.syn-stage-top-grid > * {
+  min-width: 0;
+}
+
 .syn-stage-top-grid > * + * {
   border-left: 1px solid var(--hairline-subtle);
 }
 
-@container syn-stage-top (width < 720px) {
-  .syn-stage-top-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.syn-stage-top-grid[data-layout="tabs"] {
+  grid-template-columns: minmax(0, 1fr);
+}
 
-  .syn-stage-top-grid > * + * {
-    border-left: 0;
-    border-top: 1px solid var(--hairline-subtle);
-  }
+.syn-stage-top-grid[data-layout="tabs"] > * + * {
+  border-left: 0;
+}
+
+.syn-stage-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-card);
+  background: var(--surface-subtle);
+}
+
+.syn-stage-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 22px;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-control);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.syn-stage-tab:hover {
+  color: var(--ink-secondary);
+}
+
+.syn-stage-tab[aria-selected="true"] {
+  color: var(--ink-primary);
+  background: var(--surface-active);
+}
+
+.syn-stage-tab-badge {
+  min-width: 1rem;
+  padding: 0 0.25rem;
+  border: 1px solid color-mix(in oklab, var(--status-failed) 55%, transparent);
+  border-radius: 999px;
+  background: var(--status-failed-surface);
+  font: 600 0.5625rem / 0.875rem var(--font-mono);
+  text-align: center;
+  color: var(--status-failed);
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 8px -2px color-mix(in oklab, var(--status-failed) 70%, transparent);
 }
 
 .syn-stage-deck {
@@ -172,7 +240,7 @@
   font-weight: 550;
   color: var(--syn-cyan);
   cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(56, 242, 255, 0.18);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 18%, transparent);
 }
 
 .syn-stage-cta:hover {
@@ -287,7 +355,7 @@
     var(--surface-panel) 70%
   );
   box-shadow:
-    inset 0 1px 0 rgba(168, 107, 255, 0.22),
+    inset 0 1px 0 color-mix(in oklab, var(--accent-brand) 22%, transparent),
     0 0 18px -6px var(--syn-brand-border);
   text-align: center;
 }
@@ -386,13 +454,13 @@
   border-left-color: var(--syn-seat-color, var(--syn-cyan));
   background: var(--surface-elevated);
   box-shadow:
-    inset 0 1px 0 rgba(56, 242, 255, 0.24),
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 24%, transparent),
     0 0 0 1px var(--syn-cyan-border),
     0 0 20px -4px var(--syn-cyan-border);
 }
 
 .syn-seat[data-attention="true"]:not([data-selected="true"]) {
-  border-color: rgba(255, 200, 87, 0.38);
+  border-color: color-mix(in oklab, var(--status-needs-you) 38%, transparent);
   border-left-color: var(--syn-seat-color, var(--status-needs-you));
 }
 
@@ -464,7 +532,7 @@
   max-width: 7.5rem;
   padding: 0 0.375rem;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--syn-pill-color, var(--ink-muted)) 14%, transparent);
+  background: color-mix(in oklab, var(--syn-pill-color, var(--ink-muted)) 14%, transparent);
   font-size: 0.625rem;
   font-weight: 550;
   line-height: 1rem;
@@ -641,13 +709,13 @@ button.syn-matrix-file:hover .syn-matrix-file-name {
 .syn-collision-badge {
   flex-shrink: 0;
   padding: 0 0.3rem;
-  border: 1px solid color-mix(in srgb, var(--status-failed) 55%, transparent);
+  border: 1px solid color-mix(in oklab, var(--status-failed) 55%, transparent);
   border-radius: var(--radius-chip);
   background: var(--status-failed-surface);
   font: 600 0.5625rem / 0.9rem var(--font-mono);
   letter-spacing: 0.08em;
   color: var(--status-failed);
-  box-shadow: 0 0 10px -2px color-mix(in srgb, var(--status-failed) 70%, transparent);
+  box-shadow: 0 0 10px -2px color-mix(in oklab, var(--status-failed) 70%, transparent);
 }
 
 .syn-matrix-seat-head {
@@ -719,7 +787,7 @@ button.syn-matrix-file:hover .syn-matrix-file-name {
 .syn-matrix-dot[data-collision="true"]::before {
   background: var(--status-failed);
   box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--status-failed) 25%, transparent),
+    0 0 0 2px color-mix(in oklab, var(--status-failed) 25%, transparent),
     0 0 10px var(--status-failed);
 }
 
@@ -747,159 +815,4 @@ button.syn-matrix-file:hover .syn-matrix-file-name {
   text-align: center;
   font-size: 0.75rem;
   color: var(--ink-muted);
-}
-
-/* Mission plan strip */
-
-.syn-plan-strip {
-  position: relative;
-  z-index: var(--z-sticky);
-  flex-shrink: 0;
-  margin: 0.5rem 0.75rem 0;
-  border-radius: var(--radius-shell);
-}
-
-.syn-plan-row {
-  display: flex;
-  min-height: 2.25rem;
-  align-items: center;
-  gap: 0.625rem;
-  padding: 0 0.5rem 0 0.75rem;
-}
-
-.syn-plan-dots {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 4px;
-}
-
-.syn-plan-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ink-faint);
-}
-
-.syn-plan-dot[data-status="running"] {
-  background: var(--syn-cyan);
-  box-shadow:
-    0 0 0 2px var(--syn-cyan-surface),
-    0 0 8px var(--syn-cyan);
-}
-
-.syn-plan-dot[data-status="completed"] {
-  background: var(--status-success);
-  box-shadow: 0 0 6px -1px var(--status-success);
-}
-
-.syn-plan-dot[data-status="failed"] {
-  background: var(--status-failed);
-  box-shadow: 0 0 6px -1px var(--status-failed);
-}
-
-.syn-plan-dot[data-status="skipped"] {
-  background: transparent;
-  border: 1px solid var(--ink-faint);
-}
-
-.syn-plan-bar {
-  display: flex;
-  width: 4.5rem;
-  height: 4px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: var(--surface-active);
-}
-
-.syn-plan-bar > [data-segment="completed"] {
-  background: var(--status-success);
-}
-
-.syn-plan-bar > [data-segment="running"] {
-  background: var(--syn-cyan);
-}
-
-.syn-plan-bar > [data-segment="failed"] {
-  background: var(--status-failed);
-}
-
-.syn-plan-count {
-  flex-shrink: 0;
-  font: 500 0.6875rem var(--font-mono);
-  color: var(--ink-primary);
-  font-variant-numeric: tabular-nums;
-}
-
-.syn-plan-active {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  font-size: 0.75rem;
-  color: var(--ink-secondary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.syn-plan-strip[data-state="running"] .syn-plan-active {
-  color: var(--ink-primary);
-}
-
-.syn-plan-strip[data-state="completed"] .syn-plan-active {
-  color: var(--status-success);
-}
-
-.syn-plan-strip[data-state="failed"] .syn-plan-active {
-  color: var(--status-failed);
-}
-
-.syn-plan-list {
-  max-height: min(40vh, 320px);
-  margin: 0;
-  padding: 0.25rem 0.5rem 0.5rem;
-  overflow-x: hidden;
-  overflow-y: auto;
-  border-top: 1px solid var(--hairline-subtle);
-  list-style: none;
-}
-
-.syn-plan-step {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-  padding: 0.3rem 0.375rem;
-  border-radius: var(--radius-control);
-  font-size: 0.75rem;
-  color: var(--ink-secondary);
-}
-
-.syn-plan-step > span {
-  min-width: 0;
-  flex: 1;
-  overflow-wrap: anywhere;
-}
-
-.syn-plan-step > svg {
-  margin-top: 0.15rem;
-}
-
-.syn-plan-step[data-status="running"] {
-  background: var(--syn-cyan-surface);
-  box-shadow: inset 2px 0 0 var(--syn-cyan);
-  font-weight: 500;
-  color: var(--ink-primary);
-}
-
-.syn-plan-step[data-status="completed"] {
-  color: var(--ink-muted);
-  text-decoration: line-through;
-}
-
-.syn-plan-step[data-status="failed"] {
-  background: var(--status-failed-surface);
-  color: var(--status-failed);
-}
-
-.syn-plan-step[data-status="skipped"] {
-  color: var(--ink-faint);
 }

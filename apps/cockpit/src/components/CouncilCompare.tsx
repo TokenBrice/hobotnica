@@ -573,8 +573,9 @@ export function CouncilCompare({
     [effectiveOpenKeys, seats],
   );
 
-  // Reports and portraits load only for the columns a person opens, at any council size.
-  const hydratedSeats = openSeats;
+  // The matrix reads every seat's report and structured result; raw columns hydrate only open columns.
+  const isMatrixView = viewMode === "matrix";
+  const hydratedSeats = isMatrixView ? seats : openSeats;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches omitted reports and retries empty running results when their seats finish
   useEffect(() => {
@@ -836,8 +837,11 @@ export function CouncilCompare({
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface-rail)]"
     >
       <header className="shrink-0 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-canvas)]">
-        {/* Topbar aligned to 44px */}
-        <div className="flex h-[var(--topbar-height)] items-center justify-between gap-2 border-b border-[var(--hairline-subtle)]/60 px-3.5">
+        <div
+          className={`flex h-[var(--topbar-height)] items-center justify-between gap-2 px-3.5 ${
+            isMatrixView ? "" : "border-b border-[var(--hairline-subtle)]/60"
+          }`}
+        >
           <div className="flex min-w-0 items-center gap-2">
             {shouldShowNavToggle ? (
               <button
@@ -857,13 +861,15 @@ export function CouncilCompare({
             <h2 className="shrink-0 text-sm font-medium text-[var(--ink-primary)]">
               Council Compare
             </h2>
-            <span className="tabular-nums truncate font-mono text-2xs text-[var(--ink-muted)]">
-              {hasSplitVerdicts(seats) ? (
-                <span className="text-[var(--status-needs-you)]">Split verdicts · </span>
-              ) : null}
-              Showing {visibleCount} of {seats.length}
-              {seats.length > maxColumns ? ` · max ${maxColumns}` : ""}
-            </span>
+            {isMatrixView ? null : (
+              <span className="tabular-nums truncate font-mono text-2xs text-[var(--ink-muted)]">
+                {hasSplitVerdicts(seats) ? (
+                  <span className="text-[var(--status-needs-you)]">Split verdicts · </span>
+                ) : null}
+                Showing {visibleCount} of {seats.length}
+                {seats.length > maxColumns ? ` · max ${maxColumns}` : ""}
+              </span>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
@@ -911,19 +917,21 @@ export function CouncilCompare({
               </span>
             </button>
 
-            <button
-              type="button"
-              disabled={roundSeatCount === 0}
-              onClick={handleInsertDigest}
-              title="Insert digest into composer"
-              aria-label={`Insert digest for all ${roundSeatLabel} into Composer`}
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
-            >
-              <ArrowDownToLine className="h-3.5 w-3.5" />
-              <span className={containerWidth < 670 ? "sr-only" : undefined}>
-                Insert Digest ({roundSeatLabel})
-              </span>
-            </button>
+            {isMatrixView ? null : (
+              <button
+                type="button"
+                disabled={roundSeatCount === 0}
+                onClick={handleInsertDigest}
+                title="Insert digest into composer"
+                aria-label={`Insert digest for all ${roundSeatLabel} into Composer`}
+                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
+              >
+                <ArrowDownToLine className="h-3.5 w-3.5" />
+                <span className={containerWidth < 670 ? "sr-only" : undefined}>
+                  Insert Digest ({roundSeatLabel})
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -936,205 +944,207 @@ export function CouncilCompare({
           </div>
         </div>
 
-        <div className="space-y-1.5 px-3.5 py-2">
-          {/* Single-row horizontal-scroll Seat Strip */}
-          <div
-            aria-label="Verdict strip"
-            className="flex flex-nowrap items-stretch gap-1.5 overflow-x-auto overflow-y-hidden pb-0.5"
-          >
-            {seats.map((seat) => {
-              const isOpen = openKeySet.has(seat.entry.key);
-              const provider = resolveProviderIdentityKey(
-                seat.entry.providerDriver,
-                seat.entry.providerInstanceId,
-              );
-              const providerMeta = resolveProviderIdentityMeta(
-                seat.entry.providerDriver,
-                seat.entry.providerInstanceId,
-              );
-              const modelEffort = formatCompactModelEffort(
-                seat.entry.model,
-                seat.entry.effort,
-                true,
-              );
-              const badge = resolveSeatBadge(seat);
-
-              return (
-                <button
-                  key={seat.entry.key}
-                  type="button"
-                  aria-pressed={isOpen}
-                  data-verdict-seat-key={seat.entry.key}
-                  onClick={() => handleToggleSeat(seat.entry.key)}
-                  className={`flex max-w-[260px] shrink-0 cursor-pointer items-stretch gap-2 rounded-[var(--radius-card)] px-2 py-1.5 text-left ${
-                    isOpen
-                      ? "bg-[var(--surface-active)]"
-                      : "bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)]"
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className="my-0.5 w-[2px] shrink-0 rounded-full"
-                    style={{ backgroundColor: providerMeta.colorVar }}
-                  />
-                  <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        {isOpen ? (
-                          <AgentPortrait
-                            provider={provider}
-                            model={seat.entry.model}
-                            effort={seat.entry.effort}
-                            threadId={seat.entry.childThreadId ?? seat.entry.owningThreadId}
-                            nativeSessionId={seat.entry.nativeSessionId}
-                            subagentId={seat.entry.subagentId}
-                            mood={deriveAgentPortraitMood(seat.status, seat.entry.role)}
-                            size={20}
-                            fallbackIconSize={12}
-                            framed={true}
-                            dimmed={seat.status.isTerminal}
-                            statusDotColorVar={seat.status.dotColorVar}
-                            statusActive={
-                              seat.status.isActive && !seat.status.needsOperatorAttention
-                            }
-                            statusRingClass={
-                              isOpen
-                                ? "ring-[var(--surface-active)]"
-                                : "ring-[var(--surface-subtle)]"
-                            }
-                          />
-                        ) : (
-                          <span
-                            data-seat-portrait-placeholder="true"
-                            className="relative inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-hover)]"
-                          >
-                            <ProviderIcon provider={provider} size={12} colored />
-                            <span
-                              aria-hidden="true"
-                              className="absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full"
-                              style={{ backgroundColor: seat.status.dotColorVar }}
-                            />
-                          </span>
-                        )}
-                        <span className="truncate text-xs font-medium text-[var(--ink-primary)]">
-                          {seat.entry.title}
-                        </span>
-                      </span>
-                      <span
-                        aria-hidden="true"
-                        className="inline-flex size-3.5 shrink-0 items-center justify-center"
-                      >
-                        {isOpen ? (
-                          <Check className="h-3 w-3 text-[var(--accent-brand)]" />
-                        ) : (
-                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--ink-faint)]" />
-                        )}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      {modelEffort ? (
-                        <span className="max-w-[120px] truncate font-mono text-2xs text-[var(--ink-muted)]">
-                          {modelEffort}
-                        </span>
-                      ) : null}
-                      <span
-                        className={`shrink-0 rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-2xs font-medium ${badge.className}`}
-                      >
-                        {badge.label}
-                      </span>
-                      {hasAnyReviewSignals ? (
-                        <span
-                          data-seat-severity-counts="true"
-                          className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
-                        >
-                          B:{seat.verdict.blockersCount} M:{seat.verdict.majorsCount} m:
-                          {seat.verdict.minorsCount}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {columnSelection.notice ? (
+        {isMatrixView ? null : (
+          <div className="space-y-1.5 px-3.5 py-2">
+            {/* Single-row horizontal-scroll Seat Strip */}
             <div
-              role="status"
-              aria-live="polite"
-              className="flex items-center justify-between gap-2 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] px-2.5 py-1 text-2xs text-[var(--ink-secondary)]"
+              aria-label="Verdict strip"
+              className="flex flex-nowrap items-stretch gap-1.5 overflow-x-auto overflow-y-hidden pb-0.5"
             >
-              <span className="min-w-0 truncate font-mono">{columnSelection.notice}</span>
-              <button
-                type="button"
-                aria-label="Dismiss column limit notice"
-                onClick={() => setColumnSelection((prev) => ({ ...prev, notice: null }))}
-                className="shrink-0 cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          ) : null}
+              {seats.map((seat) => {
+                const isOpen = openKeySet.has(seat.entry.key);
+                const provider = resolveProviderIdentityKey(
+                  seat.entry.providerDriver,
+                  seat.entry.providerInstanceId,
+                );
+                const providerMeta = resolveProviderIdentityMeta(
+                  seat.entry.providerDriver,
+                  seat.entry.providerInstanceId,
+                );
+                const modelEffort = formatCompactModelEffort(
+                  seat.entry.model,
+                  seat.entry.effort,
+                  true,
+                );
+                const badge = resolveSeatBadge(seat);
 
-          {/* Single-line horizontal-scroll Jump all bar with partial coverage counts */}
-          {sectionSyncPills.length > 0 ? (
-            <div
-              aria-label="Heading section sync"
-              className="flex flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden border-t border-[var(--hairline-subtle)]/60 pt-1.5"
-            >
-              <span className="mr-1 inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-                <Link2 className="h-3 w-3" />
-                Jump all:
-              </span>
-              {sectionSyncPills.map((pill) => {
-                const active = activeSyncHeadingKey === pill.key;
-                const partialLabel =
-                  openSeats.length > 1 && pill.matchCount < openSeats.length
-                    ? `${pill.label} (${pill.matchCount}/${openSeats.length})`
-                    : pill.label;
                 return (
                   <button
-                    key={pill.key}
+                    key={seat.entry.key}
                     type="button"
-                    onClick={() => handleSyncAllToSection(pill.key)}
-                    className={`shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs ${
-                      active
-                        ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
-                        : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    aria-pressed={isOpen}
+                    data-verdict-seat-key={seat.entry.key}
+                    onClick={() => handleToggleSeat(seat.entry.key)}
+                    className={`flex max-w-[260px] shrink-0 cursor-pointer items-stretch gap-2 rounded-[var(--radius-card)] px-2 py-1.5 text-left ${
+                      isOpen
+                        ? "bg-[var(--surface-active)]"
+                        : "bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)]"
                     }`}
                   >
-                    {partialLabel}
+                    <span
+                      aria-hidden="true"
+                      className="my-0.5 w-[2px] shrink-0 rounded-full"
+                      style={{ backgroundColor: providerMeta.colorVar }}
+                    />
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {isOpen ? (
+                            <AgentPortrait
+                              provider={provider}
+                              model={seat.entry.model}
+                              effort={seat.entry.effort}
+                              threadId={seat.entry.childThreadId ?? seat.entry.owningThreadId}
+                              nativeSessionId={seat.entry.nativeSessionId}
+                              subagentId={seat.entry.subagentId}
+                              mood={deriveAgentPortraitMood(seat.status, seat.entry.role)}
+                              size={20}
+                              fallbackIconSize={12}
+                              framed={true}
+                              dimmed={seat.status.isTerminal}
+                              statusDotColorVar={seat.status.dotColorVar}
+                              statusActive={
+                                seat.status.isActive && !seat.status.needsOperatorAttention
+                              }
+                              statusRingClass={
+                                isOpen
+                                  ? "ring-[var(--surface-active)]"
+                                  : "ring-[var(--surface-subtle)]"
+                              }
+                            />
+                          ) : (
+                            <span
+                              data-seat-portrait-placeholder="true"
+                              className="relative inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-hover)]"
+                            >
+                              <ProviderIcon provider={provider} size={12} colored />
+                              <span
+                                aria-hidden="true"
+                                className="absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full"
+                                style={{ backgroundColor: seat.status.dotColorVar }}
+                              />
+                            </span>
+                          )}
+                          <span className="truncate text-xs font-medium text-[var(--ink-primary)]">
+                            {seat.entry.title}
+                          </span>
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          className="inline-flex size-3.5 shrink-0 items-center justify-center"
+                        >
+                          {isOpen ? (
+                            <Check className="h-3 w-3 text-[var(--accent-brand)]" />
+                          ) : (
+                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--ink-faint)]" />
+                          )}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {modelEffort ? (
+                          <span className="max-w-[120px] truncate font-mono text-2xs text-[var(--ink-muted)]">
+                            {modelEffort}
+                          </span>
+                        ) : null}
+                        <span
+                          className={`shrink-0 rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-2xs font-medium ${badge.className}`}
+                        >
+                          {badge.label}
+                        </span>
+                        {hasAnyReviewSignals ? (
+                          <span
+                            data-seat-severity-counts="true"
+                            className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
+                          >
+                            B:{seat.verdict.blockersCount} M:{seat.verdict.majorsCount} m:
+                            {seat.verdict.minorsCount}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
                   </button>
                 );
               })}
             </div>
-          ) : null}
 
-          {workingSetCollisions.length > 0 ? (
-            <div
-              data-compare-working-set-collisions="true"
-              aria-label="Working-set overlaps"
-              className="flex flex-wrap items-center gap-1.5 border-t border-[var(--hairline-subtle)]/60 pt-1.5"
-            >
-              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium text-[var(--status-needs-you)]">
-                <AlertTriangle className="h-3 w-3 shrink-0" />
-                <span>Shared edits:</span>
-              </span>
-              {workingSetCollisions.map((collision) => (
-                <span
-                  key={collision.path}
-                  data-compare-collision-path={collision.path}
-                  className="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 font-mono text-2xs text-[var(--status-needs-you)]"
+            {columnSelection.notice ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center justify-between gap-2 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] px-2.5 py-1 text-2xs text-[var(--ink-secondary)]"
+              >
+                <span className="min-w-0 truncate font-mono">{columnSelection.notice}</span>
+                <button
+                  type="button"
+                  aria-label="Dismiss column limit notice"
+                  onClick={() => setColumnSelection((prev) => ({ ...prev, notice: null }))}
+                  className="shrink-0 cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
-                  <span className="truncate">
-                    {collision.path} · {collision.seatTitles.join(", ")}
-                  </span>
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ) : null}
+
+            {/* Single-line horizontal-scroll Jump all bar with partial coverage counts */}
+            {sectionSyncPills.length > 0 ? (
+              <div
+                aria-label="Heading section sync"
+                className="flex flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden border-t border-[var(--hairline-subtle)]/60 pt-1.5"
+              >
+                <span className="mr-1 inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
+                  <Link2 className="h-3 w-3" />
+                  Jump all:
                 </span>
-              ))}
-            </div>
-          ) : null}
-        </div>
+                {sectionSyncPills.map((pill) => {
+                  const active = activeSyncHeadingKey === pill.key;
+                  const partialLabel =
+                    openSeats.length > 1 && pill.matchCount < openSeats.length
+                      ? `${pill.label} (${pill.matchCount}/${openSeats.length})`
+                      : pill.label;
+                  return (
+                    <button
+                      key={pill.key}
+                      type="button"
+                      onClick={() => handleSyncAllToSection(pill.key)}
+                      className={`shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs ${
+                        active
+                          ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
+                          : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {partialLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {workingSetCollisions.length > 0 ? (
+              <div
+                data-compare-working-set-collisions="true"
+                aria-label="Working-set overlaps"
+                className="flex flex-wrap items-center gap-1.5 border-t border-[var(--hairline-subtle)]/60 pt-1.5"
+              >
+                <span className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium text-[var(--status-needs-you)]">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  <span>Shared edits:</span>
+                </span>
+                {workingSetCollisions.map((collision) => (
+                  <span
+                    key={collision.path}
+                    data-compare-collision-path={collision.path}
+                    className="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 font-mono text-2xs text-[var(--status-needs-you)]"
+                  >
+                    <span className="truncate">
+                      {collision.path} · {collision.seatTitles.join(", ")}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        )}
       </header>
 
       {viewMode === "matrix" && seats.length > 0 ? (
@@ -1153,7 +1163,6 @@ export function CouncilCompare({
                 seats={matrixSeats}
                 onInspectSeat={handleInspectSeat}
                 onInsertDigest={handleInsertCustomDigest}
-                onSwitchToRawColumns={() => setViewMode("columns")}
               />
             </Suspense>
           </PanelErrorBoundary>

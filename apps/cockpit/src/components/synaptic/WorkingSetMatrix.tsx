@@ -107,6 +107,17 @@ function buildWorkingSetMatrix(
   };
 }
 
+/** Distinct files that two or more live seats are editing, matching the matrix collision rows. */
+export function countWorkingSetCollisionFiles(agents: ReadonlyArray<FleetAgentEntry>): number {
+  const paths = new Set<string>();
+  for (const collisions of detectWorkingSetCollisions(agents, {
+    includeCompleted: false,
+  }).values()) {
+    for (const collision of collisions) paths.add(collision.path);
+  }
+  return paths.size;
+}
+
 function splitPath(path: string): { readonly dir: string; readonly name: string } {
   const slash = path.lastIndexOf("/");
   return slash === -1

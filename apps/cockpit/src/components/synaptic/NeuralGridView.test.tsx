@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit component test with static stylesheet checks.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import type {
   WireServerConfig,
   WireServerSettings,
@@ -13,7 +16,9 @@ import {
   findButtonByText,
   flushMicrotasks,
   makeClaudeProvider,
+  makeProject,
   makeProvider,
+  makeTelemetryEntry,
   setNativeValue,
   T0,
   useCockpitTestRoot,
@@ -55,6 +60,18 @@ const SECURITY_SWEEP: WireTeamRoster = {
   keywords: ["security sweep"],
   seats: [{ id: "seat-1" }],
 };
+
+const REPO_AUDIT: WireTeamRoster = {
+  id: "repo-audit",
+  name: "Repo Audit",
+  keywords: ["repo audit"],
+  seats: [{ id: "seat-1", label: "auditor", target: { providerInstanceId: "codex" } }],
+};
+
+const GRID_CSS = NodeFS.readFileSync(
+  NodePath.join(import.meta.dirname, "../../styles/synaptic-grid.css"),
+  "utf8",
+);
 
 function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSettings {
   return {
@@ -358,5 +375,294 @@ describe("NeuralGridView", () => {
       "teams",
     ]);
     expect(useCockpitStore.getState().settingsModalOpen).toBe(false);
+  });
+  it("draws on-429 conduits only between hops the failover rules actually link", () => {
+    const providers = [
+      makeProvider({ instanceId: "gemini", driver: "gemini", displayName: "Gemini" }),
+      makeProvider({ instanceId: "codex-work", displayName: "Codex Work" }),
+      makeClaudeProvider(),
+      makeProvider(),
+    ];
+    seedStore(
+      makeSettings({
+        quotaFailoverChain: [
+          { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          { instanceId: "codex-work", model: "gpt-6.2-astra" },
+        ],
+      }),
+    );
+    useCockpitStore.setState({ providers });
+    render();
+
+    const hops = () =>
+      Array.from(container.querySelector("[data-provider-mesh]")!.children).map((wrapper) => [
+        wrapper.querySelector<HTMLElement>("[data-provider-card]")!.dataset.providerCard,
+        wrapper.querySelector("[data-failover-conduit]") !== null,
+      ]);
+    expect(hops()).toEqual([
+      ["codex", true],
+      ["claudeAgent", true],
+      ["codex-work", false],
+      ["gemini", false],
+    ]);
+
+    act(() => {
+      useCockpitStore.setState({
+        settings: makeSettings({
+          quotaFailoverMode: "same-driver",
+          quotaFailoverChain: [
+            { instanceId: "codex-work", model: "gpt-6.2-astra" },
+            { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          ],
+        }),
+      });
+    });
+    expect(hops()).toEqual([
+      ["codex", true],
+      ["codex-work", false],
+      ["claudeAgent", false],
+      ["gemini", false],
+    ]);
+
+    act(() => {
+      useCockpitStore.setState({ settings: makeSettings({ quotaFailoverMode: "manual" }) });
+    });
+    expect(container.querySelectorAll("[data-failover-conduit]")).toHaveLength(0);
+    expect(container.querySelectorAll("[data-provider-card]")).toHaveLength(4);
+  });
+
+  it("rings the tightest quota window and surfaces per-provider model refresh errors", () => {
+    const codex = makeProvider({
+      usageLimits: {
+        checkedAt: T0,
+        windows: [
+          {
+            id: "5h",
+            kind: "session",
+            label: "5h session",
+            usedPercent: 40,
+            resetsAt: "2026-11-27T12:10:00.000Z",
+          },
+          {
+            id: "7d",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 95,
+            resetsAt: "2026-11-30T10:00:00.000Z",
+          },
+        ],
+      },
+    });
+    const gemini = makeProvider({
+      instanceId: "gemini",
+      driver: "gemini",
+      displayName: "Gemini",
+      modelRefreshError: "gemini models: exit 2",
+    });
+    seedStore(makeSettings());
+    useCockpitStore.setState({
+      providers: [codex, makeClaudeProvider(), gemini],
+      modelRefreshErrors: { claudeAgent: "claude models: timed out" },
+    });
+    render();
+
+    const card = (id: string) => container.querySelector(`[data-provider-card="${id}"]`)!;
+    const ring = card("codex").querySelector("svg.syn-mesh-ring")!;
+    expect(ring.getAttribute("aria-label")).toBe("5% of Weekly quota remaining");
+    expect(ring.getAttribute("data-tone")).toBe("fail");
+    expect(card("codex").textContent).toContain("7D LEFT");
+    expect(card("codex").querySelector("[data-model-refresh-error]")).toBeNull();
+
+    expect(card("claudeAgent").querySelector("[data-model-refresh-error]")?.textContent).toBe(
+      "Model refresh failed: claude models: timed out",
+    );
+    expect(card("gemini").querySelector("[data-model-refresh-error]")?.textContent).toBe(
+      "Model refresh failed: gemini models: exit 2",
+    );
+    expect(container.querySelector('[aria-label="Provider neural mesh"]')?.textContent).toContain(
+      "2 model refreshes failed",
+    );
+  });
+
+  it("lists repository rosters from hobotnica.json as read-only blueprints", () => {
+    seedStore(makeSettings({ teamRosters: [REVIEW_COUNCIL] }));
+    useCockpitStore.setState((state) => ({
+      providers: [makeProvider()],
+      shell: {
+        ...state.shell,
+        projectsById: {
+          "proj-1": makeProject({ repoTeamRosters: [REPO_AUDIT] }),
+          "proj-old": makeProject({
+            id: "proj-old",
+            archivedAt: T0,
+            repoTeamRosters: [SECURITY_SWEEP],
+          }),
+        },
+      },
+    }));
+    render();
+
+    const tabs = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
+    expect(tabs.map((tab) => [tab.dataset.rosterTab, tab.dataset.rosterSource])).toEqual([
+      ["review-council", "local"],
+      ["repo-audit", "repo"],
+    ]);
+    expect(tabs[1]!.textContent).toContain("hobotnica.json");
+    expect(container.textContent).toContain("1 saved roster · 1 from hobotnica.json");
+
+    act(() => {
+      tabs[1]!.click();
+    });
+    const blueprint = container.querySelector('[data-roster-blueprint="repo-audit"]')!;
+    expect(blueprint.parentElement?.classList.contains("syn-blueprint-wrap")).toBe(true);
+    expect(blueprint.querySelector("[data-roster-read-only]")?.textContent).toBe(
+      "hobotnica.json · read-only",
+    );
+    expect(findButtonByText(blueprint, "Edit Roster")).toBeUndefined();
+    expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("cancels the inline roster editor on Escape and confirms before discarding edits", () => {
+    seedStore(makeSettings({ teamRosters: [REVIEW_COUNCIL] }));
+    render();
+    const editor = () => container.querySelector("[data-roster-inline-editor]");
+    const prompt = () => container.querySelector('[role="alertdialog"]');
+    const nameInput = () =>
+      editor()!.querySelector<HTMLInputElement>('input[aria-label="Roster name"]')!;
+    const escape = (target: Element) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        target.dispatchEvent(event);
+      });
+      return event;
+    };
+
+    act(() => {
+      findButtonByText(container, "Edit Roster")!.click();
+    });
+    expect(escape(nameInput()).defaultPrevented).toBe(true);
+    expect(editor()).toBeNull();
+
+    act(() => {
+      findButtonByText(container, "Edit Roster")!.click();
+    });
+    act(() => {
+      setNativeValue(nameInput(), "Review Council Prime");
+    });
+    escape(nameInput());
+    expect(editor()).not.toBeNull();
+    expect(prompt()?.textContent).toContain("Discard unsaved roster edits?");
+    expect(document.activeElement?.textContent).toBe("Keep editing");
+
+    escape(prompt()!);
+    expect(prompt()).toBeNull();
+    expect(nameInput().value).toBe("Review Council Prime");
+
+    act(() => {
+      findButtonByText(editor()!, "Cancel")!.click();
+    });
+    act(() => {
+      findButtonByText(prompt()!, "Discard")!.click();
+    });
+    expect(editor()).toBeNull();
+    expect(useCockpitStore.getState().settings?.teamRosters).toEqual([REVIEW_COUNCIL]);
+  });
+
+  it("upserts an inline edit whose roster was deleted while the editor was open", async () => {
+    const updateSettings = seedStore(
+      makeSettings({ teamRosters: [REVIEW_COUNCIL, SECURITY_SWEEP] }),
+    );
+    render();
+    act(() => {
+      container.querySelector<HTMLElement>('[data-roster-tab="security-sweep"]')!.click();
+    });
+    act(() => {
+      findButtonByText(container, "Edit Roster")!.click();
+    });
+    act(() => {
+      useCockpitStore.setState({ settings: makeSettings({ teamRosters: [REVIEW_COUNCIL] }) });
+    });
+    const editor = container.querySelector("[data-roster-inline-editor]")!;
+    act(() => {
+      setNativeValue(
+        editor.querySelector<HTMLInputElement>('input[aria-label="Roster name"]')!,
+        "Security Sweep Restored",
+      );
+    });
+    await act(async () => {
+      findButtonByText(editor, "Save roster")!.click();
+      await Promise.resolve();
+    });
+    await flushMicrotasks();
+
+    expect(updateSettings).toHaveBeenCalledWith({
+      patch: {
+        teamRosters: [
+          REVIEW_COUNCIL,
+          expect.objectContaining({ id: "security-sweep", name: "Security Sweep Restored" }),
+        ],
+      },
+    });
+    expect(container.querySelector('[data-wave-spec-hub="security-sweep"]')?.textContent).toContain(
+      "Security Sweep Restored",
+    );
+  });
+
+  it("counts only app-owned bridge seats and reloads a stale bundle from its pill", () => {
+    const reloadUi = vi.fn();
+    seedStore(makeSettings());
+    useCockpitStore.setState({
+      reloadUi,
+      bundleBuildInfo: { commitSha: "1111111aaaa", artifactId: "art-41", serviceManaged: true },
+      serverConfig: {
+        ...createInitialServerConfigState(),
+        config: {
+          auth: { policy: "loopback-browser" },
+          environment: { serverVersion: "0.3.9" },
+          buildInfo: { commitSha: "2222222bbbb", artifactId: "art-42", serviceManaged: true },
+          settings: makeSettings(),
+        } as unknown as WireServerConfig,
+      },
+      subagentTelemetryByKey: {
+        a: makeTelemetryEntry({ key: "a", subagentId: "a", owningThreadId: "thread-1" }),
+        b: makeTelemetryEntry({
+          key: "b",
+          subagentId: "b",
+          owningThreadId: "thread-1",
+          origin: "provider_native",
+        }),
+        c: makeTelemetryEntry({
+          key: "c",
+          subagentId: "c",
+          owningThreadId: "thread-1",
+          origin: "root",
+        }),
+      },
+    });
+    render();
+
+    expect(container.querySelector('[data-guard-row="CLAUDEVILLE BRIDGE"]')?.textContent).toContain(
+      "1 app-owned seat eligible to stream",
+    );
+    const reload = container.querySelector<HTMLButtonElement>("button[data-reload-bundle]")!;
+    expect(reload.textContent).toBe("Reload for new bundle");
+    act(() => {
+      reload.click();
+    });
+    expect(reloadUi).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps seat pills wrapping and stacks the blueprint by container width", () => {
+    const rule = (selector: string) => GRID_CSS.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
+    expect(rule(".syn-blueprint-wrap")).toContain("container-type: inline-size;");
+    expect(rule(".syn-seat-pills")).toContain("flex-wrap: wrap;");
+    expect(rule(".syn-seat-pills")).not.toContain("overflow: hidden;");
+    expect(rule(".syn-seat-pills > .syn-grid-pill")).toContain("min-width: 0;");
+    expect(GRID_CSS).toMatch(/@container \(max-width: 680px\) \{\s*\.syn-blueprint \{/);
+    expect(GRID_CSS).not.toMatch(/rgba\(/);
   });
 });

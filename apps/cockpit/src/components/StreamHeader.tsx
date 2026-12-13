@@ -5,6 +5,7 @@ import {
   Columns2,
   FolderGit2,
   GitBranch,
+  ListCollapse,
   MoreHorizontal,
   OctagonX,
   PanelLeft,
@@ -70,6 +71,8 @@ export interface StreamHeaderProps {
   readonly isHalfTile?: boolean | undefined;
   readonly fleetVisible?: boolean | undefined;
   readonly inspectorVisible?: boolean | undefined;
+  /** Fleet and Inspector share one inline Synapse Stage, so the Fleet toggle closes both. */
+  readonly synapseStageInline?: boolean | undefined;
   readonly showNavToggle?: boolean | undefined;
   readonly isSidebarCollapsed?: boolean | undefined;
   readonly onOpenNav?: (() => void) | undefined;
@@ -110,6 +113,7 @@ function formatContextBreakdownTitle(usage: ThreadContextWindowUsage): string {
 export const StreamHeader = memo(function StreamHeader({
   fleetVisible,
   inspectorVisible,
+  synapseStageInline = false,
   showNavToggle = false,
   isSidebarCollapsed = false,
   onOpenNav,
@@ -151,6 +155,9 @@ export const StreamHeader = memo(function StreamHeader({
   const setFleetRailOpen = useCockpitStore((state) => state.setFleetRailOpen);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
+  const synapseNarrativeFocus = useCockpitStore((state) => state.synapseNarrativeFocus);
+  const setSynapseNarrativeFocus = useCockpitStore((state) => state.setSynapseNarrativeFocus);
+  const showRawDelegationTools = useCockpitStore((state) => state.uiPrefs.showRawDelegationTools);
   const setAttentionInboxOpen = useCockpitStore((state) => state.setAttentionInboxOpen);
   const returnToInterruptedWork = useCockpitStore((state) => state.returnToInterruptedWork);
   const returnLabel = useCockpitStore((state) => {
@@ -255,6 +262,11 @@ export const StreamHeader = memo(function StreamHeader({
     fleetVisible ?? resolveEffectiveFleetOpen(readViewportWidth(), totalAgentCount, fleetOpen);
 
   const handleToggleFleet = () => {
+    if (synapseStageInline && effectiveFleetVisible) {
+      setFleetRailOpen(activeThreadId, false);
+      inspectSubagent(null);
+      return;
+    }
     if (!effectiveFleetVisible && effectiveInspectorVisible) {
       inspectSubagent(null);
       setFleetRailOpen(activeThreadId, true);
@@ -669,6 +681,27 @@ export const StreamHeader = memo(function StreamHeader({
                   </PanelErrorBoundary>
                 ) : null}
               </div>
+            ) : null}
+
+            {fleetVisible === true && !showRawDelegationTools ? (
+              <button
+                type="button"
+                data-narrative-focus-toggle=""
+                onClick={() => setSynapseNarrativeFocus(!synapseNarrativeFocus)}
+                aria-pressed={synapseNarrativeFocus}
+                aria-label="Narrative focus: fold low-level tool rows"
+                title={synapseNarrativeFocus ? "Show all tool rows" : "Fold low-level tool rows"}
+                className={`inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 font-mono text-2xs transition-colors ${
+                  synapseNarrativeFocus
+                    ? "border-[var(--syn-cyan-border)] bg-[var(--syn-cyan-surface)] text-[var(--syn-cyan)]"
+                    : "border-[var(--hairline-subtle)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <ListCollapse className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="hidden @[560px]/header:inline">
+                  {synapseNarrativeFocus ? "Focus" : "All tools"}
+                </span>
+              </button>
             ) : null}
 
             {showFleetToggle ? (

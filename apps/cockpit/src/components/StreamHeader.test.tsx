@@ -1171,7 +1171,7 @@ describe("StreamHeader lastError and overlay drawers", () => {
     });
     expect(useCockpitStore.getState().runControlBarExpandedByThreadId[threadId]).toBe(true);
 
-    // 3. In 3-zone inspect mode (1280px: !showFleet && showInspector), Alt+3 closes Inspector and opens Fleet!
+    // 3. At 1280px the inline Synapse Stage hosts Fleet and Inspector, so Alt+3 closes both; again reopens Fleet.
     expect(useCockpitStore.getState().inspectedChild.target).not.toBeNull();
     act(() => {
       window.dispatchEvent(
@@ -1179,6 +1179,12 @@ describe("StreamHeader lastError and overlay drawers", () => {
       );
     });
     expect(useCockpitStore.getState().inspectedChild.target).toBeNull();
+    expect(useCockpitStore.getState().fleetOpenByThreadId[threadId]).toBe(false);
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "Digit3", key: "3", altKey: true, cancelable: true }),
+      );
+    });
     expect(useCockpitStore.getState().fleetOpenByThreadId[threadId]).toBe(true);
 
     // 4. At 900px, Fleet overlay drawer sits OUTSIDE the inert workspace grid and uses dialog semantics + scrim.

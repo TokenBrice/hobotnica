@@ -36,6 +36,8 @@ import {
 import { useCopyFeedback } from "./useTimedFeedback.ts";
 
 import {
+  extractHtmlRenderMeta,
+  extractSentMessage,
   formatRelativeAge,
   type ForwardedShortcutEvent,
   type LightboxImage,
@@ -661,7 +663,7 @@ function summarizeToolGroup(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurn
 
   if (homogeneous && firstType === "command_execution") {
     return {
-      label: `Ran ${count} commands`,
+      label: `Ran ${count} ${count === 1 ? "command" : "commands"}`,
       kind: "command",
       editedFileCount,
       additions,
@@ -692,7 +694,7 @@ function summarizeToolGroup(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurn
   }
   if (homogeneous && firstType === "web_search") {
     return {
-      label: `Searched the web ${count} times`,
+      label: count === 1 ? "Searched the web once" : `Searched the web ${count} times`,
       kind: "web_search",
       editedFileCount,
       additions,
@@ -701,7 +703,7 @@ function summarizeToolGroup(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurn
     };
   }
   return {
-    label: `Ran ${count} actions`,
+    label: `Ran ${count} ${count === 1 ? "action" : "actions"}`,
     kind: "mixed",
     editedFileCount,
     additions,
@@ -839,6 +841,29 @@ type TimelineDisplayEntry =
       readonly rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
       readonly planDeltaLabels: ReadonlyArray<string | undefined>;
     };
+
+/** Finished low-level tool rows that Synapse narrative focus folds behind a summary chip. */
+function isNarrativeFoldableRow(row: WireOrchestrationV2ProjectedTurnItem): boolean {
+  const { item } = row;
+  if (item.deferredWork !== undefined || item.status !== "completed") return false;
+  switch (item.type) {
+    case "command_execution":
+      return !item.outputIndicatesFailure && (item.exitCode === undefined || item.exitCode === 0);
+    case "file_search":
+    case "file_change":
+    case "web_search":
+      return true;
+    case "dynamic_tool":
+      // A capabilities lookup already renders as one subtle line.
+      return (
+        extractHtmlRenderMeta(item.output) === null &&
+        extractSentMessage(item.output) === null &&
+        !isCapabilitiesLookupToolItem(item)
+      );
+    default:
+      return false;
+  }
+}
 
 function sameItems<T>(previous: ReadonlyArray<T>, next: ReadonlyArray<T>): boolean {
   return previous.length === next.length && previous.every((item, index) => item === next[index]);
@@ -1035,6 +1060,8 @@ export const Timeline = memo(function Timeline({
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const showRawDelegationTools = useCockpitStore((state) => state.uiPrefs.showRawDelegationTools);
+  const synapseNarrativeFocus = useCockpitStore((state) => state.synapseNarrativeFocus);
+  const narrativeFocus = fleetVisible && synapseNarrativeFocus && !showRawDelegationTools;
   const projectRoot = useCockpitStore((state) => {
     const proj = state.activeThread.projection;
     if (!proj) return null;
@@ -1102,10 +1129,8 @@ export const Timeline = memo(function Timeline({
     () => groupFleetAgentsByWave(fleetAgents, "all", threadsById),
     [fleetAgents, threadsById],
   );
-  const shouldMountRunControlBar = useMemo(
-    () => !hideRunControlBar && selectStickyTodoPlan(projection) !== null,
-    [hideRunControlBar, projection],
-  );
+  const hasStickyPlan = useMemo(() => selectStickyTodoPlan(projection) !== null, [projection]);
+  const shouldMountRunControlBar = !hideRunControlBar && hasStickyPlan;
 
   const delegationWaveLookups = useMemo(() => buildDelegationWaveLookups(fleetWaves), [fleetWaves]);
 
@@ -1208,38 +1233,55 @@ export const Timeline = memo(function Timeline({
       });
     }
 
-    return groupToolRuns(
+    const makeToolGroup = (
+      toolRun: ReadonlyArray<Extract<RawDisplayEntry, { kind: "row" }>>,
+    ): Extract<TimelineDisplayEntry, { kind: "tool_group" }> => {
+      const first = toolRun[0]!;
+      const previous = toolGroups.get(first.row);
+      const nextRows = toolRun.map((entry) => entry.row);
+      const nextLabels = toolRun.map((entry) => entry.planDeltaLabel);
+      const rows = previous && sameItems(previous.rows, nextRows) ? previous.rows : nextRows;
+      const planDeltaLabels =
+        previous && sameItems(previous.planDeltaLabels, nextLabels)
+          ? previous.planDeltaLabels
+          : nextLabels;
+      if (previous?.rows === rows && previous.planDeltaLabels === planDeltaLabels) {
+        return previous;
+      }
+      const group = {
+        kind: "tool_group" as const,
+        key: `tool-group:${first.key}`,
+        rows,
+        planDeltaLabels,
+      };
+      toolGroups.set(first.row, group);
+      return group;
+    };
+
+    const grouped = groupToolRuns(
       rawEntries,
-      (entry) => (!showRawDelegationTools && entry.kind === "row" ? entry.row : null),
-      (run) => {
-        const toolRun = run as ReadonlyArray<Extract<RawDisplayEntry, { kind: "row" }>>;
-        const first = toolRun[0]!;
-        const previous = toolGroups.get(first.row);
-        const nextRows = toolRun.map((entry) => entry.row);
-        const nextLabels = toolRun.map((entry) => entry.planDeltaLabel);
-        const rows = previous && sameItems(previous.rows, nextRows) ? previous.rows : nextRows;
-        const planDeltaLabels =
-          previous && sameItems(previous.planDeltaLabels, nextLabels)
-            ? previous.planDeltaLabels
-            : nextLabels;
-        if (previous?.rows === rows && previous.planDeltaLabels === planDeltaLabels) {
-          return previous;
-        }
-        const group = {
-          kind: "tool_group" as const,
-          key: `tool-group:${first.key}`,
-          rows,
-          planDeltaLabels,
-        };
-        toolGroups.set(first.row, group);
-        return group;
-      },
+      (entry) =>
+        !showRawDelegationTools &&
+        entry.kind === "row" &&
+        // Narrative focus keeps plans in the stream instead of inside a tool group.
+        !(narrativeFocus && entry.row.item.type === "todo_list")
+          ? entry.row
+          : null,
+      (run) => makeToolGroup(run as ReadonlyArray<Extract<RawDisplayEntry, { kind: "row" }>>),
       expandedTools,
+    );
+    if (!narrativeFocus) return grouped;
+    // Lone tool rows fold into the same summary chip a run of them gets; an expanded row stays open.
+    return grouped.map((entry) =>
+      entry.kind === "row" && !expandedTools.has(entry.key) && isNarrativeFoldableRow(entry.row)
+        ? makeToolGroup([entry])
+        : entry,
     );
   }, [
     delegationWaveLookups,
     expandedTools,
     narrationKeys,
+    narrativeFocus,
     planDeltaByKey,
     showRawDelegationTools,
     toolGroups,
@@ -1385,11 +1427,12 @@ export const Timeline = memo(function Timeline({
     [expandDeferredWork],
   );
 
+  // The Synaptic plan strip and the run control bar both expand from this flag, so jumps work in either.
   const handleJumpToPlan = useCallback(() => {
-    if (shouldMountRunControlBar) {
+    if (hasStickyPlan) {
       setRunControlBarExpanded(threadId, true);
     }
-  }, [setRunControlBarExpanded, shouldMountRunControlBar, threadId]);
+  }, [hasStickyPlan, setRunControlBarExpanded, threadId]);
 
   const handleLoadOlder = () => {
     setPendingReveal({ fromKey: firstRowKey, sawLoading: false });
