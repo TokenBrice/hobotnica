@@ -329,6 +329,16 @@ describe("buildOrbitScene", () => {
     expect(after.seats.find((mark) => mark.node.agent.key === "s-3")?.state).toBe("failed");
   });
 
+  it("keeps the dial still when a visible seat is selected with a full budget", () => {
+    const clusters = crowd(100);
+    const layout = (view: OrbitScene) => view.seats.map(({ id, point }) => [id, point]);
+    const before = scene(clusters, { seatBudget: 12 });
+    for (const seat of before.seats) {
+      const after = scene(clusters, { seatBudget: 12, selection: seat.selection });
+      expect(layout(after)).toEqual(layout(before));
+    }
+  });
+
   it("reserves the selected seat even when the budget is spent elsewhere", () => {
     const clusters = fortyFour(10);
     const selection = { kind: "seat", threadId: "a-run", taskId: "a-run/a-39" } as const;
@@ -542,6 +552,65 @@ describe("buildOrbitScene", () => {
         }
       }
     }
+  });
+
+  it.each(["holo", "flat"] as const)(
+    "keeps every hit centre reachable across projected planes on a dense %s dial",
+    (variant) => {
+      const threads = Array.from({ length: 20 }, (_, i) => running("t" + i, "p" + i));
+      const telemetry = Array.from({ length: 100 }, (_, i) =>
+        seat("s" + i, "t" + (i < 55 ? 0 : 1 + (i % 19)), {
+          workingSet: i < 3 ? [{ path: "src/App.tsx", op: "edit", at: T0_MS, source: "push" }] : [],
+        }),
+      );
+      const clusters = clustersOf(threads, telemetry);
+      for (const width of [610, 764, 816, 1107]) {
+        const scale = width / ORBIT_W;
+        const built = scene(clusters, {
+          variant,
+          scale,
+          seatBudget: seatBudgetForPlotWidth(width),
+        });
+        expectEverySeatOnce(built, clusters);
+        expectOwnedLinks(built);
+        const hits = [
+          ...built.projects.map((m) => ({ ...m, radius: 18 })),
+          ...built.threads.map((m) => ({ ...m, radius: 16 })),
+          ...built.seats.map((m) => ({ ...m, radius: 14 })),
+          ...built.paths.map((m) => ({ ...m, radius: 12 })),
+          ...built.threads.flatMap((m) =>
+            m.hiddenSeats ? [{ ...m.hiddenSeats, radius: 16 }] : [],
+          ),
+        ];
+        const covered = hits.flatMap((a, i) =>
+          hits
+            .slice(i + 1)
+            .filter(
+              (b) =>
+                Math.hypot(a.point.x - b.point.x, a.point.y - b.point.y) * scale <
+                Math.max(a.radius, b.radius) + 3,
+            )
+            .map((b) => [a.id, b.id]),
+        );
+        expect(covered, "Overlapping mark centres at " + width + "px").toEqual([]);
+      }
+    },
+  );
+
+  it("makes a selected shared path visible even when no editor fit the ordinary seat budget", () => {
+    const threads = [running("a", "proj-a")];
+    const telemetry = Array.from({ length: 26 }, (_, i) =>
+      seat("s" + i, "a", {
+        workingSet: i >= 24 ? [{ path: "hidden.ts", op: "edit", at: T0_MS, source: "push" }] : [],
+      }),
+    );
+    const clusters = clustersOf(threads, telemetry);
+    const selection = { kind: "path" as const, threadId: "a", path: "hidden.ts" };
+    const built = scene(clusters, { selection, seatBudget: 6 });
+    expect(resolveSceneMarkId(built, selection)).toBe("path:a:hidden.ts");
+    expect(built.paths[0]?.visibleSeatIds).toEqual(["seat:a/s24", "seat:a/s25"]);
+    expectEverySeatOnce(built, clusters);
+    expectOwnedLinks(built);
   });
 
   it("orders keyboard focus by level with each child pointing at its parent", () => {

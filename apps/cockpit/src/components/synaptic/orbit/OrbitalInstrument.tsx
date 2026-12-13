@@ -370,7 +370,11 @@ function markCenter(
   const seat = scene.seats.find((mark) => mark.id === id);
   if (seat !== undefined) return { point: seat.point, half: 15 };
   const thread = scene.threads.find((mark) => mark.id === id || mark.hiddenSeats?.id === id);
-  if (thread !== undefined) return { point: thread.point, half: 17 };
+  if (thread !== undefined)
+    return {
+      point: thread.hiddenSeats?.id === id ? thread.hiddenSeats.point : thread.point,
+      half: 17,
+    };
   const aggregate = scene.threadAggregates.find((mark) => mark.id === id);
   if (aggregate !== undefined) return { point: aggregate.point, half: 15 };
   const path = scene.paths.find((mark) => mark.id === id);
@@ -749,6 +753,16 @@ export function OrbitalInstrument({
                 d={bracketPath(bracket.point, bracket.half)}
               />
             ) : null}
+            {scene.threads.map((thread) =>
+              thread.hiddenSeats ? (
+                <path
+                  key={thread.hiddenSeats.id}
+                  d={polylinePath([thread.point, thread.hiddenSeats.point])}
+                  className="syn-orbit-badge-line"
+                  data-severity={thread.hiddenSeats.severity}
+                />
+              ) : null,
+            )}
           </svg>
 
           <div className="syn-orbit-title">
@@ -798,6 +812,10 @@ export function OrbitalInstrument({
                   />
                 );
               }
+              const totals = words.slice(0, 2).join(" · ");
+              const compact =
+                (project.label.maxWidthPx ?? plotWidth) <
+                14 + totals.length * Math.max(5.5, Math.min(8, plotWidth * 0.007));
               // The beacon is a pointer alias of the label, which stays the one focus and AT target.
               return [
                 <span
@@ -822,17 +840,21 @@ export function OrbitalInstrument({
                   key={project.id}
                   {...itemProps(project.id, select)}
                   className="syn-orbit-label"
+                  title={label}
                   data-kind="project"
                   data-side={project.label.side}
                   data-severity={project.severity}
-                  style={{ top: `${(project.label.y / ORBIT_H) * 100}%` }}
+                  style={{
+                    top: `${(project.label.y / ORBIT_H) * 100}%`,
+                    maxWidth: project.label.maxWidthPx,
+                  }}
                   aria-label={label}
                 >
                   <span className="syn-orbit-label-name">{project.title}</span>
                   <small>
-                    {words.slice(0, 2).join(" · ")}
-                    {project.severity === "attention" ? " · △ needs you" : null}
-                    {project.severity === "failed" ? " · ✕ failed" : null}
+                    {project.severity === "attention" ? "△ " : null}
+                    {project.severity === "failed" ? "✕ " : null}
+                    {compact ? `◇ ${project.threadCount} · ● ${project.seatCount}` : totals}
                   </small>
                 </button>,
               ];
@@ -853,6 +875,10 @@ export function OrbitalInstrument({
                       onSelect(thread.hiddenSeats!.selection),
                     )}
                     className="syn-orbit-badge"
+                    style={{
+                      left: (thread.hiddenSeats.point.x - thread.point.x) * scale,
+                      top: (thread.hiddenSeats.point.y - thread.point.y) * scale,
+                    }}
                     data-kind="seats"
                     data-severity={thread.hiddenSeats.severity}
                     aria-label={`${countWord(thread.hiddenSeats.taskIds.length, "more seat")} in ${thread.node.thread.title}${thread.hiddenSeats.counts.attention > 0 ? `, ${thread.hiddenSeats.counts.attention} needs you` : ""}${thread.hiddenSeats.counts.failed > 0 ? `, ${thread.hiddenSeats.counts.failed} failed` : ""}`}

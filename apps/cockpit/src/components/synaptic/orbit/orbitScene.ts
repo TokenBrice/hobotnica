@@ -282,6 +282,7 @@ export interface OrbitProjectLabel {
   readonly side: "left" | "right";
   readonly y: number;
   readonly shown: boolean;
+  readonly maxWidthPx?: number;
   readonly leader: ReadonlyArray<OrbitPoint>;
 }
 
@@ -410,6 +411,61 @@ function spreadAngles(
   return Array.from({ length: count }, (_, index) => center + (index - (count - 1) / 2) * step);
 }
 
+// Projected rings converge at the far edge of the dial. Reserve the outer anchors before
+// placing smaller targets so telemetry changes cannot move a thread to make room for a seat.
+const DIRECTIONS = Array.from({ length: 16 }, (_, i) => {
+  const angle = ((i - 2) * Math.PI) / 8;
+  return { x: Math.cos(angle), y: Math.sin(angle) };
+});
+
+function createHitLayout(scale: number, variant: OrbitVariant) {
+  const unit = 1 / Math.max(0.05, scale);
+  const occupied = [{ x: ORBIT_CX, y: ORBIT_CY - 8 + planeOffset(variant, "seat"), radius: 82 }];
+  const reserve = (point: OrbitPoint, px: number) => {
+    occupied.push({ ...point, radius: px * unit });
+    return point;
+  };
+  const place = (anchor: OrbitPoint, radius: number, badge = false) => {
+    let best = anchor;
+    let clearance = -1;
+    const r = radius * unit;
+    // Try the original position, then short offsets in screen pixels. If space runs out,
+    // keep the widest clearance rather than covering a previously reserved centre.
+    for (let distance = badge ? Math.ceil(radius + 16) : 0; distance <= 64; distance += 6) {
+      for (const dir of DIRECTIONS) {
+        const x = anchor.x + distance * unit * dir.x;
+        const y = anchor.y + distance * unit * dir.y;
+        if (x < 171 || x > ORBIT_W - 171 || y < 105 || y > ORBIT_H - 92) continue;
+        let score = 1;
+        for (const mark of occupied) {
+          const dx = mark.x - x;
+          const dy = mark.y - y;
+          const min = mark.radius + r;
+          score = Math.min(score, (dx * dx + dy * dy) / (min * min));
+          if (score <= clearance) break;
+        }
+        if (score > clearance) {
+          best = { x: round2(x), y: round2(y) };
+          if (score >= 1) return reserve(best, radius);
+          clearance = score;
+        }
+        if (distance === 0) break;
+      }
+    }
+    return reserve(best, radius);
+  };
+  const labelWidth = (side: OrbitProjectLabel["side"], y: number) => {
+    let room = ORBIT_W * 0.2;
+    for (const mark of occupied) {
+      if (Math.abs(y - mark.y) > (LABEL_PITCH_PX * unit) / 2 + mark.radius) continue;
+      const edge = side === "left" ? mark.x : ORBIT_W - mark.x;
+      room = Math.min(room, edge - mark.radius - ORBIT_W * 0.03);
+    }
+    return Math.max(30, Math.floor(room * scale) - 2);
+  };
+  return { reserve, place, labelWidth };
+}
+
 interface ProjectPlan {
   readonly cluster: ConstellationCluster;
   readonly sector: ReturnType<typeof sectorFor>;
@@ -495,31 +551,17 @@ export function buildOrbitScene(
   });
 
   /* Seat allocation over visible threads only; hidden threads fold their seats into the project aggregate. */
-  const chosen = new Set<string>();
+  const chosen = new Map<string, ProjectPlan>();
   let budget = Math.max(0, Math.floor(options.seatBudget));
-  const take = (plan: ProjectPlan, node: ConstellationAgentNode, force = false) => {
+  const take = (plan: ProjectPlan, node: ConstellationAgentNode) => {
     if (chosen.has(node.taskId)) return false;
-    if (!force && (budget <= 0 || plan.seatCapacity <= 0)) return false;
-    chosen.add(node.taskId);
+    if (budget <= 0 || plan.seatCapacity <= 0) return false;
+    chosen.set(node.taskId, plan);
     budget -= 1;
     plan.seatCapacity -= 1;
     return true;
   };
   const hasBudget = () => budget > 0;
-
-  if (selection?.kind === "seat") {
-    for (const plan of plans) {
-      const seat = plan.seatsByThread
-        .get(selection.threadId)
-        ?.find((node) => node.taskId === selection.taskId);
-      if (
-        seat !== undefined &&
-        plan.visibleThreads.some((t) => t.thread.id === selection.threadId)
-      ) {
-        take(plan, seat, true);
-      }
-    }
-  }
 
   const roundRobin = (predicate: (node: ConstellationAgentNode) => boolean) => {
     const cursors = plans.map((plan) => ({
@@ -555,6 +597,37 @@ export function buildOrbitScene(
   });
   roundRobin(() => true);
 
+  // Selecting a mark already on screen must not change the round-robin order. Promote a
+  // hidden selection only after normal allocation, taking the last available slot first.
+  if (selection?.kind === "seat" || selection?.kind === "path") {
+    const plan = plans.find((entry) =>
+      entry.visibleThreads.some((node) => node.thread.id === selection.threadId),
+    );
+    if (plan) {
+      const selectedTasks = new Set(
+        selection.kind === "seat"
+          ? [selection.taskId]
+          : plan.cluster.collisions.find(
+              (entry) => entry.threadId === selection.threadId && entry.path === selection.path,
+            )?.taskIds,
+      );
+      for (const node of plan.seatsByThread.get(selection.threadId) ?? []) {
+        if (!selectedTasks.has(node.taskId) || chosen.has(node.taskId)) continue;
+        if (budget <= 0 || plan.seatCapacity <= 0) {
+          const last = [...chosen.entries()].findLast(
+            ([taskId, owner]) =>
+              !selectedTasks.has(taskId) && (plan.seatCapacity > 0 || owner === plan),
+          );
+          if (!last) break;
+          chosen.delete(last[0]);
+          last[1].seatCapacity += 1;
+          budget += 1;
+        }
+        take(plan, node);
+      }
+    }
+  }
+
   /* Geometry. */
   const projects: OrbitProjectMark[] = [];
   const threads: OrbitThreadMark[] = [];
@@ -563,6 +636,9 @@ export function buildOrbitScene(
   const paths: OrbitPathMark[] = [];
   const links: OrbitLink[] = [];
   let aggregatedSeats = 0;
+  const hit = createHitLayout(options.scale, variant);
+  const threadPointById = new Map<string, { angle: number; point: OrbitPoint }>();
+  for (const { sector } of plans) hit.reserve(onPlane(variant, "project", sector.center), 18);
 
   for (const plan of plans) {
     const { cluster, sector } = plan;
@@ -588,11 +664,10 @@ export function buildOrbitScene(
       threadPitch,
       PREFERRED_THREAD_DEG,
     );
-    const threadPointById = new Map<string, { angle: number; point: OrbitPoint }>();
 
     threadSlots.forEach((slot, index) => {
       const angle = threadAngles[index] ?? sector.center;
-      const point = onPlane(variant, "thread", angle);
+      const point = hit.place(onPlane(variant, "thread", angle), 16);
       const ground = projectOrbit(
         variant,
         ORBIT_RADIUS.thread,
@@ -675,6 +750,34 @@ export function buildOrbitScene(
       });
     });
 
+    const seatCounts = countSeverities(cluster.agents.map(severityOf));
+    const projectSeverity = cluster.threads.reduce(
+      (worst, node) => moreSevere(worst, threadSeverity(node)),
+      worstOf(seatCounts),
+    );
+    projects.push({
+      id: projectMarkId,
+      selection: { kind: "project", projectId },
+      cluster,
+      projectId,
+      title: cluster.title,
+      angle: round2(sector.center),
+      start: round2(sector.start),
+      end: round2(sector.end),
+      point: projectPoint,
+      severity: projectSeverity,
+      threadCount: cluster.threads.length,
+      seatCount: cluster.agents.length,
+      seatCounts,
+      // Placeholder; labels are laid out once every beacon is known.
+      label: { side: "left", y: projectPoint.y, shown: true, leader: [] },
+    });
+  }
+
+  const seatIdByTask = new Map<string, string>();
+  for (const plan of plans) {
+    const { sector } = plan;
+    const projectId = plan.cluster.projectId;
     const visibleSeats = plan.visibleThreads.flatMap((thread) =>
       (plan.seatsByThread.get(thread.thread.id) ?? []).filter((node) => chosen.has(node.taskId)),
     );
@@ -691,13 +794,12 @@ export function buildOrbitScene(
       seatPitch,
       PREFERRED_SEAT_DEG,
     );
-    const seatIdByTask = new Map<string, string>();
     visibleSeats.forEach((node, index) => {
       const angle = seatAngles[index] ?? sector.center;
       const owner = threadPointById.get(node.owningThreadId);
       // Owners are always visible here: hidden threads never contribute candidate seats.
       if (owner === undefined) return;
-      const point = onPlane(variant, "seat", angle);
+      const point = hit.place(onPlane(variant, "seat", angle), 14);
       const state = classifySeat(node.agent);
       const id = seatMarkId(node.taskId);
       seatIdByTask.set(node.taskId, id);
@@ -735,7 +837,10 @@ export function buildOrbitScene(
         d: curvePath(seats.at(-1)!.link),
       });
     });
+  }
 
+  for (const { cluster } of plans) {
+    const { projectId } = cluster;
     for (const collision of cluster.collisions) {
       const visibleSeatIds = collision.taskIds
         .map((taskId) => seatIdByTask.get(taskId))
@@ -743,7 +848,7 @@ export function buildOrbitScene(
       if (visibleSeatIds.length === 0) continue;
       const members = seats.filter((seat) => visibleSeatIds.includes(seat.id));
       const meanAngle = members.reduce((sum, seat) => sum + seat.angle, 0) / members.length;
-      const point = onPlane(variant, "path", meanAngle);
+      const point = hit.place(onPlane(variant, "path", meanAngle), 12);
       const id = `path:${collision.threadId}:${collision.path}`;
       paths.push({
         id,
@@ -764,32 +869,19 @@ export function buildOrbitScene(
         });
       }
     }
-
-    const seatCounts = countSeverities(cluster.agents.map(severityOf));
-    const projectSeverity = cluster.threads.reduce(
-      (worst, node) => moreSevere(worst, threadSeverity(node)),
-      worstOf(seatCounts),
-    );
-    projects.push({
-      id: projectMarkId,
-      selection: { kind: "project", projectId },
-      cluster,
-      projectId,
-      title: cluster.title,
-      angle: round2(sector.center),
-      start: round2(sector.start),
-      end: round2(sector.end),
-      point: projectPoint,
-      severity: projectSeverity,
-      threadCount: cluster.threads.length,
-      seatCount: cluster.agents.length,
-      seatCounts,
-      // Placeholder; labels are laid out once every beacon is known.
-      label: { side: "left", y: projectPoint.y, shown: true, leader: [] },
-    });
   }
 
-  const laidOut = layoutProjectLabels(projects, variant, options.scale, selection);
+  for (const [index, thread] of threads.entries()) {
+    if (!thread.hiddenSeats) continue;
+    const extra = thread.hiddenSeats;
+    const badgeRadius = Math.max(16, 11 + 3.5 * String(extra.taskIds.length).length);
+    threads[index] = {
+      ...thread,
+      hiddenSeats: { ...extra, point: hit.place(thread.point, badgeRadius, true) },
+    };
+  }
+
+  const laidOut = layoutProjectLabels(projects, variant, options.scale, selection, hit.labelWidth);
   const seatCounts = countSeverities([...seatSeverityByTask.values()]);
   const overall = plans.reduce(
     (worst, plan) =>
@@ -910,6 +1002,7 @@ function layoutProjectLabels(
   variant: OrbitVariant,
   scale: number,
   selection: OrbitSelection | null,
+  labelWidth: (side: OrbitProjectLabel["side"], y: number) => number,
 ): ReadonlyArray<OrbitProjectMark> {
   const pitch = LABEL_PITCH_PX / Math.max(0.05, scale);
   const selectedProjectId = selectionProjectId(projects, selection);
@@ -957,6 +1050,7 @@ function layoutProjectLabels(
         side,
         y: round2(y),
         shown: true,
+        maxWidthPx: labelWidth(side, y),
         leader: [
           project.point,
           { x: round2(ORBIT_CX + sign * reach), y: project.point.y },
