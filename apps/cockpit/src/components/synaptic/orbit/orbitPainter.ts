@@ -306,13 +306,25 @@ function createPen(ctx: CanvasRenderingContext2D, options: OrbitPaintOptions, se
 
 type Pen = ReturnType<typeof createPen>;
 
-function begin(ctx: CanvasRenderingContext2D, pixelScale: number) {
+/** Clears the surface and maps artboard units onto it; `origin` is the surface's device offset. */
+function begin(
+  ctx: CanvasRenderingContext2D,
+  pixelScale: number,
+  origin: { readonly x: number; readonly y: number } = { x: 0, y: 0 },
+) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalCompositeOperation = "source-over";
   ctx.globalAlpha = 1;
   ctx.shadowBlur = 0;
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  ctx.setTransform(pixelScale, 0, 0, pixelScale, ORBIT_CX * pixelScale, ORBIT_CY * pixelScale);
+  ctx.setTransform(
+    pixelScale,
+    0,
+    0,
+    pixelScale,
+    ORBIT_CX * pixelScale - origin.x,
+    ORBIT_CY * pixelScale - origin.y,
+  );
 }
 
 /** Static material: depth field, physical rim and ring assembly. Repaint on size, theme or tier change. */
@@ -589,9 +601,77 @@ function seatColor(seat: Pick<OrbitSeatMark, "state">): string {
   }
 }
 
+/* The live layer draws no random strokes before its crest, so a crest layer seeded alike matches. */
+const CREST_SEED = 194023;
+
+/* Crest extent around the dial centre in artboard units, bloom included, for both variants. */
+const CREST_BOUNDS = { left: -186, top: -184, right: 186, bottom: 142 } as const;
+
+/** Device-pixel rectangle of the crest on a live surface; integral so cached layers blit 1:1. */
+export interface OrbitCrestFrame {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export function orbitCrestFrame(pixelScale: number): OrbitCrestFrame {
+  const x = Math.floor((ORBIT_CX + CREST_BOUNDS.left) * pixelScale);
+  const y = Math.floor((ORBIT_CY + CREST_BOUNDS.top) * pixelScale);
+  return {
+    x,
+    y,
+    width: Math.ceil((ORBIT_CX + CREST_BOUNDS.right) * pixelScale) - x,
+    height: Math.ceil((ORBIT_CY + CREST_BOUNDS.bottom) * pixelScale) - y,
+  };
+}
+
+export type OrbitCrestLayer = "under" | "body" | "over";
+
+export interface OrbitCrestLayerSpec {
+  readonly layer: OrbitCrestLayer;
+  /** How the layer meets the marks below it, matching the single-pass study. */
+  readonly composite: GlobalCompositeOperation;
+}
+
+const CREST_LAYERS: ReadonlyArray<OrbitCrestLayerSpec> = [
+  { layer: "under", composite: "lighter" },
+  { layer: "body", composite: "source-over" },
+  { layer: "over", composite: "lighter" },
+];
+
+/** The flat dial has no additive halo, so only its body layer carries pixels. */
+export function orbitCrestLayers(variant: OrbitVariant): ReadonlyArray<OrbitCrestLayerSpec> {
+  return variant === "holo" ? CREST_LAYERS : CREST_LAYERS.filter((spec) => spec.layer === "body");
+}
+
+/** Pre-rendered crest layers, blitted in order onto the live surface. */
+export interface OrbitCrestImage {
+  readonly frame: OrbitCrestFrame;
+  readonly layers: ReadonlyArray<{
+    readonly image: CanvasImageSource;
+    readonly composite: GlobalCompositeOperation;
+  }>;
+}
+
+/** One crest layer on an `orbitCrestFrame`-sized surface; repaint on severity, size, theme or tier. */
+export function paintOrbitCrestLayer(
+  ctx: CanvasRenderingContext2D,
+  layer: OrbitCrestLayer,
+  severity: OrbitSeverity,
+  options: OrbitPaintOptions,
+): void {
+  begin(ctx, options.pixelScale, orbitCrestFrame(options.pixelScale));
+  const pen = createPen(ctx, options, CREST_SEED);
+  paintCrest(pen, severity, options.rich, pen.depth ? ORBIT_LIFT : 0, pen.rand, layer);
+  ctx.globalCompositeOperation = "source-over";
+}
+
 export interface OrbitLivePaintOptions extends OrbitPaintOptions {
   readonly selectedId: string | null;
   readonly trace: ReadonlySet<string>;
+  /** Cached crest layers; the crest is painted inline when absent. */
+  readonly crest?: OrbitCrestImage | undefined;
 }
 
 function curveOf(curve: OrbitCurve) {
@@ -605,7 +685,7 @@ export function paintOrbitLive(
   options: OrbitLivePaintOptions,
 ): void {
   begin(ctx, options.pixelScale);
-  const pen = createPen(ctx, options, 194023);
+  const pen = createPen(ctx, options, CREST_SEED);
   const { depth, tilt, rand, pt, path, arc, dot, flare, line, curve, node, stroke } = pen;
   const lift = depth ? ORBIT_LIFT : 0;
   const drop = depth ? ORBIT_DROP : 0;
@@ -820,7 +900,17 @@ export function paintOrbitLive(
   }
   ctx.globalCompositeOperation = "source-over";
 
-  paintCrest(pen, scene.severity, options.rich, lift, rand);
+  const crest = options.crest;
+  if (crest === undefined) {
+    paintCrest(pen, scene.severity, options.rich, lift, rand);
+    return;
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  for (const layer of crest.layers) {
+    ctx.globalCompositeOperation = layer.composite;
+    ctx.drawImage(layer.image, crest.frame.x, crest.frame.y);
+  }
+  ctx.globalCompositeOperation = "source-over";
 }
 
 function paintCrest(
@@ -829,10 +919,12 @@ function paintCrest(
   rich: boolean,
   lift: number,
   rand: () => number,
+  only?: OrbitCrestLayer,
 ) {
-  const { ctx, depth, pt, path, arc, dot, flare, curve } = pen;
+  const { ctx, depth, pt, path, arc, dot, flare } = pen;
   const signal = severity === "failed" ? RO : severity === "attention" ? A : C;
-  if (depth) {
+  const draws = (layer: OrbitCrestLayer) => only === undefined || only === layer;
+  if (depth && draws("under")) {
     ctx.globalCompositeOperation = "lighter";
     for (let i = 0; i < 9; i += 1) arc(85 + i * 3, 0, 360, i % 3 ? B : C, 1, 0.27, 3, 48);
     for (let i = 0; i < 155; i += 1) {
@@ -844,9 +936,22 @@ function paintCrest(
     }
     flare(0, 63, 170, 60, "#4b52ff", rich ? 0.8 : 0.65);
     flare(0, 67, 142, 9, C, 0.6);
-    ctx.translate(0, -lift);
     ctx.globalCompositeOperation = "source-over";
   }
+  if (only === "under") return;
+  if (depth) ctx.translate(0, -lift);
+  if (draws("body")) paintCrestBody(pen, signal, depth);
+  if (depth && draws("over")) {
+    ctx.globalCompositeOperation = "lighter";
+    flare(0, -16, 158, 6, C, 0.25);
+    flare(0, -8, 46, 18, C, 0.35);
+    flare(0, -60, 19, 44, V, 0.4);
+    ctx.globalCompositeOperation = "source-over";
+  }
+}
+
+function paintCrestBody(pen: Pen, signal: string, depth: boolean) {
+  const { ctx, path, arc, dot, flare, curve } = pen;
   for (let i = 0; i < 90; i += 1)
     arc(112, i * 4, i * 4 + 2.5, i % 5 ? B : C, i % 5 ? 3 : 8, i % 5 ? 0.6 : 1);
   flare(0, -9, 118, 110, "#090721", 1);
@@ -934,13 +1039,6 @@ function paintCrest(
   ctx.restore();
   flare(0, -11, 116, 2, C, 0.52);
   flare(0, -59, 75, 2, V, 0.62);
-  if (depth) {
-    ctx.globalCompositeOperation = "lighter";
-    flare(0, -16, 158, 6, C, 0.25);
-    flare(0, -8, 46, 18, C, 0.35);
-    flare(0, -60, 19, 44, V, 0.4);
-    ctx.globalCompositeOperation = "source-over";
-  }
 }
 
 /** Backing store: at most 2 device px per CSS px and 4 million pixels per surface. */

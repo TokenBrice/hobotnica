@@ -1,6 +1,7 @@
 /* Orbital instrument (lazy, Constellation only): canvas material, SVG trace, semantic marks. */
 
-.syn-orbit-instrument {
+/* Tokens and state tones serve the plot, index and inspector, and never leave the Constellation. */
+:where(.syn-const-root, .syn-orbit-instrument) {
   --orbit-cyan: var(--syn-cyan);
   --orbit-violet: color-mix(in oklab, var(--accent-brand) 78%, var(--ink-primary));
   --orbit-blue: color-mix(in oklab, var(--syn-cyan) 50%, var(--accent-brand));
@@ -11,6 +12,32 @@
   --orbit-rim: color-mix(in oklab, var(--orbit-blue) 26%, var(--surface-rail));
   --orbit-focus: var(--ink-primary);
   --orbit-tone: var(--orbit-cyan);
+}
+
+:is(.syn-const-root, .syn-orbit-instrument) :is([data-severity="failed"], [data-state="failed"]) {
+  --orbit-tone: var(--orbit-rose);
+}
+
+:is(.syn-const-root, .syn-orbit-instrument)
+  :is([data-severity="attention"], [data-state="needs_you"], [data-state="paused"]) {
+  --orbit-tone: var(--orbit-amber);
+}
+
+:is(.syn-const-root, .syn-orbit-instrument)
+  :is([data-severity="active"], [data-state="working"], [data-state="thinking"]) {
+  --orbit-tone: var(--orbit-cyan);
+}
+
+:is(.syn-const-root, .syn-orbit-instrument)
+  :is([data-severity="quiet"], [data-state="idle"], [data-state="stopped"]) {
+  --orbit-tone: var(--orbit-blue);
+}
+
+:is(.syn-const-root, .syn-orbit-instrument) [data-state="done"] {
+  --orbit-tone: var(--orbit-mint);
+}
+
+.syn-orbit-instrument {
   display: grid;
   flex: 1 1 auto;
   grid-template-columns: minmax(0, 1fr);
@@ -23,33 +50,6 @@
 
 .syn-orbit-instrument[data-index="shown"] {
   grid-template-columns: 260px minmax(0, 1fr);
-}
-
-[data-severity="failed"],
-[data-state="failed"] {
-  --orbit-tone: var(--orbit-rose);
-}
-
-[data-severity="attention"],
-[data-state="needs_you"],
-[data-state="paused"] {
-  --orbit-tone: var(--orbit-amber);
-}
-
-[data-severity="active"],
-[data-state="working"],
-[data-state="thinking"] {
-  --orbit-tone: var(--orbit-cyan);
-}
-
-[data-severity="quiet"],
-[data-state="idle"],
-[data-state="stopped"] {
-  --orbit-tone: var(--orbit-blue);
-}
-
-[data-state="done"] {
-  --orbit-tone: var(--orbit-mint);
 }
 
 .syn-orbit-index-rail {
@@ -296,6 +296,22 @@
 }
 
 .syn-orbit-hit:hover {
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--orbit-tone) 70%, transparent);
+}
+
+/* Pointer alias for a labeled project's hexagon; the label keeps focus and the accessible name. */
+.syn-orbit-beacon {
+  position: absolute;
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  pointer-events: auto;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  transition: box-shadow 120ms ease;
+}
+
+.syn-orbit-beacon:hover {
   box-shadow: 0 0 0 1px color-mix(in oklab, var(--orbit-tone) 70%, transparent);
 }
 
@@ -816,6 +832,7 @@ button.syn-orbit-provider {
 @media (prefers-reduced-motion: reduce) {
   .syn-orbit-inspector,
   .syn-orbit-hit,
+  .syn-orbit-beacon,
   .syn-orbit-label {
     transition: none;
   }

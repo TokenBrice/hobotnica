@@ -17,10 +17,17 @@ import { SynapticOctopusMark } from "../SynapticOctopusMark.tsx";
 import {
   DEFAULT_ORBIT_TOKENS,
   createOrbitPalette,
+  orbitCrestFrame,
+  orbitCrestLayers,
+  paintOrbitCrestLayer,
   paintOrbitLive,
   paintOrbitShell,
   parseCssColor,
   resolveBackingScale,
+  type OrbitCrestImage,
+  type OrbitCrestLayer,
+  type OrbitPaintOptions,
+  type OrbitPalette,
   type OrbitPaletteTokens,
   type OrbitRgb,
 } from "./orbitPainter.ts";
@@ -98,21 +105,49 @@ function subscribeVisibility(onChange: () => void) {
   return () => globalThis.document?.removeEventListener("visibilitychange", onChange);
 }
 
+/** Bumped when a stylesheet lands or loads, since a lazy theme applies after `data-theme` flips. */
+let stylesheetEpoch = 0;
+
+function isStylesheet(node: unknown): boolean {
+  return (
+    node instanceof HTMLStyleElement ||
+    (node instanceof HTMLLinkElement && /(^|\s)stylesheet(\s|$)/iu.test(node.rel))
+  );
+}
+
 function subscribeRootTheme(onChange: () => void) {
-  const root = globalThis.document?.documentElement;
-  if (root === undefined || typeof MutationObserver === "undefined") return () => {};
-  const observer = new MutationObserver(onChange);
-  observer.observe(root, {
+  const doc = globalThis.document;
+  if (doc === undefined || typeof MutationObserver === "undefined") return () => {};
+  const restyle = () => {
+    stylesheetEpoch += 1;
+    onChange();
+  };
+  const rootObserver = new MutationObserver(onChange);
+  rootObserver.observe(doc.documentElement, {
     attributes: true,
     attributeFilter: ["data-theme", "data-hud", "style"],
   });
-  return () => observer.disconnect();
+  const headObserver = new MutationObserver((records) => {
+    if (records.some((record) => [...record.addedNodes, ...record.removedNodes].some(isStylesheet)))
+      restyle();
+  });
+  if (doc.head !== null) headObserver.observe(doc.head, { childList: true });
+  // `load` does not bubble from <link>, so listen in the capture phase.
+  const onLoad = (event: Event) => {
+    if (isStylesheet(event.target)) restyle();
+  };
+  doc.addEventListener("load", onLoad, true);
+  return () => {
+    rootObserver.disconnect();
+    headObserver.disconnect();
+    doc.removeEventListener("load", onLoad, true);
+  };
 }
 
 function rootThemeKey(): string {
   const root = globalThis.document?.documentElement;
   if (root === undefined) return "";
-  return `${root.getAttribute("data-theme") ?? ""}|${root.getAttribute("data-hud") ?? ""}|${root.getAttribute("style")?.length ?? 0}`;
+  return `${root.getAttribute("data-theme") ?? ""}|${root.getAttribute("data-hud") ?? ""}|${root.getAttribute("style") ?? ""}|${stylesheetEpoch}`;
 }
 
 function canvasAvailable(): boolean {
@@ -140,6 +175,116 @@ function readOrbitTokens(el: HTMLElement): OrbitPaletteTokens {
     rose: resolveToken(el, "--status-failed", DEFAULT_ORBIT_TOKENS.rose),
     mint: resolveToken(el, "--status-success", DEFAULT_ORBIT_TOKENS.mint),
   };
+}
+
+interface PaintedScene {
+  readonly key: string;
+  readonly scene: OrbitScene;
+  readonly selectedId: string | null;
+  readonly trace: ReadonlySet<string>;
+}
+
+interface OrbitPaintRequest {
+  readonly plot: HTMLElement;
+  readonly shell: HTMLCanvasElement;
+  readonly live: HTMLCanvasElement;
+  readonly plotWidth: number;
+  readonly plotHeight: number;
+  readonly variant: OrbitVariant;
+  readonly rich: boolean;
+  readonly themeKey: string;
+  readonly painted: PaintedScene;
+}
+
+/** What each surface last showed, keyed by the element so a remounted canvas always repaints. */
+interface OrbitPaintCache {
+  tokens: {
+    readonly themeKey: string;
+    readonly plot: HTMLElement;
+    readonly key: string;
+    readonly palette: OrbitPalette;
+  } | null;
+  shell: { readonly canvas: HTMLCanvasElement; readonly key: string } | null;
+  live: { readonly canvas: HTMLCanvasElement; readonly key: string } | null;
+  crest: { readonly key: string; readonly image: OrbitCrestImage | undefined } | null;
+  readonly crestSurfaces: Map<OrbitCrestLayer, HTMLCanvasElement>;
+}
+
+function createPaintCache(): OrbitPaintCache {
+  return { tokens: null, shell: null, live: null, crest: null, crestSurfaces: new Map() };
+}
+
+function fitCanvas(canvas: HTMLCanvasElement, width: number, height: number): boolean {
+  if (canvas.width === width && canvas.height === height) return false;
+  canvas.width = width;
+  canvas.height = height;
+  return true;
+}
+
+/** Undefined when an offscreen context is unavailable, so the live pass paints the crest inline. */
+function crestImage(
+  cache: OrbitPaintCache,
+  options: OrbitPaintOptions,
+  tokenKey: string,
+  severity: OrbitSeverity,
+): OrbitCrestImage | undefined {
+  const key = `${options.pixelScale}:${options.variant}:${options.rich}:${severity}:${tokenKey}`;
+  if (cache.crest?.key === key) return cache.crest.image;
+  const frame = orbitCrestFrame(options.pixelScale);
+  const layers: Array<OrbitCrestImage["layers"][number]> = [];
+  for (const { layer, composite } of orbitCrestLayers(options.variant)) {
+    const surface = cache.crestSurfaces.get(layer) ?? document.createElement("canvas");
+    cache.crestSurfaces.set(layer, surface);
+    fitCanvas(surface, frame.width, frame.height);
+    const ctx = surface.getContext("2d");
+    if (ctx === null) {
+      cache.crest = { key, image: undefined };
+      return undefined;
+    }
+    paintOrbitCrestLayer(ctx, layer, severity, options);
+    layers.push({ image: surface, composite });
+  }
+  const image = { frame, layers };
+  cache.crest = { key, image };
+  return image;
+}
+
+/** Repaints only the surfaces whose inputs changed; false when a 2D context is unavailable. */
+function paintOrbitFrame(cache: OrbitPaintCache, request: OrbitPaintRequest): boolean {
+  const { plot, shell, live, plotWidth, plotHeight, variant, rich, themeKey, painted } = request;
+  const shellCtx = shell.getContext("2d");
+  const liveCtx = live.getContext("2d");
+  if (shellCtx === null || liveCtx === null) return false;
+  const ratio = resolveBackingScale(plotWidth, plotHeight, globalThis.devicePixelRatio ?? 1);
+  const width = Math.round(plotWidth * ratio);
+  const height = Math.round(plotHeight * ratio);
+  const pixelScale = (plotWidth * ratio) / ORBIT_W;
+  if (cache.tokens === null || cache.tokens.themeKey !== themeKey || cache.tokens.plot !== plot) {
+    const tokens = readOrbitTokens(plot);
+    const key = JSON.stringify(tokens);
+    const palette = cache.tokens?.key === key ? cache.tokens.palette : createOrbitPalette(tokens);
+    cache.tokens = { themeKey, plot, key, palette };
+  }
+  const tokenKey = cache.tokens.key;
+  const options: OrbitPaintOptions = { variant, palette: cache.tokens.palette, pixelScale, rich };
+  const surfaceKey = `${width}x${height}:${variant}:${rich}:${tokenKey}`;
+  const shellResized = fitCanvas(shell, width, height);
+  if (shellResized || cache.shell?.canvas !== shell || cache.shell.key !== surfaceKey) {
+    paintOrbitShell(shellCtx, options);
+    cache.shell = { canvas: shell, key: surfaceKey };
+  }
+  const liveKey = `${surfaceKey}:${painted.key}`;
+  const liveResized = fitCanvas(live, width, height);
+  if (liveResized || cache.live?.canvas !== live || cache.live.key !== liveKey) {
+    paintOrbitLive(liveCtx, painted.scene, {
+      ...options,
+      selectedId: painted.selectedId,
+      trace: painted.trace,
+      crest: crestImage(cache, options, tokenKey, painted.scene.severity),
+    });
+    cache.live = { canvas: live, key: liveKey };
+  }
+  return true;
 }
 
 const pct = (point: OrbitPoint): CSSProperties => ({
@@ -269,6 +414,8 @@ export interface OrbitalInstrumentProps {
   /** Searchable index rail, shown beside the plot when the plot keeps at least 720 px. */
   readonly index?: ReactNode;
   readonly showIndex: boolean;
+  /** Deduplicated count of requests waiting on the operator in this scope. */
+  readonly attentionCount?: number;
 }
 
 export function OrbitalInstrument({
@@ -280,6 +427,7 @@ export function OrbitalInstrument({
   title,
   index,
   showIndex,
+  attentionCount: suppliedAttentionCount,
 }: OrbitalInstrumentProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const plotRef = useRef<HTMLDivElement | null>(null);
@@ -287,7 +435,9 @@ export function OrbitalInstrument({
   const liveRef = useRef<HTMLCanvasElement | null>(null);
   const transferRef = useRef<SVGPathElement | null>(null);
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
-  const shellKeyRef = useRef("");
+  const paintCacheRef = useRef<OrbitPaintCache | null>(null);
+  const paintRequestRef = useRef<OrbitPaintRequest | null>(null);
+  const frameRef = useRef<number | null>(null);
   const stage = useElementSize(stageRef);
   const intensity = useCockpitStore((state) => state.hudIntensity);
   const forcedColors = useMediaQuery("(forced-colors: active)");
@@ -332,7 +482,7 @@ export function OrbitalInstrument({
     null;
   // Telemetry ticks rebuild the scene; the canvas only repaints when a painted mark changes.
   const paintKey = orbitPaintKey(scene, selectedId, trace);
-  const [painted, setPainted] = useState({ key: paintKey, scene, selectedId, trace });
+  const [painted, setPainted] = useState<PaintedScene>({ key: paintKey, scene, selectedId, trace });
   if (painted.key !== paintKey) setPainted({ key: paintKey, scene, selectedId, trace });
   const bracket = markCenter(scene, selectedId);
   const order = scene.focusOrder;
@@ -342,50 +492,46 @@ export function OrbitalInstrument({
     order[0]?.id ??
     null;
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- queues the canvas paint; newer inputs join the one pending frame, so bursts never starve it
   useEffect(() => {
-    if (!material || !measured || !visible) return;
     const shell = shellRef.current;
     const live = liveRef.current;
     const plot = plotRef.current;
-    if (shell === null || live === null || plot === null) return;
-    const frame = requestAnimationFrame(() => {
-      const ratio = resolveBackingScale(plotWidth, plotHeight, globalThis.devicePixelRatio ?? 1);
-      const width = Math.round(plotWidth * ratio);
-      const height = Math.round(plotHeight * ratio);
-      const pixelScale = (plotWidth * ratio) / ORBIT_W;
-      const tokens = readOrbitTokens(plot);
-      const palette = createOrbitPalette(tokens);
-      const tokenKey = JSON.stringify(tokens);
-      const shellKey = `${width}x${height}:${variant}:${rich}:${themeKey}:${tokenKey}`;
-      const shellCtx = shell.getContext("2d");
-      const liveCtx = live.getContext("2d");
-      if (shellCtx === null || liveCtx === null) {
-        setContextLost(true);
-        return;
-      }
-      if (shellKeyRef.current !== shellKey) {
-        if (shell.width !== width || shell.height !== height) {
-          shell.width = width;
-          shell.height = height;
-        }
-        paintOrbitShell(shellCtx, { variant, palette, pixelScale, rich });
-        shellKeyRef.current = shellKey;
-      }
-      if (live.width !== width || live.height !== height) {
-        live.width = width;
-        live.height = height;
-      }
-      paintOrbitLive(liveCtx, painted.scene, {
-        variant,
-        palette,
-        pixelScale,
-        rich,
-        selectedId: painted.selectedId,
-        trace: painted.trace,
-      });
+    if (!material || !measured || !visible || shell === null || live === null || plot === null) {
+      paintRequestRef.current = null;
+      // Flat tiers unmount the canvases; drop their backing stores and crest layers with them.
+      if (!material) paintCacheRef.current = null;
+      return;
+    }
+    paintRequestRef.current = {
+      plot,
+      shell,
+      live,
+      plotWidth,
+      plotHeight,
+      variant,
+      rich,
+      themeKey,
+      painted,
+    };
+    if (frameRef.current !== null) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null;
+      const request = paintRequestRef.current;
+      if (request === null) return;
+      paintCacheRef.current ??= createPaintCache();
+      if (!paintOrbitFrame(paintCacheRef.current, request)) setContextLost(true);
     });
-    return () => cancelAnimationFrame(frame);
   }, [material, measured, visible, plotWidth, plotHeight, variant, rich, painted, themeKey]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- releases the pending canvas frame on unmount
+  useEffect(
+    () => () => {
+      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+    },
+    [],
+  );
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- drops to the flat SVG tier when WebKit discards the canvas context
   useEffect(() => {
@@ -455,7 +601,10 @@ export function OrbitalInstrument({
     x: ORBIT_CX,
     y: ORBIT_CY - 8 - (variant === "holo" ? ORBIT_LIFT : 0),
   };
-  const attentionCount = scene.totals.seatCounts.attention + scene.totals.needsYouThreads;
+  // A waiting seat usually also flags its thread, so the fallback never adds the two.
+  const attentionCount =
+    suppliedAttentionCount ??
+    Math.max(scene.totals.seatCounts.attention, scene.totals.needsYouThreads);
   const hiddenCount = scene.totals.seats - scene.totals.visibleSeats;
   const plotStyle: CSSProperties | undefined = measured
     ? { width: plotWidth, height: plotHeight }
@@ -634,6 +783,7 @@ export function OrbitalInstrument({
                 project.seatCounts.failed > 0 ? `${project.seatCounts.failed} failed` : null,
               ].filter((part): part is string => part !== null);
               const select = () => onSelect(project.selection);
+              const label = `${project.title}, ${words.join(", ")}, ${SEVERITY_WORD[project.severity]}`;
               if (!project.label.shown) {
                 return (
                   <button
@@ -643,12 +793,31 @@ export function OrbitalInstrument({
                     data-kind="project"
                     data-severity={project.severity}
                     style={pct(project.point)}
-                    aria-label={`${project.title}, ${words.join(", ")}, ${SEVERITY_WORD[project.severity]}`}
+                    aria-label={label}
                     title={project.title}
                   />
                 );
               }
-              return (
+              // The beacon is a pointer alias of the label, which stays the one focus and AT target.
+              return [
+                <span
+                  key={`beacon:${project.id}`}
+                  className="syn-orbit-beacon"
+                  data-orbit-beacon={project.id}
+                  data-severity={project.severity}
+                  data-traced={trace.has(project.id) ? "true" : "false"}
+                  style={pct(project.point)}
+                  aria-hidden="true"
+                  title={project.title}
+                  onClick={() => {
+                    itemRefs.current.get(project.id)?.focus({ preventScroll: true });
+                    select();
+                  }}
+                  onPointerEnter={() => setPreviewId(project.id)}
+                  onPointerLeave={() =>
+                    setPreviewId((current) => (current === project.id ? null : current))
+                  }
+                />,
                 <button
                   key={project.id}
                   {...itemProps(project.id, select)}
@@ -657,7 +826,7 @@ export function OrbitalInstrument({
                   data-side={project.label.side}
                   data-severity={project.severity}
                   style={{ top: `${(project.label.y / ORBIT_H) * 100}%` }}
-                  aria-label={`${project.title}, ${words.join(", ")}, ${SEVERITY_WORD[project.severity]}`}
+                  aria-label={label}
                 >
                   <span className="syn-orbit-label-name">{project.title}</span>
                   <small>
@@ -665,8 +834,8 @@ export function OrbitalInstrument({
                     {project.severity === "attention" ? " · △ needs you" : null}
                     {project.severity === "failed" ? " · ✕ failed" : null}
                   </small>
-                </button>
-              );
+                </button>,
+              ];
             })}
             {scene.threads.map((thread) => (
               <span key={thread.id} className="syn-orbit-thread-slot" style={pct(thread.point)}>
