@@ -501,11 +501,12 @@ export function hasPausedDelegatedTask(
   state: Pick<
     CockpitStoreState,
     "activeThread" | "subagentTelemetryByKey" | "threadSubagentsByThreadId"
-  >,
+  > & { readonly rootThreadsById?: CockpitStoreState["rootThreadsById"] | undefined },
   threadId: string,
 ): boolean {
   if (
     state.activeThread.projection?.thread.id === threadId ||
+    state.rootThreadsById?.[threadId]?.projection ||
     state.threadSubagentsByThreadId[threadId]?.entries.length
   ) {
     return selectThreadFleet(state, threadId).some((task) => task.isPaused);

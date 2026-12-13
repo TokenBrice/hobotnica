@@ -1,4 +1,4 @@
-import type { ChatWorkspace } from "../chatWorkspace.ts";
+import { filterPanes, type ChatWorkspace } from "../chatWorkspace.ts";
 import { readAttentionScroll } from "../attentionScroll.ts";
 import { resolveCompareCandidateKeys, selectThreadFleet } from "../fleetReducer.ts";
 import { isLiveShellThread } from "../shellReducer.ts";
@@ -61,7 +61,7 @@ export function createAttentionSlice(
       attentionReturnPoint: {
         threadId: origin,
         ...(state.workspace.focus || state.workspace.order.length > 1
-          ? { workspace: state.workspace }
+          ? { workspace: { ...state.workspace, replacement: null } }
           : {}),
         draftKey: origin ?? NEW_THREAD_DRAFT_KEY,
         scroll:
@@ -117,7 +117,12 @@ export function createAttentionSlice(
       const point = state.attentionReturnPoint;
       if (point === null) return;
       const { threadId, inspector, compare } = point;
-      if (threadId !== null && !isLiveShellThread(state.shell.threadsById[threadId])) {
+      const stillListed = (id: string | null) =>
+        id === null || isLiveShellThread(state.shell.threadsById[id]);
+      const restored = point.workspace ? filterPanes(point.workspace, stillListed) : undefined;
+      if (!stillListed(threadId)) {
+        if (restored?.order.length)
+          deps.selectThread(restored.recent[0] ?? null, { ...restored, focus: false });
         set({
           attentionReturnPoint: null,
           lastError: "The interrupted thread is no longer available.",
@@ -125,8 +130,8 @@ export function createAttentionSlice(
         return;
       }
       get().clearFocusNeedsYou();
-      if (state.activeThreadId !== threadId || point.workspace)
-        deps.selectThread(threadId, point.workspace);
+      if (state.activeThreadId !== threadId || restored)
+        deps.selectThread(threadId, restored?.order.includes(threadId) ? restored : undefined);
       let inspectorTarget: InspectedChildTarget | null = null;
       if (inspector) {
         const { owningThreadId, childThreadId, subagentId } = inspector.target;

@@ -267,6 +267,7 @@ export interface CockpitStoreState {
   readonly activeThread: ActiveThreadState;
   readonly rootThreadsById: Readonly<Record<string, ActiveThreadState>>;
   readonly workspace: ChatWorkspace;
+  readonly completeDraftLaunch: (threadId: string) => void;
   readonly openThreadBeside: (threadId: PaneId) => void;
   readonly closePane: (threadId: PaneId) => void;
   readonly replacePane: (target: PaneId) => void;

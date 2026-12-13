@@ -55,7 +55,12 @@ export function readChatWorkspace(fallback: PaneId): ChatWorkspace {
         typeof data.active === "string" &&
         data.order.includes(data.active)
       ) {
-        const count = "count" in data && data.count === 2 ? 2 : data.order.length === 3 ? 3 : 2;
+        const count =
+          "count" in data && (data.count === 1 || data.count === 2)
+            ? data.count
+            : data.order.length === 3
+              ? 3
+              : 2;
         return {
           order: data.order,
           recent: [data.active, ...data.order.filter((id) => id !== data.active)],
@@ -79,7 +84,14 @@ export function persistChatWorkspace(workspace: ChatWorkspace, active: PaneId) {
     else
       storage?.setItem(
         SESSION_KEY,
-        JSON.stringify({ order, active: active ?? order[0], count: workspace.count }),
+        JSON.stringify({
+          order,
+          active:
+            active !== null && order.includes(active)
+              ? active
+              : (workspace.recent.find((id) => id !== null && order.includes(id)) ?? order[0]),
+          count: workspace.count,
+        }),
       );
   } catch {
     // A full storage quota must not block opening or closing a pane.
@@ -140,4 +152,19 @@ export function canPinLibrary(width: number, workspace: ChatWorkspace) {
   if (workspace.focus) return false;
   const count = Math.min(workspace.order.length, workspace.count);
   return width > 992 && (count < 2 || width >= 256 + (count === 2 ? 984 : 1472));
+}
+
+export function filterPanes(
+  workspace: ChatWorkspace,
+  keep: (id: PaneId) => boolean,
+): ChatWorkspace {
+  const order = workspace.order.filter(keep);
+  const recent = workspace.recent.filter((id) => order.includes(id));
+  return {
+    ...workspace,
+    order,
+    recent,
+    replacement: null,
+    count: Math.max(1, Math.min(workspace.count, order.length)) as PaneCount,
+  };
 }

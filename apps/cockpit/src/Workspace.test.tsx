@@ -147,4 +147,61 @@ describe("independent conversation workspace", () => {
     expect(store.getState().activeThreadId).toBe("delta");
     expect(store.getState().rootThreadsById["alpha"]?.projection?.thread.projectId).toBe("alpha");
   });
+  it("restores a Focus detour without reviving removed siblings or stale replacement prompts", () => {
+    seed();
+    const { toggleFocus, openThreadBeside, jumpToAttention, returnToInterruptedWork } =
+      store.getState();
+    toggleFocus();
+    openThreadBeside("delta");
+    jumpToAttention("delta");
+    expect(store.getState().activeThreadId).toBe("delta");
+    store.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: {
+          alpha: state.shell.threadsById.alpha!,
+          gamma: state.shell.threadsById.gamma!,
+          delta: state.shell.threadsById.delta!,
+        },
+      },
+    }));
+    returnToInterruptedWork();
+    expect(store.getState().workspace).toMatchObject({
+      focus: true,
+      replacement: null,
+      order: ["alpha", "gamma"],
+      count: 2,
+    });
+    expect(store.getState().activeThreadId).toBe("alpha");
+    expect(Object.keys(store.getState().rootThreadsById)).toEqual(["gamma"]);
+  });
+
+  it("keeps the live sibling when returning to a deleted origin", () => {
+    seed();
+    store.getState().jumpToAttention("delta");
+    store.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: { beta: state.shell.threadsById.beta!, delta: state.shell.threadsById.delta! },
+      },
+    }));
+    store.getState().returnToInterruptedWork();
+    expect(store.getState().activeThreadId).toBe("beta");
+    expect(store.getState().workspace.order).toEqual(["beta"]);
+    expect(store.getState().attentionReturnPoint).toBeNull();
+    expect(store.getState().lastError).toContain("no longer available");
+  });
+  it("binds a completed draft to the original slot while another conversation has focus", () => {
+    seed();
+    const { selectThread, completeDraftLaunch } = store.getState();
+    selectThread(null);
+    selectThread("beta");
+    completeDraftLaunch("delta");
+    expect(store.getState().activeThreadId).toBe("beta");
+    expect(store.getState().activeThread.projection?.thread.id).toBe("beta");
+    expect(store.getState().workspace.order).toEqual(["delta", "beta", "gamma"]);
+    expect(store.getState().workspace.replacement).toBeNull();
+    expect(store.getState().rootThreadsById.delta?.threadId).toBe("delta");
+    expect(store.getState().rootThreadsById.gamma?.projection?.thread.id).toBe("gamma");
+  });
 });

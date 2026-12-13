@@ -1,3 +1,4 @@
+import { rootSession } from "../chatWorkspace.ts";
 import { isDelegatedTaskObservationPaused } from "@hobotnica/shared/delegatedTaskLifecycle";
 import { newClientId } from "../cockpitHelpers.ts";
 import {
@@ -34,8 +35,9 @@ function knownSubagents(state: CockpitStoreState, threadId: string): SubagentRef
     refs.push({ subagentId, childThreadId, origin });
   }
   refs.push(...(state.threadSubagentsByThreadId[threadId]?.entries ?? []));
-  if (state.activeThread.threadId === threadId) {
-    for (const { id, childThreadId, origin } of state.activeThread.projection?.subagents ?? []) {
+  if (rootSession(state, threadId).threadId === threadId) {
+    for (const { id, childThreadId, origin } of rootSession(state, threadId).projection
+      ?.subagents ?? []) {
       refs.push({ subagentId: id, childThreadId, origin });
     }
   }
@@ -236,8 +238,8 @@ export function createSubagentsSlice(
             entry.subagentId === target.subagentId,
         );
         const projSub =
-          latestState.activeThread.threadId === target.owningThreadId
-            ? latestState.activeThread.projection?.subagents.find(
+          rootSession(latestState, target.owningThreadId).threadId === target.owningThreadId
+            ? rootSession(latestState, target.owningThreadId).projection?.subagents.find(
                 (candidate) => candidate.id === target.subagentId,
               )
             : undefined;
@@ -295,8 +297,8 @@ export function createSubagentsSlice(
       const explicitChildThreadId = nonEmptyString(target.childThreadId);
       const explicitRunId = nonEmptyString(target.runId);
       const projectedTasks =
-        state.activeThread.threadId === threadId
-          ? state.activeThread.projection?.subagents
+        rootSession(state, threadId).threadId === threadId
+          ? rootSession(state, threadId).projection?.subagents
           : undefined;
       const summaries = state.threadSubagentsByThreadId[threadId]?.entries;
       const liveTasks = Object.values(state.subagentTelemetryByKey).filter(

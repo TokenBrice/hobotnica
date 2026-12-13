@@ -44,6 +44,7 @@ import {
 } from "./localPersistence.ts";
 import {
   choosePane,
+  filterPanes,
   persistChatWorkspace,
   readChatWorkspace,
   removePane,
@@ -378,6 +379,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           if (get().activeThreadId === id) reconcilePendingFocus();
         },
         onStreamError: (threadId, error, unavailable) => {
+          if (unavailable) rememberWorkspace(get().workspace, get().activeThreadId, threadId);
           if (get().activeThreadId !== threadId) return {};
           if (!unavailable) return { lastError: error.message };
           writePersistedNavigation({ activeThreadId: null }, storage);
@@ -449,6 +451,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       syncServerTheme(null, { storage });
       set({
         ...INITIAL_ATTENTION_STATE,
+        workspace: { ...get().workspace, replacement: null },
         authStatus: "unauthenticated",
         connectionState: "unauthenticated",
         serverTheme: null,
@@ -844,11 +847,21 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         if (root.projection && projectIds.has(root.projection.thread.projectId)) threadIds.add(id);
       }
       if (threadIds.size === 0) return;
-      for (const id of state.workspace.order) {
-        if (id !== null && threadIds.has(id)) get().closePane(id);
-      }
-      const remaining = get().activeThreadId;
-      if (remaining !== null && threadIds.has(remaining)) selectThreadInternal(null);
+      const next = filterPanes(state.workspace, (id) => id === null || !threadIds.has(id));
+      if (next.order.length !== state.workspace.order.length) {
+        const activeRemoved = activeThreadId !== null && threadIds.has(activeThreadId);
+        const nextId = activeRemoved ? (next.recent[0] ?? null) : activeThreadId;
+        selectThreadInternal(nextId, undefined, {
+          workspace: next.order.includes(nextId) ? next : soloWorkspace(nextId),
+          keepLens: !activeRemoved,
+        });
+      } else if (activeThreadId !== null && threadIds.has(activeThreadId)) {
+        selectThreadInternal(null);
+      } else if (
+        state.workspace.replacement?.threadId &&
+        threadIds.has(state.workspace.replacement.threadId)
+      )
+        get().dismissReplacement();
       for (const threadId of threadIds) {
         if (Object.hasOwn(get().draftsByThreadId, threadId)) get().clearThreadDraft(threadId);
       }
@@ -867,8 +880,14 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       });
     }
 
-    function rememberWorkspace(workspace: ChatWorkspace, active: PaneId) {
-      if (storage === undefined) persistChatWorkspace(workspace, active);
+    function rememberWorkspace(workspace: ChatWorkspace, active: PaneId, missing?: string) {
+      if (storage !== undefined) return;
+      const state = get();
+      const available = filterPanes(
+        workspace,
+        (id) => id !== missing && !rootSession(state, id).unavailable,
+      );
+      persistChatWorkspace(available, active);
     }
 
     function selectThreadInternal(
@@ -883,9 +902,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       const keepLens = options?.keepLens === true;
       const before = get();
       const previousThreadId = before.activeThreadId;
-      const workspace =
-        options?.workspace ??
-        choosePane(before.workspace, previousThreadId, threadId, options?.beside);
+      const workspace = options?.workspace?.order.includes(threadId)
+        ? { ...options.workspace, replacement: null }
+        : choosePane(before.workspace, previousThreadId, threadId, options?.beside);
       if (workspace.replacement) {
         set({ workspace, navOverlayOpen: false });
         return;
@@ -898,6 +917,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         rootStreams.get(threadId)?.stream.active &&
         (before.activeThread.projection !== null || !before.activeThread.error)
       ) {
+        if (before.workspace.replacement) get().dismissReplacement();
         if (!keepLens && before.activeLens !== "synapse") {
           set({ activeLens: "synapse", compareOpen: false, compareSeatKeysByThreadId: {} });
         } else if (keepLens) {
@@ -940,7 +960,10 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         let next = fresh ? newRoot(id) : current;
         if (id !== null) {
           const stream = streamFor(id);
-          if (fresh) stream.resetHistoryRefresh();
+          if (fresh) {
+            stream.stream.dispose();
+            stream.resetCursor();
+          }
           if (snapshot && id === threadId && fresh)
             next = stream.fold(next, id, [{ kind: "snapshot", ...snapshot }]);
           if (!stream.stream.active && !next.unavailable) hydrate.push(id);
@@ -1298,6 +1321,22 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       selectThread: (threadId, options) => selectThreadInternal(threadId, undefined, options),
 
       openThreadBeside: (id) => selectThreadInternal(id, undefined, { beside: true }),
+      completeDraftLaunch: (id) => {
+        const { workspace, activeThreadId } = get();
+        if (!workspace.order.includes(null)) {
+          get().openThreadBeside(id);
+          return;
+        }
+        const order = workspace.order.includes(id)
+          ? workspace.order.filter((item) => item !== null)
+          : workspace.order.map((item) => item ?? id);
+        const recent = Array.from(new Set(workspace.recent.map((item) => item ?? id)));
+        const owner = activeThreadId ?? id;
+        selectThreadInternal(owner, undefined, {
+          workspace: { ...workspace, order, recent, replacement: null },
+          keepLens: activeThreadId !== null,
+        });
+      },
       closePane: (id) => {
         const { workspace, activeThreadId } = get();
         if (!workspace.order.includes(id)) return;
@@ -1305,7 +1344,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         selectThreadInternal(
           activeThreadId === id ? (next.recent[0] ?? null) : activeThreadId,
           undefined,
-          { workspace: next },
+          { workspace: next, keepLens: activeThreadId !== id },
         );
       },
       replacePane: (target) => {
@@ -1313,7 +1352,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         if (!workspace.replacement || !workspace.order.includes(target)) return;
         const { threadId } = workspace.replacement;
         selectThreadInternal(threadId, undefined, {
-          workspace: { ...choosePane(workspace, target, threadId), focus: false },
+          workspace: { ...choosePane(workspace, target, threadId), count: 3, focus: false },
         });
       },
       dismissReplacement: () => updateWorkspace({ ...get().workspace, replacement: null }),
