@@ -338,7 +338,9 @@ describe("NeuralGridView live language switching", () => {
 
       // English baseline
       expect(container.querySelector(".syn-grid-title")?.textContent).toContain("Provider load");
-      expect(port("codex").textContent).toContain("12% left · 5h");
+      expect(port("codex").textContent).toContain("5 hours");
+      expect(port("codex").textContent).toContain("12% left");
+      expect(port("codex").textContent).toContain("Resets in 2h 9m");
       expect(inspector().textContent).toContain("5h resets in 2h 9m");
       expect(inspector().textContent).toContain("Checked 1m ago · provider report");
 
@@ -359,14 +361,17 @@ describe("NeuralGridView live language switching", () => {
         "Alpha",
       );
 
-      // Live provider ports & Caelestia quota labels
+      // Live provider ports (horizontal scales on active rows, compact dials in standby)
+      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("3 / 4 повезано");
       expect(port("codex").textContent).toContain("Codex");
-      expect(port("codex").textContent).toContain("преостало 12% · 5ч");
-      expect(port("codex").textContent).toContain("5Ч ОСТАЛО");
+      expect(port("codex").textContent).toContain("5 сати");
+      expect(port("codex").textContent).toContain("преостало 12%");
+      expect(port("codex").textContent).toContain("Ресетује се за 2ч 9м");
       expect(port("codex").textContent).toContain("1 корен · 1 место · 1 паузирано");
       expect(port("codex").querySelector("[data-failover-conduit]")?.textContent).toContain(
         "код 429",
       );
+      expect(port("antigravity").textContent).toContain("5Ч ОСТАЛО");
       expect(port("antigravity").textContent).toContain("преостало 60% · Gemini недељно");
       expect(port("gemini").textContent).toContain("Потребна пријава · Није пријављено");
 
@@ -455,6 +460,186 @@ describe("NeuralGridView live language switching", () => {
       expect(container.querySelector("[data-readiness]")?.textContent).toBe("Check 3 items");
       expect(inspector().querySelector("[data-slot-order]")?.textContent).toBe(
         "Seats 1–2 · 1 first wave, 1 later",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renders 6 / 6 and 12 / 12 connected posture, exhausted allowances and prepaid states in English and Serbian Cyrillic", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS + 60_000);
+    try {
+      const makeSix = (prefix: string) => [
+        makeProvider({
+          instanceId: `${prefix}glm`,
+          driver: "glm",
+          displayName: `${prefix}GLM`,
+          usageLimits: {
+            checkedAt: T0,
+            windows: [
+              { id: "5h", kind: "session", label: "5h", usedPercent: 12 },
+              { id: "7d", kind: "weekly", label: "Weekly", usedPercent: 66 },
+            ],
+          },
+        }),
+        makeClaudeProvider({
+          instanceId: `${prefix}claude`,
+          displayName: `${prefix}Claude`,
+          usageLimits: {
+            checkedAt: T0,
+            windows: [
+              {
+                id: "7d",
+                kind: "weekly",
+                label: "Weekly",
+                usedPercent: 100,
+                resetsAt: new Date(T0_MS + 161 * 60_000).toISOString(),
+              },
+            ],
+          },
+        }),
+        makeProvider({
+          instanceId: `${prefix}codex`,
+          driver: "codex",
+          displayName: `${prefix}Codex`,
+          modelRefreshError: "timed out",
+        }),
+        makeProvider({
+          instanceId: `${prefix}codex-work`,
+          driver: "codex",
+          displayName: `${prefix}Codex Work`,
+        }),
+        makeProvider({
+          instanceId: `${prefix}antigravity`,
+          driver: "antigravity",
+          displayName: `${prefix}Antigravity`,
+          dashboardUsageLimits: {
+            checkedAt: T0,
+            windows: [
+              {
+                id: "gemini-5h",
+                kind: "session",
+                label: "Gemini 5h",
+                usedPercent: 10,
+                windowDurationMins: 300,
+              },
+              {
+                id: "gemini-weekly",
+                kind: "weekly",
+                label: "Gemini weekly",
+                usedPercent: 20,
+                windowDurationMins: 10080,
+              },
+              {
+                id: "third-party-5h",
+                kind: "session",
+                label: "Claude/GPT 5h",
+                usedPercent: 5,
+                windowDurationMins: 300,
+              },
+              {
+                id: "third-party-weekly",
+                kind: "weekly",
+                label: "Claude/GPT weekly",
+                usedPercent: 95,
+                windowDurationMins: 10080,
+              },
+            ],
+          },
+        }),
+        makeProvider({
+          instanceId: `${prefix}deepseek`,
+          driver: "deepseek",
+          displayName: `${prefix}DeepSeek`,
+          dashboardBalance: { checkedAt: T0, balance: 34.73, currency: "USD" },
+        }),
+      ];
+
+      const sixProviders = makeSix("");
+      useCockpitStore.setState({
+        connectionState: "connected",
+        providers: sixProviders,
+        settings: makeSettings({
+          teamRosters: [
+            {
+              id: "review",
+              name: "Review team",
+              keywords: ["review"],
+              seats: [
+                { id: "s1", label: "checks", count: 4, target: { providerInstanceId: "glm" } },
+                { id: "s2", label: "writing", target: { providerInstanceId: "claude" } },
+                { id: "s3", label: "evidence", target: { providerInstanceId: "deepseek" } },
+              ],
+            },
+          ],
+        }),
+      });
+
+      act(() => {
+        root.render(<NeuralGridView />);
+      });
+
+      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("6 / 6 connected");
+      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe(
+        "1 allowance exhausted",
+      );
+      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe(
+        "1 refresh failed",
+      );
+
+      act(() => container.querySelector<HTMLElement>('[data-grid-mode-toggle="preview"]')!.click());
+      expect(container.querySelector("[data-grid-roster-status]")?.textContent).toBe(
+        "Cannot run as planned",
+      );
+      expect(container.querySelector('[data-provider-card="deepseek"]')?.textContent).toContain(
+        "No daily reading",
+      );
+
+      await act(async () => setLanguage("sr-Cyrl"));
+      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("6 / 6 повезано");
+      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe(
+        "1 квота исцрпљена",
+      );
+      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe(
+        "1 освежавање неуспешно",
+      );
+      expect(container.querySelector("[data-grid-roster-status]")?.textContent).toBe(
+        "Није спремно по плану",
+      );
+      expect(container.querySelector('[data-provider-card="deepseek"]')?.textContent).toContain(
+        "Нема дневног очитавања",
+      );
+      expect(container.querySelector('[data-provider-card="glm"]')?.textContent).toContain(
+        "5 сати",
+      );
+      expect(container.querySelector('[data-provider-card="glm"]')?.textContent).toContain(
+        "Недељно",
+      );
+
+      // Expand to 12 / 12 connected providers
+      act(() => {
+        useCockpitStore.setState({ providers: [...sixProviders, ...makeSix("b-")] });
+      });
+      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe(
+        "12 / 12 повезано",
+      );
+      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe(
+        "2 квоте исцрпљене",
+      );
+      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe(
+        "2 освежавања неуспешна",
+      );
+
+      await act(async () => setLanguage("en"));
+      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe(
+        "12 / 12 connected",
+      );
+      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe(
+        "2 allowances exhausted",
+      );
+      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe(
+        "2 refreshes failed",
       );
     } finally {
       vi.useRealTimers();

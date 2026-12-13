@@ -196,6 +196,33 @@
   letter-spacing: -0.035em;
 }
 
+.syn-grid-posture {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 6px;
+}
+
+.syn-grid-posture-item {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.syn-grid-posture-item[data-tone="ok"] {
+  color: var(--status-success);
+}
+
+.syn-grid-posture-item[data-tone="warn"] {
+  color: var(--status-needs-you);
+}
+
+.syn-grid-posture-item[data-tone="fail"] {
+  color: var(--status-failed);
+}
+
 .syn-grid-totals {
   display: flex;
   flex-wrap: wrap;
@@ -407,6 +434,42 @@
   opacity: 0.72;
 }
 
+.syn-grid-port[data-quota-exhausted] {
+  border-color: color-mix(in oklab, var(--status-needs-you) 48%, var(--grid-line));
+  background-image:
+    linear-gradient(var(--status-needs-you), var(--status-needs-you)),
+    linear-gradient(var(--status-needs-you), var(--status-needs-you)),
+    linear-gradient(var(--status-needs-you), var(--status-needs-you)),
+    linear-gradient(var(--status-needs-you), var(--status-needs-you)),
+    linear-gradient(
+      96deg,
+      color-mix(in oklab, var(--status-needs-you) 12%, var(--surface-canvas)),
+      color-mix(in oklab, var(--status-needs-you) 6%, var(--grid-raised))
+    );
+  background-repeat: no-repeat;
+  background-position:
+    0 0,
+    0 0,
+    100% 100%,
+    100% 100%,
+    0 0;
+  background-size:
+    7px 1px,
+    1px 7px,
+    7px 1px,
+    1px 7px,
+    100% 100%;
+}
+
+[data-hud="stealth"] .syn-grid-port[data-quota-exhausted] {
+  background-image: linear-gradient(
+    96deg,
+    color-mix(in oklab, var(--status-needs-you) 9%, var(--surface-canvas)),
+    var(--grid-raised)
+  );
+  background-size: 100% 100%;
+}
+
 /* An operator's trace fades unrelated endpoints without hiding them. */
 .syn-grid-port[data-dim]:not(:hover, :focus-visible) {
   opacity: 0.6;
@@ -440,10 +503,6 @@
 
 .syn-grid-port[data-variant="tile"] .syn-grid-port-name {
   font-size: 14px;
-}
-
-.syn-grid-port[data-variant="tile"] .syn-grid-conduit {
-  bottom: 3px;
 }
 
 /* Route-facing socket: the jack every cable plugs into, lit by what it carries. */
@@ -592,11 +651,263 @@
 }
 
 .syn-grid-conduit {
-  position: absolute;
-  right: 14px;
-  bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
   font-size: 10.5px;
+  white-space: nowrap;
   color: var(--syn-cyan);
+}
+
+.syn-grid-row-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.syn-grid-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.syn-grid-row-ident {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.syn-grid-row-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.syn-grid-row-counts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.syn-grid-live-pill {
+  flex-shrink: 0;
+  border-radius: var(--radius-chip);
+  padding: 0 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+  color: var(--syn-cyan);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-grid-family-tag {
+  flex-shrink: 0;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--syn-cyan-border);
+  padding: 0 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+  color: var(--syn-cyan);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-grid-row-scales {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.syn-grid-row-scale {
+  display: grid;
+  grid-template-columns: minmax(48px, 72px) minmax(36px, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--ink-muted);
+}
+
+.syn-grid-row-scale[data-tightest] {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.syn-grid-row-scale-label {
+  min-width: 0;
+}
+
+.syn-grid-row-scale-val {
+  white-space: nowrap;
+  text-align: right;
+  color: var(--syn-cyan);
+}
+
+.syn-grid-row-scale[data-tone="warn"] .syn-grid-row-scale-val,
+.syn-grid-row-scale[data-exhausted] .syn-grid-row-scale-val {
+  color: var(--status-needs-you);
+}
+
+.syn-grid-row-scale[data-tone="fail"]:not([data-exhausted]) .syn-grid-row-scale-val {
+  color: var(--status-failed);
+}
+
+.syn-grid-row-meter {
+  --grid-meter-tone: var(--syn-cyan);
+  display: block;
+  height: 7px;
+  border-radius: 1px;
+  background-image:
+    repeating-linear-gradient(90deg, transparent 0 4px, var(--surface-canvas) 4px 6px),
+    linear-gradient(
+      90deg,
+      var(--grid-meter-tone) 0 var(--grid-meter),
+      var(--surface-elevated) var(--grid-meter) 100%
+    );
+}
+
+.syn-grid-row-scale[data-tone="warn"] .syn-grid-row-meter {
+  --grid-meter-tone: var(--status-needs-you);
+}
+
+.syn-grid-row-scale[data-tone="fail"] .syn-grid-row-meter {
+  --grid-meter-tone: var(--status-failed);
+}
+
+.syn-grid-row-meter[data-exhausted],
+.syn-grid-scale[data-exhausted] .syn-grid-meter {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--status-needs-you) 34%, transparent) 0 4px,
+    var(--surface-elevated) 4px 8px
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--status-needs-you) 48%, transparent);
+}
+
+.syn-grid-row-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--ink-muted);
+}
+
+.syn-grid-row-meta [data-exhausted] {
+  color: var(--status-needs-you);
+}
+
+.syn-grid-row-stale {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--status-needs-you);
+}
+
+.syn-grid-row-stale[data-quota-stale="probe-failed"] {
+  color: var(--status-failed);
+}
+
+.syn-grid-row-age {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+}
+
+.syn-grid-row-balance {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.syn-grid-row-balance-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.syn-grid-row-balance-right {
+  align-items: flex-end;
+  text-align: right;
+}
+
+.syn-grid-row-balance-main {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--syn-cyan);
+}
+
+.syn-grid-row-balance[data-exhausted] .syn-grid-row-balance-main {
+  color: var(--status-needs-you);
+}
+
+.syn-grid-row-balance-spend {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.15;
+  color: var(--ink-primary);
+}
+
+.syn-grid-row-balance-sub {
+  font-size: 10.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: var(--ink-muted);
+}
+
+.syn-grid-row-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.syn-grid-row-status[data-quota-state="unknown"],
+.syn-grid-row-status[data-quota-state="unsupported"] {
+  color: var(--ink-muted);
+}
+
+.syn-grid-tile-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.syn-grid-secondary-quota {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.syn-grid-reset-warn {
+  color: var(--status-needs-you);
 }
 
 .syn-grid-flag {
@@ -853,6 +1164,17 @@
   color: inherit;
 }
 
+.syn-grid-family-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--syn-cyan);
+}
+
 .syn-grid-scale {
   display: grid;
   grid-template-columns: auto minmax(40px, 1fr) auto;
@@ -861,6 +1183,53 @@
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--ink-secondary);
+}
+
+.syn-grid-scale[data-tightest] {
+  color: var(--ink-primary);
+}
+
+.syn-grid-scale[data-applicable="false"] {
+  opacity: 0.56;
+}
+
+.syn-grid-scale-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.syn-grid-next-step {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--grid-line);
+  border-inline-start: 2px solid var(--syn-cyan);
+  background-color: color-mix(in oklab, var(--surface-elevated) 72%, transparent);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+}
+
+.syn-grid-next-step p {
+  margin: 0;
+}
+
+.syn-grid-next-step[data-next-step="exhausted"],
+.syn-grid-next-step[data-next-step="auth"],
+.syn-grid-next-step[data-next-step="stale"],
+.syn-grid-next-step[data-next-step="unknown-owner"],
+.syn-grid-next-step[data-next-step="ambiguous"] {
+  border-inline-start-color: var(--status-needs-you);
+}
+
+.syn-grid-next-step[data-next-step="unavailable"],
+.syn-grid-next-step[data-next-step="refresh-failed"],
+.syn-grid-next-step[data-next-step="missing"] {
+  border-inline-start-color: var(--status-failed);
 }
 
 .syn-grid-scale-reset {
@@ -1664,5 +2033,16 @@ button.syn-grid-work-title:hover {
 
   .syn-grid-frame::after {
     display: none;
+  }
+
+  .syn-grid-port[data-quota-exhausted] {
+    background-image: none;
+    border: 2px solid Highlight;
+  }
+
+  .syn-grid-row-meter,
+  .syn-grid-meter {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
   }
 }
