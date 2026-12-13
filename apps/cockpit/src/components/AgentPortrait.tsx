@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 
 import {
   buildClaudeVillePortraitUrl,
@@ -8,6 +8,9 @@ import {
   type ClaudeVillePortraitMood,
 } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
+import "../styles/cyber-hud.css";
+import "../styles/hud-workspace.css";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 
 export const PORTRAIT_MOOD_DWELL_MS = 1_500;
@@ -17,6 +20,20 @@ const HIGH_PRIORITY_STATUS_COLORS = new Set([
   "var(--status-input)",
   "var(--status-failed)",
 ]);
+
+const HAZARD_STATUS_COLORS = new Set(["var(--status-needs-you)", "var(--status-input)"]);
+
+/** Reticle LED shape: hazard and fault outrank the active/idle split. */
+type PortraitLedState = "hazard" | "fault" | "active" | "idle";
+
+function resolvePortraitLedState(
+  statusColor: string,
+  statusActive: boolean | undefined,
+): PortraitLedState {
+  if (HAZARD_STATUS_COLORS.has(statusColor)) return "hazard";
+  if (statusColor === "var(--status-failed)") return "fault";
+  return statusActive ? "active" : "idle";
+}
 
 export interface AgentPortraitProps {
   readonly provider: string | null | undefined;
@@ -138,22 +155,25 @@ export function AgentPortrait({
     resolvedStatusColor !== null && HIGH_PRIORITY_STATUS_COLORS.has(resolvedStatusColor);
 
   const containerClasses = [
-    "relative inline-flex shrink-0 items-center justify-center",
-    framed
-      ? "rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)]"
-      : "",
+    "hud-portrait relative inline-flex shrink-0 items-center justify-center",
     dimmed ? "opacity-65" : "",
     className ?? "",
   ]
     .filter(Boolean)
     .join(" ");
+  const portraitStyle = {
+    width: size,
+    height: size,
+    "--hud-portrait-c": resolveProviderVisualMeta(provider).colorVar,
+  } as CSSProperties;
 
   return (
     <span
       aria-hidden="true"
       data-agent-portrait={isReady ? "ready" : "fallback"}
+      data-framed={framed ? "true" : undefined}
       className={containerClasses}
-      style={{ width: size, height: size }}
+      style={portraitStyle}
     >
       {visibleUrl !== null ? (
         <img
@@ -192,11 +212,11 @@ export function AgentPortrait({
         <span
           data-agent-portrait-status="true"
           data-status-active={statusActive ? "true" : "false"}
-          className={`pointer-events-none absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-2 ${
-            statusRingClass ?? "ring-[var(--surface-panel)]"
-          }`}
+          data-led={resolvePortraitLedState(resolvedStatusColor, statusActive)}
+          className={`hud-portrait-led ring-2 ${statusRingClass ?? "ring-[var(--surface-panel)]"}`}
           style={{
             backgroundColor: resolvedStatusColor,
+            color: resolvedStatusColor,
             opacity: statusActive === false && !isHighPriorityStatus ? 0.7 : 1,
           }}
         />

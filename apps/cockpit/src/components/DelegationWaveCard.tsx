@@ -20,8 +20,11 @@ import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent } from
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import { registerWaveScale } from "../state/elapsedTimer.ts";
+import "../styles/cyber-hud.css";
+import "../styles/hud-workspace.css";
 import "../styles/wave.css";
 
+import { formatCompactTokens } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { FleetAgentEntry, FleetWaveGroup } from "../state/fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
@@ -48,7 +51,14 @@ import {
   type RosterSourceAgent,
 } from "../state/teamRosters.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
-import { AgentRow, AgentRowPortrait, resolveAgentCompletedAtMs } from "./AgentRow.tsx";
+import {
+  AgentRow,
+  AgentRowPortrait,
+  AgentStampTag,
+  resolveAgentCompletedAtMs,
+  resolveAgentStamp,
+  useSeatFlatline,
+} from "./AgentRow.tsx";
 import { resolveDynamicToolDisplayLabel } from "./dynamicToolDisplay.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { ModalShell } from "./ModalShell.tsx";
@@ -106,6 +116,16 @@ function moveWaveFocus(event: KeyboardEvent<HTMLDivElement>) {
   event.preventDefault();
   event.stopPropagation();
   next.focus();
+}
+
+function sumWaveTokens(agents: ReadonlyArray<FleetAgentEntry>): number {
+  let total = 0;
+  for (const { tokenUsage } of agents) {
+    if (tokenUsage === null) continue;
+    total +=
+      tokenUsage.totalTokens ?? (tokenUsage.inputTokens ?? 0) + (tokenUsage.outputTokens ?? 0);
+  }
+  return total;
 }
 
 function waveChildPriority(status: AgentStatusDescription): number {
@@ -329,16 +349,8 @@ const SubagentChildRow = memo(function SubagentChildRow({
     status.kind !== "waiting_children";
   const offset = (ms: number) =>
     `min(100%, calc(100% * ${Math.max(0, ms - waveStart)} / var(--wave-duration)))`;
-  const StateIcon =
-    status.kind === "failed"
-      ? CircleX
-      : status.kind === "done"
-        ? Check
-        : status.needsOperatorAttention
-          ? AlertTriangle
-          : status.isActive
-            ? Clock3
-            : CircleStop;
+  const flatlined = useSeatFlatline(agent.lastTurnActivityAtMs, quietTimer);
+  const stamp = resolveAgentStamp(status, flatlined);
 
   const showDetail =
     detail &&
@@ -353,6 +365,9 @@ const SubagentChildRow = memo(function SubagentChildRow({
       agent={agent}
       isInspected={isInspected}
       rowAttributes={{ "data-wave-child-key": agent.key }}
+      status={status}
+      flatlined={flatlined}
+      laserStart={waveStart > 0 && agent.startedAtMs > 0 ? offset(agent.startedAtMs) : undefined}
     >
       <button
         type="button"
@@ -393,14 +408,10 @@ const SubagentChildRow = memo(function SubagentChildRow({
             </>
           ) : null}
         </span>
-        <span
-          className="wave-state flex min-w-0 items-center gap-1.5"
-          style={{ color: status.dotColorVar }}
-        >
-          <StateIcon className="size-3 shrink-0" aria-hidden="true" />
-          <span className="truncate" data-wave-paused-badge={agent.pause ? "" : undefined}>
-            {status.label}
-          </span>
+        <span className="wave-state flex min-w-0 items-center" title={status.label}>
+          <AgentStampTag stamp={stamp}>
+            {agent.pause ? <span data-wave-paused-badge="">{status.label}</span> : undefined}
+          </AgentStampTag>
         </span>
         <ElapsedTimer
           startedAtMs={agent.startedAtMs}
@@ -686,14 +697,29 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
     [waveSummary.done, "done", "var(--status-success)", Check],
   ] as const;
   const Disclosure = isExpanded ? ChevronDown : ChevronRight;
+  const isCouncil = wave.rosterName !== undefined || wave.totalCount >= 2;
+  const framed = isWaveLive || wave.rosterName !== undefined;
+  const waveTokens = useMemo(() => sumWaveTokens(wave.agents), [wave.agents]);
 
   return (
     <div
       data-wave-card-mode={fleetVisible ? "anchor" : "grid"}
       data-wave-expanded={isExpanded ? "true" : "false"}
       data-delegation-wave-id={wave.waveId}
-      className="wave-card min-w-0 text-xs"
+      data-wave-framed={framed ? "true" : undefined}
+      className={`wave-card hud-wave-frame min-w-0 text-xs${framed ? " hud-rim-dual" : ""}`}
     >
+      <div className="hud-wave-head" data-wave-hud-head="">
+        <span className="hud-wave-head-title">
+          {isCouncil ? "Council wave" : "Wave"} · {wave.totalCount}{" "}
+          {wave.totalCount === 1 ? "seat" : "seats"}
+        </span>
+        {waveTokens > 0 ? (
+          <span className="hud-readout" data-wave-token-total={waveTokens}>
+            {formatCompactTokens(waveTokens)} tok
+          </span>
+        ) : null}
+      </div>
       <div className="rounded-lg px-2 py-1.5 hover:bg-[var(--surface-hover)]">
         <div className="flex min-w-0 items-center gap-1.5">
           <button
@@ -801,7 +827,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
           <div
             data-wave-progress-hairline="true"
             aria-hidden="true"
-            className="mt-2 flex h-0.5 gap-px opacity-70"
+            className="hud-wave-hairline mt-2 flex h-0.5 gap-px opacity-70"
           >
             {counts.map(([count, label, color]) =>
               count > 0 ? (

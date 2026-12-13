@@ -405,6 +405,49 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
     expect(statusDot?.style.backgroundColor).toBe("var(--status-working)");
   });
 
+  it("frames portraits as tactical reticles tinted by provider with hazard, fault, active, and idle LEDs", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ available: false }), { status: 200 }),
+    );
+    const renderPortrait = (statusDotColorVar: string, statusActive: boolean, framed = true) =>
+      act(() => {
+        root.render(
+          <AgentPortrait
+            provider="codex"
+            size={24}
+            framed={framed}
+            statusDotColorVar={statusDotColorVar}
+            statusActive={statusActive}
+          />,
+        );
+      });
+    const wrapper = () => container.querySelector<HTMLSpanElement>("[data-agent-portrait]")!;
+    const led = () => container.querySelector<HTMLSpanElement>("[data-agent-portrait-status]")!;
+
+    renderPortrait("--status-working", true);
+    await flushMicrotasks();
+    expect(wrapper().className).toContain("hud-portrait");
+    expect(wrapper().getAttribute("data-framed")).toBe("true");
+    expect(wrapper().style.getPropertyValue("--hud-portrait-c")).toBe("var(--provider-codex)");
+    expect(led().getAttribute("data-led")).toBe("active");
+    expect(led().className).toContain("hud-portrait-led");
+    expect(led().className).toContain("ring-[var(--surface-panel)]");
+    expect(led().style.color).toBe("var(--status-working)");
+
+    renderPortrait("--status-needs-you", true);
+    expect(led().getAttribute("data-led")).toBe("hazard");
+    expect(led().style.opacity).toBe("1");
+    renderPortrait("--status-input", false);
+    expect(led().getAttribute("data-led")).toBe("hazard");
+    expect(led().style.opacity).toBe("1");
+    renderPortrait("--status-failed", true);
+    expect(led().getAttribute("data-led")).toBe("fault");
+    renderPortrait("--status-success", false, false);
+    expect(led().getAttribute("data-led")).toBe("idle");
+    expect(led().style.opacity).toBe("0.7");
+    expect(wrapper().hasAttribute("data-framed")).toBe(false);
+  });
+
   it("contains zero data:image, @keyframes, or Effect runtime imports in portrait source", () => {
     const componentSrc = NodeFS.readFileSync(
       NodePath.join(import.meta.dirname, "AgentPortrait.tsx"),

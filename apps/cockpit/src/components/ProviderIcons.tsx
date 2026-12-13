@@ -70,7 +70,15 @@ export function ClaudeIcon({ size = 14, className, colored = true }: VectorIconP
   );
 }
 
-export function AntigravityIcon({ size = 14, className, colored = true }: VectorIconProps) {
+export function AntigravityIcon({
+  size = 14,
+  className,
+  colored = true,
+  luminous = false,
+}: VectorIconProps & {
+  /** Traces the arch with a token-tinted rim; overdrive and Caelestia light it via CSS too. */
+  readonly luminous?: boolean;
+}) {
   const uid = useId();
   if (!colored) {
     return (
@@ -100,6 +108,7 @@ export function AntigravityIcon({ size = 14, className, colored = true }: Vector
       fill="none"
       aria-hidden="true"
       data-provider-icon="gemini"
+      data-luminous={luminous ? "true" : undefined}
       className={iconClassName(className)}
     >
       <defs>
@@ -134,6 +143,15 @@ export function AntigravityIcon({ size = 14, className, colored = true }: Vector
         <rect x="14" y="14" width="152" height="152" fill={`url(#${yellowId})`} />
         <rect x="14" y="14" width="152" height="152" fill={`url(#${blueId})`} />
       </g>
+      <path
+        data-mark-rim=""
+        d={ANTIGRAVITY_ARCH_PATH}
+        fill="none"
+        stroke={luminous ? "var(--provider-gemini)" : "none"}
+        strokeOpacity={0.85}
+        strokeWidth={6}
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }

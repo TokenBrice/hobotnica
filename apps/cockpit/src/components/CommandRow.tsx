@@ -22,7 +22,7 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import { Suspense, memo, useState, type ComponentProps } from "react";
+import { Suspense, memo, useState, type ComponentProps, type ReactNode } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
 
 import {
@@ -38,6 +38,8 @@ import {
   resolveProviderIdentityKey,
   resolveProviderIdentityMeta,
 } from "../state/providerOptions.ts";
+import "../styles/cyber-hud.css";
+import "../styles/hud-workspace.css";
 import { computeItemDurationMs, relativizePath, SplitFilePath } from "./commandRowShared.tsx";
 import { resolveDynamicToolDisplayLabel } from "./dynamicToolDisplay.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
@@ -115,6 +117,55 @@ function RunningDot() {
   );
 }
 
+const DIFF_RATIO_CELLS = 10;
+
+/** Ten-cell added/removed ratio; any non-zero side keeps at least one cell. */
+function diffRatioAddedCells(additions: number, deletions: number): number {
+  const total = additions + deletions;
+  if (total <= 0) return 0;
+  if (deletions <= 0) return DIFF_RATIO_CELLS;
+  if (additions <= 0) return 0;
+  return Math.min(
+    DIFF_RATIO_CELLS - 1,
+    Math.max(1, Math.round((additions / total) * DIFF_RATIO_CELLS)),
+  );
+}
+
+/** Emerald/rose micro-bar beside +a −d; 6px tall so the row keeps its intrinsic height. */
+function DiffRatioBar({
+  additions,
+  deletions,
+}: {
+  readonly additions: number;
+  readonly deletions: number;
+}) {
+  if (additions + deletions <= 0) return null;
+  const added = diffRatioAddedCells(additions, deletions);
+  return (
+    <svg
+      aria-hidden="true"
+      data-diff-ratio={`${added}/${DIFF_RATIO_CELLS}`}
+      width={DIFF_RATIO_CELLS * 4 - 1}
+      height={6}
+      viewBox={`0 0 ${DIFF_RATIO_CELLS * 4 - 1} 6`}
+      shapeRendering="crispEdges"
+      className="hud-diff-ratio"
+    >
+      {Array.from({ length: DIFF_RATIO_CELLS }, (_, index) => (
+        <rect
+          key={index}
+          x={index * 4}
+          y={0}
+          width={3}
+          height={6}
+          fill={index < added ? "var(--status-success)" : "var(--status-failed)"}
+          fillOpacity={0.85}
+        />
+      ))}
+    </svg>
+  );
+}
+
 function DiffStat({
   additions,
   deletions,
@@ -126,12 +177,52 @@ function DiffStat({
   const del = deletions ?? 0;
   if (add <= 0 && del <= 0) return null;
   return (
-    <span className="tabular-nums shrink-0 font-mono text-2xs">
-      {add > 0 ? <span className="text-[var(--status-success)]">+{add}</span> : null}
-      {add > 0 && del > 0 ? " " : null}
-      {del > 0 ? <span className="text-[var(--status-failed)]">−{del}</span> : null}
+    <span className="tabular-nums inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs">
+      <span>
+        {add > 0 ? <span className="text-[var(--status-success)]">+{add}</span> : null}
+        {add > 0 && del > 0 ? " " : null}
+        {del > 0 ? <span className="text-[var(--status-failed)]">−{del}</span> : null}
+      </span>
+      <DiffRatioBar additions={add} deletions={del} />
     </span>
   );
+}
+
+type SignalKind = "command" | "file_change" | "search" | "web" | "tool" | "mixed" | "failed";
+
+/** Data attributes for the 2px signal spine; the color lives in hud-workspace.css. */
+function signalAttrs(signal: SignalKind, running = false) {
+  return { "data-signal": signal, "data-running": running ? "true" : undefined } as const;
+}
+
+type HudTagTone = "cyan" | "brand" | "success" | "warn" | "input" | "fail" | "muted";
+
+function HudTag({
+  tone,
+  children,
+  className,
+}: {
+  readonly tone: HudTagTone;
+  readonly children: ReactNode;
+  readonly className?: string | undefined;
+}) {
+  return (
+    <span
+      data-hud-tag={tone}
+      data-tone={tone}
+      className={className ? `hud-stamp hud-tag ${className}` : "hud-stamp hud-tag"}
+    >
+      {children}
+    </span>
+  );
+}
+
+function commandBinary(input: string): string | null {
+  for (const token of input.split(/\s+/u)) {
+    if (token.length === 0 || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(token)) continue;
+    return token.split("/").at(-1) || null;
+  }
+  return null;
 }
 
 function workLogTriggerClass(options: {
@@ -139,6 +230,7 @@ function workLogTriggerClass(options: {
   readonly running?: boolean;
   readonly expanded?: boolean;
   readonly subtle?: boolean;
+  readonly signal?: boolean;
 }): string {
   const tone = options.failed
     ? "text-[var(--ink-secondary)] hover:bg-[var(--status-failed-surface)]/45"
@@ -149,11 +241,17 @@ function workLogTriggerClass(options: {
         : options.subtle
           ? "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
           : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]";
-  return `group/row flex min-h-[26px] w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left text-ui ${tone}`;
+  const signal = options.signal === false ? "" : " hud-signal";
+  return `group/row flex min-h-[26px] w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left text-ui ${tone}${signal}`;
 }
 
-const FAILED_BADGE_CLASS =
-  "shrink-0 rounded-[var(--radius-chip)] bg-[var(--status-failed-surface)] px-1.5 py-0.5 font-mono text-2xs text-[var(--status-failed)]";
+function FailTag({ children }: { readonly children?: ReactNode }) {
+  return (
+    <HudTag tone="fail" className="tabular-nums">
+      {children === undefined ? "Fail" : <>Fail · {children}</>}
+    </HudTag>
+  );
+}
 
 function stripReasoningMarkdown(text: string): string {
   return text
@@ -285,7 +383,7 @@ function ProposedPlanCard({
           {item.streaming ? (
             <span className="font-mono text-2xs text-[var(--status-working)]">Drafting</span>
           ) : item.status === "failed" ? (
-            <span className={FAILED_BADGE_CLASS}>{item.status}</span>
+            <HudTag tone="fail">{item.status}</HudTag>
           ) : (
             <span className="text-2xs text-[var(--ink-muted)]">{item.status}</span>
           )}
@@ -537,6 +635,7 @@ export const CommandRow = memo(function CommandRow({
             onClick={toggleExpanded}
             aria-expanded={expanded}
             className={workLogTriggerClass({ failed, running, expanded, subtle })}
+            {...signalAttrs(failed ? "failed" : "tool", running)}
           >
             {running ? (
               <RunningDot />
@@ -550,7 +649,7 @@ export const CommandRow = memo(function CommandRow({
               <span className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]">image</span>
             ) : null}
             <ItemDurationMeta item={item} running={running} />
-            {failed ? <span className={FAILED_BADGE_CLASS}>failed</span> : null}
+            {failed ? <FailTag /> : null}
             <TrailingChevron expanded={expanded} />
           </button>
         ) : null}
@@ -601,11 +700,7 @@ export const CommandRow = memo(function CommandRow({
               {label}
             </span>
             <ItemDurationMeta item={item} running={running} />
-            {failed ? (
-              <span className={FAILED_BADGE_CLASS}>{item.status}</span>
-            ) : running ? (
-              <RunningDot />
-            ) : null}
+            {failed ? <HudTag tone="fail">{item.status}</HudTag> : running ? <RunningDot /> : null}
           </button>
           {item.childThreadId ? (
             <button
@@ -652,6 +747,7 @@ export const CommandRow = memo(function CommandRow({
     const trimmedTitle = item.title?.trim() ?? "";
     const trimmedInput = item.input.trim();
     const hasDistinctTitle = trimmedTitle.length > 0 && trimmedTitle !== trimmedInput;
+    const runningBinary = running ? commandBinary(trimmedInput) : null;
 
     return (
       <div>
@@ -660,6 +756,7 @@ export const CommandRow = memo(function CommandRow({
           onClick={toggleExpanded}
           aria-expanded={expanded}
           className={workLogTriggerClass({ failed, running, expanded, subtle })}
+          {...signalAttrs(failed ? "failed" : "command", running)}
         >
           {running ? (
             <RunningDot />
@@ -684,17 +781,18 @@ export const CommandRow = memo(function CommandRow({
               </span>
             )}
           </span>
+          {running && runningBinary !== null ? (
+            <HudTag tone="cyan">TOOL_RUN · {runningBinary}</HudTag>
+          ) : null}
           <ItemDurationMeta item={item} running={running} />
           {isStopped ? (
-            <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
-              stopped
-            </span>
+            <HudTag tone="muted">stopped</HudTag>
           ) : failed ? (
-            <span className={`tabular-nums ${FAILED_BADGE_CLASS}`}>
+            <FailTag>
               {item.exitCode !== undefined && item.exitCode !== 0
                 ? `exit ${item.exitCode}`
-                : "failed"}
-            </span>
+                : undefined}
+            </FailTag>
           ) : null}
           <TrailingChevron expanded={expanded} />
         </button>
@@ -719,7 +817,7 @@ export const CommandRow = memo(function CommandRow({
           type="button"
           onClick={toggleExpanded}
           aria-expanded={expanded}
-          className={workLogTriggerClass({ running, expanded, subtle: true })}
+          className={workLogTriggerClass({ running, expanded, subtle: true, signal: false })}
         >
           {running ? (
             <RunningDot />
@@ -728,7 +826,7 @@ export const CommandRow = memo(function CommandRow({
           )}
           {running ? (
             <span className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden">
-              <span className="shrink-0 text-[var(--ink-primary)]">Thinking</span>
+              <HudTag tone="brand">Thinking</HudTag>
               <ItemDurationMeta item={item} running={true} />
               {tailSnippet ? (
                 <span className="min-w-0 truncate text-xs text-[var(--ink-muted)]">
@@ -776,6 +874,7 @@ export const CommandRow = memo(function CommandRow({
           onClick={toggleExpanded}
           aria-expanded={expanded}
           className={workLogTriggerClass({ failed, running, expanded, subtle })}
+          {...signalAttrs(failed ? "failed" : "file_change", running)}
         >
           {running ? (
             <RunningDot />
@@ -793,7 +892,7 @@ export const CommandRow = memo(function CommandRow({
           </span>
           <DiffStat additions={item.additions} deletions={item.deletions} />
           <ItemDurationMeta item={item} running={running} />
-          {failed ? <span className={FAILED_BADGE_CLASS}>failed</span> : null}
+          {failed ? <FailTag /> : null}
           <TrailingChevron expanded={expanded} />
         </button>
         {expanded ? (
@@ -815,6 +914,7 @@ export const CommandRow = memo(function CommandRow({
           onClick={toggleExpanded}
           aria-expanded={expanded}
           className={workLogTriggerClass({ failed, running, expanded, subtle })}
+          {...signalAttrs(failed ? "failed" : "search", running)}
         >
           {running ? (
             <RunningDot />
@@ -838,7 +938,7 @@ export const CommandRow = memo(function CommandRow({
             </span>
           ) : null}
           <ItemDurationMeta item={item} running={running} />
-          {failed ? <span className={FAILED_BADGE_CLASS}>failed</span> : null}
+          {failed ? <FailTag /> : null}
           <TrailingChevron expanded={expanded} />
         </button>
         {expanded ? (
@@ -859,6 +959,7 @@ export const CommandRow = memo(function CommandRow({
           onClick={toggleExpanded}
           aria-expanded={expanded}
           className={workLogTriggerClass({ failed, running, expanded, subtle })}
+          {...signalAttrs(failed ? "failed" : "web", running)}
         >
           {running ? (
             <RunningDot />
@@ -876,7 +977,7 @@ export const CommandRow = memo(function CommandRow({
             </span>
           ) : null}
           <ItemDurationMeta item={item} running={running} />
-          {failed ? <span className={FAILED_BADGE_CLASS}>failed</span> : null}
+          {failed ? <FailTag /> : null}
           <TrailingChevron expanded={expanded} />
         </button>
         {expanded ? <CommandRowExpanded kind="web_search" item={item} /> : null}
@@ -904,6 +1005,7 @@ export const CommandRow = memo(function CommandRow({
             running: hasRunning,
             expanded,
             subtle,
+            signal: false,
           })}
         >
           {hasFailed ? (
@@ -963,9 +1065,10 @@ export const CommandRow = memo(function CommandRow({
   return (
     <>
       <div
+        {...(failed ? signalAttrs("failed") : {})}
         className={`flex min-h-[26px] items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-ui ${
           failed
-            ? "text-[var(--ink-secondary)]"
+            ? "hud-signal text-[var(--ink-secondary)]"
             : running
               ? "text-[var(--ink-primary)]"
               : "text-[var(--ink-muted)]"
@@ -980,7 +1083,7 @@ export const CommandRow = memo(function CommandRow({
         )}
         <span className="min-w-0 flex-1 truncate">{compactText}</span>
         <ItemDurationMeta item={item} running={running} />
-        {failed ? <span className={FAILED_BADGE_CLASS}>{item.status}</span> : null}
+        {failed ? <HudTag tone="fail">{item.status}</HudTag> : null}
       </div>
       {questionAttachments.length > 0 ? (
         <MessageAttachments

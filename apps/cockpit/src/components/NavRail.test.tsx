@@ -444,6 +444,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
 
     const approvalCard = container.querySelector<HTMLElement>('[data-thread-card="t-approval"]')!;
     expect(approvalCard.textContent).toContain("Approval · 2");
+    // Status badges are bracketed mono tags; the brackets live in CSS so textContent stays clean.
+    expect(approvalCard.querySelector(".hud-rail-tag")?.textContent).toBe("Approval · 2");
+    expect(workingCard.querySelector(".hud-rail-tag")?.textContent).toBe("Working");
+    expect(goalCard.querySelector(".hud-rail-tag")?.textContent).toBe("Goal");
 
     const inputCard = container.querySelector<HTMLElement>('[data-thread-card="t-input"]')!;
     expect(inputCard.textContent).toContain("Input");
@@ -460,6 +464,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       '[aria-label="1 active subagents"]',
     );
     expect(amberChildBadge?.className).toContain("text-[var(--status-needs-you)]");
+    expect(amberChildBadge?.querySelector("[data-pip]")?.getAttribute("data-pip")).toBe("approval");
     act(() =>
       childBlockedCard.querySelector<HTMLButtonElement>("[data-thread-attention]")!.click(),
     );
@@ -2836,6 +2841,15 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     const activeBadge = container.querySelector('[aria-label="2 active subagents"]');
     expect(activeBadge).not.toBeNull();
     expect(activeBadge?.textContent).toContain("2");
+    // Four-slot seat strip lights one pip per live telemetry seat.
+    const seatPips = activeBadge?.querySelector<HTMLElement>("[data-seat-pips]");
+    expect(seatPips?.getAttribute("data-seat-pips")).toBe("2");
+    expect(Array.from(seatPips!.children, (pip) => pip.getAttribute("data-pip"))).toEqual([
+      "working",
+      "working",
+      "off",
+      "off",
+    ]);
 
     // NeedsYouTray expands and focuses when focusNeedsYouNonce increments.
     const projection = makeProjection("thread-1", {

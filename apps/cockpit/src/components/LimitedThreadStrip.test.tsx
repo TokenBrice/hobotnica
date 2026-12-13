@@ -57,4 +57,51 @@ describe("LimitedThreadStrip", () => {
     act(() => button("Providers & Auth").click());
     expect(openSettingsModal).toHaveBeenCalledWith("providers");
   });
+  it("routes the exhausted source to confirmed and fallback targets with one-click switches", async () => {
+    const getQuotaSwitchOffer = vi.fn().mockResolvedValue({
+      expectedRunId: "run-9",
+      sourceSelection: { instanceId: "source", model: "opus" },
+      targets: [
+        { selection: { instanceId: "alpha", model: "m1" }, quota: "confirmed" },
+        { selection: { instanceId: "beta", model: "m2" }, quota: "unknown" },
+        { selection: { instanceId: "gamma", model: "m3" }, quota: "confirmed" },
+      ],
+    });
+    const switchQuotaAndContinue = vi.fn().mockResolvedValue({ status: "accepted" });
+    useCockpitStore.setState({ getQuotaSwitchOffer, switchQuotaAndContinue });
+    await act(async () => {
+      root.render(<LimitedThreadStrip threadId="thread-9" resetAt={null} />);
+    });
+
+    const route = container.querySelector<HTMLElement>('[data-failover-route="true"]')!;
+    expect(route.querySelector('[data-state="exhausted"]')?.textContent).toBe(
+      "Exhaustedsource · opus",
+    );
+    expect(container.querySelector("select")).toBeNull();
+    const groups = Array.from(route.querySelectorAll<HTMLElement>(".hud-failover-group")).map(
+      (group) => [
+        group.dataset.quota,
+        group.querySelector(".hud-failover-key")?.textContent,
+        Array.from(group.querySelectorAll("button"), (button) => button.textContent),
+      ],
+    );
+    expect(groups).toEqual([
+      [
+        "confirmed",
+        "Confirmed",
+        ["Switch & Continue with alpha · m1", "Switch & Continue with gamma · m3"],
+      ],
+      ["unknown", "Available fallbacks", ["Switch & Continue with beta · m2Quota unknown"]],
+    ]);
+
+    await act(async () => {
+      route.querySelectorAll<HTMLButtonElement>(".hud-failover-switch")[1]!.click();
+    });
+    expect(switchQuotaAndContinue).toHaveBeenCalledWith({
+      commandId: expect.any(String),
+      threadId: "thread-9",
+      expectedRunId: "run-9",
+      target: { instanceId: "gamma", model: "m3" },
+    });
+  });
 });

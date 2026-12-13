@@ -72,14 +72,18 @@ import {
   resolveProviderIdentityMeta,
   RUNTIME_MODE_OPTIONS,
   selectPrimaryWarningQuotaWindow,
+  selectProviderQuotaWindows,
   type CockpitSlashCommandDefinition,
 } from "../state/providerOptions.ts";
 import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
 import { rosterSeatCount } from "../state/teamRosters.ts";
-import { selectActiveRun } from "../state/threadSync.ts";
+import { selectActiveRun, selectContextWindowUsage } from "../state/threadSync.ts";
+import "../styles/cyber-hud.css";
+import "../styles/hud-workspace.css";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { GitHobotnicaDraftStrip } from "./GitHobotnicaDraftUI.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
+import { HudLedMeter, resolveQuotaTone } from "./synaptic/SynapticMeters.tsx";
 
 const SUPPORTS_FIELD_SIZING_CONTENT =
   typeof globalThis.CSS !== "undefined" &&
@@ -90,6 +94,36 @@ function measureFallbackTextareaHeight(el: HTMLTextAreaElement): void {
   el.style.height = "auto";
   const nextHeight = Math.min(220, Math.max(48, el.scrollHeight));
   el.style.height = `${nextHeight}px`;
+}
+
+interface ComposerContextAlert {
+  readonly band: "warn" | "critical" | null;
+  readonly percent: number;
+  readonly thresholdPercent: number | null;
+}
+
+const NO_CONTEXT_ALERT: ComposerContextAlert = { band: null, percent: 0, thresholdPercent: null };
+
+/** Mirrors the StreamHeader context bands so the composer warns before the send that compacts. */
+function selectComposerContextAlert(
+  projection: WireOrchestrationV2ThreadProjection | null,
+  threadId: string | null,
+): ComposerContextAlert {
+  if (projection === null || threadId === null || projection.thread.id !== threadId) {
+    return NO_CONTEXT_ALERT;
+  }
+  const usage = selectContextWindowUsage(projection);
+  if (usage === null || usage.percent === null) return NO_CONTEXT_ALERT;
+  const pastCompactThreshold =
+    usage.autoCompactThreshold !== undefined && usage.usedTokens >= usage.autoCompactThreshold;
+  const band =
+    usage.percent >= 92 ? "critical" : usage.percent >= 80 || pastCompactThreshold ? "warn" : null;
+  if (band === null) return NO_CONTEXT_ALERT;
+  const thresholdPercent =
+    usage.autoCompactThreshold !== undefined && usage.maxTokens !== null && usage.maxTokens > 0
+      ? Math.min(100, (usage.autoCompactThreshold / usage.maxTokens) * 100)
+      : null;
+  return { band, percent: Math.round(usage.percent), thresholdPercent };
 }
 
 export type { ComposerSubmitPayload } from "../state/cockpitHelpers.ts";
@@ -508,9 +542,16 @@ export const Composer = memo(function Composer({
     [activeProvider, cwd, modelSelection?.model],
   );
 
-  const warningQuotaWindow = useMemo(
-    () => selectPrimaryWarningQuotaWindow(activeProvider, modelSelection?.model),
+  const quotaWindows = useMemo(
+    () => selectProviderQuotaWindows(activeProvider, modelSelection?.model),
     [activeProvider, modelSelection?.model],
+  );
+  const warningQuotaWindowId = useMemo(
+    () => selectPrimaryWarningQuotaWindow(activeProvider, modelSelection?.model)?.id ?? null,
+    [activeProvider, modelSelection?.model],
+  );
+  const contextAlert = useCockpitStore(
+    useShallow((state) => selectComposerContextAlert(state.activeThread.projection, threadId)),
   );
 
   const fleetSummary = useMemo(
@@ -1020,6 +1061,16 @@ export const Composer = memo(function Composer({
 
   const showCircularStopCta =
     hasActiveRun && !hasContent && !hasBlockingAttachments && onStopActiveRun !== undefined;
+  const showModeChip =
+    interactionMode === "plan" ||
+    onChangeInteractionMode !== undefined ||
+    ultrathinkEnabled ||
+    shouldRenderFullPermissionsPill ||
+    shouldRenderCompactPermissionsIcon;
+  const matchedSeatTotal = matchedRosters.reduce(
+    (total, roster) => total + rosterSeatCount(roster),
+    0,
+  );
 
   const actionLabel = ACTION_LABEL[activeAction];
   const steerShortcutHint = IS_MAC ? "⌘↵" : "Ctrl+↵";
@@ -1238,17 +1289,12 @@ export const Composer = memo(function Composer({
         <div
           data-composer-card="true"
           data-drag-over={isDragOver ? "true" : undefined}
+          data-ultrathink={ultrathinkEnabled ? "true" : undefined}
           onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          className={`@container/composer rounded-[var(--radius-shell)] border shadow-[var(--shadow-composer)] transition-colors ${
-            isDragOver
-              ? "border-[var(--accent-brand)] bg-[var(--status-working-surface)]/25"
-              : ultrathinkEnabled
-                ? "border-[var(--provider-claude)]/40 bg-[var(--surface-panel)] focus-within:border-[var(--provider-claude)]/65"
-                : "border-[var(--hairline-composer)] bg-[var(--surface-panel)] focus-within:border-[var(--hairline-focus)]"
-          }`}
+          className="hud-composer hud-rim-dual @container/composer rounded-[var(--radius-shell)] shadow-[var(--shadow-composer)]"
         >
           {isDragOver ? (
             <div className="flex items-center gap-1.5 border-b border-[var(--accent-brand)]/30 px-3.5 py-1.5 text-xs font-medium text-[var(--ink-primary)]">
@@ -1497,74 +1543,155 @@ export const Composer = memo(function Composer({
                 </span>
               ) : null}
 
-              {warningQuotaWindow !== null ? (
-                <span
-                  aria-label={`${warningQuotaWindow.label}: ${Math.round(warningQuotaWindow.remainingPercent)}% remaining`}
-                  className="tabular-nums shrink-0 font-mono text-2xs text-[var(--status-needs-you)]/85"
-                >
-                  {warningQuotaWindow.shortLabel} {Math.round(warningQuotaWindow.remainingPercent)}%
+              {quotaWindows.length > 0 || contextAlert.band !== null ? (
+                <span className="hud-instruments">
+                  {quotaWindows.map((window) => {
+                    const used = Math.round(window.usedPercent);
+                    const remaining = Math.round(window.remainingPercent);
+                    const tone = resolveQuotaTone(
+                      used,
+                      window.isWarning && used < 75 ? "warn" : undefined,
+                    );
+                    return (
+                      <span
+                        key={window.id}
+                        data-quota-window={window.kind}
+                        data-tone={tone}
+                        aria-label={`${window.label}: ${remaining}% remaining`}
+                        title={`${window.label}: ${remaining}% remaining${
+                          window.resetCountdown ? ` · resets in ${window.resetCountdown}` : ""
+                        }`}
+                        className="hud-quota"
+                      >
+                        <span>{window.shortLabel}</span>{" "}
+                        <HudLedMeter
+                          percent={used}
+                          segments={8}
+                          tone={tone}
+                          width={30}
+                          height={6}
+                          ariaLabel={`${window.label} used`}
+                        />
+                        {window.id === warningQuotaWindowId ? <span>{remaining}%</span> : null}
+                      </span>
+                    );
+                  })}
+                  {contextAlert.band !== null ? (
+                    <span
+                      role="status"
+                      data-context-alert={contextAlert.band}
+                      data-tone={contextAlert.band}
+                      title="Context is close to the auto-compact threshold"
+                      className="hud-context-alert"
+                    >
+                      <HudLedMeter
+                        percent={contextAlert.percent}
+                        thresholdPercent={contextAlert.thresholdPercent}
+                        segments={10}
+                        tone={contextAlert.band === "critical" ? "critical" : "warn"}
+                        width={34}
+                        height={6}
+                        ariaLabel="Context window used"
+                      />
+                      <span>{contextAlert.percent}% · compact soon</span>
+                    </span>
+                  ) : null}
                 </span>
               ) : null}
 
-              {interactionMode === "plan" ? (
-                <button
-                  type="button"
-                  disabled={!onChangeInteractionMode}
-                  onClick={() => onChangeInteractionMode?.("default")}
-                  aria-pressed={true}
-                  aria-label="Plan mode active, click to switch to Default"
-                  title="Plan mode"
-                  className="h-7 shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-working-surface)] px-2 text-xs font-medium text-[var(--status-working)] transition-colors hover:bg-[var(--status-working)]/20 disabled:cursor-default"
-                >
-                  Plan
-                </button>
-              ) : onChangeInteractionMode ? (
-                <button
-                  type="button"
-                  onClick={() => onChangeInteractionMode("plan")}
-                  aria-pressed={false}
-                  aria-label="Plan mode"
-                  title="Plan mode"
-                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <ListTodo className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
+              {shellThread?.worktreePath ? (
+                <span className="hud-chip" data-chip="wt" title={shellThread.worktreePath}>
+                  <span className="hud-chip-key" aria-hidden="true">
+                    WT
+                  </span>
+                  <span className="hud-chip-val">{shellThread.branch ?? "isolated"}</span>
+                </span>
               ) : null}
 
-              {ultrathinkEnabled ? (
-                <button
-                  type="button"
-                  aria-pressed={true}
-                  onClick={handleToggleUltrathink}
-                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--provider-claude)]/15 px-2 text-xs font-medium text-[var(--provider-claude)] transition-colors hover:bg-[var(--provider-claude)]/25"
+              {matchedRosters.length > 0 ? (
+                <span
+                  className="hud-chip"
+                  data-chip="roster"
+                  title={`${matchedSeatTotal} roster seats dispatch with this message`}
                 >
-                  <Sparkles className="h-3 w-3" aria-hidden="true" />
-                  Ultrathink
-                </button>
+                  <span className="hud-chip-key" aria-hidden="true">
+                    ROSTER
+                  </span>
+                  <span className="hud-chip-val">×{matchedSeatTotal}</span>
+                </span>
               ) : null}
 
-              {shouldRenderFullPermissionsPill || shouldRenderCompactPermissionsIcon ? (
-                <PermissionsPill
-                  runtimeMode={runtimeMode}
+              {showModeChip ? (
+                <span className="hud-chip" data-chip="mode">
+                  <span className="hud-chip-key" aria-hidden="true">
+                    MODE
+                  </span>
+                  {interactionMode === "plan" ? (
+                    <button
+                      type="button"
+                      disabled={!onChangeInteractionMode}
+                      onClick={() => onChangeInteractionMode?.("default")}
+                      aria-pressed={true}
+                      aria-label="Plan mode active, click to switch to Default"
+                      title="Plan mode"
+                      className="h-7 shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-working-surface)] px-2 text-xs font-medium text-[var(--status-working)] transition-colors hover:bg-[var(--status-working)]/20 disabled:cursor-default"
+                    >
+                      Plan
+                    </button>
+                  ) : onChangeInteractionMode ? (
+                    <button
+                      type="button"
+                      onClick={() => onChangeInteractionMode("plan")}
+                      aria-pressed={false}
+                      aria-label="Plan mode"
+                      title="Plan mode"
+                      className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      <ListTodo className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  ) : null}
+
+                  {ultrathinkEnabled ? (
+                    <button
+                      type="button"
+                      aria-pressed={true}
+                      onClick={handleToggleUltrathink}
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--provider-claude)]/15 px-2 text-xs font-medium text-[var(--provider-claude)] transition-colors hover:bg-[var(--provider-claude)]/25"
+                    >
+                      <Sparkles className="h-3 w-3" aria-hidden="true" />
+                      Ultrathink
+                    </button>
+                  ) : null}
+
+                  {shouldRenderFullPermissionsPill || shouldRenderCompactPermissionsIcon ? (
+                    <PermissionsPill
+                      runtimeMode={runtimeMode}
+                      align="right"
+                      compact={shouldRenderCompactPermissionsIcon}
+                      onChangeRuntimeMode={onChangeRuntimeMode}
+                    />
+                  ) : null}
+                </span>
+              ) : null}
+
+              <span className="hud-chip" data-chip="mdl">
+                <span className="hud-chip-key" aria-hidden="true">
+                  MDL
+                </span>
+                <ModelPicker
+                  providers={providers}
+                  modelSelection={modelSelection}
+                  interactionMode={interactionMode}
+                  cwd={cwd}
                   align="right"
-                  compact={shouldRenderCompactPermissionsIcon}
-                  onChangeRuntimeMode={onChangeRuntimeMode}
+                  placement="top"
+                  openTriggerNonce={modelPickerOpenNonce}
+                  ultrathinkEnabled={ultrathinkEnabled}
+                  onToggleUltrathink={supportsUltrathink ? handleToggleUltrathink : undefined}
+                  onChangeModelSelection={handleModelPickerSelectionChange}
+                  onChangeInteractionMode={onChangeInteractionMode}
                 />
-              ) : null}
-
-              <ModelPicker
-                providers={providers}
-                modelSelection={modelSelection}
-                interactionMode={interactionMode}
-                cwd={cwd}
-                align="right"
-                placement="top"
-                openTriggerNonce={modelPickerOpenNonce}
-                ultrathinkEnabled={ultrathinkEnabled}
-                onToggleUltrathink={supportsUltrathink ? handleToggleUltrathink : undefined}
-                onChangeModelSelection={handleModelPickerSelectionChange}
-                onChangeInteractionMode={onChangeInteractionMode}
-              />
+              </span>
 
               {hasActiveRun ? (
                 showCircularStopCta ? (
@@ -1573,9 +1700,11 @@ export const Composer = memo(function Composer({
                     disabled={stopStatus !== null}
                     onClick={onStopActiveRun}
                     aria-label={stopStatus ? "Stopping active run" : "Stop active run"}
-                    className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--status-failed-solid)] text-white shadow-[var(--shadow-cta)] transition-opacity hover:opacity-90 disabled:cursor-wait disabled:opacity-50"
+                    data-hud-cta="stop"
+                    className="hud-stop"
                   >
                     <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                    <span className="hud-stop-label">Stop</span>
                   </button>
                 ) : (
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -1586,7 +1715,8 @@ export const Composer = memo(function Composer({
                         onClick={() => void triggerSubmit(activeAction)}
                         aria-label={`${actionLabel} active run (${steerShortcutAria})`}
                         title={`${actionLabel} (${steerShortcutAria})`}
-                        className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                        data-hud-cta="steer"
+                        className="hud-cta-ghost"
                       >
                         <CornerDownRight className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{actionLabel}</span>
@@ -1601,7 +1731,8 @@ export const Composer = memo(function Composer({
                           ? `Queue message (Enter or ${steerShortcutAria})`
                           : "Queue message (Enter)"
                       }
-                      className="inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-full bg-[var(--accent-primary)] px-3 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-[var(--surface-active)] disabled:text-[var(--ink-muted)] disabled:shadow-none"
+                      data-hud-cta="queue"
+                      className="hud-cta"
                     >
                       <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Queue</span>
@@ -1614,9 +1745,11 @@ export const Composer = memo(function Composer({
                   disabled={submitDisabled}
                   onClick={() => void triggerSubmit("send")}
                   aria-label="Send message (Enter)"
-                  className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-[var(--surface-active)] disabled:text-[var(--ink-muted)] disabled:shadow-none"
+                  data-hud-cta="transmit"
+                  className="hud-cta"
                 >
-                  <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                  <ArrowUp className="hud-cta-icon h-4 w-4" aria-hidden="true" />
+                  <span className="hud-cta-label">Transmit</span>
                 </button>
               )}
             </div>

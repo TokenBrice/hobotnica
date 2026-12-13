@@ -19,7 +19,6 @@ import {
   Layers,
   Search,
   Terminal,
-  Wrench,
 } from "lucide-react";
 import {
   Suspense,
@@ -31,6 +30,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
@@ -59,6 +59,8 @@ import {
   type PersistedScrollPosition,
   type ScrollAnchor,
 } from "../state/useFollowBottom.ts";
+import "../styles/cyber-hud.css";
+import "../styles/hud-workspace.css";
 import "../styles/timeline.css";
 import { CommandRow } from "./CommandRow.tsx";
 import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
@@ -220,6 +222,57 @@ function RelativeAgeBadge({
   );
 }
 
+type HudTagTone = "cyan" | "brand" | "success" | "muted";
+
+function HudTag({ tone, children }: { readonly tone: HudTagTone; readonly children: ReactNode }) {
+  return (
+    <span data-tone={tone} className="hud-stamp hud-tag">
+      {children}
+    </span>
+  );
+}
+
+/** Ten-cell added/removed ratio; mirrors CommandRow's per-file bar for a whole tool group. */
+function GroupDiffRatio({
+  additions,
+  deletions,
+}: {
+  readonly additions: number;
+  readonly deletions: number;
+}) {
+  const total = additions + deletions;
+  if (total <= 0) return null;
+  const added =
+    deletions <= 0
+      ? 10
+      : additions <= 0
+        ? 0
+        : Math.min(9, Math.max(1, Math.round((additions / total) * 10)));
+  return (
+    <svg
+      aria-hidden="true"
+      data-diff-ratio={`${added}/10`}
+      width={39}
+      height={6}
+      viewBox="0 0 39 6"
+      shapeRendering="crispEdges"
+      className="hud-diff-ratio"
+    >
+      {Array.from({ length: 10 }, (_, index) => (
+        <rect
+          key={index}
+          x={index * 4}
+          y={0}
+          width={3}
+          height={6}
+          fill={index < added ? "var(--status-success)" : "var(--status-failed)"}
+          fillOpacity={0.85}
+        />
+      ))}
+    </svg>
+  );
+}
+
 const UserMessageRow = memo(function UserMessageRow({
   item,
   onOpenImage,
@@ -276,10 +329,13 @@ const UserMessageRow = memo(function UserMessageRow({
 
   return (
     <div data-message-role="user" data-message-item-id={item.id} className="group flex flex-col">
-      <div className="relative rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] py-2.5 pr-3.5 pl-8 text-sm leading-[22px] text-[var(--ink-primary)] shadow-[var(--edge-light)]">
+      <div className="hud-operator-frame hud-chamfer-sm relative rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] py-2.5 pr-3.5 pl-8 text-sm leading-[22px] text-[var(--ink-primary)] shadow-[var(--edge-light)]">
+        <div aria-hidden="true" className="hud-operator-head">
+          Operator
+        </div>
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute top-2.5 left-3 select-none font-mono text-sm leading-[22px] text-[var(--ink-muted)]"
+          className="hud-operator-caret pointer-events-none absolute top-2.5 left-3 select-none font-mono text-sm leading-[22px] text-[var(--ink-muted)]"
         >
           ›
         </span>
@@ -360,39 +416,24 @@ const UserMessageRow = memo(function UserMessageRow({
       <div className="mt-1 flex items-center justify-between gap-2 px-1 text-2xs text-[var(--ink-muted)]">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {isSteer ? (
-            <span className="rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
+            <HudTag tone="cyan">
               {item.providerTurnId === null ? "interrupt & restart" : "steer"}
-            </span>
+            </HudTag>
           ) : null}
-          {item.freshContext ? (
-            <span className="rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
-              fresh context
-            </span>
-          ) : null}
-          {item.scheduledTaskId ? (
-            <span className="rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
-              scheduled
-            </span>
-          ) : null}
+          {item.freshContext ? <HudTag tone="muted">fresh context</HudTag> : null}
+          {item.scheduledTaskId ? <HudTag tone="muted">scheduled</HudTag> : null}
           {senderThreadId !== null ? (
             <button
               type="button"
+              data-tone="brand"
               onClick={() => selectThread(senderThreadId)}
-              className="cursor-pointer rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="hud-stamp hud-tag"
             >
               from {senderTitle || "thread"}
             </button>
           ) : null}
-          {item.workflowScript ? (
-            <span className="rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
-              workflow
-            </span>
-          ) : null}
-          {item.modelSwitch ? (
-            <span className="rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
-              → {item.modelSwitch.to.model}
-            </span>
-          ) : null}
+          {item.workflowScript ? <HudTag tone="muted">workflow</HudTag> : null}
+          {item.modelSwitch ? <HudTag tone="brand">→ {item.modelSwitch.to.model}</HudTag> : null}
         </div>
 
         <div
@@ -450,7 +491,8 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
       data-message-role="assistant"
       data-message-item-id={item.id}
       data-assistant-narration={isNarration ? "true" : undefined}
-      className="group"
+      className="group hud-turn-assistant"
+      style={{ "--hud-turn-tint": providerColorVar } as CSSProperties}
     >
       <MarkdownContent
         markdown={item.text}
@@ -748,7 +790,13 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
           ? FileDiff
           : summary.kind === "web_search"
             ? Globe
-            : Wrench;
+            : Layers;
+  const signal =
+    summary.kind === "file_search"
+      ? "search"
+      : summary.kind === "web_search"
+        ? "web"
+        : summary.kind;
 
   return (
     <div
@@ -763,21 +811,23 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
           onToolExpansion(anchorKey, !expanded);
           setExpanded(!expanded);
         }}
-        className="group/row flex min-h-[26px] w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left text-ui text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+        data-signal={signal}
+        className="hud-signal group/row flex min-h-[26px] w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left text-ui text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
       >
         <GroupIcon className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
         <span className="min-w-0 flex-1 truncate">{summary.label}</span>
         {summary.editedFileCount > 0 ? (
-          <span className="tabular-nums inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
-            <span>
-              {summary.editedFileCount} {summary.editedFileCount === 1 ? "file" : "files"}
-            </span>
+          <span className="tabular-nums inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs">
+            <HudTag tone="success">
+              Edit · {summary.editedFileCount} {summary.editedFileCount === 1 ? "file" : "files"}
+            </HudTag>
             {summary.additions > 0 ? (
               <span className="text-[var(--status-success)]">+{summary.additions}</span>
             ) : null}
             {summary.deletions > 0 ? (
               <span className="text-[var(--status-failed)]">−{summary.deletions}</span>
             ) : null}
+            <GroupDiffRatio additions={summary.additions} deletions={summary.deletions} />
           </span>
         ) : null}
         {summary.durationMs !== null ? (
