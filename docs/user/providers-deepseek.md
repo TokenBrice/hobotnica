@@ -16,6 +16,12 @@ Hobotnica looks for the CLI in this order: the instance's **Binary path**, the `
 - Hobotnica ignores `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`, and `DSH_*` variables inherited from the server environment, so one instance's key never leaks into another. Set them in an instance's **Environment** settings instead. `DSH_HOME`, `DSH_PERMISSION_MODE`, and `DSH_TELEMETRY_*` are reserved, and DSH telemetry is always disabled.
 - Add more DeepSeek instances for separate accounts or keys. Each one keeps its own home, sessions, and credentials.
 
+## Balance and daily spend
+
+Open **Neural Grid** with `Ctrl+5` and select **DeepSeek**. If you use Caelestia’s local AI dashboard, the saved default DeepSeek instance can show the dashboard’s USD balance and estimated spend today. A different instance, a custom DeepSeek home or additional environment overrides can indicate another account, so Hobotnica leaves the balance unavailable in those cases.
+
+Check [local dashboard readings](./usage.md#local-dashboard-readings) for freshness and top-ups. The cache supplies a display estimate only. Your provider remains the source for billing.
+
 ## Shared processes
 
 DeepSeek sessions share a small pool of `dsh` processes instead of starting one process per thread. Supervised, Full access, and read-only delegated sessions use separate processes, and each session keeps its own workspace and credentials.

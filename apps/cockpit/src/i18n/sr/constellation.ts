@@ -204,7 +204,9 @@ export default {
   "reset {resets}": "ресет {resets}",
 
   // Orbital instrument
+  project: "пројекат",
   thread: "нит",
+  seat: "место",
   projects: { one: "пројекат", few: "пројекта", other: "пројеката" },
   threads: { one: "нит", few: "нити", other: "нити" },
   seats: { one: "место", few: "места", other: "места" },

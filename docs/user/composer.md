@@ -13,7 +13,7 @@ The preview limits the length and filters some sensitive text. Check the excerpt
 ## Send, queue, and steer
 
 - **`Enter`** sends when idle and **queues** a follow-up while a run is active.
-- **`Ctrl+Enter`** (`Cmd+Enter` on macOS) sends when idle. During a run it uses the action shown in the composer. **Steer** adds input to the current turn. **Interrupt & restart** stops the turn and starts another attempt with your message, which can interrupt work in progress. If only **Queue** is available, both shortcuts queue.
+- **`Ctrl+Enter`** (`Cmd+Enter` on macOS) sends when idle. During a run it uses the action shown in the composer. **Steer** adds input to the current turn. **Interrupt & restart** (shown as **Restart** in a narrow pane) stops the turn and starts another attempt with your message, which can interrupt work in progress. If only **Queue** is available, both shortcuts queue.
 - **`Shift+Enter`** inserts a newline.
 
 The action depends on the active provider and your draft. Changing providers or attaching a file can require a restart. While the turn is starting or stopping, or if the provider cannot take the draft during a turn, the composer offers **Queue**. A fresh context (`/clear`), a separate structured result, and provider slash commands also need their own turn.
@@ -34,7 +34,7 @@ Resuming a message whose workspace was already prepared skips setup and starts t
 Open the Model Picker with `Ctrl+G` or click the model name between permissions and send.
 
 - Pick across ready provider instances (**Claude**, **Codex**, **Antigravity**, and configured **ACP** agents), or press `Ctrl+1`–`Ctrl+9` to pick a numbered visible model directly.
-- Adjust reasoning effort and other options for the highlighted model. In Serbian, search for a built-in model by its Cyrillic display name or its original name.
+- Adjust reasoning effort and other options for the highlighted model. When there is room below a short list, the dial shows the selected effort within that model’s available levels. In Serbian, search for a built-in model by its Cyrillic display name or its original name.
 - Choose **Default** or **Plan** in the picker, or type `/default` or `/plan`. A Plan indicator appears beside the model when Plan mode is active.
 - Switch providers mid-thread while retaining the conversation context.
 - Check provider-reported limits in the picker or open **Neural Grid** with `Ctrl+5` for [usage and quotas](./usage.md). The context meter shows how much of the conversation fits in the current context window.

@@ -572,6 +572,19 @@ describe("OrbitalInstrument", () => {
     expect(attention()).toBeNull();
   });
 
+  it("labels a single project, thread and seat in the radar tally", async () => {
+    render({ clusters: fleet([thread("alpha", "proj-a")], [seat("s1", "alpha")]) });
+    const totals = () =>
+      container.querySelector('[data-slot="constellation-radar-tally"]')?.textContent;
+    expect(totals()).toBe("01 project01 thread01 seat");
+    try {
+      await act(async () => setLanguage("sr-Cyrl"));
+      expect(totals()).toBe("01 пројекат01 нит01 место");
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
+  });
+
   it("switches orbital labels, plural counts, and legend live while keeping project and thread titles intact", async () => {
     const clusters = fleet(
       [

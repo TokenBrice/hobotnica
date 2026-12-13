@@ -806,15 +806,19 @@ export function OrbitalInstrument({
           <div className="syn-orbit-tally" data-slot="constellation-radar-tally">
             <span>
               <b>{String(scene.totals.projects).padStart(2, "0")}</b>{" "}
-              {t("projects", { count: scene.totals.projects })}
+              {t(scene.totals.projects === 1 ? "project" : "projects", {
+                count: scene.totals.projects,
+              })}
             </span>
             <span>
               <b>{String(scene.totals.threads).padStart(2, "0")}</b>{" "}
-              {t("threads", { count: scene.totals.threads })}
+              {t(scene.totals.threads === 1 ? "thread" : "threads", {
+                count: scene.totals.threads,
+              })}
             </span>
             <span>
               <b>{String(scene.totals.seats).padStart(2, "0")}</b>{" "}
-              {t("seats", { count: scene.totals.seats })}
+              {t(scene.totals.seats === 1 ? "seat" : "seats", { count: scene.totals.seats })}
             </span>
           </div>
 
