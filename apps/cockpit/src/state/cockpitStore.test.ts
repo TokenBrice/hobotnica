@@ -285,7 +285,19 @@ describe("cockpitStore", () => {
     expect(store.getState().workspace.replacement?.threadId).toBe("d");
     expect(ws.findRequests(topic)).toHaveLength(3);
     closePane("a");
+    syncLaunchShell(ws);
+    const beforeDrop = store.getState();
+    expect(beforeDrop.shell.synchronized).toBe(true);
+    expect(beforeDrop.activeThread.synchronized).toBe(true);
+    expect(beforeDrop.rootThreadsById.c!.synchronized).toBe(true);
     ws.dropConnection();
+    expect(store.getState().shell.synchronized).toBe(false);
+    expect(store.getState().activeThread.synchronized).toBe(false);
+    expect(store.getState().rootThreadsById.c!.synchronized).toBe(false);
+    expect(store.getState().activeThread.projection).toBe(beforeDrop.activeThread.projection);
+    expect(store.getState().rootThreadsById.c!.projection).toBe(
+      beforeDrop.rootThreadsById.c!.projection,
+    );
     await vi.advanceTimersByTimeAsync(250);
     const reconnected = sockets[1]!;
     reconnected.open();
@@ -298,7 +310,20 @@ describe("cockpitStore", () => {
       ["b", 11],
       ["c", 12],
     ]);
+    const resume = (id: string) =>
+      reconnected.receiveJson({
+        _tag: "Chunk",
+        requestId: reconnected.findRequests(topic).find((req) => req.payload.threadId === id)!.id,
+        values: [{ kind: "synchronized" }],
+      });
+    resume("c");
+    expect(store.getState().rootThreadsById.c!.synchronized).toBe(true);
+    expect(store.getState().activeThread.synchronized).toBe(false);
     selectThread("c");
+    expect(store.getState().activeThread.synchronized).toBe(true);
+    expect(store.getState().rootThreadsById.b!.synchronized).toBe(false);
+    resume("b");
+    expect(store.getState().rootThreadsById.b!.synchronized).toBe(true);
     expect(store.getState().activeThread.projection?.thread.id).toBe("c");
     expect(store.getState().workspace.order).toEqual(["b", "c"]);
     store.getState().reset();

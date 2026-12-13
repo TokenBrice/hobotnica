@@ -1,5 +1,6 @@
 import { Maximize2, X } from "lucide-react";
 import { memo } from "react";
+import { rootSession } from "../../state/chatWorkspace.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { ProjectFavicon } from "../ProjectFavicon.tsx";
 import "../../styles/night-panes.css";
@@ -58,7 +59,19 @@ export function PaneHeading({
   const close = useCockpitStore((s) => s.closePane);
   const toggleFocus = useCockpitStore((s) => s.toggleFocus);
   const failed = useCockpitStore((s) => s.shell.threadsById[threadId]?.status === "failed");
-  const status = attention ? "Needs you" : failed ? "Failed" : working ? "Working" : "Idle";
+  const syncing = useCockpitStore((state) => {
+    const pane = rootSession(state, threadId);
+    return !pane.synchronized && pane.error === null;
+  });
+  const status = syncing
+    ? "Syncing"
+    : attention
+      ? "Needs you"
+      : failed
+        ? "Failed"
+        : working
+          ? "Working"
+          : "Idle";
   return (
     <div className="night-identity">
       <ProjectOrbit slot={slot} />

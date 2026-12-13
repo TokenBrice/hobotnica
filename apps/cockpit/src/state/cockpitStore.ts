@@ -501,6 +501,24 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         onDisconnect: () => {
           shellReadyForLaunch = false;
           disposeCoreStreams();
+          // Keep the loaded windows and their resume cursors. Each subscription must independently
+          // receive its new synchronization marker before it can report that it has caught up.
+          const disconnected = (thread: ActiveThreadState) =>
+            thread.synchronized ? { ...thread, synchronized: false } : thread;
+          set((state) => ({
+            shell: { ...state.shell, synchronized: false },
+            activeThread: disconnected(state.activeThread),
+            rootThreadsById: Object.fromEntries(
+              Object.entries(state.rootThreadsById).map(([id, session]) => [
+                id,
+                disconnected(session),
+              ]),
+            ),
+            inspectedChild: {
+              ...state.inspectedChild,
+              activeThread: disconnected(state.inspectedChild.activeThread),
+            },
+          }));
           shellResyncInFlight = null;
           knownProjectIdentitiesSequence = null;
           for (const pool of streamPools) pool.forgetHandles();
