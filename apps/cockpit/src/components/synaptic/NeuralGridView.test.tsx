@@ -2118,6 +2118,280 @@ describe("NeuralGridView", () => {
     ).not.toBeNull();
   });
 
+  it("distinguishes connected providers from exhausted allowances, failed refreshes, shared drivers, unknown owners and prepaid accounts", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS + 5 * 60_000);
+    try {
+      const sixProviders = [
+        makeProvider({
+          instanceId: "glm",
+          driver: "glm",
+          displayName: "GLM",
+          usageLimits: {
+            checkedAt: T0,
+            windows: [
+              { id: "5h", kind: "session", label: "5h", usedPercent: 12 },
+              { id: "7d", kind: "weekly", label: "Weekly", usedPercent: 66 },
+            ],
+          },
+        }),
+        makeClaudeProvider({
+          usageLimits: {
+            checkedAt: T0,
+            windows: [
+              {
+                id: "7d",
+                kind: "weekly",
+                label: "Weekly",
+                usedPercent: 100,
+                resetsAt: new Date(T0_MS + 165 * 60_000).toISOString(),
+              },
+            ],
+          },
+        }),
+        makeProvider({
+          instanceId: "codex",
+          driver: "codex",
+          displayName: "Codex",
+          modelRefreshError: "codex models: timed out",
+        }),
+        makeProvider({
+          instanceId: "codex-work",
+          driver: "codex",
+          displayName: "Codex Work",
+          usageLimits: { checkedAt: T0, windows: [], unavailable: { reason: "unsupported" } },
+        }),
+        makeProvider({
+          instanceId: "antigravity",
+          driver: "antigravity",
+          displayName: "Antigravity",
+          models: [
+            {
+              slug: "gemini-4-neon",
+              name: "Gemini 4 Neon",
+              isCustom: false,
+              capabilities: null,
+            },
+            {
+              slug: "claude-opus",
+              name: "Claude Opus",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+          dashboardUsageLimits: {
+            checkedAt: T0,
+            windows: [
+              {
+                id: "gemini-5h",
+                kind: "session",
+                label: "Gemini 5h",
+                usedPercent: 5,
+                windowDurationMins: 300,
+              },
+              {
+                id: "gemini-weekly",
+                kind: "weekly",
+                label: "Gemini weekly",
+                usedPercent: 15,
+                windowDurationMins: 10080,
+              },
+              {
+                id: "third-party-5h",
+                kind: "session",
+                label: "Claude/GPT 5h",
+                usedPercent: 10,
+                windowDurationMins: 300,
+              },
+              {
+                id: "third-party-weekly",
+                kind: "weekly",
+                label: "Claude/GPT weekly",
+                usedPercent: 95,
+                windowDurationMins: 10080,
+              },
+            ],
+          },
+        }),
+        makeProvider({
+          instanceId: "deepseek",
+          driver: "deepseek",
+          displayName: "DeepSeek",
+          dashboardBalance: { checkedAt: T0, balance: 34.73, currency: "USD" },
+        }),
+      ];
+
+      seedStore(
+        makeSettings({
+          teamRosters: [
+            {
+              id: "review-team",
+              name: "Review team",
+              keywords: ["review team"],
+              seats: [
+                { id: "checks", label: "Checks", count: 4, target: { providerInstanceId: "glm" } },
+                {
+                  id: "writing",
+                  label: "Writing",
+                  target: { providerInstanceId: "claudeAgent" },
+                },
+                {
+                  id: "family",
+                  label: "Third party",
+                  target: { providerInstanceId: "antigravity", model: "claude-opus" },
+                },
+                {
+                  id: "evidence",
+                  label: "Evidence",
+                  target: { providerInstanceId: "deepseek" },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      useCockpitStore.setState({
+        connectionState: "connected",
+        providers: sixProviders,
+        subagentTelemetryByKey: {
+          liveGlm: makeTelemetryEntry({
+            key: "liveGlm",
+            subagentId: "liveGlm",
+            owningThreadId: "root-a",
+            providerInstanceId: "glm",
+            providerDriver: "glm",
+          }),
+          liveDeepseek: makeTelemetryEntry({
+            key: "liveDeepseek",
+            subagentId: "liveDeepseek",
+            owningThreadId: "root-a",
+            providerInstanceId: "deepseek",
+            providerDriver: "deepseek",
+          }),
+          orphanSeat: makeTelemetryEntry({
+            key: "orphanSeat",
+            subagentId: "orphanSeat",
+            owningThreadId: "unloaded-root",
+            providerInstanceId: "codex",
+            providerDriver: "codex",
+          }),
+        },
+      });
+      seedThreads([
+        makeNavThread("root-a", "proj-1", {
+          title: "Release audit",
+          providerInstanceId: "glm",
+          activeRunId: "run-1",
+        }),
+      ]);
+      render();
+
+      // Header distinguishes 6 / 6 connected from exhausted allowance and failed refresh.
+      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("6 / 6 connected");
+      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe(
+        "1 allowance exhausted",
+      );
+      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe(
+        "1 refresh failed",
+      );
+
+      // Active GLM row renders both horizontal scales directly with tighter Weekly emphasized.
+      const glmRow = port("glm");
+      expect(glmRow.dataset.variant).toBe("row");
+      expect(glmRow.querySelector('[data-quota-row-window="5h"]')?.textContent).toContain(
+        "5 hours",
+      );
+      expect(glmRow.querySelector('[data-quota-row-window="5h"]')?.textContent).toContain(
+        "88% left",
+      );
+      expect(
+        glmRow.querySelector('[data-quota-row-window="7d"]')?.hasAttribute("data-tightest"),
+      ).toBe(true);
+      expect(glmRow.querySelector('[data-quota-row-window="7d"]')?.textContent).toContain(
+        "34% left",
+      );
+
+      // Active DeepSeek row renders USD balance with explicit No daily reading (never $0.00).
+      const deepseekRow = port("deepseek");
+      expect(deepseekRow.dataset.variant).toBe("row");
+      expect(deepseekRow.textContent).toContain("$34.73");
+      expect(deepseekRow.textContent).toContain("USD balance");
+      expect(deepseekRow.textContent).toContain("No daily reading");
+      expect(deepseekRow.textContent).not.toContain("$0.00");
+      click(deepseekRow);
+      expect(inspector().querySelector('[data-next-step="prepaid-no-daily"]')).not.toBeNull();
+
+      // Standby Claude tile keeps compact dial and marks exhausted state with next step.
+      const claudeTile = port("claudeAgent");
+      expect(claudeTile.dataset.variant).toBe("tile");
+      expect(claudeTile.hasAttribute("data-quota-exhausted")).toBe(true);
+      expect(claudeTile.querySelector(".syn-mesh-dial")?.hasAttribute("data-exhausted")).toBe(true);
+      click(claudeTile);
+      expect(inspector().querySelector('[data-next-step="exhausted"]')).not.toBeNull();
+
+      // Shared driver instances and failed refresh each surface next steps.
+      click(port("codex"));
+      expect(inspector().querySelector('[data-shared-driver="codex"]')?.textContent).toContain(
+        "2 configured instances",
+      );
+      expect(inspector().querySelector('[data-next-step="refresh-failed"]')).not.toBeNull();
+
+      click(port("codex-work"));
+      expect(inspector().querySelector('[data-next-step="quota-unsupported"]')).not.toBeNull();
+
+      // Unknown owner keeps seats inert and offers an intelligible next step.
+      click(container.querySelector('[data-grid-consumer="unloaded-root"]'));
+      expect(inspector().querySelector('[data-next-step="unknown-owner"]')).not.toBeNull();
+
+      // Switch to Roster preview: live load stays separate from planned seats and warnings carry trace attributes.
+      preview();
+      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("6 / 6 connected");
+      expect(container.querySelector("[data-grid-roster-status]")?.textContent).toBe(
+        "Cannot run as planned",
+      );
+      expect(port("glm").querySelector("[data-planned-count]")?.textContent).toBe(
+        "4 planned seats",
+      );
+      expect(port("glm").querySelector("[data-live-load]")?.textContent).toBe("2 live");
+      expect(port("claudeAgent").dataset.variant).toBe("row");
+      expect(port("claudeAgent").hasAttribute("data-quota-exhausted")).toBe(true);
+      expect(
+        port("claudeAgent")
+          .querySelector('[data-quota-row-window="7d"]')
+          ?.hasAttribute("data-exhausted"),
+      ).toBe(true);
+      expect(port("claudeAgent").textContent).toContain("Resets in 2h 40m");
+
+      // Antigravity row and slot inspector apply the Claude/GPT family for claude-opus.
+      expect(port("antigravity").dataset.modelFamily).toBe("Claude/GPT");
+      expect(port("antigravity").textContent).toContain("5% left");
+      click(container.querySelector('[data-roster-seat-card="family"]'));
+      expect(inspector().querySelector('[data-quota-family="Claude/GPT"]')).not.toBeNull();
+      expect(
+        inspector()
+          .querySelector('[data-quota-window="gemini-weekly"]')
+          ?.getAttribute("data-applicable"),
+      ).toBe("false");
+      expect(
+        inspector()
+          .querySelector('[data-quota-window="third-party-weekly"]')
+          ?.hasAttribute("data-tightest"),
+      ).toBe(true);
+
+      // PlanReadiness warnings expose traceability attributes for provider, Diagnostics and Settings.
+      const exhaustedWarning = container.querySelector<HTMLElement>(
+        '[data-plan-warnings] [data-warning="quota-exhausted"]',
+      )!;
+      expect(exhaustedWarning.dataset.warningSource).toBe("instance:claudeAgent");
+      expect(exhaustedWarning.dataset.warningSlot).toBe("writing");
+      expect(exhaustedWarning.dataset.warningProvider).toBe("claudeAgent");
+      expect(exhaustedWarning.dataset.warningDiagnostics).toBe("provider-health");
+      expect(exhaustedWarning.dataset.warningSettingsTab).toBe("providers");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the grid free of horizontal card trains and decorative motion", () => {
     const rule = (selector: string) => GRID_CSS.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
     expect(GRID_CSS).not.toMatch(/overflow-x:\s*auto/);

@@ -1,6 +1,7 @@
 import {
   formatQuotaWindowLabel,
   formatDashboardMoney,
+  formatResetDuration,
   balanceSummary,
 } from "../../state/quotaDisplay.ts";
 import { BalanceMark } from "./BalanceMark.tsx";
@@ -23,7 +24,7 @@ import "../../styles/synaptic-grid.css";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
 import { selectConstellationProjects } from "../../state/constellationSelectors.ts";
 import type { FleetTask } from "../../state/fleetIndex.ts";
-import { resolveProviderIdentityKey } from "../../state/providerOptions.ts";
+import { formatResetCountdown, resolveProviderIdentityKey } from "../../state/providerOptions.ts";
 import { PanelErrorBoundary, retryableLazy } from "../PanelErrorBoundary.tsx";
 import { ProviderIcon } from "../ProviderIcons.tsx";
 import { CONNECTION_META, GridDiagnostics } from "./NeuralGridDiagnostics.tsx";
@@ -40,6 +41,8 @@ import {
   Pill,
   QuotaDial,
   QuotaScale,
+  RowBalanceReadout,
+  RowQuotaScales,
   usePortFocusKeeper,
 } from "./NeuralGridParts.tsx";
 import {
@@ -75,11 +78,16 @@ import {
   missingSourceKey,
   planRoster,
   type PlannedSlot,
+  quotaFreshness,
+  type QuotaFreshnessKind,
+  type QuotaReadout,
   readQuota,
   type RosterPlan,
+  selectApplicableQuota,
   selectGridWorkload,
   sourceFromKey,
   sourceLoad,
+  warningTraceTarget,
 } from "./gridWorkload.ts";
 
 const LimitedThreadStrip = retryableLazy(() =>
@@ -219,10 +227,25 @@ function instanceCaption(
   return shared || named ? `${provider.instanceId} · ${provider.driver}` : null;
 }
 
-function quotaCaption(provider: WireProviderStatus | null, t: Translator): string {
-  if (provider?.dashboardBalance) return balanceSummary(provider.dashboardBalance, t);
-  if (provider?.driver === "deepseek") return t("Balance unavailable");
-  const quota = readQuota(provider);
+function balanceCaption(provider: WireProviderStatus, t: Translator): string {
+  const account = provider.dashboardBalance;
+  if (!account) return t("Balance unavailable");
+  if (account.spentToday !== undefined) return balanceSummary(account, t);
+  const amount = formatDashboardMoney(account.balance);
+  return account.topUp
+    ? t("Balance {amount} · Top-up detected", { amount })
+    : t("Balance {amount} · No daily reading", { amount });
+}
+
+function quotaCaption(
+  provider: WireProviderStatus | null,
+  t: Translator,
+  quotaOverride?: QuotaReadout | null,
+): string {
+  if (provider?.driver === "deepseek" || provider?.dashboardBalance) {
+    return provider ? balanceCaption(provider, t) : t("Balance unavailable");
+  }
+  const quota = quotaOverride ?? readQuota(provider);
   if (quota.state === "reported" || quota.state === "limited") {
     const tightest = quota.tightest!;
     const rawLabel =
@@ -235,6 +258,185 @@ function quotaCaption(provider: WireProviderStatus | null, t: Translator): strin
     });
   }
   return quota.word;
+}
+
+function secondaryWindowCaption(
+  provider: WireProviderStatus | null,
+  quota: QuotaReadout,
+  t: Translator,
+): string | null {
+  if (quota.tightest === null || quota.dialWindows.length < 2) return null;
+  const other = quota.dialWindows.find((window) => window.id !== quota.tightest!.id);
+  if (other === undefined) return null;
+  const rawLabel =
+    quota.source === "dashboard" && provider?.driver === "antigravity"
+      ? other.label
+      : other.shortLabel;
+  return t("{percent}% left · {window}", {
+    percent: Math.round(other.remainingPercent),
+    window: formatQuotaWindowLabel(rawLabel, t),
+  });
+}
+
+function resolveSourceNextStep({
+  source,
+  entry,
+  quota,
+  freshness,
+  t,
+}: {
+  readonly source: GridSource;
+  readonly entry: MeshEntry | null;
+  readonly quota: QuotaReadout | null;
+  readonly freshness: QuotaFreshnessKind;
+  readonly t: Translator;
+}): { readonly kind: string; readonly text: string } | null {
+  if (source.kind === "missing") {
+    return {
+      kind: "missing",
+      text: t("Configure instance {instance} in Provider settings or reassign affected seats.", {
+        instance: source.instanceId ?? "",
+      }),
+    };
+  }
+  if (source.kind === "unknown") {
+    return {
+      kind: "ambiguous",
+      text: t(
+        "Assign an exact provider instance ID in the roster or launch settings so seats map unambiguously.",
+      ),
+    };
+  }
+  if (source.kind === "inherited") {
+    return {
+      kind: "inherited",
+      text: t(
+        "These seats inherit the launching thread's provider unless you target a specific instance.",
+      ),
+    };
+  }
+  if (entry === null) return null;
+  if (entry.health === "unavailable") {
+    return {
+      kind: "unavailable",
+      text: t(
+        "Install, enable, or repair this provider in Provider settings and inspect Diagnostics.",
+      ),
+    };
+  }
+  if (entry.health === "auth") {
+    return {
+      kind: "auth",
+      text: t("Sign in to this provider in Provider settings before launching seats."),
+    };
+  }
+  const cash = entry.provider.driver === "deepseek";
+  const account = entry.provider.dashboardBalance;
+  if (
+    entry.refreshError !== null ||
+    quota?.state === "refresh-failed" ||
+    freshness === "probe-failed"
+  ) {
+    return {
+      kind: "refresh-failed",
+      text: t("Retry Refresh All in Diagnostics or verify credentials in Provider settings."),
+    };
+  }
+  if (cash) {
+    if (account === undefined) {
+      return {
+        kind: "balance-unavailable",
+        text: t("Check DeepSeek credentials in Provider settings or refresh Caelestia."),
+      };
+    }
+    if (account.balance <= 0) {
+      return {
+        kind: "exhausted",
+        text: t("Top up this DeepSeek account or pick another provider for planned seats."),
+      };
+    }
+    if (account.topUp) {
+      return {
+        kind: "prepaid-top-up",
+        text: t(
+          "A balance top-up reset today's baseline; daily spend resumes after the next day's samples.",
+        ),
+      };
+    }
+    if (account.spentToday === undefined) {
+      return {
+        kind: "prepaid-no-daily",
+        text: t(
+          "Keep working normally; today's estimate appears after a second balance sample today.",
+        ),
+      };
+    }
+    if (freshness === "disconnected") {
+      return {
+        kind: "stale",
+        text: t(
+          "Wait for the local server to reconnect before relying on cached allowance readings.",
+        ),
+      };
+    }
+    return null;
+  }
+  if (quota?.exhausted) {
+    return {
+      kind: "exhausted",
+      text: t(
+        "Wait for the reset, pick another provider for planned seats, or review failover in Provider settings.",
+      ),
+    };
+  }
+  if (freshness === "disconnected") {
+    return {
+      kind: "stale",
+      text: t(
+        "Wait for the local server to reconnect before relying on cached allowance readings.",
+      ),
+    };
+  }
+  if (freshness === "aged") {
+    return {
+      kind: "stale",
+      text: t(
+        "This reading is older than 6 hours. Run Refresh All in Diagnostics to verify current allowance.",
+      ),
+    };
+  }
+  if (quota?.state === "unsupported") {
+    return {
+      kind: "quota-unsupported",
+      text: t(
+        "This CLI does not report usage windows; monitor limits on the provider's own dashboard.",
+      ),
+    };
+  }
+  if (quota?.state === "unknown") {
+    return {
+      kind: "quota-unknown",
+      text: t(
+        "No allowance window is reported yet. Run Refresh All in Diagnostics or check Provider settings.",
+      ),
+    };
+  }
+  return null;
+}
+
+function NextStepNote({
+  step,
+}: {
+  readonly step: { readonly kind: string; readonly text: string } | null;
+}) {
+  const t = useT("grid");
+  if (step === null) return null;
+  return (
+    <div className="syn-grid-next-step" data-next-step={step.kind}>
+      <span className="syn-grid-k">{t("Next step")}</span>
+      <p>{step.text}</p>
+    </div>
+  );
 }
 
 function Heading({ label, count }: { readonly label: string; readonly count?: string }) {
@@ -475,26 +677,53 @@ function SeatChips({
   );
 }
 
-function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
+function QuotaReadoutBlock({
+  source,
+  now,
+  applicableModels = [],
+}: {
+  readonly source: GridSource;
+  readonly now: number;
+  readonly applicableModels?: ReadonlyArray<string>;
+}) {
   const t = useT("grid");
   const connectionState = useCockpitStore((state) => state.connectionState);
-  const quota = readQuota(source.provider);
+  const quota = selectApplicableQuota(source.provider, applicableModels);
   const account = source.provider?.dashboardBalance;
   const cash = source.provider?.driver === "deepseek";
   const checkedAt = cash ? (account?.checkedAt ?? null) : quota.checkedAt;
   const dashboard = cash || quota.source === "dashboard";
-  const now = useQuotaClock(
-    checkedAt,
-    quota.windows.some((w) => w.resetsAt !== null),
-  );
   const age = formatAge(checkedAt, now);
+  const probeFailed = Boolean(account?.lastProbeFailed || quota.lastProbeFailed);
+  const freshness = quotaFreshness(checkedAt, connectionState, probeFailed, now);
   const stale = connectionState !== "connected";
+  const applicableIds = new Set(quota.dialWindows.map((window) => window.id));
+  const multipleFamilies = !cash && quota.windows.length > quota.dialWindows.length;
+  const unmatchedModel =
+    !cash &&
+    applicableModels.length > 0 &&
+    quota.dialWindows.length === 0 &&
+    quota.windows.length > 0;
   return (
     <div
       className="syn-grid-quota"
       data-quota-state={cash ? "account" : quota.state}
       data-quota-source={dashboard ? "dashboard" : "provider"}
+      data-quota-stale={freshness !== "fresh" && freshness !== "unknown" ? freshness : undefined}
     >
+      {!cash && quota.family !== null ? (
+        <div className="syn-grid-family-line" data-quota-family={quota.family}>
+          <span>{t("Model family · {family}", { family: quota.family })}</span>
+          {applicableModels.length > 0 ? (
+            <span className="syn-grid-minor">{applicableModels.join(", ")}</span>
+          ) : null}
+        </div>
+      ) : null}
+      {unmatchedModel ? (
+        <p className="syn-grid-fine" data-quota-unmatched-model="">
+          {t("No allowance window matches model {model}.", { model: applicableModels[0]! })}
+        </p>
+      ) : null}
       {account ? (
         <dl className="syn-balance" data-account-balance="">
           <div>
@@ -506,7 +735,9 @@ function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
             <dd>
               {account.spentToday !== undefined
                 ? formatDashboardMoney(account.spentToday)
-                : t("Unavailable")}
+                : account.topUp
+                  ? t("Top-up")
+                  : t("No daily reading")}
             </dd>
           </div>
           <div className="syn-balance-note">
@@ -527,16 +758,34 @@ function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
           {quota.state === "unauthenticated"
             ? t("Not authenticated. Sign in before adding seats.")
             : quota.state === "refresh-failed"
-              ? t("Quota refresh failed. No window to show.")
+              ? quota.unavailableMessage
+                ? t("Quota refresh failed: {reason}", { reason: quota.unavailableMessage })
+                : t("Quota refresh failed. No window to show.")
               : quota.state === "unsupported"
                 ? t("This CLI does not report quota windows.")
                 : t("Quota unreported. Check the provider before adding seats.")}
         </p>
       ) : (
-        quota.windows.map((window) => <QuotaScale key={window.id} window={window} now={now} />)
+        quota.windows.map((window) => {
+          const applicable = !multipleFamilies || applicableIds.has(window.id);
+          return (
+            <QuotaScale
+              key={window.id}
+              window={window}
+              now={now}
+              tightest={applicable && quota.tightest?.id === window.id}
+              applicable={applicable}
+              showTightestBadge={quota.dialWindows.length > 1}
+            />
+          );
+        })
       )}
       {checkedAt !== null ? (
-        <span className="syn-grid-fine" data-quota-freshness={stale ? "stale" : "live"}>
+        <span
+          className="syn-grid-fine"
+          data-quota-freshness={stale ? "stale" : "live"}
+          data-probe-failed={probeFailed ? "" : undefined}
+        >
           {stale
             ? t("Last known value · connection {state}", {
                 state: t(CONNECTION_META[connectionState].label).toLowerCase(),
@@ -546,9 +795,7 @@ function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
                 source: dashboard ? "Caelestia" : t("provider report"),
               })}
           {stale && dashboard ? " · Caelestia" : ""}
-          {account?.lastProbeFailed || quota.lastProbeFailed
-            ? ` · ${t("latest refresh failed")}`
-            : ""}
+          {probeFailed ? ` · ${t("latest refresh failed")}` : ""}
         </span>
       ) : null}
     </div>
@@ -582,27 +829,54 @@ function FailoverPolicy({ instanceId }: { readonly instanceId: string | null }) 
 function SourceInspector({
   source,
   entry,
+  providers,
   workload,
+  now,
+  applicableModels,
   onOpenBeside,
   onSelectConsumer,
   onOpenTab,
 }: {
   readonly source: GridSource;
   readonly entry: MeshEntry | null;
+  readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly workload: GridWorkload;
+  readonly now: number;
+  readonly applicableModels: ReadonlyArray<string>;
   readonly onOpenBeside: ((threadId: string) => void) | undefined;
   readonly onSelectConsumer: (threadId: string) => void;
   readonly onOpenTab: OpenSettingsTab;
 }) {
   const t = useT("grid");
+  const connectionState = useCockpitStore((state) => state.connectionState);
   const load = sourceLoad(workload, source.key);
   const affected = workload.consumers.filter((consumer) =>
     workload.edges.some(
       (edge) => edge.consumerId === consumer.threadId && edge.sourceKey === source.key,
     ),
   );
+  const quota = entry !== null ? selectApplicableQuota(entry.provider, applicableModels) : null;
+  const cash = entry?.provider.driver === "deepseek";
+  const checkedAt = cash
+    ? (entry?.provider.dashboardBalance?.checkedAt ?? null)
+    : (quota?.checkedAt ?? null);
+  const probeFailed = Boolean(
+    entry?.provider.dashboardBalance?.lastProbeFailed || quota?.lastProbeFailed,
+  );
+  const freshness =
+    entry !== null ? quotaFreshness(checkedAt, connectionState, probeFailed, now) : "unknown";
+  const sameDriverCount =
+    entry !== null
+      ? providers.filter((provider) => provider.driver === entry.provider.driver).length
+      : 0;
+  const nextStep = resolveSourceNextStep({ source, entry, quota, freshness, t });
   return (
-    <section data-grid-inspector="source" data-inspector-key={source.key}>
+    <section
+      data-grid-inspector="source"
+      data-inspector-key={source.key}
+      data-provider-instance={source.instanceId ?? undefined}
+      data-provider-driver={entry?.provider.driver ?? undefined}
+    >
       <div className="syn-grid-k" style={{ color: source.colorVar }}>
         {source.provider?.driver === "deepseek"
           ? t("API account")
@@ -620,13 +894,33 @@ function SourceInspector({
         <>
           <div className="flex flex-wrap gap-1.5">
             <Pill tone={HEALTH_PILL[entry.health].tone}>{t(HEALTH_PILL[entry.health].label)}</Pill>
+            {quota?.exhausted || (cash && (entry.provider.dashboardBalance?.balance ?? 1) <= 0) ? (
+              <Pill tone="warn">{t("Allowance exhausted")}</Pill>
+            ) : null}
+            {freshness === "disconnected" || freshness === "aged" ? (
+              <Pill tone="warn">{t("Stale reading")}</Pill>
+            ) : null}
+            {entry.refreshError !== null || quota?.state === "refresh-failed" || probeFailed ? (
+              <Pill tone="fail">{t("Refresh failed")}</Pill>
+            ) : null}
             {load.limitedRoots > 0 ? (
               <Pill tone="warn">
                 {countLabel(t, load.limitedRoots, "{count} limited root", "{count} limited roots")}
               </Pill>
             ) : null}
           </div>
-          <QuotaReadoutBlock source={source} />
+          {sameDriverCount > 1 ? (
+            <p className="syn-grid-fine" data-shared-driver={entry.provider.driver}>
+              {t(
+                "Driver {driver} has {count} configured instances; target by instance ID to avoid ambiguity.",
+                {
+                  driver: entry.provider.driver,
+                  count: sameDriverCount,
+                },
+              )}
+            </p>
+          ) : null}
+          <QuotaReadoutBlock source={source} now={now} applicableModels={applicableModels} />
           <FailoverPolicy instanceId={source.instanceId} />
           {entry.refreshError !== null ? (
             <p className="syn-mesh-refresh-error" data-model-refresh-error="">
@@ -650,6 +944,7 @@ function SourceInspector({
               )}
         </p>
       )}
+      <NextStepNote step={nextStep} />
       <div className="syn-grid-k">{t("Affected threads")}</div>
       {affected.length === 0 ? (
         <p className="syn-grid-fine">{t("No live work on this provider.")}</p>
@@ -683,8 +978,13 @@ function SourceInspector({
           })}
         </ul>
       )}
-      {source.kind === "instance" ? (
-        <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("providers")}>
+      {source.kind === "instance" || source.kind === "missing" ? (
+        <button
+          type="button"
+          className="syn-grid-btn"
+          data-open-provider-settings={source.instanceId ?? undefined}
+          onClick={() => onOpenTab("providers")}
+        >
           <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
           {t("Provider settings")}
         </button>
@@ -697,12 +997,16 @@ function ConsumerInspector({
   consumer,
   workload,
   sources,
+  scoped,
+  onShowAllProjects,
   onOpenBeside,
   onSelectSource,
 }: {
   readonly consumer: GridConsumer;
   readonly workload: GridWorkload;
   readonly sources: ReadonlyArray<GridSource>;
+  readonly scoped: boolean;
+  readonly onShowAllProjects: () => void;
   readonly onOpenBeside: ((threadId: string) => void) | undefined;
   readonly onSelectSource: (key: string) => void;
 }) {
@@ -752,11 +1056,26 @@ function ConsumerInspector({
         </p>
       ) : null}
       {thread === null ? (
-        <p className="syn-grid-fine" data-unresolved-owner="">
-          {t(
-            "Reported by a thread whose root is not loaded. It is not attached to a guessed root.",
-          )}
-        </p>
+        <>
+          <p className="syn-grid-fine" data-unresolved-owner="">
+            {t(
+              "Reported by a thread whose root is not loaded. It is not attached to a guessed root.",
+            )}
+          </p>
+          <NextStepNote
+            step={{
+              kind: "unknown-owner",
+              text: t(
+                "Switch project scope to All projects or open the thread list to load the owning root.",
+              ),
+            }}
+          />
+          {scoped ? (
+            <button type="button" className="syn-grid-btn" onClick={onShowAllProjects}>
+              {t("Show all projects")}
+            </button>
+          ) : null}
+        </>
       ) : null}
       {consumer.limited && thread !== null ? (
         <div className="syn-grid-recovery" data-grid-recovery={consumer.threadId}>
@@ -887,14 +1206,37 @@ function SlotInspector({
   slot,
   plan,
   source,
+  entry,
+  workload,
+  now,
+  onOpenTab,
 }: {
   readonly slot: PlannedSlot;
   readonly plan: RosterPlan;
   readonly source: GridSource;
+  readonly entry: MeshEntry | null;
+  readonly workload: GridWorkload;
+  readonly now: number;
+  readonly onOpenTab: OpenSettingsTab;
 }) {
   const t = useT("grid");
+  const connectionState = useCockpitStore((state) => state.connectionState);
   const warnings = plan.warnings.filter((warning) => warning.slotId === slot.slotId);
   const last = slot.firstPosition + slot.count - 1;
+  const load = sourceLoad(workload, source.key);
+  const slotModel = slot.seat.target?.model;
+  const applicableModels = slotModel ? [slotModel] : [];
+  const quota = entry !== null ? selectApplicableQuota(entry.provider, applicableModels) : null;
+  const cash = entry?.provider.driver === "deepseek";
+  const checkedAt = cash
+    ? (entry?.provider.dashboardBalance?.checkedAt ?? null)
+    : (quota?.checkedAt ?? null);
+  const probeFailed = Boolean(
+    entry?.provider.dashboardBalance?.lastProbeFailed || quota?.lastProbeFailed,
+  );
+  const freshness =
+    entry !== null ? quotaFreshness(checkedAt, connectionState, probeFailed, now) : "unknown";
+  const nextStep = resolveSourceNextStep({ source, entry, quota, freshness, t });
   return (
     <section data-grid-inspector="slot" data-inspector-key={slot.slotId}>
       <div className="syn-grid-k">{t("Role · {access}", { access: slot.access })}</div>
@@ -944,14 +1286,55 @@ function SlotInspector({
                 })}
         </dd>
       </dl>
+      {entry !== null ? (
+        <>
+          <div className="syn-grid-k">{t("Applicable allowance")}</div>
+          <QuotaReadoutBlock source={source} now={now} applicableModels={applicableModels} />
+          <p className="syn-grid-fine" data-current-load="">
+            {t("Current load · {roots} · {seats}", {
+              roots: countLabel(t, load.roots, "{count} root", "{count} roots"),
+              seats: countLabel(
+                t,
+                load.activeSeats + load.pausedSeats,
+                "{count} seat",
+                "{count} seats",
+              ),
+            })}
+          </p>
+        </>
+      ) : null}
       {warnings.length > 0 ? (
         <ul className="syn-grid-warnings">
-          {warnings.map((warning) => (
-            <li key={warning.message} data-level={warning.level}>
-              {warning.message}
-            </li>
-          ))}
+          {warnings.map((warning) => {
+            const trace = warningTraceTarget(warning);
+            return (
+              <li
+                key={`${warning.kind}:${warning.message}`}
+                data-level={warning.level}
+                data-warning={warning.kind}
+                data-warning-source={warning.sourceKey}
+                data-warning-slot={warning.slotId}
+                data-warning-provider={trace.providerId ?? undefined}
+                data-warning-diagnostics={trace.diagnosticsSection ?? undefined}
+                data-warning-settings-tab={trace.settingsTab}
+              >
+                {warning.message}
+              </li>
+            );
+          })}
         </ul>
+      ) : null}
+      <NextStepNote step={nextStep} />
+      {source.kind === "instance" || source.kind === "missing" ? (
+        <button
+          type="button"
+          className="syn-grid-btn"
+          data-open-provider-settings={source.instanceId ?? undefined}
+          onClick={() => onOpenTab("providers")}
+        >
+          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+          {t("Provider settings")}
+        </button>
       ) : null}
     </section>
   );
@@ -960,19 +1343,48 @@ function SlotInspector({
 function PlanSourceInspector({
   source,
   entry,
+  providers,
   plan,
   workload,
+  now,
+  applicableModels,
+  onOpenTab,
 }: {
   readonly source: GridSource;
   readonly entry: MeshEntry | null;
+  readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly plan: RosterPlan;
   readonly workload: GridWorkload;
+  readonly now: number;
+  readonly applicableModels: ReadonlyArray<string>;
+  readonly onOpenTab: OpenSettingsTab;
 }) {
   const t = useT("grid");
+  const connectionState = useCockpitStore((state) => state.connectionState);
   const slots = plan.slots.filter((slot) => slot.source.key === source.key);
   const load = sourceLoad(workload, source.key);
+  const quota = entry !== null ? selectApplicableQuota(entry.provider, applicableModels) : null;
+  const cash = entry?.provider.driver === "deepseek";
+  const checkedAt = cash
+    ? (entry?.provider.dashboardBalance?.checkedAt ?? null)
+    : (quota?.checkedAt ?? null);
+  const probeFailed = Boolean(
+    entry?.provider.dashboardBalance?.lastProbeFailed || quota?.lastProbeFailed,
+  );
+  const freshness =
+    entry !== null ? quotaFreshness(checkedAt, connectionState, probeFailed, now) : "unknown";
+  const sameDriverCount =
+    entry !== null
+      ? providers.filter((provider) => provider.driver === entry.provider.driver).length
+      : 0;
+  const nextStep = resolveSourceNextStep({ source, entry, quota, freshness, t });
   return (
-    <section data-grid-inspector="plan-source" data-inspector-key={source.key}>
+    <section
+      data-grid-inspector="plan-source"
+      data-inspector-key={source.key}
+      data-provider-instance={source.instanceId ?? undefined}
+      data-provider-driver={entry?.provider.driver ?? undefined}
+    >
       <div className="syn-grid-k" style={{ color: source.colorVar }}>
         {entry?.provider.driver === "deepseek"
           ? t("API account")
@@ -980,8 +1392,43 @@ function PlanSourceInspector({
             ? t("Quota remaining")
             : t("Target")}
       </div>
-      <h2 className="syn-grid-plate-title">{source.label}</h2>
-      {entry !== null ? <QuotaReadoutBlock source={source} /> : null}
+      <h2 className="syn-grid-plate-title">
+        {source.label}
+        {source.instanceId !== null && source.instanceId !== source.label ? (
+          <span className="syn-grid-minor">{source.instanceId}</span>
+        ) : null}
+      </h2>
+      {entry !== null ? (
+        <>
+          <div className="flex flex-wrap gap-1.5">
+            <Pill tone={HEALTH_PILL[entry.health].tone}>{t(HEALTH_PILL[entry.health].label)}</Pill>
+            {quota?.exhausted || (cash && (entry.provider.dashboardBalance?.balance ?? 1) <= 0) ? (
+              <Pill tone="warn">{t("Allowance exhausted")}</Pill>
+            ) : null}
+            {entry.refreshError !== null || quota?.state === "refresh-failed" || probeFailed ? (
+              <Pill tone="fail">{t("Refresh failed")}</Pill>
+            ) : null}
+          </div>
+          {sameDriverCount > 1 ? (
+            <p className="syn-grid-fine" data-shared-driver={entry.provider.driver}>
+              {t(
+                "Driver {driver} has {count} configured instances; target by instance ID to avoid ambiguity.",
+                {
+                  driver: entry.provider.driver,
+                  count: sameDriverCount,
+                },
+              )}
+            </p>
+          ) : null}
+          <QuotaReadoutBlock source={source} now={now} applicableModels={applicableModels} />
+          {entry.refreshError !== null ? (
+            <p className="syn-mesh-refresh-error" data-model-refresh-error="">
+              {t("Model refresh failed: {reason}", { reason: entry.refreshError })}
+            </p>
+          ) : null}
+        </>
+      ) : null}
+      <NextStepNote step={nextStep} />
       <p className="syn-grid-fine" data-current-load="">
         {t("Current load · {roots} · {seats}", {
           roots: countLabel(t, load.roots, "{count} root", "{count} roots"),
@@ -1002,7 +1449,9 @@ function PlanSourceInspector({
             <li key={slot.slotId}>
               <span className="syn-grid-work-title">
                 <span className="truncate">{slot.label}</span>
-                <span className="syn-grid-minor">{slot.access}</span>
+                <span className="syn-grid-minor">
+                  {slot.access} · {slot.modelLabel}
+                </span>
               </span>
               <span className="syn-grid-count">
                 {countLabel(t, slot.count, "{count} seat", "{count} seats")}
@@ -1011,6 +1460,17 @@ function PlanSourceInspector({
           ))}
         </ul>
       )}
+      {source.kind === "instance" || source.kind === "missing" ? (
+        <button
+          type="button"
+          className="syn-grid-btn"
+          data-open-provider-settings={source.instanceId ?? undefined}
+          onClick={() => onOpenTab("providers")}
+        >
+          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+          {t("Provider settings")}
+        </button>
+      ) : null}
     </section>
   );
 }
@@ -1240,13 +1700,16 @@ export function NeuralGridView({
     routes = (plan?.slots ?? []).flatMap((slot, to) => {
       const from = rowIndex.get(slot.source.key);
       if (from === undefined || slot.count === 0) return [];
+      const exhausted = plan!.warnings.some(
+        (warning) => warning.slotId === slot.slotId && warning.kind === "quota-exhausted",
+      );
       return [
         {
           id: `${slot.source.key}>${slot.slotId}`,
           from,
           to,
           count: slot.count,
-          colorVar: rowSources[from]!.colorVar,
+          colorVar: exhausted ? "var(--status-needs-you)" : rowSources[from]!.colorVar,
           hot:
             planned !== null &&
             ((planned.kind === "source" && planned.key === slot.source.key) ||
@@ -1282,15 +1745,84 @@ export function NeuralGridView({
   const linkedRows = mode === "live" ? linkedAfter(rowSources) : new Set<string>();
   const linkedStandby = mode === "live" ? linkedAfter(standbySources) : new Set<string>();
 
+  const modelsForSource = (sourceKey: string, instanceId: string | null): ReadonlyArray<string> => {
+    if (mode === "preview" && plan !== null) {
+      const models: string[] = [];
+      for (const slot of plan.slots) {
+        const model = slot.seat.target?.model;
+        if (slot.source.key === sourceKey && model !== undefined && !models.includes(model)) {
+          models.push(model);
+        }
+      }
+      return models;
+    }
+    if (
+      instanceId !== null &&
+      settings?.defaultModelSelection?.instanceId === instanceId &&
+      settings.defaultModelSelection.model
+    ) {
+      return [settings.defaultModelSelection.model];
+    }
+    return [];
+  };
+
+  // One shared clock for the inspected provider and active rows keeps timers bounded to at most one.
+  const inspectedProvider: WireProviderStatus | null = (() => {
+    if (mode === "live" && live?.kind === "source") {
+      return sourceByKey.get(live.key)?.provider ?? null;
+    }
+    if (mode === "preview" && plan !== null && planned !== null) {
+      if (planned.kind === "source") return sourceByKey.get(planned.key)?.provider ?? null;
+      if (planned.kind === "slot") {
+        const slot = plan.slots[slotIndex.get(planned.id)!];
+        return slot === undefined ? null : (sourceByKey.get(slot.source.key)?.provider ?? null);
+      }
+    }
+    return null;
+  })();
+  const clockProviders: ReadonlyArray<WireProviderStatus> = [
+    ...(inspectedProvider !== null ? [inspectedProvider] : []),
+    ...rowSources
+      .map((source) => source.provider)
+      .filter(
+        (provider): provider is WireProviderStatus =>
+          provider !== null && provider !== inspectedProvider,
+      ),
+  ];
+  let clockCheckedAt: string | null = null;
+  let clockCountdown = false;
+  for (const provider of clockProviders) {
+    const cash = provider.driver === "deepseek";
+    const quota = readQuota(provider);
+    const checked = cash ? (provider.dashboardBalance?.checkedAt ?? null) : quota.checkedAt;
+    if (clockCheckedAt === null && checked !== null) clockCheckedAt = checked;
+    if (!cash && quota.windows.some((window) => window.resetsAt !== null)) clockCountdown = true;
+  }
+  const now = useQuotaClock(clockCheckedAt, clockCountdown);
+
   const renderSource = (source: GridSource, index: number, variant: "row" | "tile") => {
     const entry = entryByKey.get(source.key) ?? null;
     const pressed = selection?.kind === "source" && selection.key === source.key;
     const lit = variant === "row" && !pressed && litSources.has(index);
     const load = sourceLoad(workload, source.key);
+    const liveTotal = load.roots + load.activeSeats + load.pausedSeats;
     const plannedCount = plan?.bySource.get(source.key) ?? 0;
     const before = savedPlan?.bySource.get(source.key) ?? 0;
     const linked = (variant === "row" ? linkedRows : linkedStandby).has(source.key);
     const caption = entry !== null ? instanceCaption(entry.provider, providers) : null;
+    const applicableModels = modelsForSource(source.key, source.instanceId);
+    const quota = entry !== null ? selectApplicableQuota(entry.provider, applicableModels) : null;
+    const cash = entry?.provider.driver === "deepseek";
+    const account = entry?.provider.dashboardBalance;
+    const checkedAt = cash ? (account?.checkedAt ?? null) : (quota?.checkedAt ?? null);
+    const probeFailed = Boolean(account?.lastProbeFailed || quota?.lastProbeFailed);
+    const freshness =
+      entry !== null ? quotaFreshness(checkedAt, connectionState, probeFailed, now) : "unknown";
+    const exhausted = cash
+      ? account !== undefined && account.balance <= 0
+      : Boolean(quota?.exhausted);
+    const stale =
+      freshness === "disconnected" || freshness === "probe-failed" || freshness === "aged";
     const loadText =
       [
         load.roots > 0 ? countLabel(t, load.roots, "{count} root", "{count} roots") : null,
@@ -1303,38 +1835,190 @@ export function NeuralGridView({
       ]
         .filter((part) => part !== null)
         .join(" · ") || t("Idle");
+    const secondaryCaption =
+      entry !== null && !cash && quota !== null
+        ? secondaryWindowCaption(entry.provider, quota, t)
+        : null;
+    const exhaustedReset =
+      exhausted && quota?.tightest?.resetsAt
+        ? formatResetCountdown(quota.tightest.resetsAt, now)
+        : null;
+    const ariaStatus =
+      entry !== null
+        ? [
+            entry.health === "ok" ? null : t(HEALTH_PILL[entry.health].label),
+            quotaCaption(entry.provider, t, quota),
+            secondaryCaption,
+          ]
+            .filter((part) => part !== null)
+            .join(", ")
+        : source.kind === "missing"
+          ? t("not configured")
+          : t("attribution unknown");
+    const statusText =
+      entry !== null
+        ? entry.health === "ok"
+          ? quotaCaption(entry.provider, t, quota)
+          : `${t(HEALTH_PILL[entry.health].label)} · ${quotaCaption(entry.provider, t, quota)}`
+        : source.kind === "missing"
+          ? t("Not configured")
+          : source.kind === "inherited"
+            ? t("Thread default")
+            : t("Attribution unknown");
+    const rowData = {
+      "data-provider-card": source.instanceId ?? source.key,
+      "data-source-kind": source.kind,
+      "data-health": entry?.health,
+      "data-quota-exhausted": exhausted ? "" : undefined,
+      "data-quota-stale": stale ? freshness : undefined,
+      "data-model-family": quota?.family ?? undefined,
+    };
+
+    if (variant === "row") {
+      return (
+        <Port
+          key={source.key}
+          portKey={source.key}
+          variant="row"
+          colorVar={exhausted ? "var(--status-needs-you)" : source.colorVar}
+          pressed={pressed}
+          lit={lit}
+          dim={tracing && !pressed && !lit}
+          socket={sourceSockets[index] ?? null}
+          label={t("{source}, {status}, {load}", {
+            source: source.label,
+            status: ariaStatus,
+            load:
+              mode === "live"
+                ? loadText
+                : `${countLabel(t, plannedCount, "{count} planned seat", "{count} planned seats")}, ${t("{count} live", { count: liveTotal })}`,
+          })}
+          onSelect={() => select({ kind: "source", key: source.key })}
+          data={rowData}
+        >
+          <span className="syn-grid-row-body">
+            <span className="syn-grid-row-head">
+              <span className="syn-grid-row-ident">
+                <ProviderName source={source} />
+                {caption !== null ? <span className="syn-grid-row-id">{caption}</span> : null}
+                {quota?.family ? <span className="syn-grid-family-tag">{quota.family}</span> : null}
+                {linked ? (
+                  <span className="syn-grid-conduit" data-failover-conduit="" title={conduitTitle}>
+                    ↓ {t("on 429")}
+                  </span>
+                ) : null}
+                {entry?.refreshError ? (
+                  <span
+                    className="syn-grid-flag"
+                    data-tone="fail"
+                    title={t("Model refresh failed: {reason}", { reason: entry.refreshError })}
+                  >
+                    {t("refresh failed")}
+                  </span>
+                ) : stale && (cash || (quota !== null && quota.dialWindows.length !== 1)) ? (
+                  <span
+                    className="syn-grid-flag"
+                    data-tone={freshness === "probe-failed" ? "fail" : "warn"}
+                  >
+                    {freshness === "probe-failed" ? t("refresh failed") : t("stale")}
+                  </span>
+                ) : null}
+              </span>
+              <span className="syn-grid-row-counts">
+                {mode === "live" ? (
+                  <span
+                    className="syn-grid-minor syn-grid-load"
+                    data-live-count={load.activeSeats + load.pausedSeats}
+                  >
+                    {loadText}
+                  </span>
+                ) : (
+                  <>
+                    <span
+                      className="syn-grid-minor syn-grid-load"
+                      data-planned-count={plannedCount}
+                    >
+                      {plannedCount > 0
+                        ? countLabel(
+                            t,
+                            plannedCount,
+                            "{count} planned seat",
+                            "{count} planned seats",
+                          )
+                        : t("Not in plan")}
+                      {draftRoster !== null && savedPlan !== null && before !== plannedCount
+                        ? ` · ${t("was {count}", { count: before })}`
+                        : ""}
+                    </span>
+                    <span className="syn-grid-live-pill" data-live-load={liveTotal}>
+                      {t("{count} live", { count: liveTotal })}
+                    </span>
+                  </>
+                )}
+              </span>
+            </span>
+            {entry !== null && cash ? (
+              <RowBalanceReadout account={account} freshness={freshness} />
+            ) : entry !== null &&
+              entry.health === "ok" &&
+              quota !== null &&
+              quota.dialWindows.length > 0 ? (
+              <RowQuotaScales
+                windows={quota.dialWindows}
+                tightestId={quota.tightest?.id ?? null}
+                hasFamilyBadge={quota.family !== null}
+                now={now}
+                checkedAt={checkedAt}
+                freshness={freshness}
+              />
+            ) : (
+              <span
+                className="syn-grid-row-status"
+                data-quota-caption=""
+                data-quota-state={
+                  entry === null ? source.kind : entry.health !== "ok" ? entry.health : quota!.state
+                }
+              >
+                {entry !== null && entry.health !== "ok" ? (
+                  <span className="syn-grid-flag" data-tone={HEALTH_PILL[entry.health].tone}>
+                    {t(HEALTH_PILL[entry.health].label)}
+                  </span>
+                ) : entry !== null && quota?.state === "refresh-failed" ? (
+                  <span className="syn-grid-flag" data-tone="fail">
+                    {t("Refresh failed")}
+                  </span>
+                ) : null}
+                <span className="truncate">{statusText}</span>
+              </span>
+            )}
+          </span>
+        </Port>
+      );
+    }
+
     return (
       <Port
         key={source.key}
         portKey={source.key}
-        variant={variant}
-        colorVar={source.colorVar}
+        variant="tile"
+        colorVar={exhausted ? "var(--status-needs-you)" : source.colorVar}
         pressed={pressed}
         lit={lit}
         dim={tracing && !pressed && !lit}
-        socket={variant === "row" ? (sourceSockets[index] ?? null) : null}
+        socket={null}
         label={t("{source}, {status}, {load}", {
           source: source.label,
-          status:
-            entry !== null
-              ? quotaCaption(entry.provider, t)
-              : source.kind === "missing"
-                ? t("not configured")
-                : t("attribution unknown"),
+          status: ariaStatus,
           load:
             mode === "live"
               ? loadText
               : countLabel(t, plannedCount, "{count} planned seat", "{count} planned seats"),
         })}
         onSelect={() => select({ kind: "source", key: source.key })}
-        data={{
-          "data-provider-card": source.instanceId ?? source.key,
-          "data-source-kind": source.kind,
-          "data-health": entry?.health,
-        }}
+        data={rowData}
       >
-        {entry?.provider.driver === "deepseek" ? (
-          <BalanceMark available={!!entry.provider.dashboardBalance} />
+        {cash ? (
+          <BalanceMark available={!!account} />
         ) : entry !== null ? (
           <QuotaDial entry={entry} />
         ) : (
@@ -1346,50 +2030,70 @@ export function NeuralGridView({
           <span
             className="syn-grid-minor"
             data-quota-caption=""
-            data-balance-caption={entry?.provider.dashboardBalance ? "" : undefined}
+            data-balance-caption={account ? "" : undefined}
           >
-            {entry !== null
-              ? entry.health === "ok"
-                ? quotaCaption(entry.provider, t)
-                : `${t(HEALTH_PILL[entry.health].label)} · ${quotaCaption(entry.provider, t)}`
-              : source.kind === "missing"
-                ? t("Not configured")
-                : source.kind === "inherited"
-                  ? t("Thread default")
-                  : t("Attribution unknown")}
+            {statusText}
           </span>
-          {mode === "live" ? (
-            <span
-              className="syn-grid-minor syn-grid-load"
-              data-live-count={load.activeSeats + load.pausedSeats}
-            >
-              {loadText}
+          {secondaryCaption !== null ? (
+            <span className="syn-grid-minor syn-grid-secondary-quota" data-quota-secondary="">
+              {secondaryCaption}
             </span>
-          ) : (
-            <span className="syn-grid-minor syn-grid-load" data-planned-count={plannedCount}>
-              {plannedCount > 0
-                ? countLabel(t, plannedCount, "{count} planned seat", "{count} planned seats")
-                : t("Not in plan")}
-              {draftRoster !== null && savedPlan !== null && before !== plannedCount
-                ? ` · ${t("was {count}", { count: before })}`
-                : ""}
+          ) : null}
+          {exhaustedReset !== null ? (
+            <span className="syn-grid-minor syn-grid-reset-warn">
+              {exhaustedReset === "now"
+                ? t("Resets now")
+                : t("Resets in {time}", { time: formatResetDuration(exhaustedReset, t) })}
             </span>
-          )}
+          ) : null}
+          <span className="syn-grid-tile-foot">
+            {mode === "live" ? (
+              <span
+                className="syn-grid-minor syn-grid-load"
+                data-live-count={load.activeSeats + load.pausedSeats}
+              >
+                {loadText}
+              </span>
+            ) : (
+              <>
+                <span className="syn-grid-minor syn-grid-load" data-planned-count={plannedCount}>
+                  {plannedCount > 0
+                    ? countLabel(t, plannedCount, "{count} planned seat", "{count} planned seats")
+                    : t("Not in plan")}
+                  {draftRoster !== null && savedPlan !== null && before !== plannedCount
+                    ? ` · ${t("was {count}", { count: before })}`
+                    : ""}
+                </span>
+                {liveTotal > 0 ? (
+                  <span className="syn-grid-live-pill" data-live-load={liveTotal}>
+                    {t("{count} live", { count: liveTotal })}
+                  </span>
+                ) : null}
+              </>
+            )}
+            {linked ? (
+              <span className="syn-grid-conduit" data-failover-conduit="" title={conduitTitle}>
+                → {t("on 429")}
+              </span>
+            ) : null}
+            {entry?.refreshError ? (
+              <span
+                className="syn-grid-flag"
+                data-tone="fail"
+                title={t("Model refresh failed: {reason}", { reason: entry.refreshError })}
+              >
+                {t("refresh failed")}
+              </span>
+            ) : stale ? (
+              <span
+                className="syn-grid-flag"
+                data-tone={freshness === "probe-failed" ? "fail" : "warn"}
+              >
+                {freshness === "probe-failed" ? t("refresh failed") : t("stale")}
+              </span>
+            ) : null}
+          </span>
         </span>
-        {linked ? (
-          <span className="syn-grid-conduit" data-failover-conduit="" title={conduitTitle}>
-            {variant === "row" ? "↓" : "→"} {t("on 429")}
-          </span>
-        ) : null}
-        {entry?.refreshError ? (
-          <span
-            className="syn-grid-flag"
-            data-tone="fail"
-            title={t("Model refresh failed: {reason}", { reason: entry.refreshError })}
-          >
-            {t("refresh failed")}
-          </span>
-        ) : null}
       </Port>
     );
   };
@@ -1473,19 +2177,23 @@ export function NeuralGridView({
           const warns = plan!.warnings.filter(
             (warning) => warning.slotId === slot.slotId && warning.level === "check",
           );
+          const exhaustedSlot = warns.some((warning) => warning.kind === "quota-exhausted");
           return (
             <Port
               key={slot.slotId}
               portKey={`slot:${slot.slotId}`}
               variant="row"
-              colorVar={source.colorVar}
+              colorVar={exhaustedSlot ? "var(--status-needs-you)" : source.colorVar}
               pressed={pressed}
               lit={lit}
               dim={tracing && !pressed && !lit}
               socket={destSockets[index] ?? null}
               label={`${slot.label}, ${slot.access}, ${countLabel(t, slot.count, "{count} seat", "{count} seats")}`}
               onSelect={() => select({ kind: "slot", id: slot.slotId })}
-              data={{ "data-roster-seat-card": slot.slotId }}
+              data={{
+                "data-roster-seat-card": slot.slotId,
+                "data-quota-exhausted": exhaustedSlot ? "" : undefined,
+              }}
             >
               <span className="syn-grid-port-text">
                 <strong className="syn-grid-port-name">
@@ -1525,7 +2233,10 @@ export function NeuralGridView({
         <SourceInspector
           source={source}
           entry={entryByKey.get(source.key) ?? null}
+          providers={providers}
           workload={workload}
+          now={now}
+          applicableModels={modelsForSource(source.key, source.instanceId)}
           onOpenBeside={onOpenBeside}
           onSelectConsumer={selectConsumer}
           onOpenTab={openTab}
@@ -1538,6 +2249,8 @@ export function NeuralGridView({
           consumer={consumer}
           workload={workload}
           sources={sources}
+          scoped={scopedProject !== null}
+          onShowAllProjects={() => changeScope(null)}
           onOpenBeside={onOpenBeside}
           onSelectSource={selectSourceKey}
         />
@@ -1549,11 +2262,17 @@ export function NeuralGridView({
   } else if (mode === "preview" && plan !== null && planned !== null) {
     if (planned.kind === "slot") {
       const slot = plan.slots[slotIndex.get(planned.id)!]!;
+      const slotSource =
+        sourceByKey.get(slot.source.key) ?? sourceFromKey(slot.source.key, providers);
       inspector = (
         <SlotInspector
           slot={slot}
           plan={plan}
-          source={sourceByKey.get(slot.source.key) ?? sourceFromKey(slot.source.key, providers)}
+          source={slotSource}
+          entry={entryByKey.get(slotSource.key) ?? null}
+          workload={workload}
+          now={now}
+          onOpenTab={openTab}
         />
       );
     } else if (planned.kind === "source") {
@@ -1562,8 +2281,12 @@ export function NeuralGridView({
         <PlanSourceInspector
           source={source}
           entry={entryByKey.get(source.key) ?? null}
+          providers={providers}
           plan={plan}
           workload={workload}
+          now={now}
+          applicableModels={modelsForSource(source.key, source.instanceId)}
+          onOpenTab={openTab}
         />
       );
     }
@@ -1572,6 +2295,31 @@ export function NeuralGridView({
   const shownWarnings = dedupeWarnings(plan?.warnings ?? []);
   const checks = shownWarnings.filter((warning) => warning.level === "check");
   const notes = shownWarnings.filter((warning) => warning.level === "note");
+  const connectedCount = entries.filter((entry) => entry.health === "ok").length;
+  const exhaustedCount = entries.filter((entry) => {
+    if (entry.provider.driver === "deepseek") {
+      return (
+        entry.provider.dashboardBalance !== undefined &&
+        entry.provider.dashboardBalance.balance <= 0
+      );
+    }
+    const models = modelsForSource(
+      instanceSourceKey(entry.provider.instanceId),
+      entry.provider.instanceId,
+    );
+    return selectApplicableQuota(entry.provider, models).exhausted;
+  }).length;
+  const refreshFailedCount = entries.filter((entry) => {
+    if (entry.refreshError !== null) return true;
+    if (entry.provider.driver === "deepseek") {
+      return entry.provider.dashboardBalance?.lastProbeFailed === true;
+    }
+    const quota = selectApplicableQuota(
+      entry.provider,
+      modelsForSource(instanceSourceKey(entry.provider.instanceId), entry.provider.instanceId),
+    );
+    return quota.state === "refresh-failed" || quota.lastProbeFailed;
+  }).length;
   const pad = (value: number) => String(value).padStart(2, "0");
   const configuredInUse = entries.filter((entry) =>
     engagedLive.has(instanceSourceKey(entry.provider.instanceId)),
@@ -1796,6 +2544,63 @@ export function NeuralGridView({
                     </span>
                   ) : null}
                 </h1>
+                {entries.length > 0 ? (
+                  <div className="syn-grid-posture" data-grid-posture="">
+                    <span
+                      className="syn-grid-posture-item tabular-nums"
+                      data-grid-connected={`${connectedCount}/${entries.length}`}
+                      data-tone={
+                        connectedCount === entries.length
+                          ? "ok"
+                          : connectedCount === 0
+                            ? "fail"
+                            : "warn"
+                      }
+                    >
+                      {t("{connected} / {total} connected", {
+                        connected: connectedCount,
+                        total: entries.length,
+                      })}
+                    </span>
+                    {exhaustedCount > 0 ? (
+                      <span
+                        className="syn-grid-posture-item"
+                        data-grid-exhausted={exhaustedCount}
+                        data-tone="warn"
+                      >
+                        {countLabel(
+                          t,
+                          exhaustedCount,
+                          "{count} allowance exhausted",
+                          "{count} allowances exhausted",
+                        )}
+                      </span>
+                    ) : null}
+                    {refreshFailedCount > 0 ? (
+                      <span
+                        className="syn-grid-posture-item"
+                        data-grid-refresh-failed={refreshFailedCount}
+                        data-tone="fail"
+                      >
+                        {countLabel(
+                          t,
+                          refreshFailedCount,
+                          "{count} refresh failed",
+                          "{count} refreshes failed",
+                        )}
+                      </span>
+                    ) : null}
+                    {mode === "preview" && plan !== null && plan.totalSeats > 0 ? (
+                      <span
+                        className="syn-grid-posture-item"
+                        data-grid-roster-status={checks.length > 0 ? "blocked" : "ready"}
+                        data-tone={checks.length > 0 ? "warn" : "ok"}
+                      >
+                        {checks.length > 0 ? t("Cannot run as planned") : t("Can run this roster")}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
                 {mode === "live" &&
                 scopedProject !== null &&
                 workload.totals.pendingElsewhere > 0 ? (
@@ -1972,11 +2777,23 @@ function PlanReadiness({
       </h3>
       {checks.length + notes.length > 0 ? (
         <ul className="syn-grid-warnings" data-plan-warnings="">
-          {[...checks, ...notes].map((warning) => (
-            <li key={warning.message} data-level={warning.level} data-warning={warning.kind}>
-              {warning.message}
-            </li>
-          ))}
+          {[...checks, ...notes].map((warning) => {
+            const trace = warningTraceTarget(warning);
+            return (
+              <li
+                key={`${warning.kind}:${warning.slotId}:${warning.message}`}
+                data-level={warning.level}
+                data-warning={warning.kind}
+                data-warning-source={warning.sourceKey}
+                data-warning-slot={warning.slotId}
+                data-warning-provider={trace.providerId ?? undefined}
+                data-warning-diagnostics={trace.diagnosticsSection ?? undefined}
+                data-warning-settings-tab={trace.settingsTab}
+              >
+                {warning.message}
+              </li>
+            );
+          })}
         </ul>
       ) : null}
       {changes.length > 0 ? (

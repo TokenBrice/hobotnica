@@ -426,6 +426,55 @@ export interface QuotaReadout {
   readonly checkedAt: string | null;
   /** The provider's last probe failed while older windows are still shown. */
   readonly lastProbeFailed: boolean;
+  /** Applicable model family when windows are scoped to a family (e.g. Gemini or Claude/GPT). */
+  readonly family: string | null;
+  readonly exhausted: boolean;
+  readonly unavailableMessage: string | null;
+}
+
+export type QuotaFreshnessKind = "fresh" | "disconnected" | "probe-failed" | "aged" | "unknown";
+
+const STALE_READING_AGE_MS = 6 * 3_600_000;
+
+export function quotaFreshness(
+  checkedAt: string | null,
+  connectionState: string,
+  lastProbeFailed: boolean,
+  nowMs: number,
+): QuotaFreshnessKind {
+  if (checkedAt === null) return lastProbeFailed ? "probe-failed" : "unknown";
+  if (connectionState !== "connected") return "disconnected";
+  if (lastProbeFailed) return "probe-failed";
+  const fromMs = parseIsoMs(checkedAt);
+  if (fromMs !== null && nowMs - fromMs >= STALE_READING_AGE_MS) return "aged";
+  return "fresh";
+}
+
+function resolveQuotaFamily(
+  provider: WireProviderStatus | null,
+  dialWindows: ReadonlyArray<QuotaMicroBarWindow>,
+  model?: string,
+): string | null {
+  if (provider === null) return null;
+  if (provider.driver === "antigravity") {
+    if (dialWindows.some((window) => window.id.startsWith("gemini-"))) return "Gemini";
+    if (dialWindows.some((window) => window.id.startsWith("third-party-"))) return "Claude/GPT";
+    return null;
+  }
+  const scoped = dialWindows.find((window) => window.label.startsWith("Weekly · "));
+  if (scoped !== undefined) {
+    const scope = scoped.label.slice("Weekly · ".length).trim();
+    if (scope.length > 0) return scope;
+  }
+  if (
+    model !== undefined &&
+    provider.usageLimits?.windows.some(
+      (window) => window.modelIds !== undefined || window.providerIds !== undefined,
+    )
+  ) {
+    return provider.models.find((entry) => entry.slug === model)?.name ?? model;
+  }
+  return null;
 }
 
 const QUOTA_WORD: Readonly<Record<QuotaReadoutState, string>> = {
@@ -462,6 +511,7 @@ export function readQuota(provider: WireProviderStatus | null, model?: string): 
           : limits?.unavailable?.reason === "unsupported"
             ? "unsupported"
             : "unknown";
+  const exhausted = tightest !== null && tightest.remainingPercent <= 0;
   return {
     state,
     word: getT("grid")(QUOTA_WORD[state]),
@@ -471,7 +521,41 @@ export function readQuota(provider: WireProviderStatus | null, model?: string): 
     tightest,
     checkedAt: limits?.checkedAt ?? null,
     lastProbeFailed: limits?.lastProbeFailed === true && windows.length > 0,
+    family: resolveQuotaFamily(provider, dialWindows, model),
+    exhausted,
+    unavailableMessage: limits?.unavailable?.message ?? null,
   };
+}
+
+/**
+ * Evaluates applicable quota across one or more planned models on a provider, preferring the
+ * tightest applicable family without mixing separate families onto one scale pair.
+ */
+export function selectApplicableQuota(
+  provider: WireProviderStatus | null,
+  models: ReadonlyArray<string>,
+): QuotaReadout {
+  if (models.length === 0) return readQuota(provider);
+  let chosen = readQuota(provider, models[0]);
+  for (let index = 1; index < models.length; index += 1) {
+    const candidate = readQuota(provider, models[index]);
+    if (candidate.exhausted && !chosen.exhausted) {
+      chosen = candidate;
+    } else if (
+      candidate.tightest !== null &&
+      (chosen.tightest === null ||
+        candidate.tightest.remainingPercent < chosen.tightest.remainingPercent)
+    ) {
+      chosen = candidate;
+    } else if (
+      chosen.tightest === null &&
+      candidate.state === "refresh-failed" &&
+      chosen.state !== "refresh-failed"
+    ) {
+      chosen = candidate;
+    }
+  }
+  return chosen;
 }
 
 export function formatAge(fromIso: string | null, nowMs: number): string | null {
@@ -493,11 +577,45 @@ export type PlanWarningKind =
   | "unavailable"
   | "unauthenticated"
   | "model-unknown"
+  | "quota-exhausted"
   | "low-quota"
+  | "refresh-failed"
+  | "balance-unavailable"
   | "quota-unknown"
   | "shared-checkout"
   | "inherited"
   | "ambiguous";
+
+interface WarningTraceTarget {
+  readonly providerId: string | null;
+  readonly diagnosticsSection: "provider-health" | null;
+  readonly settingsTab: "providers" | "teams";
+}
+
+export function warningTraceTarget(warning: PlanWarning): WarningTraceTarget {
+  const providerId = warning.sourceKey.startsWith("instance:")
+    ? warning.sourceKey.slice("instance:".length)
+    : warning.sourceKey.startsWith("missing:")
+      ? warning.sourceKey.slice("missing:".length)
+      : null;
+  const diagnosticsSection =
+    warning.kind === "unavailable" ||
+    warning.kind === "unauthenticated" ||
+    warning.kind === "disabled" ||
+    warning.kind === "refresh-failed" ||
+    warning.kind === "quota-exhausted" ||
+    warning.kind === "low-quota" ||
+    warning.kind === "model-unknown"
+      ? "provider-health"
+      : null;
+  const settingsTab =
+    warning.kind === "shared-checkout" ||
+    warning.kind === "inherited" ||
+    warning.kind === "ambiguous"
+      ? "teams"
+      : "providers";
+  return { providerId, diagnosticsSection, settingsTab };
+}
 
 export interface PlanWarning {
   readonly kind: PlanWarningKind;
@@ -673,18 +791,54 @@ export function planRoster(
       } else if (provider.auth.status === "unauthenticated") {
         warn("unauthenticated", t("{provider} is not authenticated", { provider: name }));
       } else {
-        const quota = readQuota(provider, model);
-        if (quota.tightest !== null && quota.tightest.isWarning) {
-          warn(
-            "low-quota",
-            t("{provider} has {percent}% left in its {window} window", {
-              provider: name,
-              percent: Math.round(quota.tightest.remainingPercent),
-              window: formatQuotaWindowLabel(quota.tightest.label, t),
-            }),
-          );
-        } else if (quota.tightest === null && provider.driver !== "deepseek") {
-          warn("quota-unknown", t("{provider} has no reported quota", { provider: name }), "note");
+        if (provider.modelRefreshError) {
+          warn("refresh-failed", t("{provider} model refresh failed", { provider: name }));
+        }
+        if (provider.driver === "deepseek") {
+          const account = provider.dashboardBalance;
+          if (account === undefined) {
+            warn(
+              "balance-unavailable",
+              t("{provider} balance is unavailable", { provider: name }),
+              "note",
+            );
+          } else if (account.balance <= 0) {
+            warn("quota-exhausted", t("{provider} USD balance is exhausted", { provider: name }));
+          } else if (account.lastProbeFailed) {
+            warn(
+              "refresh-failed",
+              t("{provider} balance refresh failed", { provider: name }),
+              "note",
+            );
+          }
+        } else {
+          const quota = readQuota(provider, model);
+          if (quota.exhausted && quota.tightest !== null) {
+            warn(
+              "quota-exhausted",
+              t("{provider} {window} allowance is exhausted", {
+                provider: name,
+                window: formatQuotaWindowLabel(quota.tightest.label, t),
+              }),
+            );
+          } else if (quota.tightest !== null && quota.tightest.isWarning) {
+            warn(
+              "low-quota",
+              t("{provider} has {percent}% left in its {window} window", {
+                provider: name,
+                percent: Math.round(quota.tightest.remainingPercent),
+                window: formatQuotaWindowLabel(quota.tightest.label, t),
+              }),
+            );
+          } else if (quota.state === "refresh-failed") {
+            warn("refresh-failed", t("{provider} quota refresh failed", { provider: name }));
+          } else if (quota.tightest === null) {
+            warn(
+              "quota-unknown",
+              t("{provider} has no reported quota", { provider: name }),
+              "note",
+            );
+          }
         }
       }
     }

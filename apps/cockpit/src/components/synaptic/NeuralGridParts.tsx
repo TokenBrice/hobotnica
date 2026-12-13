@@ -1,5 +1,13 @@
-import { formatQuotaWindowLabel, formatResetDuration } from "../../state/quotaDisplay.ts";
-import type { WireProviderStatus, WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
+import {
+  formatDashboardMoney,
+  formatQuotaWindowLabel,
+  formatResetDuration,
+} from "../../state/quotaDisplay.ts";
+import type {
+  WireProviderStatus,
+  WireServerProviderDashboardBalance,
+  WireServerSettings,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import {
   type CSSProperties,
   type FocusEvent as ReactFocusEvent,
@@ -15,7 +23,9 @@ import type { QuotaMicroBarWindow } from "../../state/providerOptions.ts";
 import { formatResetCountdown } from "../../state/providerOptions.ts";
 import { DualTrackQuotaDial, type HudMeterTone } from "./SynapticMeters.tsx";
 import {
+  formatAge,
   placeRoutes,
+  type QuotaFreshnessKind,
   ROUTE_ROW_UNITS,
   ROUTE_VIEW_WIDTH,
   settingsFailoverRank,
@@ -178,8 +188,15 @@ export function QuotaDial({ entry }: { readonly entry: MeshEntry }) {
     secondary !== null ? formatQuotaWindowLabel(secondary.shortLabel, t) : null;
   const dialStatus =
     primaryShort !== null ? t("{window} left", { window: primaryShort }) : t(state);
+  const exhausted = quota !== null && quota.remainingPercent <= 0;
   return (
-    <span className="syn-mesh-dial" data-quota-ring={state} data-tone={ringTone} title={label}>
+    <span
+      className="syn-mesh-dial"
+      data-quota-ring={state}
+      data-tone={ringTone}
+      data-exhausted={exhausted ? "" : undefined}
+      title={label}
+    >
       <DualTrackQuotaDial
         primaryWindow={{
           percent: primary?.remainingPercent ?? null,
@@ -422,22 +439,229 @@ export function openThread(threadId: string) {
   useCockpitStore.getState().selectThread(threadId);
 }
 
+const GENERIC_SESSION_LABELS = new Set([
+  "5h",
+  "5h session",
+  "Session",
+  "Gemini 5h",
+  "Claude/GPT 5h",
+]);
+const GENERIC_WEEKLY_LABELS = new Set(["7d", "Weekly", "Gemini weekly", "Claude/GPT weekly"]);
+
+function rowWindowLabel(
+  window: QuotaMicroBarWindow,
+  hasFamilyBadge: boolean,
+  t: ReturnType<typeof useT>,
+): string {
+  if (
+    window.kind === "session" &&
+    (window.label === "5h" ||
+      window.label === "5h session" ||
+      window.label === "Session" ||
+      (hasFamilyBadge && GENERIC_SESSION_LABELS.has(window.label)))
+  ) {
+    return t("5 hours");
+  }
+  if (
+    window.kind === "weekly" &&
+    (window.label === "7d" ||
+      window.label === "Weekly" ||
+      (hasFamilyBadge && GENERIC_WEEKLY_LABELS.has(window.label)))
+  ) {
+    return t("Weekly");
+  }
+  return formatQuotaWindowLabel(window.label, t);
+}
+
+/**
+ * Compact horizontal allowance scales for active working rows, labeling each window directly and
+ * emphasizing the tighter applicable allowance without losing row height alignment.
+ */
+export function RowQuotaScales({
+  windows,
+  tightestId,
+  hasFamilyBadge,
+  now,
+  checkedAt,
+  freshness,
+}: {
+  readonly windows: ReadonlyArray<QuotaMicroBarWindow>;
+  readonly tightestId: string | null;
+  readonly hasFamilyBadge: boolean;
+  readonly now: number;
+  readonly checkedAt: string | null;
+  readonly freshness: QuotaFreshnessKind;
+}) {
+  const t = useT("grid");
+  const { primary, secondary } = splitQuotaTracks(windows);
+  const shown = [primary, secondary].filter(
+    (entry): entry is QuotaMicroBarWindow => entry !== null,
+  );
+  const single = shown.length === 1 ? shown[0]! : null;
+  const singleReset =
+    single !== null ? formatResetCountdown(single.resetsAt ?? undefined, now) : null;
+  const age = formatAge(checkedAt, now);
+  return (
+    <span className="syn-grid-row-scales" data-quota-row-scales="">
+      {shown.map((window) => {
+        const remaining = Math.round(window.remainingPercent);
+        const exhausted = remaining <= 0;
+        const isTightest = tightestId !== null && window.id === tightestId;
+        const tone =
+          exhausted || window.remainingPercent < 10 ? "fail" : window.isWarning ? "warn" : "ok";
+        const reset =
+          exhausted && shown.length > 1
+            ? formatResetCountdown(window.resetsAt ?? undefined, now)
+            : null;
+        return (
+          <span
+            key={window.id}
+            className="syn-grid-row-scale"
+            data-quota-row-window={window.id}
+            data-tightest={isTightest ? "" : undefined}
+            data-exhausted={exhausted ? "" : undefined}
+            data-tone={tone}
+          >
+            <span className="syn-grid-row-scale-label truncate">
+              {rowWindowLabel(window, hasFamilyBadge, t)}
+            </span>
+            <span
+              className="syn-grid-row-meter"
+              data-exhausted={exhausted ? "" : undefined}
+              style={{ "--grid-meter": `${remaining}%` } as CSSProperties}
+              aria-hidden="true"
+            />
+            <span className="syn-grid-row-scale-val tabular-nums">
+              {t("{percent}% left", { percent: remaining })}
+              {reset !== null ? ` · ${formatResetDuration(reset, t)}` : ""}
+            </span>
+          </span>
+        );
+      })}
+      {single !== null ? (
+        <span className="syn-grid-row-meta" data-quota-row-meta="">
+          <span data-exhausted={single.remainingPercent <= 0 ? "" : undefined}>
+            {singleReset === null
+              ? t("No reset reported")
+              : singleReset === "now"
+                ? t("Resets now")
+                : t("Resets in {time}", { time: formatResetDuration(singleReset, t) })}
+          </span>
+          {freshness === "disconnected" ? (
+            <span className="syn-grid-row-stale" data-quota-stale="disconnected">
+              {t("stale")}
+            </span>
+          ) : freshness === "probe-failed" ? (
+            <span className="syn-grid-row-stale" data-quota-stale="probe-failed">
+              {t("refresh failed")}
+            </span>
+          ) : freshness === "aged" && age !== null ? (
+            <span className="syn-grid-row-stale" data-quota-stale="aged">
+              {t("stale · {age}", { age })}
+            </span>
+          ) : age !== null ? (
+            <span className="syn-grid-row-age">{age}</span>
+          ) : null}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** Prepaid USD balance strip for active DeepSeek rows, keeping zero spend and missing daily readings distinct. */
+export function RowBalanceReadout({
+  account,
+  freshness,
+}: {
+  readonly account: WireServerProviderDashboardBalance | undefined;
+  readonly freshness: QuotaFreshnessKind;
+}) {
+  const t = useT("grid");
+  if (account === undefined) {
+    return (
+      <span className="syn-grid-row-status" data-quota-caption="" data-quota-state="unavailable">
+        {t("Balance unavailable")}
+      </span>
+    );
+  }
+  const exhausted = account.balance <= 0;
+  return (
+    <span
+      className="syn-grid-row-balance"
+      data-balance-caption=""
+      data-exhausted={exhausted ? "" : undefined}
+      data-quota-stale={freshness !== "fresh" ? freshness : undefined}
+    >
+      <span className="syn-grid-row-balance-col">
+        <span className="syn-grid-row-balance-main tabular-nums">
+          {formatDashboardMoney(account.balance)}
+        </span>
+        <span className="syn-grid-row-balance-sub">{t("USD balance")}</span>
+      </span>
+      <span className="syn-grid-row-balance-col syn-grid-row-balance-right">
+        <span className="syn-grid-row-balance-spend tabular-nums">
+          {account.spentToday !== undefined
+            ? formatDashboardMoney(account.spentToday)
+            : account.topUp
+              ? t("Top-up")
+              : "--"}
+        </span>
+        <span className="syn-grid-row-balance-sub">
+          {account.spentToday !== undefined
+            ? t("Today, estimated")
+            : account.topUp
+              ? t("Top-up detected")
+              : t("No daily reading")}
+        </span>
+      </span>
+    </span>
+  );
+}
+
 export function QuotaScale({
   window,
   now,
+  tightest = false,
+  applicable = true,
+  showTightestBadge = false,
 }: {
   readonly window: QuotaMicroBarWindow;
   readonly now: number;
+  readonly tightest?: boolean;
+  readonly applicable?: boolean;
+  readonly showTightestBadge?: boolean;
 }) {
   const t = useT("grid");
   const reset = formatResetCountdown(window.resetsAt ?? undefined, now);
   const remaining = Math.round(window.remainingPercent);
-  const tone = window.remainingPercent < 10 ? "fail" : window.isWarning ? "warn" : "ok";
+  const exhausted = remaining <= 0;
+  const tone =
+    exhausted || window.remainingPercent < 10 ? "fail" : window.isWarning ? "warn" : "ok";
   const windowLabel = formatQuotaWindowLabel(window.label, t);
   const shortLabel = formatQuotaWindowLabel(window.shortLabel, t);
   return (
-    <div className="syn-grid-scale" data-quota-window={window.id} data-tone={tone}>
-      <span>{windowLabel}</span>
+    <div
+      className="syn-grid-scale"
+      data-quota-window={window.id}
+      data-tone={tone}
+      data-tightest={tightest ? "" : undefined}
+      data-exhausted={exhausted ? "" : undefined}
+      data-applicable={applicable ? undefined : "false"}
+    >
+      <span className="syn-grid-scale-label">
+        {windowLabel}
+        {exhausted ? (
+          <span className="syn-grid-flag" data-tone="fail">
+            {t("exhausted")}
+          </span>
+        ) : !applicable ? (
+          <span className="syn-grid-flag">{t("other family")}</span>
+        ) : tightest && showTightestBadge ? (
+          <span className="syn-grid-flag" data-tone="cyan">
+            {t("tighter")}
+          </span>
+        ) : null}
+      </span>
       <span
         className="syn-grid-meter"
         role="meter"

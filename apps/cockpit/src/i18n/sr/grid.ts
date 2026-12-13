@@ -1,5 +1,17 @@
 import type { Messages } from "../index.ts";
 
+const ALLOWANCE_EXHAUSTED_COUNT = {
+  one: "{count} квота исцрпљена",
+  few: "{count} квоте исцрпљене",
+  other: "{count} квота исцрпљено",
+};
+
+const REFRESH_FAILED_COUNT = {
+  one: "{count} освежавање неуспешно",
+  few: "{count} освежавања неуспешна",
+  other: "{count} освежавања неуспешно",
+};
+
 const SEAT_COUNT = {
   one: "{count} место",
   few: "{count} места",
@@ -79,6 +91,79 @@ const UNREPORTED_LIVE_SEAT = {
 };
 
 export default {
+  // Capacity posture, active-row scales, prepaid states, and next steps
+  "{connected} / {total} connected": "{connected} / {total} повезано",
+  "{count} allowance exhausted": ALLOWANCE_EXHAUSTED_COUNT,
+  "{count} allowances exhausted": ALLOWANCE_EXHAUSTED_COUNT,
+  "{count} refresh failed": REFRESH_FAILED_COUNT,
+  "{count} refreshes failed": REFRESH_FAILED_COUNT,
+  "Cannot run as planned": "Није спремно по плану",
+  "Can run this roster": "Може да покрене састав",
+  "5 hours": "5 сати",
+  "Resets now": "Ресетује се сада",
+  "Resets in {time}": "Ресетује се за {time}",
+  stale: "застарело",
+  "stale · {age}": "застарело · {age}",
+  "USD balance": "USD стање",
+  "Today, estimated": "Данас, процена",
+  "Top-up": "Допуна",
+  "Top-up detected": "Уочена допуна",
+  "No daily reading": "Нема дневног очитавања",
+  exhausted: "исцрпљено",
+  "other family": "друга породица",
+  tighter: "строжа",
+  "Balance {amount} · Top-up detected": "Стање {amount} · Уочена допуна",
+  "Balance {amount} · No daily reading": "Стање {amount} · Нема дневног очитавања",
+  "{count} live": "{count} уживо",
+  "Model family · {family}": "Породица модела · {family}",
+  "No allowance window matches model {model}.": "Ниједан прозор квоте не одговара моделу {model}.",
+  "Quota refresh failed: {reason}": "Освежавање квоте није успело: {reason}",
+  "Allowance exhausted": "Квота исцрпљена",
+  "Stale reading": "Застарело очитавање",
+  "Driver {driver} has {count} configured instances; target by instance ID to avoid ambiguity.":
+    "Драјвер {driver} има {count} подешених инстанци; изаберите ID инстанце да избегнете нејасноћу.",
+  "Next step": "Следећи корак",
+  "Applicable allowance": "Примењива квота",
+  "Show all projects": "Прикажи све пројекте",
+  "{provider} {window} allowance is exhausted": "Квота за {provider} ({window}) је исцрпљена",
+  "{provider} quota refresh failed": "Освежавање квоте за {provider} није успело",
+  "{provider} model refresh failed": "Освежавање модела за {provider} није успело",
+  "{provider} balance is unavailable": "Стање за {provider} није доступно",
+  "{provider} USD balance is exhausted": "USD стање за {provider} је исцрпљено",
+  "{provider} balance refresh failed": "Освежавање стања за {provider} није успело",
+  "Configure instance {instance} in Provider settings or reassign affected seats.":
+    "Подесите инстанцу {instance} у Подешавањима провајдера или преусмерите обухваћена места.",
+  "Assign an exact provider instance ID in the roster or launch settings so seats map unambiguously.":
+    "Доделите тачан ID инстанце провајдера у саставу или подешавањима покретања да би се места недвосмислено мапирала.",
+  "These seats inherit the launching thread's provider unless you target a specific instance.":
+    "Ова места наслеђују провајдера покретачке нити осим ако не изаберете одређену инстанцу.",
+  "Install, enable, or repair this provider in Provider settings and inspect Diagnostics.":
+    "Инсталирајте, укључите или поправите овог провајдера у Подешавањима провајдера и проверите Дијагностику.",
+  "Sign in to this provider in Provider settings before launching seats.":
+    "Пријавите се на овог провајдера у Подешавањима провајдера пре покретања места.",
+  "Retry Refresh All in Diagnostics or verify credentials in Provider settings.":
+    "Покушајте Освежи све у Дијагностици или проверите акредитиве у Подешавањима провајдера.",
+  "Check DeepSeek credentials in Provider settings or refresh Caelestia.":
+    "Проверите DeepSeek акредитиве у Подешавањима провајдера или освежите Caelestia.",
+  "Top up this DeepSeek account or pick another provider for planned seats.":
+    "Допуните овај DeepSeek налог или изаберите другог провајдера за планирана места.",
+  "A balance top-up reset today's baseline; daily spend resumes after the next day's samples.":
+    "Допуна рачуна је ресетовала данашњу основу; дневна потрошња се наставља након очитавања следећег дана.",
+  "Keep working normally; today's estimate appears after a second balance sample today.":
+    "Наставите нормално са радом; данашња процена се појављује након другог данашњег очитавања стања.",
+  "Wait for the reset, pick another provider for planned seats, or review failover in Provider settings.":
+    "Сачекајте ресет, изаберите другог провајдера за планирана места или проверите пребацивање у Подешавањима провајдера.",
+  "Wait for the local server to reconnect before relying on cached allowance readings.":
+    "Сачекајте да се локални сервер поново повеже пре него што се ослоните на кеширана очитавања квоте.",
+  "This reading is older than 6 hours. Run Refresh All in Diagnostics to verify current allowance.":
+    "Ово очитавање је старије од 6 сати. Покрените Освежи све у Дијагностици да проверите тренутну квоту.",
+  "This CLI does not report usage windows; monitor limits on the provider's own dashboard.":
+    "Овај CLI не пријављује прозоре потрошње; пратите ограничења на контролној табли самог провајдера.",
+  "No allowance window is reported yet. Run Refresh All in Diagnostics or check Provider settings.":
+    "Ниједан прозор квоте још није пријављен. Покрените Освежи све у Дијагностици или проверите Подешавања провајдера.",
+  "Switch project scope to All projects or open the thread list to load the owning root.":
+    "Промените опсег пројекта на Сви пројекти или отворите листу нити да учитате матични корен.",
+
   // Sources, workload, and quota states
   Inherited: "Наслеђено",
   "Unknown provider": "Непознат провајдер",

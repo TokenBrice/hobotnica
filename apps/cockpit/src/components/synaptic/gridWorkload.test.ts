@@ -29,10 +29,13 @@ import {
   type GridWorkloadState,
   placeRoutes,
   planRoster,
+  quotaFreshness,
   readQuota,
   ROUTE_ROW_UNITS,
+  selectApplicableQuota,
   selectGridWorkload,
   sourceLoad,
+  warningTraceTarget,
 } from "./gridWorkload.ts";
 
 const providers = [
@@ -417,6 +420,15 @@ describe("readQuota", () => {
     expect(readQuota(onlyThirdParty).tightest).toBeNull();
     expect(readQuota(onlyThirdParty).windows).toHaveLength(2);
     expect(readQuota(antigravity, "unknown").tightest).toBeNull();
+    expect(readQuota(antigravity).family).toBe("Gemini");
+    expect(readQuota(antigravity, "claude-opus").family).toBe("Claude/GPT");
+    expect(selectApplicableQuota(antigravity, ["gemini-4-neon", "claude-opus"]).family).toBe(
+      "Claude/GPT",
+    );
+    expect(
+      selectApplicableQuota(antigravity, ["gemini-4-neon", "claude-opus"]).tightest
+        ?.remainingPercent,
+    ).toBe(4);
     const plan = planRoster(
       {
         id: "test",
@@ -484,8 +496,86 @@ describe("readQuota", () => {
         },
       }),
     );
-    expect([exhausted.state, exhausted.lastProbeFailed]).toEqual(["limited", true]);
+    expect([exhausted.state, exhausted.lastProbeFailed, exhausted.exhausted]).toEqual([
+      "limited",
+      true,
+      true,
+    ]);
     expect(exhausted.tightest?.resetCountdown).toBeNull();
+    expect(quotaFreshness(T0, "connected", false, T0_MS + 3_600_000)).toBe("fresh");
+    expect(quotaFreshness(T0, "reconnecting", false, T0_MS + 60_000)).toBe("disconnected");
+    expect(quotaFreshness(T0, "connected", true, T0_MS + 60_000)).toBe("probe-failed");
+    expect(quotaFreshness(T0, "connected", false, T0_MS + 7 * 3_600_000)).toBe("aged");
+    expect(quotaFreshness(null, "connected", false, T0_MS)).toBe("unknown");
+  });
+
+  it("classifies exhausted allowances, failed refreshes and prepaid gaps with traceability targets", () => {
+    const plan = planRoster(
+      {
+        id: "capacity",
+        name: "Capacity",
+        keywords: ["capacity"],
+        seats: [
+          { id: "s-exhausted", target: { providerInstanceId: "claudeAgent" } },
+          { id: "s-failed", target: { providerInstanceId: "codex" } },
+          { id: "s-cash-missing", target: { providerInstanceId: "deepseek-missing" } },
+          { id: "s-cash-zero", target: { providerInstanceId: "deepseek-zero" } },
+          { id: "s-cash-ok", target: { providerInstanceId: "deepseek-ok" } },
+          {
+            id: "s-shared",
+            target: { providerInstanceId: "deepseek-ok" },
+            isolation: "shared",
+          },
+        ],
+      },
+      [
+        makeClaudeProvider({
+          usageLimits: {
+            checkedAt: T0,
+            windows: [{ id: "7d", kind: "weekly", label: "Weekly", usedPercent: 100 }],
+          },
+        }),
+        makeProvider({
+          modelRefreshError: "exit 1",
+          usageLimits: { checkedAt: T0, windows: [], unavailable: { reason: "probeFailed" } },
+        }),
+        makeProvider({
+          instanceId: "deepseek-missing",
+          driver: "deepseek",
+          displayName: "DeepSeek Missing",
+        }),
+        makeProvider({
+          instanceId: "deepseek-zero",
+          driver: "deepseek",
+          displayName: "DeepSeek Zero",
+          dashboardBalance: { checkedAt: T0, balance: 0, currency: "USD" },
+        }),
+        makeProvider({
+          instanceId: "deepseek-ok",
+          driver: "deepseek",
+          displayName: "DeepSeek OK",
+          dashboardBalance: { checkedAt: T0, balance: 34.73, currency: "USD" },
+        }),
+      ],
+    );
+    expect(plan.warnings.map((warning) => [warning.slotId, warning.kind, warning.level])).toEqual([
+      ["s-exhausted", "quota-exhausted", "check"],
+      ["s-failed", "refresh-failed", "check"],
+      ["s-failed", "refresh-failed", "check"],
+      ["s-cash-missing", "balance-unavailable", "note"],
+      ["s-cash-zero", "quota-exhausted", "check"],
+      ["s-shared", "shared-checkout", "check"],
+    ]);
+    expect(warningTraceTarget(plan.warnings[0]!)).toEqual({
+      providerId: "claudeAgent",
+      diagnosticsSection: "provider-health",
+      settingsTab: "providers",
+    });
+    expect(warningTraceTarget(plan.warnings.at(-1)!)).toEqual({
+      providerId: "deepseek-ok",
+      diagnosticsSection: null,
+      settingsTab: "teams",
+    });
   });
 
   it("formats check age without inventing a time", () => {
