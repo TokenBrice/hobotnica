@@ -1,0 +1,487 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+  type ServerProviderUsageLimits,
+  type ServerSettings,
+} from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+
+import {
+  DashboardUsageCache,
+  type DashboardUsageSnapshot,
+  layer,
+  withDashboardUsageLimits,
+} from "./DashboardUsageCache.ts";
+
+const NOW = DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-13T18:00:00.000Z"));
+const NOW_SECONDS = NOW / 1000;
+const READ_AT = NOW - 10 * 60_000;
+const HOUR = 60 * 60 * 1000;
+
+const state = (overrides: Record<string, unknown> = {}) => ({
+  fetched_at: NOW_SECONDS,
+  _providers: {
+    antigravity: { updated_at: NOW_SECONDS - 600, error: null },
+    grok: { updated_at: NOW_SECONDS - 600.4, error: "Request timed out for someone@example.com" },
+    zai: { updated_at: NOW_SECONDS - 600, error: null },
+    claude: { updated_at: NOW_SECONDS, error: null },
+  },
+  antigravity: {
+    windows: [
+      {
+        group: "gemini",
+        label: "Gemini 5h <b>injected</b>",
+        pct: 3.2,
+        reset_at: "2026-12-13T20:17:15Z",
+        window: "5h",
+        dim: false,
+      },
+      {
+        group: "gemini",
+        label: "Gemini Weekly",
+        pct: 10.5,
+        reset_at: "2026-12-20T00:23:57Z",
+        window: "weekly",
+      },
+      { group: "3p", label: "Claude/GPT 5h", pct: 0, reset_at: null, window: "5h" },
+      {
+        group: "3p",
+        label: "Claude/GPT Weekly",
+        pct: 50,
+        reset_at: "2026-12-15T10:34:04Z",
+        window: "weekly",
+      },
+      { group: "gemini", label: "Duplicate", pct: 99, reset_at: null, window: "5h" },
+      { group: "vertex", label: "Unknown group", pct: 1, reset_at: null, window: "5h" },
+    ],
+  },
+  grok: {
+    _week_pct: 0,
+    _week_reset: "2026-12-20T10:37:10.659358+00:00",
+    email: "someone@example.com",
+  },
+  zai: {
+    _five_hour_pct: 16,
+    _five_hour_reset: "2026-12-13T19:19:29Z",
+    _week_pct: 66,
+    _week_reset: "2026-12-15T15:07:38Z",
+    _tools_pct: 5,
+  },
+  claude: { five_hour: { utilization: 10 } },
+  ...overrides,
+});
+
+// The service runs in the test's scope against a temporary home, never the user's own cache.
+const cacheIn = Effect.fn("cacheIn")(function* (home: string) {
+  const context = yield* Layer.build(layer).pipe(
+    Effect.provideService(HostProcess.HomeDirectory, home),
+  );
+  return Context.get(context, DashboardUsageCache);
+});
+
+const dashboardHome = Effect.fn("dashboardHome")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-dashboard-usage-" });
+  const directory = path.join(home, ".cache", "ai-usage-widget");
+  yield* fs.makeDirectory(directory, { recursive: true });
+  const filename = path.join(directory, "usage-state.json");
+  // A rename gives the file a new identity, as the dashboard's own atomic writes do.
+  const write = (contents: unknown) => {
+    const replacement = path.join(directory, "usage-state-tmp");
+    return fs
+      .writeFileString(
+        replacement,
+        typeof contents === "string" ? contents : JSON.stringify(contents),
+      )
+      .pipe(Effect.andThen(fs.rename(replacement, filename)));
+  };
+  return { home, directory, filename, write };
+});
+
+it.effect(
+  "projects every Antigravity window, Grok, and Z.AI quotas without copying file text",
+  () =>
+    Effect.gen(function* () {
+      const { home, write } = yield* dashboardHome();
+      yield* write(state());
+      yield* TestClock.setTime(NOW);
+      const snapshot = yield* (yield* cacheIn(home)).read;
+      expect(snapshot).toEqual({
+        antigravity: {
+          checkedAt: "2026-12-13T17:50:00.000Z",
+          windows: [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              label: "Gemini 5h",
+              usedPercent: 3.2,
+              resetsAt: "2026-12-13T20:17:15.000Z",
+              windowDurationMins: 300,
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              label: "Gemini weekly",
+              usedPercent: 10.5,
+              resetsAt: "2026-12-20T00:23:57.000Z",
+              windowDurationMins: 10_080,
+            },
+            {
+              id: "third-party-5h",
+              kind: "session",
+              label: "Claude/GPT 5h",
+              usedPercent: 0,
+              windowDurationMins: 300,
+            },
+            {
+              id: "third-party-weekly",
+              kind: "weekly",
+              label: "Claude/GPT weekly",
+              usedPercent: 50,
+              resetsAt: "2026-12-15T10:34:04.000Z",
+              windowDurationMins: 10_080,
+            },
+          ],
+        },
+        grok: {
+          checkedAt: "2026-12-13T17:49:59.600Z",
+          windows: [
+            {
+              id: "weekly",
+              kind: "weekly",
+              label: "Weekly",
+              usedPercent: 0,
+              resetsAt: "2026-12-20T10:37:10.659Z",
+              windowDurationMins: 10_080,
+            },
+          ],
+          lastProbeFailed: true,
+        },
+        zai: {
+          checkedAt: "2026-12-13T17:50:00.000Z",
+          windows: [
+            {
+              id: "five-hour",
+              kind: "session",
+              label: "5h",
+              usedPercent: 16,
+              resetsAt: "2026-12-13T19:19:29.000Z",
+              windowDurationMins: 300,
+            },
+            {
+              id: "weekly",
+              kind: "weekly",
+              label: "Weekly",
+              usedPercent: 66,
+              resetsAt: "2026-12-15T15:07:38.000Z",
+              windowDurationMins: 10_080,
+            },
+          ],
+        },
+      });
+      const wire = JSON.stringify(snapshot);
+      for (const leaked of ["example.com", "timed out", "injected", "Duplicate", 'claude"']) {
+        expect(wire).not.toContain(leaked);
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("keeps a reading only while the window it describes can still be current", () =>
+  Effect.gen(function* () {
+    const { home, write } = yield* dashboardHome();
+    yield* write(state());
+    const cache = yield* cacheIn(home);
+    const at = (epochMillis: number) =>
+      TestClock.setTime(epochMillis).pipe(Effect.andThen(cache.read));
+    // A reading from the future beyond clock skew is not trusted; a small skew is.
+    expect(yield* at(READ_AT - 6 * 60_000)).toEqual({});
+    expect(Object.keys(yield* at(READ_AT - 4 * 60_000))).toEqual(["antigravity", "grok", "zai"]);
+    // A window whose reset passed no longer describes current usage.
+    const afterGeminiReset = yield* at(
+      DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-13T20:30:00Z")),
+    );
+    expect(afterGeminiReset.antigravity?.windows.map((window) => window.id)).toEqual([
+      "gemini-weekly",
+      "third-party-5h",
+      "third-party-weekly",
+    ]);
+    // A window without a reset lasts its own length from the reading.
+    const afterSession = yield* at(READ_AT + 5 * HOUR + 1);
+    expect(afterSession.antigravity?.windows.map((window) => window.id)).toEqual([
+      "gemini-weekly",
+      "third-party-weekly",
+    ]);
+    expect(yield* at(READ_AT + 7 * 24 * HOUR + 1)).toEqual({});
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("drops malformed values instead of guessing", () =>
+  Effect.gen(function* () {
+    const { home, write } = yield* dashboardHome();
+    const cache = yield* cacheIn(home);
+    yield* TestClock.setTime(NOW);
+    const read = (contents: unknown) => write(contents).pipe(Effect.andThen(cache.read));
+    expect(yield* read("not json")).toEqual({});
+    expect(yield* read("[]")).toEqual({});
+    expect(yield* read(state({ _providers: undefined }))).toEqual({});
+    expect(
+      yield* read(
+        state({
+          _providers: {
+            antigravity: { updated_at: String(NOW_SECONDS) },
+            grok: { updated_at: true },
+            zai: { error: null },
+          },
+        }),
+      ),
+    ).toEqual({});
+    const zai = (fields: Record<string, unknown>) =>
+      read(state({ zai: fields })).pipe(
+        Effect.map((snapshot) =>
+          snapshot.zai?.windows.map((window) => [window.id, window.usedPercent]),
+        ),
+      );
+    expect(yield* zai({ _five_hour_pct: "16", _week_pct: true })).toBeUndefined();
+    expect(yield* zai({ _five_hour_pct: -1, _week_pct: 140 })).toEqual([["weekly", 100]]);
+    expect(
+      yield* zai({
+        _five_hour_pct: 16,
+        _five_hour_reset: "tomorrow",
+        _week_pct: 66,
+        _week_reset: `2026-12-15T15:07:38${".1".padEnd(40, "1")}Z`,
+      }),
+    ).toBeUndefined();
+    expect(
+      (yield* read(state({ antigravity: { windows: "gemini" } }))).antigravity,
+    ).toBeUndefined();
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const providerRow = (instanceId: string, driver: string): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(instanceId),
+  driver: ProviderDriverKind.make(driver),
+  enabled: true,
+  installed: true,
+  version: null,
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-12-13T17:00:00.000Z",
+  models: [],
+  slashCommands: [],
+  skills: [],
+});
+
+const limits = (windowCount: number): ServerProviderUsageLimits => ({
+  checkedAt: "2026-12-13T17:50:00.000Z",
+  windows: Array.from({ length: windowCount }, (_, index) => ({
+    id: `window-${index}`,
+    kind: "weekly",
+    label: "Weekly",
+    usedPercent: index,
+  })),
+});
+const snapshot: DashboardUsageSnapshot = {
+  antigravity: limits(4),
+  grok: limits(1),
+  zai: limits(2),
+};
+
+const dashboardOwners = (
+  providers: ReadonlyArray<ServerProvider>,
+  configs: Record<string, unknown> = {},
+) =>
+  withDashboardUsageLimits(
+    providers,
+    snapshot,
+    configs as ServerSettings["providerInstances"],
+  ).flatMap((provider) =>
+    provider.dashboardUsageLimits === undefined
+      ? []
+      : [[provider.instanceId, provider.dashboardUsageLimits.windows.length]],
+  );
+
+const glmConfig = {
+  driver: "acpRegistry",
+  config: { commandPath: "/usr/bin/glm-acp-agent" },
+  environment: [{ name: "Z_AI_API_KEY", value: "", sensitive: true }],
+};
+
+it("attributes readings only to the default local Antigravity, Grok, and GLM instances", () => {
+  const codex = { ...providerRow("codex", "codex"), usageLimits: limits(1) };
+  const stale = {
+    ...providerRow("antigravity-work", "antigravity"),
+    dashboardUsageLimits: limits(1),
+  };
+  const providers = [
+    providerRow("antigravity", "antigravity"),
+    stale,
+    providerRow("grok", "grok"),
+    providerRow("glm-acp", "acpRegistry"),
+    codex,
+  ];
+  const overlaid = withDashboardUsageLimits(providers, snapshot, {
+    "glm-acp": glmConfig,
+  } as ServerSettings["providerInstances"]);
+  expect(
+    overlaid.flatMap((provider) =>
+      provider.dashboardUsageLimits === undefined ? [] : [provider.instanceId],
+    ),
+  ).toEqual(["antigravity", "grok", "glm-acp"]);
+  // Another account's row loses a stale reading; quota rows keep their own limits untouched.
+  expect(overlaid[1]).toEqual(providerRow("antigravity-work", "antigravity"));
+  expect(overlaid[4]).toBe(codex);
+  // A GLM instance without stored configuration cannot prove its flavor.
+  expect(dashboardOwners(providers)).toEqual([
+    ["antigravity", 4],
+    ["grok", 1],
+  ]);
+});
+
+it("refuses readings when an instance id, driver, flavor, or account is ambiguous", () => {
+  const rows = [
+    providerRow("antigravity", "antigravity"),
+    providerRow("grok", "grok"),
+    providerRow("glm-acp", "acpRegistry"),
+  ];
+  // Wrong driver on a default id, and two rows claiming one id.
+  expect(
+    dashboardOwners([providerRow("antigravity", "codex"), rows[1]!, rows[1]!], {
+      "glm-acp": glmConfig,
+    }),
+  ).toEqual([]);
+  expect(dashboardOwners(rows, { grok: { driver: "codex" }, "glm-acp": glmConfig })).toEqual([
+    ["antigravity", 4],
+    ["glm-acp", 2],
+  ]);
+  expect(
+    dashboardOwners(rows, {
+      antigravity: { driver: "antigravity", config: { authMethod: "gemini-api-key" } },
+      grok: {
+        driver: "grok",
+        environment: [{ name: "HOME", value: "/srv/other", sensitive: false }],
+      },
+      "glm-acp": { ...glmConfig, config: { commandPath: "/usr/bin/opencode" } },
+    }),
+  ).toEqual([]);
+  expect(
+    dashboardOwners(rows, {
+      antigravity: {
+        driver: "antigravity",
+        environment: [{ name: "GEMINI_API_KEY", value: "", sensitive: true }],
+      },
+      "glm-acp": {
+        ...glmConfig,
+        environment: [
+          { name: "Z_AI_BASE_URL", value: "https://example.invalid", sensitive: false },
+        ],
+      },
+    }),
+  ).toEqual([["grok", 1]]);
+});
+
+it.effect("reads only an owned regular file, and rereads it only when its metadata changes", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* TestClock.setTime(NOW);
+    const missingHome = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-dashboard-none-" });
+    expect(yield* (yield* cacheIn(missingHome)).read).toEqual({});
+
+    const { home, directory, filename, write } = yield* dashboardHome();
+    yield* write(state());
+    // Whole seconds survive the float conversion in utimes exactly.
+    yield* fs.utimes(filename, NOW_SECONDS, NOW_SECONDS);
+    const cache = yield* cacheIn(home);
+    expect((yield* cache.read).antigravity?.windows[0]?.usedPercent).toBe(3.2);
+
+    // Same identity, size, and mtime: the parsed state is reused without reading the file.
+    yield* fs.writeFileString(filename, JSON.stringify(state()).replace('"pct":3.2', '"pct":4.2'));
+    yield* fs.utimes(filename, NOW_SECONDS, NOW_SECONDS);
+    expect((yield* cache.read).antigravity?.windows[0]?.usedPercent).toBe(3.2);
+    yield* fs.utimes(filename, NOW_SECONDS, NOW_SECONDS + 60);
+    expect((yield* cache.read).antigravity?.windows[0]?.usedPercent).toBe(4.2);
+
+    const target = path.join(home, "target.json");
+    yield* fs.writeFileString(target, JSON.stringify(state()));
+    yield* fs.remove(filename);
+    yield* fs.symlink(target, filename);
+    expect(yield* cache.read).toEqual({});
+
+    yield* write(" ".repeat(2 * 1024 * 1024 + 1));
+    expect(yield* cache.read).toEqual({});
+
+    const linkedHome = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-dashboard-link-" });
+    yield* fs.makeDirectory(path.join(linkedHome, ".cache"));
+    yield* fs.symlink(directory, path.join(linkedHome, ".cache", "ai-usage-widget"));
+    yield* write(state());
+    expect(yield* (yield* cacheIn(linkedHome)).read).toEqual({});
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("tells subscribers about refresh reads and watched replacements once each", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* TestClock.setTime(NOW);
+    const { home, directory, filename, write } = yield* dashboardHome();
+    yield* write(state());
+    const watcherReady = yield* Queue.unbounded<void>();
+    const fileEvents = yield* Queue.unbounded<void>();
+    const cache = yield* cacheIn(home).pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        watch: (watchedPath, options) =>
+          fs
+            .watch(watchedPath, {
+              ...options,
+              onReady: () => {
+                options?.onReady?.();
+                Queue.offerUnsafe(watcherReady, undefined);
+              },
+            })
+            .pipe(
+              Stream.tap((event) =>
+                path.resolve(directory, event.path) === filename
+                  ? Queue.offer(fileEvents, undefined)
+                  : Effect.void,
+              ),
+            ),
+      }),
+    );
+    const received = yield* Queue.unbounded<number | undefined>();
+    const changes = yield* cache.subscribeChanges;
+    expect((yield* cache.read).zai?.windows[0]?.usedPercent).toBe(16);
+    yield* changes.pipe(
+      Stream.runForEach((snapshot) => Queue.offer(received, snapshot.zai?.windows[0]?.usedPercent)),
+      Effect.forkScoped,
+    );
+    expect(yield* Queue.take(received)).toBe(16);
+    yield* Queue.take(watcherReady);
+
+    // An unchanged reread publishes nothing; a refresh that sees new data publishes it.
+    yield* cache.read;
+    yield* write(state({ zai: { _five_hour_pct: 20, _week_pct: 66 } }));
+    expect((yield* cache.read).zai?.windows[0]?.usedPercent).toBe(20);
+    expect(yield* Queue.take(received)).toBe(20);
+
+    // The watch reads a replacement once its events settle.
+    yield* Queue.take(fileEvents);
+    yield* write(state({ zai: { _five_hour_pct: 30, _week_pct: 66 } }));
+    yield* Queue.take(fileEvents);
+    yield* TestClock.adjust("150 millis");
+    expect(yield* Queue.take(received)).toBe(30);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

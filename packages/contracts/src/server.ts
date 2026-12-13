@@ -289,6 +289,11 @@ export const ServerProvider = Schema.Struct({
    */
   workspaceRescannedAt: Schema.optionalKey(IsoDateTime),
   usageLimits: Schema.optional(ServerProviderUsageLimits),
+  /**
+   * Display-only quota reading from the host's local usage dashboard cache. Routing and quota
+   * recovery read `usageLimits` only, never this.
+   */
+  dashboardUsageLimits: Schema.optionalKey(ServerProviderUsageLimits),
   versionAdvisory: Schema.optionalKey(ServerProviderVersionAdvisory),
   compatibilityAdvisory: Schema.optionalKey(ServerProviderCompatibilityAdvisory),
   updateState: Schema.optionalKey(ServerProviderUpdateState),

@@ -2578,6 +2578,35 @@ function buildCockpitWireGoldenFixtures() {
     skills: [],
   };
 
+  const grokProvider: ServerProvider = {
+    instanceId: ProviderInstanceId.make("grok"),
+    driver: ProviderDriverKind.make("grok"),
+    displayName: "Grok",
+    enabled: true,
+    installed: true,
+    version: "0.3.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: T0_ISO,
+    models: [],
+    slashCommands: [],
+    skills: [],
+    dashboardUsageLimits: {
+      checkedAt: T0_ISO,
+      windows: [
+        {
+          id: "weekly",
+          kind: "weekly",
+          label: "Weekly",
+          usedPercent: 42,
+          resetsAt: DateTime.formatIso(T5),
+          windowDurationMins: 10_080,
+        },
+      ],
+      lastProbeFailed: true,
+    },
+  };
+
   const serverConfigSnapshot: ServerConfig = {
     theme: {
       active: "caelestia",
@@ -2624,7 +2653,7 @@ function buildCockpitWireGoldenFixtures() {
     cwd: "/workspace/hobotnica",
     hostname: "hobotnica-dev",
     settingsPath: "/home/dev/.t3/settings.json",
-    providers: [codexProvider, claudeProvider],
+    providers: [codexProvider, claudeProvider, grokProvider],
     availableEditors: ["cursor", "vscode", "githobotnica"],
     observability: {
       logsDirectoryPath: "/home/dev/.t3/logs",
@@ -2660,6 +2689,7 @@ function buildCockpitWireGoldenFixtures() {
   const nextProviders: ReadonlyArray<ServerProvider> = [
     { ...codexProvider, status: "warning", message: "Approaching rate limit", checkedAt: T2_ISO },
     claudeProvider,
+    grokProvider,
   ];
   const providerDeltas = serverProviderDeltas(serverConfigSnapshot.providers, nextProviders);
 

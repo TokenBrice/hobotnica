@@ -4962,6 +4962,7 @@ export interface WireProviderStatus {
   readonly workspaceSnapshots?: ReadonlyArray<WireServerProviderWorkspaceSnapshot>;
   readonly workspaceRescannedAt?: string;
   readonly usageLimits?: WireServerProviderUsageLimits;
+  readonly dashboardUsageLimits?: WireServerProviderUsageLimits;
   readonly versionAdvisory?: WireServerProviderVersionAdvisory;
   readonly compatibilityAdvisory?: WireServerProviderCompatibilityAdvisory;
   readonly updateState?: WireServerProviderUpdateState;
@@ -5021,6 +5022,7 @@ export interface WireProviderStatusDelta {
   readonly workspaceSnapshots?: ReadonlyArray<WireServerProviderWorkspaceSnapshot>;
   readonly workspaceRescannedAt?: string;
   readonly usageLimits?: WireServerProviderUsageLimits;
+  readonly dashboardUsageLimits?: WireServerProviderUsageLimits;
   readonly versionAdvisory?: WireServerProviderVersionAdvisory;
   readonly compatibilityAdvisory?: WireServerProviderCompatibilityAdvisory;
   readonly updateState?: WireServerProviderUpdateState;

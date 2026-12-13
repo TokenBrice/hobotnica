@@ -25,7 +25,7 @@ import {
 export const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
 
 // The ACP registry's GLM flavor reads either name as its Z.AI API key.
-const GLM_API_KEY_NAMES: ReadonlySet<string> = new Set(["Z_AI_API_KEY", "ZAI_API_KEY"]);
+export const GLM_API_KEY_NAMES: ReadonlySet<string> = new Set(["Z_AI_API_KEY", "ZAI_API_KEY"]);
 
 const providerSecretFields = new Map<string, ReadonlyArray<string>>([
   ["codex", secretSettingsFields(CodexSettings)],

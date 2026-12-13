@@ -6385,6 +6385,36 @@
             ],
             "slashCommands": [],
             "skills": []
+          },
+          {
+            "instanceId": "grok",
+            "driver": "grok",
+            "displayName": "Grok",
+            "enabled": true,
+            "installed": true,
+            "version": "0.3.0",
+            "status": "ready",
+            "auth": {
+              "status": "authenticated"
+            },
+            "checkedAt": "2026-06-20T12:00:00.000Z",
+            "models": [],
+            "slashCommands": [],
+            "skills": [],
+            "dashboardUsageLimits": {
+              "checkedAt": "2026-06-20T12:00:00.000Z",
+              "windows": [
+                {
+                  "id": "weekly",
+                  "kind": "weekly",
+                  "label": "Weekly",
+                  "usedPercent": 42,
+                  "resetsAt": "2026-06-20T12:05:00.000Z",
+                  "windowDurationMins": 10080
+                }
+              ],
+              "lastProbeFailed": true
+            }
           }
         ],
         "availableEditors": ["cursor", "vscode", "githobotnica"],
@@ -6561,6 +6591,33 @@
             },
             "checkedAt": "2026-06-20T12:00:00.000Z",
             "availability": "available"
+          },
+          {
+            "instanceId": "grok",
+            "driver": "grok",
+            "displayName": "Grok",
+            "enabled": true,
+            "installed": true,
+            "version": "0.3.0",
+            "status": "ready",
+            "auth": {
+              "status": "authenticated"
+            },
+            "checkedAt": "2026-06-20T12:00:00.000Z",
+            "dashboardUsageLimits": {
+              "checkedAt": "2026-06-20T12:00:00.000Z",
+              "windows": [
+                {
+                  "id": "weekly",
+                  "kind": "weekly",
+                  "label": "Weekly",
+                  "usedPercent": 42,
+                  "resetsAt": "2026-06-20T12:05:00.000Z",
+                  "windowDurationMins": 10080
+                }
+              ],
+              "lastProbeFailed": true
+            }
           }
         ]
       }

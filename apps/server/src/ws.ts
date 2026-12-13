@@ -27,6 +27,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
 import * as DrainService from "./orchestration-v2/DrainService.ts";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import {
@@ -148,6 +149,7 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
+import * as DashboardUsageCache from "./provider/DashboardUsageCache.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -1319,6 +1321,9 @@ export const layerWsRpc = (
       const themeSync = Option.getOrUndefined(
         yield* Effect.serviceOption(ThemeSyncService.ThemeSyncService),
       );
+      const dashboardUsage = Option.getOrUndefined(
+        yield* Effect.serviceOption(DashboardUsageCache.DashboardUsageCache),
+      );
       const cockpitUiCommandHub = Option.getOrUndefined(
         yield* Effect.serviceOption(CockpitUiCommandHub.CockpitUiCommandHub),
       );
@@ -1368,14 +1373,38 @@ export const layerWsRpc = (
       const serverAuth = yield* LocalAuth.LocalAuth;
       const withPullRequestViewer = pullRequests.withRoutingCredential;
 
+      // Unreadable settings cannot prove which instance owns a dashboard reading.
+      const withDashboardUsage = (
+        providers: ReadonlyArray<ServerProvider>,
+        snapshot: DashboardUsageCache.DashboardUsageSnapshot,
+      ) =>
+        serverSettings.getSettings.pipe(
+          Effect.map((settings) =>
+            DashboardUsageCache.withDashboardUsageLimits(
+              providers,
+              snapshot,
+              settings.providerInstances,
+            ),
+          ),
+          Effect.orElseSucceed(() => providers),
+        );
+
       const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (options: {
         readonly usageLimitsCommand: boolean;
         readonly workspaceSnapshotsOnDemand: boolean;
         readonly deferNetworkDiscovery: boolean;
         readonly catalogsPerCwd?: ReadonlySet<string>;
         readonly catalogDigests?: boolean;
+        readonly dashboardUsage?: DashboardUsageCache.DashboardUsageSnapshot;
       }) {
-        const currentProviders = yield* providerRegistry.getProviders;
+        const registryProviders = yield* providerRegistry.getProviders;
+        const currentProviders =
+          dashboardUsage === undefined
+            ? registryProviders
+            : yield* withDashboardUsage(
+                registryProviders,
+                options.dashboardUsage ?? (yield* dashboardUsage.read),
+              );
         const commandProviders = options.usageLimitsCommand
           ? withUsageLimitsCommands(currentProviders, [])
           : currentProviders;
@@ -1900,6 +1929,10 @@ export const layerWsRpc = (
                   : { ...provider, modelRefreshError };
               });
             }
+            if (dashboardUsage !== undefined) {
+              // A refresh also rereads the dashboard cache, which tells live config streams.
+              providers = yield* withDashboardUsage(providers, yield* dashboardUsage.read);
+            }
             const { instanceId, cwd } = input;
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [], ...diagnostics };
@@ -2221,13 +2254,41 @@ export const layerWsRpc = (
               // Buffer changes through discovery and the initial snapshot's send.
               const settingsChanges = yield* serverSettings.subscribeChanges;
               const providerChanges = yield* providerRegistry.subscribeChanges;
+              const dashboardChanges =
+                dashboardUsage === undefined
+                  ? Stream.empty
+                  : yield* dashboardUsage.subscribeChanges;
+              const initialDashboardUsage =
+                dashboardUsage === undefined ? {} : yield* dashboardUsage.read;
               const config = yield* loadServerConfig({
                 usageLimitsCommand,
                 workspaceSnapshotsOnDemand,
                 deferNetworkDiscovery: true,
                 catalogsPerCwd: yield* currentCatalogsPerCwd,
                 catalogDigests,
+                dashboardUsage: initialDashboardUsage,
               });
+              const latestDashboardUsage = yield* Ref.make(initialDashboardUsage);
+              // A dashboard change republishes the registry's current list with the new reading.
+              const registryStatuses =
+                dashboardUsage === undefined
+                  ? providerChanges
+                  : Stream.merge(
+                      providerChanges,
+                      dashboardChanges.pipe(
+                        Stream.mapEffect((snapshot) =>
+                          Ref.set(latestDashboardUsage, snapshot).pipe(
+                            Effect.andThen(providerRegistry.getProviders),
+                          ),
+                        ),
+                      ),
+                    ).pipe(
+                      Stream.mapEffect((providers) =>
+                        Ref.get(latestDashboardUsage).pipe(
+                          Effect.flatMap((snapshot) => withDashboardUsage(providers, snapshot)),
+                        ),
+                      ),
+                    );
               const dedupeProviderStatuses = (updates: Stream.Stream<typeof config.providers>) =>
                 Stream.concat(rpcInitialItems([config.providers]), updates).pipe(
                   Stream.changesWith(
@@ -2235,7 +2296,7 @@ export const layerWsRpc = (
                   ),
                   Stream.drop(1),
                 );
-              const providerStatuses = providerChanges.pipe(
+              const providerStatuses = registryStatuses.pipe(
                 Stream.map((providers) =>
                   usageLimitsCommand ? withUsageLimitsCommands(providers, []) : providers,
                 ),
@@ -2328,6 +2389,7 @@ export const layer = Layer.unwrap(
     const projectionStoreV2 = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
     const claudeVilleBridge = yield* Effect.serviceOption(ClaudeVilleBridge.ClaudeVilleBridge);
     const themeSync = yield* Effect.serviceOption(ThemeSyncService.ThemeSyncService);
+    const dashboardUsage = yield* Effect.serviceOption(DashboardUsageCache.DashboardUsageCache);
     const cockpitUiCommandHub = yield* Effect.serviceOption(
       CockpitUiCommandHub.CockpitUiCommandHub,
     );
@@ -2351,6 +2413,9 @@ export const layer = Layer.unwrap(
         : Layer.empty,
       Option.isSome(themeSync)
         ? Layer.succeed(ThemeSyncService.ThemeSyncService, themeSync.value)
+        : Layer.empty,
+      Option.isSome(dashboardUsage)
+        ? Layer.succeed(DashboardUsageCache.DashboardUsageCache, dashboardUsage.value)
         : Layer.empty,
       Option.isSome(claudeVilleBridge)
         ? Layer.succeed(ClaudeVilleBridge.ClaudeVilleBridge, claudeVilleBridge.value)

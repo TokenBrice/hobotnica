@@ -58,6 +58,7 @@ import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.t
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
+import * as DashboardUsageCache from "./provider/DashboardUsageCache.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -1593,6 +1594,167 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     });
     assert.lengthOf(loaded.providers[0]?.workspaceSnapshots ?? [], 1);
     yield* server.write(0, { _tag: "Interrupt", requestId: lightRequest, interruptors: [] });
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
+it.effect("config snapshots, provider deltas, and refreshes carry dashboard quota readings", () =>
+  Effect.gen(function* () {
+    const providerRow = (instanceId: string, driver: string): ServerProvider => ({
+      instanceId: ProviderInstanceId.make(instanceId),
+      driver: ProviderDriverKind.make(driver),
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-13T17:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    });
+    const reading = (usedPercent: number): DashboardUsageCache.DashboardUsageSnapshot => ({
+      grok: {
+        checkedAt: "2026-12-13T17:50:00.000Z",
+        windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent }],
+      },
+    });
+    const grok = providerRow("grok", "grok");
+    const codex = providerRow("codex", "codex");
+    let registryProviders: ReadonlyArray<ServerProvider> = [codex, grok];
+    let dashboard = reading(10);
+    const providerChanges = yield* PubSub.unbounded<ReadonlyArray<ServerProvider>>();
+    const dashboardChanges = yield* PubSub.unbounded<DashboardUsageCache.DashboardUsageSnapshot>();
+    const pulled = yield* Queue.unbounded<void>();
+    const responses = yield* Queue.unbounded<unknown>();
+    const configRpcServices = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({
+        resolveAvailableEditors: () => Effect.succeed([]),
+        resolveFileManagerRevealKind: () => Effect.undefined,
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.sync(() => registryProviders),
+        subscribeChanges: PubSub.subscribe(providerChanges).pipe(
+          Effect.map((subscription) =>
+            Stream.fromSubscription(subscription).pipe(
+              Stream.tap(() => Queue.offer(pulled, undefined)),
+            ),
+          ),
+        ),
+        refresh: () => Effect.sync(() => registryProviders),
+      }),
+      Layer.mock(DashboardUsageCache.DashboardUsageCache)({
+        read: Effect.sync(() => dashboard),
+        subscribeChanges: PubSub.subscribe(dashboardChanges).pipe(
+          Effect.map((subscription) =>
+            Stream.fromSubscription(subscription).pipe(
+              Stream.tap(() => Queue.offer(pulled, undefined)),
+            ),
+          ),
+        ),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        scratchRoot: Effect.succeedNone,
+        namedProjectsRoot: process.cwd(),
+      }),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getDescriptor: Effect.succeed({
+          environmentId: EnvironmentId.make("config-test"),
+          label: "Config test",
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: "0.0.0",
+          capabilities: {},
+        }),
+      }),
+      Layer.mock(LocalAuth.LocalAuth)({
+        getDescriptor: () =>
+          Effect.succeed({
+            policy: "loopback-browser",
+            bootstrapMethods: [],
+            sessionMethods: ["browser-session-cookie"],
+            sessionCookieName: "config-test-session",
+          }),
+      }),
+    );
+    const server = yield* RpcServer.makeNoSerialization(
+      RpcGroup.make(WsSubscribeServerConfigRpc, WsServerRefreshProvidersRpc),
+      {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Chunk"
+            ? Effect.forEach(response.values, (value) => Queue.offer(responses, value), {
+                discard: true,
+              })
+            : response._tag === "Exit" && response.exit._tag === "Success"
+              ? Queue.offer(responses, response.exit.value)
+              : Effect.void,
+      },
+    ).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("config-test"),
+            subject: "config-test",
+            method: "browser-session-cookie",
+            scopes: [],
+          },
+          { secretReferences: true },
+        ).pipe(Layer.provide(configRpcServices)),
+      ),
+    );
+    const usedPercent = (providers: ReadonlyArray<{ readonly dashboardUsageLimits?: unknown }>) =>
+      providers.map(
+        (provider) =>
+          (provider as Pick<ServerProvider, "dashboardUsageLimits">).dashboardUsageLimits
+            ?.windows[0]?.usedPercent,
+      );
+    const configRequest = RpcMessage.RequestId("dashboard-config");
+    yield* server.write(0, {
+      _tag: "Request",
+      id: configRequest,
+      tag: WS_METHODS.subscribeServerConfig,
+      payload: { providerStatusDeltas: true },
+      headers: Headers.empty,
+    });
+    const snapshot = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+    if (snapshot.type !== "snapshot") return yield* Effect.die("Missing initial snapshot");
+    assert.deepEqual(usedPercent(snapshot.config.providers), [undefined, 10]);
+    yield* server.write(0, { _tag: "Ack", requestId: configRequest });
+
+    // A dashboard change republishes the registry's rows with the new reading.
+    yield* PubSub.publish(dashboardChanges, reading(25));
+    yield* Queue.take(pulled);
+    yield* TestClock.adjust("1 second");
+    const changed = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+    if (changed.type !== "providerStatusDeltas") return yield* Effect.die("Expected deltas");
+    assert.deepEqual(usedPercent(changed.payload.providers), [undefined, 25]);
+    yield* server.write(0, { _tag: "Ack", requestId: configRequest });
+
+    // A provider check keeps the latest reading on its row.
+    registryProviders = [codex, { ...grok, checkedAt: "2026-12-13T17:55:00.000Z" }];
+    yield* PubSub.publish(providerChanges, registryProviders);
+    yield* Queue.take(pulled);
+    yield* TestClock.adjust("1 second");
+    const checked = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+    if (checked.type !== "providerStatusDeltas") return yield* Effect.die("Expected deltas");
+    assert.deepEqual(usedPercent(checked.payload.providers), [undefined, 25]);
+    assert.equal(checked.payload.providers[1]?.checkedAt, "2026-12-13T17:55:00.000Z");
+
+    // A manual refresh rereads the cache for its reply.
+    dashboard = reading(40);
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("dashboard-refresh"),
+      tag: WS_METHODS.serverRefreshProviders,
+      payload: {},
+      headers: Headers.empty,
+    });
+    const refreshed = (yield* Queue.take(responses)) as {
+      readonly providers: ReadonlyArray<ServerProvider>;
+    };
+    assert.deepEqual(usedPercent(refreshed.providers), [undefined, 40]);
+    assert.isUndefined(refreshed.providers[1]?.usageLimits);
+    yield* server.write(0, { _tag: "Interrupt", requestId: configRequest, interruptors: [] });
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
