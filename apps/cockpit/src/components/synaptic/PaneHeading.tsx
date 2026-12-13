@@ -86,11 +86,18 @@ export function PaneHeading({
           ? t("Working")
           : t("Idle");
   return (
-    <div className="night-identity @container/header">
+    <div className="night-identity @container/header" data-pane-number={slot}>
       <ProjectOrbit slot={slot} />
-      <b>0{slot}</b>
+      <span className="night-slot" data-open-pane={slot}>
+        <b>0{slot}</b>
+        <span aria-hidden="true" data-pane-cuts={slot} className="pane-cuts">
+          {[1, 2, 3].map((cut) => (
+            <span key={cut} data-lit={cut <= slot ? "true" : undefined} />
+          ))}
+        </span>
+      </span>
       <ProjectFavicon project={project ?? null} title={project?.title ?? t("Scratch")} size="sm" />
-      <span className="truncate" title={project?.title}>
+      <span className="night-project truncate" title={project?.title}>
         {project?.title ?? t("Scratch")}
       </span>
       <div className="night-checkout">{children}</div>
@@ -103,7 +110,7 @@ export function PaneHeading({
         aria-label={t("Focus pane {slot}", { slot })}
         onClick={toggleFocus}
       >
-        <Maximize2 size={14} />
+        <Maximize2 size={13} />
       </button>
       <button
         type="button"
@@ -112,7 +119,7 @@ export function PaneHeading({
         aria-label={t("Close pane {slot}", { slot })}
         onClick={() => close(threadId)}
       >
-        <X size={16} />
+        <X size={15} />
       </button>
     </div>
   );

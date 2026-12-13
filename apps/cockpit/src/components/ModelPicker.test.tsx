@@ -12,7 +12,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { ModelPicker } from "./ModelPicker.tsx";
+import { ModelPicker, PaneDestinationContext } from "./ModelPicker.tsx";
 import { sanitizeModelOptionsForTarget } from "./ModelPickerPopover.tsx";
 import {
   makeProvider,
@@ -1101,5 +1101,61 @@ describe("ModelPicker", () => {
     expect(dialog.dataset.side).toBe("top");
     expect(dialog.style.maxHeight).toBe("280px");
     expect(dialog.style.top).toBe("12px");
+  });
+
+  it("carries PaneDestinationContext into the opened picker while keeping standalone pickers unlabeled", async () => {
+    const providers = [makeClaudeProvider()];
+    useCockpitStore.setState({
+      activeThreadId: "thread-2",
+      workspace: {
+        order: ["thread-1", "thread-2", "thread-3"],
+        recent: ["thread-2"],
+        count: 3,
+        focus: false,
+        replacement: null,
+      },
+    });
+
+    act(() => {
+      root.render(
+        <ModelPicker
+          providers={providers}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          onChangeModelSelection={vi.fn()}
+        />,
+      );
+    });
+    await openPopoverAndFlush(
+      container.querySelector<HTMLButtonElement>("button[aria-haspopup='dialog']")!,
+    );
+    const standalone = container.querySelector<HTMLElement>("[data-model-picker-popover]")!;
+    expect(standalone.dataset.paneNumber).toBeUndefined();
+    expect(standalone.querySelector("[data-model-picker-destination]")).toBeNull();
+
+    act(() => {
+      root.render(
+        <PaneDestinationContext.Provider
+          value={{ slot: 2, project: "Fire-Sharker", title: "Release check", branch: "rel/0.4" }}
+        >
+          <ModelPicker
+            providers={providers}
+            modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+            onChangeModelSelection={vi.fn()}
+          />
+        </PaneDestinationContext.Provider>,
+      );
+    });
+    await openPopoverAndFlush(
+      container.querySelector<HTMLButtonElement>("button[aria-haspopup='dialog']")!,
+    );
+    const scoped = container.querySelector<HTMLElement>("[data-model-picker-popover]")!;
+    expect(scoped.dataset.paneNumber).toBe("2");
+    expect(scoped.querySelector("[data-model-picker-destination]")?.textContent).toContain("02");
+    expect(scoped.querySelector("[data-model-picker-destination]")?.textContent).toContain(
+      "Fire-Sharker",
+    );
+    expect(scoped.querySelector("[data-model-picker-destination]")?.textContent).toContain(
+      "rel/0.4",
+    );
   });
 });

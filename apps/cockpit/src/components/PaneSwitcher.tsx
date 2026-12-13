@@ -33,7 +33,11 @@ function PaneTab({
   const close = useCockpitStore((state) => state.closePane);
   const label = usePaneLabel(id);
   return (
-    <div className="flex min-w-0 items-center">
+    <div
+      data-pane-number={number}
+      data-pane-active={active ? "true" : "false"}
+      className="syn-pane-tab flex min-w-0 items-center"
+    >
       <button
         type="button"
         title={label}
@@ -42,7 +46,14 @@ function PaneTab({
         aria-label={t("Show pane {slot}, {title}", { slot: number, title: label })}
         onClick={() => select(id)}
       >
-        {number}
+        <span aria-hidden="true" className="syn-pane-tab-slot">
+          0{number}
+        </span>
+        <span aria-hidden="true" data-pane-cuts={number} className="pane-cuts">
+          {[1, 2, 3].map((cut) => (
+            <span key={cut} data-lit={cut <= number ? "true" : undefined} />
+          ))}
+        </span>
         <span className="truncate">{label}</span>
       </button>
       <button
@@ -129,13 +140,22 @@ function Option({ id, index }: { readonly id: PaneId; readonly index: number }) 
   const label = usePaneLabel(id);
   const replace = useCockpitStore((s) => s.replacePane);
   const draft = useCockpitStore((s) => s.draftsByThreadId[id ?? NEW_THREAD_DRAFT_KEY]);
+  const slot = index + 1;
   return (
     <button
       type="button"
+      data-pane-number={slot}
       onClick={() => replace(id)}
-      className="flex w-full cursor-pointer gap-3 p-3 text-left text-sm hover:bg-[var(--surface-hover)]"
+      className="night-replace-option flex w-full cursor-pointer items-center gap-3 p-3 text-left text-sm hover:bg-[var(--surface-hover)]"
     >
-      <span className="font-mono text-[var(--syn-cyan)]">{index + 1}</span>
+      <span className="night-replace-slot">
+        <b>0{slot}</b>
+        <span aria-hidden="true" data-pane-cuts={slot} className="pane-cuts">
+          {[1, 2, 3].map((cut) => (
+            <span key={cut} data-lit={cut <= slot ? "true" : undefined} />
+          ))}
+        </span>
+      </span>
       <span className="min-w-0 flex-1 break-words">{label}</span>
       {draft?.text || draft?.attachments.length ? <span>{t("Draft")}</span> : null}
     </button>

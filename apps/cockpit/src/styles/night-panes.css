@@ -1,4 +1,5 @@
-[data-chat-pane] {
+[data-chat-pane],
+[data-pane-number="1"] {
   --pane-signal: var(--syn-cyan);
 }
 [data-pane-number="2"] {
@@ -7,66 +8,138 @@
 [data-pane-number="3"] {
   --pane-signal: color-mix(in oklab, var(--provider-deepseek) 78%, var(--ink-primary));
 }
+
+.pane-cuts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  flex-shrink: 0;
+  transform: skewX(-18deg);
+}
+.pane-cuts > span {
+  width: 3px;
+  height: 10px;
+  border-radius: 0.5px;
+  background: color-mix(in oklab, var(--ink-faint) 48%, transparent);
+}
+.pane-cuts > span[data-lit] {
+  background: color-mix(in oklab, var(--pane-signal) 80%, var(--ink-secondary));
+}
+[data-pane-active="true"] .pane-cuts > span[data-lit],
+.syn-strip-btn[aria-pressed="true"] .pane-cuts > span[data-lit],
+.night-replace-option .pane-cuts > span[data-lit] {
+  background: var(--pane-signal);
+}
+
 [data-chat-pane][data-split] {
   isolation: isolate;
-  border: 1px solid var(--hairline-strong);
+  border: 1px solid color-mix(in oklab, var(--pane-signal) 18%, var(--hairline-strong));
   background: linear-gradient(155deg, var(--surface-panel), var(--surface-canvas) 50%);
+  transition:
+    border-color 110ms ease,
+    box-shadow 110ms ease;
 }
 [data-chat-pane][data-split][data-pane-active="true"] {
-  border-color: color-mix(in oklab, var(--syn-cyan) 54%, var(--surface-panel));
+  border-color: color-mix(in oklab, var(--pane-signal) 64%, var(--surface-panel));
   box-shadow:
-    inset 0 2px var(--syn-cyan),
-    inset 0 0 28px var(--syn-cyan-surface);
+    inset 0 2px 0 var(--pane-signal),
+    inset 2px 0 0 color-mix(in oklab, var(--pane-signal) 34%, transparent),
+    inset 0 0 28px color-mix(in oklab, var(--pane-signal) 11%, transparent);
 }
+[data-hud="stealth"] [data-chat-pane][data-split] {
+  transition-duration: 0s;
+}
+[data-hud="stealth"] [data-chat-pane][data-split][data-pane-active="true"] {
+  box-shadow: inset 0 2px 0 var(--pane-signal);
+}
+
+/* Compact high-contrast 2-line split header with radar etched behind inactive panes and masked clear of controls. */
 .night-identity {
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-height: 38px;
+  gap: 7px;
+  min-height: 30px;
   flex-shrink: 0;
-  padding: 6px 12px 0 16px;
-  font: 500 12px/1.35 var(--font-mono);
+  padding: 4px 10px 2px 12px;
+  font: 500 11.5px/1.3 var(--font-mono);
   text-transform: uppercase;
-  letter-spacing: 0.075em;
+  letter-spacing: 0.06em;
   color: var(--pane-signal);
 }
 .night-orbit {
   position: absolute;
-  right: 0;
-  top: 2px;
-  width: min(51%, 330px);
-  height: 76px;
+  right: clamp(92px, 24%, 172px);
+  top: 0;
+  width: min(44%, 240px);
+  height: 64px;
   z-index: -1;
   pointer-events: none;
-  opacity: 0.72;
-  filter: drop-shadow(0 0 calc(5px * var(--hud-glow-scale)) var(--pane-signal));
-  mask-image: linear-gradient(to right, transparent, black 36%, black 90%, transparent);
+  opacity: 0.14;
+  filter: none;
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    rgba(0, 0, 0, 0.85) 36%,
+    rgba(0, 0, 0, 0.6) 72%,
+    transparent 100%
+  );
+  transition: opacity 110ms ease;
+}
+[data-pane-active="true"] .night-orbit {
+  opacity: 0.4;
+  filter: drop-shadow(
+    0 0 calc(4px * var(--hud-glow-scale)) color-mix(in oklab, var(--pane-signal) 55%, transparent)
+  );
+}
+.night-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
 }
 .night-identity b {
   background: var(--surface-code);
-  color: var(--ink-primary);
+  color: var(--pane-signal);
   font-size: 11px;
-  border: 1px solid var(--hairline-strong);
-  padding: 2px 5px;
+  font-weight: 600;
+  line-height: 1.3;
+  border: 1px solid color-mix(in oklab, var(--pane-signal) 42%, var(--hairline-strong));
+  border-radius: 2px;
+  padding: 1px 5px;
+  font-variant-numeric: tabular-nums;
 }
 [data-pane-active="true"] .night-identity b {
-  background: var(--accent-primary);
+  background: var(--pane-signal);
   color: var(--accent-primary-foreground);
+  border-color: var(--pane-signal);
+  font-weight: 700;
 }
-.night-identity > .truncate {
-  flex-shrink: 0;
-  max-width: min(25cqi, 340px);
+.night-project {
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: min(24cqi, 220px);
+  color: var(--ink-prose);
+  font-weight: 600;
+}
+[data-pane-active="true"] .night-project {
+  color: var(--ink-primary);
 }
 .night-checkout {
   display: flex;
   min-width: 0;
+  flex: 0 1 auto;
   gap: 4px;
   align-items: center;
   text-transform: none;
   letter-spacing: normal;
 }
 .night-checkout [data-thread-checkout] {
-  max-width: min(30cqi, 265px);
+  max-width: min(28cqi, 210px);
+  padding-block: 2px;
+}
+.night-checkout [data-thread-checkout][data-checkout-drift="true"] {
+  flex-shrink: 0;
+  max-width: min(34cqi, 180px);
 }
 @container header (width < 600px) {
   [data-split] .hud-hdr-compare {
@@ -78,7 +151,7 @@
     display: none;
   }
   .night-checkout [data-thread-checkout] {
-    max-width: 31cqi;
+    max-width: 28cqi;
     font-size: 11px;
   }
   .night-checkout [data-blocked-stage] > button {
@@ -87,52 +160,70 @@
 }
 .night-state {
   margin-left: auto;
-  font-size: 11px;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--ink-secondary);
-  padding: 3px 6px;
-  background: var(--surface-rail);
+  padding: 2px 6px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: 2px;
+  background: var(--surface-code);
   white-space: nowrap;
 }
 .night-state[data-state="Working"] {
   color: var(--status-working);
+  border-color: color-mix(in oklab, var(--status-working) 32%, transparent);
 }
 .night-state[data-state="Needs you"] {
   color: var(--status-needs-you);
+  background: var(--status-needs-you-surface);
+  border-color: color-mix(in oklab, var(--status-needs-you) 48%, transparent);
 }
 .night-state[data-state="Failed"] {
   color: var(--status-failed);
+  background: var(--status-failed-surface);
+  border-color: color-mix(in oklab, var(--status-failed) 48%, transparent);
 }
 .night-identity > button {
   display: grid;
   place-items: center;
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   color: var(--ink-secondary);
-  background: var(--surface-rail);
+  background: var(--surface-code);
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-chip);
   cursor: pointer;
 }
 .night-identity > button:hover {
   color: var(--ink-primary);
   background: var(--surface-elevated);
+  border-color: var(--hairline-strong);
 }
 [data-split] .night-identity + header {
+  height: 34px;
+  padding-inline: 12px;
   background: linear-gradient(
     90deg,
-    var(--surface-panel) 20%,
-    color-mix(in oklab, var(--surface-canvas) 74%, transparent)
+    var(--surface-panel) 26%,
+    color-mix(in oklab, var(--surface-canvas) 82%, transparent)
   );
-  border-bottom-color: color-mix(in oklab, var(--pane-signal) 26%, transparent);
+  border-bottom-color: var(--hairline-strong);
+}
+[data-split][data-pane-active="true"] .night-identity + header {
+  border-bottom-color: color-mix(in oklab, var(--pane-signal) 52%, var(--hairline-strong));
 }
 [data-split] .hud-hdr-project,
 [data-split] [data-header-project-detail] {
   display: none;
 }
 [data-split] .hud-hdr-title button:first-child {
-  font-size: clamp(15px, 3.2cqi, 20px);
-  font-weight: 580;
-  letter-spacing: -0.025em;
+  font-size: clamp(14px, 2.8cqi, 17px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
 }
 [data-split] .hud-hdr-bracket {
   background-image: none;
@@ -140,31 +231,108 @@
 [data-split] .hud-hdr-fold[data-narrative-focus-toggle] {
   display: none;
 }
-[data-split] .hud-composer {
+
+/* Composer cascade from pane elements: active pane lights in --pane-signal, secondary Send buttons outline. */
+[data-chat-pane][data-split][data-pane-active="false"]
+  .hud-composer:not([data-drag-over="true"], [data-ultrathink="true"]) {
+  --hud-composer-diag: var(--hairline-strong);
+  border-color: var(--hairline-strong);
   background: var(--surface-panel);
   box-shadow: none;
 }
-[data-split][data-pane-active="true"] .hud-composer {
-  background: linear-gradient(
-    110deg,
-    color-mix(in oklab, var(--syn-cyan) 6%, var(--surface-panel)),
-    var(--surface-panel)
-  );
-  box-shadow: var(--shadow-composer);
+[data-chat-pane][data-split] .hud-composer {
+  transition:
+    border-color 110ms ease,
+    box-shadow 110ms ease;
 }
+[data-chat-pane][data-split][data-pane-active="true"]
+  .hud-composer:not([data-drag-over="true"], [data-ultrathink="true"]) {
+  --hud-composer-diag: color-mix(in oklab, var(--pane-signal) 85%, transparent);
+  border-color: transparent;
+  background:
+    linear-gradient(
+        110deg,
+        color-mix(in oklab, var(--pane-signal) 8%, var(--surface-panel)),
+        var(--surface-panel) 58%
+      )
+      padding-box,
+    linear-gradient(
+        135deg,
+        color-mix(in oklab, var(--pane-signal) 88%, transparent),
+        color-mix(in oklab, var(--pane-signal) 34%, var(--hairline-strong))
+      )
+      border-box;
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--pane-signal) 38%, transparent),
+    0 14px 36px -18px rgba(0, 0, 0, 0.88);
+}
+[data-chat-pane][data-split][data-pane-active="true"]
+  .hud-composer:not([data-drag-over="true"], [data-ultrathink="true"]):focus-within {
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--pane-signal) 48%, transparent),
+    0 14px 36px -18px rgba(0, 0, 0, 0.88),
+    0 0 calc(16px * var(--hud-glow-scale)) -8px
+      color-mix(in oklab, var(--pane-signal) 56%, transparent);
+}
+[data-hud="stealth"] [data-chat-pane][data-split] .hud-composer {
+  transition-duration: 0s;
+}
+[data-hud="stealth"]
+  [data-chat-pane][data-split][data-pane-active="true"]
+  .hud-composer:not([data-drag-over="true"], [data-ultrathink="true"]) {
+  border-color: color-mix(in oklab, var(--pane-signal) 64%, var(--hairline-strong));
+  background: var(--surface-panel);
+  box-shadow: none;
+}
+[data-split][data-pane-active="true"] .hud-composer-input {
+  caret-color: var(--pane-signal);
+}
+[data-split][data-pane-active="true"] .hud-cmd-deck:not([data-security="elevated"]) {
+  --hud-deck-rim: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--pane-signal) 64%, var(--hairline-strong)) 0%,
+    color-mix(in oklab, var(--hairline-strong) 92%, transparent) 48%,
+    color-mix(in oklab, var(--pane-signal) 52%, var(--hairline-strong)) 100%
+  );
+}
+[data-split][data-pane-active="true"] .hud-cmd-deck .hud-cta:not(:disabled)::before {
+  background-color: var(--pane-signal);
+  background-image: linear-gradient(
+    100deg,
+    var(--pane-signal),
+    color-mix(in oklab, var(--pane-signal) 76%, var(--accent-brand))
+  );
+}
+[data-split][data-pane-active="false"] .hud-cmd-deck .hud-cta:not(:disabled),
+[data-split][data-pane-active="false"] .hud-cta:not(:disabled) {
+  color: color-mix(in oklab, var(--pane-signal) 78%, var(--ink-primary));
+}
+[data-split][data-pane-active="false"] .hud-cmd-deck .hud-cta:not(:disabled)::before,
+[data-split][data-pane-active="false"] .hud-cta:not(:disabled)::before {
+  background-color: color-mix(in oklab, var(--pane-signal) 8%, var(--surface-panel));
+  background-image: none;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--pane-signal) 48%, var(--hairline-strong));
+}
+[data-split][data-pane-active="false"] .hud-cmd-deck .hud-cta:hover:not(:disabled)::before,
+[data-split][data-pane-active="false"] .hud-cta:hover:not(:disabled)::before {
+  background-color: color-mix(in oklab, var(--pane-signal) 16%, var(--surface-panel));
+  box-shadow: inset 0 0 0 1px var(--pane-signal);
+}
+
 .night-recipient {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 0;
   color: var(--ink-secondary);
   text-transform: uppercase;
-  font: 500 11px/1.45 var(--font-mono);
-  letter-spacing: 0.06em;
-  padding: 10px 15px 0;
+  font: 500 11px/1.4 var(--font-mono);
+  letter-spacing: 0.055em;
+  padding: 8px 14px 0;
 }
 [data-pane-active="true"] .night-recipient {
-  color: var(--syn-cyan);
+  color: var(--pane-signal);
+  font-weight: 600;
 }
 .night-recipient::after {
   content: "";
@@ -172,13 +340,115 @@
   flex: 1;
   background: linear-gradient(to right, var(--hairline-strong), transparent);
 }
+[data-pane-active="true"] .night-recipient::after {
+  background: linear-gradient(
+    to right,
+    color-mix(in oklab, var(--pane-signal) 54%, transparent),
+    transparent
+  );
+}
+[data-chat-pane][data-split] .night-recipient::before {
+  --pane-cut-on: color-mix(in oklab, var(--pane-signal) 78%, var(--ink-secondary));
+  --pane-cut-off: color-mix(in oklab, var(--ink-faint) 40%, transparent);
+  content: "";
+  order: 2;
+  flex-shrink: 0;
+  width: 15px;
+  height: 9px;
+  transform: skewX(-18deg);
+  background: linear-gradient(
+    90deg,
+    var(--pane-cut-on) 0 3px,
+    transparent 3px 6px,
+    var(--pane-cut-off) 6px 9px,
+    transparent 9px 12px,
+    var(--pane-cut-off) 12px 15px
+  );
+}
+[data-chat-pane][data-split][data-pane-active="true"] .night-recipient::before {
+  --pane-cut-on: var(--pane-signal);
+  --pane-cut-off: color-mix(in oklab, var(--ink-faint) 52%, transparent);
+}
+[data-chat-pane][data-split][data-pane-number="2"] .night-recipient::before {
+  background: linear-gradient(
+    90deg,
+    var(--pane-cut-on) 0 3px,
+    transparent 3px 6px,
+    var(--pane-cut-on) 6px 9px,
+    transparent 9px 12px,
+    var(--pane-cut-off) 12px 15px
+  );
+}
+[data-chat-pane][data-split][data-pane-number="3"] .night-recipient::before {
+  background: linear-gradient(
+    90deg,
+    var(--pane-cut-on) 0 3px,
+    transparent 3px 6px,
+    var(--pane-cut-on) 6px 9px,
+    transparent 9px 12px,
+    var(--pane-cut-on) 12px 15px
+  );
+}
+
+/* Pane switcher tabs & replacement dialog carry the same slot hue and 1-3 cuts. */
+.syn-pane-tab-slot {
+  color: var(--pane-signal);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.syn-pane-tab .pane-cuts > span {
+  width: 2.5px;
+  height: 8px;
+}
+.syn-pane-tab .syn-strip-btn[aria-pressed="true"] {
+  color: var(--ink-primary);
+  background-color: color-mix(in oklab, var(--pane-signal) 14%, var(--surface-panel));
+  border-color: color-mix(in oklab, var(--pane-signal) 58%, transparent);
+  box-shadow: inset 0 -2px 0 var(--pane-signal);
+}
+.night-replace-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--pane-signal);
+}
+.night-replace-slot b {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Focus mode: soft destination cues without clutter; reserve header warnings and amber Full Access. */
+.night-focus-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 1px 6px 1px 5px;
+  border: 1px solid color-mix(in oklab, var(--pane-signal) 34%, var(--hairline-strong));
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--pane-signal) 8%, var(--surface-code));
+  color: color-mix(in oklab, var(--pane-signal) 82%, var(--ink-primary));
+  font: 600 11px/1.3 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.night-focus-slot .pane-cuts > span {
+  width: 2.5px;
+  height: 8px;
+}
 [data-chat-focus] {
   --hud-glow-scale: 0;
   --hud-chamfer: 0px;
   --shadow-composer: none;
 }
-[data-chat-focus] :is(.hud-hdr-bracket, .hud-rim-dual, .hud-composer, .syn-strip) {
+[data-chat-focus] :is(.hud-rim-dual, .hud-composer, .syn-strip) {
   background: var(--surface-canvas);
+  box-shadow: none;
+}
+[data-chat-focus] .hud-hdr-bracket {
+  background-image: none;
   box-shadow: none;
 }
 [data-chat-focus] .syn-ribbon-line,
@@ -186,8 +456,25 @@
   display: none;
 }
 [data-chat-focus] .hud-composer {
-  border: 1px solid var(--hairline-strong);
+  border: 1px solid color-mix(in oklab, var(--pane-signal) 24%, var(--hairline-strong));
   border-radius: var(--radius-control);
+}
+[data-chat-focus] .night-recipient {
+  padding: 6px 14px 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: color-mix(in oklab, var(--pane-signal) 56%, var(--ink-secondary));
+}
+[data-chat-focus] .night-recipient::after {
+  background: linear-gradient(
+    to right,
+    color-mix(in oklab, var(--pane-signal) 26%, var(--hairline-subtle)),
+    transparent
+  );
+}
+[data-chat-focus] [data-chat-pane],
+[data-chat-focus] [data-chat-pane] * {
+  transition-duration: 0s;
 }
 [data-hud="stealth"] .night-orbit,
 [data-chat-focus] .night-orbit {
@@ -195,11 +482,11 @@
 }
 @media (max-height: 640px) {
   .night-identity {
-    min-height: 30px;
+    min-height: 28px;
     padding-top: 2px;
   }
   .night-orbit {
-    height: 65px;
+    height: 58px;
   }
 }
 [data-chat-focus]
@@ -256,14 +543,53 @@
   flex-wrap: wrap;
 }
 [data-chat-pane][data-split] [data-quote-trigger] {
-  color: var(--syn-cyan);
+  color: var(--pane-signal);
 }
 [data-chat-pane][data-split] [data-thread-checkout]:not([data-checkout-drift]) {
   color: var(--ink-secondary);
   background: color-mix(in oklab, var(--surface-rail) 82%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-chat-pane] * {
+  [data-chat-pane],
+  [data-chat-pane] *,
+  .syn-pane-tab * {
     transition-duration: 0s !important;
+  }
+}
+@media (forced-colors: active) {
+  [data-chat-pane][data-split][data-pane-active="true"] {
+    border: 2px solid Highlight;
+    box-shadow: none;
+  }
+  .pane-cuts > span,
+  [data-chat-pane][data-split] .night-recipient::before {
+    forced-color-adjust: none;
+  }
+  .pane-cuts > span {
+    background: transparent;
+    border: 1px solid GrayText;
+  }
+  .pane-cuts > span[data-lit] {
+    background: CanvasText;
+    border-color: CanvasText;
+  }
+  [data-pane-active="true"] .pane-cuts > span[data-lit],
+  .syn-strip-btn[aria-pressed="true"] .pane-cuts > span[data-lit] {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  [data-chat-pane][data-split] .night-recipient::before {
+    --pane-cut-on: CanvasText;
+    --pane-cut-off: transparent;
+  }
+  [data-chat-pane][data-split][data-pane-active="true"] .night-recipient::before {
+    --pane-cut-on: Highlight;
+  }
+  [data-split][data-pane-active="false"] .hud-cmd-deck .hud-cta:not(:disabled) {
+    color: ButtonText;
+  }
+  [data-split][data-pane-active="false"] .hud-cmd-deck .hud-cta:not(:disabled)::before {
+    background: ButtonFace;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
   }
 }
