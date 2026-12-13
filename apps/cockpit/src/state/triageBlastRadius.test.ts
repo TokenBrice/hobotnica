@@ -16,7 +16,6 @@ import {
 import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { createInitialShellState, type ShellState } from "./shellReducer.ts";
 import {
-  FLATLINE_THRESHOLD_MS,
   classifyApprovalStrike,
   countTriageCategories,
   deriveStalledSeats,
@@ -26,7 +25,6 @@ import {
   formatSeatWaitState,
   groupCommandApprovalBatches,
   matchesTriageCategory,
-  normalizeCommandPrefix,
   requiresBatchConfirm,
   resolveSeatWaitState,
   type ApprovalStrikeCandidate,
@@ -258,8 +256,8 @@ describe("seat wait state", () => {
   it("flatlines exactly at the three-minute threshold and not before", () => {
     const at = (silentMs: number) =>
       resolveSeatWaitState({ lastTurnActivityAtMs: NOW - silentMs }, true, NOW);
-    expect(at(FLATLINE_THRESHOLD_MS - 1)).toBeNull();
-    expect(at(FLATLINE_THRESHOLD_MS)).toEqual({ kind: "flatline", flatlineMs: 180_000 });
+    expect(at(180_000 - 1)).toBeNull();
+    expect(at(180_000)).toEqual({ kind: "flatline", flatlineMs: 180_000 });
     expect(resolveSeatWaitState({ lastTurnActivityAtMs: null }, true, NOW)).toBeNull();
   });
 
@@ -420,12 +418,15 @@ describe("approval strike safety", () => {
     ).toEqual({ safe: false, reason: "no_accept" });
   });
 
-  it("normalizes command prefixes past env assignments and a cd hop", () => {
-    expect(normalizeCommandPrefix("  vp   test run x.ts ")).toBe("vp test");
-    expect(normalizeCommandPrefix("CI=1 TMPDIR=/tmp vp test run")).toBe("vp test");
-    expect(normalizeCommandPrefix("cd apps/cockpit && pnpm lint --fix")).toBe("pnpm lint");
-    expect(normalizeCommandPrefix("ls")).toBe("ls");
-    expect(normalizeCommandPrefix("   ")).toBeNull();
+  it("normalizes command prefixes past env assignments and a cd hop when grouping", () => {
+    const grouped = groupCommandApprovalBatches([
+      candidate("req-1", { prompt: "  vp   test run x.ts " }),
+      candidate("req-2", { prompt: "CI=1 TMPDIR=/tmp vp test run y.ts" }),
+      candidate("req-3", { prompt: "cd apps/cockpit && pnpm lint --fix" }),
+      candidate("req-4", { prompt: "pnpm lint src" }),
+      candidate("req-5", { prompt: "   " }),
+    ]);
+    expect(grouped.map((batch) => batch.prefix)).toEqual(["pnpm lint", "vp test"]);
   });
 
   it("groups safe command approvals by prefix and never batches escalations, warnings or other kinds", () => {

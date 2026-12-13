@@ -44,9 +44,7 @@
     "apps/cockpit/src/state/localPersistence.ts:readCockpitUiPrefs",
     "apps/cockpit/src/state/neuralTape.ts:NEURAL_TAPE_CAPACITY",
     "apps/cockpit/src/state/neuralTape.ts:appendNeuralTapeSample",
-    "apps/cockpit/src/state/neuralTape.ts:computeSeatFlatlineMs",
     "apps/cockpit/src/state/neuralTape.ts:neuralTapeSampleFromTelemetry",
-    "apps/cockpit/src/state/neuralTape.ts:parseWorkspaceDiffStat",
     "apps/cockpit/src/state/neuralTape.ts:seedNeuralTapeFromWorkingSet",
     "apps/cockpit/src/state/projectFaviconCache.ts:getProjectFaviconEntry",
     "apps/cockpit/src/state/projectFaviconCache.ts:resetProjectFaviconCache",
@@ -61,7 +59,6 @@
     "apps/cockpit/src/state/threadPullRequests.ts:threadPullRequestKeyOf",
     "apps/cockpit/src/state/threadPullRequests.ts:threadPullRequestKeysEqual",
     "apps/cockpit/src/state/threadPullRequests.ts:threadPullRequestsOf",
-    "apps/cockpit/src/state/workspaceLayout.ts:FOUR_ZONE_INSPECT_BREAKPOINT_PX",
     "apps/cockpit/src/state/workspaceLayout.ts:MIN_MAIN_WIDTH_PX",
     "apps/cockpit/src/wire/httpClient.ts:ORCHESTRATION_PROTOCOL_HEADER",
     "apps/cockpit/src/wire/httpClient.ts:ORCHESTRATION_PROTOCOL_VERSION",
@@ -501,5 +498,5 @@
     "packages/source-control-github/src/server/GitHubSourceControlProvider.ts:pullRequestCheckoutBranchName",
     "packages/source-control-github/src/server/gitHubRepositoryResolution.ts:selectGitHubBaseRepository"
   ],
-  "files": ["apps/cockpit/src/components/synaptic/SynapticMeters.tsx"]
+  "files": []
 }

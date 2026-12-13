@@ -185,7 +185,7 @@ export function deriveTrayProvenance(
 }
 
 /** A running seat silent this long with nothing to wait on reads as hung. */
-export const FLATLINE_THRESHOLD_MS = 180_000;
+const FLATLINE_THRESHOLD_MS = 180_000;
 
 export interface SeatWaitSignals {
   readonly lastTurnActivityAtMs?: number | null | undefined;
@@ -356,7 +356,7 @@ export function classifyApprovalStrike(candidate: ApprovalStrikeCandidate): Appr
 }
 
 /** Batches above this size need a second, explicit confirmation. */
-export const BATCH_CONFIRM_THRESHOLD = 5;
+const BATCH_CONFIRM_THRESHOLD = 5;
 
 export function requiresBatchConfirm(count: number): boolean {
   return count > BATCH_CONFIRM_THRESHOLD;
@@ -365,7 +365,7 @@ export function requiresBatchConfirm(count: number): boolean {
 const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=\S*$/u;
 
 /** The first two command words, skipping leading env assignments and a `cd <dir> &&` hop. */
-export function normalizeCommandPrefix(command: string): string | null {
+function normalizeCommandPrefix(command: string): string | null {
   let tokens = command
     .trim()
     .split(/\s+/u)

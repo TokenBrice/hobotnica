@@ -12,7 +12,6 @@ import {
   DualTrackQuotaDial,
   HudLedMeter,
   NeuralTapeSpark,
-  litSegmentCount,
   resolveQuotaTone,
 } from "./SynapticMeters.tsx";
 
@@ -71,10 +70,14 @@ describe("SynapticMeters", () => {
   });
 
   it("supports 8, 16, and 24 segment bars and clamps out-of-range values", () => {
-    expect(litSegmentCount(0, 8)).toBe(0);
-    expect(litSegmentCount(0.4, 8)).toBe(1);
-    expect(litSegmentCount(150, 16)).toBe(16);
-    expect(litSegmentCount(Number.NaN, 24)).toBe(0);
+    render(<HudLedMeter percent={0} segments={8} ariaLabel="Zero" />);
+    expect(cells("lit")).toBe(0);
+    render(<HudLedMeter percent={0.4} segments={8} ariaLabel="Tiny" />);
+    expect(cells("lit")).toBe(1);
+    render(<HudLedMeter percent={150} segments={16} ariaLabel="Clamped" />);
+    expect(cells("lit")).toBe(16);
+    render(<HudLedMeter percent={Number.NaN} segments={24} ariaLabel="NaN" />);
+    expect(cells("lit")).toBe(0);
     render(<HudLedMeter percent={100} segments={8} tone="critical" ariaLabel="Full" />);
     expect(cells("lit")).toBe(8);
   });

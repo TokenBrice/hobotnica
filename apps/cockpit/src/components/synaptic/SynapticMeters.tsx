@@ -25,7 +25,7 @@ function clampPercent(value: number | null | undefined): number | null {
 }
 
 /** Number of lit cells for a percentage; any non-zero usage lights at least one cell. */
-export function litSegmentCount(percent: number | null | undefined, segments: number): number {
+function litSegmentCount(percent: number | null | undefined, segments: number): number {
   const clamped = clampPercent(percent);
   if (clamped === null || clamped === 0) return 0;
   return Math.min(segments, Math.max(1, Math.round((clamped / 100) * segments)));
