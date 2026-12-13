@@ -1,42 +1,798 @@
-/* Neural Grid lens (Synaptic Ghost 2.0 screen 5). Lazy: imported only by NeuralGridView. Static, no animations. */
+/* Neural Grid lens: provider load and roster preview. Lazy: imported only by NeuralGridView. Static, no animations. */
 
 .syn-grid-root {
+  --grid-row-h: 88px;
+  --grid-dial: 52px;
+  --grid-line: color-mix(in oklab, var(--hairline-strong) 70%, var(--syn-cyan) 8%);
+  --grid-raised: color-mix(in oklab, var(--surface-panel) 82%, var(--surface-canvas));
   min-height: 100%;
   padding: 16px;
   color: var(--ink-primary);
-}
-
-.syn-grid-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 7fr) minmax(0, 3fr);
-  gap: 16px;
-  align-items: start;
-}
-
-.syn-grid-main,
-.syn-grid-side {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.syn-grid-frame {
+  container-type: inline-size;
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-shell);
+  background-color: var(--surface-canvas);
+  box-shadow: inset 0 0 0 1px var(--grid-line);
+}
+
+/* ---------------------------------------------------------------- bar and head */
+
+.syn-grid-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--grid-line);
+  background-image: linear-gradient(
+    103deg,
+    color-mix(in oklab, var(--accent-brand) 9%, var(--surface-panel)),
+    var(--surface-panel) 42%,
+    var(--surface-canvas)
+  );
+}
+
+.syn-grid-code,
+.syn-grid-k,
+.syn-grid-heading,
+.syn-grid-modes button,
+.syn-grid-totals dt,
+.syn-grid-flag,
+.syn-grid-conduit {
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.syn-grid-code {
+  font-size: 12px;
+  letter-spacing: 0.11em;
+  color: var(--ink-secondary);
+}
+
+.syn-grid-scope select {
+  min-height: 32px;
+  max-width: 220px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-canvas);
+  padding: 4px 8px;
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+
+.syn-grid-modes {
+  display: flex;
+  margin-left: auto;
+}
+
+.syn-grid-modes button {
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 1px solid var(--hairline-strong);
+  font-size: 11px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.syn-grid-modes button + button {
+  margin-left: -1px;
+}
+
+.syn-grid-modes button:hover {
+  color: var(--ink-primary);
+  border-color: var(--syn-cyan-border);
+}
+
+.syn-grid-modes button[aria-pressed="true"] {
+  color: var(--syn-cyan);
+  border-color: var(--syn-cyan-border);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-grid-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 22px 12px;
+}
+
+.syn-grid-k {
+  display: block;
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  color: var(--syn-cyan);
+}
+
+.syn-grid-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+  font-size: clamp(21px, 2.2vw, 30px);
+  font-weight: 580;
+  line-height: 1.22;
+  letter-spacing: -0.04em;
+}
+
+.syn-grid-totals {
+  display: flex;
+  gap: 18px;
+  margin: 0;
+}
+
+.syn-grid-totals > div {
+  display: flex;
+  flex-direction: column-reverse;
+  min-width: 44px;
+}
+
+.syn-grid-totals dd {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.syn-grid-totals dt {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.syn-grid-totals [data-grid-total="limited"] dd,
+.syn-grid-totals [data-grid-total="pending"] dd:not(:empty) {
+  color: var(--status-needs-you);
+}
+
+/* ---------------------------------------------------------------- network */
+
+.syn-grid-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.syn-grid-network {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 34fr) minmax(48px, 30fr) minmax(0, 36fr);
+  padding: 0 18px 14px;
+  background-image:
+    radial-gradient(
+      ellipse at 53% 38%,
+      color-mix(in oklab, var(--accent-brand) calc(10% * var(--hud-glow-scale, 1)), transparent),
+      transparent 55%
+    ),
+    linear-gradient(90deg, var(--surface-canvas), var(--surface-rail) 52%, var(--surface-canvas));
+}
+
+/* Etched lattice: reserved for the map field, never under prose. */
+.syn-grid-network::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(color-mix(in oklab, var(--syn-cyan) 4%, transparent) 1px, transparent 1px),
+    linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--syn-cyan) 4%, transparent) 1px,
+      transparent 1px
+    );
+  background-size: 20px 20px;
+}
+
+.syn-grid-col,
+.syn-grid-wire {
+  position: relative;
   min-width: 0;
 }
 
-.syn-grid-side {
-  position: sticky;
-  top: 0;
+.syn-grid-heading {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  font-size: 11px;
+  letter-spacing: 0.095em;
+  color: var(--ink-muted);
 }
+
+.syn-grid-heading-centre {
+  justify-content: center;
+}
+
+.syn-grid-ports {
+  display: flex;
+  flex-direction: column;
+}
+
+.syn-grid-ports-empty {
+  display: flex;
+  align-items: center;
+  height: var(--grid-row-h);
+  padding: 0 12px;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.syn-grid-port {
+  --grid-port-color: var(--ink-secondary);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: var(--grid-row-h);
+  min-width: 0;
+  padding: 0 12px 0 14px;
+  border-bottom: 1px solid var(--grid-line);
+  background-image: linear-gradient(96deg, var(--surface-canvas), var(--grid-raised));
+  text-align: left;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.syn-grid-port::before {
+  content: "";
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  left: 0;
+  width: 3px;
+  background-color: var(--grid-port-color);
+  opacity: 0.54;
+}
+
+/* Small etched mark on the route-facing corner. */
+.syn-grid-port::after {
+  content: "";
+  position: absolute;
+  top: 7px;
+  right: 9px;
+  width: 21px;
+  height: 5px;
+  background-image: repeating-linear-gradient(
+    120deg,
+    transparent 0 3px,
+    var(--grid-port-color) 3px 5px
+  );
+  opacity: 0.3;
+}
+
+.syn-grid-port:hover {
+  color: var(--ink-primary);
+  background-image: linear-gradient(
+    96deg,
+    color-mix(in oklab, var(--grid-port-color) 7%, var(--surface-canvas)),
+    var(--grid-raised)
+  );
+}
+
+.syn-grid-port[aria-pressed="true"],
+.syn-grid-port[data-lit] {
+  color: var(--ink-primary);
+  background-image: linear-gradient(
+    105deg,
+    color-mix(in oklab, var(--grid-port-color) 13%, var(--surface-canvas)),
+    var(--grid-raised)
+  );
+  box-shadow: inset 0 -1px color-mix(in oklab, var(--grid-port-color) 50%, transparent);
+}
+
+.syn-grid-port[aria-pressed="true"]::before,
+.syn-grid-port[data-lit]::before {
+  opacity: 1;
+  box-shadow: 0 0 calc(13px * var(--hud-glow-scale, 1)) var(--grid-port-color);
+}
+
+/* Selection carries a bracket and a word-independent marker, not only color. */
+.syn-grid-port[aria-pressed="true"] {
+  outline: 1px solid color-mix(in oklab, var(--grid-port-color) 55%, transparent);
+  outline-offset: -1px;
+}
+
+.syn-grid-port:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: -2px;
+}
+
+.syn-grid-port[data-health="unavailable"] {
+  opacity: 0.72;
+}
+
+.syn-grid-port-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.syn-grid-port-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 590;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
+.syn-grid-minor {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--ink-muted);
+}
+
+.syn-grid-load {
+  color: var(--ink-secondary);
+}
+
+.syn-grid-load-count {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: right;
+  color: var(--grid-port-color);
+}
+
+.syn-grid-glyph {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--grid-dial);
+  height: var(--grid-dial);
+  border: 2px dashed var(--hairline-strong);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  color: var(--ink-muted);
+}
+
+.syn-grid-glyph[data-glyph="missing"] {
+  border-color: color-mix(in oklab, var(--status-failed) 50%, transparent);
+  color: var(--status-failed);
+}
+
+.syn-grid-conduit {
+  position: absolute;
+  right: 10px;
+  bottom: 4px;
+  font-size: 9.5px;
+  color: var(--syn-cyan);
+}
+
+.syn-grid-flag {
+  display: inline-block;
+  margin-left: 6px;
+  border-radius: var(--radius-chip);
+  padding: 0 5px;
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  vertical-align: middle;
+  color: var(--ink-secondary);
+  background-color: var(--surface-chip);
+}
+
+.syn-grid-flag[data-tone="warn"] {
+  color: var(--status-needs-you);
+  background-color: var(--status-needs-you-surface);
+}
+
+.syn-grid-flag[data-tone="fail"] {
+  color: var(--status-failed);
+  background-color: var(--status-failed-surface);
+}
+
+.syn-grid-flag[data-tone="brand"] {
+  color: var(--accent-brand);
+  background-color: var(--syn-brand-surface);
+}
+
+.syn-mesh-dial {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--grid-port-color);
+}
+
+.syn-mesh-dial > svg {
+  width: var(--grid-dial);
+  height: var(--grid-dial);
+  filter: drop-shadow(
+    0 0 calc(6px * var(--hud-glow-scale, 1))
+      color-mix(in oklab, var(--grid-port-color) 22%, transparent)
+  );
+}
+
+/* ---------------------------------------------------------------- routes */
+
+.syn-grid-routes {
+  display: block;
+  width: 100%;
+  height: calc(var(--grid-row-h) * var(--grid-route-rows, 1));
+  overflow: visible;
+}
+
+.syn-grid-route path {
+  fill: none;
+  stroke-linecap: round;
+}
+
+.syn-grid-route-core {
+  stroke-opacity: 0.38;
+}
+
+.syn-grid-route[data-hot] .syn-grid-route-core {
+  stroke-opacity: 0.94;
+}
+
+.syn-grid-route[data-state="paused"] .syn-grid-route-core {
+  stroke-opacity: 0.22;
+}
+
+.syn-grid-route-bloom {
+  stroke-opacity: calc(0.18 * var(--hud-glow-scale, 1));
+}
+
+.syn-grid-route-rail {
+  stroke-width: 0.65;
+  stroke-opacity: calc(0.4 * min(1, var(--hud-glow-scale, 1)));
+}
+
+.syn-grid-route-spark {
+  stroke: var(--ink-primary);
+  stroke-width: 1.1;
+  stroke-opacity: calc(0.85 * min(1, var(--hud-glow-scale, 1)));
+}
+
+/* ---------------------------------------------------------------- inspector */
+
+.syn-grid-plate {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 18px 22px;
+  border-top: 1px solid var(--grid-line);
+  background-image: linear-gradient(135deg, var(--surface-panel), var(--surface-canvas));
+}
+
+.syn-grid-plate section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.syn-grid-plate-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 19px;
+  font-weight: 580;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+
+.syn-grid-plate .syn-grid-k {
+  margin-top: 6px;
+}
+
+.syn-grid-fine {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.syn-grid-quota {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.syn-grid-scale {
+  display: grid;
+  grid-template-columns: auto minmax(40px, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.syn-grid-scale-reset {
+  grid-column: 1 / -1;
+  color: var(--ink-muted);
+}
+
+.syn-grid-meter {
+  --grid-meter-tone: var(--syn-cyan);
+  display: block;
+  height: 9px;
+  background-image:
+    repeating-linear-gradient(90deg, transparent 0 5px, var(--surface-canvas) 5px 7px),
+    linear-gradient(
+      90deg,
+      var(--grid-meter-tone) 0 var(--grid-meter),
+      var(--surface-elevated) var(--grid-meter) 100%
+    );
+}
+
+.syn-grid-scale[data-tone="warn"] .syn-grid-meter {
+  --grid-meter-tone: var(--status-needs-you);
+}
+
+.syn-grid-scale[data-tone="fail"] .syn-grid-meter {
+  --grid-meter-tone: var(--status-failed);
+}
+
+.syn-grid-work {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.syn-grid-work > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--grid-line);
+  font-size: 14px;
+}
+
+.syn-grid-work-title {
+  display: flex;
+  flex: 1 1 160px;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 32px;
+  justify-content: center;
+  text-align: left;
+  color: var(--ink-primary);
+}
+
+button.syn-grid-work-title {
+  cursor: pointer;
+}
+
+button.syn-grid-work-title:hover {
+  color: var(--syn-cyan);
+}
+
+.syn-grid-count {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: right;
+  color: var(--syn-cyan);
+}
+
+.syn-grid-chips {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.syn-grid-chip-word {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--ink-muted);
+}
+
+.syn-grid-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.syn-grid-facts dt {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+}
+
+.syn-grid-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink-primary);
+}
+
+.syn-grid-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.syn-grid-warnings > li {
+  padding-left: 14px;
+  position: relative;
+  color: var(--ink-secondary);
+}
+
+.syn-grid-warnings > li::before {
+  content: "•";
+  position: absolute;
+  left: 2px;
+  color: var(--ink-muted);
+}
+
+.syn-grid-warnings > li[data-level="check"] {
+  color: var(--status-needs-you);
+}
+
+.syn-grid-warnings > li[data-level="check"]::before {
+  content: "▲";
+  font-size: 9px;
+  top: 3px;
+  color: var(--status-needs-you);
+}
+
+.syn-grid-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid color-mix(in oklab, var(--status-needs-you) 34%, transparent);
+  border-radius: var(--radius-card);
+  background-color: color-mix(in oklab, var(--status-needs-you) 5%, transparent);
+  padding: 4px 10px 8px;
+}
+
+/* ---------------------------------------------------------------- consumer index */
+
+.syn-grid-index {
+  padding: 14px 22px;
+  border-top: 1px solid var(--grid-line);
+}
+
+.syn-grid-index table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.syn-grid-index caption {
+  margin-bottom: 6px;
+  text-align: left;
+}
+
+.syn-grid-index th,
+.syn-grid-index td {
+  padding: 6px 8px 6px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  border-bottom: 1px solid var(--grid-line);
+}
+
+.syn-grid-index th button {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.syn-grid-index th[aria-sort="ascending"] button,
+.syn-grid-index th[aria-sort="descending"] button {
+  color: var(--syn-cyan);
+}
+
+.syn-grid-index td button {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.syn-grid-index tr[aria-selected="true"] td {
+  background-color: var(--syn-cyan-surface);
+}
+
+/* ---------------------------------------------------------------- roster box */
+
+.syn-grid-rosterbox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  padding: 16px 22px;
+  border-top: 1px solid var(--grid-line);
+  background-color: var(--surface-panel);
+  font-size: 14px;
+}
+
+.syn-grid-rosterbox h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.syn-grid-rosterbox h3[data-tone="warn"] {
+  color: var(--status-needs-you);
+}
+
+.syn-grid-rosterbox h3[data-tone="ok"] {
+  color: var(--status-success);
+}
+
+.syn-grid-rosterbox p {
+  color: var(--ink-secondary);
+}
+
+.syn-grid-cta {
+  margin-left: auto;
+}
+
+/* ---------------------------------------------------------------- shared controls */
 
 .syn-grid-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
   border-radius: var(--radius-shell);
   padding: 14px 16px 16px;
-  min-width: 0;
+  background-color: var(--surface-panel);
+  box-shadow: inset 0 0 0 1px var(--grid-line);
+}
+
+.syn-grid-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .syn-grid-eyebrow {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--syn-cyan);
 }
@@ -45,11 +801,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 30px;
   border-radius: var(--radius-control);
   border: 1px solid var(--hairline-strong);
   background-color: var(--surface-elevated);
   padding: 5px 10px;
-  font-size: var(--text-2xs);
+  font-size: 13px;
   font-weight: 500;
   color: var(--ink-secondary);
   cursor: pointer;
@@ -81,9 +838,14 @@
 
 .syn-grid-btn:focus-visible,
 .syn-grid-pill-action:focus-visible,
-.syn-roster-tab:focus-visible {
-  outline: 2px solid var(--ring-focus);
-  outline-offset: 1px;
+.syn-roster-tab:focus-visible,
+.syn-grid-modes button:focus-visible,
+.syn-grid-work-title:focus-visible,
+.syn-grid-index button:focus-visible,
+.syn-mesh-seat-chip:focus-visible,
+.syn-grid-diagnostics summary:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
 }
 
 .syn-grid-pill {
@@ -93,7 +855,7 @@
   flex-shrink: 0;
   border-radius: 999px;
   padding: 1px 8px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
   color: var(--ink-secondary);
@@ -134,113 +896,29 @@
   border-color: currentColor;
 }
 
-/* Provider neural mesh: a linear failover track, cards joined by static conduits. */
-.syn-mesh-track {
+.syn-grid-empty {
   display: flex;
-  align-items: stretch;
-  overflow-x: auto;
-  padding-bottom: 6px;
-}
-
-.syn-mesh-card {
-  --syn-mesh-color: var(--ink-secondary);
-  --hud-rim-fill: color-mix(in oklab, var(--syn-mesh-color) 6%, var(--surface-elevated));
-  display: flex;
-  flex: 0 0 216px;
   flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-  border: 1px solid color-mix(in oklab, var(--syn-mesh-color) 42%, transparent);
-  background-color: var(--hud-rim-fill);
-  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--syn-mesh-color) 32%, transparent);
+  align-items: flex-start;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--grid-row-h);
   padding: 12px;
-  transition:
-    opacity 160ms ease,
-    border-color 160ms ease;
-}
-
-.syn-mesh-card[data-health="unavailable"] {
-  border-style: dashed;
-  opacity: 0.66;
-}
-
-.syn-mesh-card[data-focused="true"] {
-  border-color: var(--syn-mesh-color);
-  box-shadow:
-    inset 0 1px 0 color-mix(in oklab, var(--syn-mesh-color) 50%, transparent),
-    inset 0 0 0 1px color-mix(in oklab, var(--syn-mesh-color) 36%, transparent);
-}
-
-.syn-mesh-card[data-dimmed="true"] {
-  opacity: 0.5;
-}
-
-.syn-mesh-dial {
-  display: inline-flex;
-  flex-shrink: 0;
-  color: var(--syn-mesh-color);
-}
-
-.syn-mesh-dial > svg {
-  filter: drop-shadow(
-    0 0 calc(4px * var(--hud-glow-scale, 1))
-      color-mix(in oklab, var(--syn-mesh-color) 28%, transparent)
-  );
-}
-
-.syn-mesh-live {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  border-top: 1px dashed color-mix(in oklab, var(--syn-mesh-color) 30%, transparent);
-  padding-top: 8px;
-}
-
-.syn-mesh-live-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: 1px solid var(--hairline-strong);
-  border-radius: var(--radius-control);
-  background-color: transparent;
-  padding: 2px 6px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-secondary);
-  cursor: pointer;
-}
-
-.syn-mesh-live-toggle:hover:not(:disabled),
-.syn-mesh-live-toggle[aria-pressed="true"] {
-  border-color: var(--syn-mesh-color);
-  color: var(--ink-primary);
-}
-
-.syn-mesh-live-toggle:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-
-.syn-mesh-live-count {
-  font-weight: 700;
-  color: var(--syn-mesh-color);
 }
 
 .syn-mesh-seat-chip {
+  --syn-mesh-color: var(--syn-cyan);
   display: inline-flex;
   align-items: center;
   gap: 4px;
   max-width: 100%;
   min-width: 0;
+  min-height: 24px;
   border: 1px solid color-mix(in oklab, var(--syn-mesh-color) 34%, transparent);
   border-radius: 999px;
   background-color: color-mix(in oklab, var(--syn-mesh-color) 8%, transparent);
-  padding: 1px 7px 1px 5px;
-  font-size: 10.5px;
+  padding: 1px 8px 1px 6px;
+  font-size: 12px;
   color: var(--ink-primary);
   cursor: pointer;
 }
@@ -265,83 +943,35 @@
   background-color: var(--accent-brand);
 }
 
-.syn-mesh-seat-more {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--ink-muted);
-}
-
-.syn-mesh-live-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 10px;
-  border: 1px solid var(--syn-cyan-border);
-  border-radius: var(--radius-control);
-  background-color: color-mix(in oklab, var(--syn-cyan) 5%, transparent);
-  padding: 8px 10px;
-}
-
-.syn-mesh-live-strip .syn-mesh-seat-chip {
-  --syn-mesh-color: var(--syn-cyan);
-}
-
-.syn-mesh-live-toggle:focus-visible,
-.syn-mesh-seat-chip:focus-visible {
-  outline: 2px solid var(--ring-focus);
-  outline-offset: 1px;
-}
-
-.syn-mesh-conduit {
-  display: flex;
-  flex: 0 0 64px;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.08em;
-  color: var(--syn-cyan);
-}
-
-.syn-mesh-conduit svg {
-  width: 60px;
-  height: 18px;
-}
-
-.syn-mesh-conduit-start {
-  stop-color: var(--syn-cyan);
-}
-
-.syn-mesh-conduit-end {
-  stop-color: var(--accent-brand);
-}
-
-.syn-mesh-conduit-spacer {
-  flex: 0 0 14px;
+.syn-mesh-seat-chip[data-paused] .syn-mesh-seat-dot {
+  background-color: var(--ink-muted);
 }
 
 .syn-mesh-refresh-error {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  font-size: var(--text-2xs);
+  font-size: 12px;
   color: var(--status-failed);
+  overflow-wrap: anywhere;
 }
 
-/* Cephalopod roster blueprint: hub, tentacle column, fixed-height seats keep the SVG geometry deterministic. */
+/* ---------------------------------------------------------------- roster architect */
+
+.syn-roster-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .syn-roster-tab {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
   border-radius: var(--radius-control);
   border: 1px solid var(--hairline-subtle);
   padding: 4px 10px;
-  font-size: var(--text-2xs);
+  font-size: 13px;
   color: var(--ink-secondary);
   cursor: pointer;
   transition:
@@ -353,15 +983,6 @@
   color: var(--ink-primary);
 }
 
-.syn-roster-source-badge {
-  border-radius: 999px;
-  padding: 0 6px;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  color: var(--syn-cyan);
-  background-color: var(--syn-cyan-surface);
-}
-
 .syn-roster-tab[aria-selected="true"] {
   color: var(--ink-primary);
   border-color: var(--syn-brand-border);
@@ -369,67 +990,24 @@
   box-shadow: inset 0 1px 0 color-mix(in oklab, var(--accent-brand) 30%, transparent);
 }
 
-.syn-blueprint-wrap {
-  container-type: inline-size;
+.syn-roster-source-badge {
+  border-radius: 999px;
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--syn-cyan);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-grid-hub {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   min-width: 0;
-}
-
-.syn-blueprint {
-  display: grid;
-  grid-template-columns: minmax(176px, 232px) 72px minmax(0, 1fr);
-  align-items: center;
-}
-
-.syn-blueprint-hub {
   border-radius: var(--radius-card);
+  border: 1px solid var(--syn-brand-border);
+  background-color: color-mix(in oklab, var(--accent-brand) 5%, var(--surface-canvas));
   padding: 12px;
-  min-width: 0;
-}
-
-.syn-blueprint-tentacles {
-  display: block;
-  width: 72px;
-  overflow: visible;
-}
-
-.syn-blueprint-seats {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
-.syn-seat-card {
-  --syn-mesh-color: var(--ink-muted);
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  height: 88px;
-  min-width: 0;
-  overflow: hidden;
-  border-radius: var(--radius-card);
-  border: 1px solid var(--hairline-subtle);
-  border-left: 3px solid var(--syn-mesh-color);
-  background-color: color-mix(in oklab, var(--syn-mesh-color) 4%, var(--surface-elevated));
-  padding: 6px 12px;
-}
-
-/* Pills wrap to a second row before truncating, so the third pill is never clipped away. */
-.syn-seat-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px 4px;
-  min-width: 0;
-}
-
-.syn-seat-pills > .syn-grid-pill {
-  flex-shrink: 1;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  padding-block: 0;
-  line-height: 14px;
 }
 
 .syn-roster-discard {
@@ -442,7 +1020,7 @@
   border: 1px solid color-mix(in oklab, var(--status-needs-you) 40%, transparent);
   background-color: var(--status-needs-you-surface);
   padding: 6px 10px;
-  font-size: var(--text-2xs);
+  font-size: 13px;
   color: var(--ink-primary);
 }
 
@@ -453,7 +1031,37 @@
   padding: 12px;
 }
 
-/* Local runtime guard telemetry. */
+/* ---------------------------------------------------------------- diagnostics */
+
+.syn-grid-diagnostics {
+  border-radius: var(--radius-shell);
+  background-color: var(--surface-panel);
+  box-shadow: inset 0 0 0 1px var(--grid-line);
+}
+
+.syn-grid-diagnostics summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 8px 16px;
+  cursor: pointer;
+}
+
+.syn-grid-diag-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 16px;
+  padding: 4px 16px 16px;
+}
+
+.syn-grid-diag-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
 .syn-guard-row {
   display: flex;
   flex-direction: column;
@@ -468,7 +1076,7 @@
 
 .syn-guard-label {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--ink-muted);
 }
@@ -496,50 +1104,97 @@
   box-shadow: 0 0 0 3px var(--status-failed-surface);
 }
 
-@media (max-width: 1023.98px) {
-  .syn-grid-layout {
-    grid-template-columns: minmax(0, 1fr);
+/* ---------------------------------------------------------------- responsive */
+
+/* A container cannot query itself, so row metrics land on the frame's children. */
+@container (min-width: 1040px) {
+  .syn-grid-frame > * {
+    --grid-row-h: 108px;
+    --grid-dial: 68px;
   }
 
-  .syn-grid-side {
-    position: static;
+  .syn-grid-body {
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 32%);
+  }
+
+  .syn-grid-plate {
+    border-top: 0;
+    border-left: 1px solid var(--grid-line);
+    padding: 24px;
+  }
+
+  .syn-grid-network {
+    padding: 6px 24px 26px;
+  }
+
+  .syn-grid-port {
+    gap: 18px;
+    padding: 0 18px;
+  }
+
+  .syn-grid-port-name {
+    font-size: 17px;
+  }
+
+  .syn-grid-head {
+    padding: 26px 28px 16px;
+  }
+}
+
+@container (max-width: 620px) {
+  .syn-grid-frame > * {
+    --grid-row-h: 80px;
+    --grid-dial: 38px;
+  }
+
+  .syn-grid-network {
+    grid-template-columns: minmax(0, 43fr) minmax(32px, 15fr) minmax(0, 42fr);
+    padding: 0 8px 10px;
+  }
+
+  .syn-grid-heading-centre {
+    visibility: hidden;
+  }
+
+  .syn-grid-port {
+    gap: 6px;
+    padding: 0 6px 0 8px;
+  }
+
+  .syn-grid-port::after {
+    display: none;
+  }
+
+  .syn-grid-port-name {
+    font-size: 13px;
+  }
+
+  .syn-grid-minor {
+    font-size: 11px;
+  }
+
+  .syn-grid-head,
+  .syn-grid-plate,
+  .syn-grid-rosterbox,
+  .syn-grid-index {
+    padding: 14px 12px;
+  }
+
+  .syn-grid-totals {
+    gap: 10px;
+  }
+
+  .syn-grid-totals dd {
+    font-size: 17px;
   }
 }
 
 @media (max-width: 639.98px) {
   .syn-grid-root {
-    padding: 12px;
+    padding: 8px;
   }
 
-  .syn-mesh-track {
-    flex-direction: column;
-    overflow-x: visible;
-  }
-
-  .syn-mesh-card {
-    flex-basis: auto;
-  }
-
-  .syn-mesh-conduit {
-    flex-basis: 44px;
-  }
-
-  .syn-mesh-conduit svg {
-    transform: rotate(90deg);
-  }
-
-  .syn-mesh-conduit-spacer {
-    flex-basis: 10px;
-  }
-}
-
-@container (max-width: 680px) {
-  .syn-blueprint {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-  }
-
-  .syn-blueprint-tentacles {
-    display: none;
+  .syn-grid-modes {
+    margin-left: 0;
   }
 }
