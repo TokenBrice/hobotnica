@@ -33,7 +33,7 @@ import {
 } from "../../state/quotaDisplay.ts";
 import { nextSeatId, type RosterDraft, rosterFromDraft } from "../../state/teamRosters.ts";
 import "../../styles/synaptic-roster-alternatives.css";
-import { requestProviderSettings } from "../providerSettingsTarget.ts";
+import { requestGridSettings, requestProviderSettings } from "../providerSettingsTarget.ts";
 import { HudSelect } from "../HudSelect.tsx";
 import { ProviderIcon } from "../ProviderIcons.tsx";
 import { CONNECTION_META } from "./NeuralGridDiagnostics.tsx";
@@ -780,7 +780,11 @@ export function RosterAlternatives({
         {eligibleCandidates.length === 0 ? (
           <div className="syn-alt-unavail-item" data-alt-empty="">
             <span className="syn-grid-fine">{t("No eligible providers connected right now.")}</span>
-            <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("providers")}>
+            <button
+              type="button"
+              className="syn-grid-btn"
+              onClick={(event) => requestGridSettings("providers", event.currentTarget, onOpenTab)}
+            >
               <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
               {t("Provider settings")}
             </button>

@@ -19,6 +19,7 @@ import {
   clearProviderSettingsTarget,
   consumeProviderSettingsTarget,
   getActiveProviderSettingsTarget,
+  getGridSettingsOpener,
   type ProviderSettingsTarget,
   subscribeProviderSettingsTarget,
 } from "./providerSettingsTarget.ts";
@@ -54,11 +55,6 @@ const FAILOVER_MODE_BADGES: Readonly<Record<string, SettingsSubnavBadge>> = {
 function readinessTone(ready: number, total: number): SettingsTone {
   if (total === 0 || ready === 0) return "warn";
   return ready === total ? "ready" : "info";
-}
-
-// The Grid becomes inert while the Settings chunk loads, before the focus trap mounts.
-function providerSettingsOpener() {
-  return getActiveProviderSettingsTarget()?.opener?.deref();
 }
 
 export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModalProps) {
@@ -101,7 +97,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
   const keepEditingRef = useRef<HTMLButtonElement | null>(null);
   const discardPromptOpen = discardPrompt !== null;
 
-  useRestoreFocus(open, dialogRef, providerSettingsOpener);
+  useRestoreFocus(open, dialogRef, getGridSettingsOpener);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focuses the targeted provider element after useRestoreFocus captures the trigger and clears ephemeral intent on close or tab leave
   useEffect(() => {

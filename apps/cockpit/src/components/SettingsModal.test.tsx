@@ -21,7 +21,11 @@ import {
   createInitialServerConfigState,
   type ServerConfigState,
 } from "../state/serverConfigReducer.ts";
-import { clearProviderSettingsTarget, requestProviderSettings } from "./providerSettingsTarget.ts";
+import {
+  clearProviderSettingsTarget,
+  requestProviderSettings,
+  requestGridSettings,
+} from "./providerSettingsTarget.ts";
 import { SettingsModal } from "./SettingsModal.tsx";
 import type { CockpitRpcClient } from "../wire/rpcClient.ts";
 import {
@@ -4197,6 +4201,22 @@ describe("provider settings target navigation", () => {
       root.render(<Harness />);
     });
   }
+
+  it("restores the generic diagnostics trigger even if the workspace becomes inert before mount", () => {
+    const button = document.createElement("button");
+    document.body.appendChild(button);
+    try {
+      button.focus();
+      requestGridSettings("general", button, useCockpitStore.getState().openSettingsModal);
+      button.blur();
+      renderConnectedModal();
+      expect(document.activeElement).not.toBe(button);
+      act(() => useCockpitStore.getState().closeSettingsModal());
+      expect(document.activeElement).toBe(button);
+    } finally {
+      button.remove();
+    }
+  });
 
   it("targets an exact instance in Connections or Limits & routing, restores focus on close, and resets intent for generic opens", () => {
     const trigger = document.createElement("button");

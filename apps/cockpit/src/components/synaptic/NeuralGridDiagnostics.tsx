@@ -28,7 +28,7 @@ import {
 } from "../../state/quotaDisplay.ts";
 import { errorMessageOf, parseIsoMs } from "../../state/valueHelpers.ts";
 import type { CockpitRpcConnectionState } from "../../wire/rpcClient.ts";
-import { requestProviderSettings } from "../providerSettingsTarget.ts";
+import { requestGridSettings, requestProviderSettings } from "../providerSettingsTarget.ts";
 import {
   formatAge,
   quotaFreshness,
@@ -761,7 +761,12 @@ function ProviderControls({
                     data-tone={primaryNextStep === "connections" ? operationalTone : undefined}
                     aria-label={t("Open {name} in Connections", { name: accessibleName })}
                     onClick={(event) =>
-                      requestProviderSettings(instanceId, "connections", event.currentTarget)
+                      requestProviderSettings(
+                        instanceId,
+                        "connections",
+                        event.currentTarget,
+                        onOpenTab,
+                      )
                     }
                   >
                     {t("Connection")}
@@ -775,7 +780,7 @@ function ProviderControls({
                     data-tone={primaryNextStep === "limits" ? "warn" : undefined}
                     aria-label={t("Open {name} in Limits & routing", { name: accessibleName })}
                     onClick={(event) =>
-                      requestProviderSettings(instanceId, "limits", event.currentTarget)
+                      requestProviderSettings(instanceId, "limits", event.currentTarget, onOpenTab)
                     }
                   >
                     {t("Limits")}
@@ -797,7 +802,11 @@ function ProviderControls({
           <RefreshCw className="h-3 w-3" aria-hidden="true" />
           {refreshing ? t("Refreshing...") : t("Refresh All")}
         </button>
-        <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("providers")}>
+        <button
+          type="button"
+          className="syn-grid-btn"
+          onClick={(event) => requestGridSettings("providers", event.currentTarget, onOpenTab)}
+        >
           <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
           {t("Configure Providers")}
         </button>
@@ -894,7 +903,7 @@ function RuntimeGuard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
             <button
               type="button"
               className="syn-grid-btn syn-diag-btn-compact"
-              onClick={() => onOpenTab("bridge")}
+              onClick={(event) => requestGridSettings("bridge", event.currentTarget, onOpenTab)}
             >
               {t("Bridge")}
             </button>
@@ -1112,11 +1121,19 @@ function ServiceRelease({
       </div>
 
       <div className="syn-diag-actions">
-        <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("general")}>
+        <button
+          type="button"
+          className="syn-grid-btn"
+          onClick={(event) => requestGridSettings("general", event.currentTarget, onOpenTab)}
+        >
           <Settings2 className="h-3 w-3" aria-hidden="true" />
           {t("General")}
         </button>
-        <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("keybindings")}>
+        <button
+          type="button"
+          className="syn-grid-btn"
+          onClick={(event) => requestGridSettings("keybindings", event.currentTarget, onOpenTab)}
+        >
           <Keyboard className="h-3 w-3" aria-hidden="true" />
           {t("Keybindings")}
         </button>

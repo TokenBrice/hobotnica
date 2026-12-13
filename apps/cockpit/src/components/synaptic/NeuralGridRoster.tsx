@@ -1,3 +1,4 @@
+import { requestGridSettings } from "../providerSettingsTarget.ts";
 import { hudSelectOwnsEscape } from "../hudSelectModel.ts";
 import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
 import { matchRosters } from "@hobotnica/shared/rosterMatch";
@@ -867,7 +868,11 @@ export function RosterArchitectPanel({
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             {t("New Roster")}
           </button>
-          <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("teams")}>
+          <button
+            type="button"
+            className="syn-grid-btn"
+            onClick={(event) => requestGridSettings("teams", event.currentTarget, onOpenTab)}
+          >
             <Users className="h-3.5 w-3.5" aria-hidden="true" />
             {t("Manage in Settings")}
           </button>

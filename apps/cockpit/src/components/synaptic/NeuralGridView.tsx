@@ -5,7 +5,7 @@ import {
   balanceSummary,
 } from "../../state/quotaDisplay.ts";
 import { BalanceMark } from "./BalanceMark.tsx";
-import { requestProviderSettings } from "../providerSettingsTarget.ts";
+import { requestGridSettings, requestProviderSettings } from "../providerSettingsTarget.ts";
 import { HudSelect } from "../HudSelect.tsx";
 import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
 import { ArrowUpRight, Columns2, Plus, SlidersHorizontal } from "lucide-react";
@@ -488,7 +488,7 @@ function ProviderRoutes({
         onClick={(event) =>
           instanceId !== null
             ? requestProviderSettings(instanceId, section, event.currentTarget, onOpenTab)
-            : onOpenTab("providers")
+            : requestGridSettings("providers", event.currentTarget, onOpenTab)
         }
       >
         <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />

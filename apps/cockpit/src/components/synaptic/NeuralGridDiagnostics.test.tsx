@@ -373,7 +373,7 @@ describe("GridDiagnostics control terminal", () => {
       }),
     ];
 
-    const onOpenTab = vi.fn();
+    const onOpenTab = vi.fn(useCockpitStore.getState().openSettingsModal);
     useCockpitStore.setState({
       connectionState: "connected",
       settings,
@@ -486,6 +486,9 @@ describe("GridDiagnostics control terminal", () => {
       instanceId: "claudeAgent",
       section: "limits",
     });
+
+    expect(onOpenTab.mock.calls).toEqual([["providers"], ["providers"]]);
+    onOpenTab.mockClear();
 
     // Generic configure and general jumps keep using onOpenTab.
     act(() => {
