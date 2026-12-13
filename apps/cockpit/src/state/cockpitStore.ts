@@ -44,7 +44,9 @@ import {
 } from "./localPersistence.ts";
 import {
   choosePane,
+  enterFocus,
   filterPanes,
+  leaveFocus,
   persistChatWorkspace,
   readChatWorkspace,
   removePane,
@@ -66,7 +68,7 @@ import {
   selectOlderSettledCursorForScope,
   type ShellState,
 } from "./shellReducer.ts";
-import { createAttentionSlice } from "./store/attentionSlice.ts";
+import { createAttentionSlice, restorableInspection } from "./store/attentionSlice.ts";
 import type { StoreContext, StoreRuntime } from "./store/context.ts";
 import { createDraftsSlice } from "./store/draftsSlice.ts";
 import { createLaunchSlice } from "./store/launchSlice.ts";
@@ -757,6 +759,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           attentionScrollRestores: { timeline: state.attentionScrollRestores.timeline },
           highlightedWaveId: null,
           ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
+          // Dismissing the Inspector in Focus leaves only a Fleet that was asked for.
+          ...(state.workspace.focus &&
+          state.workspace.focusStageOpen === true &&
+          state.workspace.focusFleetOpen !== true
+            ? { workspace: { ...state.workspace, focusStageOpen: false } }
+            : {}),
         }));
         return;
       }
@@ -1055,6 +1063,24 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     function updateWorkspace(workspace: ChatWorkspace) {
       set({ workspace });
       rememberWorkspace(workspace, get().activeThreadId);
+    }
+
+    /** Leaving Focus directly drops what Focus inspected and brings back what it hid on entry. */
+    function exitFocus(workspace: ChatWorkspace) {
+      updateWorkspace(leaveFocus(workspace));
+      if (!workspace.focus) return;
+      const saved = workspace.focusReturn;
+      const state = get();
+      const target =
+        saved?.target && saved.target.owningThreadId === state.activeThreadId
+          ? restorableInspection(state, saved.target)
+          : null;
+      const current = state.inspectedChild.target;
+      if (current?.key !== target?.key || current?.childThreadId !== target?.childThreadId) {
+        inspectSubagentInternal(target);
+      }
+      const halfTileMode = target !== null && saved ? saved.halfTileMode : "orchestrate";
+      if (get().halfTileMode !== halfTileMode) set({ halfTileMode });
     }
 
     async function applyPendingThreadLink() {
@@ -1391,16 +1417,18 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         });
       },
       dismissReplacement: () => updateWorkspace({ ...get().workspace, replacement: null }),
-      setPaneCount: (count) =>
-        updateWorkspace({ ...get().workspace, count, focus: false, focusStageOpen: false }),
+      setPaneCount: (count) => exitFocus({ ...get().workspace, count }),
       toggleFocus: () => {
         const state = get();
         if (state.activeThreadId === null) return;
-        updateWorkspace({
-          ...state.workspace,
-          focus: !state.workspace.focus,
-          focusStageOpen: false,
-        });
+        if (state.workspace.focus) exitFocus(state.workspace);
+        else
+          updateWorkspace(
+            enterFocus(state.workspace, {
+              target: state.inspectedChild.target,
+              halfTileMode: state.halfTileMode,
+            }),
+          );
         if (state.navOverlayOpen) set({ navOverlayOpen: false });
       },
       loadOlderHistory: (signal, id = get().activeThreadId ?? undefined) =>

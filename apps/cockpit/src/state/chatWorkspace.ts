@@ -1,5 +1,5 @@
 import { readSessionStorage } from "./chunkReloadGuard.ts";
-import type { CockpitStoreState } from "./store/types.ts";
+import type { CockpitStoreState, InspectedChildTarget } from "./store/types.ts";
 import { createInitialActiveThreadState, type ActiveThreadState } from "./threadSync.ts";
 
 export type PaneId = string | null;
@@ -15,7 +15,31 @@ export interface ChatWorkspace {
   readonly focus: boolean;
   /** Panels requested during Focus are independent of the saved split layout. */
   readonly focusStageOpen?: boolean;
+  /** Fleet asked for during Focus; inspecting or dismissing a child never toggles it. */
+  readonly focusFleetOpen?: boolean;
+  /** The inspection Focus hid on entry; leaving Focus directly brings it back. */
+  readonly focusReturn?: FocusReturn;
   readonly replacement: { readonly threadId: PaneId } | null;
+}
+
+export interface FocusReturn {
+  readonly target: InspectedChildTarget | null;
+  readonly halfTileMode: CockpitStoreState["halfTileMode"];
+}
+
+/** The workspace outside Focus: Focus-only panels and the entry snapshot do not survive it. */
+export function leaveFocus(workspace: ChatWorkspace): ChatWorkspace {
+  const {
+    focusStageOpen: _stage,
+    focusFleetOpen: _fleet,
+    focusReturn: _return,
+    ...rest
+  } = workspace;
+  return { ...rest, focus: false };
+}
+
+export function enterFocus(workspace: ChatWorkspace, focusReturn: FocusReturn): ChatWorkspace {
+  return { ...leaveFocus(workspace), focus: true, focusReturn };
 }
 
 const EMPTY_THREAD = createInitialActiveThreadState();
@@ -142,9 +166,17 @@ export function removePane(workspace: ChatWorkspace, id: PaneId): ChatWorkspace 
     libraryPinned: workspace.libraryPinned ?? false,
     stagePinned: workspace.stagePinned ?? false,
     fleetDrawer: workspace.stagePinned === true && workspace.fleetDrawer === true,
-    focus: workspace.focus && workspace.recent[0] !== id,
-    focusStageOpen: workspace.focusStageOpen === true && workspace.recent[0] !== id,
+    focus: false,
     replacement: null,
+    // Focus stays on its chat when a sibling closes, with the panels it opened.
+    ...(workspace.focus && workspace.recent[0] !== id
+      ? {
+          focus: true,
+          focusStageOpen: workspace.focusStageOpen === true,
+          focusFleetOpen: workspace.focusFleetOpen === true,
+          ...(workspace.focusReturn && { focusReturn: workspace.focusReturn }),
+        }
+      : {}),
   };
 }
 

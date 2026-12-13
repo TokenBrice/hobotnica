@@ -24,6 +24,18 @@ type AttentionActionKeys =
   | "requestFocusNeedsYou"
   | "clearFocusNeedsYou";
 
+/** A saved inspection whose child is still live, refreshed to the current subagent record. */
+export function restorableInspection(
+  state: CockpitStoreState,
+  target: InspectedChildTarget,
+): InspectedChildTarget | null {
+  const { owningThreadId, childThreadId, subagentId } = target;
+  const child = childThreadId === null ? null : state.shell.threadsById[childThreadId];
+  const resolved = resolveFocusTarget(state, owningThreadId, subagentId, childThreadId);
+  if (!(child ? isLiveShellThread(child) : resolved.resolved)) return null;
+  return resolved.resolved ? resolved.target : target;
+}
+
 /**
  * Jumping to work that needs the operator, and returning to the exact view (thread, inspector
  * tab, compare seats, scroll) that the jump interrupted.
@@ -139,15 +151,7 @@ export function createAttentionSlice(
       get().clearFocusNeedsYou();
       if (state.activeThreadId !== threadId || restored)
         deps.selectThread(threadId, restored?.order.includes(threadId) ? restored : undefined);
-      let inspectorTarget: InspectedChildTarget | null = null;
-      if (inspector) {
-        const { owningThreadId, childThreadId, subagentId } = inspector.target;
-        const child = childThreadId === null ? null : state.shell.threadsById[childThreadId];
-        const resolved = resolveFocusTarget(get(), owningThreadId, subagentId, childThreadId);
-        if (child ? isLiveShellThread(child) : resolved.resolved) {
-          inspectorTarget = resolved.resolved ? resolved.target : inspector.target;
-        }
-      }
+      const inspectorTarget = inspector ? restorableInspection(get(), inspector.target) : null;
       const currentInspector = get().inspectedChild.target;
       if (
         inspectorTarget?.key !== currentInspector?.key ||
@@ -155,6 +159,16 @@ export function createAttentionSlice(
       ) {
         deps.inspect(inspectorTarget);
       }
+      // Inspecting reveals the Focus Stage; a return keeps the panels as Focus left them.
+      const focusPanels = restored?.focus
+        ? {
+            workspace: {
+              ...get().workspace,
+              focusStageOpen: restored.focusStageOpen === true,
+              focusFleetOpen: restored.focusFleetOpen === true,
+            },
+          }
+        : {};
       const fleetOpenByThreadId = { ...get().fleetOpenByThreadId };
       if (threadId !== null) {
         if (point.fleetOpen === undefined) delete fleetOpenByThreadId[threadId];
@@ -172,6 +186,7 @@ export function createAttentionSlice(
               )
           : [];
       set({
+        ...focusPanels,
         attentionReturnPoint: null,
         attentionInboxOpen: false,
         fleetOpenByThreadId,
@@ -229,7 +244,7 @@ export function createAttentionSlice(
           navOverlayOpen: false,
           ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
           ...(state.workspace.focus
-            ? { workspace: { ...state.workspace, focusStageOpen: false } }
+            ? { workspace: { ...state.workspace, focusStageOpen: false, focusFleetOpen: false } }
             : state.workspace.order.length > 1
               ? { workspace: { ...state.workspace, fleetDrawer: false } }
               : dismissRightOverlay && state.activeThreadId !== null

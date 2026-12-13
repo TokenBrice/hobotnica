@@ -137,7 +137,7 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
     (!isHalfTile || input.halfTileMode === "inspect");
   const showFleet =
     input.hasActiveThread &&
-    (quiet ? ws.focusStageOpen : multi ? ws.fleetDrawer : input.fleetVisible) === true &&
+    (quiet ? ws.focusFleetOpen : multi ? ws.fleetDrawer : input.fleetVisible) === true &&
     !(rightPanelAsOverlay && showInspector);
   const preset: SpatialPreset = showInspector ? "inspect" : showFleet ? "fleet" : "solo";
   const showRightColumn = showFleet || showInspector;

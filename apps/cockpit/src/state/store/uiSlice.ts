@@ -43,6 +43,7 @@ type UiActionKeys =
   | "dismissCompletedPlan"
   | "setWaveExpandedOverride"
   | "setHalfTileMode"
+  | "revealFocusInspector"
   | "setCommandPaletteOpen"
   | "setRuntimePopoverOpen"
   | "setSelectedProjectFilterId"
@@ -207,7 +208,7 @@ export function createUiSlice(ctx: StoreContext) {
     setFleetRailOpen: (threadId, open) =>
       set((state) => ({
         ...(state.workspace.focus
-          ? { workspace: { ...state.workspace, focusStageOpen: open } }
+          ? { workspace: { ...state.workspace, focusStageOpen: open, focusFleetOpen: open } }
           : state.workspace.order.length > 1
             ? { workspace: { ...state.workspace, fleetDrawer: open } }
             : { fleetOpenByThreadId: { ...state.fleetOpenByThreadId, [threadId]: open } }),
@@ -369,6 +370,17 @@ export function createUiSlice(ctx: StoreContext) {
                 : {}),
             }
           : { halfTileMode },
+      ),
+
+    revealFocusInspector: () =>
+      set((state) =>
+        state.workspace.focus && state.inspectedChild.target !== null
+          ? {
+              workspace: { ...state.workspace, focusStageOpen: true },
+              navOverlayOpen: false,
+              runtimePopoverOpen: false,
+            }
+          : state,
       ),
 
     setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),

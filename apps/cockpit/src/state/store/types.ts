@@ -428,6 +428,8 @@ export interface CockpitStoreState {
   readonly dismissCompletedPlan: (threadId: string, planId: string) => void;
   readonly setWaveExpandedOverride: (key: string, expanded: boolean) => void;
   readonly setHalfTileMode: (mode: HalfTileMode) => void;
+  /** Shows the inspection Focus is holding without marking Fleet as asked for. */
+  readonly revealFocusInspector: () => void;
   readonly setNavOverlayOpen: (open: boolean) => void;
   readonly setCommandPaletteOpen: (open: boolean) => void;
   readonly setRuntimePopoverOpen: (open: boolean) => void;

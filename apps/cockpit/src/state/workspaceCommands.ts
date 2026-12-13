@@ -65,3 +65,14 @@ export function toggleFleetPanel(state: CockpitStoreState): boolean {
   state.setFleetRailOpen(id, true);
   return true;
 }
+
+/** Escape in Focus closes the Focus panel on screen, Inspector first; false when none is visible. */
+export function dismissFocusPanel(state: CockpitStoreState): boolean {
+  const id = state.activeThreadId;
+  if (!state.workspace.focus || id === null) return false;
+  const { layout } = resolveCurrentSynapsePanels(state, readViewportWidth());
+  if (layout.showInspector) state.inspectSubagent(null);
+  else if (layout.showFleet) state.setFleetRailOpen(id, false);
+  else return false;
+  return true;
+}
