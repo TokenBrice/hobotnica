@@ -1376,6 +1376,23 @@ describe("ConstellationView", () => {
     expect(inspector().dataset.selection).toBe("threads:proj-a");
   });
 
+  it("lands a selected seat filament at its owner under desktop scaling", () => {
+    seed();
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1100);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(740);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const port = this.getAttribute("data-slot") === "constellation-owner-filament";
+      return { top: port ? 150 : 100, height: port ? 2 : 370 } as DOMRect;
+    });
+    render();
+    act(() => mark("seat:alpha-run/seat-codex").click());
+    expect(container.querySelector("[data-orbit-exit-y]")?.getAttribute("data-orbit-exit-y")).toBe(
+      "102",
+    );
+  });
+
   it("preserves selection and HUD scroll across Activity hide/reveal and theme changes while telemetry arrives", () => {
     seed();
     const renderActivity = (visible: boolean) =>

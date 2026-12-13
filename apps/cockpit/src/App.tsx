@@ -1,3 +1,4 @@
+import { ReadingSuspended } from "./components/ReadingVisibility.ts";
 import { workspaceCommand, shortcutLens } from "./state/workspaceShortcuts.ts";
 import { hudSelectOwnsEscape } from "./components/hudSelectModel.ts";
 import { useT } from "./i18n/index.ts";
@@ -218,15 +219,21 @@ function pickDefaultInspectTarget(
 // Keep an edited roster and spatial selection across detours. Hidden activities drop their subscriptions.
 function VisitedLens({
   visible,
+  suspended = false,
   children,
 }: {
   readonly visible: boolean;
+  readonly suspended?: boolean;
   readonly children: ReactNode;
 }) {
   const [visited, setVisited] = useState(visible);
   if (visible && !visited) setVisited(true);
   if (!visited && !visible) return null;
-  return <Activity mode={visible ? "visible" : "hidden"}>{children}</Activity>;
+  return (
+    <Activity mode={visible ? "visible" : "hidden"}>
+      <ReadingSuspended value={suspended}>{children}</ReadingSuspended>
+    </Activity>
+  );
 }
 
 function CockpitWorkspace() {
@@ -380,6 +387,35 @@ function CockpitWorkspace() {
     return () => {
       window.removeEventListener("focus", markWindowPresence);
       document.removeEventListener("visibilitychange", markWindowPresence);
+    };
+  }, []);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- window blur signals focus entering an embedded board without a parent pointer event
+  useEffect(() => {
+    let disposed = false;
+    const followBoard = () => {
+      queueMicrotask(() => {
+        const frame = document.activeElement;
+        if (disposed || !document.hasFocus() || !(frame instanceof HTMLIFrameElement)) return;
+        const pane = frame.closest<HTMLElement>("[data-chat-pane]");
+        const id = pane?.dataset.chatPane;
+        if (!id || pane?.closest('[inert], [aria-hidden="true"]') || pane?.style.display === "none")
+          return;
+        const state = useCockpitStore.getState();
+        if (
+          state.activeThreadId !== id &&
+          state.activeLens === "synapse" &&
+          !state.compareOpen &&
+          visiblePanes(state.workspace, readViewportWidth()).includes(id)
+        ) {
+          state.selectThread(id);
+        }
+      });
+    };
+    window.addEventListener("blur", followBoard);
+    return () => {
+      disposed = true;
+      window.removeEventListener("blur", followBoard);
     };
   }, []);
 
@@ -1374,7 +1410,7 @@ function CockpitWorkspace() {
                 </main>
               ) : null}
 
-              <VisitedLens visible={layout.showStream}>
+              <VisitedLens visible={layout.showStream} suspended={isWorkspaceInert}>
                 <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
                   {!isFullLensActive && layout.showStream ? topBanners : null}
                   <div

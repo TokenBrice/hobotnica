@@ -1,4 +1,4 @@
-export const SCROLL_ANCHOR_ATTRIBUTE = "data-scroll-anchor";
+const SCROLL_ANCHOR_ATTRIBUTE = "data-scroll-anchor";
 
 export interface ScrollAnchor {
   readonly itemKey: string;

@@ -391,3 +391,16 @@
     stroke: Highlight;
   }
 }
+
+.syn-const-body[data-mode="cards"] .syn-const-owner-filament {
+  display: none;
+}
+.syn-const-body[data-mode="holo"] .syn-const-owner-filament::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  width: 1px;
+  top: 0;
+  height: var(--const-owner-scroll, 0);
+  background: linear-gradient(var(--ink-primary), var(--syn-cyan));
+}

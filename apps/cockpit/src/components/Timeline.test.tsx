@@ -8,7 +8,10 @@ import type {
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { mockResizeObserver } from "../testUtils/mockResizeObserver.ts";
-import { act, Profiler } from "react";
+import { setLanguage } from "../i18n/index.ts";
+import { changesSince, checkpoint } from "../state/threadReading.ts";
+import { ReadingSuspended } from "./ReadingVisibility.ts";
+import { Activity, act, Profiler } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -3537,5 +3540,148 @@ describe("Timeline signal spine and HUD stamps", () => {
     expect(group.dataset.signal).toBe("file_change");
     expect(group.querySelector(".hud-tag")?.textContent).toBe("Edit · 2 files");
     expect(group.querySelector("[data-diff-ratio]")?.getAttribute("data-diff-ratio")).toBe("6/10");
+  });
+});
+
+describe("Conversation catch-up", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const id = "catch-up";
+  useCockpitTestRoot((view) => ({ container, root } = view));
+  const base = makeAssistantRow(id, "old", 0);
+  const tool = (name: string, index: number) => {
+    const row = makeUserRow(id, name, index, name);
+    return { ...row, item: { ...row.item, type: "command_execution" as const, input: name } };
+  };
+  function apply(
+    rows: readonly WireOrchestrationV2ProjectedTurnItem[],
+    synced = true,
+    hasMoreHistory = false,
+  ) {
+    useCockpitStore.setState((state) => ({
+      activeThreadId: id,
+      activeThread: {
+        ...state.activeThread,
+        threadId: id,
+        synchronized: synced,
+        hasMoreHistory,
+        projection: makeTimelineProjection(id, rows),
+      },
+    }));
+  }
+  const timeline = <Timeline threadId={id} onOpenImage={vi.fn()} />;
+  const marker = () => container.querySelector<HTMLElement>("[data-change-marker]");
+  it("does not count prepended history, streaming chunks or the operator's prompt as replies", () => {
+    const cmd = tool("check", 1);
+    const old = checkpoint([base, { ...cmd, item: { ...cmd.item, status: "running" } }], 100);
+    const oldCopy = { ...base, sourceThreadId: "parent" };
+    const original = makeAssistantRow(id, "reply", 3, { streaming: true, status: "running" });
+    const rows = [
+      oldCopy,
+      base,
+      { ...cmd, item: { ...cmd.item, exitCode: 1 } },
+      makeUserRow(id, "prompt", 2, "do it"),
+    ];
+    expect(changesSince(old, [...rows, original], true)).toEqual({
+      at: 100,
+      firstKey: id + ":check",
+      failed: 1,
+      updates: 1,
+      replies: 0,
+      partial: false,
+      requests: 0,
+    });
+    expect(changesSince(old, [...rows, makeAssistantRow(id, "reply", 3)], true)).toMatchObject({
+      failed: 1,
+      replies: 1,
+      updates: 0,
+    });
+    expect(changesSince(checkpoint([base], 102), [oldCopy, base], true)).toBeNull();
+    expect(
+      changesSince(
+        checkpoint([original], 102),
+        [{ ...original, item: { ...original.item, updatedAt: T1, text: "longer" } }],
+        false,
+      ),
+    ).toMatchObject({ replies: 0, updates: 1 });
+    expect(
+      changesSince(checkpoint([base], 102), [makeAssistantRow(id, "partial", 20)], true)?.partial,
+    ).toBe(true);
+  });
+  it("keeps a hidden pane's boundary through activity reveal, reconnect, a modal and window blur", () => {
+    let focused = true;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(300);
+    const next = makeAssistantRow(id, "second", 1);
+    apply([base]);
+    const render = (hidden = false, blocked = false) => (
+      <ReadingSuspended value={blocked}>
+        <Activity mode={hidden ? "hidden" : "visible"}>{timeline}</Activity>
+      </ReadingSuspended>
+    );
+    act(() => root.render(render()));
+    expect(marker()).toBeNull();
+    act(() => root.render(render(true)));
+    const away = useCockpitStore.getState().readingByThreadId[id]?.away;
+    expect(away?.through?.sourceItemId).toBe("old");
+    act(() => apply([base, next], false));
+    act(() => root.render(render()));
+    expect(marker()?.textContent).toContain("1 new reply");
+    act(() => apply([base, next]));
+    act(() => root.render(render(false, true)));
+    act(() => apply([base, next, makeAssistantRow(id, "third", 2)]));
+    act(() => root.render(render()));
+    expect(marker()?.textContent).toContain("2 new replies");
+    expect(useCockpitStore.getState().readingByThreadId[id]?.away).toBe(away);
+    act(() => marker()!.querySelector("button")!.click());
+    expect(marker()).toBeNull();
+    focused = false;
+    act(() => window.dispatchEvent(new Event("blur")));
+    act(() =>
+      apply([base, next, makeAssistantRow(id, "third", 2), makeAssistantRow(id, "fourth", 3)]),
+    );
+    focused = true;
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(marker()?.textContent).toContain("1 new reply");
+    expect(marker()?.nextElementSibling?.getAttribute("data-scroll-anchor")).toBe(id + ":fourth");
+  });
+  it("finds the exact first new action inside a folded tool run and preserves both neighboring groups", () => {
+    const before = [base, tool("A", 1), tool("B", 2)];
+    apply([...before, tool("C", 3), tool("D", 4)]);
+    useCockpitStore.getState().setThreadReading(id, { away: checkpoint(before, 100) });
+    act(() => root.render(timeline));
+    act(() => container.querySelector<HTMLButtonElement>("[data-first-change]")!.click());
+    expect(document.activeElement).toBe(marker());
+    expect(marker()?.previousElementSibling?.getAttribute("data-scroll-anchor")).toBe(
+      "tool-group:" + id + ":A",
+    );
+    expect(marker()?.nextElementSibling?.getAttribute("data-scroll-anchor")).toBe(
+      "tool-group:" + id + ":C",
+    );
+    expect(marker()?.textContent).toContain("2 updates");
+    act(() => marker()!.querySelector("button")!.click());
+    expect(container.querySelectorAll("[data-work-log-group]")).toHaveLength(1);
+  });
+  it("reveals a windowed-out mark and reports a missing boundary in Serbian and English", async () => {
+    apply(
+      [
+        makeAssistantRow(id, "new", 10),
+        ...Array.from({ length: 601 }, (_, i) => makeUserRow(id, "p" + i, i + 11, "X")),
+      ],
+      true,
+      true,
+    );
+    useCockpitStore.getState().setThreadReading(id, { away: checkpoint([base], 100) });
+    act(() => root.render(timeline));
+    expect(marker()).toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>("[data-first-change]")!.click());
+    expect(marker()?.textContent).toContain("Earlier changes outside loaded history");
+    try {
+      await act(() => setLanguage("sr-Cyrl"));
+      expect(marker()?.textContent).toContain("1 нов одговор");
+      expect(marker()?.textContent).toContain("Раније промене");
+    } finally {
+      await act(() => setLanguage("en"));
+    }
   });
 });

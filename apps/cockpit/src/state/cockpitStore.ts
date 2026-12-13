@@ -22,6 +22,7 @@ import {
   signInWithToken as defaultSignInWithToken,
   uploadAttachmentFile as defaultUploadAttachmentFile,
 } from "../wire/httpClient.ts";
+import { checkpoint } from "./threadReading.ts";
 import { CockpitRpcClient } from "../wire/rpcClient.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { refreshClaudeVillePortraitStatus } from "./claudevillePortraitCache.ts";
@@ -149,6 +150,7 @@ function createSessionResetState() {
     activeLens: "synapse" as const,
     synapseNarrativeFocus: true,
     selectedWaveIdByThreadId: {},
+    readingByThreadId: {},
     councilTopicKeyByThreadId: {},
     councilPicksByThreadId: {},
     runControlBarExpandedByThreadId: {},
@@ -379,7 +381,16 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           };
         },
         afterFrames: () => {
-          if (get().activeThreadId === id) reconcilePendingFocus();
+          const state = get();
+          if (state.activeThreadId === id) reconcilePendingFocus();
+          else if (state.workspace.order.includes(id) && !state.readingByThreadId[id]?.away) {
+            // Restored background panes may not mount their timeline until selected.
+            const session = rootSession(state, id);
+            if (session.projection)
+              state.setThreadReading(id, {
+                away: checkpoint(session.projection.visibleTurnItems, Date.now()),
+              });
+          }
         },
         onStreamError: (threadId, error, unavailable) => {
           if (unavailable) rememberWorkspace(get().workspace, get().activeThreadId, threadId);
@@ -456,6 +467,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         ...INITIAL_ATTENTION_STATE,
         workspace: { ...get().workspace, replacement: null },
         authStatus: "unauthenticated",
+        readingByThreadId: {},
         connectionState: "unauthenticated",
         serverTheme: null,
       });

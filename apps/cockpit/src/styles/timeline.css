@@ -239,3 +239,119 @@
   color: var(--ink-primary);
   font-weight: 500;
 }
+
+/* Keep the reading controls out of the text measure and stationary during streaming. */
+.reading-controls {
+  position: absolute;
+  inset: auto 8px 7px;
+  pointer-events: none;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  z-index: 2;
+}
+.reading-actions,
+.reading-missing {
+  pointer-events: auto;
+  display: flex;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 2px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-popover);
+  box-shadow: var(--shadow-popover);
+  font: 500 12px/1.4 var(--font-sans);
+  border-radius: var(--radius-control);
+}
+.reading-missing {
+  color: var(--status-needs-you);
+  padding-inline: 9px;
+  gap: 6px;
+}
+.reading-actions button,
+.reading-marker button,
+.reading-missing button {
+  display: inline-flex;
+  gap: 6px;
+  min-height: 28px;
+  min-width: 28px;
+  align-items: center;
+  justify-content: center;
+  padding-inline: 8px;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+.reading-actions button + button {
+  border-inline-start: 1px solid var(--hairline-strong);
+}
+.reading-actions [data-first-change],
+.reading-actions [data-jump-latest] svg {
+  color: var(--syn-cyan);
+}
+.reading-actions [data-passage-return] {
+  color: color-mix(in oklab, var(--accent-brand) 65%, var(--ink-primary));
+}
+.reading-actions button:hover,
+.reading-missing button:hover,
+.reading-marker button:hover {
+  background: var(--surface-hover);
+}
+.reading-controls button:focus-visible,
+.reading-marker:focus-visible,
+.reading-marker button:focus-visible {
+  outline: 2px solid var(--syn-cyan);
+  outline-offset: -2px;
+}
+.reading-marker {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  margin-block: 14px 6px;
+  font: 500 12px/1.45 var(--font-mono);
+  color: var(--ink-secondary);
+}
+.reading-marker::after {
+  content: "";
+  height: 1px;
+  background: color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 60%, transparent);
+  min-width: 16px;
+  flex: 1 1 auto;
+}
+.reading-marker > svg {
+  color: var(--pane-signal, var(--syn-cyan));
+  flex-shrink: 0;
+}
+.reading-marker button {
+  order: 1;
+}
+[data-return-passage] {
+  background: linear-gradient(var(--accent-brand), var(--accent-brand)) top left / 2px 26px
+    no-repeat;
+}
+[data-chat-focus]
+  [data-chat-pane]
+  .hud-turn-assistant:not([data-assistant-narration])
+  .cockpit-prose:not(.cockpit-prose-compact) {
+  --prose-leading: 1.72;
+  --prose-size: 1rem;
+}
+[data-chat-focus] .hud-turn-assistant .cockpit-prose p {
+  margin-block: 0.85em;
+}
+[data-chat-focus] .hud-turn-assistant .cockpit-prose :is(h1, h2, h3) {
+  line-height: 1.36;
+  letter-spacing: -0.015em;
+}
+[data-chat-focus] .reading-actions {
+  box-shadow: none;
+}
+@media (forced-colors: active) {
+  [data-return-passage] {
+    outline: 1px solid Highlight;
+  }
+  .reading-marker {
+    border-top: 1px solid CanvasText;
+  }
+}

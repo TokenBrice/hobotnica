@@ -23,7 +23,6 @@ import {
   paneSlotsFromOrder,
   resolveOrbitDensity,
   resolveOrbitHighlight,
-  resolveRightEdgeFilament,
 } from "./orbitCutaway.ts";
 import {
   ORBIT_CX,
@@ -139,7 +138,12 @@ describe("orbitCutaway", () => {
 
   it("keeps left-side right-edge filaments clear of the suspended central crest", () => {
     const crestY = ORBIT_CY - 8 - ORBIT_LIFT;
-    const points = resolveRightEdgeFilament({ x: 200, y: 330 }, 256);
+    const base = makeScene(["p1"], [runningThread("t1", "p1")], []);
+    const left = { ...base.projects[0]!, point: { x: 200, y: 330 } };
+    const scene = { ...base, projects: [left] };
+    const points = resolveOrbitHighlight(scene, left.id, traceIds(scene, left.id), {
+      exitY: 256,
+    }).filamentPoints;
     expect(points[0]).toEqual({ x: 200, y: 330 });
     expect(points.at(-1)).toEqual({ x: ORBIT_W, y: 256 });
     // No horizontal segment crosses through the central crest disc (x=500 +/- 90, y=crestY +/- 90).

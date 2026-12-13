@@ -1,3 +1,4 @@
+import { useChangeBadge } from "./threadChanges.ts";
 import { useT } from "../i18n/index.ts";
 import { NEW_THREAD_DRAFT_KEY } from "../state/store/pendingLaunch.ts";
 import { Columns2, Columns3, Maximize2, X } from "lucide-react";
@@ -32,6 +33,8 @@ function PaneTab({
   const select = useCockpitStore((state) => state.selectThread);
   const close = useCockpitStore((state) => state.closePane);
   const label = usePaneLabel(id);
+  const change = useChangeBadge(id);
+  const description = change ? label + " · " + change.description : label;
   return (
     <div
       data-pane-number={number}
@@ -40,10 +43,10 @@ function PaneTab({
     >
       <button
         type="button"
-        title={label}
+        title={description}
         className="syn-strip-btn min-w-0"
         aria-pressed={active}
-        aria-label={t("Show pane {slot}, {title}", { slot: number, title: label })}
+        aria-label={t("Show pane {slot}, {title}", { slot: number, title: description })}
         onClick={() => select(id)}
       >
         <span aria-hidden="true" className="syn-pane-tab-slot">
@@ -55,6 +58,11 @@ function PaneTab({
           ))}
         </span>
         <span className="truncate">{label}</span>
+        {change ? (
+          <span data-thread-changes={change.tone} aria-hidden="true">
+            {change.count}
+          </span>
+        ) : null}
       </button>
       <button
         type="button"

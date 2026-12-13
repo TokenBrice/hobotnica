@@ -2005,12 +2005,12 @@ export const Composer = memo(function Composer({
             placeholder={
               placeholder ??
               (hasActiveRun
-                ? activeAction === "queue"
-                  ? t("Queue follow-up (↵ or {shortcut})", { shortcut: steerShortcutHint })
-                  : t("Queue follow-up (↵) · {action} ({shortcut})", {
+                ? activeAction === "restart"
+                  ? t("Queue follow-up (↵) · {action} ({shortcut})", {
                       action: actionLabel,
                       shortcut: steerShortcutHint,
                     })
+                  : t("Write a follow-up…")
                 : t("Ask anything · / commands · paste or drop image"))
             }
             aria-label={t("Prompt composer")}

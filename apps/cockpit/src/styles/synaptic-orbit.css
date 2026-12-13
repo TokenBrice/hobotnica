@@ -1168,3 +1168,8 @@ button.syn-orbit-provider {
     bottom: 1%;
   }
 }
+
+/* The glass layer already paints this fiber beneath the mascot. */
+.syn-orbit-plot[data-material="canvas"] .syn-orbit-trace path[data-segment="fiber"] {
+  visibility: hidden;
+}

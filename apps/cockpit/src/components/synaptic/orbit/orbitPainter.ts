@@ -1033,9 +1033,9 @@ function paintCutaway(pen: Pen, cutaway: OrbitCutawayWindow, density: OrbitDensi
   // 4. Deep luminous violet pool rising from the recessed interior.
   ctx.globalCompositeOperation = "lighter";
   const glowPos = pt(284, mid, drop + 12);
-  flare(glowPos[0], glowPos[1], 144, 78, "#6f2aff", (isSeat ? 0.44 : 0.3) * (rich ? 1.18 : 1));
-  flare(glowPos[0], glowPos[1], 76, 40, V, isSeat ? 0.36 : 0.22);
-  flare(glowPos[0], glowPos[1], 48, 24, ownerCol, isSeat ? 0.22 : 0.14);
+  flare(glowPos[0], glowPos[1], 144, 78, "#6f2aff", (isSeat ? 0.32 : 0.24) * (rich ? 1.18 : 1));
+  flare(glowPos[0], glowPos[1], 76, 40, V, isSeat ? 0.18 : 0.15);
+  flare(glowPos[0], glowPos[1], 48, 24, ownerCol, isSeat ? 0.13 : 0.09);
 
   // 5. Three offset translucent glass planes catching cyan light above the violet recess.
   const planes = [
@@ -1043,6 +1043,7 @@ function paintCutaway(pen: Pen, cutaway: OrbitCutawayWindow, density: OrbitDensi
     { radius: 280, topY: drop - 16, height: 24, edge: C, alpha: 0.26 },
     { radius: 312, topY: drop - 26, height: 26, edge: C, alpha: 0.3 },
   ] as const;
+  ctx.globalCompositeOperation = "source-over";
   const shaftStep = crowded ? 8 : 4.5;
   for (const [index, plane] of planes.entries()) {
     const faceMid = pt(plane.radius, mid, plane.topY + plane.height * 0.45);
@@ -1071,9 +1072,9 @@ function paintCutaway(pen: Pen, cutaway: OrbitCutawayWindow, density: OrbitDensi
       start + 1.1,
       end - 1.1,
       plane.edge,
-      isSeat ? 2.2 : 1.6,
+      isSeat ? 1.65 : 1.35,
       isSeat ? 0.96 : 0.78,
-      isSeat ? 10 : 6,
+      isSeat ? 6 : 4,
       plane.topY,
     );
     // Razor specular catchlight on the upper glass edge.
@@ -1155,9 +1156,11 @@ function paintOwnershipFilament(pen: Pen, highlight: OrbitHighlight) {
       path(filamentRel, color, width, alpha, glow);
     };
     // Soft violet/owner bloom aura behind the single crisp white filament.
-    drawChain(V, 7.5, 0.34, 14);
-    drawChain(ownerCol, 4.2, 0.44, 10);
-    drawChain(WHITE, 2.3, 0.98, 7);
+    drawChain(V, 6, 0.23, 10);
+    drawChain(ownerCol, 3.8, 0.26, 6);
+    ctx.globalCompositeOperation = "source-over";
+    drawChain("#0a102c", 4.6, 0.68, 0);
+    drawChain(WHITE, 2.1, 0.98, 4);
 
     // Bright right-edge terminal dock cap aligned with the inspector rail.
     flare(exitRel[0] - 4, exitRel[1], 24, 5, WHITE, 0.62);
@@ -1204,7 +1207,7 @@ function drawFleet(
     const inSector = scene.seats.filter((seat) => seat.projectId === project.projectId);
     const span = Math.min(project.end - project.start - 4, Math.max(22, inSector.length * 12 + 10));
     const sgn = point[0] > 0 ? 1 : -1;
-    if (hot) {
+    if (hot && !isSeatTrace) {
       ctx.beginPath();
       ctx.ellipse(0, drop, 314, 314 * tilt, 0, (a - span / 2) * DEG, (a + span / 2) * DEG);
       ctx.ellipse(0, -lift, 143, 143 * tilt, 0, (a + span / 2) * DEG, (a - span / 2) * DEG, true);
@@ -1234,9 +1237,9 @@ function drawFleet(
       a - span / 2,
       a + span / 2,
       col,
-      hot ? 5 : 2,
+      hot && !isSeatTrace ? 5 : 2,
       hasHighlight && !hot ? 0.45 : 0.8,
-      hot ? 14 : crowded ? 0 : 6,
+      hot && !isSeatTrace ? 14 : crowded ? 0 : 6,
       drop,
     );
     arc(326, a - span / 2, a + span / 2, col, 1, 0.8, 0, drop);
@@ -1509,16 +1512,16 @@ export function paintOrbitLive(
       paneSlots: options.paneSlots,
     });
   const hasHighlight = highlight.exploredIds.size > 0;
+  if (highlight.cutaway !== null) {
+    paintCutaway(createPen(ctx, options), highlight.cutaway, density, options.rich);
+  }
   if (options.fleet) {
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     // Unrelated paths stay visible as fine etched lines when a project, thread or seat is active.
-    ctx.globalAlpha = hasHighlight ? 0.42 : 1;
+    ctx.globalAlpha = hasHighlight ? 0.52 : 1;
     ctx.drawImage(options.fleet, 0, 0);
     ctx.restore();
-  }
-  if (highlight.cutaway !== null) {
-    paintCutaway(createPen(ctx, options), highlight.cutaway, density, options.rich);
   }
   if (!options.fleet || hasHighlight) {
     drawFleet(ctx, scene, options, highlight, density);

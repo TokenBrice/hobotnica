@@ -10,7 +10,6 @@ import {
   getDraftRunAnchor,
   getSentMessageId,
   isSubmissionConsistentWithLiveRun,
-  resetComposerSteeringStateForTest,
   resolveRunIdentity,
   setDraftRunAnchor,
   setSentMessageId,
@@ -20,7 +19,6 @@ import {
 describe("composerSteering pure helpers", () => {
   beforeEach(() => {
     useCockpitStore.getState().reset();
-    resetComposerSteeringStateForTest();
   });
 
   it("resolves idle, hydrated active, shell fallback, and unknown active run identities", () => {

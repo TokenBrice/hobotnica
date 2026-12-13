@@ -43,7 +43,7 @@ export function resolveRunIdentity(
   return ACTIVE_UNKNOWN_RUN;
 }
 
-export function sameRunIdentity(a: RunIdentity | null, b: RunIdentity | null): boolean {
+function sameRunIdentity(a: RunIdentity | null, b: RunIdentity | null): boolean {
   if (a === b) return true;
   if (a === null || b === null) return false;
   return a.phase === b.phase && a.runId === b.runId;
@@ -244,14 +244,20 @@ function pruneMapCap<T>(map: Map<string, T>): void {
 function ensureStoreWatcher(): void {
   if (storeWatcherAttached) return;
   storeWatcherAttached = true;
-  useCockpitStore.subscribe((state) => {
+  useCockpitStore.subscribe((state, previous) => {
+    if (
+      state.draftsByThreadId === previous.draftsByThreadId &&
+      state.pendingUploadsByDraftKey === previous.pendingUploadsByDraftKey &&
+      state.authStatus === previous.authStatus
+    )
+      return;
     let changed = false;
     const isFreshReset =
       state.activeThread.threadId === null &&
       Object.keys(state.rootThreadsById).length === 0 &&
       Object.keys(state.draftsByThreadId).length === 0 &&
       Object.keys(state.pendingUploadsByDraftKey).length === 0;
-    if (isFreshReset) {
+    if (isFreshReset || state.authStatus === "unauthenticated") {
       if (anchorsByDraftKey.size > 0 || sentMessageByDraftKey.size > 0) {
         anchorsByDraftKey.clear();
         sentMessageByDraftKey.clear();
@@ -320,12 +326,5 @@ export function setSentMessageId(draftKey: string, messageId: string | null): vo
   if (sentMessageByDraftKey.get(draftKey) === messageId) return;
   sentMessageByDraftKey.set(draftKey, messageId);
   pruneMapCap(sentMessageByDraftKey);
-  notifyListeners();
-}
-
-export function resetComposerSteeringStateForTest(): void {
-  if (anchorsByDraftKey.size === 0 && sentMessageByDraftKey.size === 0) return;
-  anchorsByDraftKey.clear();
-  sentMessageByDraftKey.clear();
   notifyListeners();
 }

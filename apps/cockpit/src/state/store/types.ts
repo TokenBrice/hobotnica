@@ -66,6 +66,7 @@ import type { NeuralTapeBySeatKey } from "../neuralTape.ts";
 import type { ServerConfigState } from "../serverConfigReducer.ts";
 import type { ShellState } from "../shellReducer.ts";
 import type { ChatWorkspace, PaneId, PaneCount } from "../chatWorkspace.ts";
+import type { ThreadReading } from "../threadReading.ts";
 import type { ActiveThreadState } from "../threadSync.ts";
 import type { HalfTileMode } from "../workspaceLayout.ts";
 
@@ -355,6 +356,8 @@ export interface CockpitStoreState {
   readonly pendingLaunch: PendingLaunch | null;
   readonly launchingThreadId: string | null;
   readonly pendingUploadsByDraftKey: Readonly<Record<string, ReadonlyArray<PendingDraftUpload>>>;
+  readonly readingByThreadId: Readonly<Record<string, ThreadReading>>;
+  readonly setThreadReading: (id: string, patch: Partial<ThreadReading>) => void;
   readonly scrollByThreadId: Readonly<Record<string, ThreadScrollPosition>>;
   readonly pendingStops: ReadonlyMap<string, "stop" | "force">;
   readonly stopReceipt: {

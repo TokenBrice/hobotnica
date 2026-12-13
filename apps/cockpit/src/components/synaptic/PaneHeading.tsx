@@ -1,3 +1,4 @@
+import { useChangeBadge } from "../threadChanges.ts";
 import { Maximize2, X } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { useT } from "../../i18n/index.ts";
@@ -67,6 +68,8 @@ export function PaneHeading({
     const pane = rootSession(state, threadId);
     return !pane.synchronized && pane.error === null;
   });
+  const badge = useChangeBadge(threadId);
+  const change = !syncing && !failed && !attention ? badge : null;
   const status = syncing
     ? "Syncing"
     : attention
@@ -101,8 +104,13 @@ export function PaneHeading({
         {project?.title ?? t("Scratch")}
       </span>
       <div className="night-checkout">{children}</div>
-      <span data-state={status} className="night-state">
-        {statusLabel}
+      <span
+        data-state={status}
+        data-thread-changes={change?.tone}
+        title={change ? statusLabel + " · " + change.description : undefined}
+        className="night-state"
+      >
+        {change?.label ?? statusLabel}
       </span>
       <button
         type="button"

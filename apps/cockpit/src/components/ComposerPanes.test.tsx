@@ -4,7 +4,6 @@ import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { resetComposerSteeringStateForTest } from "../state/composerSteering.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import {
@@ -297,6 +296,5 @@ describe("Composer in mixed panes", () => {
     expect(submitB).toHaveBeenCalledWith(
       expect.objectContaining({ text: "Steer B", intent: "steer" }),
     );
-    resetComposerSteeringStateForTest();
   });
 });

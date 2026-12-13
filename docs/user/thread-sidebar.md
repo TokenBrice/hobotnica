@@ -6,13 +6,19 @@ Use a separate thread for each task. Choose **New worktree** when a task needs i
 
 Choose **Two** or **Three** on the bottom command strip to arrange independent conversations side by side. Select a thread from the library for each empty position. You can also use **Open beside** on a thread row or press `Shift+Enter` on a thread result in the Command Palette. The new conversation opens to the right of the selected one. If you already have three open, choose which one to replace. Choosing an open thread brings it into view.
 
-Each conversation keeps its own draft, attachments, model, permissions, queue and reading position. Click inside a pane or focus its composer to select it. The lit frame, pane number and destination above the message tell you which project will receive your next message. Shortcuts follow the selected pane. Closing a pane leaves its thread and any running work intact.
+Each conversation keeps its own draft, attachments, model, permissions, queue and reading position. Click inside a pane or focus its composer to select it. The active frame, Threads row, model picker and composer share a pane number and one, two or three slanted marks. Check the project, title and branch above your draft. The color follows the position when panes move. Shortcuts follow the selected pane. Closing a pane leaves its thread and any running work intact.
 
 - **Focus** (`Ctrl+Shift+F`) isolates the selected conversation and reduces the visual effects. Open **Fleet** (`Ctrl+D`) or inspect an agent to keep a single conversation beside its agents. In a very narrow desktop tile the panel opens over the conversation. `Escape` closes the panel first. Choose **Exit focus** to restore your arrangement. This is separate from **Summarize routine tools** in the thread header or its actions menu.
 - When the window narrows, use the numbered tabs to bring a hidden conversation back. Widen the window to see more of the same conversations at once. The palette also offers **Next pane** and **Previous pane**.
 - **Threads** (`Ctrl+B`) opens the searchable library. It can sit beside your conversations when they have room. In a narrow window it opens over the workspace.
 - Click **Command** at the lower left to open the fan, then choose Threads, Constellation, Neural Grid, Triage or Focus. You can also drag from the crest toward an action and release. Move back to the center to cancel. Use the arrow keys to move between commands and `Escape` to close.
 - Use `Ctrl+3` to compare subagents or open the Council picker. Use `Ctrl+2` to return to the workspace. See [Fleet and Council](./subagents.md#fleet-rail-live-child-inspector-and-council-compare).
+
+### Catch up on a busy conversation
+
+While you work elsewhere, an open thread can show a count of new requests, failures, replies or other updates. Choose **First change** to jump to the divider where those updates begin. If you can already see the divider, start there. The check mark clears that thread’s divider. It never answers a request or stops work.
+
+The divider tracks changes in the current window. It does not certify that you read a message. When some activity falls outside the loaded history, load earlier messages for more context.
 
 ## Start a thread
 
@@ -41,6 +47,10 @@ The Threads library on the left (`Ctrl+B` to collapse/expand, `Ctrl+F` to focus 
 Switching threads or pressing `Ctrl+Shift+S` brings back the thread’s draft and the row you were reading at the same offset. If a command finished and joined a group while you were away, the timeline returns to the group header. If the row is outside the loaded history, the timeline checks up to four earlier pages before falling back to the saved scroll position. Scroll, use a navigation key such as `Page Up`, or switch threads to cancel the search. You can still load older history manually.
 
 Opening tool details pauses automatic scrolling. An expanded command stays open when it finishes, even as nearby commands group together. Scroll to the bottom or choose **Jump to latest** to follow new output again. Moving between visible agents with the arrow keys keeps automatic scrolling active.
+
+If you jump to the latest message while reading an earlier passage, **Back to** and a time appear below the conversation. Choose it to return to the earlier message, paragraph or line of code. Each thread remembers one such place in this window. Use the small close button to forget it. If the message is no longer loaded, you can load earlier history and try again.
+
+You can check a reply and steer a run in **Focus** while the agents stay beside the conversation. This reading position is independent of the shortcut for returning from **Needs You**.
 
 ### Automatic settlement
 

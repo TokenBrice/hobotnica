@@ -103,6 +103,25 @@ export default {
   "No messages on this thread yet. Send a prompt below to start.":
     "У овој нити још нема порука. Пошаљите упит испод да бисте започели.",
   "Jump to latest": "Скочи на најновије",
+  "Since {time}": "Од {time}",
+  "Back to {time}": "Назад на {time}",
+  "First change": "Прва промена",
+  "Clear change marker": "Уклони ознаку промена",
+  "Earlier changes outside loaded history": "Раније промене су ван учитане историје",
+  "Forget return passage": "Уклони обележено место",
+  "Passage unavailable in loaded history": "Обележено место није у учитаној историји",
+  "{count} request": "{count} захтев",
+  "{count} requests": { one: "{count} захтев", few: "{count} захтева", other: "{count} захтева" },
+  "{count} failure": "{count} грешка",
+  "{count} failures": { one: "{count} грешка", few: "{count} грешке", other: "{count} грешака" },
+  "{count} new reply": "{count} нов одговор",
+  "{count} new replies": {
+    one: "{count} нов одговор",
+    few: "{count} нова одговора",
+    other: "{count} нових одговора",
+  },
+  "{count} update": "{count} промена",
+  "{count} updates": { one: "{count} промена", few: "{count} промене", other: "{count} промена" },
   "New activity": "Нова активност",
 
   // Generated native tool headings. Paths, queries and command lines retain their original text.

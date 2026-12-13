@@ -480,8 +480,8 @@ export default {
   "Remove the unsupported attachment to send.":
     "Уклоните неподржани прилог да бисте послали поруку.",
   "Remove unsupported attachments to send.": "Уклоните неподржане прилоге да бисте послали поруку.",
-  "Queue follow-up (↵ or {shortcut})": "Стави наставак у ред (↵ или {shortcut})",
   "Queue follow-up (↵) · {action} ({shortcut})": "Стави наставак у ред (↵) · {action} ({shortcut})",
+  "Write a follow-up…": "Напишите наставак…",
   "Prompt composer": "Поље за поруку",
   "Plan mode active, click to switch to Default":
     "Режим План је активан, кликните за прелазак на Подразумевано",

@@ -593,3 +593,36 @@
     box-shadow: inset 0 0 0 1px ButtonBorder;
   }
 }
+
+/* The same priority and tone on the slot, hidden pane tab and its library row. */
+.night-state[data-thread-changes],
+.syn-pane-tab [data-thread-changes],
+.nav-changes {
+  color: var(--pane-signal, var(--syn-cyan));
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.nav-changes {
+  font: 500 11px/1.4 var(--font-mono);
+  margin-block-start: 2px;
+}
+[data-thread-changes]::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  background: currentColor;
+  border-radius: 50%;
+}
+[data-thread-changes="request"][data-thread-changes] {
+  color: var(--status-needs-you);
+}
+[data-thread-changes="failed"][data-thread-changes] {
+  color: var(--status-failed);
+}
+[data-thread-changes="failed"]::before,
+[data-thread-changes="request"]::before {
+  border-radius: 0;
+  transform: rotate(45deg);
+}

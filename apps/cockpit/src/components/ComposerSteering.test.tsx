@@ -9,7 +9,6 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { resetComposerSteeringStateForTest } from "../state/composerSteering.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import {
   makeActiveRun,
@@ -63,7 +62,6 @@ describe("Composer graceful steering, changed-run review, and stable feedback", 
   useCockpitTestRoot((view) => ({ container, root } = view));
 
   afterEach(async () => {
-    resetComposerSteeringStateForTest();
     await act(async () => {
       await setLanguage("en");
     });

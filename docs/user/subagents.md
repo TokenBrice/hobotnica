@@ -57,7 +57,9 @@ For a single task, include the following guidance in the parent request. You can
 
 Open **Command → Constellation** or press `Ctrl+1`. In **Holo** each outer hexagon is a project, a diamond marks a thread, and the inner lights are agent seats. Select a mark to trace its owner and read the details. The octopus at the center returns to the overview. Use arrow keys to move around and between rings. When Stealth or forced colors are active, or canvas is unavailable, the same map uses SVG.
 
-Choose **New thread** above the map to start work. Open **Triage** with `Ctrl+4` for the full attention queue. The project filter keeps up to three recent projects visible alongside **All projects**. Choose **More projects** for the rest. Select a **+N** mark to list the grouped seats in the inspector, then choose a seat to locate it. Switch to **Cards** for a project overview. When viewing older work, use **Load older threads** if the list is partial.
+Choose **New thread** above the map to start work. Open **Triage** with `Ctrl+4` for the full attention queue. The project filter keeps up to three recent projects visible alongside **All projects**. Choose **More projects** for the rest. Select a **+N** mark to list the omitted seats or threads first. Choose one to locate it. **Cards** groups agents by their owning threads and shares the same inspector and selection with **Holo**.
+
+Selecting a seat traces its path to the owning conversation. **Return to pane** reveals an open chat. If the thread is elsewhere, choose **Open beside** or choose a pane to replace when all three are in use. Selecting a mark alone leaves the chat layout untouched. When viewing older work, use **Load older threads** if the list is partial.
 
 - Select a seat to inspect it, review an outstanding request or pin it for comparison. Selecting its provider opens **Neural Grid**.
 - Choose **Locate wave** in the execution stage to review completed results on the map. **Leave review** restores the previous scope. Fleet pulse and provider counts always describe live work.

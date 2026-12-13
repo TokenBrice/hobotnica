@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
-  SCROLL_ANCHOR_ATTRIBUTE,
   capturePassageAnchor,
   computePassageScrollDelta,
   findAnchorElement,
@@ -90,7 +89,7 @@ describe("passageAnchor", () => {
   it("captures and restores a paragraph precisely across width changes without drift on round-trip", () => {
     const dom = createMockTimelineDom();
     const item = document.createElement("div");
-    item.setAttribute(SCROLL_ANCHOR_ATTRIBUTE, "t:msg-1");
+    item.setAttribute("data-scroll-anchor", "t:msg-1");
     const p1 = document.createElement("p");
     p1.textContent = "Introductory diagnostic summary spanning several lines.";
     const p2 = document.createElement("p");
@@ -150,7 +149,7 @@ describe("passageAnchor", () => {
   it("keeps exact pixel offset without drifting downward when tokens stream onto a paragraph at the same width", () => {
     const dom = createMockTimelineDom();
     const item = document.createElement("div");
-    item.setAttribute(SCROLL_ANCHOR_ATTRIBUTE, "t:live");
+    item.setAttribute("data-scroll-anchor", "t:live");
     const p = document.createElement("p");
     p.textContent = "Streaming explanation paragraph";
     item.appendChild(p);
@@ -175,7 +174,7 @@ describe("passageAnchor", () => {
   it("anchors to an exact code line across width changes and across raw pre <-> line-numbered toggle", () => {
     const dom = createMockTimelineDom();
     const item = document.createElement("div");
-    item.setAttribute(SCROLL_ANCHOR_ATTRIBUTE, "t:code-msg");
+    item.setAttribute("data-scroll-anchor", "t:code-msg");
     const intro = document.createElement("p");
     intro.textContent = "Inspect the retry loop below:";
 
@@ -253,7 +252,7 @@ describe("passageAnchor", () => {
   it("recovers the target paragraph by text fingerprint when a details section expands above it", () => {
     const dom = createMockTimelineDom();
     const item = document.createElement("div");
-    item.setAttribute(SCROLL_ANCHOR_ATTRIBUTE, "t:details-msg");
+    item.setAttribute("data-scroll-anchor", "t:details-msg");
     const details = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = "Tool evidence";
@@ -296,7 +295,7 @@ describe("passageAnchor", () => {
   it("treats internally vertically scrollable pre logs as block boxes rather than dividing clipped height by lines", () => {
     const dom = createMockTimelineDom();
     const item = document.createElement("div");
-    item.setAttribute(SCROLL_ANCHOR_ATTRIBUTE, "t:cmd-log");
+    item.setAttribute("data-scroll-anchor", "t:cmd-log");
     const pre = document.createElement("pre");
     pre.style.overflowY = "auto";
     pre.textContent = Array.from({ length: 100 }, (_, i) => `log line ${i}`).join("\n");
@@ -319,7 +318,7 @@ describe("passageAnchor", () => {
   it("uses Range line rects when supported so wrapped code lines restore to exact visual coordinates", () => {
     const dom = createMockTimelineDom();
     const item = document.createElement("div");
-    item.setAttribute(SCROLL_ANCHOR_ATTRIBUTE, "t:wrapped-code");
+    item.setAttribute("data-scroll-anchor", "t:wrapped-code");
     const pre = document.createElement("pre");
     const code = document.createElement("code");
     const lines = [

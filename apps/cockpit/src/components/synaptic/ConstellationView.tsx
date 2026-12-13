@@ -208,6 +208,41 @@ function useFieldSize(ref: RefObject<HTMLElement | null>): ElementSize {
   return size;
 }
 
+function useInspectorAnchor(
+  field: RefObject<HTMLElement | null>,
+  hud: RefObject<HTMLElement | null>,
+  selection: OrbitSelection | null,
+  view: ConstellationMode,
+  missing: boolean,
+) {
+  const [target, setTarget] = useState<number | null>(null);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fit the canvas route to the actual inspector under zoom, wrapped labels and language switches
+  useLayoutEffect(() => {
+    const host = field.current;
+    const rail = hud.current;
+    if (!host || !rail || !selection || view !== "holo" || missing) return;
+    const dock = rail.querySelector<HTMLElement>('[data-slot="constellation-owner-filament"]');
+    const measure = () => {
+      const rect = host.getBoundingClientRect();
+      if (!rect.height || !host.clientHeight) return;
+      const port = dock?.getBoundingClientRect();
+      const scale = host.clientHeight / rect.height;
+      setTarget(
+        port ? Math.round((port.top + port.height / 2 - rect.top) * scale + rail.scrollTop) : null,
+      );
+    };
+    measure();
+    if (!dock || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(host);
+    observer.observe(dock.parentElement!);
+    const inspector = dock.closest('[data-slot="constellation-inspector"]');
+    if (inspector) observer.observe(inspector);
+    return () => observer.disconnect();
+  }, [field, hud, selection, view, missing]);
+  return selection && view === "holo" && !missing ? target : null;
+}
+
 function pathTail(path: string | null | undefined): string | null {
   const parts = path?.split(/[\\/]+/u).filter((part) => part.length > 0);
   return parts?.at(-1) ?? null;
@@ -1466,6 +1501,8 @@ export function ConstellationView({
   );
 
   const setSelection = useCallback((next: OrbitSelection | null) => {
+    if (hudRef.current) hudRef.current.scrollTop = 0;
+    rememberedHudScrollTop = 0;
     rememberedSelection = next;
     rememberedUnownedTaskId = null;
     setSelectedUnownedState(null);
@@ -1506,6 +1543,7 @@ export function ConstellationView({
 
   const onHudScroll = useCallback((event: UIEvent<HTMLElement>) => {
     rememberedHudScrollTop = event.currentTarget.scrollTop;
+    event.currentTarget.style.setProperty("--const-owner-scroll", rememberedHudScrollTop + "px");
   }, []);
 
   const onFieldScroll = useCallback(
@@ -1907,6 +1945,14 @@ export function ConstellationView({
     failed: seatStates.filter((state) => state === "failed").length,
   };
 
+  const inspectorAnchorY = useInspectorAnchor(
+    fieldRef,
+    hudRef,
+    selection,
+    view,
+    missingContext !== null,
+  );
+
   const renderField = () => {
     if (reviewState !== null && reviewState.cluster === null) {
       return (
@@ -1981,6 +2027,7 @@ export function ConstellationView({
         heading={heading}
         title={plotTitle}
         attentionCount={overview.needsYou}
+        inspectorAnchorY={inspectorAnchorY}
       />
     );
   };

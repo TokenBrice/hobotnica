@@ -92,7 +92,7 @@ export function paneSlotsFromOrder(
  * Resolves the workspace pane slot for a project only when the destination is known:
  * either the selected/preferred thread is open in a pane, or the project has one unambiguous open chat.
  */
-export function resolveKnownPaneSlot(
+function resolveKnownPaneSlot(
   project: OrbitProjectMark | null,
   paneSlots: Readonly<Record<string, OrbitPaneSlot>>,
   preferredThreadId?: string | null,
@@ -133,45 +133,36 @@ export function computeSectorCavities(
 
 function clampExitY(exitY: number): number {
   if (!Number.isFinite(exitY)) return DEFAULT_INSPECTOR_EXIT_Y;
-  return round2(Math.max(108, Math.min(ORBIT_H - 108, exitY)));
+  return round2(Math.max(12, Math.min(ORBIT_H - 12, exitY)));
 }
 
 /**
  * Routes a clean PCB-chamfered filament from a project beacon to `(ORBIT_W, exitY)` on the
  * right edge while keeping clear of the suspended central crest disc.
  */
-export function resolveRightEdgeFilament(
+function resolveRightEdgeFilament(
   projectPoint: OrbitPoint,
   exitY = DEFAULT_INSPECTOR_EXIT_Y,
 ): ReadonlyArray<OrbitPoint> {
   const y = clampExitY(exitY);
-  if (projectPoint.x >= ORBIT_CX) {
-    if (Math.abs(projectPoint.y - y) <= 4) {
-      return [projectPoint, { x: ORBIT_W, y }];
-    }
-    const elbowX = round2(Math.max(projectPoint.x + 26, 906));
-    const chamferX = round2(Math.max(elbowX + 20, 954));
-    return [
-      projectPoint,
-      { x: elbowX, y: projectPoint.y },
-      { x: Math.min(ORBIT_W - 14, chamferX), y },
-      { x: ORBIT_W, y },
-    ];
+  // Take vertical runs down the clear margin outside the project labels.
+  const start: OrbitPoint[] = [projectPoint];
+  const onLeft = projectPoint.x < ORBIT_CX;
+  if (onLeft && projectPoint.y >= 192 && projectPoint.y <= 472) {
+    const bypassY = projectPoint.y <= ORBIT_CY ? 146 : 592;
+    const stepX = round2(Math.min(406, projectPoint.x + Math.abs(bypassY - projectPoint.y) * 0.44));
+    start.push({ x: stepX, y: bypassY });
   }
-  // Left-side projects bypass the central crest and projector cleanly via the upper or lower rim.
-  const clearOfCrest = projectPoint.y < 192 || projectPoint.y > 472;
-  if (clearOfCrest) {
-    return [projectPoint, { x: 912, y: projectPoint.y }, { x: 956, y }, { x: ORBIT_W, y }];
+  const fromY = start.at(-1)!.y;
+  if (Math.abs(y - fromY) > 4) {
+    const bend = round2(Math.min(12, Math.abs(y - fromY) / 2));
+    const sign = Math.sign(y - fromY);
+    start.push({ x: 984 - bend, y: fromY }, { x: 984, y: fromY + sign * bend });
+    if (Math.abs(y - fromY) > 2 * bend) start.push({ x: 984, y: y - sign * bend });
+    start.push({ x: 984 + bend, y });
   }
-  const bypassY = projectPoint.y <= ORBIT_CY ? 146 : 592;
-  const stepX = round2(Math.min(436, projectPoint.x + Math.abs(bypassY - projectPoint.y) * 0.44));
-  return [
-    projectPoint,
-    { x: stepX, y: bypassY },
-    { x: 912, y: bypassY },
-    { x: 956, y },
-    { x: ORBIT_W, y },
-  ];
+  start.push({ x: ORBIT_W, y });
+  return start;
 }
 
 function resolveNestedParentSeats(

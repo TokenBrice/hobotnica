@@ -198,6 +198,21 @@ describe("split workspace HTML board shortcuts", () => {
     expect(document.activeElement).toBe(frame.iframe);
   });
 
+  it("lights the pane under a focused board without stealing keyboard focus or dispatching", async () => {
+    const dispatch = seed();
+    await mount();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { iframe } = frames().get("beta")!;
+    focusFrameSilently(iframe);
+    await act(async () => {
+      window.dispatchEvent(new FocusEvent("blur"));
+    });
+    expect(store.getState().activeThreadId).toBe("beta");
+    expect(pane("beta").dataset.paneActive).toBe("true");
+    expect(document.activeElement).toBe(iframe);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("targets the board's own chat when Ctrl+Space or Alt+2 is forwarded from a frame in an inactive split pane", async () => {
     const dispatch = seed();
     await mount();

@@ -1,3 +1,4 @@
+import { useChangeBadge } from "./threadChanges.ts";
 import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import type {
   WireOrchestrationProjectShell,
@@ -884,6 +885,7 @@ const ThreadCard = memo(function ThreadCard({
       : 0,
   );
   const plan = useThreadPlanReadout(thread.id);
+  const change = useChangeBadge(thread.id);
   const effectiveActiveChildCount = Math.max(
     activeSubagentCount,
     telemetrySummary?.activeCount ?? 0,
@@ -1033,6 +1035,11 @@ const ThreadCard = memo(function ThreadCard({
         )}
       </div>
 
+      {change && !isRenaming && !confirmDelete ? (
+        <span data-thread-changes={change.tone} className="nav-changes" title={change.description}>
+          {change.label}
+        </span>
+      ) : null}
       {hasMetaRow ? (
         <div className="nav-thread-meta mt-1 text-2xs">
           {hasGitHobotnicaDraft ? (

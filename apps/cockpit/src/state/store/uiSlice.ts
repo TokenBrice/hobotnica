@@ -70,6 +70,7 @@ type UiActionKeys =
   | "consumeAttentionScrollRestore"
   | "consumeFocusNeedsYou"
   | "consumeModelPickerOpenNonce"
+  | "setThreadReading"
   | "setLastError";
 
 type EntryField =
@@ -495,6 +496,19 @@ export function createUiSlice(ctx: StoreContext) {
       );
     },
 
+    setThreadReading: (id, patch) =>
+      set((state) => {
+        const previous = state.readingByThreadId[id];
+        const next = { ...previous, ...patch };
+        if (next.away === previous?.away && next.passage === previous?.passage) return state;
+        return {
+          readingByThreadId: setBoundedEntry(
+            state.readingByThreadId,
+            id,
+            next.passage || next.away ? next : null,
+          ),
+        };
+      }),
     setLastError: (lastError) => set({ lastError }),
   };
 

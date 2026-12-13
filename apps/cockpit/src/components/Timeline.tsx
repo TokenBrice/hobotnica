@@ -9,7 +9,6 @@ import type {
   WireOrchestrationV2UserMessageTurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
-  ArrowDown,
   Check,
   ChevronDown,
   ChevronRight,
@@ -64,6 +63,8 @@ import {
 import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import "../styles/timeline.css";
+import { ReadingControls, ReadingMarker } from "./ReadingControls.tsx";
+import { useThreadChanges, useReadingBoundary } from "./threadChanges.ts";
 import { CommandRow } from "./CommandRow.tsx";
 import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
 import { MessageAttachments } from "./MessageAttachments.tsx";
@@ -937,6 +938,7 @@ type RawDisplayEntry =
       readonly row: WireOrchestrationV2ProjectedTurnItem;
       readonly wave: FleetWaveGroup;
       readonly deferredRows: Array<WireOrchestrationV2ProjectedTurnItem>;
+      readonly memberKeys: string[];
       readonly foldedDelegationTools: Array<WireOrchestrationV2DynamicToolTurnItem>;
     };
 
@@ -1109,15 +1111,17 @@ const TimelineRowBatch = memo(
   function TimelineRowBatch({
     entries,
     liveTail,
+    marker,
     firstSpacing,
     renderEntry,
   }: {
     readonly entries: ReadonlyArray<TimelineDisplayEntry>;
     readonly liveTail: WireOrchestrationV2ProjectedTurnItem | undefined;
+    readonly marker: { readonly key: string; readonly node: ReactNode } | undefined;
     readonly firstSpacing: string;
     readonly renderEntry: (entry: TimelineDisplayEntry, spacingClass: string) => ReactNode;
   }) {
-    return entries.map((entry, index) =>
+    const children = entries.map((entry, index) =>
       renderEntry(
         liveTail && index === entries.length - 1 && entry.kind === "row"
           ? { ...entry, row: liveTail }
@@ -1125,8 +1129,16 @@ const TimelineRowBatch = memo(
         index === 0 ? firstSpacing : resolveSpacingClass(entry, entries[index - 1]),
       ),
     );
+    if (marker)
+      children.splice(
+        entries.findIndex((entry) => entry.key === marker.key),
+        0,
+        marker.node,
+      );
+    return children;
   },
   (previous, next) =>
+    previous.marker === next.marker &&
     previous.renderEntry === next.renderEntry &&
     previous.firstSpacing === next.firstSpacing &&
     previous.liveTail === next.liveTail &&
@@ -1203,6 +1215,16 @@ export const Timeline = memo(function Timeline({
     readonly sawLoading: boolean;
   } | null>(null);
   const { expandedTools, onToolExpansion } = useToolExpansion();
+  const changes = useThreadChanges(threadId);
+  const boundaryKey = changes?.firstKey;
+  const passageKey = useCockpitStore((s) => s.readingByThreadId[threadId]?.passage?.anchor.itemKey);
+  const groupingStops = useMemo(() => {
+    if (!boundaryKey && !passageKey) return expandedTools;
+    const stops = new Set(expandedTools);
+    if (boundaryKey) stops.add("tool-group:" + boundaryKey);
+    if (passageKey) stops.add(passageKey);
+    return stops;
+  }, [boundaryKey, passageKey, expandedTools]);
   const [toolGroups] = useState(
     () =>
       new WeakMap<
@@ -1291,6 +1313,7 @@ export const Timeline = memo(function Timeline({
         if (wave !== undefined) {
           const existing = waveEntryById.get(wave.waveId);
           if (existing !== undefined) {
+            existing.memberKeys.push(row.sourceThreadId + ":" + row.sourceItemId);
             if (row.item.deferredWork !== undefined) {
               existing.deferredRows.push(row);
             }
@@ -1301,6 +1324,7 @@ export const Timeline = memo(function Timeline({
             key: `wave:${wave.waveId}:${row.sourceThreadId}:${row.sourceItemId}`,
             row,
             wave,
+            memberKeys: [row.sourceThreadId + ":" + row.sourceItemId],
             deferredRows: row.item.deferredWork !== undefined ? [row] : [],
             foldedDelegationTools: [],
           };
@@ -1315,6 +1339,7 @@ export const Timeline = memo(function Timeline({
         if (matchedWave !== null) {
           const existing = waveEntryById.get(matchedWave.waveId);
           if (existing !== undefined) {
+            existing.memberKeys.push(row.sourceThreadId + ":" + row.sourceItemId);
             existing.foldedDelegationTools.push(row.item);
             if (row.item.deferredWork !== undefined) {
               existing.deferredRows.push(row);
@@ -1326,6 +1351,7 @@ export const Timeline = memo(function Timeline({
             key: `wave:${matchedWave.waveId}:${row.sourceThreadId}:${row.sourceItemId}`,
             row,
             wave: matchedWave,
+            memberKeys: [row.sourceThreadId + ":" + row.sourceItemId],
             deferredRows: row.item.deferredWork !== undefined ? [row] : [],
             foldedDelegationTools: [row.item],
           };
@@ -1380,18 +1406,18 @@ export const Timeline = memo(function Timeline({
           ? entry.row
           : null,
       (run) => makeToolGroup(run as ReadonlyArray<Extract<RawDisplayEntry, { kind: "row" }>>),
-      expandedTools,
+      groupingStops,
     );
     if (!narrativeFocus) return grouped;
     // Lone tool rows fold into the same summary chip a run of them gets; an expanded row stays open.
     return grouped.map((entry) =>
-      entry.kind === "row" && !expandedTools.has(entry.key) && isNarrativeFoldableRow(entry.row)
+      entry.kind === "row" && !groupingStops.has(entry.key) && isNarrativeFoldableRow(entry.row)
         ? makeToolGroup([entry])
         : entry,
     );
   }, [
     delegationWaveLookups,
-    expandedTools,
+    groupingStops,
     narrationKeys,
     narrativeFocus,
     planDeltaByKey,
@@ -1400,6 +1426,21 @@ export const Timeline = memo(function Timeline({
     layoutRows,
     waveByTurnItemId,
   ]);
+
+  const marker = useMemo(() => {
+    if (!changes) return;
+    const entry = displayEntries.find(
+      (e) =>
+        e.key === changes.firstKey ||
+        (e.kind === "tool_group" && e.key === "tool-group:" + changes.firstKey) ||
+        (e.kind === "wave" && e.memberKeys.includes(changes.firstKey)),
+    );
+    if (!entry) return;
+    return {
+      key: entry.key,
+      node: <ReadingMarker key="change-marker" id={threadId} changes={changes} />,
+    };
+  }, [changes, displayEntries, threadId]);
 
   const firstRow = visibleRows[0];
   const lastRow = visibleRows.at(-1);
@@ -1494,16 +1535,7 @@ export const Timeline = memo(function Timeline({
 
   const handleShowEarlierRef = useRef<() => void>(() => undefined);
   const handleReachTop = useCallback(() => handleShowEarlierRef.current(), []);
-  const {
-    scrollerRef,
-    contentRef,
-    showJumpLatest,
-    hasNewActivity,
-    handleScroll,
-    handleKeyDown,
-    jumpToLatest,
-    captureScrollBaseline,
-  } = useFollowBottom({
+  const follow = useFollowBottom({
     scopeKey: threadId,
     attentionScope: `timeline:${threadId}`,
     scrollRestore: pendingRestore,
@@ -1518,6 +1550,16 @@ export const Timeline = memo(function Timeline({
     onMeasure: syncScrollbarGutter,
     onReachTop: handleReachTop,
   });
+
+  const { scrollerRef, contentRef, handleScroll, handleKeyDown, captureScrollBaseline } = follow;
+  useReadingBoundary(
+    threadId,
+    visibleRows,
+    scrollerRef,
+    projection !== null && !waitingForAnchor,
+    follow.showJumpLatest,
+    changes,
+  );
 
   const handleShowEarlier = useCallback(() => {
     if (hiddenCount === 0 || scrollerRef.current === null) return;
@@ -1795,6 +1837,9 @@ export const Timeline = memo(function Timeline({
                 <TimelineRowBatch
                   key={key}
                   entries={entries}
+                  marker={
+                    marker && entries.some((entry) => entry.key === marker.key) ? marker : undefined
+                  }
                   liveTail={
                     layoutRows !== visibleRows && entries === batches.at(-1)?.entries
                       ? lastRow
@@ -1808,26 +1853,24 @@ export const Timeline = memo(function Timeline({
           </div>
         </div>
 
-        {showJumpLatest ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
-            <button
-              type="button"
-              onClick={jumpToLatest}
-              aria-label={t("Jump to latest")}
-              className="pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-popover)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] shadow-[var(--shadow-popover)] hover:bg-[var(--surface-elevated)]"
-            >
-              {hasNewActivity ? (
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: providerColorVar }}
-                />
-              ) : (
-                <ArrowDown className="h-3.5 w-3.5" />
-              )}
-              {hasNewActivity ? t("New activity") : t("Jump to latest")}
-            </button>
-          </div>
+        {projection !== null && !waitingForAnchor ? (
+          <ReadingControls
+            id={threadId}
+            changes={marker ? changes : null}
+            follow={follow}
+            loading={loadingOlderHistory}
+            loadEarlier={hasMoreHistory ? handleLoadOlder : undefined}
+            showAll={() => {
+              if (hiddenCount > 0) setVisibleLimit(displayEntries.length);
+            }}
+            timeOf={(key) => {
+              const entry = displayEntries.find((e) => e.key === key);
+              if (!entry) return;
+              const item = entry.kind === "tool_group" ? entry.rows[0]!.item : entry.row.item;
+              const ms = Date.parse(item.startedAt ?? item.updatedAt);
+              return Number.isFinite(ms) ? ms : undefined;
+            }}
+          />
         ) : null}
       </div>
     </QuoteIntoContext.Provider>
