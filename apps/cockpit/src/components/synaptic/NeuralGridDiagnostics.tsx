@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
+import { useT } from "../../i18n/index.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import type { CockpitRpcConnectionState } from "../../wire/rpcClient.ts";
@@ -32,18 +33,20 @@ export const CONNECTION_META: Readonly<
 };
 
 function GuardRow({
+  rowKey,
   label,
   icon,
   children,
   detail,
 }: {
+  readonly rowKey: string;
   readonly label: string;
   readonly icon: ReactNode;
   readonly children: ReactNode;
   readonly detail?: ReactNode;
 }) {
   return (
-    <div className="syn-guard-row" data-guard-row={label}>
+    <div className="syn-guard-row" data-guard-row={rowKey}>
       <dt className="syn-guard-label flex items-center gap-1.5">
         {icon}
         {label}
@@ -68,6 +71,7 @@ function ProviderControls({
   readonly entries: ReadonlyArray<MeshEntry>;
   readonly onOpenTab: OpenSettingsTab;
 }) {
+  const t = useT("grid");
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
   const failoverMode = useCockpitStore((state) => state.settings?.quotaFailoverMode ?? "manual");
   const [refreshing, setRefreshing] = useState(false);
@@ -89,12 +93,25 @@ function ProviderControls({
   };
 
   return (
-    <section className="syn-grid-diag-block" aria-label="Provider health" data-provider-health="">
-      <h3 className="syn-grid-eyebrow">Providers</h3>
+    <section
+      className="syn-grid-diag-block"
+      aria-label={t("Provider health")}
+      data-provider-health=""
+    >
+      <h3 className="syn-grid-eyebrow">{t("Providers")}</h3>
       <p className="tabular-nums text-xs text-[var(--ink-secondary)]">
-        {readyCount}/{entries.length} ready · {FAILOVER_MODE_LABEL[failoverMode]}
+        {t("{ready}/{total} ready · {mode}", {
+          ready: readyCount,
+          total: entries.length,
+          mode: t(FAILOVER_MODE_LABEL[failoverMode]),
+        })}
         {refreshErrorCount > 0
-          ? ` · ${refreshErrorCount} model ${refreshErrorCount === 1 ? "refresh" : "refreshes"} failed`
+          ? ` · ${t(
+              refreshErrorCount === 1
+                ? "{count} model refresh failed"
+                : "{count} model refreshes failed",
+              { count: refreshErrorCount },
+            )}`
           : ""}
       </p>
       <div className="flex flex-wrap gap-1.5">
@@ -105,11 +122,11 @@ function ProviderControls({
           onClick={() => void handleRefresh()}
         >
           <RefreshCw className="h-3 w-3" aria-hidden="true" />
-          {refreshing ? "Refreshing..." : "Refresh All"}
+          {refreshing ? t("Refreshing...") : t("Refresh All")}
         </button>
         <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("providers")}>
           <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-          Configure Providers
+          {t("Configure Providers")}
         </button>
       </div>
       {refreshError !== null ? (
@@ -122,6 +139,7 @@ function ProviderControls({
 }
 
 function RuntimeGuard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
+  const t = useT("grid");
   const connectionState = useCockpitStore((state) => state.connectionState);
   const authPolicy = useCockpitStore((state) => state.serverConfig.config?.auth.policy ?? null);
   const hasConfig = useCockpitStore((state) => state.serverConfig.config !== null);
@@ -137,13 +155,18 @@ function RuntimeGuard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
   const iconClass = "h-3 w-3";
 
   return (
-    <section className="syn-grid-diag-block" aria-label="Local runtime guard">
-      <h3 className="syn-grid-eyebrow">LOCAL RUNTIME GUARD</h3>
+    <section className="syn-grid-diag-block" aria-label={t("Local runtime guard")}>
+      <h3 className="syn-grid-eyebrow">{t("LOCAL RUNTIME GUARD")}</h3>
       <dl>
         <GuardRow
-          label="ENDPOINT"
+          rowKey="ENDPOINT"
+          label={t("ENDPOINT")}
           icon={<Server className={iconClass} aria-hidden="true" />}
-          detail={authPolicy !== null ? `Auth policy · ${authPolicy}` : "Auth policy pending"}
+          detail={
+            authPolicy !== null
+              ? t("Auth policy · {policy}", { policy: authPolicy })
+              : t("Auth policy pending")
+          }
         >
           <span
             className="syn-guard-dot"
@@ -152,33 +175,47 @@ function RuntimeGuard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
             aria-hidden="true"
           />
           <span className="truncate font-mono">{readEndpointHost()}</span>
-          <Pill tone={connection.tone}>{connection.label}</Pill>
+          <Pill tone={connection.tone}>{t(connection.label)}</Pill>
         </GuardRow>
         <GuardRow
-          label="OUTBOUND POLICY"
+          rowKey="OUTBOUND POLICY"
+          label={t("OUTBOUND POLICY")}
           icon={<ShieldCheck className={iconClass} aria-hidden="true" />}
-          detail="Enforced by source tests at build time. This view does not measure traffic."
+          detail={t("Enforced by source tests at build time. This view does not measure traffic.")}
         >
           <span className="text-[var(--ink-secondary)]" data-outbound-policy="">
-            Policy · no telemetry or update calls
+            {t("Policy · no telemetry or update calls")}
           </span>
         </GuardRow>
         <GuardRow
-          label="STATE ISOLATION"
+          rowKey="STATE ISOLATION"
+          label={t("STATE ISOLATION")}
           icon={<Lock className={iconClass} aria-hidden="true" />}
-          detail="The server, launcher and installer refuse paths inside ~/.t3."
+          detail={t("The server, launcher and installer refuse paths inside ~/.t3.")}
         >
-          <span className="text-[var(--ink-secondary)]">Policy · separate from stock ~/.t3</span>
-        </GuardRow>
-        <GuardRow label="MCP AUTH" icon={<KeyRound className={iconClass} aria-hidden="true" />}>
           <span className="text-[var(--ink-secondary)]">
-            Policy · per-thread bearer, subagent ceiling
+            {t("Policy · separate from stock ~/.t3")}
           </span>
         </GuardRow>
         <GuardRow
-          label="CLAUDEVILLE BRIDGE"
+          rowKey="MCP AUTH"
+          label={t("MCP AUTH")}
+          icon={<KeyRound className={iconClass} aria-hidden="true" />}
+        >
+          <span className="text-[var(--ink-secondary)]">
+            {t("Policy · per-thread bearer, subagent ceiling")}
+          </span>
+        </GuardRow>
+        <GuardRow
+          rowKey="CLAUDEVILLE BRIDGE"
+          label={t("CLAUDEVILLE BRIDGE")}
           icon={<Radio className={iconClass} aria-hidden="true" />}
-          detail={`${bridgeSeats} app-owned ${bridgeSeats === 1 ? "seat" : "seats"} eligible to stream`}
+          detail={t(
+            bridgeSeats === 1
+              ? "{count} app-owned seat eligible to stream"
+              : "{count} app-owned seats eligible to stream",
+            { count: bridgeSeats },
+          )}
         >
           <span
             className="syn-guard-dot"
@@ -187,11 +224,13 @@ function RuntimeGuard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
           />
           <span className="text-[var(--ink-secondary)]" data-bridge-status="">
             {!hasConfig
-              ? "Awaiting server config"
-              : `Loopback relay · Wayland presence ${waylandPresence ? "on" : "off"}`}
+              ? t("Awaiting server config")
+              : waylandPresence
+                ? t("Loopback relay · Wayland presence on")
+                : t("Loopback relay · Wayland presence off")}
           </span>
           <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("bridge")}>
-            Bridge
+            {t("Bridge")}
           </button>
         </GuardRow>
       </dl>
@@ -200,6 +239,7 @@ function RuntimeGuard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
 }
 
 function ServiceRelease({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
+  const t = useT("grid");
   const bundleBuildInfo = useCockpitStore((state) => state.bundleBuildInfo);
   const reloadUi = useCockpitStore((state) => state.reloadUi);
   const liveBuildInfo = useCockpitStore((state) => state.serverConfig.config?.buildInfo ?? null);
@@ -222,47 +262,51 @@ function ServiceRelease({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) 
     bundleBuildInfo.commitSha !== liveBuildInfo.commitSha;
 
   return (
-    <section className="syn-grid-diag-block" aria-label="Service release" data-service-release="">
-      <h3 className="syn-grid-eyebrow">Service release</h3>
+    <section
+      className="syn-grid-diag-block"
+      aria-label={t("Service release")}
+      data-service-release=""
+    >
+      <h3 className="syn-grid-eyebrow">{t("Service release")}</h3>
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-mono text-sm font-semibold text-[var(--ink-primary)]">
-          {serverVersion !== null ? `v${serverVersion}` : "Version pending"}
+          {serverVersion !== null ? `v${serverVersion}` : t("Version pending")}
         </span>
-        {staged ? <Pill tone="warn">Update staged</Pill> : null}
+        {staged ? <Pill tone="warn">{t("Update staged")}</Pill> : null}
         {bundleStale ? (
           <button
             type="button"
             className="syn-grid-pill syn-grid-pill-action"
             data-tone="warn"
             data-reload-bundle=""
-            title="A newer cockpit bundle is live on the server"
+            title={t("A newer cockpit bundle is live on the server")}
             onClick={() => reloadUi()}
           >
             <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
-            Reload for new bundle
+            {t("Reload for new bundle")}
           </button>
         ) : null}
       </div>
       <div className="truncate font-mono text-2xs text-[var(--ink-muted)]">
         {build !== null
           ? `${build.commitSha.slice(0, 7)} · ${build.artifactId}`
-          : "Build info not reported yet"}
+          : t("Build info not reported yet")}
       </div>
       <div className="text-2xs text-[var(--ink-muted)]">
         {build === null
           ? ""
           : build.serviceManaged
-            ? "systemd --user service"
-            : "Manual or dev run"}
+            ? t("systemd --user service")
+            : t("Manual or dev run")}
       </div>
       <div className="flex flex-wrap gap-1.5">
         <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("general")}>
           <Settings2 className="h-3 w-3" aria-hidden="true" />
-          General
+          {t("General")}
         </button>
         <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("keybindings")}>
           <Keyboard className="h-3 w-3" aria-hidden="true" />
-          Keybindings
+          {t("Keybindings")}
         </button>
       </div>
     </section>
@@ -277,6 +321,7 @@ export function GridDiagnostics({
   readonly entries: ReadonlyArray<MeshEntry>;
   readonly onOpenTab: OpenSettingsTab;
 }) {
+  const t = useT("grid");
   const connectionState = useCockpitStore((state) => state.connectionState);
   const issues =
     entries.filter((entry) => entry.health !== "ok" || entry.refreshError !== null).length +
@@ -284,9 +329,11 @@ export function GridDiagnostics({
   return (
     <details className="syn-grid-diagnostics" data-grid-diagnostics="">
       <summary>
-        <span className="syn-grid-eyebrow">Diagnostics</span>
+        <span className="syn-grid-eyebrow">{t("Diagnostics")}</span>
         <span className="text-2xs text-[var(--ink-muted)]" data-diagnostics-issues={issues}>
-          {issues === 0 ? "No reported issues" : `${issues} ${issues === 1 ? "issue" : "issues"}`}
+          {issues === 0
+            ? t("No reported issues")
+            : t(issues === 1 ? "{count} issue" : "{count} issues", { count: issues })}
         </span>
       </summary>
       <div className="syn-grid-diag-body">

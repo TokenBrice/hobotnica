@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 
+import { type Translator, useT } from "../../i18n/index.ts";
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-grid.css";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
@@ -62,6 +63,7 @@ import {
   dedupeWarnings,
   diffPlans,
   formatAge,
+  formatQuotaWindowLabel,
   type GridConsumer,
   type GridSource,
   type GridWorkload,
@@ -103,8 +105,8 @@ type Selection =
   | { readonly kind: "project"; readonly id: string }
   | { readonly kind: "slot"; readonly id: string };
 
-const plural = (count: number, one: string, many = `${one}s`) =>
-  `${count} ${count === 1 ? one : many}`;
+const countLabel = (t: Translator, count: number, oneKey: string, manyKey: string) =>
+  t(count === 1 ? oneKey : manyKey, { count });
 
 /** Opens the listed root's fleet rail; a nested delegate's seat still names its own owner. */
 function jumpToSeat(task: FleetTask): void {
@@ -211,15 +213,18 @@ function instanceCaption(
   return shared || named ? `${provider.instanceId} · ${provider.driver}` : null;
 }
 
-function quotaCaption(provider: WireProviderStatus | null): string {
+function quotaCaption(provider: WireProviderStatus | null, t: Translator): string {
   const quota = readQuota(provider);
   if (quota.state === "reported" || quota.state === "limited") {
     const tightest = quota.tightest!;
-    const label =
+    const rawLabel =
       quota.source === "dashboard" && provider?.driver === "antigravity"
         ? tightest.label
         : tightest.shortLabel;
-    return `${Math.round(tightest.remainingPercent)}% left · ${label}`;
+    return t("{percent}% left · {window}", {
+      percent: Math.round(tightest.remainingPercent),
+      window: formatQuotaWindowLabel(rawLabel, t),
+    });
   }
   return quota.word;
 }
@@ -267,6 +272,7 @@ function GridNetwork({
   readonly rootRef: RefObject<HTMLDivElement | null>;
   readonly onFocus: (event: ReactFocusEvent<HTMLElement>) => void;
 }) {
+  const t = useT("grid");
   const rowCount = Math.max(rows.length, dests.length, 1);
   return (
     <div
@@ -293,7 +299,7 @@ function GridNetwork({
             <div className="syn-grid-heading">{destHeading}</div>
             <div className="syn-grid-ports" data-port-column="dest">
               {dests.length === 0 ? (
-                <div className="syn-grid-ports-empty">Nothing connected</div>
+                <div className="syn-grid-ports-empty">{t("Nothing connected")}</div>
               ) : (
                 dests
               )}
@@ -338,22 +344,30 @@ function consumerShare(
 function shareLabel(
   share: { readonly seats: number; readonly root: boolean },
   consumer: GridConsumer,
+  t: Translator,
 ): string {
   const parts = [
-    share.seats > 0 ? `${share.seats} of ${plural(consumer.seats.length, "seat")}` : null,
-    share.root ? "root" : null,
+    share.seats > 0
+      ? t(consumer.seats.length === 1 ? "{share} of {count} seat" : "{share} of {count} seats", {
+          share: share.seats,
+          count: consumer.seats.length,
+        })
+      : null,
+    share.root ? t("root") : null,
   ];
   return parts.filter((part) => part !== null).join(" · ");
 }
 
-function consumerStatus(consumer: GridConsumer): string {
+function consumerStatus(consumer: GridConsumer, t: Translator): string {
   return [
-    consumer.limited ? "Limited" : consumer.rootRunning ? "Running" : null,
-    consumer.thread === null ? "Owner not resolved" : null,
-    consumer.activeSeatCount > 0 ? `${consumer.activeSeatCount} active` : null,
-    consumer.pausedSeatCount > 0 ? `${consumer.pausedSeatCount} paused` : null,
-    consumer.unreportedSeatCount > 0 ? `${consumer.unreportedSeatCount} not loaded` : null,
-    consumer.pending > 0 ? `${consumer.pending} pending` : null,
+    consumer.limited ? t("Limited") : consumer.rootRunning ? t("Running") : null,
+    consumer.thread === null ? t("Owner not resolved") : null,
+    consumer.activeSeatCount > 0 ? t("{count} active", { count: consumer.activeSeatCount }) : null,
+    consumer.pausedSeatCount > 0 ? t("{count} paused", { count: consumer.pausedSeatCount }) : null,
+    consumer.unreportedSeatCount > 0
+      ? t("{count} not loaded", { count: consumer.unreportedSeatCount })
+      : null,
+    consumer.pending > 0 ? t("{count} pending", { count: consumer.pending }) : null,
   ]
     .filter((part) => part !== null)
     .join(" · ");
@@ -366,6 +380,7 @@ function ThreadActions({
   readonly threadId: string;
   readonly onOpenBeside: ((threadId: string) => void) | undefined;
 }) {
+  const t = useT("grid");
   return (
     <span className="flex flex-wrap gap-1.5">
       <button
@@ -375,7 +390,7 @@ function ThreadActions({
         onClick={() => openThread(threadId)}
       >
         <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-        Open
+        {t("Open")}
       </button>
       {onOpenBeside !== undefined ? (
         <button
@@ -385,7 +400,7 @@ function ThreadActions({
           onClick={() => onOpenBeside(threadId)}
         >
           <Columns2 className="h-3 w-3" aria-hidden="true" />
-          Open beside
+          {t("Open beside")}
         </button>
       ) : null}
     </span>
@@ -400,6 +415,7 @@ function SeatChips({
   readonly seats: ReadonlyArray<GridConsumer["seats"][number]>;
   readonly inert: boolean;
 }) {
+  const t = useT("grid");
   if (seats.length === 0) return null;
   return (
     <span className="syn-grid-chips">
@@ -414,9 +430,9 @@ function SeatChips({
           <>
             <span className="syn-mesh-seat-dot" aria-hidden="true" />
             <span className="truncate">{agent.title}</span>
-            {paused ? <span className="syn-grid-chip-word">paused</span> : null}
+            {paused ? <span className="syn-grid-chip-word">{t("paused")}</span> : null}
             {source.attribution === "inferred" ? (
-              <span className="syn-grid-chip-word">inferred</span>
+              <span className="syn-grid-chip-word">{t("inferred")}</span>
             ) : null}
           </>
         );
@@ -425,7 +441,7 @@ function SeatChips({
             key={agent.key}
             className="syn-mesh-seat-chip cursor-default"
             data-seat-inert=""
-            title={`${agent.title} · owner not loaded, so it cannot be opened`}
+            title={t("{title} · owner not loaded, so it cannot be opened", { title: agent.title })}
             {...data}
           >
             {body}
@@ -435,8 +451,8 @@ function SeatChips({
             key={agent.key}
             type="button"
             className="syn-mesh-seat-chip"
-            title={`Open ${agent.title} in Synapse`}
-            aria-label={`Open ${agent.title} in Synapse`}
+            title={t("Open {title} in Synapse", { title: agent.title })}
+            aria-label={t("Open {title} in Synapse", { title: agent.title })}
             onClick={() => jumpToSeat(task)}
             {...data}
           >
@@ -477,6 +493,7 @@ function useAgeNow(fromIso: string | null): number {
 }
 
 function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
+  const t = useT("grid");
   const connectionState = useCockpitStore((state) => state.connectionState);
   const quota = readQuota(source.provider);
   const now = useAgeNow(quota.checkedAt);
@@ -487,12 +504,12 @@ function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
       {quota.windows.length === 0 ? (
         <p className="text-xs text-[var(--ink-secondary)]">
           {quota.state === "unauthenticated"
-            ? "Not authenticated. Sign in before adding seats."
+            ? t("Not authenticated. Sign in before adding seats.")
             : quota.state === "refresh-failed"
-              ? "Quota refresh failed. No window to show."
+              ? t("Quota refresh failed. No window to show.")
               : quota.state === "unsupported"
-                ? "This CLI does not report quota windows."
-                : "Quota unreported. Check the provider before adding seats."}
+                ? t("This CLI does not report quota windows.")
+                : t("Quota unreported. Check the provider before adding seats.")}
         </p>
       ) : (
         quota.windows.map((window) => (
@@ -506,10 +523,15 @@ function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
       {quota.checkedAt !== null ? (
         <span className="syn-grid-fine" data-quota-freshness={stale ? "stale" : "live"}>
           {stale
-            ? `Last known value · connection ${CONNECTION_META[connectionState].label.toLowerCase()}`
-            : `Checked ${age ?? "at an unknown time"} · ${quota.source === "dashboard" ? "Caelestia" : "provider report"}`}
+            ? t("Last known value · connection {state}", {
+                state: t(CONNECTION_META[connectionState].label).toLowerCase(),
+              })
+            : t("Checked {age} · {source}", {
+                age: age ?? t("at an unknown time"),
+                source: quota.source === "dashboard" ? "Caelestia" : t("provider report"),
+              })}
           {stale && quota.source === "dashboard" ? " · Caelestia" : ""}
-          {quota.lastProbeFailed ? " · latest refresh failed" : ""}
+          {quota.lastProbeFailed ? ` · ${t("latest refresh failed")}` : ""}
         </span>
       ) : null}
     </div>
@@ -517,6 +539,7 @@ function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
 }
 
 function FailoverPolicy({ instanceId }: { readonly instanceId: string | null }) {
+  const t = useT("grid");
   const settings = useCockpitStore((state) => state.settings);
   const mode = settings?.quotaFailoverMode ?? "manual";
   const chain = [settings?.defaultModelSelection, ...(settings?.quotaFailoverChain ?? [])].filter(
@@ -526,9 +549,15 @@ function FailoverPolicy({ instanceId }: { readonly instanceId: string | null }) 
     instanceId === null ? -1 : chain.findIndex((entry) => entry.instanceId === instanceId);
   return (
     <p className="syn-grid-fine" data-failover-policy="">
-      Policy · {FAILOVER_MODE_LABEL[mode]}
-      {rank === 0 ? " · Primary" : rank > 0 ? ` · Failover ${rank}` : " · not in the chain"}
-      {chain.length > 1 ? ` · order ${chain.map((entry) => entry.instanceId).join(" → ")}` : ""}
+      {t("Policy · {mode}", { mode: t(FAILOVER_MODE_LABEL[mode]) })}
+      {rank === 0
+        ? ` · ${t("Primary")}`
+        : rank > 0
+          ? ` · ${t("Failover {rank}", { rank })}`
+          : ` · ${t("not in the chain")}`}
+      {chain.length > 1
+        ? ` · ${t("order {order}", { order: chain.map((entry) => entry.instanceId).join(" → ") })}`
+        : ""}
     </p>
   );
 }
@@ -548,6 +577,7 @@ function SourceInspector({
   readonly onSelectConsumer: (threadId: string) => void;
   readonly onOpenTab: OpenSettingsTab;
 }) {
+  const t = useT("grid");
   const load = sourceLoad(workload, source.key);
   const affected = workload.consumers.filter((consumer) =>
     workload.edges.some(
@@ -557,7 +587,7 @@ function SourceInspector({
   return (
     <section data-grid-inspector="source" data-inspector-key={source.key}>
       <div className="syn-grid-k" style={{ color: source.colorVar }}>
-        {source.kind === "instance" ? "Quota remaining" : "Attribution"}
+        {source.kind === "instance" ? t("Quota remaining") : t("Attribution")}
       </div>
       <h2 className="syn-grid-plate-title">
         {source.label}
@@ -568,16 +598,18 @@ function SourceInspector({
       {entry !== null ? (
         <>
           <div className="flex flex-wrap gap-1.5">
-            <Pill tone={HEALTH_PILL[entry.health].tone}>{HEALTH_PILL[entry.health].label}</Pill>
+            <Pill tone={HEALTH_PILL[entry.health].tone}>{t(HEALTH_PILL[entry.health].label)}</Pill>
             {load.limitedRoots > 0 ? (
-              <Pill tone="warn">{plural(load.limitedRoots, "limited root")}</Pill>
+              <Pill tone="warn">
+                {countLabel(t, load.limitedRoots, "{count} limited root", "{count} limited roots")}
+              </Pill>
             ) : null}
           </div>
           <QuotaReadoutBlock source={source} />
           <FailoverPolicy instanceId={source.instanceId} />
           {entry.refreshError !== null ? (
             <p className="syn-mesh-refresh-error" data-model-refresh-error="">
-              Model refresh failed: {entry.refreshError}
+              {t("Model refresh failed: {reason}", { reason: entry.refreshError })}
             </p>
           ) : null}
           {(entry.provider.unavailableReason ?? entry.provider.message) ? (
@@ -589,13 +621,17 @@ function SourceInspector({
       ) : (
         <p className="text-xs text-[var(--ink-secondary)]">
           {source.kind === "missing"
-            ? `Seats report instance ${source.instanceId}, which no configured provider matches.`
-            : "Seats reported a driver without exactly one matching instance, so their provider is unknown."}
+            ? t("Seats report instance {instance}, which no configured provider matches.", {
+                instance: source.instanceId ?? "",
+              })
+            : t(
+                "Seats reported a driver without exactly one matching instance, so their provider is unknown.",
+              )}
         </p>
       )}
-      <div className="syn-grid-k">Affected threads</div>
+      <div className="syn-grid-k">{t("Affected threads")}</div>
       {affected.length === 0 ? (
-        <p className="syn-grid-fine">No live work on this provider.</p>
+        <p className="syn-grid-fine">{t("No live work on this provider.")}</p>
       ) : (
         <ul className="syn-grid-work">
           {affected.map((consumer) => {
@@ -611,9 +647,9 @@ function SourceInspector({
                   <span className="syn-grid-minor">{consumer.projectTitle}</span>
                 </button>
                 <span className="syn-grid-count" data-share="">
-                  {shareLabel(share, consumer)}
+                  {shareLabel(share, consumer, t)}
                 </span>
-                {consumer.limited ? <Pill tone="warn">Limited</Pill> : null}
+                {consumer.limited ? <Pill tone="warn">{t("Limited")}</Pill> : null}
                 <SeatChips
                   seats={consumer.seats.filter((seat) => seat.source.key === source.key)}
                   inert={consumer.thread === null}
@@ -629,7 +665,7 @@ function SourceInspector({
       {source.kind === "instance" ? (
         <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("providers")}>
           <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-          Provider settings
+          {t("Provider settings")}
         </button>
       ) : null}
     </section>
@@ -649,6 +685,7 @@ function ConsumerInspector({
   readonly onOpenBeside: ((threadId: string) => void) | undefined;
   readonly onSelectSource: (key: string) => void;
 }) {
+  const t = useT("grid");
   const allocations = sources.flatMap((source) => {
     const share = consumerShare(workload, consumer, source.key);
     return share === null ? [] : [{ source, share }];
@@ -656,15 +693,17 @@ function ConsumerInspector({
   const thread = consumer.thread;
   return (
     <section data-grid-inspector="consumer" data-inspector-key={consumer.threadId}>
-      <div className="syn-grid-k">Project · {consumer.projectTitle}</div>
+      <div className="syn-grid-k">
+        {t("Project · {project}", { project: consumer.projectTitle })}
+      </div>
       <h2 className="syn-grid-plate-title">{consumer.title}</h2>
       <p className="syn-grid-fine">
-        {[thread?.branch, consumerStatus(consumer) || "Idle"].filter(Boolean).join(" · ")}
+        {[thread?.branch, consumerStatus(consumer, t) || t("Idle")].filter(Boolean).join(" · ")}
       </p>
       {thread !== null ? (
         <ThreadActions threadId={consumer.threadId} onOpenBeside={onOpenBeside} />
       ) : null}
-      <div className="syn-grid-k">Provider allocation</div>
+      <div className="syn-grid-k">{t("Provider allocation")}</div>
       <ul className="syn-grid-work">
         {allocations.map(({ source, share }) => (
           <li key={source.key} data-allocation={source.key}>
@@ -674,30 +713,36 @@ function ConsumerInspector({
               onClick={() => onSelectSource(source.key)}
             >
               <span className="truncate">{source.label}</span>
-              <span className="syn-grid-minor">{quotaCaption(source.provider)}</span>
+              <span className="syn-grid-minor">{quotaCaption(source.provider, t)}</span>
             </button>
-            <span className="syn-grid-count">{shareLabel(share, consumer)}</span>
+            <span className="syn-grid-count">{shareLabel(share, consumer, t)}</span>
           </li>
         ))}
       </ul>
       <SeatChips seats={consumer.seats} inert={thread === null} />
       {consumer.unreportedSeatCount > 0 ? (
         <p className="syn-grid-fine" data-unreported-seats={consumer.unreportedSeatCount}>
-          {plural(consumer.unreportedSeatCount, "more live seat")} not loaded yet, so{" "}
-          {consumer.unreportedSeatCount === 1 ? "its" : "their"} provider is unknown.
+          {t(
+            consumer.unreportedSeatCount === 1
+              ? "{count} more live seat not loaded yet, so its provider is unknown."
+              : "{count} more live seats not loaded yet, so their provider is unknown.",
+            { count: consumer.unreportedSeatCount },
+          )}
         </p>
       ) : null}
       {thread === null ? (
         <p className="syn-grid-fine" data-unresolved-owner="">
-          Reported by a thread whose root is not loaded. It is not attached to a guessed root.
+          {t(
+            "Reported by a thread whose root is not loaded. It is not attached to a guessed root.",
+          )}
         </p>
       ) : null}
       {consumer.limited && thread !== null ? (
         <div className="syn-grid-recovery" data-grid-recovery={consumer.threadId}>
-          <div className="syn-grid-k">Recovery</div>
+          <div className="syn-grid-k">{t("Recovery")}</div>
           <FailoverPolicy instanceId={thread.providerInstanceId} />
-          <PanelErrorBoundary panelName="Quota limit" inline={true}>
-            <Suspense fallback={<p className="syn-grid-fine">Loading switch options</p>}>
+          <PanelErrorBoundary panelName={t("Quota limit")} inline={true}>
+            <Suspense fallback={<p className="syn-grid-fine">{t("Loading switch options")}</p>}>
               <LimitedThreadStrip
                 key={thread.latestRunId}
                 threadId={thread.id}
@@ -718,9 +763,10 @@ function ProjectInspector({
   readonly row: DestRow;
   readonly onSelectConsumer: (threadId: string) => void;
 }) {
+  const t = useT("grid");
   return (
     <section data-grid-inspector="project" data-inspector-key={row.key}>
-      <div className="syn-grid-k">Project</div>
+      <div className="syn-grid-k">{t("Project")}</div>
       <h2 className="syn-grid-plate-title">{row.title}</h2>
       <ul className="syn-grid-work">
         {row.consumers.map((consumer) => (
@@ -731,9 +777,11 @@ function ProjectInspector({
               onClick={() => onSelectConsumer(consumer.threadId)}
             >
               <span className="truncate">{consumer.title}</span>
-              <span className="syn-grid-minor">{consumerStatus(consumer)}</span>
+              <span className="syn-grid-minor">{consumerStatus(consumer, t)}</span>
             </button>
-            <span className="syn-grid-count">{plural(consumer.seats.length, "seat")}</span>
+            <span className="syn-grid-count">
+              {countLabel(t, consumer.seats.length, "{count} seat", "{count} seats")}
+            </span>
           </li>
         ))}
       </ul>
@@ -752,6 +800,7 @@ function ConsumerIndex({
   readonly selectedId: string | null;
   readonly onSelect: (threadId: string) => void;
 }) {
+  const t = useT("grid");
   const [sort, setSort] = useState<IndexSort>("pending");
   const sorted = consumers.toSorted((left, right) => {
     if (sort === "title") return left.title.localeCompare(right.title);
@@ -779,13 +828,15 @@ function ConsumerIndex({
   return (
     <div className="syn-grid-index" data-grid-consumer-index="">
       <table>
-        <caption className="syn-grid-k">All live threads · {consumers.length}</caption>
+        <caption className="syn-grid-k">
+          {t("All live threads · {count}", { count: consumers.length })}
+        </caption>
         <thead>
           <tr>
-            {header("title", "Thread")}
-            {header("project", "Project")}
-            {header("seats", "Seats")}
-            {header("pending", "Pending")}
+            {header("title", t("Thread"))}
+            {header("project", t("Project"))}
+            {header("seats", t("Seats"))}
+            {header("pending", t("Pending"))}
           </tr>
         </thead>
         <tbody>
@@ -820,48 +871,56 @@ function SlotInspector({
   readonly plan: RosterPlan;
   readonly source: GridSource;
 }) {
+  const t = useT("grid");
   const warnings = plan.warnings.filter((warning) => warning.slotId === slot.slotId);
   const last = slot.firstPosition + slot.count - 1;
   return (
     <section data-grid-inspector="slot" data-inspector-key={slot.slotId}>
-      <div className="syn-grid-k">Role · {slot.access}</div>
+      <div className="syn-grid-k">{t("Role · {access}", { access: slot.access })}</div>
       <h2 className="syn-grid-plate-title">
         {slot.label}
         {slot.count > 1 ? <span className="syn-grid-minor">×{slot.count}</span> : null}
       </h2>
       <dl className="syn-grid-facts">
-        <dt>Provider</dt>
+        <dt>{t("Provider")}</dt>
         <dd>
           {source.kind === "inherited"
-            ? "Inherited from the launching thread (unresolved)"
-            : `${source.label}${slot.source.attribution === "inferred" ? " (inferred from driver)" : ""}`}
+            ? t("Inherited from the launching thread (unresolved)")
+            : slot.source.attribution === "inferred"
+              ? t("{provider} (inferred from driver)", { provider: source.label })
+              : source.label}
         </dd>
-        <dt>Model</dt>
+        <dt>{t("Model")}</dt>
         <dd>
           {slot.modelLabel}
           {slot.modelKnown === false
-            ? " · not listed"
+            ? ` · ${t("not listed")}`
             : slot.modelKnown === null && slot.seat.target?.model !== undefined
-              ? " · unverified"
+              ? ` · ${t("unverified")}`
               : ""}
         </dd>
-        <dt>Workspace</dt>
+        <dt>{t("Workspace")}</dt>
         <dd>
           {slot.isolation === "worktree"
-            ? "Own worktree"
+            ? t("Own worktree")
             : slot.isolation === "shared"
-              ? "Shared checkout"
-              : "Default isolation"}
+              ? t("Shared checkout")
+              : t("Default isolation")}
         </dd>
-        <dt>Order</dt>
+        <dt>{t("Order")}</dt>
         <dd data-slot-order="">
-          {slot.count === 1 ? `Seat ${slot.firstPosition}` : `Seats ${slot.firstPosition}–${last}`}
+          {slot.count === 1
+            ? t("Seat {position}", { position: slot.firstPosition })
+            : t("Seats {first}–{last}", { first: slot.firstPosition, last })}
           {" · "}
           {slot.laterCount === 0
-            ? "first wave"
+            ? t("first wave")
             : slot.firstWaveCount === 0
-              ? "later"
-              : `${slot.firstWaveCount} first wave, ${slot.laterCount} later`}
+              ? t("later")
+              : t("{first} first wave, {later} later", {
+                  first: slot.firstWaveCount,
+                  later: slot.laterCount,
+                })}
         </dd>
       </dl>
       {warnings.length > 0 ? (
@@ -888,22 +947,30 @@ function PlanSourceInspector({
   readonly plan: RosterPlan;
   readonly workload: GridWorkload;
 }) {
+  const t = useT("grid");
   const slots = plan.slots.filter((slot) => slot.source.key === source.key);
   const load = sourceLoad(workload, source.key);
   return (
     <section data-grid-inspector="plan-source" data-inspector-key={source.key}>
       <div className="syn-grid-k" style={{ color: source.colorVar }}>
-        {entry !== null ? "Quota remaining" : "Target"}
+        {entry !== null ? t("Quota remaining") : t("Target")}
       </div>
       <h2 className="syn-grid-plate-title">{source.label}</h2>
       {entry !== null ? <QuotaReadoutBlock source={source} /> : null}
       <p className="syn-grid-fine" data-current-load="">
-        Current load · {plural(load.roots, "root")} ·{" "}
-        {plural(load.activeSeats + load.pausedSeats, "seat")}
+        {t("Current load · {roots} · {seats}", {
+          roots: countLabel(t, load.roots, "{count} root", "{count} roots"),
+          seats: countLabel(
+            t,
+            load.activeSeats + load.pausedSeats,
+            "{count} seat",
+            "{count} seats",
+          ),
+        })}
       </p>
-      <div className="syn-grid-k">Planned roles</div>
+      <div className="syn-grid-k">{t("Planned roles")}</div>
       {slots.length === 0 ? (
-        <p className="syn-grid-fine">This roster plans no seats here.</p>
+        <p className="syn-grid-fine">{t("This roster plans no seats here.")}</p>
       ) : (
         <ul className="syn-grid-work">
           {slots.map((slot) => (
@@ -912,7 +979,9 @@ function PlanSourceInspector({
                 <span className="truncate">{slot.label}</span>
                 <span className="syn-grid-minor">{slot.access}</span>
               </span>
-              <span className="syn-grid-count">{plural(slot.count, "seat")}</span>
+              <span className="syn-grid-count">
+                {countLabel(t, slot.count, "{count} seat", "{count} seats")}
+              </span>
             </li>
           ))}
         </ul>
@@ -928,6 +997,7 @@ export function NeuralGridView({
   onOpenBeside,
   onStartDraft,
 }: NeuralGridViewProps) {
+  const t = useT("grid");
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
   const providers = useGridProviders(useCockpitStore((state) => state.providers));
   const settings = useCockpitStore((state) => state.settings);
@@ -1002,6 +1072,7 @@ export function NeuralGridView({
           providers,
         },
         scopedProject?.id ?? null,
+        t,
       ),
     [
       shell,
@@ -1011,17 +1082,18 @@ export function NeuralGridView({
       threadSubagentsByThreadId,
       providers,
       scopedProject,
+      t,
     ],
   );
   const { saved: savedRoster, draft: draftRoster } = previewRosters(workbench);
   const shownRoster = draftRoster ?? savedRoster;
   const plan = useMemo(
-    () => (shownRoster === null ? null : planRoster(shownRoster, providers)),
-    [shownRoster, providers],
+    () => (shownRoster === null ? null : planRoster(shownRoster, providers, t)),
+    [shownRoster, providers, t],
   );
   const savedPlan = useMemo(
-    () => (savedRoster === null ? null : planRoster(savedRoster, providers)),
-    [savedRoster, providers],
+    () => (savedRoster === null ? null : planRoster(savedRoster, providers, t)),
+    [savedRoster, providers, t],
   );
   const changes =
     plan !== null && savedPlan !== null && draftRoster !== null ? diffPlans(savedPlan, plan) : [];
@@ -1052,7 +1124,9 @@ export function NeuralGridView({
       : partitionSources(sources, new Set(planOrder), planOrder);
   const rowIndex = new Map(rowSources.map((source, index) => [source.key, index]));
   const failoverMode = settings?.quotaFailoverMode ?? "manual";
-  const conduitTitle = `${FAILOVER_MODE_LABEL[failoverMode]} · hand off on HTTP 429 quota exhaustion`;
+  const conduitTitle = t("{mode} · hand off on HTTP 429 quota exhaustion", {
+    mode: t(FAILOVER_MODE_LABEL[failoverMode]),
+  });
 
   const { rows: destRows, aggregated } = buildDestRows(workload.consumers);
   const destIndexOfConsumer = new Map<string, number>();
@@ -1192,14 +1266,16 @@ export function NeuralGridView({
     const caption = entry !== null ? instanceCaption(entry.provider, providers) : null;
     const loadText =
       [
-        load.roots > 0 ? plural(load.roots, "root") : null,
-        load.activeSeats > 0 ? plural(load.activeSeats, "seat") : null,
-        load.pausedSeats > 0 ? `${load.pausedSeats} paused` : null,
-        load.pending > 0 ? `${load.pending} pending` : null,
-        load.limitedRoots > 0 ? `${load.limitedRoots} limited` : null,
+        load.roots > 0 ? countLabel(t, load.roots, "{count} root", "{count} roots") : null,
+        load.activeSeats > 0
+          ? countLabel(t, load.activeSeats, "{count} seat", "{count} seats")
+          : null,
+        load.pausedSeats > 0 ? t("{count} paused", { count: load.pausedSeats }) : null,
+        load.pending > 0 ? t("{count} pending", { count: load.pending }) : null,
+        load.limitedRoots > 0 ? t("{count} limited", { count: load.limitedRoots }) : null,
       ]
         .filter((part) => part !== null)
-        .join(" · ") || "Idle";
+        .join(" · ") || t("Idle");
     return (
       <Port
         key={source.key}
@@ -1210,7 +1286,19 @@ export function NeuralGridView({
         lit={lit}
         dim={tracing && !pressed && !lit}
         socket={variant === "row" ? (sourceSockets[index] ?? null) : null}
-        label={`${source.label}, ${entry !== null ? quotaCaption(entry.provider) : source.kind === "missing" ? "not configured" : "attribution unknown"}, ${mode === "live" ? loadText : plural(plannedCount, "planned seat")}`}
+        label={t("{source}, {status}, {load}", {
+          source: source.label,
+          status:
+            entry !== null
+              ? quotaCaption(entry.provider, t)
+              : source.kind === "missing"
+                ? t("not configured")
+                : t("attribution unknown"),
+          load:
+            mode === "live"
+              ? loadText
+              : countLabel(t, plannedCount, "{count} planned seat", "{count} planned seats"),
+        })}
         onSelect={() => select({ kind: "source", key: source.key })}
         data={{
           "data-provider-card": source.instanceId ?? source.key,
@@ -1224,12 +1312,14 @@ export function NeuralGridView({
           {caption !== null ? <span className="syn-grid-minor">{caption}</span> : null}
           <span className="syn-grid-minor" data-quota-caption="">
             {entry !== null
-              ? `${entry.health === "ok" ? "" : `${HEALTH_PILL[entry.health].label} · `}${quotaCaption(entry.provider)}`
+              ? entry.health === "ok"
+                ? quotaCaption(entry.provider, t)
+                : `${t(HEALTH_PILL[entry.health].label)} · ${quotaCaption(entry.provider, t)}`
               : source.kind === "missing"
-                ? "Not configured"
+                ? t("Not configured")
                 : source.kind === "inherited"
-                  ? "Thread default"
-                  : "Attribution unknown"}
+                  ? t("Thread default")
+                  : t("Attribution unknown")}
           </span>
           {mode === "live" ? (
             <span
@@ -1240,25 +1330,27 @@ export function NeuralGridView({
             </span>
           ) : (
             <span className="syn-grid-minor syn-grid-load" data-planned-count={plannedCount}>
-              {plannedCount > 0 ? `${plural(plannedCount, "planned seat")}` : "Not in plan"}
+              {plannedCount > 0
+                ? countLabel(t, plannedCount, "{count} planned seat", "{count} planned seats")
+                : t("Not in plan")}
               {draftRoster !== null && savedPlan !== null && before !== plannedCount
-                ? ` · was ${before}`
+                ? ` · ${t("was {count}", { count: before })}`
                 : ""}
             </span>
           )}
         </span>
         {linked ? (
           <span className="syn-grid-conduit" data-failover-conduit="" title={conduitTitle}>
-            {variant === "row" ? "↓" : "→"} on 429
+            {variant === "row" ? "↓" : "→"} {t("on 429")}
           </span>
         ) : null}
         {entry?.refreshError ? (
           <span
             className="syn-grid-flag"
             data-tone="fail"
-            title={`Model refresh failed: ${entry.refreshError}`}
+            title={t("Model refresh failed: {reason}", { reason: entry.refreshError })}
           >
-            refresh failed
+            {t("refresh failed")}
           </span>
         ) : null}
       </Port>
@@ -1284,6 +1376,10 @@ export function NeuralGridView({
               : null;
           const total = row.consumers.reduce((sum, member) => sum + member.seats.length, 0);
           const limited = row.consumers.some((member) => member.limited);
+          const rowSubtitle =
+            row.kind === "project"
+              ? countLabel(t, row.consumers.length, "{count} thread", "{count} threads")
+              : row.subtitle;
           return (
             <Port
               key={row.key}
@@ -1294,7 +1390,7 @@ export function NeuralGridView({
               lit={lit}
               dim={tracing && !pressed && !lit}
               socket={destSockets[index] ?? null}
-              label={`${row.title}, ${row.subtitle}`}
+              label={`${row.title}, ${rowSubtitle}`}
               onSelect={() =>
                 select(
                   row.kind === "consumer"
@@ -1311,21 +1407,23 @@ export function NeuralGridView({
                 <strong className="syn-grid-port-name">
                   <span className="truncate">{row.title}</span>
                 </strong>
-                <span className="syn-grid-minor">{row.subtitle}</span>
+                <span className="syn-grid-minor">{rowSubtitle}</span>
                 <span className="syn-grid-minor">
-                  {row.kind === "consumer" ? consumerStatus(consumer) || "Idle" : null}
+                  {row.kind === "consumer" ? consumerStatus(consumer, t) || t("Idle") : null}
                   {limited ? (
                     <span className="syn-grid-flag" data-tone="warn">
-                      limited
+                      {t("limited")}
                     </span>
                   ) : null}
                 </span>
               </span>
               <span
                 className="syn-grid-load-count"
-                data-share={share !== null ? shareLabel(share, consumer) : undefined}
+                data-share={share !== null ? shareLabel(share, consumer, t) : undefined}
               >
-                {share !== null ? shareLabel(share, consumer) : plural(total, "seat")}
+                {share !== null
+                  ? shareLabel(share, consumer, t)
+                  : countLabel(t, total, "{count} seat", "{count} seats")}
               </span>
             </Port>
           );
@@ -1348,7 +1446,7 @@ export function NeuralGridView({
               lit={lit}
               dim={tracing && !pressed && !lit}
               socket={destSockets[index] ?? null}
-              label={`${slot.label}, ${slot.access}, ${plural(slot.count, "seat")}`}
+              label={`${slot.label}, ${slot.access}, ${countLabel(t, slot.count, "{count} seat", "{count} seats")}`}
               onSelect={() => select({ kind: "slot", id: slot.slotId })}
               data={{ "data-roster-seat-card": slot.slotId }}
             >
@@ -1359,16 +1457,16 @@ export function NeuralGridView({
                 <span className="syn-grid-minor">
                   {slot.access} ·{" "}
                   {slot.isolation === "worktree"
-                    ? "Worktree"
+                    ? t("Worktree")
                     : slot.isolation === "shared"
-                      ? "Shared checkout"
-                      : "Default isolation"}
+                      ? t("Shared checkout")
+                      : t("Default isolation")}
                 </span>
                 <span className="syn-grid-minor">
                   {source.label} · {slot.modelLabel}
                   {warns.length > 0 ? (
                     <span className="syn-grid-flag" data-tone="warn">
-                      check
+                      {t("check")}
                     </span>
                   ) : null}
                 </span>
@@ -1378,7 +1476,9 @@ export function NeuralGridView({
           );
         });
 
-  let inspector: ReactNode = <p className="syn-grid-fine">Select a provider or destination.</p>;
+  let inspector: ReactNode = (
+    <p className="syn-grid-fine">{t("Select a provider or destination.")}</p>
+  );
   const selectSourceKey = (key: string) => select({ kind: "source", key });
   const selectConsumer = (threadId: string) => setLiveSelection({ kind: "consumer", id: threadId });
   if (mode === "live" && live !== null) {
@@ -1451,17 +1551,17 @@ export function NeuralGridView({
   }> =
     mode === "live"
       ? [
-          { key: "roots", value: pad(workload.totals.roots), label: "Roots" },
-          { key: "seats", value: pad(workload.totals.activeSeats), label: "Active seats" },
+          { key: "roots", value: pad(workload.totals.roots), label: t("Roots") },
+          { key: "seats", value: pad(workload.totals.activeSeats), label: t("Active seats") },
           ...(workload.totals.pausedSeats > 0
-            ? [{ key: "paused", value: pad(workload.totals.pausedSeats), label: "Paused" }]
+            ? [{ key: "paused", value: pad(workload.totals.pausedSeats), label: t("Paused") }]
             : []),
           ...(workload.totals.unreportedSeats > 0
             ? [
                 {
                   key: "unreported",
                   value: pad(workload.totals.unreportedSeats),
-                  label: "Not loaded",
+                  label: t("Not loaded"),
                 },
               ]
             : []),
@@ -1470,7 +1570,7 @@ export function NeuralGridView({
                 {
                   key: "unattributed",
                   value: pad(unattributed),
-                  label: "Unattributed",
+                  label: t("Unattributed"),
                   attention: true,
                 },
               ]
@@ -1478,7 +1578,7 @@ export function NeuralGridView({
           {
             key: "pending",
             value: pad(workload.totals.pending),
-            label: "Requests",
+            label: t("Requests"),
             attention: workload.totals.pending > 0,
           },
           ...(workload.totals.limited > 0
@@ -1486,7 +1586,7 @@ export function NeuralGridView({
                 {
                   key: "limited",
                   value: pad(workload.totals.limited),
-                  label: "Limited",
+                  label: t("Limited"),
                   attention: true,
                 },
               ]
@@ -1494,28 +1594,28 @@ export function NeuralGridView({
           {
             key: "providers",
             value: `${pad(configuredInUse)}/${pad(entries.length)}`,
-            label: "Providers in use",
+            label: t("Providers in use"),
           },
         ]
       : plan === null
         ? []
         : [
-            { key: "seats", value: pad(plan.totalSeats), label: "Seats" },
+            { key: "seats", value: pad(plan.totalSeats), label: t("Seats") },
             {
               key: "first-wave",
               value: pad(plan.firstWave),
-              label: plan.maxParallel === null ? "Parallel" : "First wave",
+              label: plan.maxParallel === null ? t("Parallel") : t("First wave"),
             },
-            { key: "later", value: pad(plan.later), label: "Later" },
-            { key: "providers", value: pad(planOrder.length), label: "Providers" },
+            { key: "later", value: pad(plan.later), label: t("Later") },
+            { key: "providers", value: pad(planOrder.length), label: t("Providers") },
             {
               key: "checks",
               value: pad(checks.length),
-              label: "Checks",
+              label: t("Checks"),
               attention: checks.length > 0,
             },
           ];
-  const scopeLabel = scopedProject?.title ?? "All projects";
+  const scopeLabel = scopedProject?.title ?? t("All projects");
   const selectedEntry = workbench.selected;
   const readiness = selectedEntry === null ? null : draftReadiness(workbench, selectedEntry);
 
@@ -1523,34 +1623,38 @@ export function NeuralGridView({
     sources.length === 0 ? (
       <div data-provider-mesh-empty="" className="syn-grid-idle">
         <div className="syn-grid-idle-title">
-          {connectionState === "connected" ? "No provider CLIs reported" : "Scanning local CLIs"}
+          {connectionState === "connected"
+            ? t("No provider CLIs reported")
+            : t("Scanning local CLIs")}
         </div>
         <p className="syn-grid-fine">
           {connectionState === "connected"
-            ? "Install or enable a local CLI (Claude, Codex, Gemini, GLM) to light up the grid."
-            : "Waiting for the local server to report provider health."}
+            ? t("Install or enable a local CLI (Claude, Codex, Gemini, GLM) to light up the grid.")
+            : t("Waiting for the local server to report provider health.")}
         </p>
         <button type="button" className="syn-grid-btn" onClick={() => openTab("providers")}>
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          Add a provider
+          {t("Add a provider")}
         </button>
       </div>
     ) : rowSources.length > 0 || destCount > 0 ? null : mode === "live" ? (
       <div className="syn-grid-idle" data-grid-idle="live">
-        <div className="syn-grid-idle-title">No live load in {scopeLabel}</div>
+        <div className="syn-grid-idle-title">
+          {t("No live load in {scope}", { scope: scopeLabel })}
+        </div>
         <p className="syn-grid-fine">
-          Routes light up here when a root or seat starts. Every provider stands by below.
+          {t("Routes light up here when a root or seat starts. Every provider stands by below.")}
         </p>
       </div>
     ) : (
       <div className="syn-grid-idle" data-grid-idle="preview">
         <div className="syn-grid-idle-title">
-          {plan === null ? "No roster selected" : "This roster plans no seats"}
+          {plan === null ? t("No roster selected") : t("This roster plans no seats")}
         </div>
         <p className="syn-grid-fine">
           {plan === null
-            ? "Pick or create a roster to see how its seats would route."
-            : "Add a seat to route it to a provider."}
+            ? t("Pick or create a roster to see how its seats would route.")
+            : t("Add a seat to route it to a provider.")}
         </p>
       </div>
     );
@@ -1560,21 +1664,21 @@ export function NeuralGridView({
       data-synaptic-screen="grid"
       className="syn-topo-canvas syn-grid-root h-full overflow-y-auto"
     >
-      <section className="syn-grid-frame" aria-label="Neural Grid" data-grid-mode={mode}>
+      <section className="syn-grid-frame" aria-label={t("Neural Grid")} data-grid-mode={mode}>
         <header className="syn-grid-bar">
           <SynapticOctopusMark className="h-7 w-7 shrink-0" />
-          <span className="syn-grid-code">Neural grid</span>
+          <span className="syn-grid-code">{t("Neural grid")}</span>
           <label className="syn-grid-scope">
-            <span className="sr-only">Project scope</span>
+            <span className="sr-only">{t("Project scope")}</span>
             <HudSelect
-              aria-label="Project scope"
+              aria-label={t("Project scope")}
               data-grid-scope=""
               value={scopedProject?.id ?? ""}
               onChange={(event) =>
                 changeScope(event.target.value === "" ? null : event.target.value)
               }
             >
-              <option value="">All projects</option>
+              <option value="">{t("All projects")}</option>
               {projects.map((project) => (
                 <option key={project.id} value={project.id}>
                   {project.title}
@@ -1582,14 +1686,14 @@ export function NeuralGridView({
               ))}
             </HudSelect>
           </label>
-          <nav className="syn-grid-modes" aria-label="Grid mode">
+          <nav className="syn-grid-modes" aria-label={t("Grid mode")}>
             <button
               type="button"
               aria-pressed={mode === "live"}
               data-grid-mode-toggle="live"
               onClick={() => setMode("live")}
             >
-              Live load
+              {t("Live load")}
             </button>
             <button
               type="button"
@@ -1597,11 +1701,11 @@ export function NeuralGridView({
               data-grid-mode-toggle="preview"
               onClick={() => setMode("preview")}
             >
-              Roster preview
+              {t("Roster preview")}
               {mode === "live" && workbench.dirty ? (
                 <>
                   <span className="syn-grid-mode-dot" aria-hidden="true" />
-                  <span className="sr-only">, unsaved roster edits</span>
+                  <span className="sr-only">{t(", unsaved roster edits")}</span>
                 </>
               ) : null}
             </button>
@@ -1636,20 +1740,22 @@ export function NeuralGridView({
             <div className="syn-grid-head">
               <div className="min-w-0">
                 <span className="syn-grid-k">
-                  {mode === "live" ? `${scopeLabel} / Now` : `${scopeLabel} / Roster preview`}
+                  {mode === "live"
+                    ? t("{scope} / Now", { scope: scopeLabel })
+                    : t("{scope} / Roster preview", { scope: scopeLabel })}
                   {mode === "live" && connectionState !== "connected"
-                    ? ` · ${CONNECTION_META[connectionState].label}`
+                    ? ` · ${t(CONNECTION_META[connectionState].label)}`
                     : ""}
                 </span>
                 <h1 className="syn-grid-title">
                   <span className="truncate">
                     {mode === "live"
-                      ? "Provider load"
-                      : shownRoster?.name.trim() || "No roster selected"}
+                      ? t("Provider load")
+                      : shownRoster?.name.trim() || t("No roster selected")}
                   </span>
                   {mode === "preview" && draftRoster !== null ? (
                     <span className="syn-grid-flag" data-tone="brand">
-                      draft
+                      {t("draft")}
                     </span>
                   ) : null}
                 </h1>
@@ -1662,8 +1768,12 @@ export function NeuralGridView({
                     data-grid-pending-elsewhere={workload.totals.pendingElsewhere}
                     onClick={() => changeScope(null)}
                   >
-                    {plural(workload.totals.pendingElsewhere, "request")} in other projects · show
-                    all
+                    {t(
+                      workload.totals.pendingElsewhere === 1
+                        ? "{count} request in other projects · show all"
+                        : "{count} requests in other projects · show all",
+                      { count: workload.totals.pendingElsewhere },
+                    )}
                   </button>
                 ) : null}
               </div>
@@ -1683,29 +1793,34 @@ export function NeuralGridView({
             <GridNetwork
               label={
                 mode === "live"
-                  ? "Provider sources and live consumers"
-                  : "Planned roster distribution"
+                  ? t("Provider sources and live consumers")
+                  : t("Planned roster distribution")
               }
               sourceHeading={
                 <Heading
-                  label="Providers"
+                  label={t("Providers")}
                   count={
-                    mode === "live" ? `${rowSources.length} routed` : `${rowSources.length} in plan`
+                    mode === "live"
+                      ? t("{count} routed", { count: rowSources.length })
+                      : t("{count} in plan", { count: rowSources.length })
                   }
                 />
               }
               routeHeading={
                 mode === "live" ? (
-                  <Heading label="Routes" count={String(routes.length)} />
+                  <Heading label={t("Routes")} count={String(routes.length)} />
                 ) : (
-                  <Heading label="Planned seats" count={String(plan?.totalSeats ?? 0)} />
+                  <Heading label={t("Planned seats")} count={String(plan?.totalSeats ?? 0)} />
                 )
               }
               destHeading={
                 mode === "live" ? (
-                  <Heading label={aggregated ? "Projects" : "Threads"} count={String(destCount)} />
+                  <Heading
+                    label={aggregated ? t("Projects") : t("Threads")}
+                    count={String(destCount)}
+                  />
                 ) : (
-                  <Heading label="Roles" count={String(destCount)} />
+                  <Heading label={t("Roles")} count={String(destCount)} />
                 )
               }
               rows={sourcePorts}
@@ -1713,15 +1828,18 @@ export function NeuralGridView({
               standby={standbyPorts}
               standbyHeading={
                 mode === "live"
-                  ? { label: "Standby", count: `${standbySources.length} idle` }
-                  : { label: "Not in this roster", count: String(standbySources.length) }
+                  ? {
+                      label: t("Standby"),
+                      count: t("{count} idle", { count: standbySources.length }),
+                    }
+                  : { label: t("Not in this roster"), count: String(standbySources.length) }
               }
               routes={routes}
               collapsed={collapsed}
               idle={idle}
               sourceEmpty={
                 <div className="syn-grid-ports-empty" data-grid-unattributed="">
-                  No provider attributed yet
+                  {t("No provider attributed yet")}
                 </div>
               }
               data={
@@ -1740,7 +1858,7 @@ export function NeuralGridView({
               />
             ) : null}
           </div>
-          <aside className="syn-grid-plate" aria-label="Inspector">
+          <aside className="syn-grid-plate" aria-label={t("Inspector")}>
             {inspector}
           </aside>
         </div>
@@ -1760,14 +1878,15 @@ function LiveRosterBox({
   readonly dirty: boolean;
   readonly onPreview: () => void;
 }) {
+  const t = useT("grid");
   return (
     <div className="syn-grid-rosterbox" data-grid-rosterbox="live">
       <div className="min-w-0">
-        <h3>{dirty ? "Unsaved roster edits" : "Plan the next wave"}</h3>
+        <h3>{dirty ? t("Unsaved roster edits") : t("Plan the next wave")}</h3>
         <p>
           {dirty
-            ? "Your local roster draft is kept. Return to the preview to save or discard it."
-            : "See how a roster would distribute its seats before starting a draft."}
+            ? t("Your local roster draft is kept. Return to the preview to save or discard it.")
+            : t("See how a roster would distribute its seats before starting a draft.")}
         </p>
       </div>
       <button
@@ -1776,7 +1895,7 @@ function LiveRosterBox({
         data-tone="brand"
         onClick={onPreview}
       >
-        {dirty ? "Resume roster edits" : "Preview roster"} ↗
+        {dirty ? t("Resume roster edits") : t("Preview roster")} ↗
       </button>
     </div>
   );
@@ -1799,6 +1918,7 @@ function PlanReadiness({
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly readinessBlocked: string | null;
 }) {
+  const t = useT("grid");
   if (plan === null) return null;
   const labelOf = (key: string) =>
     sources.find((source) => source.key === key)?.label ?? sourceFromKey(key, providers).label;
@@ -1808,7 +1928,9 @@ function PlanReadiness({
         data-tone={checks.length > 0 ? "warn" : "ok"}
         data-readiness={checks.length > 0 ? "check" : "ready"}
       >
-        {checks.length > 0 ? `Check ${plural(checks.length, "item")}` : "Ready for a draft"}
+        {checks.length > 0
+          ? countLabel(t, checks.length, "Check {count} item", "Check {count} items")
+          : t("Ready for a draft")}
       </h3>
       {checks.length + notes.length > 0 ? (
         <ul className="syn-grid-warnings" data-plan-warnings="">
@@ -1821,14 +1943,14 @@ function PlanReadiness({
       ) : null}
       {changes.length > 0 ? (
         <p className="syn-grid-readiness-changes" data-plan-changes="">
-          Draft changes ·{" "}
+          {t("Draft changes")} ·{" "}
           {changes
             .map((change) => `${labelOf(change.sourceKey)} ${change.before} → ${change.after}`)
             .join(" · ")}
         </p>
       ) : null}
       <p className="syn-grid-fine">
-        No seats have launched. A forecast cannot promise capacity.
+        {t("No seats have launched. A forecast cannot promise capacity.")}
         {readinessBlocked !== null ? ` ${readinessBlocked}.` : ""}
       </p>
     </div>

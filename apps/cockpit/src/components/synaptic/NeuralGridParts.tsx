@@ -8,11 +8,14 @@ import {
   useRef,
 } from "react";
 
+import { useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import type { QuotaMicroBarWindow } from "../../state/providerOptions.ts";
 import { formatResetCountdown } from "../../state/providerOptions.ts";
 import { DualTrackQuotaDial, type HudMeterTone } from "./SynapticMeters.tsx";
 import {
+  formatQuotaWindowLabel,
+  formatResetDuration,
   placeRoutes,
   ROUTE_ROW_UNITS,
   ROUTE_VIEW_WIDTH,
@@ -147,6 +150,7 @@ export function isFailoverLinked(
 }
 
 export function QuotaDial({ entry }: { readonly entry: MeshEntry }) {
+  const t = useT("grid");
   const { quota, primary, secondary, health } = entry;
   const state =
     quota !== null ? "quota" : health === "ok" ? "ready" : health === "auth" ? "auth" : "off";
@@ -166,21 +170,32 @@ export function QuotaDial({ entry }: { readonly entry: MeshEntry }) {
   const ringTone = dialTone === "critical" ? "fail" : dialTone === "warn" ? "warn" : undefined;
   const label =
     quota !== null
-      ? `${Math.round(quota.remainingPercent)}% of ${quota.label} quota remaining`
-      : `${HEALTH_PILL[health].label}, no quota window reported`;
+      ? t("{percent}% of {window} quota remaining", {
+          percent: Math.round(quota.remainingPercent),
+          window: formatQuotaWindowLabel(quota.label, t),
+        })
+      : t("{status}, no quota window reported", { status: t(HEALTH_PILL[health].label) });
+  const primaryShort = primary !== null ? formatQuotaWindowLabel(primary.shortLabel, t) : null;
+  const secondaryShort =
+    secondary !== null ? formatQuotaWindowLabel(secondary.shortLabel, t) : null;
+  const dialStatus =
+    primaryShort !== null ? t("{window} left", { window: primaryShort }) : t(state);
   return (
     <span className="syn-mesh-dial" data-quota-ring={state} data-tone={ringTone} title={label}>
       <DualTrackQuotaDial
         primaryWindow={{
           percent: primary?.remainingPercent ?? null,
-          label: `${primary?.shortLabel ?? "Quota"} left`,
+          label: t("{window} left", { window: primaryShort ?? t("Quota") }),
         }}
         secondaryWindow={
           secondary === null
             ? null
-            : { percent: secondary.remainingPercent, label: `${secondary.shortLabel} left` }
+            : {
+                percent: secondary.remainingPercent,
+                label: t("{window} left", { window: secondaryShort ?? "" }),
+              }
         }
-        status={primary !== null ? `${primary.shortLabel} left` : state}
+        status={dialStatus}
         tone={dialTone}
         size={64}
         ariaLabel={label}
@@ -401,27 +416,37 @@ export function QuotaScale({
   readonly window: QuotaMicroBarWindow;
   readonly now?: number | undefined;
 }) {
+  const t = useT("grid");
   const reset =
     now === undefined
       ? window.resetCountdown
       : formatResetCountdown(window.resetsAt ?? undefined, now);
   const remaining = Math.round(window.remainingPercent);
   const tone = window.remainingPercent < 10 ? "fail" : window.isWarning ? "warn" : "ok";
+  const windowLabel = formatQuotaWindowLabel(window.label, t);
+  const shortLabel = formatQuotaWindowLabel(window.shortLabel, t);
   return (
     <div className="syn-grid-scale" data-quota-window={window.id} data-tone={tone}>
-      <span>{window.label}</span>
+      <span>{windowLabel}</span>
       <span
         className="syn-grid-meter"
         role="meter"
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={remaining}
-        aria-label={`${window.label} remaining`}
+        aria-label={t("{window} remaining", { window: windowLabel })}
         style={{ "--grid-meter": `${remaining}%` } as CSSProperties}
       />
-      <span className="tabular-nums">{remaining}% left</span>
+      <span className="tabular-nums">{t("{percent}% left", { percent: remaining })}</span>
       <span className="syn-grid-scale-reset">
-        {reset === null ? "No reset reported" : `${window.shortLabel} resets in ${reset}`}
+        {reset === null
+          ? t("No reset reported")
+          : reset === "now"
+            ? t("{window} resets in now", { window: shortLabel })
+            : t("{window} resets in {time}", {
+                window: shortLabel,
+                time: formatResetDuration(reset, t),
+              })}
       </span>
     </div>
   );

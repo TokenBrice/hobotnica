@@ -6,6 +6,7 @@ import type {
   WireTeamRosterSeat,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { getT, type Translator } from "../../i18n/index.ts";
 import {
   attributeProvider,
   selectFleetIndex,
@@ -110,7 +111,7 @@ export function sourceFromKey(
       kind: "inherited",
       provider: null,
       instanceId: null,
-      label: "Inherited",
+      label: getT("grid")("Inherited"),
       colorVar: "var(--ink-muted)",
     };
   }
@@ -119,7 +120,7 @@ export function sourceFromKey(
     kind: "unknown",
     provider: null,
     instanceId: null,
-    label: "Unknown provider",
+    label: getT("grid")("Unknown provider"),
     colorVar: "var(--ink-muted)",
   };
 }
@@ -229,7 +230,7 @@ function seatCounts(seats: ReadonlyArray<GridSeat>) {
 }
 
 /** Every live consumer of the shared fleet index, before project scoping. */
-function buildConsumers(state: GridWorkloadState): ReadonlyArray<GridConsumer> {
+function buildConsumers(state: GridWorkloadState, t: Translator): ReadonlyArray<GridConsumer> {
   const scope = selectFleetScope(selectFleetIndex(state), { includeSettled: true });
   const projectTitle = (projectId: string | null, fallback: string) =>
     (projectId === null ? undefined : state.shell.projectsById[projectId]?.title) ?? fallback;
@@ -288,7 +289,7 @@ function buildConsumers(state: GridWorkloadState): ReadonlyArray<GridConsumer> {
       thread: null,
       title: owner?.title ?? ownerId,
       projectId,
-      projectTitle: projectTitle(projectId, "Owner not loaded"),
+      projectTitle: projectTitle(projectId, t("Owner not loaded")),
       root: null,
       rootRunning: false,
       limited: false,
@@ -311,9 +312,10 @@ function buildConsumers(state: GridWorkloadState): ReadonlyArray<GridConsumer> {
 export function selectGridWorkload(
   state: GridWorkloadState,
   projectId: string | null,
+  t: Translator = getT("grid"),
 ): GridWorkload {
   const { providers } = state;
-  const all = buildConsumers(state);
+  const all = buildConsumers(state, t);
   const consumers = (
     projectId === null ? [...all] : all.filter((consumer) => consumer.projectId === projectId)
   ).toSorted(
@@ -435,6 +437,53 @@ const QUOTA_WORD: Readonly<Record<QuotaReadoutState, string>> = {
   unsupported: "Not reported by this CLI",
 };
 
+const KNOWN_QUOTA_WINDOW_LABELS: ReadonlySet<string> = new Set([
+  "Gemini 5h",
+  "Gemini weekly",
+  "Claude/GPT 5h",
+  "Claude/GPT weekly",
+  "5h",
+  "7d",
+  "30d",
+  "Session",
+  "Weekly",
+  "Monthly",
+  "Monthly credit limit",
+  "Monthly spend",
+]);
+
+/** Translates server-defined Caelestia/provider quota labels only; arbitrary labels pass through. */
+export function formatQuotaWindowLabel(label: string, t: Translator = getT("grid")): string {
+  if (KNOWN_QUOTA_WINDOW_LABELS.has(label)) return t(label);
+  if (label.startsWith("Weekly · ")) {
+    const scope = label.slice("Weekly · ".length);
+    if (scope.length > 0) return t("Weekly · {scope}", { scope });
+  }
+  return label;
+}
+
+const RESET_DAYS_HOURS = /^(\d+)d (\d+)h$/u;
+const RESET_DAYS = /^(\d+)d$/u;
+const RESET_HOURS_MINUTES = /^(\d+)h (\d+)m$/u;
+const RESET_HOURS = /^(\d+)h$/u;
+const RESET_MINUTES = /^(\d+)m$/u;
+
+export function formatResetDuration(duration: string, t: Translator = getT("grid")): string {
+  if (duration === "now") return t("now");
+  if (duration === "<1m") return t("<1m");
+  let match = RESET_DAYS_HOURS.exec(duration);
+  if (match !== null) return t("{days}d {hours}h", { days: match[1]!, hours: match[2]! });
+  match = RESET_DAYS.exec(duration);
+  if (match !== null) return t("{days}d", { days: match[1]! });
+  match = RESET_HOURS_MINUTES.exec(duration);
+  if (match !== null) return t("{hours}h {minutes}m", { hours: match[1]!, minutes: match[2]! });
+  match = RESET_HOURS.exec(duration);
+  if (match !== null) return t("{hours}h", { hours: match[1]! });
+  match = RESET_MINUTES.exec(duration);
+  if (match !== null) return t("{minutes}m", { minutes: match[1]! });
+  return duration;
+}
+
 function tightestQuotaWindow(
   windows: ReadonlyArray<QuotaMicroBarWindow>,
 ): QuotaMicroBarWindow | null {
@@ -462,7 +511,7 @@ export function readQuota(provider: WireProviderStatus | null, model?: string): 
             : "unknown";
   return {
     state,
-    word: QUOTA_WORD[state],
+    word: getT("grid")(QUOTA_WORD[state]),
     source: dashboard ? "dashboard" : "provider",
     dialWindows,
     windows,
@@ -475,11 +524,14 @@ export function readQuota(provider: WireProviderStatus | null, model?: string): 
 export function formatAge(fromIso: string | null, nowMs: number): string | null {
   const fromMs = parseIsoMs(fromIso);
   if (fromMs === null) return null;
+  const t = getT("grid");
   const minutes = Math.max(0, Math.floor((nowMs - fromMs) / 60_000));
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 1) return t("just now");
+  if (minutes < 60) return t("{count}m ago", { count: minutes });
   const hours = Math.floor(minutes / 60);
-  return hours < 48 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
+  return hours < 48
+    ? t("{count}h ago", { count: hours })
+    : t("{count}d ago", { count: Math.floor(hours / 24) });
 }
 
 const MINUTE_MS = 60_000;
@@ -546,22 +598,34 @@ export interface RosterPlan {
   readonly warnings: ReadonlyArray<PlanWarning>;
 }
 
-function seatAccess(seat: WireTeamRosterSeat): {
+const SEAT_RUNTIME_MODE_LABEL: Readonly<
+  Record<Exclude<NonNullable<WireTeamRosterSeat["runtimeMode"]>, "inherit">, string>
+> = {
+  "full-access": "Full access",
+  auto: "auto",
+  "auto-accept-edits": "auto accept edits",
+  "approval-required": "approval required",
+};
+
+function seatAccess(
+  seat: WireTeamRosterSeat,
+  t: Translator,
+): {
   readonly label: string;
   readonly readOnly: boolean;
 } {
-  if (seat.interactionMode === "plan") return { label: "Read only", readOnly: true };
+  if (seat.interactionMode === "plan") return { label: t("Read only"), readOnly: true };
   const mode = seat.runtimeMode;
   if (mode === undefined || mode === "inherit")
-    return { label: "Inherited access", readOnly: false };
-  if (mode === "full-access") return { label: "Full access", readOnly: false };
-  return { label: mode.replace(/-/gu, " "), readOnly: false };
+    return { label: t("Inherited access"), readOnly: false };
+  return { label: t(SEAT_RUNTIME_MODE_LABEL[mode]), readOnly: false };
 }
 
 /** Expands counts in slot order; the first `maxParallel` seats launch together, the rest wait. */
 export function planRoster(
   roster: WireTeamRoster,
   providers: ReadonlyArray<WireProviderStatus>,
+  t: Translator = getT("grid"),
 ): RosterPlan {
   const total = roster.seats.reduce((sum, seat) => sum + Math.max(0, seat.count ?? 1), 0);
   const maxParallel =
@@ -588,15 +652,15 @@ export function planRoster(
       model === undefined || provider === null || provider.models.length === 0
         ? null
         : modelEntry !== undefined;
-    const access = seatAccess(seat);
+    const access = seatAccess(seat, t);
     const firstWaveCount = Math.max(0, Math.min(count, firstWaveTotal - (position - 1)));
     const slot: PlannedSlot = {
       slotId: seat.id,
       index,
-      label: seat.label ?? `Seat ${index + 1}`,
+      label: seat.label ?? t("Seat {index}", { index: index + 1 }),
       count,
       source,
-      modelLabel: model === undefined ? "Default model" : (modelEntry?.name ?? model),
+      modelLabel: model === undefined ? t("Default model") : (modelEntry?.name ?? model),
       modelKnown,
       access: access.label,
       readOnly: access.readOnly,
@@ -611,51 +675,83 @@ export function planRoster(
     const warn = (kind: PlanWarningKind, message: string, level: PlanWarning["level"] = "check") =>
       warnings.push({ kind, sourceKey: source.key, slotId: seat.id, message, level });
     if (inherits) {
-      warn("inherited", `${slot.label} inherits the launching thread's provider`, "note");
+      warn(
+        "inherited",
+        t("{slot} inherits the launching thread's provider", { slot: slot.label }),
+        "note",
+      );
     } else if (source.attribution === "missing") {
       warn(
         "missing",
-        `${slot.label} targets ${target?.providerInstanceId}, which is not configured`,
+        t("{slot} targets {provider}, which is not configured", {
+          slot: slot.label,
+          provider: String(target?.providerInstanceId ?? ""),
+        }),
       );
     } else if (source.attribution === "unknown") {
       warn(
         "ambiguous",
-        `${slot.label} names driver ${target?.driverKind} without a single matching instance`,
+        t("{slot} names driver {driver} without a single matching instance", {
+          slot: slot.label,
+          driver: String(target?.driverKind ?? ""),
+        }),
       );
     }
     if (provider !== null) {
       const name = provider.displayName ?? provider.instanceId;
-      if (modelKnown === false) warn("model-unknown", `${name} does not list model ${model}`);
+      if (modelKnown === false) {
+        warn(
+          "model-unknown",
+          t("{provider} does not list model {model}", {
+            provider: name,
+            model: String(model ?? ""),
+          }),
+        );
+      }
       if (!provider.enabled || provider.status === "disabled") {
-        warn("disabled", `${name} is disabled`);
+        warn("disabled", t("{provider} is disabled", { provider: name }));
       } else if (!provider.installed) {
-        warn("unavailable", `${name} is not installed`);
+        warn("unavailable", t("{provider} is not installed", { provider: name }));
       } else if (provider.availability === "unavailable") {
         warn(
           "unavailable",
-          `${name} is unavailable${provider.unavailableReason ? `: ${provider.unavailableReason}` : ""}`,
+          provider.unavailableReason
+            ? t("{provider} is unavailable: {reason}", {
+                provider: name,
+                reason: provider.unavailableReason,
+              })
+            : t("{provider} is unavailable", { provider: name }),
         );
       } else if (provider.status === "error") {
         warn(
           "unavailable",
-          `${name} reports an error${provider.message ? `: ${provider.message}` : ""}`,
+          provider.message
+            ? t("{provider} reports an error: {reason}", {
+                provider: name,
+                reason: provider.message,
+              })
+            : t("{provider} reports an error", { provider: name }),
         );
       } else if (provider.auth.status === "unauthenticated") {
-        warn("unauthenticated", `${name} is not authenticated`);
+        warn("unauthenticated", t("{provider} is not authenticated", { provider: name }));
       } else {
         const quota = readQuota(provider, model);
         if (quota.tightest !== null && quota.tightest.isWarning) {
           warn(
             "low-quota",
-            `${name} has ${Math.round(quota.tightest.remainingPercent)}% left in its ${quota.tightest.label} window`,
+            t("{provider} has {percent}% left in its {window} window", {
+              provider: name,
+              percent: Math.round(quota.tightest.remainingPercent),
+              window: formatQuotaWindowLabel(quota.tightest.label, t),
+            }),
           );
         } else if (quota.tightest === null) {
-          warn("quota-unknown", `${name} has no reported quota`, "note");
+          warn("quota-unknown", t("{provider} has no reported quota", { provider: name }), "note");
         }
       }
     }
     if (seat.isolation === "shared" && !access.readOnly) {
-      warn("shared-checkout", `${slot.label} writes in a shared checkout`);
+      warn("shared-checkout", t("{slot} writes in a shared checkout", { slot: slot.label }));
     }
     return slot;
   });

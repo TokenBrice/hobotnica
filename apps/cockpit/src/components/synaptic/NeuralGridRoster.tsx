@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 
+import { getT, useT } from "../../i18n/index.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
 import { openMissionDraft } from "../../state/constellationSelectors.ts";
 import {
@@ -281,17 +282,26 @@ export function draftReadiness(
   readonly keyword: string | null;
   readonly blocked: string | null;
 } {
+  const t = getT("grid");
   const keyword = entry.roster.keywords[0] ?? null;
   const projectId =
     entry.source.kind === "repo" ? entry.source.projectId : workbench.draftProjectId;
   if (keyword === null) {
-    return { projectId, keyword, blocked: "Add a keyword so the composer can match this roster" };
+    return {
+      projectId,
+      keyword,
+      blocked: t("Add a keyword so the composer can match this roster"),
+    };
   }
   if (entry.shadowed) {
-    return { projectId, keyword, blocked: "A local roster with this ID overrides this definition" };
+    return {
+      projectId,
+      keyword,
+      blocked: t("A local roster with this ID overrides this definition"),
+    };
   }
   if (workbench.editsSelected && workbench.dirty) {
-    return { projectId, keyword, blocked: "Save or discard the roster edits first" };
+    return { projectId, keyword, blocked: t("Save or discard the roster edits first") };
   }
   const repo =
     projectId === null
@@ -303,7 +313,13 @@ export function draftReadiness(
     return {
       projectId,
       keyword,
-      blocked: `"${keyword}" resolves to ${other?.name ?? "another roster"} in this project`,
+      blocked:
+        other !== undefined
+          ? t('"{keyword}" resolves to {roster} in this project', {
+              keyword,
+              roster: other.name,
+            })
+          : t('"{keyword}" resolves to another roster in this project', { keyword }),
     };
   }
   return { projectId, keyword, blocked: null };
@@ -343,26 +359,34 @@ function WaveSpecHub({
   readonly entry: RosterEntry;
   readonly onStartDraft: StartDraft | undefined;
 }) {
+  const t = useT("grid");
   const { roster, source } = entry;
   const readiness = draftReadiness(workbench, entry);
   const useInDraft = () => startRosterDraft(readiness, onStartDraft);
   const shownKeywords = roster.keywords.slice(0, 3);
   const hiddenKeywords = roster.keywords.length - shownKeywords.length;
+  const seatCount = rosterSeatCount(roster);
   return (
     <div className="syn-grid-hub" data-wave-spec-hub={roster.id}>
       <div className="syn-grid-hub-head">
         <div className="min-w-0">
-          <div className="syn-grid-eyebrow">Wave spec</div>
+          <div className="syn-grid-eyebrow">{t("Wave spec")}</div>
           <div className="syn-grid-hub-name">{roster.name}</div>
         </div>
         <span className="syn-grid-hub-count tabular-nums">
-          {rosterSeatCount(roster)} seats · {roster.seats.length}{" "}
-          {roster.seats.length === 1 ? "slot" : "slots"}
+          {t("{seats} · {slots}", {
+            seats: t("{count} seats", { count: seatCount }),
+            slots: t(roster.seats.length === 1 ? "{count} slot" : "{count} slots", {
+              count: roster.seats.length,
+            }),
+          })}
         </span>
       </div>
       <div className="syn-grid-fine">
-        Parallel · {roster.maxParallel ?? "all"} ·{" "}
-        {WAKE_POLICY_LABEL[roster.wakePolicy ?? "all_settled"]}
+        {t("Parallel · {parallel} · {wakePolicy}", {
+          parallel: roster.maxParallel ?? t("all"),
+          wakePolicy: t(WAKE_POLICY_LABEL[roster.wakePolicy ?? "all_settled"]),
+        })}
       </div>
       {shownKeywords.length > 0 || source.kind === "repo" ? (
         <div className="flex flex-wrap gap-1">
@@ -376,16 +400,18 @@ function WaveSpecHub({
             <span data-roster-read-only="">
               <Pill
                 tone="cyan"
-                title={`Defined in ${source.projectTitle} hobotnica.json (read-only)`}
+                title={t("Defined in {project} hobotnica.json (read-only)", {
+                  project: source.projectTitle,
+                })}
               >
                 <FileCode2 className="h-2.5 w-2.5" aria-hidden="true" />
-                hobotnica.json · read-only
+                {t("hobotnica.json · read-only")}
               </Pill>
             </span>
           ) : null}
           {source.kind === "repo" && entry.shadowed ? (
             <span data-roster-shadowed="">
-              <Pill tone="warn">Shadowed by local roster</Pill>
+              <Pill tone="warn">{t("Shadowed by local roster")}</Pill>
             </span>
           ) : null}
         </div>
@@ -397,11 +423,14 @@ function WaveSpecHub({
           data-tone="brand"
           data-roster-use-in-draft={roster.id}
           disabled={readiness.blocked !== null}
-          title={readiness.blocked ?? `Start a mission draft tagged "${readiness.keyword}"`}
+          title={
+            readiness.blocked ??
+            t('Start a mission draft tagged "{keyword}"', { keyword: readiness.keyword ?? "" })
+          }
           onClick={useInDraft}
         >
           <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
-          Use in draft
+          {t("Use in draft")}
         </button>
         {source.kind === "local" ? (
           <button
@@ -410,18 +439,18 @@ function WaveSpecHub({
             onClick={() => workbench.startEditing(roster.id, draftFromRoster(roster))}
           >
             <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-            Edit Roster
+            {t("Edit Roster")}
           </button>
         ) : entry.shadowed ? null : (
           <button
             type="button"
             className="syn-grid-btn"
             data-roster-override={roster.id}
-            title="Copy into a local roster with the same ID, which then overrides this one"
+            title={t("Copy into a local roster with the same ID, which then overrides this one")}
             onClick={() => workbench.startEditing(null, draftFromRoster(roster))}
           >
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-            Override locally
+            {t("Override locally")}
           </button>
         )}
       </div>
@@ -453,6 +482,7 @@ export function RosterArchitectPanel({
   /** Plan readiness for the shown roster, placed under the actions it gates. */
   readonly readiness?: ReactNode;
 }) {
+  const t = useT("grid");
   const {
     entries,
     rosters,
@@ -561,21 +591,31 @@ export function RosterArchitectPanel({
     editing === null
       ? ""
       : editing.originalId === null
-        ? `New roster${editing.draft.name.trim() ? ` · ${editing.draft.name.trim()}` : ""}`
-        : `Editing ${rosters.find((roster) => roster.id === editing.originalId)?.name ?? editing.originalId}`;
+        ? editing.draft.name.trim()
+          ? t("New roster · {name}", { name: editing.draft.name.trim() })
+          : t("New roster")
+        : t("Editing {name}", {
+            name:
+              rosters.find((roster) => roster.id === editing.originalId)?.name ??
+              editing.originalId,
+          });
 
   return (
     <section
       className="syn-grid-panel syn-grid-rail-panel"
-      aria-label="Roster architect"
+      aria-label={t("Roster architect")}
       data-roster-architect=""
     >
       <header className="syn-grid-panel-head">
         <div className="min-w-0">
-          <h2 className="syn-grid-eyebrow">Roster architect</h2>
+          <h2 className="syn-grid-eyebrow">{t("Roster architect")}</h2>
           <div className="syn-grid-fine tabular-nums">
-            {rosters.length} saved {rosters.length === 1 ? "roster" : "rosters"}
-            {repoRosterCount > 0 ? ` · ${repoRosterCount} from hobotnica.json` : ""}
+            {t(rosters.length === 1 ? "{count} saved roster" : "{count} saved rosters", {
+              count: rosters.length,
+            })}
+            {repoRosterCount > 0
+              ? ` · ${t("{count} from hobotnica.json", { count: repoRosterCount })}`
+              : ""}
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -586,11 +626,11 @@ export function RosterArchitectPanel({
             onClick={() => workbench.startEditing(null, NEW_ROSTER_DRAFT)}
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            New Roster
+            {t("New Roster")}
           </button>
           <button type="button" className="syn-grid-btn" onClick={() => onOpenTab("teams")}>
             <Users className="h-3.5 w-3.5" aria-hidden="true" />
-            Manage in Settings
+            {t("Manage in Settings")}
           </button>
         </div>
       </header>
@@ -598,7 +638,7 @@ export function RosterArchitectPanel({
       {entries.length > 0 ? (
         <div
           role="tablist"
-          aria-label="Saved rosters"
+          aria-label={t("Saved rosters")}
           aria-orientation="vertical"
           className="syn-roster-tabs"
         >
@@ -621,17 +661,19 @@ export function RosterArchitectPanel({
                 className="syn-roster-tab"
                 title={
                   entry.source.kind === "repo"
-                    ? `${entry.source.projectTitle} · hobotnica.json (read-only)`
+                    ? t("{project} · hobotnica.json (read-only)", {
+                        project: entry.source.projectTitle,
+                      })
                     : undefined
                 }
                 onClick={() => workbench.selectKey(entry.key)}
                 onKeyDown={handleTabKeyDown}
               >
                 <span className="syn-roster-tab-name">{entry.roster.name}</span>
-                {edited ? <span className="syn-roster-source-badge">edited</span> : null}
+                {edited ? <span className="syn-roster-source-badge">{t("edited")}</span> : null}
                 {entry.source.kind === "repo" ? (
                   <span className="syn-roster-source-badge">
-                    {entry.shadowed ? "shadowed" : "hobotnica.json"}
+                    {entry.shadowed ? t("shadowed") : "hobotnica.json"}
                   </span>
                 ) : null}
                 <span className="syn-roster-tab-count tabular-nums">
@@ -650,10 +692,13 @@ export function RosterArchitectPanel({
       ) : editing === null ? (
         <div data-roster-empty="" className="syn-grid-empty">
           <SynapticOctopusMark className="h-10 w-10" />
-          <div className="text-sm font-semibold text-[var(--ink-primary)]">No rosters yet</div>
+          <div className="text-sm font-semibold text-[var(--ink-primary)]">
+            {t("No rosters yet")}
+          </div>
           <p className="max-w-sm text-xs text-[var(--ink-muted)]">
-            A roster names a set of provider seats. Mention one of its keywords and the
-            orchestrating agent can fan a wave out across them.
+            {t(
+              "A roster names a set of provider seats. Mention one of its keywords and the orchestrating agent can fan a wave out across them.",
+            )}
           </p>
           <button
             type="button"
@@ -662,7 +707,7 @@ export function RosterArchitectPanel({
             onClick={() => workbench.startEditing(null, NEW_ROSTER_DRAFT)}
           >
             <Plus className="h-3 w-3" aria-hidden="true" />
-            Create First Roster
+            {t("Create First Roster")}
           </button>
         </div>
       ) : null}
@@ -691,7 +736,7 @@ export function RosterArchitectPanel({
             </button>
             <div className="flex shrink-0 items-center gap-1.5">
               <button type="button" className="syn-grid-btn" onClick={workbench.requestCancel}>
-                Cancel
+                {t("Cancel")}
               </button>
               <button
                 type="button"
@@ -700,22 +745,24 @@ export function RosterArchitectPanel({
                 disabled={saving || validationError !== null || !settingsLoaded}
                 onClick={() => void workbench.save()}
               >
-                {saving ? "Saving..." : "Save roster"}
+                {saving ? t("Saving...") : t("Save roster")}
               </button>
             </div>
           </div>
           {dirty ? (
             <p className="syn-grid-fine mt-1" data-roster-draft-note="">
-              Local draft. The route preview shows it; nothing is saved or launched until you save.
+              {t(
+                "Local draft. The route preview shows it; nothing is saved or launched until you save.",
+              )}
             </p>
           ) : null}
           {discardPromptOpen ? (
             <div
               role="alertdialog"
-              aria-label="Discard unsaved roster edits"
+              aria-label={t("Discard unsaved roster edits")}
               className="syn-roster-discard mt-2"
             >
-              <span>Discard unsaved roster edits?</span>
+              <span>{t("Discard unsaved roster edits?")}</span>
               <span className="flex items-center gap-1.5">
                 <button
                   ref={keepEditingRef}
@@ -723,7 +770,7 @@ export function RosterArchitectPanel({
                   className="syn-grid-btn"
                   onClick={keepEditing}
                 >
-                  Keep editing
+                  {t("Keep editing")}
                 </button>
                 <button
                   type="button"
@@ -731,7 +778,7 @@ export function RosterArchitectPanel({
                   data-tone="fail"
                   onClick={workbench.discardEdits}
                 >
-                  Discard
+                  {t("Discard")}
                 </button>
               </span>
             </div>
