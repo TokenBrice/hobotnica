@@ -1747,7 +1747,6 @@ describe("cockpitStore", () => {
     state.setNewThreadDraftProjectId(launchInput.projectId);
     state.updateThreadDraft("__draft__", () => launchInput.initialMessage);
     const attempt = state.launchThread(launchInput);
-    state.setNewThreadDraftProjectId(null);
     state.selectThread("one");
     state.openThreadBeside("two");
     state.openThreadBeside("three");
@@ -1867,6 +1866,126 @@ describe("cockpitStore", () => {
     expect(store.getState().workspace.order).toEqual([null, threadId]);
     expect(store.getState().activeThreadId).toBeNull();
     expect(store.getState().draftsByThreadId["__draft__"]?.text).toBe("Next idea");
+    store.getState().reset();
+  });
+
+  const draftSource = {
+    draft: { text: launchInput.initialMessage.text, attachmentIds: [] },
+  } as const;
+
+  async function settleLaunch(
+    mode: "submit" | "replay",
+    sockets: FakeWebSocket[],
+    ws: FakeWebSocket,
+    launch: Promise<unknown>,
+  ) {
+    if (mode === "submit") {
+      finishLaunch(ws, false);
+      await launch;
+      return;
+    }
+    const next = await replayAfterReconnect(
+      sockets,
+      ws,
+      expect(launch).rejects.toMatchObject({ kind: "timeout" }),
+    );
+    expect(next.findRequests("orchestration.launchThread").at(-1)?.payload).not.toHaveProperty(
+      "draft",
+    );
+    finishLaunch(next, true);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  it.each([
+    { mode: "submit", edit: "changed", lens: "grid" },
+    { mode: "replay", edit: "changed", lens: "triage" },
+    { mode: "submit", edit: "cleared", lens: "constellation" },
+    { mode: "replay", edit: "cleared", lens: "grid" },
+  ] as const)(
+    "routes a draft submit by its captured source after the draft is $edit before launch ($mode)",
+    async ({ mode, edit, lens }) => {
+      const { createStore, initialize, sockets } = makeLaunchHarness();
+      const store = createStore();
+      const ws = await initialize(store);
+      syncLaunchShell(ws);
+      const state = store.getState();
+      state.setNewThreadDraftProjectId(launchInput.projectId);
+      state.updateThreadDraft("__draft__", () => launchInput.initialMessage);
+      // The draft changes while the component still awaits refs or Scratch creation.
+      if (edit === "changed") {
+        state.updateThreadDraft("__draft__", () => ({ text: "Next idea", attachments: [] }));
+      } else {
+        state.clearThreadDraft("__draft__");
+      }
+      state.setActiveLens(lens);
+      const launch = state.launchThread(launchInput, draftSource);
+      const pending = store.getState().pendingLaunch!;
+      expect(pending.draft).toEqual(draftSource.draft);
+      expect(ws.findRequests("orchestration.launchThread").at(-1)?.payload).toEqual(pending.input);
+      expect(pending.input).not.toHaveProperty("draft");
+      await settleLaunch(mode, sockets, ws, launch);
+      const after = store.getState();
+      expect(after.activeLens).toBe(lens);
+      expect(after.pendingLaunch).toBeNull();
+      if (edit === "changed") {
+        expect(after.workspace.order).toEqual([null, pending.input.threadId]);
+        expect(after.activeThreadId).toBeNull();
+        expect(after.draftsByThreadId["__draft__"]?.text).toBe("Next idea");
+      } else {
+        expect(after.workspace.order).toEqual([pending.input.threadId]);
+        expect(after.draftsByThreadId["__draft__"]).toBeUndefined();
+      }
+      after.reset();
+    },
+  );
+
+  it.each([
+    { mode: "submit", target: "proj-2" },
+    { mode: "replay", target: "proj-2" },
+    { mode: "submit", target: null },
+    { mode: "replay", target: null },
+  ] as const)(
+    "keeps the blank draft of $target when the user leaves the submitted project before launch ($mode)",
+    async ({ mode, target }) => {
+      const { createStore, initialize, sockets } = makeLaunchHarness();
+      const store = createStore();
+      const ws = await initialize(store);
+      syncLaunchShell(ws);
+      const state = store.getState();
+      state.setNewThreadDraftProjectId(launchInput.projectId);
+      state.updateThreadDraft("__draft__", () => launchInput.initialMessage);
+      // Another project, or a Scratch workspace not created yet, now owns an emptied draft.
+      state.clearThreadDraft("__draft__");
+      state.setNewThreadDraftProjectId(target);
+      state.setActiveLens("grid");
+      const launch = state.launchThread(launchInput, draftSource);
+      const threadId = store.getState().pendingLaunch!.input.threadId;
+      await settleLaunch(mode, sockets, ws, launch);
+      expect(store.getState().workspace.order).toEqual([null, threadId]);
+      expect(store.getState().activeThreadId).toBeNull();
+      expect(store.getState().activeLens).toBe("grid");
+      expect(store.getState().pendingLaunch).toBeNull();
+      store.getState().reset();
+    },
+  );
+
+  it("leaves a draft with the submitted text alone once it moved to an uncreated Scratch workspace", async () => {
+    const { createStore, initialize } = makeLaunchHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    syncLaunchShell(ws);
+    const state = store.getState();
+    state.setNewThreadDraftProjectId(launchInput.projectId);
+    state.updateThreadDraft("__draft__", () => launchInput.initialMessage);
+    const launch = state.launchThread(launchInput, draftSource);
+    const threadId = store.getState().pendingLaunch!.input.threadId;
+    state.setNewThreadDraftProjectId(null);
+    finishLaunch(ws, false);
+    await launch;
+    expect(store.getState().workspace.order).toEqual([null, threadId]);
+    expect(store.getState().draftsByThreadId["__draft__"]?.text).toBe(
+      launchInput.initialMessage.text,
+    );
     store.getState().reset();
   });
 

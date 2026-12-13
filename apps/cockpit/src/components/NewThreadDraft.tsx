@@ -18,6 +18,8 @@ import {
 
 import { formatRelativeAge } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { NEW_THREAD_DRAFT_KEY } from "../state/store/pendingLaunch.ts";
+import type { DraftLaunchSource } from "../state/store/types.ts";
 import { pickDefaultModelSelection } from "../state/modelSelection.ts";
 import {
   DEFAULT_INTERACTION_MODE,
@@ -193,17 +195,19 @@ export function NewThreadDraft({
 
   const effectiveProjectId =
     activeProjectOverride?.kind === "scratch" ? scratchProjectId : (effectiveProject?.id ?? null);
-  const draftProjectIdRef = useRef<string | null | undefined>(undefined);
+  const draftTargetRef = useRef<
+    { readonly projectId: string | null; readonly navKey: string } | undefined
+  >(undefined);
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the visible draft project for asynchronous launch acknowledgements
   useLayoutEffect(() => {
     const { setNewThreadDraftProjectId } = useCockpitStore.getState();
-    draftProjectIdRef.current = effectiveProjectId;
+    draftTargetRef.current = { projectId: effectiveProjectId, navKey: navSelectionKey };
     setNewThreadDraftProjectId(effectiveProjectId);
     return () => {
-      draftProjectIdRef.current = undefined;
+      draftTargetRef.current = undefined;
       // Preserve the project for receipts arriving while a draft is hidden or offscreen.
     };
-  }, [effectiveProjectId]);
+  }, [effectiveProjectId, navSelectionKey]);
   const workspaceProjectKey = effectiveProject?.id ?? "__scratch__";
 
   const projectOverrides =
@@ -473,6 +477,14 @@ export function NewThreadDraft({
       setLaunchError("Select a configured provider and model first.");
       return;
     }
+    // Bind the launch to this draft before any await, so edits or project switches never re-route it.
+    const submitted = useCockpitStore.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY];
+    const draftSource: DraftLaunchSource = {
+      draft: {
+        text: submitted?.text.trim() === payload.text ? submitted.text : payload.text,
+        attachmentIds: payload.attachments.map(({ id }) => id),
+      },
+    };
     let launchRefs = refs;
     if (
       workspaceConfig.kind === "worktree" &&
@@ -502,34 +514,43 @@ export function NewThreadDraft({
     if (projectId === null) {
       const scratch = await ensureScratchProject();
       projectId = scratch.projectId;
-      if (draftProjectIdRef.current === null) {
+      const target = draftTargetRef.current;
+      // Only a draft still on the uncreated Scratch workspace adopts it; a later choice stands.
+      if (target?.projectId === null) {
         useCockpitStore.getState().setNewThreadDraftProjectId(projectId);
+        if (target.navKey === navSelectionKey) {
+          setProjectOverride({ navKey: navSelectionKey, kind: "scratch" });
+        }
       }
-      setProjectOverride({ navKey: navSelectionKey, kind: "scratch" });
     }
 
     const firstLine = payload.text.split("\n")[0]?.trim() ?? "";
     const title = firstLine.slice(0, 72) || "New thread";
 
     try {
-      await launchThread({
-        creationSource: "web",
-        projectId,
-        title,
-        generateTitle: true,
-        modelSelection: payload.modelSelection,
-        selectionSource: modelSelectionOverride === null ? "default" : "explicit",
-        runtimeMode: effectiveRuntimeMode,
-        ...(launchInteractionMode === undefined ? {} : { interactionMode: launchInteractionMode }),
-        workspaceStrategy,
-        initialMessage: {
-          text: payload.text,
-          attachments: payload.attachments,
-          ...(payload.suppressedRosterIds
-            ? { suppressedRosterIds: payload.suppressedRosterIds }
-            : {}),
+      await launchThread(
+        {
+          creationSource: "web",
+          projectId,
+          title,
+          generateTitle: true,
+          modelSelection: payload.modelSelection,
+          selectionSource: modelSelectionOverride === null ? "default" : "explicit",
+          runtimeMode: effectiveRuntimeMode,
+          ...(launchInteractionMode === undefined
+            ? {}
+            : { interactionMode: launchInteractionMode }),
+          workspaceStrategy,
+          initialMessage: {
+            text: payload.text,
+            attachments: payload.attachments,
+            ...(payload.suppressedRosterIds
+              ? { suppressedRosterIds: payload.suppressedRosterIds }
+              : {}),
+          },
         },
-      });
+        draftSource,
+      );
     } catch (error) {
       setLaunchError(error instanceof Error ? error.message : String(error));
       throw error;
@@ -681,7 +702,7 @@ export function NewThreadDraft({
 
           <div>
             <Composer
-              draftKey="__draft__"
+              draftKey={NEW_THREAD_DRAFT_KEY}
               threadId={null}
               providers={providers}
               modelSelection={effectiveModelSelection}

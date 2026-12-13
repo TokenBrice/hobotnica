@@ -2,7 +2,9 @@ import type {
   WireOrchestrationProjectShell,
   WireOrchestrationV2ThreadLaunchResult,
   WireOrchestrationV2ThreadShell,
+  WireProjectEnsureScratchResult,
   WireServerSettings,
+  WireVcsListRefsResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { Suspense, act, createRef, lazy } from "react";
 import type { Root } from "react-dom/client";
@@ -10,6 +12,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
+import type { CockpitStoreState } from "../state/store/types.ts";
 import type { NewThreadDraftProps } from "./NewThreadDraft.tsx";
 import {
   makeClaudeProvider,
@@ -177,6 +180,144 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
     });
     expect(send.disabled).toBe(false);
   });
+
+  function clickSend() {
+    const send = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Send message (Enter)"]',
+    )!;
+    expect(send.disabled).toBe(false);
+    act(() => send.click());
+  }
+
+  function pickProject(label: string) {
+    act(() =>
+      container.querySelector<HTMLButtonElement>('button[aria-label^="Project:"]')!.click(),
+    );
+    const option = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+    ).find((button) => button.textContent?.includes(label))!;
+    act(() => option.click());
+  }
+
+  const launchSpy = () =>
+    vi.fn<CockpitStoreState["launchThread"]>(
+      async () => ({ threadId: "thread-new" }) as WireOrchestrationV2ThreadLaunchResult,
+    );
+
+  const submittedSource = { draft: { text: "Ship the fix", attachmentIds: [] } };
+
+  it("binds the launch to the draft as submitted when it changes during a slow ref lookup", async () => {
+    const { NewThreadDraft } = await import("./NewThreadDraft.tsx");
+    const lookups: Array<(result: WireVcsListRefsResult) => void> = [];
+    const listVcsRefs = vi.fn(
+      () =>
+        new Promise<WireVcsListRefsResult>((resolve) => {
+          lookups.push(resolve);
+        }),
+    );
+    const launchThread = launchSpy();
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-a": makeProject("proj-a", "Alpha Repo", "/home/dev/alpha") },
+      },
+      providers: [makeClaudeProvider()],
+      settings: {
+        defaultRuntimeMode: "auto",
+        defaultThreadEnvMode: "worktree",
+      } as unknown as WireServerSettings,
+      listVcsRefs,
+      launchThread,
+    });
+    useCockpitStore
+      .getState()
+      .updateThreadDraft("__draft__", () => ({ text: "  Ship the fix", attachments: [] }));
+    act(() => {
+      root.render(<NewThreadDraft preferredProjectId="proj-a" composerTextareaRef={createRef()} />);
+    });
+    clickSend();
+    // The mount lookup never settles, so the submit awaits its own lookup.
+    expect(lookups).toHaveLength(2);
+    act(() => {
+      useCockpitStore
+        .getState()
+        .updateThreadDraft("__draft__", () => ({ text: "Next idea", attachments: [] }));
+    });
+    await act(async () => {
+      lookups[1]!({
+        refs: [
+          { name: "main", isDefault: true, isRemote: false, remoteName: null, worktreePath: null },
+        ],
+        isRepo: true,
+        hasPrimaryRemote: false,
+        nextCursor: null,
+        totalCount: 1,
+      } as unknown as WireVcsListRefsResult);
+      await Promise.resolve();
+    });
+    expect(launchThread).toHaveBeenCalledTimes(1);
+    expect(launchThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-a",
+        initialMessage: expect.objectContaining({ text: "Ship the fix" }),
+      }),
+      { draft: { text: "  Ship the fix", attachmentIds: [] } },
+    );
+    expect(launchThread.mock.calls[0]![0]).not.toHaveProperty("draft");
+    expect(useCockpitStore.getState().draftsByThreadId["__draft__"]?.text).toBe("Next idea");
+  });
+
+  it.each(["stays on Scratch", "picks Beta"])(
+    "adopts a Scratch workspace created mid-launch only while the draft %s",
+    async (choice) => {
+      const { NewThreadDraft } = await import("./NewThreadDraft.tsx");
+      const scratch = Promise.withResolvers<WireProjectEnsureScratchResult>();
+      const ensureScratchProject = vi.fn(() => scratch.promise);
+      const launchThread = launchSpy();
+      const register = vi.fn(useCockpitStore.getState().setNewThreadDraftProjectId);
+      useCockpitStore.setState({
+        shell: {
+          ...createInitialShellState(),
+          projectsById: { "proj-b": makeProject("proj-b", "Beta Repo", "/home/dev/beta") },
+        },
+        providers: [makeClaudeProvider()],
+        settings: { defaultRuntimeMode: "auto" } as unknown as WireServerSettings,
+        ensureScratchProject,
+        launchThread,
+        setNewThreadDraftProjectId: register,
+      });
+      useCockpitStore
+        .getState()
+        .updateThreadDraft("__draft__", () => ({ text: "Ship the fix", attachments: [] }));
+      act(() => {
+        root.render(
+          <NewThreadDraft preferredProjectId="proj-b" composerTextareaRef={createRef()} />,
+        );
+      });
+      pickProject("Scratch workspace");
+      expect(register).toHaveBeenLastCalledWith(null);
+      clickSend();
+      expect(ensureScratchProject).toHaveBeenCalledTimes(1);
+      if (choice === "picks Beta") pickProject("Beta Repo");
+      await act(async () => {
+        scratch.resolve({ projectId: "proj-scratch" });
+        await Promise.resolve();
+      });
+      const trigger = container.querySelector('button[aria-label^="Project:"]')!;
+      if (choice === "picks Beta") {
+        expect(trigger.getAttribute("aria-label")).toContain("Beta Repo");
+        expect(register).not.toHaveBeenCalledWith("proj-scratch");
+        expect(register).toHaveBeenLastCalledWith("proj-b");
+      } else {
+        expect(trigger.getAttribute("aria-label")).not.toContain("Beta Repo");
+        expect(register).toHaveBeenLastCalledWith("proj-scratch");
+      }
+      expect(launchThread).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: "proj-scratch" }),
+        submittedSource,
+      );
+    },
+  );
 
   it("aligns topbar to --topbar-height with collapsed Needs-You badge, avoids duplicate PermissionsPill, shows no-provider settings banner, renders status dots on recent chips, and closes workspace popover on capture-phase Escape", async () => {
     const { NewThreadDraft } = await import("./NewThreadDraft.tsx");

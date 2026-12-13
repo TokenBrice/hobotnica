@@ -233,13 +233,18 @@ export interface MissionLaunchOrigin {
   readonly activeLens: SynapticLens;
 }
 
+/** A new-thread draft submit, captured before any await so later draft edits never re-route it. */
+export interface DraftLaunchSource {
+  readonly draft: Pick<ClearSubmittedDraftExpected, "text" | "attachmentIds">;
+}
+
 export interface PendingLaunch {
   readonly input: WireOrchestrationV2ThreadLaunchInput & { readonly threadId: string };
   readonly fingerprint: string;
   readonly mayHaveCommitted: boolean;
   readonly edited?: boolean;
   /** Set only for a launch submitted from the new-thread draft slot, which binds its result to that slot. */
-  readonly draft?: Pick<ClearSubmittedDraftExpected, "text" | "attachmentIds">;
+  readonly draft?: DraftLaunchSource["draft"];
 }
 
 export interface CockpitStoreDependencies {
@@ -483,7 +488,7 @@ export interface CockpitStoreState {
   ) => Promise<WireOrchestrationV2DispatchCommandResult>;
   readonly launchThread: (
     input: LaunchInput,
-    mission?: MissionLaunchOrigin,
+    source?: MissionLaunchOrigin | DraftLaunchSource,
   ) => Promise<WireOrchestrationV2ThreadLaunchResult>;
   readonly subscribeWorktreeSetup: (
     threadId: string,
@@ -560,6 +565,7 @@ export interface CockpitStoreState {
     updater: (current: ComposerDraft) => ComposerDraft,
   ) => void;
   readonly clearSubmittedDraft: (threadId: string, expected: ClearSubmittedDraftExpected) => void;
+  /** `null` registers a draft on a Scratch workspace that does not exist yet. */
   readonly setNewThreadDraftProjectId: (projectId: string | null) => void;
   readonly clearThreadDraft: (threadId: string) => void;
   readonly assignGitHobotnicaDraftThread: (draftId: string, threadId: string) => void;

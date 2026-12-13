@@ -25,7 +25,8 @@ export function createLaunchSlice(
 ) {
   const { set, get } = ctx;
   const pendingLaunches = readPendingLaunches();
-  let newThreadDraftProjectId: string | null = null;
+  // `undefined` until a draft registers; `null` is a draft on a Scratch workspace not created yet.
+  let newThreadDraftProjectId: string | null | undefined;
 
   const latestPendingLaunch = () => [...pendingLaunches.values()].at(-1) ?? null;
 
@@ -46,7 +47,7 @@ export function createLaunchSlice(
   };
 
   const matchesDraftProject = (id: string) =>
-    newThreadDraftProjectId === null || newThreadDraftProjectId === id;
+    newThreadDraftProjectId === undefined || newThreadDraftProjectId === id;
 
   const openLaunched = (
     threadId: string,
@@ -162,8 +163,9 @@ export function createLaunchSlice(
   };
 
   const actions: Pick<CockpitStoreState, "launchThread" | "setNewThreadDraftProjectId"> = {
-    launchThread: async (input, mission) => {
+    launchThread: async (input, source) => {
       const { launchingThreadId, shell, draftsByThreadId, activeThreadId, activeLens } = get();
+      const mission = source !== undefined && !("draft" in source) ? source : undefined;
       const origin = mission ?? { activeThreadId, activeLens };
       if (launchingThreadId !== null) throw new Error("A thread launch is already in progress.");
       const pendingLaunch = pendingLaunches.get(input.projectId);
@@ -171,13 +173,17 @@ export function createLaunchSlice(
       const draft = draftsByThreadId[NEW_THREAD_DRAFT_KEY];
       const message = input.initialMessage;
       const attachmentIds = message?.attachments.map(({ id }) => id).toSorted() ?? [];
-      const submittedDraft =
-        mission === undefined &&
+      const inferredDraft =
+        source === undefined &&
         draft !== undefined &&
         draft.text.trim() === message?.text &&
         sameDraftAttachments(draft, attachmentIds)
           ? { text: draft.text, attachmentIds }
           : undefined;
+      const submittedDraft =
+        source !== undefined && "draft" in source
+          ? { text: source.draft.text, attachmentIds: source.draft.attachmentIds.toSorted() }
+          : inferredDraft;
       const withDraft = submittedDraft === undefined ? {} : { draft: submittedDraft };
       if (pendingLaunch !== undefined) {
         if (pendingLaunch.fingerprint === fingerprint) {
@@ -233,7 +239,7 @@ export function createLaunchSlice(
     /** Retain the persisted receipts so launches can replay after a reload. */
     clear: () => {
       pendingLaunches.clear();
-      newThreadDraftProjectId = null;
+      newThreadDraftProjectId = undefined;
     },
   };
 }

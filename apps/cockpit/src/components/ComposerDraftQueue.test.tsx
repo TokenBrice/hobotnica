@@ -129,6 +129,10 @@ function setNativeInputValue(element: HTMLInputElement | HTMLTextAreaElement, va
   element.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+function draftSource(text: string) {
+  return { draft: { text, attachmentIds: [] } };
+}
+
 function findButtonByText(root: ParentNode, substring: string): HTMLButtonElement | undefined {
   return Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
     button.textContent?.includes(substring),
@@ -639,6 +643,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
           projectId: "proj-a",
           runtimeMode: "approval-required",
         }),
+        draftSource("Audit permissions before writing"),
       );
     });
 
@@ -766,6 +771,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         expect.objectContaining({
           projectId: "proj-a",
         }),
+        draftSource("Work on Alpha"),
       );
     });
 
@@ -853,6 +859,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
             startFromOrigin: false,
           }),
         }),
+        draftSource("Launch in default worktree"),
       );
 
       // Switching to a project with defaultThreadEnvMode="local" resets strategy to Project root.
@@ -1264,6 +1271,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
             startFromOrigin: false,
           }),
         }),
+        draftSource("Launch untouched worktree on trunk"),
       );
     });
 
@@ -1355,6 +1363,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
             startFromOrigin: false,
           }),
         }),
+        draftSource("Launch local trunk after settings hydrate"),
       );
     });
   });
