@@ -254,6 +254,8 @@ export default {
   'Steer "{text}"': "Усмери „{text}”",
   Resume: "Настави рад",
   "SELECTION REQUIRED": "ПОТРЕБАН ИЗБОР",
+  "The selected request is no longer available in this conversation. Check the queue for updates.":
+    "Изабрани захтев више није доступан у овом разговору. Проверите измене у реду.",
   "The selected request is no longer pending.": "Изабрани захтев више није на чекању.",
   "The selected request changed.": "Изабрани захтев се променио.",
   "A successor is not selected automatically. Choose a request from the queue before approving, denying or recovering.":

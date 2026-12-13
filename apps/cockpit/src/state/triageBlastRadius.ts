@@ -533,11 +533,21 @@ export function fingerprintApprovalStrikes(
     readonly threadId: string;
     readonly requestId: string;
     readonly command: string | null;
+    readonly baseSig?: string;
+    readonly approvalSig?: string | null;
   }>,
 ): string {
   return JSON.stringify(
     strikes
-      .map((strike) => JSON.stringify([strike.threadId, strike.requestId, strike.command]))
+      .map((strike) =>
+        JSON.stringify([
+          strike.threadId,
+          strike.requestId,
+          strike.command,
+          strike.baseSig,
+          strike.approvalSig,
+        ]),
+      )
       .sort(),
   );
 }

@@ -1002,6 +1002,141 @@ describe("AttentionTriageView", () => {
     ]);
   });
 
+  it.each(["projection", "shell"] as const)(
+    "never substitutes the next real tray card when %s resolves first",
+    async (first) => {
+      trayMode.real = true;
+      const initial = approvalItem("req-a", "vp test run a");
+      const next = approvalItem("req-b", "vp test run b");
+      const { dispatchCommand, hydrate } = seedApprovals([initial, next]);
+      render();
+      await hydrate();
+      const card = () => container.querySelector<HTMLElement>("[data-needs-you-card]");
+      const approve = () => card()?.querySelector<HTMLButtonElement>('[data-variant="approve"]');
+      expect(card()?.dataset.requestId).toBe("req-a");
+      const stale = approve()!;
+      expect(stale).toBeDefined();
+      const resolveProjection = () =>
+        useCockpitStore.setState((s) => ({
+          activeThread: {
+            ...s.activeThread,
+            projection: {
+              ...approvalProjection([next]),
+              turnItems: [{ ...initial, status: "completed" as const }, next],
+            },
+          },
+        }));
+      const resolveShell = () =>
+        useCockpitStore.setState((s) => ({
+          shell: { ...s.shell, threadsById: { "thread-1": approvalRoot([next]) } },
+        }));
+      act(() => {
+        (first === "projection" ? resolveProjection : resolveShell)();
+        stale.click();
+      });
+      await settleDeck();
+      expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(card()).toBeNull();
+      press("a");
+      press("d");
+      act(() => {
+        (first === "projection" ? resolveShell : resolveProjection)();
+      });
+      await settleDeck();
+      expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(card()).toBeNull();
+      press("1");
+      await settleDeck();
+      expect(card()?.dataset.requestId).toBe("req-b");
+      act(() => approve()!.click());
+      await flush();
+      expect(responses(dispatchCommand)).toEqual([
+        ["runtime-request.respond", "thread-1", "req-b", "accept"],
+      ]);
+    },
+  );
+
+  it("withholds decisions until deliberate reselection if a named focus target has already left", async () => {
+    trayMode.real = true;
+    const { dispatchCommand, hydrate } = seedApprovals([approvalItem("new", "vp test")]);
+    useCockpitStore.setState((s) => ({
+      activeThreadId: "thread-1",
+      activeThread: { ...s.activeThread, threadId: "thread-1" },
+    }));
+    useCockpitStore.getState().requestFocusNeedsYou({
+      requestId: "removed",
+      sourceAction: { threadId: "thread-1", kind: "approval" },
+    });
+    render();
+    await hydrate();
+    expect(selectedText()).toBe("");
+    expect(container.querySelector("[data-needs-you-card]")).toBeNull();
+    for (const [key, code] of [
+      ["а", "KeyA"],
+      ["д", "KeyD"],
+      ["a", "KeyA"],
+      ["d", "KeyD"],
+    ] as const)
+      press(key, window, { code });
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    press("1");
+    await settleDeck();
+    press("а", window, { code: "KeyA" });
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-1", "new", "accept"],
+    ]);
+  });
+
+  it("drops an unhydrated denial check on a same-ID summary or creation change", async () => {
+    const root1 = approvalRoot([approvalItem("a", "test A")]);
+    const sibling = (summary: string, createdAt: string) =>
+      makeThreadShell("other", {
+        pendingOperatorActions: [pending("approval", "other-req", summary, createdAt)],
+        pendingOperatorActionCount: 1,
+      });
+    const dispatchCommand = vi.fn();
+    seedShell([root1, sibling("test B", at(3))]);
+    useCockpitStore.setState({ dispatchCommand });
+    render();
+    const mark = () =>
+      container.querySelectorAll<HTMLElement>('.syn-triage-list [role="checkbox"]')[1]!;
+    for (const next of [sibling("test C", at(3)), sibling("test C", at(4))]) {
+      act(() => mark().click());
+      expect(mark().getAttribute("aria-checked")).toBe("true");
+      const deny = container.querySelector<HTMLButtonElement>(
+        '[data-selection-strike] [data-variant="deny"]',
+      )!;
+      act(() => {
+        seedShell([root1, next]);
+        deny.click();
+      });
+      await flush();
+      expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(mark().getAttribute("aria-checked")).toBe("false");
+    }
+  });
+
+  it("disarms six identical commands when a noncurrent item's ID or options change", async () => {
+    const rows = Array.from({ length: 6 }, (_, i) => approvalItem("request-" + i, "vp test run"));
+    const { dispatchCommand, hydrate, replace } = seedApprovals(rows);
+    render();
+    await hydrate();
+    const batch = () => container.querySelector<HTMLButtonElement>("[data-batch-strike]")!;
+    act(() => batch().click());
+    for (const update of [
+      { id: "new-item" },
+      { id: "new-item", options: [{ decision: "accept" as const, label: "Accept once" }] },
+    ]) {
+      expect(batch().textContent).toContain("CONFIRM");
+      await replace(rows.map((row, i) => (i === 4 ? { ...row, ...update } : row)));
+      expect(batch().textContent).toBe("APPROVE 6");
+      act(() => batch().click());
+      expect(dispatchCommand).not.toHaveBeenCalled();
+    }
+  });
+
   it("opens on the exact request a focus jump names and says when it already resolved", () => {
     seedShell([ROOT, SEAT]);
     act(() =>
@@ -1038,7 +1173,7 @@ describe("AttentionTriageView", () => {
       }),
     );
     render();
-    expect(selectedText()).toContain("Run pnpm install");
+    expect(selectedText()).toBe("");
     expect(stage()?.textContent).toContain("The request you opened was already resolved.");
   });
 

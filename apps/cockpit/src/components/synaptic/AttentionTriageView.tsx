@@ -334,35 +334,78 @@ function itemBaseSignature(item: QueueItem): string {
     row.action?.kind ?? null,
     row.action?.id ?? null,
     row.action?.summary ?? null,
+    row.action?.createdAt ?? null,
   ]);
 }
 
-function approvalPayloadSignature(candidate: ApprovalStrikeCandidate | undefined): string | null {
-  const item = candidate?.item ?? null;
-  if (item === null) return null;
-  return JSON.stringify([
-    candidate!.threadId,
-    candidate!.requestId,
-    candidate!.checkout ?? null,
-    item.id,
-    item.requestId,
-    item.requestKind,
-    item.prompt ?? null,
-    item.fullAccessOverride ?? null,
-    item.pushHooks ?? null,
-    item.options ?? null,
-  ]);
+interface ReviewedApproval extends ApprovalStrikeCandidate {
+  readonly baseSig: string;
+  readonly approvalSig: string | null;
+  readonly resolved: boolean;
 }
 
-function approvalCheckedSignature(candidate: ApprovalStrikeCandidate): string {
+function reviewApproval(
+  row: AttentionInboxRow,
+  projection: WireOrchestrationV2ThreadProjection | null,
+): ReviewedApproval | null {
+  const action = row.action;
+  if (action?.kind !== "approval") return null;
+  const threadId = row.thread.id;
+  const item = indexApprovalItems(projection).get(approvalKey(threadId, action.id)) ?? null;
+  const runtime =
+    projection?.thread.id === threadId
+      ? projection.runtimeRequests.find((r) => r.id === action.id)
+      : undefined;
+  const baseSig = itemBaseSignature({ type: "inbox", key: row.key, row });
+  const approvalSig =
+    item === null
+      ? null
+      : JSON.stringify([
+          item.id,
+          item.requestId,
+          item.runId,
+          item.nodeId,
+          item.startedAt,
+          item.requestKind,
+          item.prompt,
+          item.fullAccessOverride,
+          item.pushHooks,
+          item.options,
+          runtime?.createdAt,
+          runtime?.responseCapability,
+        ]);
+  const resolved =
+    (runtime !== undefined &&
+      (runtime.status !== "pending" || runtime.responseCapability.type !== "live")) ||
+    (item !== null &&
+      item.status !== "waiting" &&
+      item.status !== "pending" &&
+      item.status !== "running");
+  return {
+    key: row.key,
+    threadId,
+    requestId: action.id,
+    checkout: row.thread.worktreePath,
+    item,
+    baseSig,
+    approvalSig,
+    resolved,
+  };
+}
+
+function approvalCheckedSignature(candidate: ReviewedApproval): string {
+  return JSON.stringify([candidate.baseSig, candidate.approvalSig]);
+}
+
+function matchesReviewedTarget(
+  target: Pick<StrikeTarget, "baseSig" | "approvalSig">,
+  current: ReviewedApproval | null,
+): current is ReviewedApproval {
   return (
-    approvalPayloadSignature(candidate) ??
-    JSON.stringify([
-      "unhydrated",
-      candidate.threadId,
-      candidate.requestId,
-      candidate.checkout ?? null,
-    ])
+    current !== null &&
+    !current.resolved &&
+    target.baseSig === current.baseSig &&
+    target.approvalSig === current.approvalSig
   );
 }
 
@@ -376,7 +419,7 @@ function focusTargetMatchesKey(
   return key === JSON.stringify([target.sourceAction.threadId, target.sourceAction.kind, wanted]);
 }
 
-function detachedActionNotice(reason: "removed" | "changed"): string {
+function detachedActionNotice(reason: DetachedSelection["reason"]): string {
   return reason === "changed"
     ? "The selected request changed. Review and select it before deciding."
     : "The previous request is no longer pending. Select a request before deciding.";
@@ -462,8 +505,8 @@ interface StrikeTarget {
   readonly threadId: string;
   readonly requestId: string;
   readonly command: string | null;
-  readonly baseSig?: string | undefined;
-  readonly approvalSig?: string | null | undefined;
+  readonly baseSig: string;
+  readonly approvalSig: string | null;
 }
 
 interface RawTrail {
@@ -483,14 +526,16 @@ interface SelectionAnchor {
   readonly tone: Tone;
 }
 
-interface DetachedSelection {
-  readonly reason: "removed" | "changed";
-  readonly departedIndex: number;
-  readonly label: string;
-  readonly trail: RawTrail;
-  readonly pill: string;
-  readonly tone: Tone;
-}
+type DetachedSelection =
+  | { readonly reason: "missing"; readonly departedIndex: 0 }
+  | {
+      readonly reason: "removed" | "changed";
+      readonly departedIndex: number;
+      readonly label: string;
+      readonly trail: RawTrail;
+      readonly pill: string;
+      readonly tone: Tone;
+    };
 
 /** A batch confirmation is bound to the exact approval set, filter and deck it was armed on. */
 interface ArmedStrike {
@@ -563,23 +608,10 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const [recoveryBusy, setRecoveryBusy] = useState(false);
 
   // Strike safety reads only details the hydrated projection holds; anything else stays manual.
-  const approvalItems = indexApprovalItems(projection);
-  const candidates = useMemo<ReadonlyArray<ApprovalStrikeCandidate>>(
+  const candidates = useMemo(
     () =>
-      rows.flatMap((row) =>
-        row.action?.kind === "approval"
-          ? [
-              {
-                key: row.key,
-                threadId: row.thread.id,
-                requestId: row.action.id,
-                item: approvalItems.get(approvalKey(row.thread.id, row.action.id)) ?? null,
-                checkout: row.thread.worktreePath,
-              },
-            ]
-          : [],
-      ),
-    [approvalItems, rows],
+      rows.map((row) => reviewApproval(row, projection)).filter((candidate) => candidate !== null),
+    [rows, projection],
   );
   const verdictByKey = useMemo(
     () =>
@@ -592,9 +624,18 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     () => new Map(candidates.map((candidate) => [candidate.key, candidate])),
     [candidates],
   );
-  const batches = useMemo(() => groupCommandApprovalBatches(candidates, t), [candidates, t]);
+  const batches = useMemo(
+    () =>
+      groupCommandApprovalBatches(
+        candidates.filter((candidate) => !candidate.resolved),
+        t,
+      ),
+    [candidates, t],
+  );
   const checked = candidates.filter(
-    (candidate) => checkedByKey.get(candidate.key) === approvalCheckedSignature(candidate),
+    (candidate) =>
+      !candidate.resolved &&
+      checkedByKey.get(candidate.key) === approvalCheckedSignature(candidate),
   );
   if (checkedByKey.size > checked.length) {
     setCheckedByKey(
@@ -637,7 +678,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       baseSig: itemBaseSignature(item),
       approvalSig:
         item.type === "inbox" && item.row.action?.kind === "approval"
-          ? approvalPayloadSignature(candidateByKey.get(item.key))
+          ? (candidateByKey.get(item.key)?.approvalSig ?? null)
           : null,
       label: item.type === "inbox" ? item.row.label : item.seat.title,
       trail: rawTrailOf(item),
@@ -657,6 +698,10 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     const row = findFocusedRow(rows, focusTarget);
     if (row === null && !focusTargetMatchesKey(focusTarget, anchor?.key ?? null)) {
       setNotice({ copy: "The request you opened was already resolved." });
+      setDetached({ reason: "missing", departedIndex: 0 });
+      setAnchor(null);
+      setArmed(null);
+      focusJumped = true;
     } else if (
       row !== null &&
       row !== undefined &&
@@ -705,7 +750,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
         const currentBaseSig = itemBaseSignature(currentItem);
         const currentApprovalSig =
           currentItem.type === "inbox" && currentItem.row.action?.kind === "approval"
-            ? approvalPayloadSignature(candidateByKey.get(currentItem.key))
+            ? (candidateByKey.get(currentItem.key)?.approvalSig ?? null)
             : null;
         const replacedInPlace =
           currentBaseSig !== anchor.baseSig ||
@@ -761,7 +806,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
 
   const toggleChecked = (key: string) => {
     const candidate = candidateByKey.get(key);
-    if (candidate === undefined) return;
+    if (!candidate || candidate.resolved) return;
     const sig = approvalCheckedSignature(candidate);
     setArmed(null);
     setCheckedByKey((current) => {
@@ -782,33 +827,11 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     const nonPending = targets.filter((target) => !pendingStrikeKeys.has(target.key));
     if (nonPending.length === 0) return;
     const liveRowsByKey = new Map(deriveAttentionInbox(state.shell).map((row) => [row.key, row]));
-    const liveApprovalItems = indexApprovalItems(state.activeThread.projection);
     const live = nonPending.filter((target) => {
       if (isSyntheticRequestId(target.requestId)) return false;
-      const liveRow = liveRowsByKey.get(target.key);
-      if (liveRow?.action?.kind !== "approval" || liveRow.action.id !== target.requestId) {
-        return false;
-      }
-      if (
-        target.baseSig !== undefined &&
-        itemBaseSignature({ type: "inbox", key: liveRow.key, row: liveRow }) !== target.baseSig
-      ) {
-        return false;
-      }
-      const liveCandidate: ApprovalStrikeCandidate = {
-        key: liveRow.key,
-        threadId: liveRow.thread.id,
-        requestId: liveRow.action.id,
-        item: liveApprovalItems.get(approvalKey(liveRow.thread.id, liveRow.action.id)) ?? null,
-        checkout: liveRow.thread.worktreePath,
-      };
-      if (
-        target.approvalSig !== undefined &&
-        target.approvalSig !== null &&
-        approvalPayloadSignature(liveCandidate) !== target.approvalSig
-      ) {
-        return false;
-      }
+      const row = liveRowsByKey.get(target.key);
+      const liveCandidate = row ? reviewApproval(row, state.activeThread.projection) : null;
+      if (!matchesReviewedTarget(target, liveCandidate)) return false;
       if (decision === "accept") {
         const verdict = classifyApprovalStrike(liveCandidate);
         if (
@@ -864,14 +887,30 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const strikeTargetOf = (key: string): StrikeTarget | null => {
     const verdict = verdictByKey.get(key);
     const candidate = candidateByKey.get(key);
-    if (!verdict?.safe || candidate === undefined) return null;
+    if (!verdict?.safe || !candidate || candidate.resolved) return null;
     return {
       key,
       threadId: candidate.threadId,
       requestId: verdict.requestId,
       command: verdict.command,
-      approvalSig: approvalPayloadSignature(candidate),
+      approvalSig: candidate.approvalSig,
+      baseSig: candidate.baseSig,
     };
+  };
+
+  // A projection or shell frame can precede the next React commit, including mid-click.
+  const isApprovalCurrent = (cardKey: string) => {
+    const state = useCockpitStore.getState();
+    if (state.activeLens !== "triage" || state.activeThreadId !== activeThreadId) return false;
+    const row = deriveAttentionInbox(state.shell).find(
+      (candidate) => trayCardKeyOfRow(candidate) === cardKey,
+    );
+    if (!row) return false;
+    const reviewed = candidateByKey.get(row.key);
+    return (
+      reviewed !== undefined &&
+      matchesReviewedTarget(reviewed, reviewApproval(row, state.activeThread.projection))
+    );
   };
 
   const selectedCardKey = selectedRow === null ? null : trayCardKeyOfRow(selectedRow);
@@ -891,7 +930,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     }
     const target = strikeTargetOf(selectedRow.key);
     if (target !== null) {
-      void respond([{ ...target, baseSig: itemBaseSignature(selectedItem) }], "accept");
+      void respond([target], "accept");
     }
   };
 
@@ -914,7 +953,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
           requestId,
           command: null,
           baseSig: itemBaseSignature(selectedItem),
-          approvalSig: approvalPayloadSignature(candidateByKey.get(selectedRow.key)),
+          approvalSig: candidateByKey.get(selectedRow.key)?.approvalSig ?? null,
         },
       ],
       "decline",
@@ -1214,13 +1253,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   });
   const heldCount = checked.length - checkedTargets.length;
   const batchTargets = (batch: CommandApprovalBatch): ReadonlyArray<StrikeTarget> =>
-    batch.strikes.map((strike) => ({
-      key: strike.key,
-      threadId: strike.threadId,
-      requestId: strike.requestId,
-      command: strike.command,
-      approvalSig: approvalPayloadSignature(candidateByKey.get(strike.key)),
-    }));
+    batch.strikes.map((strike) => strikeTargetOf(strike.key)).filter((target) => target !== null);
   const armedTargets =
     armed === null
       ? null
@@ -1430,7 +1463,8 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                             threadId: candidate.threadId,
                             requestId: candidate.requestId,
                             command: null,
-                            approvalSig: approvalPayloadSignature(candidate),
+                            approvalSig: candidate.approvalSig,
+                            baseSig: candidate.baseSig,
                           })),
                           "decline",
                         )
@@ -1650,6 +1684,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                       <NeedsYouTray
                         threadId={selectedRow.destination}
                         activeRequestKey={selectedCardKey}
+                        isApprovalCurrent={isApprovalCurrent}
                         onActiveRequestChange={selectTrayCard}
                       />
                     </Suspense>
@@ -1671,7 +1706,11 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
           ) : effectiveDetached !== null ? (
             <SelectionRequiredStage
               detached={effectiveDetached}
-              departedTrail={resolveTrail(effectiveDetached.trail)}
+              departedTrail={
+                effectiveDetached.reason === "missing"
+                  ? null
+                  : resolveTrail(effectiveDetached.trail)
+              }
               nextItem={
                 candidateItem === null
                   ? null
@@ -1707,7 +1746,7 @@ function SelectionRequiredStage({
   onSelectNext,
 }: {
   readonly detached: DetachedSelection;
-  readonly departedTrail: readonly [string, string | null | undefined, string];
+  readonly departedTrail: readonly [string, string | null | undefined, string] | null;
   readonly nextItem: {
     readonly label: string;
     readonly trail: readonly [string, string | null | undefined, string];
@@ -1742,18 +1781,20 @@ function SelectionRequiredStage({
       </p>
 
       <div className="syn-triage-detached-grid">
-        <div
-          className="syn-triage-detached-card"
-          data-triage-departed="true"
-          data-tone={detached.tone}
-        >
-          <span className="syn-triage-heading">{t("Previous request")}</span>
-          <span className="flex flex-wrap items-center gap-1.5">
-            <span className="syn-triage-pill">{t(detached.pill)}</span>
-          </span>
-          <span className="syn-triage-card-label">{detached.label}</span>
-          <OwnerTrail segments={departedTrail} />
-        </div>
+        {detached.reason !== "missing" && departedTrail && (
+          <div
+            className="syn-triage-detached-card"
+            data-triage-departed="true"
+            data-tone={detached.tone}
+          >
+            <span className="syn-triage-heading">{t("Previous request")}</span>
+            <span className="flex flex-wrap items-center gap-1.5">
+              <span className="syn-triage-pill">{t(detached.pill)}</span>
+            </span>
+            <span className="syn-triage-card-label">{detached.label}</span>
+            <OwnerTrail segments={departedTrail} />
+          </div>
+        )}
 
         {nextItem !== null ? (
           <div

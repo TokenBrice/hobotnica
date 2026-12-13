@@ -87,6 +87,7 @@ export interface NeedsYouTrayProps {
    * exactly that card, so a host's keyboard strikes act on what the operator sees.
    */
   readonly activeRequestKey?: string | null | undefined;
+  readonly isApprovalCurrent?: ((cardKey: string) => boolean) | undefined;
   /** Called with the next card's key when the operator steps the tray to another card. */
   readonly onActiveRequestChange?: ((key: string) => void) | undefined;
 }
@@ -453,6 +454,7 @@ function PausedTaskCard({
 }
 
 function ApprovalCard({
+  isCurrent,
   threadId,
   request,
   item,
@@ -463,6 +465,7 @@ function ApprovalCard({
   itemLoadError,
   onRetryLoad,
 }: {
+  readonly isCurrent?: (() => boolean) | undefined;
   readonly threadId: string;
   readonly request: WireOrchestrationV2RuntimeRequest;
   readonly item: WireOrchestrationV2ApprovalRequestTurnItem | null;
@@ -482,6 +485,12 @@ function ApprovalCard({
 
   const respond = async (decision: WireProviderApprovalDecision) => {
     if (busy) return;
+    if (isCurrent && !isCurrent()) {
+      setErrorText(
+        t("That request is no longer pending or changed. Review the queue before deciding."),
+      );
+      return;
+    }
     setBusy(true);
     setErrorText(null);
     try {
@@ -1609,6 +1618,7 @@ interface MissingItemTarget {
 export function NeedsYouTray({
   threadId,
   activeRequestKey,
+  isApprovalCurrent,
   onActiveRequestChange,
 }: NeedsYouTrayProps) {
   const t = useT("approvals");
@@ -2035,6 +2045,7 @@ export function NeedsYouTray({
     activeRequestKey == null
       ? undefined
       : trayCards.find((card) => card.refKey === activeRequestKey);
+  const missingSelection = activeRequestKey != null && controlledCard === undefined;
   const preferredCardId =
     controlledCard?.cardId ??
     (effectiveFocusNonce > consumedFocusNeedsYouNonce && focusMatchedCard
@@ -2045,7 +2056,7 @@ export function NeedsYouTray({
     ? trayCards.findIndex((card) => card.cardId === preferredCardId)
     : -1;
   const activeIndex = resolvedIndex >= 0 ? resolvedIndex : 0;
-  const activeCardId = trayCards[activeIndex]?.cardId ?? null;
+  const activeCardId = missingSelection ? null : (trayCards[activeIndex]?.cardId ?? null);
   const showAll =
     stepperState.showAll &&
     (activeRequestKey === undefined || stepperState.showAllKey === activeRequestKey);
@@ -2070,12 +2081,14 @@ export function NeedsYouTray({
       ? showAllPageState.page
       : Math.floor(activeIndex / NEEDS_YOU_SHOW_ALL_PAGE),
   );
-  const renderedCards = showAll
-    ? trayCards.slice(
-        showAllPage * NEEDS_YOU_SHOW_ALL_PAGE,
-        (showAllPage + 1) * NEEDS_YOU_SHOW_ALL_PAGE,
-      )
-    : trayCards.filter((card) => totalActions <= 1 || card.cardId === activeCardId);
+  const renderedCards = missingSelection
+    ? []
+    : showAll
+      ? trayCards.slice(
+          showAllPage * NEEDS_YOU_SHOW_ALL_PAGE,
+          (showAllPage + 1) * NEEDS_YOU_SHOW_ALL_PAGE,
+        )
+      : trayCards.filter((card) => totalActions <= 1 || card.cardId === activeCardId);
   const renderedCardKey = renderedCards.map(({ cardId }) => cardId).join("\n");
   const visibleMissingTargets = useMemo(() => {
     const rendered = new Set(renderedCardKey.split("\n"));
@@ -2122,6 +2135,14 @@ export function NeedsYouTray({
     }
   };
 
+  if (missingSelection)
+    return (
+      <p role="status" className="text-xs text-[var(--ink-secondary)]" data-request-unavailable="">
+        {t(
+          "The selected request is no longer available in this conversation. Check the queue for updates.",
+        )}
+      </p>
+    );
   if (totalActions === 0) return null;
 
   const collapsedSummary = formatCollapsedSummary(trayCards, t);
@@ -2173,6 +2194,7 @@ export function NeedsYouTray({
         const loadInfo = resolveLoadInfo(key, action.item !== null);
         return (
           <ApprovalCard
+            isCurrent={isApprovalCurrent && (() => isApprovalCurrent(card.refKey))}
             threadId={threadId}
             request={action.runtimeRequest}
             item={action.item}
@@ -2279,6 +2301,7 @@ export function NeedsYouTray({
     const loadInfo = resolveLoadInfo(key, approvalItem !== null);
     return (
       <ApprovalCard
+        isCurrent={isApprovalCurrent && (() => isApprovalCurrent(card.refKey))}
         threadId={child.threadId}
         request={cardRequest}
         item={approvalItem}
