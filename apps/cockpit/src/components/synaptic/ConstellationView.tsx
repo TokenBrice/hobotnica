@@ -1,0 +1,915 @@
+import type {
+  WireOrchestrationProjectShell,
+  WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
+  WireTeamRoster,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { matchRosters, resolveRosters } from "@hobotnica/shared/rosterMatch";
+import {
+  BellRing,
+  FolderGit2,
+  GitBranch,
+  GitPullRequest,
+  Plus,
+  Radar,
+  Rocket,
+  TriangleAlert,
+  Users,
+} from "lucide-react";
+import { memo, useMemo, useState, type CSSProperties, type FormEvent } from "react";
+
+import "../../styles/synaptic.css";
+import "../../styles/synaptic-constellation.css";
+import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attentionInbox.ts";
+import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
+import { useCockpitStore } from "../../state/cockpitStore.ts";
+import {
+  selectConstellationClusters,
+  selectConstellationFleetPulse,
+  selectConstellationProjects,
+  type ConstellationAgentNode,
+  type ConstellationCluster,
+  type ConstellationCollision,
+  type ConstellationFleetPulse,
+  type ConstellationProviderPool,
+  type ConstellationThreadNode,
+} from "../../state/constellationSelectors.ts";
+import { pickDefaultModelSelection } from "../../state/modelSelection.ts";
+import {
+  resolveEffectiveDefaultRuntimeMode,
+  resolveProviderIdentityMeta,
+} from "../../state/providerOptions.ts";
+import { describeAgentStatus } from "../../state/subagentFormat.ts";
+import { ElapsedTimer } from "../ElapsedTimer.tsx";
+import { ProjectFavicon } from "../ProjectFavicon.tsx";
+
+export interface ConstellationViewProps {
+  readonly onStartDraft: (projectId?: string | null) => void;
+}
+
+type SettledScope = "active" | "all" | "settled";
+
+const SCOPE_OPTIONS: ReadonlyArray<{ readonly id: SettledScope; readonly label: string }> = [
+  { id: "active", label: "Active" },
+  { id: "all", label: "All" },
+  { id: "settled", label: "Settled" },
+];
+
+const MAX_SATELLITES = 6;
+const MAX_MISSION_CHIPS = 4;
+const MAX_COLLISION_BANNERS = 3;
+const MAX_ATTENTION_ROWS = 3;
+const SAT_HEIGHT = 64;
+const SAT_GAP = 10;
+const TENTACLE_WIDTH = 84;
+const RING_RADIUS = 14;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
+
+const ATTENTION_KIND_LABELS: Readonly<Record<string, string>> = {
+  approval: "Approval",
+  question: "Question",
+  secret: "Secret",
+  paused_task: "Paused",
+};
+
+function pathTail(path: string | null | undefined): string | null {
+  const parts = path?.split(/[\\/]+/u).filter((part) => part.length > 0);
+  return parts?.at(-1) ?? null;
+}
+
+function inspectAgent(node: ConstellationAgentNode): void {
+  const store = useCockpitStore.getState();
+  const { agent } = node;
+  store.selectThread(node.owningThreadId);
+  store.setFleetRailOpen(node.owningThreadId, true);
+  store.inspectSubagent({
+    key: agent.key,
+    owningThreadId: agent.owningThreadId,
+    subagentId: agent.subagentId,
+    childThreadId: agent.childThreadId,
+    origin: agent.origin,
+  });
+}
+
+function openCollision(cluster: ConstellationCluster, collision: ConstellationCollision): void {
+  const store = useCockpitStore.getState();
+  store.selectThread(collision.threadId);
+  store.setFleetRailOpen(collision.threadId, true);
+  const seat = cluster.agents.find((node) => node.agent.key === collision.seatKeys[0]);
+  if (seat !== undefined) {
+    const { agent } = seat;
+    store.inspectSubagent({
+      key: agent.key,
+      owningThreadId: agent.owningThreadId,
+      subagentId: agent.subagentId,
+      childThreadId: agent.childThreadId,
+      origin: agent.origin,
+    });
+  }
+  store.setActiveLens("synapse");
+}
+
+function openThread(threadId: string): void {
+  useCockpitStore.getState().selectThread(threadId);
+}
+
+function orderSatellites(
+  agents: ReadonlyArray<ConstellationAgentNode>,
+): ReadonlyArray<ConstellationAgentNode> {
+  return agents.toSorted(
+    (left, right) =>
+      Number(right.colliding) - Number(left.colliding) ||
+      Number(right.agent.operatorPendingActionCount > 0) -
+        Number(left.agent.operatorPendingActionCount > 0) ||
+      left.agent.startedAtMs - right.agent.startedAtMs,
+  );
+}
+
+function satelliteAnchorY(index: number): number {
+  return index * (SAT_HEIGHT + SAT_GAP) + SAT_HEIGHT / 2;
+}
+
+interface TentacleFieldProps {
+  readonly satellites: ReadonlyArray<ConstellationAgentNode>;
+  readonly collisions: ReadonlyArray<ConstellationCollision>;
+  /** Fixed-height slots in the satellite column, including an overflow slot without a tentacle. */
+  readonly slotCount: number;
+}
+
+function TentacleField({ satellites, collisions, slotCount }: TentacleFieldProps) {
+  const height = slotCount * (SAT_HEIGHT + SAT_GAP) - SAT_GAP;
+  const coreY = height / 2;
+  const w = TENTACLE_WIDTH;
+  const indexByKey = new Map(satellites.map((node, index) => [node.agent.key, index]));
+  const arcs = collisions.flatMap((collision) => {
+    const indices = collision.seatKeys
+      .map((key) => indexByKey.get(key))
+      .filter((index): index is number => index !== undefined)
+      .toSorted((left, right) => left - right);
+    return indices.slice(1).map((index, position) => ({
+      key: `${collision.threadId}:${collision.path}:${index}`,
+      from: satelliteAnchorY(indices[position]!),
+      to: satelliteAnchorY(index),
+    }));
+  });
+  return (
+    <svg
+      className="syn-const-tentacles"
+      data-slot="constellation-tentacles"
+      width={w}
+      height={height}
+      viewBox={`0 0 ${w} ${height}`}
+      aria-hidden="true"
+    >
+      {satellites.map((node, index) => {
+        const y = satelliteAnchorY(index);
+        const color = resolveProviderIdentityMeta(
+          node.agent.providerDriver,
+          node.agent.providerInstanceId,
+        ).colorVar;
+        const d = `M 0 ${coreY} C ${w * 0.55} ${coreY}, ${w * 0.45} ${y}, ${w} ${y}`;
+        return (
+          <g key={node.agent.key}>
+            <path className="syn-const-tentacle-glow" d={d} style={{ stroke: color }} />
+            <path
+              className="syn-const-tentacle"
+              data-tentacle-seat={node.agent.key}
+              data-provider-color={color}
+              d={d}
+              style={{ stroke: color }}
+            />
+          </g>
+        );
+      })}
+      {arcs.map((arc) => (
+        <path
+          key={arc.key}
+          className="syn-const-collision-arc"
+          data-slot="collision-arc"
+          d={`M ${w} ${arc.from} C ${w - 30} ${arc.from}, ${w - 30} ${arc.to}, ${w} ${arc.to}`}
+        />
+      ))}
+      <circle className="syn-const-anchor" cx={1.5} cy={coreY} r={2.5} />
+    </svg>
+  );
+}
+
+interface SatelliteCardProps {
+  readonly node: ConstellationAgentNode;
+}
+
+const SatelliteCard = memo(function SatelliteCard({ node }: SatelliteCardProps) {
+  const childShell = useCockpitStore((state) =>
+    node.agent.childThreadId === null
+      ? null
+      : (state.shell.threadsById[node.agent.childThreadId] ?? null),
+  );
+  const { agent } = node;
+  const identity = resolveProviderIdentityMeta(agent.providerDriver, agent.providerInstanceId);
+  const status = describeAgentStatus(agent, childShell);
+  const tone =
+    status.tone === "working"
+      ? "running"
+      : status.tone === "needs_you" || status.tone === "input"
+        ? "needs_you"
+        : status.tone;
+  const label = agent.role ? `${agent.role} · ${agent.title}` : agent.title;
+  const worktree = pathTail(node.cwd);
+  return (
+    <button
+      type="button"
+      className="syn-const-sat"
+      data-seat-key={agent.key}
+      data-colliding={node.colliding ? "true" : "false"}
+      style={{ "--syn-seat-color": identity.colorVar } as CSSProperties}
+      onClick={() => inspectAgent(node)}
+      title={`${label} · ${identity.label}`}
+      aria-label={`Inspect ${label}`}
+    >
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className="syn-const-dot" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--ink-primary)]">
+          {label}
+        </span>
+        <span className="syn-const-pill" data-tone={tone}>
+          {status.label}
+        </span>
+      </span>
+      <span className="flex min-w-0 items-center gap-1.5 text-[var(--ink-muted)]">
+        {worktree !== null ? (
+          <span className="syn-const-pill min-w-0" title={node.cwd ?? undefined}>
+            <GitBranch className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{worktree}</span>
+          </span>
+        ) : null}
+        <span className="font-mono text-[10px] tabular-nums">
+          {formatCompactTokens(node.totalTokens ?? 0)} tok
+        </span>
+        <ElapsedTimer
+          startedAtMs={agent.startedAtMs}
+          completedAtMs={agent.completedAtMs}
+          format="compact"
+          className="ml-auto font-mono text-[10px]"
+        />
+      </span>
+    </button>
+  );
+});
+
+function threadToneLabel(node: ConstellationThreadNode): string {
+  if (node.status.label !== null) return node.status.label;
+  return node.settled ? "Settled" : "Idle";
+}
+
+interface ClusterProps {
+  readonly cluster: ConstellationCluster;
+}
+
+const ConstellationClusterView = memo(function ConstellationClusterView({ cluster }: ClusterProps) {
+  const satellites = useMemo(() => orderSatellites(cluster.agents), [cluster.agents]);
+  const visible = satellites.slice(0, MAX_SATELLITES);
+  const hidden = satellites.slice(MAX_SATELLITES);
+  const { featured } = cluster;
+  const otherThreads = cluster.threads.filter((node) => node.thread.id !== featured.thread.id);
+  const worktreeLabel =
+    cluster.worktreeBranch ?? pathTail(cluster.worktreePath) ?? featured.thread.branch;
+  const pr = cluster.pullRequest;
+  const prTone = pr === null ? undefined : pr.state === "merged" ? "pr-merged" : `pr-${pr.state}`;
+
+  return (
+    <section
+      className="syn-const-cluster"
+      data-slot="constellation-cluster"
+      data-project-id={cluster.projectId}
+      data-collision={cluster.collisions.length > 0 ? "true" : "false"}
+      aria-label={`${cluster.title} mission cluster`}
+    >
+      <div className="syn-const-row">
+        <button
+          type="button"
+          className="syn-const-core syn-surface-rim"
+          data-slot="constellation-core"
+          data-tone={featured.tone}
+          onClick={() => openThread(featured.thread.id)}
+          aria-label={`Open ${featured.thread.title}`}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <ProjectFavicon project={cluster.project} title={cluster.title} size="md" />
+            <span className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-[var(--ink-secondary)] uppercase">
+              {cluster.title}
+            </span>
+            <span className="syn-const-pill" title="Live missions in this project">
+              {cluster.threads.length} {cluster.threads.length === 1 ? "mission" : "missions"}
+            </span>
+          </span>
+          <span className="line-clamp-2 text-sm leading-snug font-medium text-[var(--ink-primary)]">
+            {featured.thread.title}
+          </span>
+          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="syn-const-pill" data-tone={featured.tone}>
+              {threadToneLabel(featured)}
+            </span>
+            {worktreeLabel ? (
+              <span
+                className="syn-const-pill min-w-0"
+                title={cluster.worktreePath ?? worktreeLabel}
+              >
+                <FolderGit2 className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{worktreeLabel}</span>
+              </span>
+            ) : null}
+            {pr !== null ? (
+              <span
+                className="syn-const-pill"
+                data-tone={prTone}
+                data-slot="constellation-pr"
+                title={`${pr.repository}#${pr.number}`}
+              >
+                <GitPullRequest className="h-2.5 w-2.5" aria-hidden="true" />#{pr.number}
+                {pr.isDraft ? " draft" : ` ${pr.state}`}
+              </span>
+            ) : null}
+            {cluster.needsYouCount > 0 ? (
+              <span className="syn-const-pill" data-tone="needs_you">
+                {cluster.needsYouCount} needs you
+              </span>
+            ) : null}
+          </span>
+        </button>
+
+        {visible.length > 0 ? (
+          <>
+            <TentacleField
+              satellites={visible}
+              collisions={cluster.collisions}
+              slotCount={visible.length + (hidden.length > 0 ? 1 : 0)}
+            />
+            <div className="syn-const-sats" role="list" aria-label="Active child agents">
+              {visible.map((node) => (
+                <div key={node.agent.key} role="listitem" className="min-w-0">
+                  <SatelliteCard node={node} />
+                </div>
+              ))}
+              {hidden.length > 0 ? (
+                <div role="listitem" className="min-w-0">
+                  <button
+                    type="button"
+                    className="syn-const-sat syn-const-more"
+                    onClick={() => inspectAgent(hidden[0]!)}
+                  >
+                    <Users className="h-3 w-3" aria-hidden="true" />+{hidden.length} more seats
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </>
+        ) : (
+          <p className="syn-const-no-seats">No active child agents</p>
+        )}
+      </div>
+      {otherThreads.length > 0 ? (
+        <div className="syn-const-missions">
+          {otherThreads.slice(0, MAX_MISSION_CHIPS).map((node) => (
+            <button
+              key={node.thread.id}
+              type="button"
+              className="syn-const-chip"
+              data-thread-id={node.thread.id}
+              onClick={() => openThread(node.thread.id)}
+              title={`${node.thread.title} · ${threadToneLabel(node)}`}
+            >
+              <span className="syn-const-pill" data-tone={node.tone}>
+                {threadToneLabel(node)}
+              </span>
+              <span className="truncate">{node.thread.title}</span>
+            </button>
+          ))}
+          {otherThreads.length > MAX_MISSION_CHIPS ? (
+            <span className="syn-const-pill">+{otherThreads.length - MAX_MISSION_CHIPS}</span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {cluster.collisions.slice(0, MAX_COLLISION_BANNERS).map((collision) => (
+        <button
+          key={`${collision.threadId}:${collision.path}`}
+          type="button"
+          className="syn-const-collision"
+          data-slot="constellation-collision"
+          onClick={() => openCollision(cluster, collision)}
+          title={`${collision.seatTitles.join(", ")} are editing ${collision.path}`}
+        >
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="syn-const-collision-label">FILE COLLISION · {collision.path}</span>
+          <span className="min-w-0 flex-1 truncate text-right">
+            {collision.seatTitles.join(" ⇄ ")}
+          </span>
+        </button>
+      ))}
+      {cluster.collisions.length > MAX_COLLISION_BANNERS ? (
+        <p className="mt-1 font-mono text-[10px] text-[var(--status-failed)]">
+          +{cluster.collisions.length - MAX_COLLISION_BANNERS} more colliding paths
+        </p>
+      ) : null}
+    </section>
+  );
+});
+
+function AttentionStream({ rows }: { readonly rows: ReadonlyArray<AttentionInboxRow> }) {
+  const projectsById = useCockpitStore((state) => state.shell.projectsById);
+  const threadsById = useCockpitStore((state) => state.shell.threadsById);
+  const top = rows.slice(0, MAX_ATTENTION_ROWS);
+  return (
+    <aside
+      className="syn-const-dock syn-const-attention syn-surface"
+      data-slot="constellation-attention"
+      aria-label="Live attention signal stream"
+    >
+      <header className="mb-2 flex items-center gap-2">
+        <BellRing className="h-3.5 w-3.5 text-[var(--status-needs-you)]" aria-hidden="true" />
+        <span className="text-[11px] font-semibold tracking-wide text-[var(--ink-secondary)] uppercase">
+          Attention stream
+        </span>
+        <span className="syn-const-pill ml-auto" data-tone={rows.length > 0 ? "needs_you" : ""}>
+          {rows.length}
+        </span>
+      </header>
+      {top.length === 0 ? (
+        <p className="py-2 text-xs text-[var(--ink-muted)]">No pending signals. Fleet is clear.</p>
+      ) : (
+        <ul className="flex flex-col gap-1.5">
+          {top.map((row) => {
+            const destination = threadsById[row.destination] ?? row.thread;
+            const project = projectsById[row.thread.projectId];
+            return (
+              <li
+                key={row.key}
+                className="flex items-center gap-2 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] px-2 py-1.5"
+              >
+                <span className="syn-const-pill" data-tone="needs_you">
+                  {row.action === null
+                    ? "More"
+                    : (ATTENTION_KIND_LABELS[row.action.kind] ?? "Action")}
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-xs text-[var(--ink-primary)]">{row.label}</span>
+                  <span className="truncate text-[10px] text-[var(--ink-muted)]">
+                    {project?.title ?? "Project"} · {destination.title}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="syn-const-chip"
+                  onClick={() =>
+                    useCockpitStore.getState().jumpToAttention(row.destination, row.focus)
+                  }
+                  aria-label={`Review ${row.label}`}
+                >
+                  Review
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <button
+        type="button"
+        className="syn-const-chip mt-2 w-full justify-center"
+        onClick={() => useCockpitStore.getState().setActiveLens("triage")}
+      >
+        Open Triage Deck
+      </button>
+    </aside>
+  );
+}
+
+interface OmniLauncherProps {
+  readonly projects: ReadonlyArray<WireOrchestrationProjectShell>;
+  readonly preferredProjectId: string | null;
+  readonly onStartDraft: (projectId?: string | null) => void;
+}
+
+function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLauncherProps) {
+  const providers = useCockpitStore((state) => state.providers);
+  const settings = useCockpitStore((state) => state.settings);
+  const launchingThreadId = useCockpitStore((state) => state.launchingThreadId);
+  const [projectChoice, setProjectChoice] = useState<string | null>(null);
+  const [text, setText] = useState("");
+  const [worktreeOverride, setWorktreeOverride] = useState<boolean | null>(null);
+  const [rosterId, setRosterId] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const project =
+    projects.find((candidate) => candidate.id === projectChoice) ??
+    projects.find((candidate) => candidate.id === preferredProjectId) ??
+    projects[0] ??
+    null;
+  const overrides = project === null ? undefined : settings?.projectSettingsOverrides?.[project.id];
+  const defaultWorktree =
+    (overrides?.defaultThreadEnvMode ??
+      project?.defaultThreadEnvMode ??
+      settings?.defaultThreadEnvMode) === "worktree";
+  const useWorktree = worktreeOverride ?? defaultWorktree;
+  const localRosters = settings?.teamRosters ?? EMPTY_ROSTERS;
+  const rosters = useMemo(
+    () =>
+      resolveRosters(localRosters, project?.repoTeamRosters ?? EMPTY_ROSTERS).filter(
+        (roster) => roster.keywords.length > 0,
+      ),
+    [localRosters, project?.repoTeamRosters],
+  );
+  const roster = rosters.find((candidate) => candidate.id === rosterId) ?? null;
+  const busy = submitting || launchingThreadId !== null;
+
+  const resolveWorkspaceStrategy = async (
+    root: string,
+  ): Promise<WireOrchestrationV2ThreadLaunchWorkspaceStrategy> => {
+    if (!useWorktree) return { type: "root" };
+    const startFromOrigin =
+      overrides?.newWorktreesStartFromOrigin ?? settings?.newWorktreesStartFromOrigin ?? true;
+    let baseRef = "";
+    try {
+      const { refs } = await useCockpitStore
+        .getState()
+        .listVcsRefs(root, { includeMatchingRemoteRefs: true, limit: 60 });
+      baseRef =
+        refs.find((ref) => ref.isDefault && ref.isRemote === startFromOrigin)?.name ??
+        refs.find((ref) => ref.isDefault)?.name ??
+        refs[0]?.name ??
+        "";
+    } catch {
+      baseRef = "";
+    }
+    return { type: "worktree", baseRef: baseRef || "main", startFromOrigin };
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy) return;
+    const trimmed = text.trim();
+    if (project === null) {
+      onStartDraft(null);
+      return;
+    }
+    const modelSelection = pickDefaultModelSelection(
+      providers,
+      settings,
+      overrides?.defaultModelSelection ?? project.defaultModelSelection,
+    );
+    if (trimmed.length === 0 || modelSelection === null) {
+      onStartDraft(project.id);
+      return;
+    }
+    const keyword = roster?.keywords[0];
+    const rosterMatched =
+      roster === null ||
+      matchRosters(trimmed, localRosters, project.repoTeamRosters ?? EMPTY_ROSTERS).some(
+        (matched) => matched.id === roster.id,
+      );
+    const message = rosterMatched || keyword === undefined ? trimmed : `${keyword}: ${trimmed}`;
+    const firstLine = trimmed.split("\n")[0]?.trim() ?? "";
+    setSubmitting(true);
+    setError(null);
+    try {
+      const workspaceStrategy = await resolveWorkspaceStrategy(project.workspaceRoot);
+      await useCockpitStore.getState().launchThread({
+        creationSource: "web",
+        projectId: project.id,
+        title: firstLine.slice(0, 72) || "New mission",
+        generateTitle: true,
+        modelSelection,
+        selectionSource: "default",
+        runtimeMode: resolveEffectiveDefaultRuntimeMode({
+          projectDefaultRuntimeMode: overrides?.defaultRuntimeMode,
+          settingsDefaultRuntimeMode: settings?.defaultRuntimeMode,
+        }),
+        ...(overrides?.defaultInteractionMode === undefined
+          ? {}
+          : { interactionMode: overrides.defaultInteractionMode }),
+        workspaceStrategy,
+        initialMessage: { text: message, attachments: [] },
+      });
+      setText("");
+      setRosterId("");
+    } catch (launchError) {
+      setError(launchError instanceof Error ? launchError.message : String(launchError));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form
+      className="syn-const-dock syn-const-launch syn-surface-brand"
+      data-slot="constellation-launcher"
+      aria-label="Omni-directive quick launcher"
+      onSubmit={(event) => void handleSubmit(event)}
+    >
+      <div className="flex items-center gap-2">
+        <Rocket className="h-4 w-4 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
+        <input
+          type="text"
+          className="syn-const-input flex-1"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          placeholder="Launch mission, steer fleet, or pick a roster..."
+          aria-label="Mission directive"
+          disabled={busy}
+        />
+        <button type="submit" className="syn-const-cta" disabled={busy}>
+          {busy ? "Launching" : "Launch"}
+        </button>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <select
+          className="syn-const-select"
+          aria-label="Mission project"
+          value={project?.id ?? ""}
+          onChange={(event) => setProjectChoice(event.target.value || null)}
+          disabled={projects.length === 0}
+        >
+          {projects.length === 0 ? <option value="">No projects</option> : null}
+          {projects.map((candidate) => (
+            <option key={candidate.id} value={candidate.id}>
+              {candidate.title}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="syn-const-chip"
+          data-active={useWorktree ? "true" : "false"}
+          aria-pressed={useWorktree}
+          onClick={() => setWorktreeOverride(!useWorktree)}
+        >
+          <GitBranch className="h-3 w-3" aria-hidden="true" />
+          {useWorktree ? "New worktree" : "Project root"}
+        </button>
+        <select
+          className="syn-const-select"
+          aria-label="Saved roster"
+          value={roster?.id ?? ""}
+          onChange={(event) => setRosterId(event.target.value)}
+          disabled={rosters.length === 0}
+        >
+          <option value="">{rosters.length === 0 ? "No saved rosters" : "No roster"}</option>
+          {rosters.map((candidate) => (
+            <option key={candidate.id} value={candidate.id}>
+              {candidate.name}
+            </option>
+          ))}
+        </select>
+        {error !== null ? (
+          <span role="alert" className="min-w-0 truncate text-xs text-[var(--status-failed)]">
+            {error}
+          </span>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
+function QuotaRing({ pool }: { readonly pool: ConstellationProviderPool }) {
+  const remaining = pool.remainingPercent;
+  const filled = remaining === null ? RING_CIRCUMFERENCE : (RING_CIRCUMFERENCE * remaining) / 100;
+  const stroke =
+    pool.health === "down"
+      ? "var(--status-failed)"
+      : pool.health === "strained"
+        ? "var(--status-needs-you)"
+        : pool.colorVar;
+  const readout = remaining === null ? "n/a" : `${Math.round(remaining)}%`;
+  return (
+    <button
+      type="button"
+      className="syn-const-ring-btn"
+      data-slot="constellation-provider-ring"
+      data-health={pool.health}
+      onClick={() => useCockpitStore.getState().setActiveLens("grid")}
+      aria-label={`${pool.label} quota ${remaining === null ? "unreported" : `${readout} remaining`} · ${pool.status}`}
+    >
+      <svg width={36} height={36} viewBox="0 0 36 36" aria-hidden="true">
+        <circle className="syn-const-ring-track" cx={18} cy={18} r={RING_RADIUS} />
+        <circle
+          className="syn-const-ring-fill"
+          cx={18}
+          cy={18}
+          r={RING_RADIUS}
+          transform="rotate(-90 18 18)"
+          strokeDasharray={`${filled} ${RING_CIRCUMFERENCE}`}
+          style={{ stroke, opacity: remaining === null ? 0.35 : 1 }}
+        />
+      </svg>
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate text-xs font-medium text-[var(--ink-primary)]">{pool.label}</span>
+        <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+          {readout} · {pool.activeSeatCount} live · {pool.status}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function FleetPulseHud({ pulse }: { readonly pulse: ConstellationFleetPulse }) {
+  const metrics = [
+    { label: "Active seats", value: String(pulse.activeSeatCount) },
+    { label: "Missions", value: String(pulse.activeRootThreadCount) },
+    { label: "Worktrees", value: String(pulse.activeWorktreeCount) },
+    { label: "Tokens", value: formatCompactTokens(pulse.activeTokenTotal) },
+  ];
+  return (
+    <aside
+      className="syn-const-dock syn-const-hud syn-surface"
+      data-slot="constellation-hud"
+      aria-label="Fleet pulse and provider pools"
+    >
+      <header className="mb-2 flex items-center gap-2">
+        <Radar className="h-3.5 w-3.5 text-[var(--syn-cyan)]" aria-hidden="true" />
+        <span className="text-[11px] font-semibold tracking-wide text-[var(--ink-secondary)] uppercase">
+          Fleet pulse
+        </span>
+      </header>
+      <dl className="grid grid-cols-2 gap-1.5">
+        {metrics.map((metric) => (
+          <div key={metric.label} className="syn-const-metric">
+            <dt className="text-[10px] text-[var(--ink-muted)]">{metric.label}</dt>
+            <dd className="font-mono text-base text-[var(--ink-primary)] tabular-nums">
+              {metric.value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <h3 className="mt-3 mb-1 text-[10px] font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
+        Provider pools
+      </h3>
+      {pulse.providerPools.length === 0 ? (
+        <p className="text-xs text-[var(--ink-muted)]">No providers enabled.</p>
+      ) : (
+        <div className="flex flex-col gap-0.5">
+          {pulse.providerPools.map((pool) => (
+            <QuotaRing key={pool.instanceId} pool={pool} />
+          ))}
+        </div>
+      )}
+    </aside>
+  );
+}
+
+interface EmptyConstellationProps {
+  readonly hasProjects: boolean;
+  readonly scope: SettledScope;
+  readonly onNewMission: () => void;
+}
+
+function EmptyConstellation({ hasProjects, scope, onNewMission }: EmptyConstellationProps) {
+  const title = !hasProjects
+    ? "No projects in orbit"
+    : scope === "settled"
+      ? "No settled missions"
+      : "All quiet in the constellation";
+  const detail = !hasProjects
+    ? "Add a project to start launching missions."
+    : "No live missions match this view. Launch one to bring the fleet online.";
+  return (
+    <div className="syn-const-empty syn-surface" data-slot="constellation-empty">
+      <Radar className="h-6 w-6 text-[var(--syn-cyan)]" aria-hidden="true" />
+      <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{title}</h2>
+      <p className="text-xs text-[var(--ink-muted)]">{detail}</p>
+      <div className="flex flex-wrap justify-center gap-2">
+        <button
+          type="button"
+          className="syn-const-chip"
+          onClick={() => useCockpitStore.getState().openAddProjectModal()}
+        >
+          <Plus className="h-3 w-3" aria-hidden="true" />
+          Add Project
+        </button>
+        <button type="button" className="syn-const-cta" onClick={onNewMission}>
+          <Plus className="h-3 w-3" aria-hidden="true" />
+          New Mission
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ConstellationView({ onStartDraft }: ConstellationViewProps) {
+  const shell = useCockpitStore((state) => state.shell);
+  const activeThread = useCockpitStore((state) => state.activeThread);
+  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
+  const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
+  const providers = useCockpitStore((state) => state.providers);
+  const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
+  const setSelectedProjectFilterId = useCockpitStore((state) => state.setSelectedProjectFilterId);
+  const [scope, setScope] = useState<SettledScope>("active");
+
+  const projectId =
+    selectedProjectFilterId !== null && shell.projectsById[selectedProjectFilterId] !== undefined
+      ? selectedProjectFilterId
+      : null;
+  const source = useMemo(
+    () => ({
+      shell,
+      activeThread,
+      subagentTelemetryByKey,
+      threadSubagentsByThreadId,
+      providers,
+    }),
+    [activeThread, providers, shell, subagentTelemetryByKey, threadSubagentsByThreadId],
+  );
+  const clusters = useMemo(
+    () =>
+      selectConstellationClusters(source, {
+        projectId,
+        includeSettled: scope !== "active",
+        settledOnly: scope === "settled",
+      }),
+    [projectId, scope, source],
+  );
+  const pulse = useMemo(
+    () => selectConstellationFleetPulse(source, { projectId }),
+    [projectId, source],
+  );
+  const projects = useMemo(() => selectConstellationProjects({ shell }), [shell]);
+  const attentionRows = useMemo(() => deriveAttentionInbox(shell), [shell]);
+  const launchProjectId = projectId ?? clusters[0]?.projectId ?? null;
+
+  return (
+    <section
+      className="syn-const-root syn-topo-canvas"
+      data-slot="constellation-view"
+      aria-label="Constellation mission control"
+    >
+      <div className="syn-const-filterbar" role="toolbar" aria-label="Constellation filters">
+        <button
+          type="button"
+          className="syn-const-chip"
+          data-active={projectId === null ? "true" : "false"}
+          aria-pressed={projectId === null}
+          onClick={() => setSelectedProjectFilterId(null)}
+        >
+          All projects
+        </button>
+        {projects.map((project) => (
+          <button
+            key={project.id}
+            type="button"
+            className="syn-const-chip"
+            data-active={projectId === project.id ? "true" : "false"}
+            aria-pressed={projectId === project.id}
+            onClick={() => setSelectedProjectFilterId(projectId === project.id ? null : project.id)}
+          >
+            <ProjectFavicon project={project} size="xs" />
+            <span className="truncate">{project.title}</span>
+          </button>
+        ))}
+        <span className="ml-auto" />
+        <div className="syn-const-seg" role="group" aria-label="Mission scope">
+          {SCOPE_OPTIONS.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              className="syn-const-chip"
+              data-active={scope === option.id ? "true" : "false"}
+              aria-pressed={scope === option.id}
+              onClick={() => setScope(option.id)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <button type="button" className="syn-const-cta" onClick={() => onStartDraft(projectId)}>
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          New Mission
+        </button>
+      </div>
+
+      <div className="syn-const-field">
+        {clusters.length === 0 ? (
+          <EmptyConstellation
+            hasProjects={projects.length > 0}
+            scope={scope}
+            onNewMission={() => onStartDraft(projectId)}
+          />
+        ) : (
+          <div className="syn-const-clusters">
+            {clusters.map((cluster) => (
+              <ConstellationClusterView key={cluster.projectId} cluster={cluster} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="syn-const-dock-layer">
+        <AttentionStream rows={attentionRows} />
+        <OmniLauncher
+          projects={projects}
+          preferredProjectId={launchProjectId}
+          onStartDraft={onStartDraft}
+        />
+        <FleetPulseHud pulse={pulse} />
+      </div>
+    </section>
+  );
+}

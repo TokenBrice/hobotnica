@@ -1,0 +1,317 @@
+import type {
+  WireOrchestrationV2ThreadShell,
+  WireProviderStatus,
+  WireSubagentTelemetryEntry,
+  WireThreadPullRequestLink,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  T0,
+  T0_MS,
+  makeClaudeProvider,
+  makeNavThread,
+  makeProject,
+  makeProvider,
+  makeTelemetryEntry,
+  makeThreadShell,
+} from "../testUtils/cockpitFixtures.ts";
+import {
+  selectConstellationClusters,
+  selectConstellationFleetPulse,
+  selectConstellationProviderPools,
+  type ConstellationSourceState,
+} from "./constellationSelectors.ts";
+import { createInitialShellState } from "./shellReducer.ts";
+import { createInitialActiveThreadState } from "./threadSync.ts";
+
+const LATER = "2026-11-28T08:00:00.000Z";
+
+function editing(path: string) {
+  return [{ path, op: "edit" as const, at: T0_MS, source: "push" as const }];
+}
+
+function makePullRequest(number: number, state: "open" | "merged"): WireThreadPullRequestLink {
+  return {
+    number,
+    host: "github.com",
+    repository: "acme/alpha",
+    url: `https://github.com/acme/alpha/pull/${number}`,
+    snapshot: {
+      updatedAt: T0,
+      isDraft: false,
+      title: "Alpha PR",
+      state,
+      headBranch: "feat/alpha",
+      baseBranch: "main",
+      syncedAt: T0,
+    },
+    stack: null,
+    source: "created",
+    linkedAt: T0,
+  };
+}
+
+function buildSource(
+  threads: ReadonlyArray<WireOrchestrationV2ThreadShell>,
+  telemetry: ReadonlyArray<WireSubagentTelemetryEntry>,
+  providers: ReadonlyArray<WireProviderStatus> = [],
+): ConstellationSourceState {
+  return {
+    shell: {
+      ...createInitialShellState(),
+      projectsById: {
+        "proj-a": makeProject({ id: "proj-a", title: "Alpha", workspaceRoot: "/repo/alpha" }),
+        "proj-b": makeProject({ id: "proj-b", title: "Beta", workspaceRoot: "/repo/beta" }),
+      },
+      threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+    },
+    activeThread: createInitialActiveThreadState(),
+    subagentTelemetryByKey: Object.fromEntries(telemetry.map((entry) => [entry.key, entry])),
+    threadSubagentsByThreadId: {},
+    providers,
+  };
+}
+
+const alphaRunning = makeNavThread("alpha-run", "proj-a", {
+  title: "Ship the alpha mission",
+  status: "running",
+  activityRunStatus: "running",
+  activeRunId: "run-a",
+  providerInstanceId: "claudeAgent",
+  branch: "feat/alpha",
+  worktreePath: "/wt/alpha-run",
+  pullRequests: [makePullRequest(41, "merged"), makePullRequest(42, "open")],
+});
+const alphaIdle = makeNavThread("alpha-idle", "proj-a", {
+  title: "Alpha follow-up",
+  updatedAt: LATER,
+});
+const betaNeedsYou = makeNavThread("beta-ask", "proj-b", {
+  title: "Beta needs approval",
+  pendingOperatorActionCount: 1,
+  pendingOperatorActions: [
+    { kind: "approval", id: "req-1", summary: "Approve deploy", createdAt: T0 },
+  ],
+});
+const betaSettled = makeNavThread("beta-done", "proj-b", {
+  title: "Beta shipped",
+  settledAt: LATER,
+  worktreePath: "/wt/beta-done",
+});
+const childShell = makeThreadShell("seat-child", {
+  projectId: "proj-a",
+  status: "running",
+  lineage: {
+    parentThreadId: "alpha-run",
+    relationshipToParent: "subagent",
+    rootThreadId: "alpha-run",
+  },
+});
+
+const seatClaude = makeTelemetryEntry({
+  key: "seat-claude",
+  subagentId: "seat-claude",
+  owningThreadId: "alpha-run",
+  title: "Implementer",
+  providerDriver: "claudeAgent",
+  providerInstanceId: "claudeAgent",
+  cwd: "/wt/alpha-run",
+  workingSet: editing("src/app.ts"),
+  tokenUsage: { totalTokens: 1_200 },
+});
+const seatCodex = makeTelemetryEntry({
+  key: "seat-codex",
+  subagentId: "seat-codex",
+  owningThreadId: "alpha-run",
+  title: "Refactorer",
+  cwd: "/wt/seat-codex",
+  workingSet: [...editing("./src/app.ts"), ...editing("src/other.ts")],
+  tokenUsage: { inputTokens: 500, outputTokens: 300 },
+});
+const seatDone = makeTelemetryEntry({
+  key: "seat-done",
+  subagentId: "seat-done",
+  owningThreadId: "alpha-run",
+  title: "Finished reviewer",
+  phase: "completed",
+  completedAtMs: T0_MS + 60_000,
+  workingSet: editing("src/other.ts"),
+  tokenUsage: { totalTokens: 9_999 },
+});
+const betaSeat = makeTelemetryEntry({
+  key: "seat-beta",
+  subagentId: "seat-beta",
+  owningThreadId: "beta-ask",
+  title: "Beta scout",
+  cwd: "/wt/alpha-run",
+  workingSet: editing("src/app.ts"),
+  tokenUsage: { totalTokens: 100 },
+});
+
+const ALL_THREADS = [alphaRunning, alphaIdle, betaNeedsYou, betaSettled, childShell];
+const ALL_SEATS = [seatClaude, seatCodex, seatDone, betaSeat];
+
+describe("selectConstellationClusters", () => {
+  it("groups live root threads into per-project clusters with a featured mission", () => {
+    const clusters = selectConstellationClusters(buildSource(ALL_THREADS, ALL_SEATS));
+
+    expect(clusters.map((cluster) => cluster.projectId)).toEqual(["proj-a", "proj-b"]);
+    const [alpha, beta] = clusters;
+    expect(alpha!.title).toBe("Alpha");
+    expect(alpha!.threads.map((node) => node.thread.id)).toEqual(["alpha-run", "alpha-idle"]);
+    expect(alpha!.featured.thread.id).toBe("alpha-run");
+    expect(alpha!.featured.tone).toBe("running");
+    expect(alpha!.worktreeBranch).toBe("feat/alpha");
+    expect(alpha!.worktreePath).toBe("/wt/alpha-run");
+    expect(alpha!.pullRequest).toMatchObject({ number: 42, state: "open", count: 2 });
+
+    expect(beta!.threads.map((node) => node.thread.id)).toEqual(["beta-ask"]);
+    expect(beta!.featured.tone).toBe("needs_you");
+    expect(beta!.needsYouCount).toBe(1);
+    expect(beta!.pullRequest).toBeNull();
+  });
+
+  it("lists only active child agents with tokens and resolved worktrees", () => {
+    const [alpha] = selectConstellationClusters(buildSource(ALL_THREADS, ALL_SEATS));
+
+    expect(alpha!.agents.map((node) => node.agent.key)).toEqual(["seat-claude", "seat-codex"]);
+    expect(alpha!.agents.map((node) => node.owningThreadId)).toEqual(["alpha-run", "alpha-run"]);
+    expect(alpha!.agents.map((node) => node.totalTokens)).toEqual([1_200, 800]);
+    expect(alpha!.agents.map((node) => node.cwd)).toEqual(["/wt/alpha-run", "/wt/seat-codex"]);
+    expect(alpha!.tokenTotal).toBe(2_000);
+  });
+
+  it("reports exact colliding seat keys and paths among active seats of one mission", () => {
+    const [alpha, beta] = selectConstellationClusters(buildSource(ALL_THREADS, ALL_SEATS));
+
+    expect(alpha!.collisions).toEqual([
+      {
+        threadId: "alpha-run",
+        path: "src/app.ts",
+        seatKeys: ["seat-claude", "seat-codex"],
+        seatTitles: ["Implementer", "Refactorer"],
+      },
+    ]);
+    expect(alpha!.agents.every((node) => node.colliding)).toBe(true);
+    // A settled seat editing the same path and a seat in another mission never collide.
+    expect(beta!.collisions).toEqual([]);
+  });
+
+  it("drops collisions once a colliding seat settles", () => {
+    const settledCodex = { ...seatCodex, phase: "completed" as const, completedAtMs: T0_MS };
+    const [alpha] = selectConstellationClusters(
+      buildSource(ALL_THREADS, [seatClaude, settledCodex, seatDone]),
+    );
+
+    expect(alpha!.collisions).toEqual([]);
+    expect(alpha!.agents.map((node) => node.agent.key)).toEqual(["seat-claude"]);
+  });
+
+  it("filters by project and settled scope", () => {
+    const source = buildSource(ALL_THREADS, ALL_SEATS);
+
+    expect(
+      selectConstellationClusters(source, { projectId: "proj-b" }).map((c) => c.projectId),
+    ).toEqual(["proj-b"]);
+    expect(
+      selectConstellationClusters(source, { projectId: "proj-b" })[0]!.threads.map(
+        (node) => node.thread.id,
+      ),
+    ).toEqual(["beta-ask"]);
+
+    const withSettled = selectConstellationClusters(source, {
+      projectId: "proj-b",
+      includeSettled: true,
+    });
+    expect(withSettled[0]!.threads.map((node) => node.thread.id)).toEqual([
+      "beta-ask",
+      "beta-done",
+    ]);
+    expect(withSettled[0]!.threads[1]!.settled).toBe(true);
+
+    const settledOnly = selectConstellationClusters(source, { settledOnly: true });
+    expect(settledOnly.map((cluster) => cluster.projectId)).toEqual(["proj-b"]);
+    expect(settledOnly[0]!.featured.thread.id).toBe("beta-done");
+  });
+
+  it("returns no clusters when every root thread is settled or archived", () => {
+    const archived = { ...alphaRunning, archivedAt: LATER };
+    expect(selectConstellationClusters(buildSource([archived, betaSettled], []))).toEqual([]);
+  });
+});
+
+describe("selectConstellationFleetPulse", () => {
+  const claude = makeClaudeProvider({
+    usageLimits: {
+      checkedAt: T0,
+      windows: [
+        { kind: "session", id: "5h", label: "5 hour", usedPercent: 40 },
+        { kind: "weekly", id: "7d", label: "Weekly", usedPercent: 92 },
+      ],
+    },
+  });
+  const codex = makeProvider({ status: "error" });
+  const disabled = makeProvider({ instanceId: "codex-2", enabled: false });
+
+  it("totals active seats, missions, worktrees, and tokens", () => {
+    const pulse = selectConstellationFleetPulse(
+      buildSource(ALL_THREADS, ALL_SEATS, [claude, codex, disabled]),
+    );
+
+    expect(pulse.activeSeatCount).toBe(3);
+    expect(pulse.activeRootThreadCount).toBe(3);
+    expect(pulse.runningRootThreadCount).toBe(1);
+    expect(pulse.needsYouRootThreadCount).toBe(1);
+    // alpha-run's worktree is shared by two seats; seat-codex runs in its own.
+    expect(pulse.activeWorktreeCount).toBe(2);
+    expect(pulse.activeTokenTotal).toBe(2_100);
+  });
+
+  it("scopes pulse totals to one project", () => {
+    const pulse = selectConstellationFleetPulse(buildSource(ALL_THREADS, ALL_SEATS), {
+      projectId: "proj-b",
+    });
+
+    expect(pulse.activeSeatCount).toBe(1);
+    expect(pulse.activeRootThreadCount).toBe(1);
+    expect(pulse.activeTokenTotal).toBe(100);
+  });
+
+  it("reports provider pool health from quota windows and provider status", () => {
+    const pools = selectConstellationFleetPulse(
+      buildSource(ALL_THREADS, ALL_SEATS, [claude, codex, disabled]),
+    ).providerPools;
+
+    expect(pools.map((pool) => pool.instanceId)).toEqual(["claudeAgent", "codex"]);
+    expect(pools[0]).toMatchObject({
+      label: "Claude",
+      identityKey: "claude",
+      colorVar: "var(--provider-claude)",
+      status: "ready",
+      health: "strained",
+      remainingPercent: 8,
+      // seat-claude plus alpha-run's own active run.
+      activeSeatCount: 2,
+    });
+    expect(pools[1]).toMatchObject({
+      identityKey: "codex",
+      health: "down",
+      remainingPercent: null,
+      activeSeatCount: 2,
+    });
+  });
+
+  it("marks a ready provider with room as healthy", () => {
+    const [pool] = selectConstellationProviderPools([
+      makeProvider({
+        usageLimits: {
+          checkedAt: T0,
+          windows: [{ kind: "session", id: "5h", label: "5 hour", usedPercent: 10 }],
+        },
+      }),
+    ]);
+
+    expect(pool).toMatchObject({ health: "healthy", remainingPercent: 90, activeSeatCount: 0 });
+  });
+});
