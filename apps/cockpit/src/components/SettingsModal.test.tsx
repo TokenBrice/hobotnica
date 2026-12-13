@@ -4233,6 +4233,8 @@ describe("provider settings target navigation", () => {
       // Target the second Codex instance specifically -> focuses codex-work, not codex.
       act(() => {
         requestProviderSettings("codex-work", "connections");
+        // App makes the workspace inert before the lazy Settings content can capture focus.
+        trigger.blur();
       });
       const codexCard = container.querySelector<HTMLElement>('[data-provider-card="codex"]')!;
       const workCard = container.querySelector<HTMLElement>('[data-provider-card="codex-work"]')!;
@@ -4254,6 +4256,8 @@ describe("provider settings target navigation", () => {
       expect(limitsPanel.hidden).toBe(false);
       expect(document.activeElement).toBe(limitsFocus);
       expect(limitsFocus.dataset.targetedInstance).toBe("claudeAgent");
+      expect(limitsFocus.textContent).toContain("Reviewing claudeAgent");
+      expect(limitsFocus.textContent).toContain("Failover settings are shared across providers.");
 
       // Closing restores focus to the triggering button and resets intent.
       act(() => {

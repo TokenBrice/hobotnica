@@ -664,7 +664,9 @@ function ProviderControls({
                     data-primary-step={primaryNextStep === "connections" ? "true" : undefined}
                     data-tone={primaryNextStep === "connections" ? operationalTone : undefined}
                     aria-label={t("Open {name} in Connections", { name: accessibleName })}
-                    onClick={() => requestProviderSettings(instanceId, "connections")}
+                    onClick={(event) =>
+                      requestProviderSettings(instanceId, "connections", event.currentTarget)
+                    }
                   >
                     {t("Connection")}
                   </button>
@@ -676,7 +678,9 @@ function ProviderControls({
                     data-primary-step={primaryNextStep === "limits" ? "true" : undefined}
                     data-tone={primaryNextStep === "limits" ? "warn" : undefined}
                     aria-label={t("Open {name} in Limits & routing", { name: accessibleName })}
-                    onClick={() => requestProviderSettings(instanceId, "limits")}
+                    onClick={(event) =>
+                      requestProviderSettings(instanceId, "limits", event.currentTarget)
+                    }
                   >
                     {t("Limits")}
                   </button>

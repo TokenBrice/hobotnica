@@ -479,9 +479,9 @@ function ProviderRoutes({
         type="button"
         className="syn-grid-btn"
         data-open-provider-settings={source.instanceId ?? undefined}
-        onClick={() =>
+        onClick={(event) =>
           instanceId !== null
-            ? requestProviderSettings(instanceId, section, onOpenTab)
+            ? requestProviderSettings(instanceId, section, event.currentTarget, onOpenTab)
             : onOpenTab("providers")
         }
       >

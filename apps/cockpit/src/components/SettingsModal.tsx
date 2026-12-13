@@ -56,6 +56,11 @@ function readinessTone(ready: number, total: number): SettingsTone {
   return ready === total ? "ready" : "info";
 }
 
+// The Grid becomes inert while the Settings chunk loads, before the focus trap mounts.
+function providerSettingsOpener() {
+  return getActiveProviderSettingsTarget()?.opener?.deref();
+}
+
 export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModalProps) {
   const t = useT("preferences");
   const providers = useCockpitStore((state) => state.providers);
@@ -96,7 +101,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
   const keepEditingRef = useRef<HTMLButtonElement | null>(null);
   const discardPromptOpen = discardPrompt !== null;
 
-  useRestoreFocus(open, dialogRef);
+  useRestoreFocus(open, dialogRef, providerSettingsOpener);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focuses the targeted provider element after useRestoreFocus captures the trigger and clears ephemeral intent on close or tab leave
   useEffect(() => {

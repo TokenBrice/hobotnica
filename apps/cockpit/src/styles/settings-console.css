@@ -1305,6 +1305,18 @@
 }
 
 .stg-limits-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  color: var(--syn-cyan);
+  background: var(--syn-cyan-surface);
+  border-inline-start: 2px solid currentColor;
+  font-size: 13px;
+  overflow-wrap: anywhere;
   border-radius: var(--radius-card);
 }
 

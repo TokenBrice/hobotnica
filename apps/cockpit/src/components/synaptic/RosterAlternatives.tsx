@@ -1132,8 +1132,13 @@ export function RosterAlternatives({
                 <button
                   type="button"
                   className="syn-grid-btn"
-                  onClick={() =>
-                    requestProviderSettings(candidate.provider.instanceId, "connections", onOpenTab)
+                  onClick={(event) =>
+                    requestProviderSettings(
+                      candidate.provider.instanceId,
+                      "connections",
+                      event.currentTarget,
+                      onOpenTab,
+                    )
                   }
                 >
                   <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />

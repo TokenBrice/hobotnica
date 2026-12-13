@@ -995,25 +995,35 @@ export function ProvidersTab({
       </SettingsSectionPanel>
 
       <SettingsSectionPanel id="limits" active={activeSection === "limits"}>
-        <div
-          ref={limitsTargetRef}
-          tabIndex={-1}
-          className="stg-stack stg-limits-target"
-          data-limits-focus-target="true"
-          data-targeted-instance={target?.section === "limits" ? target.instanceId : undefined}
-        >
-          {settings ? (
-            <QuotasAndFailover
-              settings={settings}
-              providers={providers}
-              onActionError={onActionError}
-            />
-          ) : (
-            <p className="stg-note" data-tone="muted">
-              {t("Quota settings load with the server settings.")}
-            </p>
-          )}
-        </div>
+        {target?.section === "limits" ? (
+          <div
+            ref={limitsTargetRef}
+            tabIndex={-1}
+            className="stg-limits-target"
+            data-limits-focus-target="true"
+            data-targeted-instance={target.instanceId}
+            role="group"
+            aria-label={t("Reviewing {instance}", { instance: target.instanceId })}
+          >
+            <span className="stg-mono">
+              {t("Reviewing {instance}", { instance: target.instanceId })}
+            </span>
+            <span className="stg-row-desc">
+              {t("Failover settings are shared across providers.")}
+            </span>
+          </div>
+        ) : null}
+        {settings ? (
+          <QuotasAndFailover
+            settings={settings}
+            providers={providers}
+            onActionError={onActionError}
+          />
+        ) : (
+          <p className="stg-note" data-tone="muted">
+            {t("Quota settings load with the server settings.")}
+          </p>
+        )}
       </SettingsSectionPanel>
     </>
   );

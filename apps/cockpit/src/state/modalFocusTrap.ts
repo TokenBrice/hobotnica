@@ -77,6 +77,7 @@ export function handleModalFocusTrap(
 export function useRestoreFocus(
   open: boolean,
   initialFocusRef?: RefObject<HTMLElement | null>,
+  getOpener?: () => HTMLElement | undefined,
 ): void {
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
@@ -96,7 +97,7 @@ export function useRestoreFocus(
     }
 
     wasOpenRef.current = true;
-    const active = globalThis.document?.activeElement;
+    const active = getOpener?.() ?? globalThis.document?.activeElement;
     previousFocusRef.current = active instanceof HTMLElement ? active : null;
     initialFocusRef?.current?.focus();
 
@@ -110,5 +111,5 @@ export function useRestoreFocus(
         }
       }
     };
-  }, [initialFocusRef, open]);
+  }, [initialFocusRef, open, getOpener]);
 }

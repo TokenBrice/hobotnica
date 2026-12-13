@@ -5,6 +5,7 @@ export interface ProviderSettingsTarget {
   readonly instanceId: string;
   readonly section: ProvidersSectionId;
   readonly requestId: number;
+  readonly opener?: WeakRef<HTMLElement>;
 }
 
 type TargetListener = () => void;
@@ -27,10 +28,16 @@ function emitTargetChange(): void {
 export function requestProviderSettings(
   instanceId: string,
   section: ProvidersSectionId,
+  opener: Element | null = globalThis.document?.activeElement ?? null,
   openTab: (tab: "providers") => void = useCockpitStore.getState().openSettingsModal,
 ): void {
   nextRequestId += 1;
-  const target: ProviderSettingsTarget = { instanceId, section, requestId: nextRequestId };
+  const target: ProviderSettingsTarget = {
+    instanceId,
+    section,
+    requestId: nextRequestId,
+    ...(opener instanceof HTMLElement ? { opener: new WeakRef(opener) } : {}),
+  };
   pendingTarget = target;
   activeTarget = target;
   openTab("providers");

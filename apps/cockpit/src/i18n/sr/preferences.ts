@@ -295,6 +295,9 @@ export default {
     "Ограничено покретање наставља на следећој подобној ставци ланца са истим драјвером.",
   "A limited run continues on the next eligible chain entry from any provider.":
     "Ограничено покретање наставља на следећој подобној ставци ланца било ког провајдера.",
+  "Reviewing {instance}": "Провера инстанце {instance}",
+  "Failover settings are shared across providers.":
+    "Подешавања резервног пребацивања важе за све провајдере.",
   "Failover policy": "Правило резервног пребацивања",
   "What a thread does when its model hits a quota limit.":
     "Шта нит ради када њен модел достигне ограничење квоте.",
