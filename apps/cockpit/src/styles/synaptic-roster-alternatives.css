@@ -1,0 +1,405 @@
+/* Lazy scoping styles for RosterAlternatives (imported only by RosterAlternatives.tsx).
+   Static, zero blur, zero animations. Supports Nightrunner, Obsidian, Caelestia, Stealth,
+   prefers-reduced-motion, and forced-colors. */
+
+.syn-alt-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--syn-cyan-border);
+  background-image: linear-gradient(
+    165deg,
+    color-mix(in oklab, var(--syn-cyan) 7%, var(--surface-panel)),
+    var(--surface-canvas) 62%
+  );
+  padding: 12px;
+}
+
+.syn-alt-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.syn-alt-title {
+  margin-top: 2px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.syn-alt-close {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hairline-strong);
+  background-color: var(--surface-elevated);
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.syn-alt-close:hover {
+  color: var(--ink-primary);
+  border-color: var(--syn-cyan-border);
+}
+
+.syn-alt-slot-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.syn-alt-slot-picker {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.syn-alt-slot-picker > .hud-select {
+  width: 100%;
+}
+
+.syn-alt-current {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--grid-line);
+  background-color: color-mix(in oklab, var(--surface-panel) 84%, var(--surface-canvas));
+}
+
+.syn-alt-current-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+
+.syn-alt-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.syn-alt-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid color-mix(in oklab, var(--status-needs-you) 42%, transparent);
+  background-color: var(--status-needs-you-surface);
+  font-size: 12px;
+  color: var(--ink-primary);
+}
+
+.syn-alt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.syn-alt-card {
+  --alt-accent: var(--syn-cyan);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px 9px 13px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--grid-line);
+  background-color: var(--surface-canvas);
+  text-align: left;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    border-color 110ms ease,
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.syn-alt-card::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background-color: var(--alt-accent);
+  opacity: 0.52;
+}
+
+.syn-alt-card:hover {
+  color: var(--ink-primary);
+  border-color: color-mix(in oklab, var(--alt-accent) 62%, var(--hairline-strong));
+  background-color: color-mix(in oklab, var(--alt-accent) 5%, var(--surface-canvas));
+}
+
+.syn-alt-card[aria-checked="true"] {
+  color: var(--ink-primary);
+  border-color: var(--alt-accent);
+  background-color: color-mix(in oklab, var(--alt-accent) 10%, var(--surface-canvas));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--alt-accent) 36%, transparent);
+}
+
+.syn-alt-card[aria-checked="true"]::before {
+  opacity: 1;
+  box-shadow: 0 0 calc(9px * var(--hud-glow-scale, 1)) var(--alt-accent);
+}
+
+.syn-alt-card[data-bucket="exhausted"] {
+  border-color: color-mix(in oklab, var(--status-needs-you) 44%, var(--grid-line));
+}
+
+.syn-alt-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.syn-alt-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.syn-alt-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.syn-alt-windows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.syn-alt-window {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(36px, 1fr) auto;
+  align-items: center;
+  gap: 3px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.syn-alt-window[data-tightest] {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.syn-alt-meter {
+  --alt-meter-tone: var(--syn-cyan);
+  display: block;
+  height: 7px;
+  border-radius: 1px;
+  background-image:
+    repeating-linear-gradient(90deg, transparent 0 4px, var(--surface-canvas) 4px 6px),
+    linear-gradient(
+      90deg,
+      var(--alt-meter-tone) 0 var(--alt-meter, 0%),
+      var(--surface-elevated) var(--alt-meter, 0%) 100%
+    );
+}
+
+.syn-alt-window[data-tone="warn"] .syn-alt-meter {
+  --alt-meter-tone: var(--status-needs-you);
+}
+
+.syn-alt-window[data-tone="fail"] .syn-alt-meter {
+  --alt-meter-tone: var(--status-failed);
+}
+
+.syn-alt-window[data-exhausted] .syn-alt-meter {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--status-needs-you) 42%, var(--surface-canvas)) 0 4px,
+    var(--surface-elevated) 4px 8px
+  );
+}
+
+.syn-alt-window-reset {
+  grid-column: 1 / -1;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+.syn-alt-balance {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.syn-alt-balance-amount {
+  font-weight: 600;
+  color: var(--syn-cyan);
+}
+
+.syn-alt-balance-amount[data-zero] {
+  color: var(--status-needs-you);
+}
+
+.syn-alt-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--syn-brand-border);
+  background-color: color-mix(in oklab, var(--accent-brand) 6%, var(--surface-canvas));
+}
+
+.syn-alt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.syn-alt-field > .hud-select {
+  width: 100%;
+}
+
+.syn-alt-scope-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.syn-alt-scope-btn {
+  flex: 1 1 120px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hairline-strong);
+  background-color: var(--surface-elevated);
+  font-size: 12px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  text-align: center;
+}
+
+.syn-alt-scope-btn[aria-pressed="true"] {
+  color: var(--ink-primary);
+  border-color: var(--syn-cyan-border);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-alt-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.syn-alt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.syn-alt-unavailable {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--grid-line);
+}
+
+.syn-alt-unavail-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding: 7px 9px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--grid-line);
+  background-color: color-mix(in oklab, var(--surface-panel) 65%, var(--surface-canvas));
+  font-size: 12px;
+}
+
+.syn-alt-unavail-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 150px;
+}
+
+.syn-alt-card:focus-visible,
+.syn-alt-close:focus-visible,
+.syn-alt-scope-btn:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+}
+
+[data-hud="stealth"] .syn-alt-card[aria-checked="true"]::before {
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .syn-alt-card {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .syn-alt-card[aria-checked="true"],
+  .syn-alt-scope-btn[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .syn-alt-meter {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+  }
+}
