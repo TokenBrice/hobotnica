@@ -26,6 +26,8 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
+  type RefObject,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -34,7 +36,6 @@ import {
 import { getT, useT, type Translator } from "../i18n/index.ts";
 import { isGitHobotnicaAvailable } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { useViewportClampX } from "../state/useViewportClampX.ts";
 import {
   buildPullRequestRef,
   deriveChecksStateFromList,
@@ -50,6 +51,8 @@ export interface PullRequestPrimarySnapshotUpdate {
 }
 
 export interface PullRequestPopoverProps {
+  readonly triggerRef: RefObject<HTMLButtonElement | null>;
+  readonly popoverRef: RefObject<HTMLDivElement | null>;
   readonly projectId: string;
   readonly links: ReadonlyArray<WireThreadPullRequestLink>;
   readonly threadId?: string | undefined;
@@ -148,6 +151,8 @@ interface LoadedPullRequestSummary {
 }
 
 export function PullRequestPopover({
+  triggerRef,
+  popoverRef,
   projectId,
   links,
   threadId,
@@ -178,7 +183,6 @@ export function PullRequestPopover({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const popoverRef = useRef<HTMLDivElement | null>(null);
   const mergeMethodRefs = useRef<Map<WirePullRequestMergeMethod, HTMLButtonElement>>(new Map());
   const fetchIdRef = useRef(0);
   const actionSeqRef = useRef(0);
@@ -199,7 +203,32 @@ export function PullRequestPopover({
       ? `${projectId}:${selectedLink.host}:${selectedLink.repository}:${selectedLink.number}`
       : null;
 
-  const shiftX = useViewportClampX(true, popoverRef, 8, activePrKey ?? "");
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- align the portaled PR panel to the originating pane's trigger after layout and viewport changes
+  useLayoutEffect(() => {
+    const panel = popoverRef.current;
+    const trigger = triggerRef.current;
+    if (!panel || !trigger) return;
+    const place = () => {
+      const anchor = trigger.getBoundingClientRect();
+      const left = Math.max(8, Math.min(anchor.left, window.innerWidth - panel.offsetWidth - 8));
+      const top = anchor.bottom + 6;
+      panel.style.left = left + "px";
+      panel.style.top = top + "px";
+      panel.style.maxHeight = Math.max(0, window.innerHeight - top - 8) + "px";
+    };
+    place();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    observer?.observe(trigger);
+    const header = trigger.closest(".night-identity,header,[data-fused-stream-header]");
+    if (header) observer?.observe(header);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [triggerRef, popoverRef]);
 
   const verifiedSummary =
     loadedSummary !== null &&
@@ -433,8 +462,7 @@ export function PullRequestPopover({
       ref={popoverRef}
       role="dialog"
       aria-label={t("Pull request #{number} details", { number: selectedLink.number })}
-      style={shiftX !== 0 ? { transform: `translateX(${shiftX}px)` } : undefined}
-      className="absolute top-full left-0 z-[var(--z-popover)] mt-1.5 w-[380px] max-w-[92vw] overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-popover)]"
+      className="fixed z-[var(--z-popover)] w-[380px] max-w-[92vw] overflow-x-hidden overflow-y-auto overscroll-contain rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-popover)]"
     >
       <div className="flex items-start justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)]/60 px-3.5 py-2.5">
         <div className="min-w-0 flex-1 space-y-1">

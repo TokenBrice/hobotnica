@@ -6,6 +6,7 @@ import { useCockpitStore as store } from "./state/cockpitStore.ts";
 import { createInitialShellState } from "./state/shellReducer.ts";
 import { createInitialActiveThreadState } from "./state/threadSync.ts";
 import {
+  makeActiveRun,
   makeClaudeProvider,
   makeProject,
   makeTelemetryEntry,
@@ -338,6 +339,48 @@ describe("independent conversation workspace", () => {
     expect(store.getState().saveRosterTarget).toBeNull();
     expect(name.isConnected).toBe(false);
     expect(count()).toBe("1");
+  });
+
+  it("collapses a plan opened by Alt+T before leaving Focus, even with focus outside the drawer", async () => {
+    seed();
+    await import("./components/synaptic/SynapticPlanStrip.tsx");
+    const id = "alpha";
+    const projection = makeProjection(
+      id,
+      {
+        runs: [makeActiveRun(id, "run-1")],
+        plans: [
+          {
+            id: "active-plan",
+            threadId: id,
+            runId: "run-1",
+            nodeId: "step",
+            status: "active",
+            kind: "todo_list",
+            steps: [{ id: "a", text: "Check PRs", status: "running" }],
+          },
+        ],
+      },
+      store.getState().shell.threadsById[id],
+    );
+    store.setState((state) => ({ activeThread: { ...state.activeThread, projection } }));
+    await mount();
+    act(() => button("Focus pane 1").click());
+    const escape = () =>
+      act(() =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })),
+      );
+    act(() =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "t", code: "KeyT", altKey: true, cancelable: true }),
+      ),
+    );
+    expect(container.querySelector("[data-plan-drawer]")).not.toBeNull();
+    escape();
+    expect(container.querySelector("[data-plan-drawer]")).toBeNull();
+    expect(store.getState().workspace.focus).toBe(true);
+    escape();
+    expect(store.getState().workspace.focus).toBe(false);
   });
 
   it("uses one-hand lens keys including Cyrillic keyboard positions and preserves the selected pane", async () => {

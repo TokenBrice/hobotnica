@@ -254,7 +254,7 @@
 [data-chat-pane][data-split] [data-quote-trigger] {
   color: var(--syn-cyan);
 }
-[data-chat-pane][data-split] [data-checkout-drift] {
+[data-chat-pane][data-split] [data-thread-checkout]:not([data-checkout-drift]) {
   color: var(--ink-secondary);
   background: color-mix(in oklab, var(--surface-rail) 82%, transparent);
 }

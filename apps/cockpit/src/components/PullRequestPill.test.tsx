@@ -64,10 +64,10 @@ async function flushLazyPopover(): Promise<void> {
 }
 
 describe("PullRequestPill lazy popover split and focus restoration", () => {
-  let container: HTMLDivElement;
+  const container = document.body;
   let root: Root;
 
-  useCockpitTestRoot((view) => ({ container, root } = view));
+  useCockpitTestRoot((view) => ({ root } = view));
 
   it("mounts popover lazily only when open and restores focus on Escape and Close button", async () => {
     const summary: WirePullRequestSummary = {
@@ -111,14 +111,29 @@ describe("PullRequestPill lazy popover split and focus restoration", () => {
     )!;
     expect(trigger).not.toBeNull();
 
+    const anchor = vi
+      .spyOn(trigger, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(80, 32, 100, 24));
     // Open popover and await lazy chunk + initial fetch.
     await act(async () => {
       trigger.click();
     });
     await flushLazyPopover();
 
-    const dialog = container.querySelector('[role="dialog"]');
-    expect(dialog).not.toBeNull();
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.parentElement).toBe(document.body);
+    expect(dialog.style.left).toBe("80px");
+    expect(dialog.style.top).toBe("62px");
+    expect(dialog.className.split(" ")).toContain("fixed");
+    const width = vi.spyOn(dialog, "offsetWidth", "get").mockReturnValue(380);
+    anchor.mockReturnValue(new DOMRect(window.innerWidth - 62, 40, 50, 26));
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(dialog.style.left).toBe(window.innerWidth - 388 + "px");
+    expect(dialog.style.top).toBe("72px");
+    width.mockRestore();
+    anchor.mockRestore();
+    act(() => dialog.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    expect(dialog.isConnected).toBe(true);
     expect(getPullRequestSummary).toHaveBeenCalledTimes(1);
 
     // Move focus inside the popover, then close via Close button -> focus returns to trigger.
@@ -682,9 +697,9 @@ describe("PullRequestPill lazy popover split and focus restoration", () => {
 });
 
 describe("PullRequestPill checks and merge confirmation", () => {
-  let container: HTMLDivElement;
+  const container = document.body;
   let root: Root;
-  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+  useCockpitTestRoot((view) => ({ root } = view), { windowWidth: 1440 });
 
   it("PullRequestPill loads summary/checks, re-fetches on prRefreshGeneration, requires confirmation before merge with expectedHeadSha, and opens external URLs", async () => {
     const initialSummary: WirePullRequestSummary = {
@@ -1066,10 +1081,10 @@ describe("PullRequestPill checks and merge confirmation", () => {
 });
 
 describe("PullRequestPill delivery circuit", () => {
-  let container: HTMLDivElement;
+  const container = document.body;
   let root: Root;
 
-  useCockpitTestRoot((view) => ({ container, root } = view));
+  useCockpitTestRoot((view) => ({ root } = view));
 
   const baseLink = makePrThread().pullRequests![0]!;
   const CIRCUIT_THREAD_ID = "thread-pr-circuit";

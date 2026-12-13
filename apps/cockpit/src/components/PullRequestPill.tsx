@@ -11,6 +11,7 @@ import type {
 import { GitMerge, GitPullRequest } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { createPortal } from "react-dom";
 import { getT, useT, type Translator } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { resolveLegacyPullRequestLink } from "../state/legacyPullRequestLink.ts";
@@ -369,14 +370,16 @@ export function PullRequestPill({ thread, checkoutDrift = false }: PullRequestPi
   const setup = useCockpitStore((state) =>
     thread.id === undefined ? null : (state.worktreeSetupByThreadId[thread.id] ?? null),
   );
-  const [open, setOpen] = useState(false);
+  const [layer, setLayer] = useState<HTMLElement | null>(null);
+  const open = layer !== null;
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const [livePrimary, setLivePrimary] = useState<PullRequestPrimarySnapshotUpdate | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const handleClose = useCallback((options?: { readonly restoreFocus?: boolean }) => {
-    setOpen(false);
+    setLayer(null);
     if (options?.restoreFocus) {
       triggerRef.current?.focus();
     }
@@ -389,7 +392,11 @@ export function PullRequestPill({ thread, checkoutDrift = false }: PullRequestPi
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      if (
+        event.target instanceof Node &&
+        !containerRef.current?.contains(event.target) &&
+        !popoverRef.current?.contains(event.target)
+      ) {
         handleClose();
       }
     };
@@ -455,7 +462,13 @@ export function PullRequestPill({ thread, checkoutDrift = false }: PullRequestPi
       <button
         ref={triggerRef}
         type="button"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={({ currentTarget }) => {
+          // Split headers, adjacent panes, and the sticky plan each form their own stacking context.
+          const host =
+            currentTarget.closest<HTMLElement>("[data-synaptic-lens]") ??
+            currentTarget.ownerDocument.body;
+          setLayer(open ? null : host);
+        }}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={triggerAriaLabel}
@@ -485,25 +498,30 @@ export function PullRequestPill({ thread, checkoutDrift = false }: PullRequestPi
         ) : null}
       </button>
 
-      {open ? (
-        <PanelErrorBoundary
-          panelName={t("Pull Request Details")}
-          inline={true}
-          onDismiss={handleClose}
-        >
-          <Suspense fallback={null}>
-            <PullRequestPopover
-              projectId={thread.projectId}
-              links={links}
-              threadId={thread.id}
-              worktreePath={thread.worktreePath}
-              branch={thread.branch}
-              onClose={handleClose}
-              onPrimarySnapshot={handlePrimarySnapshot}
-            />
-          </Suspense>
-        </PanelErrorBoundary>
-      ) : null}
+      {layer
+        ? createPortal(
+            <PanelErrorBoundary
+              panelName={t("Pull Request Details")}
+              inline={true}
+              onDismiss={handleClose}
+            >
+              <Suspense fallback={null}>
+                <PullRequestPopover
+                  triggerRef={triggerRef}
+                  popoverRef={popoverRef}
+                  projectId={thread.projectId}
+                  links={links}
+                  threadId={thread.id}
+                  worktreePath={thread.worktreePath}
+                  branch={thread.branch}
+                  onClose={handleClose}
+                  onPrimarySnapshot={handlePrimarySnapshot}
+                />
+              </Suspense>
+            </PanelErrorBoundary>,
+            layer,
+          )
+        : null}
     </div>
   );
 }

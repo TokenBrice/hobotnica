@@ -5,7 +5,7 @@ import type {
   WireServerConfig,
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { act, type ReactNode } from "react";
+import { act, createRef, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -363,6 +363,8 @@ describe("projects domain Serbian Cyrillic localization", () => {
       await act(async () => {
         root.render(
           <PullRequestPopover
+            triggerRef={createRef()}
+            popoverRef={createRef()}
             projectId="proj-1"
             links={[
               {

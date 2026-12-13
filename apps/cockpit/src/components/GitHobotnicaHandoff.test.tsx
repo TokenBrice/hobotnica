@@ -307,6 +307,8 @@ describe("GitHobotnica bidirectional handoff UI (Phase 5C)", () => {
     await act(async () => {
       root.render(
         <PullRequestPopover
+          triggerRef={createRef()}
+          popoverRef={createRef()}
           projectId={project.id}
           links={[link]}
           threadId="thread-1"

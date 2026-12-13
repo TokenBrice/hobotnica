@@ -884,6 +884,21 @@ function CockpitWorkspace() {
         }
         return false;
       }
+      const currentThreadId = currentState.activeThreadId;
+      if (
+        currentThreadId !== null &&
+        currentState.runControlBarExpandedByThreadId[currentThreadId] &&
+        selectVisibleStickyTodoPlan(
+          currentState.activeThread.projection,
+          currentState.dismissedCompletedPlanKeyByThreadId[currentThreadId] ?? null,
+        )
+      ) {
+        const { panels } = resolveCurrentSynapsePanels(currentState, readViewportWidth());
+        if (!panels.overlayFleet && !panels.overlayInspector) {
+          currentState.setRunControlBarExpanded(currentThreadId, false);
+          return true;
+        }
+      }
       if (currentState.workspace.focus) {
         if (!dismissFocusPanel(currentState)) currentState.toggleFocus();
         return true;
@@ -892,7 +907,6 @@ function CockpitWorkspace() {
         currentState.inspectSubagent(null);
         return true;
       }
-      const currentThreadId = currentState.activeThreadId;
       if (
         currentThreadId !== null &&
         resolveCurrentSynapsePanels(currentState, readViewportWidth()).panels.overlayFleet

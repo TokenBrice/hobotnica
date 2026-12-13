@@ -310,7 +310,7 @@ export default {
   "No prompts": "Без упита",
   "Safe auto": "Само безбедно",
   "Edits only": "Само измене",
-  "Always ask": "Увек питај",
+  "Always ask": "Уз потврду",
   "Shell commands and file edits execute without approval prompts.":
     "Агент може да извршава команде у терминалу и мења датотеке без ваше потврде.",
   "Permissions: {mode}": "Дозволе: {mode}",
