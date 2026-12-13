@@ -267,6 +267,11 @@ export function seatSelection(node: ConstellationAgentNode): OrbitSelection {
   return { kind: "seat", threadId: node.owningThreadId, taskId: node.taskId };
 }
 
+/** Direct reporting owner thread for a seat (a delegate thread when nested, else the root). */
+export function directOwnerThreadId(node: ConstellationAgentNode): string {
+  return node.agent.owningThreadId;
+}
+
 /* Scene marks. */
 
 export interface OrbitSeatMark {
@@ -529,14 +534,23 @@ function reservedThreadId(
   return cluster.threads.some((node) => node.thread.id === threadId) ? threadId : null;
 }
 
-/**
- * Fair visibility: the selected ancestry first, then unresolved and failed seats, then round-robin
- * across projects and threads. Every seat lands once, as a mark or inside a counted aggregate.
- */
-export function buildOrbitScene(
+export interface OrbitVisibilityAllocation {
+  readonly hiddenThreadIdsByProject: ReadonlyMap<string, ReadonlyArray<string>>;
+  readonly hiddenSeatTaskIdsByThread: ReadonlyMap<string, ReadonlyArray<string>>;
+  readonly visibleThreadIdsByProject: ReadonlyMap<string, ReadonlyArray<string>>;
+  readonly visibleSeatTaskIdsByThread: ReadonlyMap<string, ReadonlyArray<string>>;
+}
+
+interface OrbitVisibilityPlan {
+  readonly plans: ReadonlyArray<ProjectPlan>;
+  readonly chosen: ReadonlyMap<string, ProjectPlan>;
+  readonly seatSeverityByTask: ReadonlyMap<string, OrbitSeverity>;
+}
+
+function planOrbitVisibility(
   clusters: ReadonlyArray<ConstellationCluster>,
   options: OrbitSceneOptions,
-): OrbitScene {
+): OrbitVisibilityPlan {
   const { selection } = options;
   const ordered = clusters.toSorted((left, right) => compareIds(left.projectId, right.projectId));
 
@@ -664,6 +678,70 @@ export function buildOrbitScene(
       }
     }
   }
+
+  return { plans, chosen, seatSeverityByTask };
+}
+
+/**
+ * Lightweight visibility allocation shared between the radar scene and overflow inspector so
+ * `+N` marks open the exact omitted seats or threads first without duplicating scene geometry.
+ */
+export function allocateOrbitVisibility(
+  clusters: ReadonlyArray<ConstellationCluster>,
+  options: OrbitSceneOptions,
+): OrbitVisibilityAllocation {
+  const { plans, chosen } = planOrbitVisibility(clusters, options);
+  const hiddenThreadIdsByProject = new Map<string, ReadonlyArray<string>>();
+  const visibleThreadIdsByProject = new Map<string, ReadonlyArray<string>>();
+  const hiddenSeatTaskIdsByThread = new Map<string, ReadonlyArray<string>>();
+  const visibleSeatTaskIdsByThread = new Map<string, ReadonlyArray<string>>();
+
+  for (const plan of plans) {
+    const { projectId } = plan.cluster;
+    visibleThreadIdsByProject.set(
+      projectId,
+      plan.visibleThreads.map((node) => node.thread.id),
+    );
+    if (plan.hiddenThreads.length > 0) {
+      hiddenThreadIdsByProject.set(
+        projectId,
+        plan.hiddenThreads.map((node) => node.thread.id),
+      );
+    }
+    for (const thread of plan.visibleThreads) {
+      const threadId = thread.thread.id;
+      const all = plan.seatsByThread.get(threadId) ?? [];
+      const visibleIds: string[] = [];
+      const hiddenIds: string[] = [];
+      for (const node of all) {
+        if (chosen.has(node.taskId)) visibleIds.push(node.taskId);
+        else hiddenIds.push(node.taskId);
+      }
+      visibleSeatTaskIdsByThread.set(threadId, visibleIds);
+      if (hiddenIds.length > 0) hiddenSeatTaskIdsByThread.set(threadId, hiddenIds);
+    }
+  }
+
+  return {
+    hiddenThreadIdsByProject,
+    hiddenSeatTaskIdsByThread,
+    visibleThreadIdsByProject,
+    visibleSeatTaskIdsByThread,
+  };
+}
+
+/**
+ * Fair visibility: the selected ancestry first, then unresolved and failed seats, then round-robin
+ * across projects and threads. Every seat lands once, as a mark or inside a counted aggregate.
+ */
+export function buildOrbitScene(
+  clusters: ReadonlyArray<ConstellationCluster>,
+  options: OrbitSceneOptions,
+): OrbitScene {
+  const { selection } = options;
+  const { plans, chosen, seatSeverityByTask } = planOrbitVisibility(clusters, options);
+  const severityOf = (node: ConstellationAgentNode) =>
+    seatSeverityByTask.get(node.taskId) ?? "quiet";
 
   /* Geometry. */
   const projects: OrbitProjectMark[] = [];
