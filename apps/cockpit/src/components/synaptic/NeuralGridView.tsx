@@ -54,6 +54,7 @@ const LimitedThreadStrip = retryableLazy(() =>
 );
 
 export interface NeuralGridViewProps {
+  readonly providerRequest?: { readonly id: string } | null;
   readonly onOpenSettingsTab?: ((tab: SettingsModalTab) => void) | undefined;
   /** Provider instance to select on arrival, for example when following a provider from the map. */
   readonly initialProviderId?: string | null | undefined;
@@ -802,6 +803,7 @@ function PlanSourceInspector({
 export function NeuralGridView({
   onOpenSettingsTab,
   initialProviderId,
+  providerRequest,
   onOpenBeside,
 }: NeuralGridViewProps) {
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
@@ -820,10 +822,11 @@ export function NeuralGridView({
   const [mode, setMode] = useState<Mode>("live");
   const [liveSelection, setLiveSelection] = useState<Selection | null>(null);
   const [planSelection, setPlanSelection] = useState<Selection | null>(null);
-  const [seenInitialProvider, setSeenInitialProvider] = useState(initialProviderId ?? null);
-  if ((initialProviderId ?? null) !== seenInitialProvider) {
+  const request = providerRequest ?? initialProviderId ?? null;
+  const [seenInitialProvider, setSeenInitialProvider] = useState(request);
+  if (request !== seenInitialProvider) {
     // A new hand-off target replaces the operator's pick, like arriving fresh.
-    setSeenInitialProvider(initialProviderId ?? null);
+    setSeenInitialProvider(request);
     setLiveSelection(null);
     setMode("live");
   }

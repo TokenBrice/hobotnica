@@ -1,3 +1,4 @@
+import { attributeProvider } from "../../state/fleetIndex.ts";
 import type {
   WireOrchestrationProjectShell,
   WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -1016,10 +1017,10 @@ useCockpitStore.subscribe((state, previous) => {
 
 function snapshotVisit(clusters: ReadonlyArray<ConstellationCluster>, atMs: number): VisitBaseline {
   const seats = clusters.flatMap((cluster) => cluster.agents);
-  const keys = seats.map((node) => node.agent.key);
+  const keys = seats.map((node) => node.taskId);
   const waiting = seats
     .filter((node) => seatSeverity(classifySeat(node.agent)) === "attention")
-    .map((node) => node.agent.key);
+    .map((node) => node.taskId);
   return {
     seatKeys: new Set(keys.slice(0, MAX_BASELINE_KEYS)),
     waitingKeys: new Set(waiting.slice(0, MAX_BASELINE_KEYS)),
@@ -1059,6 +1060,7 @@ export function ConstellationView({
 }: ConstellationViewProps) {
   const shell = useCockpitStore((state) => state.shell);
   const activeThread = useCockpitStore((state) => state.activeThread);
+  const rootThreadsById = useCockpitStore((state) => state.rootThreadsById);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
@@ -1112,11 +1114,19 @@ export function ConstellationView({
     () => ({
       shell,
       activeThread,
+      rootThreadsById,
       subagentTelemetryByKey,
       threadSubagentsByThreadId,
       providers,
     }),
-    [activeThread, providers, shell, subagentTelemetryByKey, threadSubagentsByThreadId],
+    [
+      activeThread,
+      rootThreadsById,
+      providers,
+      shell,
+      subagentTelemetryByKey,
+      threadSubagentsByThreadId,
+    ],
   );
   const clusters = useMemo(
     () =>
@@ -1169,6 +1179,9 @@ export function ConstellationView({
         const agents: ConstellationAgentNode[] = wave.agents.map((agent) => ({
           agent,
           owningThreadId: thread.id,
+          taskId: `${thread.id}/${agent.subagentId}`,
+          depth: 0,
+          provider: attributeProvider(agent, source.providers),
           cwd: resolveAgentCwd(agent, subagentTelemetryByKey, shell.threadsById),
           totalTokens: resolveTotalTokens(agent.tokenUsage),
           colliding: false,

@@ -318,9 +318,17 @@ function CockpitWorkspace() {
     setFanOpen(open);
   }, []);
   const [adding, setAdding] = useState(false);
-  const [gridProvider, setGridProvider] = useState<string | null>(null);
-  const [, setLocateWave] = useState<{ threadId: string; waveId: string } | null>(null);
+  const [gridProvider, setGridProvider] = useState<{ id: string } | null>(null);
+  const openProvider = useCallback(
+    (id: string) => {
+      setGridProvider({ id });
+      setActiveLens("grid");
+    },
+    [setActiveLens],
+  );
+  const [locateWave, setLocateWave] = useState<{ threadId: string; waveId: string } | null>(null);
 
+  if (locateWave !== null && activeLens !== "constellation") setLocateWave(null);
   const storedWorkspace = useCockpitStore((s) => s.workspace);
   const workspace = useMemo(
     () =>
@@ -1270,16 +1278,13 @@ function CockpitWorkspace() {
       >
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <SynapticTopbar
-            onProvider={(id) => {
-              setGridProvider(id);
-              setActiveLens("grid");
-            }}
+            onProvider={openProvider}
             fusedStream={streamFused}
             streamSlotRef={setTopbarStreamSlot}
             compact={viewportWidth < TOPBAR_COMPACT_BREAKPOINT_PX}
           />
 
-          <VisitedLens visible={activeLens === "constellation"}>
+          {activeLens === "constellation" ? (
             <div
               data-spatial-preset="constellation"
               data-half-tile={layout.isHalfTile ? "true" : "false"}
@@ -1294,11 +1299,16 @@ function CockpitWorkspace() {
                     </div>
                   }
                 >
-                  <ConstellationView onStartDraft={handleStartDraft} />
+                  <ConstellationView
+                    onStartDraft={handleStartDraft}
+                    onOpenBeside={openBeside}
+                    onOpenProvider={openProvider}
+                    locateWave={locateWave}
+                  />
                 </Suspense>
               </PanelErrorBoundary>
             </div>
-          </VisitedLens>
+          ) : null}
           <VisitedLens visible={activeLens === "grid"}>
             <div
               data-spatial-preset="grid"
@@ -1315,7 +1325,8 @@ function CockpitWorkspace() {
                   }
                 >
                   <NeuralGridView
-                    initialProviderId={gridProvider}
+                    initialProviderId={gridProvider?.id ?? null}
+                    providerRequest={gridProvider}
                     onOpenBeside={openBeside}
                     onOpenSettingsTab={(tab) => openSettingsModal(tab)}
                   />
