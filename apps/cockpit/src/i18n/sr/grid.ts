@@ -431,7 +431,6 @@ export default {
   "{count} issue": ISSUE_COUNT,
   "{count} issues": ISSUE_COUNT,
   "Provider health": "Здравље провајдера",
-  "{ready}/{total} ready · {mode}": "{ready}/{total} спремно · {mode}",
   "{count} model refresh failed": MODEL_REFRESH_FAILED,
   "{count} model refreshes failed": MODEL_REFRESH_FAILED,
   "Refreshing...": "Освежавање...",

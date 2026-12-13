@@ -125,17 +125,40 @@ function ConnectionSignalGlyph({ state }: { readonly state: CockpitRpcConnection
   );
 }
 
+function ProviderRatio({
+  ready,
+  total,
+  expanded = false,
+}: {
+  readonly ready: number;
+  readonly total: number;
+  readonly expanded?: boolean;
+}) {
+  const t = useT("grid");
+  return (
+    <span
+      className="syn-diag-ratio tabular-nums"
+      data-expanded={expanded || undefined}
+      role="img"
+      aria-label={t("{ready} of {total} providers ready", { ready, total })}
+    >
+      <span>{ready}</span>
+      <span className="syn-diag-divider">/</span>
+      <span>{total}</span>
+      {expanded ? <span className="syn-diag-ready">{t("ready")}</span> : null}
+    </span>
+  );
+}
+
 /** Crisp inline SVG LED strip: one hardware cell per real provider entry, or hollow standby slots. */
 function ProviderLedArray({
   entries,
   width = 88,
   height = 10,
-  ariaLabel,
 }: {
   readonly entries: ReadonlyArray<MeshEntry>;
   readonly width?: number;
   readonly height?: number;
-  readonly ariaLabel?: string;
 }) {
   const count = entries.length > 0 ? entries.length : 3;
   const gap = 2;
@@ -149,9 +172,7 @@ function ProviderLedArray({
       height={height}
       viewBox={`0 0 ${totalWidth} ${height}`}
       shapeRendering="crispEdges"
-      role={ariaLabel !== undefined ? "img" : undefined}
-      aria-label={ariaLabel}
-      aria-hidden={ariaLabel === undefined ? "true" : undefined}
+      aria-hidden="true"
       data-provider-led-array=""
     >
       {entries.length === 0
@@ -284,36 +305,20 @@ function ProviderControls({
       </div>
 
       <div className="syn-diag-provider-hero">
-        <span className="syn-diag-ratio-big tabular-nums">
-          {readyCount}
-          <span>/{entries.length}</span>
-        </span>
-        <ProviderLedArray
-          entries={entries}
-          width={128}
-          height={12}
-          ariaLabel={t("{ready} of {total} providers ready", {
-            ready: readyCount,
-            total: entries.length,
-          })}
-        />
+        <ProviderRatio ready={readyCount} total={entries.length} expanded />
+        <ProviderLedArray entries={entries} width={128} height={12} />
       </div>
 
-      <p className="syn-diag-provider-summary tabular-nums">
-        {t("{ready}/{total} ready · {mode}", {
-          ready: readyCount,
-          total: entries.length,
-          mode: t(FAILOVER_MODE_LABEL[failoverMode]),
-        })}
-        {refreshErrorCount > 0
-          ? ` · ${t(
-              refreshErrorCount === 1
-                ? "{count} model refresh failed"
-                : "{count} model refreshes failed",
-              { count: refreshErrorCount },
-            )}`
-          : ""}
-      </p>
+      {refreshErrorCount > 0 ? (
+        <p className="syn-diag-provider-summary tabular-nums">
+          {t(
+            refreshErrorCount === 1
+              ? "{count} model refresh failed"
+              : "{count} model refreshes failed",
+            { count: refreshErrorCount },
+          )}
+        </p>
+      ) : null}
 
       {entries.length === 0 ? (
         <p className="syn-diag-empty">{t("No providers reported yet")}</p>
@@ -802,9 +807,7 @@ export function GridDiagnostics({
           </span>
           <span className="syn-diag-summary-cell">
             <ProviderLedArray entries={entries} width={64} height={9} />
-            <span className="syn-diag-summary-ratio tabular-nums">
-              {readyCount}/{entries.length}
-            </span>
+            <ProviderRatio ready={readyCount} total={entries.length} />
           </span>
           {serverVersion !== null || build !== null || bundleStale || staged ? (
             <span className="syn-diag-summary-cell">
