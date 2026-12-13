@@ -1288,6 +1288,7 @@ function CockpitWorkspace() {
                   }
                 >
                   <ConstellationView
+                    compactFilter={viewportWidth < 1260}
                     onStartDraft={handleStartDraft}
                     onOpenBeside={openBeside}
                     onOpenProvider={openProvider}

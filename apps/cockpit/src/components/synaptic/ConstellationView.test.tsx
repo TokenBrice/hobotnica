@@ -1127,6 +1127,12 @@ describe("ConstellationView", () => {
     expect(options()).toContain("p11");
     expect(options()).not.toContain("p10");
 
+    render(vi.fn(), { compactFilter: true });
+    expect(chips()).toEqual(["p10"]);
+    expect(options()).toHaveLength(12);
+    expect(options()).toContain("p03");
+    expect(options()).not.toContain("p10");
+
     // Recents survive leaving and returning within the session.
     act(() => root.render(<div />));
     render();

@@ -88,6 +88,7 @@ export interface ConstellationLocateWave {
 }
 
 export interface ConstellationViewProps {
+  readonly compactFilter?: boolean;
   readonly onStartDraft: (projectId?: string | null) => void;
   /** Opens a thread beside the current work under the workspace pane policy. */
   readonly onOpenBeside?: (threadId: string) => void;
@@ -1230,16 +1231,17 @@ function splitProjectChips(
   projects: ReadonlyArray<WireOrchestrationProjectShell>,
   recents: ReadonlyArray<string>,
   selectedId: string | null,
+  limit: number,
 ) {
-  if (projects.length <= RECENT_PROJECT_CHIPS + 1) return { chips: projects, overflow: [] };
+  if (projects.length <= limit + 1) return { chips: projects, overflow: [] };
   const byId = new Map(projects.map((project) => [project.id, project]));
   const ordered = [
     ...new Set([...recents.filter((id) => byId.has(id)), ...projects.map((project) => project.id)]),
   ];
-  let ids = ordered.slice(0, RECENT_PROJECT_CHIPS);
+  let ids = ordered.slice(0, limit);
   // The active filter is always visible as a pressed chip.
   if (selectedId !== null && byId.has(selectedId) && !ids.includes(selectedId)) {
-    ids = [selectedId, ...ids.slice(0, RECENT_PROJECT_CHIPS - 1)];
+    ids = [selectedId, ...ids.slice(0, limit - 1)];
   }
   const shown = new Set(ids);
   return {
@@ -1249,6 +1251,7 @@ function splitProjectChips(
 }
 
 interface ProjectFilterProps {
+  readonly compact: boolean;
   readonly projects: ReadonlyArray<WireOrchestrationProjectShell>;
   readonly recents: ReadonlyArray<string>;
   readonly selectedId: string | null;
@@ -1256,9 +1259,14 @@ interface ProjectFilterProps {
   readonly onChoose: (projectId: string | null, promote: boolean) => void;
 }
 
-function ProjectFilter({ projects, recents, selectedId, onChoose }: ProjectFilterProps) {
+function ProjectFilter({ projects, recents, selectedId, onChoose, compact }: ProjectFilterProps) {
   const t = useT("constellation");
-  const { chips, overflow } = splitProjectChips(projects, recents, selectedId);
+  const { chips, overflow } = splitProjectChips(
+    projects,
+    recents,
+    selectedId,
+    compact ? 1 : RECENT_PROJECT_CHIPS,
+  );
   return (
     <div
       className="syn-const-projects"
@@ -1319,6 +1327,7 @@ function reviewKey(target: ReviewTarget | null | undefined): string | null {
 }
 
 export function ConstellationView({
+  compactFilter = false,
   onStartDraft,
   onOpenBeside,
   onOpenProvider,
@@ -1606,6 +1615,7 @@ export function ConstellationView({
     >
       <div className="syn-const-filterbar" role="toolbar" aria-label={t("Constellation filters")}>
         <ProjectFilter
+          compact={compactFilter}
           projects={projects}
           recents={recentProjects ?? []}
           selectedId={projectId}

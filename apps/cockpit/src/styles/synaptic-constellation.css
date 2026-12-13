@@ -601,8 +601,47 @@
   text-align: center;
 }
 
-/* Below desktop width the tracks stack into one scrolling column; still no overlay. */
-@media (max-width: 1180px) {
+@media (min-width: 900px) and (max-width: 1259px) {
+  .syn-const-projects {
+    flex-wrap: nowrap;
+  }
+  .syn-const-projects > .syn-const-project-select {
+    min-width: 8.5rem;
+    flex-basis: 10.5rem;
+  }
+  .syn-const-project-chip {
+    max-width: 9.5rem;
+  }
+}
+
+/* A half-desktop tile still fits the inspector beside the radar. The launcher spans both tracks. */
+@media (min-width: 900px) and (max-width: 1180px) {
+  .syn-const-body[data-mode="holo"] {
+    --syn-const-hud-w: clamp(272px, 29vw, 330px);
+    --syn-const-attention-w: 240px;
+    grid-template-areas: "field hud" "dock dock";
+    gap: 8px;
+    padding-right: 10px;
+    padding-bottom: 10px;
+  }
+  .syn-const-body[data-mode="holo"] .syn-const-field {
+    padding: 8px 0 0 10px;
+  }
+  .syn-const-hud {
+    min-width: 0;
+    padding: 10px;
+    margin-top: 8px;
+  }
+  .syn-const-filterbar {
+    padding-block: 6px;
+  }
+  .syn-const-dock-row {
+    gap: 10px;
+    padding-left: 10px;
+  }
+}
+
+@media (max-width: 899px) {
   .syn-const-body {
     grid-template-areas:
       "field"
@@ -643,11 +682,21 @@
     padding-inline: 12px;
   }
 }
-@media (min-width: 1181px) and (max-height: 700px) {
-  .syn-const-body[data-mode="holo"] .syn-const-field {
-    overflow-y: auto;
+@media (min-width: 900px) and (max-height: 720px) {
+  .syn-const-body[data-mode="holo"] {
+    --syn-const-attention-w: 228px;
+    grid-template-areas: "field hud" "dock dock";
   }
-  .syn-const-field .syn-orbit-instrument {
-    min-height: 330px;
+  .syn-const-attention {
+    max-height: max(88px, 17vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .syn-const-attention > p {
+    display: none;
+  }
+  .syn-const-attention,
+  .syn-const-launch {
+    padding-block: 6px;
   }
 }
