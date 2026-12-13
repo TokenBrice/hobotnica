@@ -1,3 +1,5 @@
+import { SaveRosterDialog } from "./SaveRosterDialog.tsx";
+import { rosterTargetForWave } from "../state/teamRosters.ts";
 import type { WireProviderStatus, WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
@@ -117,7 +119,12 @@ describe("DelegationWaveCard Save as roster", () => {
     });
 
     act(() => {
-      root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={false} />);
+      root.render(
+        <>
+          <DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={false} />
+          <SaveRosterDialog />
+        </>,
+      );
     });
     const findButton = (text: string) =>
       Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -131,7 +138,7 @@ describe("DelegationWaveCard Save as roster", () => {
     act(() => {
       findButton("Save as roster")!.click();
     });
-    expect(useCockpitStore.getState().saveRosterTarget).toEqual({
+    expect(useCockpitStore.getState().saveRosterTarget).toMatchObject({
       threadId: "thread-1",
       waveId: "run-1:wave-0",
     });
@@ -228,11 +235,16 @@ describe("DelegationWaveCard Save as roster", () => {
       providers: [codex],
       settings,
       updateSettings,
-      saveRosterTarget: { threadId: "thread-1", waveId: "wave:auth" },
+      saveRosterTarget: rosterTargetForWave("thread-1", wave),
     });
 
     act(() => {
-      root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={false} />);
+      root.render(
+        <>
+          <DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={false} />
+          <SaveRosterDialog />
+        </>,
+      );
     });
     const dialog = document.body.querySelector<HTMLElement>(
       '[role="dialog"][aria-label="Save as roster"]',

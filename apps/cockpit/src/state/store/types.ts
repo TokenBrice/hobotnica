@@ -48,6 +48,7 @@ import type {
   CockpitRpcClientOptions,
   CockpitRpcConnectionState,
 } from "../../wire/rpcClient.ts";
+import type { RosterSourceAgent } from "../teamRosters.ts";
 import type { FleetFilterMode } from "../fleetReducer.ts";
 import type { PendingGitHobotnicaDraft } from "../gitHobotnicaDraft.ts";
 import type { BoardSelectionItem } from "../htmlRenderBridge.ts";
@@ -90,6 +91,8 @@ export interface ChunkReloadState {
 }
 
 export interface SaveRosterTarget {
+  readonly agents: ReadonlyArray<RosterSourceAgent>;
+  readonly defaultName: string;
   readonly threadId: string;
   readonly waveId: string;
 }

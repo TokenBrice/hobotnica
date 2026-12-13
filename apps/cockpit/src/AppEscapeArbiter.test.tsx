@@ -834,7 +834,12 @@ describe("App topmost-layer Escape arbiter", () => {
     });
     await act(async () => {
       useCockpitStore.getState().openSettingsModal();
-      useCockpitStore.getState().openSaveRosterDialog({ threadId: "thread-1", waveId: "wave-1" });
+      useCockpitStore.getState().openSaveRosterDialog({
+        threadId: "thread-1",
+        waveId: "wave-1",
+        agents: [],
+        defaultName: "",
+      });
       await vi.dynamicImportSettled();
     });
     act(() => {

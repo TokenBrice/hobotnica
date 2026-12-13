@@ -124,4 +124,5 @@ export default {
   "Image Lightbox": "Преглед слике",
   Menu: "Мени",
   "Command fan": "Лепеза команди",
+  "Save as roster": "Сачувај као састав",
 } satisfies Messages;

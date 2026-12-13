@@ -6,6 +6,7 @@ import type {
   WireTeamRosterSeat,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import type { FleetWaveGroup } from "./fleetReducer.ts";
 import { getT } from "../i18n/index.ts";
 import { EFFORT_OPTION_IDS, resolveModelOptionDescriptors } from "./providerOptions.ts";
 
@@ -152,6 +153,20 @@ export interface RosterSourceAgent {
   readonly providerInstanceId: string | null;
   readonly model: string | null;
   readonly effort: string | null;
+}
+
+// Keep only reusable configuration. Wave cards can unmount or refresh while the editor is open.
+export function rosterTargetForWave(threadId: string, wave: FleetWaveGroup) {
+  return {
+    threadId,
+    waveId: wave.waveId,
+    agents: wave.agents.map(({ providerInstanceId, model, effort }) => ({
+      providerInstanceId,
+      model,
+      effort,
+    })),
+    defaultName: wave.agents.find((agent) => agent.rosterName)?.rosterName ?? "",
+  };
 }
 
 export function seatsFromAgents(

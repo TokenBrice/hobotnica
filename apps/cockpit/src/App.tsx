@@ -91,6 +91,9 @@ const GitHobotnicaDraftBanner = retryableLazy(() =>
     default: mod.GitHobotnicaDraftBanner,
   })),
 );
+const SaveRosterDialog = retryableLazy(() =>
+  import("./components/SaveRosterDialog.tsx").then((mod) => ({ default: mod.SaveRosterDialog })),
+);
 const SettingsModal = retryableLazy(() =>
   import("./components/SettingsModal.tsx").then((mod) => ({ default: mod.SettingsModal })),
 );
@@ -275,6 +278,7 @@ function CockpitWorkspace() {
   const commandPaletteOpen = useCockpitStore((state) => state.commandPaletteOpen);
   const attentionInboxOpen = useCockpitStore((state) => state.attentionInboxOpen);
   const addProjectModalOpen = useCockpitStore((state) => state.addProjectModalOpen);
+  const savingRoster = useCockpitStore((state) => state.saveRosterTarget !== null);
   const settingsModalOpen = useCockpitStore((state) => state.settingsModalOpen);
   const settingsModalTab = useCockpitStore((state) => state.settingsModalTab);
   const lastError = useCockpitStore((state) => state.lastError);
@@ -440,7 +444,11 @@ function CockpitWorkspace() {
         hasPausedDelegatedTask(state, state.activeThreadId)),
   );
   const hasBlockingModalOpen =
-    settingsModalOpen || addProjectModalOpen || commandPaletteOpen || attentionInboxOpen;
+    settingsModalOpen ||
+    addProjectModalOpen ||
+    commandPaletteOpen ||
+    attentionInboxOpen ||
+    savingRoster;
   const hasPendingInUnloadedActiveThread = Boolean(
     activeThreadId &&
     projectedThread?.id !== activeThreadId &&
@@ -1759,6 +1767,18 @@ function CockpitWorkspace() {
               onTabChange={setSettingsModalTab}
               onClose={closeSettingsModal}
             />
+          </Suspense>
+        </PanelErrorBoundary>
+      ) : null}
+
+      {savingRoster ? (
+        <PanelErrorBoundary
+          panelName={t("Save as roster")}
+          overlay
+          onDismiss={() => useCockpitStore.getState().openSaveRosterDialog(null)}
+        >
+          <Suspense fallback={null}>
+            <SaveRosterDialog />
           </Suspense>
         </PanelErrorBoundary>
       ) : null}

@@ -1,3 +1,4 @@
+import { rosterTargetForWave } from "../../state/teamRosters.ts";
 import type { WirePublicMessageDispatchCommand } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   ChevronsDownUp,
@@ -791,7 +792,7 @@ function ThreadSynapseExecutionStage({
                 onLocateWave={
                   onLocateWave === undefined ? null : () => onLocateWave(threadId, wave.waveId)
                 }
-                onSaveRoster={() => openSaveRosterDialog({ threadId, waveId: wave.waveId })}
+                onSaveRoster={() => openSaveRosterDialog(rosterTargetForWave(threadId, wave))}
               />
             ) : null}
           </div>

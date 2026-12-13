@@ -282,29 +282,62 @@ describe("independent conversation workspace", () => {
     );
   });
 
-  it("keeps the Save as roster dialog on top when navigation shortcuts fire", async () => {
+  it("owns roster edits above the focused Stage even when its wave has no mounted chat card", async () => {
     seed();
+    const waveId = "run-1:wave-0";
+    await import("./components/SaveRosterDialog.tsx");
+    store.setState({
+      subagentTelemetryByKey: {
+        done: makeTelemetryEntry({
+          key: "done",
+          subagentId: "done",
+          owningThreadId: "alpha",
+          waveId,
+          phase: "completed",
+          completedAtMs: 1_800_000_000_000,
+        }),
+      },
+    });
+    await import("./components/synaptic/SynapseExecutionStage.tsx");
     await mount();
-    const target = { threadId: "alpha", waveId: "test-wave" };
-    act(() => store.getState().openSaveRosterDialog(target));
+    act(() => button("Focus pane 1").click());
+    await act(async () => {
+      button("Toggle Fleet Rail (Alt+3)").click();
+      await vi.dynamicImportSettled();
+    });
+    const save = container.querySelector<HTMLButtonElement>("[data-stage-save-roster]")!;
+    expect(save).not.toBeNull();
+    await act(async () => {
+      save.click();
+      await vi.dynamicImportSettled();
+    });
+    const dialog = document.querySelector('[role="dialog"][aria-label="Save as roster"]');
+    expect(dialog).not.toBeNull();
+    const name = dialog!.querySelector<HTMLInputElement>('input[aria-label="Roster name"]')!;
+    act(() => setNativeValue(name, "My beta roster"));
     for (const key of ["a", "w", "e", "c", "q"]) {
       act(() =>
-        window.dispatchEvent(
+        name.dispatchEvent(
           new KeyboardEvent("keydown", {
             key,
             code: "Key" + key.toUpperCase(),
             altKey: true,
+            bubbles: true,
             cancelable: true,
           }),
         ),
       );
       expect(store.getState().activeLens).toBe("synapse");
-      expect(store.getState().saveRosterTarget).toEqual(target);
+      expect(store.getState().saveRosterTarget).toMatchObject({ threadId: "alpha", waveId });
+      expect(name.isConnected).toBe(true);
+      expect(name.value).toBe("My beta roster");
     }
     act(() =>
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })),
     );
     expect(store.getState().saveRosterTarget).toBeNull();
+    expect(name.isConnected).toBe(false);
+    expect(count()).toBe("1");
   });
 
   it("uses one-hand lens keys including Cyrillic keyboard positions and preserves the selected pane", async () => {

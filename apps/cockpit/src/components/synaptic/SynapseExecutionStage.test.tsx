@@ -1287,7 +1287,7 @@ describe("SynapseExecutionStage", () => {
     expect(onLocateWave).toHaveBeenCalledExactlyOnceWith(THREAD_ID, WAVE_NEW);
 
     act(() => report.querySelector<HTMLButtonElement>("[data-stage-save-roster]")!.click());
-    expect(useCockpitStore.getState().saveRosterTarget).toEqual({
+    expect(useCockpitStore.getState().saveRosterTarget).toMatchObject({
       threadId: THREAD_ID,
       waveId: WAVE_NEW,
     });
