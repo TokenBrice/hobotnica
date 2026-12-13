@@ -23,7 +23,9 @@ import {
   ORBIT_W,
   type OrbitScene,
   type OrbitSceneOptions,
+  allocateOrbitVisibility,
   buildOrbitScene,
+  directOwnerThreadId,
   orbitPaintKey,
   resolveSceneMarkId,
   seatBudgetForPlotWidth,
@@ -671,6 +673,61 @@ describe("buildOrbitScene", () => {
     expect(severityUrgency("failed")).toBeLessThan(severityUrgency("attention"));
     expect(severityUrgency("attention")).toBeLessThan(severityUrgency("active"));
     expect(severityUrgency("active")).toBe(severityUrgency("quiet"));
+  });
+
+  it("matches buildOrbitScene omitted seats and threads via allocateOrbitVisibility across budgets and densities", () => {
+    const denseThreads = Array.from({ length: 20 }, (_, i) => running("t" + i, "p" + i));
+    const denseTelemetry = Array.from({ length: 100 }, (_, i) =>
+      seat("s" + i, "t" + (i < 55 ? 0 : 1 + (i % 19))),
+    );
+    const denseClusters = clustersOf(denseThreads, denseTelemetry);
+    for (const width of [500, 720, 1100]) {
+      const options: OrbitSceneOptions = {
+        seatBudget: seatBudgetForPlotWidth(width),
+        scale: width / ORBIT_W,
+        selection: null,
+      };
+      const built = buildOrbitScene(denseClusters, options);
+      const allocated = allocateOrbitVisibility(denseClusters, options);
+      for (const thread of built.threads) {
+        expect(allocated.hiddenSeatTaskIdsByThread.get(thread.threadId) ?? []).toEqual(
+          thread.hiddenSeats?.taskIds ?? [],
+        );
+      }
+      for (const aggregate of built.threadAggregates) {
+        expect(allocated.hiddenThreadIdsByProject.get(aggregate.projectId) ?? []).toEqual(
+          aggregate.threadIds,
+        );
+      }
+    }
+
+    // Sparse density: 3 projects and 1 agent keeps all 3 project sectors and 0 omitted seats.
+    const sparseClusters = clustersOf(
+      [running("a-1", "proj-a"), running("b-1", "proj-b"), running("c-1", "proj-c")],
+      [seat("only-seat", "a-1")],
+    );
+    const sparseBuilt = scene(sparseClusters, { seatBudget: 6 });
+    const sparseAllocated = allocateOrbitVisibility(sparseClusters, {
+      seatBudget: 6,
+      scale: 1,
+      selection: null,
+    });
+    expect(sparseBuilt.projects).toHaveLength(3);
+    expect(sparseBuilt.seats).toHaveLength(1);
+    expect(sparseAllocated.hiddenSeatTaskIdsByThread.size).toBe(0);
+    expect(sparseAllocated.hiddenThreadIdsByProject.size).toBe(0);
+  });
+
+  it("preserves direct reporting owner separately from root owningThreadId", () => {
+    const clusters = clustersOf([running("root-a", "proj-a")], [seat("child-1", "root-a")]);
+    const direct = clusters[0]!.agents[0]!;
+    expect(directOwnerThreadId(direct)).toBe("root-a");
+    const nested = {
+      ...direct,
+      depth: 1,
+      agent: { ...direct.agent, owningThreadId: "delegate-a" },
+    };
+    expect(directOwnerThreadId(nested)).toBe("delegate-a");
   });
 });
 

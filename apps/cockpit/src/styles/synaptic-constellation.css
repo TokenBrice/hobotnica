@@ -3,7 +3,7 @@
 .syn-const-root {
   --syn-const-rose: var(--status-failed);
   --syn-const-amber: var(--status-needs-you);
-  --syn-const-hud-w: 240px;
+  --syn-const-hud-w: clamp(328px, 24vw, 396px);
   --syn-const-sat-h: 64px;
   --syn-const-sat-gap: 10px;
   position: relative;
@@ -175,6 +175,67 @@
   border-color: color-mix(in oklab, var(--syn-const-rose) 38%, transparent);
 }
 
+.syn-const-cluster[data-selected="true"] {
+  border-color: var(--syn-cyan-border);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--syn-cyan) 22%, transparent);
+}
+
+.syn-const-unowned {
+  border-style: dashed;
+  border-color: color-mix(in oklab, var(--syn-const-amber) 48%, var(--hairline-strong));
+  background-image: none;
+}
+
+.syn-const-thread-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.syn-const-cluster-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.syn-const-project-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 8px 2px 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-chip);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.syn-const-project-btn:hover,
+.syn-const-project-btn[aria-pressed="true"] {
+  border-color: var(--syn-cyan-border);
+  background-color: var(--syn-cyan-surface);
+  color: var(--ink-primary);
+}
+
+.syn-const-unowned-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.syn-const-unowned-list > .syn-const-sat {
+  flex: 1 1 220px;
+  max-width: 300px;
+}
+
 .syn-const-row {
   display: flex;
   align-items: center;
@@ -213,6 +274,18 @@
 
 .syn-const-core:hover {
   border-color: var(--syn-cyan);
+}
+
+.syn-const-core[aria-pressed="true"] {
+  border-color: var(--syn-cyan);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 45%, transparent),
+    0 0 0 1px var(--syn-cyan),
+    0 0 32px -10px color-mix(in oklab, var(--syn-cyan) 60%, transparent);
+}
+
+.syn-const-core[data-traced="true"]:not([aria-pressed="true"]) {
+  border-color: color-mix(in oklab, var(--syn-cyan) 65%, transparent);
 }
 
 .syn-const-core[data-tone="needs_you"] {
@@ -311,6 +384,13 @@
   border-left-color: var(--syn-seat-color, var(--syn-cyan));
 }
 
+.syn-const-sat[aria-pressed="true"] {
+  border-color: var(--syn-cyan);
+  border-left-color: var(--syn-cyan);
+  background-color: color-mix(in oklab, var(--syn-cyan) 10%, var(--surface-panel));
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--syn-cyan) 45%, transparent);
+}
+
 .syn-const-sat[data-colliding="true"] {
   border-color: color-mix(in oklab, var(--syn-const-rose) 60%, transparent);
   border-left-color: var(--syn-const-rose);
@@ -402,8 +482,15 @@
   box-shadow: 0 0 26px -8px color-mix(in oklab, var(--syn-const-rose) 70%, transparent);
 }
 
-.syn-const-collision:hover {
+.syn-const-collision:hover,
+.syn-const-collision[aria-pressed="true"] {
   border-color: var(--syn-const-amber);
+}
+
+.syn-const-collision[aria-pressed="true"] {
+  box-shadow:
+    0 0 0 1px var(--syn-const-amber),
+    0 0 26px -8px color-mix(in oklab, var(--syn-const-rose) 70%, transparent);
 }
 
 .syn-const-collision-label {
@@ -500,6 +587,7 @@
 .syn-const-cta:focus-visible,
 .syn-const-sat:focus-visible,
 .syn-const-core:focus-visible,
+.syn-const-project-btn:focus-visible,
 .syn-const-collision:focus-visible {
   outline: 2px solid var(--ring-focus);
   outline-offset: 1px;
@@ -583,6 +671,9 @@
 
 /* A half-desktop tile keeps the inspector beside the full-height field without squeezing the radar. */
 @media (min-width: 900px) and (max-width: 1180px) {
+  .syn-const-body {
+    --syn-const-hud-w: clamp(276px, 28vw, 328px);
+  }
   .syn-const-body[data-mode="holo"] {
     --syn-const-hud-w: clamp(276px, 28vw, 328px);
   }

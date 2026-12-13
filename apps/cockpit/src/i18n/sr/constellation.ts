@@ -51,6 +51,26 @@ const SHARED_PATH_DESC = {
   other:
     "{count} места исте нити уређује ову путању. Ово је поклапање путање, а не откривени Git сукоб.",
 };
+const OMITTED_SEAT_COUNT = {
+  one: "{count} место изостављено са мапе",
+  few: "{count} места изостављена са мапе",
+  other: "{count} места изостављено са мапе",
+};
+const DRAWN_SEAT_TOGGLE = {
+  one: "Прикажи {count} место нацртано на мапи",
+  few: "Прикажи {count} места нацртана на мапи",
+  other: "Прикажи {count} места нацртаних на мапи",
+};
+const OMITTED_THREAD_COUNT = {
+  one: "{count} нит изостављена са мапе",
+  few: "{count} нити изостављене са мапе",
+  other: "{count} нити изостављено са мапе",
+};
+const DRAWN_THREAD_TOGGLE = {
+  one: "Прикажи {count} нит нацртану на мапи",
+  few: "Прикажи {count} нити нацртане на мапи",
+  other: "Прикажи {count} нити нацртаних на мапи",
+};
 
 export default {
   // Modes, scopes, toolbar, and wave review
@@ -125,6 +145,8 @@ export default {
 
   // Cards view clusters and satellites
   "Inspect {label}": "Прегледај {label}",
+  "Select {label}": "Изабери {label}",
+  "Select {title}": "Изабери {title}",
   "{tokens} tok": "{tokens} ток.",
   "{title} mission cluster": "{title}: кластер мисија",
   "Open {title}": "Отвори {title}",
@@ -148,15 +170,27 @@ export default {
     few: "+још {count} места",
     other: "+још {count} места",
   },
+  "Show fewer threads": "Прикажи мање нити",
+  "+{count} more threads": {
+    one: "+још {count} нит",
+    few: "+још {count} нити",
+    other: "+још {count} нити",
+  },
   "No active child agents": "Нема активних подређених агената",
   "{seats} edit {path} (path match, not a detected conflict)":
     "{seats} уређују {path} (поклапање путање, није откривен сукоб)",
   "SHARED EDIT PATH · {path}": "ЗАЈЕДНИЧКА ПУТАЊА ИЗМЕНЕ · {path}",
+  "Show fewer shared edit paths": "Прикажи мање заједничких путања измене",
   "+{count} more shared edit paths": {
     one: "+још {count} заједничка путања измене",
     few: "+још {count} заједничке путање измене",
     other: "+још {count} заједничких путања измене",
   },
+  "Ownership unresolved": "Власништво није разрешено",
+  "Direct owner thread is not loaded. No route is drawn.":
+    "Нит непосредног власника није учитана. Путања није нацртана.",
+  "Seats without a known owner": "Места без познатог власника",
+  "Owner unknown": "Непознат власник",
 
   // Fleet pulse HUD and provider quota dials
   "Selection, fleet pulse and provider pools": "Избор, пулс Флоте и скупови провајдера",
@@ -313,4 +347,43 @@ export default {
   "The selected item left the current filter or finished updating. Nothing was opened or changed.":
     "Изабрана ставка више не припада тренутном филтеру или је завршила ажурирање. Ништа није отворено нити измењено.",
   "Clear selection": "Очисти избор",
+  "Direct owner": "Непосредни власник",
+  "Direct owner not loaded": "Непосредни власник није учитан",
+  "Draft preserved": "Нацрт је сачуван",
+  "Not open in workspace": "Није отворено у радном простору",
+  "Return to pane {pane}": "Повратак на окно {pane}",
+  "Choose pane to replace": "Изабери окно за замену",
+  "Owner thread unknown": "Нит власника је непозната",
+  "Back to overview": "Назад на преглед",
+  "Projects in view": "Пројекти у приказу",
+  "{count} seat omitted from map": OMITTED_SEAT_COUNT,
+  "{count} seats omitted from map": OMITTED_SEAT_COUNT,
+  "Hide seats drawn on map": "Сакриј места нацртана на мапи",
+  "Show {count} seat drawn on map": DRAWN_SEAT_TOGGLE,
+  "Show {count} seats drawn on map": DRAWN_SEAT_TOGGLE,
+  "Seats drawn on map": "Места нацртана на мапи",
+  "{count} thread omitted from map": OMITTED_THREAD_COUNT,
+  "{count} threads omitted from map": OMITTED_THREAD_COUNT,
+  "Hide threads drawn on map": "Сакриј нити нацртане на мапи",
+  "Show {count} thread drawn on map": DRAWN_THREAD_TOGGLE,
+  "Show {count} threads drawn on map": DRAWN_THREAD_TOGGLE,
+  "Threads drawn on map": "Нити нацртане на мапи",
+  "Selection updated": "Избор је ажуриран",
+  "Seat completed": "Место је завршено",
+  "Seat failed": "Место је неуспешно",
+  "Seat stopped": "Место је заустављено",
+  "This seat left live totals during your detour. Completed evidence stays separate from current live totals.":
+    "Ово место је напустило активне бројеве током вашег обиласка. Завршени докази остају одвојени од тренутних активних бројева.",
+  "Reveal owner": "Прикажи власника",
+  "Outside project filter": "Ван филтера пројекта",
+  "Belongs to {project}, which is hidden by the active project filter.":
+    "Припада пројекту {project}, који је сакривен активним филтером пројекта.",
+  "Show all projects": "Прикажи све пројекте",
+  "Thread settled": "Нит је завршена",
+  "Thread returned to live": "Нит је поново активна",
+  "This thread left the Live filter during your detour. Completed evidence stays separate from current live totals.":
+    "Ова нит је напустила филтер Уживо током вашег обиласка. Завршени докази остају одвојени од тренутних активних бројева.",
+  "This thread became active again and left the Settled filter.":
+    "Ова нит је поново постала активна и напустила филтер Завршено.",
+  "Show all threads": "Прикажи све нити",
 } satisfies Messages;

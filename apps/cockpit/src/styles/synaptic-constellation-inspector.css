@@ -1,0 +1,393 @@
+/* Constellation inspector ownership breadcrumb, pane ticks, overflow, and detour styles (lazy). */
+
+:where(.syn-orbit-inspector, .syn-const-root) [data-pane-number="1"] {
+  --const-pane-signal: var(--syn-cyan);
+}
+
+:where(.syn-orbit-inspector, .syn-const-root) [data-pane-number="2"] {
+  --const-pane-signal: color-mix(in oklab, var(--accent-brand) 70%, var(--ink-primary));
+}
+
+:where(.syn-orbit-inspector, .syn-const-root) [data-pane-number="3"] {
+  --const-pane-signal: color-mix(in oklab, var(--provider-deepseek) 78%, var(--ink-primary));
+}
+
+/* Luminous owner breadcrumb aligned to the active seat and its real destination pane. */
+.syn-const-owner-trace {
+  --const-bracket: var(--const-pane-signal, var(--orbit-cyan, var(--syn-cyan)));
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 10px 0 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in oklab, var(--const-bracket) 30%, var(--hairline-subtle));
+  background-color: color-mix(in oklab, var(--const-bracket) 8%, var(--surface-rail));
+  background-image:
+    linear-gradient(var(--const-bracket), var(--const-bracket)),
+    linear-gradient(var(--const-bracket), var(--const-bracket)),
+    linear-gradient(var(--const-bracket), var(--const-bracket)),
+    linear-gradient(var(--const-bracket), var(--const-bracket)),
+    linear-gradient(var(--const-bracket), var(--const-bracket)),
+    linear-gradient(var(--const-bracket), var(--const-bracket)),
+    linear-gradient(var(--const-bracket), var(--const-bracket)),
+    linear-gradient(var(--const-bracket), var(--const-bracket));
+  background-position:
+    top left,
+    top left,
+    top right,
+    top right,
+    bottom left,
+    bottom left,
+    bottom right,
+    bottom right;
+  background-repeat: no-repeat;
+  background-size:
+    10px 1.5px,
+    1.5px 10px,
+    10px 1.5px,
+    1.5px 10px,
+    10px 1.5px,
+    1.5px 10px,
+    10px 1.5px,
+    1.5px 10px;
+  box-shadow: inset 0 0 22px -12px
+    color-mix(in oklab, var(--const-bracket) calc(40% * var(--hud-glow-scale, 1)), transparent);
+}
+
+.syn-const-owner-trace[data-pane-loaded="false"] {
+  --const-bracket: var(--hairline-strong);
+  background-color: var(--surface-rail);
+  box-shadow: none;
+}
+
+.syn-const-owner-trace[data-unresolved="true"] {
+  --const-bracket: var(--status-needs-you);
+  border-style: dashed;
+  background-color: color-mix(in oklab, var(--status-needs-you) 8%, var(--surface-rail));
+  box-shadow: none;
+}
+
+/* Single luminous white filament linking the radar edge into the resolved owner breadcrumb. */
+.syn-const-owner-filament {
+  position: absolute;
+  top: 20px;
+  left: -17px;
+  width: 17px;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--ink-primary) 92%, var(--const-bracket)),
+    var(--ink-primary)
+  );
+  box-shadow: 0 0 calc(8px * var(--hud-glow-scale, 1))
+    color-mix(in oklab, var(--ink-primary) 72%, var(--const-bracket));
+  pointer-events: none;
+}
+
+.syn-const-owner-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.syn-const-pane-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in oklab, var(--const-pane-signal, var(--syn-cyan)) 55%, transparent);
+  background-color: color-mix(
+    in oklab,
+    var(--const-pane-signal, var(--syn-cyan)) 16%,
+    var(--surface-code)
+  );
+  color: var(--const-pane-signal, var(--syn-cyan));
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.04em;
+}
+
+.syn-const-pane-ticks {
+  flex: none;
+  margin-left: auto;
+  overflow: visible;
+}
+
+.syn-const-pane-ticks path {
+  fill: none;
+  stroke: color-mix(in oklab, var(--ink-muted) 42%, transparent);
+  stroke-width: 2.2;
+  stroke-linecap: square;
+}
+
+.syn-const-pane-ticks path[data-lit="true"] {
+  stroke: var(--const-pane-signal, var(--syn-cyan));
+}
+
+.syn-const-owner-link {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.syn-const-owner-link:hover {
+  color: var(--const-pane-signal, var(--syn-cyan));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.syn-const-owner-link[data-level="thread"] {
+  color: color-mix(in oklab, var(--const-pane-signal, var(--ink-primary)) 26%, var(--ink-primary));
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.syn-const-owner-direct {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding-top: 2px;
+  border-top: 1px solid color-mix(in oklab, var(--const-bracket) 22%, transparent);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.syn-const-owner-seat {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.syn-const-owner-meta {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+}
+
+.syn-const-return-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-color: color-mix(in oklab, var(--const-pane-signal, var(--syn-cyan)) 62%, transparent);
+  background-color: color-mix(
+    in oklab,
+    var(--const-pane-signal, var(--syn-cyan)) 16%,
+    var(--surface-chip)
+  );
+  font-weight: 600;
+}
+
+.syn-const-return-btn:hover {
+  border-color: var(--const-pane-signal, var(--syn-cyan));
+}
+
+.syn-const-return-arrow {
+  color: var(--const-pane-signal, var(--syn-cyan));
+  font-family: var(--font-mono);
+}
+
+/* Overview project list & bracketed attention / unresolved gap callouts. */
+.syn-const-overview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 10px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.syn-const-overview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid var(--hairline-subtle);
+  border-left: 2px solid var(--orbit-tone, var(--hairline-strong));
+  background-color: var(--surface-rail);
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.syn-const-overview-row:hover {
+  border-color: var(--hairline-strong);
+  background-color: var(--surface-hover);
+}
+
+.syn-const-overview-row-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.syn-const-overview-row-title {
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-const-overview-row-counts {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.syn-const-attention-card {
+  --const-callout: var(--orbit-tone, var(--status-needs-you));
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  margin: 10px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in oklab, var(--const-callout) 45%, transparent);
+  background-color: color-mix(in oklab, var(--const-callout) 10%, var(--surface-rail));
+  background-image:
+    linear-gradient(var(--const-callout), var(--const-callout)),
+    linear-gradient(var(--const-callout), var(--const-callout)),
+    linear-gradient(var(--const-callout), var(--const-callout)),
+    linear-gradient(var(--const-callout), var(--const-callout)),
+    linear-gradient(var(--const-callout), var(--const-callout)),
+    linear-gradient(var(--const-callout), var(--const-callout)),
+    linear-gradient(var(--const-callout), var(--const-callout)),
+    linear-gradient(var(--const-callout), var(--const-callout));
+  background-position:
+    top left,
+    top left,
+    top right,
+    top right,
+    bottom left,
+    bottom left,
+    bottom right,
+    bottom right;
+  background-repeat: no-repeat;
+  background-size:
+    8px 1.5px,
+    1.5px 8px,
+    8px 1.5px,
+    1.5px 8px,
+    8px 1.5px,
+    1.5px 8px,
+    8px 1.5px,
+    1.5px 8px;
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.syn-const-attention-card:hover {
+  border-color: var(--const-callout);
+}
+
+.syn-const-attention-kicker {
+  color: var(--const-callout);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.syn-const-attention-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.syn-const-attention-meta {
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.syn-const-gap-card {
+  margin: 10px 0 4px;
+  padding: 10px;
+  border: 1px dashed color-mix(in oklab, var(--status-needs-you) 50%, var(--hairline-strong));
+  background-color: var(--surface-rail);
+}
+
+.syn-const-overflow-head {
+  margin: 10px 0 2px;
+  color: var(--orbit-cyan, var(--syn-cyan));
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.syn-const-detour-card {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline-strong);
+  border-left: 2px solid var(--orbit-cyan, var(--syn-cyan));
+  background-color: var(--surface-rail);
+}
+
+.syn-const-owner-link:focus-visible,
+.syn-const-overview-row:focus-visible,
+.syn-const-attention-card:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+}
+
+[data-hud="stealth"] .syn-const-owner-trace,
+[data-hud="stealth"] .syn-const-owner-filament,
+[data-hud="stealth"] .syn-const-attention-card {
+  box-shadow: none;
+}
+
+[data-hud="stealth"] .syn-const-owner-trace {
+  background-color: var(--surface-rail);
+}
+
+@media (forced-colors: active) {
+  .syn-const-owner-trace,
+  .syn-const-attention-card,
+  .syn-const-gap-card,
+  .syn-const-detour-card {
+    border-color: CanvasText;
+    background-color: Canvas;
+    background-image: none;
+    box-shadow: none;
+  }
+
+  .syn-const-owner-filament {
+    background: Highlight;
+    box-shadow: none;
+  }
+
+  .syn-const-pane-ticks path {
+    stroke: GrayText;
+  }
+
+  .syn-const-pane-ticks path[data-lit="true"] {
+    stroke: Highlight;
+  }
+}

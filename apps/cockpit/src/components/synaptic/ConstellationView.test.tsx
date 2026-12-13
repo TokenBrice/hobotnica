@@ -6,11 +6,12 @@ import type {
   WireProviderStatus,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { act } from "react";
+import { Activity, act } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../../i18n/index.ts";
+import { soloWorkspace } from "../../state/chatWorkspace.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
 import {
@@ -181,7 +182,13 @@ describe("ConstellationView", () => {
   useCockpitTestRoot((view) => ({ container, root } = view));
   // Selection, scope and the visit baseline last one auth session; start each case in a new one.
   beforeEach(() => {
-    useCockpitStore.setState({ authStatus: "authenticated" });
+    useCockpitStore.setState({
+      authStatus: "authenticated",
+      activeThreadId: null,
+      workspace: soloWorkspace(null),
+      draftsByThreadId: {},
+      selectedProjectFilterId: null,
+    });
     useCockpitStore.setState({ authStatus: "unknown" });
   });
 
@@ -318,9 +325,19 @@ describe("ConstellationView", () => {
     expect(chord.querySelector(".syn-const-chord-inner")).not.toBeNull();
   });
 
-  it("opens Synapse on the mission when a core card or satellite is clicked", () => {
+  it("selects a Cards thread or satellite into the shared inspector without hidden opening", () => {
     seed();
     const spies = spyStore();
+    useCockpitStore.setState({
+      draftsByThreadId: {
+        "alpha-run": {
+          text: "keep this draft",
+          attachments: [],
+          modelSelection: null,
+          updatedAtMs: T0_MS,
+        },
+      },
+    });
     renderCards();
 
     act(() => {
@@ -328,11 +345,19 @@ describe("ConstellationView", () => {
         .querySelector<HTMLButtonElement>('[data-slot="constellation-core"]')!
         .click();
     });
-    expect(spies.selectThread).toHaveBeenLastCalledWith("alpha-run");
+    expect(spies.selectThread).not.toHaveBeenCalled();
+    expect(spies.inspectSubagent).not.toHaveBeenCalled();
+    expect(inspector().dataset.selection).toBe("thread:alpha-run");
+    expect(useCockpitStore.getState().draftsByThreadId["alpha-run"]?.text).toBe("keep this draft");
 
     act(() => {
       container.querySelector<HTMLButtonElement>('[data-seat-key="seat-codex"]')!.click();
     });
+    expect(spies.selectThread).not.toHaveBeenCalled();
+    expect(spies.inspectSubagent).not.toHaveBeenCalled();
+    expect(inspector().dataset.selection).toBe("seat:alpha-run/seat-codex");
+
+    act(() => exactButton(inspector(), "Inspect")!.click());
     expect(spies.selectThread).toHaveBeenLastCalledWith("alpha-run");
     expect(spies.setFleetRailOpen).toHaveBeenCalledWith("alpha-run", true);
     expect(spies.inspectSubagent).toHaveBeenCalledWith({
@@ -344,7 +369,7 @@ describe("ConstellationView", () => {
     });
   });
 
-  it("bridges colliding seats and routes the collision banner to the first colliding seat", () => {
+  it("bridges colliding seats and selects the collision banner in the shared inspector without hidden opening", () => {
     seed();
     const spies = spyStore();
     renderCards();
@@ -362,12 +387,10 @@ describe("ConstellationView", () => {
     expect(banner.textContent).toContain("Implementer ⇄ Refactorer");
 
     act(() => banner.click());
-    expect(spies.selectThread).toHaveBeenCalledWith("alpha-run");
-    expect(spies.setFleetRailOpen).toHaveBeenCalledWith("alpha-run", true);
-    expect(spies.inspectSubagent).toHaveBeenCalledWith(
-      expect.objectContaining({ key: "seat-claude", owningThreadId: "alpha-run" }),
-    );
-    expect(spies.setActiveLens).toHaveBeenLastCalledWith("synapse");
+    expect(spies.selectThread).not.toHaveBeenCalled();
+    expect(spies.setActiveLens).not.toHaveBeenCalled();
+    expect(inspector().dataset.selection).toBe("path:alpha-run:src/app.ts");
+    expect(inspector().textContent).toContain("Shared edit path");
   });
 
   it("routes a waiting mark's Review request action from the inspector without a bottom attention dock", () => {
@@ -1057,13 +1080,20 @@ describe("ConstellationView", () => {
     // The map draws a budget of marks; the legend accounts for the rest.
     const overflow = container.querySelector<HTMLElement>("[data-orbit-overflow]")!;
     expect(overflow.textContent).toContain(`${seatMarks().length} of 40 seats drawn`);
-    // The +N mark opens every live seat in the inspector; picking one draws it on the map.
+    // The +N mark opens the exact omitted live seats first; picking one draws it on the map.
     const drawn = new Set(seatMarks());
+    const expectedOmitted = 40 - drawn.size;
     act(() => mark("seats:alpha-run").click());
     const rows = () =>
       Array.from(inspector().querySelectorAll<HTMLElement>("[data-seat-row]")).map(
         (row) => row.dataset.seatRow,
       );
+    expect(rows()).toHaveLength(expectedOmitted);
+    expect(rows().every((taskId) => !drawn.has(`seat:${taskId}`))).toBe(true);
+    const showDrawn = inspector().querySelector<HTMLButtonElement>(
+      '[data-slot="constellation-toggle-drawn-seats"]',
+    )!;
+    act(() => showDrawn.click());
     expect(rows()).toHaveLength(40);
     const hidden = rows().find((taskId) => !drawn.has(`seat:${taskId}`))!;
     expect(hidden).toBeDefined();
@@ -1291,5 +1321,259 @@ describe("ConstellationView", () => {
     } finally {
       await act(async () => setLanguage("en"));
     }
+  });
+
+  it("groups Cards seats by their actual threads, makes thread overflow navigable, and preserves selection across Holo and Cards", () => {
+    const sideThreads = Array.from({ length: 6 }, (_, index) =>
+      makeNavThread(`alpha-extra-${index}`, "proj-a", { title: `Alpha extra ${index}` }),
+    );
+    const seatOnSide = makeTelemetryEntry({
+      key: "seat-side",
+      subagentId: "seat-side",
+      owningThreadId: "alpha-side",
+      title: "Side worker",
+    });
+    seed({
+      threads: [alphaRun, alphaSide, ...sideThreads, betaAsk],
+      telemetry: [seatClaude, seatOnSide],
+    });
+    const spies = spyStore();
+    render();
+
+    // Select a seat in Holo, switch Holo -> Cards -> Holo: selection and inspector survive.
+    act(() => mark("seat:alpha-side/seat-side").click());
+    expect(inspector().dataset.selection).toBe("seat:alpha-side/seat-side");
+    chooseMode("CARDS");
+    expect(inspector().dataset.selection).toBe("seat:alpha-side/seat-side");
+
+    const alpha = clusterFor("proj-a");
+    const groups = Array.from(
+      alpha.querySelectorAll<HTMLElement>('[data-slot="constellation-thread-group"]'),
+    );
+    expect(groups.map((el) => el.dataset.threadId)).toEqual(["alpha-run", "alpha-side"]);
+    // Each thread group renders only its own seat, never cross-attaching seats.
+    expect(groups[0]!.querySelector('[data-seat-key="seat-claude"]')).not.toBeNull();
+    expect(groups[0]!.querySelector('[data-seat-key="seat-side"]')).toBeNull();
+    expect(groups[1]!.querySelector('[data-seat-key="seat-side"]')).not.toBeNull();
+    expect(groups[1]!.querySelector('[data-seat-key="seat-claude"]')).toBeNull();
+    expect(
+      groups[1]!
+        .querySelector<HTMLButtonElement>('[data-seat-key="seat-side"]')
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    // Thread overflow button in Cards expands omitted threads and updates inspector without opening Synapse.
+    const moreThreads = alpha.querySelector<HTMLButtonElement>(
+      '[data-slot="constellation-more-threads"]',
+    )!;
+    expect(moreThreads.getAttribute("aria-expanded")).toBe("false");
+    act(() => moreThreads.click());
+    expect(moreThreads.getAttribute("aria-expanded")).toBe("true");
+    expect(inspector().dataset.selection).toBe("threads:proj-a");
+    expect(spies.selectThread).not.toHaveBeenCalled();
+
+    chooseMode("HOLO");
+    expect(inspector().dataset.selection).toBe("threads:proj-a");
+  });
+
+  it("preserves selection and HUD scroll across Activity hide/reveal and theme changes while telemetry arrives", () => {
+    seed();
+    const renderActivity = (visible: boolean) =>
+      act(() =>
+        root.render(
+          <Activity mode={visible ? "visible" : "hidden"}>
+            <ConstellationView onStartDraft={vi.fn()} />
+          </Activity>,
+        ),
+      );
+
+    renderActivity(true);
+    act(() => mark("seat:alpha-run/seat-codex").click());
+    const hud = container.querySelector<HTMLElement>('[data-slot="constellation-hud"]')!;
+    hud.scrollTop = 180;
+    act(() => hud.dispatchEvent(new Event("scroll")));
+
+    // Hide the lens, mutate theme and telemetry while hidden, then reveal.
+    renderActivity(false);
+    hud.scrollTop = 0;
+    document.documentElement.setAttribute("data-theme", "obsidian");
+    act(() =>
+      seed({
+        telemetry: [seatClaude, { ...seatCodex, currentActivityLabel: "Checking tests" }],
+      }),
+    );
+
+    try {
+      renderActivity(true);
+      expect(inspector().dataset.selection).toBe("seat:alpha-run/seat-codex");
+      expect(
+        container.querySelector<HTMLElement>('[data-slot="constellation-hud"]')?.scrollTop,
+      ).toBe(180);
+    } finally {
+      document.documentElement.removeAttribute("data-theme");
+    }
+  });
+
+  it("names detour completion and filter events and offers reveal owner or completed wave without altering live totals", () => {
+    const runningSeat = makeTelemetryEntry({
+      key: "seat-finish",
+      subagentId: "seat-finish",
+      owningThreadId: "alpha-run",
+      waveId: "run-a:wave-0",
+      title: "Verifier",
+      phase: "tool_running",
+    });
+    seed({ threads: [alphaRun, betaAsk], telemetry: [seatClaude, runningSeat] });
+    const spies = spyStore();
+    render();
+
+    act(() => mark("seat:alpha-run/seat-finish").click());
+    expect(inspector().dataset.selection).toBe("seat:alpha-run/seat-finish");
+
+    // Seat completes during a detour.
+    act(() =>
+      seed({
+        threads: [alphaRun, betaAsk],
+        telemetry: [
+          seatClaude,
+          {
+            ...runningSeat,
+            phase: "completed",
+            completedAtMs: T0_MS + 10_000,
+          },
+        ],
+      }),
+    );
+    expect(
+      inspector().querySelector('[data-slot="constellation-missing-event"]')?.textContent,
+    ).toBe("Seat completed");
+    expect(spies.selectThread).not.toHaveBeenCalled();
+
+    const metric = (label: string) =>
+      [...container.querySelectorAll('[data-slot="constellation-hud"] dt')].find(
+        (dt) => dt.textContent === label,
+      )?.nextElementSibling?.textContent;
+    expect(metric("Active seats")).toBe("1");
+
+    // Revealing the completed wave shows completed evidence while live totals stay at 1.
+    act(() => exactButton(inspector(), "Review completed wave")!.click());
+    expect(container.querySelector('[data-slot="constellation-review"]')).not.toBeNull();
+    expect(metric("Active seats")).toBe("1");
+    expect(inspector().dataset.selection).toBe("seat:alpha-run/seat-finish");
+
+    // Leaving review and filtering to Beta names the project-filter detour and offers Show all projects.
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-slot="constellation-leave-review"]')!
+        .click(),
+    );
+    act(() => exactButton(inspector(), "Reveal owner")!.click());
+    expect(inspector().dataset.selection).toBe("thread:alpha-run");
+    act(() => findButtonByText(container, "Beta")!.click());
+    expect(
+      inspector().querySelector('[data-slot="constellation-missing-event"]')?.textContent,
+    ).toBe("Outside project filter");
+    act(() => exactButton(inspector(), "Show all projects")!.click());
+    expect(useCockpitStore.getState().selectedProjectFilterId).toBeNull();
+    expect(inspector().dataset.selection).toBe("thread:alpha-run");
+  });
+
+  it("supports keyboard-only selection and overflow across sparse (3 projects/1 agent) and dense (20 projects/100 agents) fleets", () => {
+    const gamma = makeProject({ id: "proj-c", title: "Gamma", workspaceRoot: "/repo/gamma" });
+    const gammaRun = makeNavThread("gamma-run", "proj-c", {
+      title: "Gamma mission",
+      status: "running",
+      activityRunStatus: "running",
+      activeRunId: "run-g",
+    });
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-a": ALPHA, "proj-b": BETA, "proj-c": gamma },
+        threadsById: {
+          "alpha-run": alphaRun,
+          "beta-ask": betaAsk,
+          "gamma-run": gammaRun,
+        },
+      },
+      subagentTelemetryByKey: { "seat-claude": seatClaude },
+      providers: [CLAUDE],
+    });
+    render();
+    expect(container.querySelectorAll('[data-kind="project"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-kind="seat"]')).toHaveLength(1);
+    act(() => mark("project:proj-a").focus());
+    act(() => {
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+      );
+    });
+    expect((document.activeElement as HTMLElement).dataset.orbitId).toBe("thread:alpha-run");
+
+    // Dense 20 projects / 100 agents with keyboard navigation and overflow selection.
+    const denseProjects = Array.from({ length: 20 }, (_, i) =>
+      makeProject({ id: `dp-${String(i).padStart(2, "0")}`, title: `Proj ${i}` }),
+    );
+    const denseThreads = denseProjects.map((project) =>
+      makeNavThread(`${project.id}-t`, project.id, {
+        title: `${project.title} thread`,
+        status: "running",
+        activityRunStatus: "running",
+        activeRunId: `run-${project.id}`,
+      }),
+    );
+    const denseTelemetry = Array.from({ length: 100 }, (_, i) =>
+      makeTelemetryEntry({
+        key: `ds-${String(i).padStart(3, "0")}`,
+        subagentId: `ds-${String(i).padStart(3, "0")}`,
+        owningThreadId: denseThreads[i < 60 ? 0 : 1 + (i % 19)]!.id,
+        phase: "tool_running",
+      }),
+    );
+    act(() =>
+      useCockpitStore.setState({
+        shell: {
+          ...createInitialShellState(),
+          projectsById: Object.fromEntries(denseProjects.map((p) => [p.id, p])),
+          threadsById: Object.fromEntries(denseThreads.map((thread) => [thread.id, thread])),
+        },
+        subagentTelemetryByKey: Object.fromEntries(
+          denseTelemetry.map((entry) => [entry.key, entry]),
+        ),
+        providers: [CLAUDE],
+      }),
+    );
+    render();
+    const overflowBadge = container.querySelector<HTMLButtonElement>('[data-kind="seats"]')!;
+    expect(overflowBadge).not.toBeNull();
+    act(() => overflowBadge.focus());
+    act(() => overflowBadge.click());
+    expect(
+      inspector().querySelectorAll('[data-slot="constellation-omitted-seats"] [data-seat-row]')
+        .length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("shows unresolved ownership in Cards and Holo overview without drawing a route or assigning a pane", () => {
+    const orphan = makeTelemetryEntry({
+      key: "orphan-seat",
+      subagentId: "orphan-seat",
+      owningThreadId: "missing-root-thread",
+      title: "Unowned worker",
+    });
+    seed({ telemetry: [seatClaude, orphan] });
+    render();
+    expect(inspector().querySelector('[data-slot="constellation-unowned-gap"]')).not.toBeNull();
+    act(() => inspector().querySelector<HTMLButtonElement>("[data-unowned-row]")!.click());
+    expect(inspector().dataset.selection).toBe("unowned:missing-root-thread/orphan-seat");
+    expect(container.querySelector("[data-orbit-bracket]")).toBeNull();
+
+    chooseMode("CARDS");
+    const unownedCard = container.querySelector<HTMLElement>(
+      '[data-slot="constellation-unowned"]',
+    )!;
+    expect(unownedCard).not.toBeNull();
+    expect(unownedCard.querySelector('[data-slot="constellation-tentacles"]')).toBeNull();
+    expect(inspector().dataset.selection).toBe("unowned:missing-root-thread/orphan-seat");
   });
 });
