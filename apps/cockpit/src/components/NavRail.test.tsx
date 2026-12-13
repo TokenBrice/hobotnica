@@ -251,12 +251,13 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(container.textContent).not.toContain("No project");
     expect(container.querySelector('button[aria-label^="Needs You"]')).toBeNull();
 
-    // Active card paints the opaque rail-active fill through --row-bg so hover actions never notch.
+    // Rows paint their opaque fill through --row-bg (nav-rail.css) so hover actions never notch.
     const selectedCard = container.querySelector<HTMLElement>('[data-thread-card="t-act-new"]');
-    expect(selectedCard?.className).toContain("bg-[var(--row-bg)]");
-    expect(selectedCard?.className).toContain("[--row-bg:var(--surface-rail-active)]");
+    expect(selectedCard?.classList.contains("nav-thread")).toBe(true);
+    expect(selectedCard?.dataset.selected).toBe("true");
     const idleCard = container.querySelector<HTMLElement>('[data-thread-card="t-act-old"]');
-    expect(idleCard?.className).toContain("hover:[--row-bg:var(--surface-rail-hover)]");
+    expect(idleCard?.classList.contains("nav-thread")).toBe(true);
+    expect(idleCard?.dataset.selected).toBeUndefined();
     const rowActions = idleCard?.querySelector<HTMLElement>('[data-thread-row-actions="true"]');
     expect(rowActions?.className).toContain("bg-[var(--row-bg)]");
     expect(rowActions?.className).toContain("before:from-[var(--row-bg)]");
@@ -470,7 +471,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       '[aria-label="1 active subagents"]',
     );
     expect(amberChildBadge?.className).toContain("text-[var(--status-needs-you)]");
-    expect(amberChildBadge?.querySelector("[data-pip]")?.getAttribute("data-pip")).toBe("approval");
+    expect(amberChildBadge?.getAttribute("data-agent-tone")).toBe("approval");
     act(() =>
       childBlockedCard.querySelector<HTMLButtonElement>("[data-thread-attention]")!.click(),
     );
@@ -1904,12 +1905,11 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(mergedCard.textContent).toContain("#42 +1");
     expect(mergedCard.innerHTML).toContain("text-[var(--status-merged)]");
 
-    // Failed card has 2px urgency left bar.
+    // Failed card lights the failed edge circuit.
     const failedCard = container.querySelector<HTMLElement>(
       '[data-thread-card="t-active-failed"]',
     )!;
-    expect(failedCard.className).toContain("border-l-2");
-    expect(failedCard.className).toContain("border-l-[var(--status-failed)]");
+    expect(failedCard.dataset.tone).toBe("failed");
 
     // Interactive thread buttons restore :focus-visible via data-focus-inset and no focus:outline-none.
     const mergedBtn = mergedCard.querySelector<HTMLButtonElement>(":scope > button")!;
@@ -2171,7 +2171,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     )!;
     expect(activeStatusDot).not.toBeNull();
     expect(activeStatusDot.getAttribute("data-status-active")).toBe("true");
-    expect(activeStatusDot.className).toContain("ring-[var(--surface-rail)]");
+    expect(activeStatusDot.className).toContain("ring-[var(--row-bg)]");
     expect(activeStatusDot.style.backgroundColor).toBe("var(--status-working)");
 
     const activePreload = activePortrait.querySelector<HTMLImageElement>("img.hidden")!;
@@ -2235,7 +2235,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(approvalDot.style.opacity).toBe("1");
     expect(approvalDot.getAttribute("data-status-active")).toBe("true");
     expect(approvalDot.className).toContain("ring-[var(--row-bg)]");
-    expect(approvalCard.className).toContain("[--row-bg:var(--surface-rail-active)]");
+    expect(approvalCard.dataset.selected).toBe("true");
+    expect(approvalCard.dataset.tone).toBe("needs");
     const approvalPreload = approvalPortrait.querySelector<HTMLImageElement>("img.hidden")!;
     const approvalUrl = new URL(approvalPreload.getAttribute("src")!, "http://127.0.0.1");
     expect(approvalUrl.searchParams.get("effort")).toBe("high");
@@ -2996,16 +2997,11 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
 
     const activeBadge = container.querySelector('[aria-label="2 active subagents"]');
     expect(activeBadge).not.toBeNull();
-    expect(activeBadge?.textContent).toContain("2");
-    // Four-slot seat strip lights one pip per live telemetry seat.
-    const seatPips = activeBadge?.querySelector<HTMLElement>("[data-seat-pips]");
-    expect(seatPips?.getAttribute("data-seat-pips")).toBe("2");
-    expect(Array.from(seatPips!.children, (pip) => pip.getAttribute("data-pip"))).toEqual([
-      "working",
-      "working",
-      "off",
-      "off",
-    ]);
+    // Agent count reads as a labelled value, never as bars that could pass for plan progress.
+    expect(activeBadge?.textContent).toBe("Agents2");
+    expect(activeBadge?.getAttribute("data-agent-tone")).toBe("working");
+    expect(container.querySelector("[data-seat-pips]")).toBeNull();
+    expect(container.querySelector("[data-thread-plan]")).toBeNull();
 
     // NeedsYouTray expands and focuses when focusNeedsYouNonce increments.
     const projection = makeProjection("thread-1", {

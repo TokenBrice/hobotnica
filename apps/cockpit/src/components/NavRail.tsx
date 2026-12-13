@@ -9,7 +9,6 @@ import {
   ChevronRight,
   Columns2,
   Command,
-  Cpu,
   Folder,
   GitBranch,
   GitPullRequest,
@@ -29,14 +28,16 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 
-import { getT, useT } from "../i18n/index.ts";
+import { getT, useT, type Translator } from "../i18n/index.ts";
 import { resolveThreadAttention } from "../state/attentionInbox.ts";
 import {
   useClaudeVillePortraitStatus,
@@ -80,6 +81,7 @@ import "../styles/nav-rail.css";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { resolveContextMenuContent } from "./contextMenuBuilders.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
+import { selectNavPlanReadoutOrEmpty, type NavPlanReadout } from "./navThreadPlan.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
@@ -178,44 +180,12 @@ export interface NavRailProps {
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }
 
-type SeatPipTone = "approval" | "input" | "working";
+type AgentTone = "approval" | "input" | "working";
 
 interface TelemetryChildSummary {
   readonly activeCount: number;
   readonly needsApproval: boolean;
-  /** Up to four live seat tones, most urgent first, for the rail's seat strip. */
-  readonly pips: ReadonlyArray<SeatPipTone>;
-}
-
-const SEAT_PIP_SLOTS = 4;
-const EMPTY_SEAT_PIPS: ReadonlyArray<SeatPipTone> = [];
-const SEAT_PIP_PRIORITY: Readonly<Record<SeatPipTone, number>> = {
-  approval: 0,
-  input: 1,
-  working: 2,
-};
-
-function SeatPipStrip({
-  activeCount,
-  pips,
-  fallbackTone,
-}: {
-  readonly activeCount: number;
-  readonly pips: ReadonlyArray<SeatPipTone>;
-  readonly fallbackTone: SeatPipTone;
-}) {
-  const lit = Math.min(SEAT_PIP_SLOTS, activeCount);
-  return (
-    <span aria-hidden="true" data-seat-pips={lit} className="hud-seat-pips">
-      {Array.from({ length: SEAT_PIP_SLOTS }, (_, index) => (
-        <span
-          key={index}
-          className="hud-seat-pip"
-          data-pip={index < lit ? (pips[index] ?? fallbackTone) : "off"}
-        />
-      ))}
-    </span>
-  );
+  readonly needsInput: boolean;
 }
 
 interface RemoteNavSearchRow {
@@ -548,10 +518,7 @@ function InlineTitleRenameForm({
   );
 }
 
-// Rows publish their opaque fill as --row-bg so hover actions mask text without a translucent notch.
-const ROW_BG_SELECTED_CLASS = "bg-[var(--row-bg)] [--row-bg:var(--surface-rail-active)]";
-const ROW_BG_IDLE_CLASS =
-  "bg-[var(--row-bg)] [--row-bg:var(--surface-rail)] hover:[--row-bg:var(--surface-rail-hover)]";
+// Rows (.nav-thread) publish their opaque fill as --row-bg so hover actions mask text without a notch.
 const ROW_ACTION_FADE_CLASS =
   "bg-[var(--row-bg)] pl-1 before:pointer-events-none before:absolute before:inset-y-0 before:-left-4 before:w-4 before:bg-gradient-to-l before:from-[var(--row-bg)] before:to-transparent";
 
@@ -714,6 +681,147 @@ function ThreadRowActions({
   );
 }
 
+type ThreadTone = "needs" | "input" | "failed" | "working" | "done";
+
+function resolveThreadTone(status: ThreadCardStatus): ThreadTone | undefined {
+  switch (status.kind) {
+    case "approval":
+    case "paused":
+    case "limited":
+      return "needs";
+    case "input":
+      return "input";
+    case "failed":
+      return "failed";
+    case "preparing":
+    case "goal":
+    case "working":
+      return "working";
+    case "done":
+      return "done";
+    case "idle":
+    case "waiting":
+      return undefined;
+  }
+}
+
+// Seams stop reading as steps past this count; the trace then draws as one continuous run.
+const PLAN_TRACE_MAX_SEAMS = 24;
+
+function useThreadPlanReadout(threadId: string): NavPlanReadout | null {
+  const readout = useCockpitStore(
+    useShallow((state) => selectNavPlanReadoutOrEmpty(state, threadId)),
+  );
+  return readout.total > 0 ? readout : null;
+}
+
+function describePlanState(plan: NavPlanReadout, t: Translator): string {
+  switch (plan.state) {
+    case "completed":
+      return t("plan complete");
+    case "failed":
+      return t("failed steps: {count}", { count: plan.failed });
+    case "paused":
+      return t("plan paused");
+    case "running":
+      return t("plan running");
+    case "pending":
+      return t("plan queued");
+  }
+}
+
+function ThreadPlanChip({ plan }: { readonly plan: NavPlanReadout }) {
+  const t = useT("navigation");
+  const label = t("Plan {done} of {count} steps, {state}", {
+    done: plan.completed,
+    count: plan.total,
+    state: describePlanState(plan, t),
+  });
+  return (
+    <span
+      data-thread-plan={plan.planId}
+      data-plan-state={plan.state}
+      role="img"
+      aria-label={label}
+      title={label}
+      className="nav-chip nav-plan-chip"
+    >
+      <span aria-hidden="true" className="nav-chip-label">
+        {t("Plan")}
+      </span>
+      <span aria-hidden="true" className="nav-chip-value">
+        {plan.completed}/{plan.total}
+      </span>
+    </span>
+  );
+}
+
+function ThreadPlanTrace({ plan }: { readonly plan: NavPlanReadout }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-plan-trace={plan.state}
+      data-seams={plan.total <= PLAN_TRACE_MAX_SEAMS ? "true" : undefined}
+      className="nav-plan-trace"
+      style={
+        {
+          "--nav-plan-fill": `${(plan.completed / plan.total) * 100}%`,
+          "--nav-plan-steps": plan.total,
+        } as CSSProperties
+      }
+    />
+  );
+}
+
+function AgentCountChip({ count, tone }: { readonly count: number; readonly tone: AgentTone }) {
+  const t = useT("navigation");
+  return (
+    <span
+      role="img"
+      aria-label={t("{count} active subagents", { count })}
+      data-agent-tone={tone}
+      className={`nav-chip nav-agent-chip ${
+        tone === "approval"
+          ? "text-[var(--status-needs-you)]"
+          : tone === "input"
+            ? "text-[var(--status-input)]"
+            : "text-[var(--status-working)]"
+      }`}
+    >
+      <span aria-hidden="true" className="nav-chip-label">
+        {t("Agents")}
+      </span>
+      <span aria-hidden="true" className="nav-chip-value">
+        {count}
+      </span>
+    </span>
+  );
+}
+
+/** Mini map of the split: one cell per pane, the thread's own cell lit, slot number beside it. */
+function PaneLocator({ slot, count }: { readonly slot: number; readonly count: number }) {
+  const t = useT("navigation");
+  if (slot === 0) {
+    return <span aria-hidden="true" data-pane-locator-spacer="" className="nav-pane-locator" />;
+  }
+  return (
+    <span
+      data-open-pane={slot}
+      title={t("Open in pane {slot}", { slot })}
+      className="nav-pane-locator"
+    >
+      <span aria-hidden="true" className="nav-pane-map">
+        {Array.from({ length: count }, (_, index) => (
+          <span key={index} data-lit={index + 1 === slot ? "true" : undefined} />
+        ))}
+      </span>
+      <span className="nav-pane-slot">
+        <span className="sr-only">{t("Pane")} </span>0{slot}
+      </span>
+    </span>
+  );
+}
+
 const ThreadCard = memo(function ThreadCard({
   summary,
   telemetrySummary,
@@ -768,13 +876,20 @@ const ThreadCard = memo(function ThreadCard({
       ? state.workspace.order.indexOf(thread.id) + 1
       : 0,
   );
+  const paneCount = useCockpitStore((state) =>
+    state.workspace.order.length > 1 || state.workspace.count > 1
+      ? Math.max(state.workspace.count, state.workspace.order.length)
+      : 0,
+  );
+  const plan = useThreadPlanReadout(thread.id);
   const effectiveActiveChildCount = Math.max(
     activeSubagentCount,
     telemetrySummary?.activeCount ?? 0,
   );
   const effectiveChildNeedsApproval =
     summary.childNeedsApproval || (telemetrySummary?.needsApproval ?? false);
-  const effectiveChildNeedsInput = summary.childNeedsInput;
+  const effectiveChildNeedsInput =
+    summary.childNeedsInput || (telemetrySummary?.needsInput ?? false);
   const effectiveChildHasPausedTask = summary.childHasPausedTask;
   const childPendingCount = Math.max(
     0,
@@ -818,33 +933,13 @@ const ThreadCard = memo(function ThreadCard({
   const showProviderIcons = priorProviders.length > 0 || !hideCurrentProviderIcon;
   const hasMetaRow =
     hasGitHobotnicaDraft ||
+    plan !== null ||
     effectiveActiveChildCount > 0 ||
     primaryPullRequest !== null ||
     showBranch ||
     showProviderIcons;
 
-  const urgencyCardClass =
-    status.kind === "approval" || status.kind === "paused"
-      ? `border-l-2 border-l-[var(--status-needs-you)] ${
-          isSelected
-            ? ROW_BG_SELECTED_CLASS
-            : "bg-[var(--row-bg)] [--row-bg:color-mix(in_oklab,var(--status-needs-you)_4%,var(--surface-rail))] hover:[--row-bg:var(--surface-rail-hover)]"
-        }`
-      : status.kind === "input"
-        ? `border-l-2 border-l-[var(--status-input)] ${
-            isSelected
-              ? ROW_BG_SELECTED_CLASS
-              : "bg-[var(--row-bg)] [--row-bg:color-mix(in_oklab,var(--status-input)_4%,var(--surface-rail))] hover:[--row-bg:var(--surface-rail-hover)]"
-          }`
-        : status.kind === "failed"
-          ? `border-l-2 border-l-[var(--status-failed)] ${
-              isSelected
-                ? ROW_BG_SELECTED_CLASS
-                : "bg-[var(--row-bg)] [--row-bg:color-mix(in_oklab,var(--status-failed)_4%,var(--surface-rail))] hover:[--row-bg:var(--surface-rail-hover)]"
-            }`
-          : isSelected
-            ? ROW_BG_SELECTED_CLASS
-            : ROW_BG_IDLE_CLASS;
+  const tone = resolveThreadTone(status);
 
   const statusSlotVisibilityClass =
     confirmDelete || isRenaming
@@ -884,17 +979,9 @@ const ThreadCard = memo(function ThreadCard({
     <>
       <div className="flex h-5 items-center gap-1.5">
         <ProjectFavicon project={project} title={project?.title ?? t("Scratch")} size="xs" />
-        {paneNumber > 0 ? (
-          <span
-            data-open-pane={paneNumber}
-            className="font-mono text-2xs font-medium text-[var(--syn-cyan)]"
-            title={t("Open in pane {slot}", { slot: paneNumber })}
-          >
-            <span className="sr-only">{t("Pane")} </span>0{paneNumber}
-          </span>
-        ) : null}
+        {paneCount > 0 ? <PaneLocator slot={paneNumber} count={paneCount} /> : null}
         {hideProjectLabel ? null : (
-          <span className="min-w-0 flex-1 truncate text-2xs text-[var(--ink-muted)]">
+          <span data-thread-project="true" className="nav-thread-project min-w-0 flex-1 truncate">
             {project?.title ?? t("No project")}
           </span>
         )}
@@ -956,33 +1043,21 @@ const ThreadCard = memo(function ThreadCard({
             </span>
           ) : null}
 
+          {plan !== null ? <ThreadPlanChip plan={plan} /> : null}
+
           {effectiveActiveChildCount > 0 ? (
-            <span
-              aria-label={t("{count} active subagents", { count: effectiveActiveChildCount })}
-              className={`inline-flex shrink-0 items-center gap-1 font-mono text-2xs font-medium tabular-nums ${
+            <AgentCountChip
+              count={effectiveActiveChildCount}
+              tone={
                 effectiveChildNeedsApproval ||
                 effectiveChildHasPausedTask ||
                 status.kind === "paused"
-                  ? "text-[var(--status-needs-you)]"
+                  ? "approval"
                   : effectiveChildNeedsInput
-                    ? "text-[var(--status-input)]"
-                    : "text-[var(--status-working)]"
-              }`}
-            >
-              <Cpu className="h-[11px] w-[11px] shrink-0" aria-hidden="true" />
-              <span>{effectiveActiveChildCount}</span>
-              <SeatPipStrip
-                activeCount={effectiveActiveChildCount}
-                pips={telemetrySummary?.pips ?? EMPTY_SEAT_PIPS}
-                fallbackTone={
-                  effectiveChildNeedsApproval || effectiveChildHasPausedTask
-                    ? "approval"
-                    : effectiveChildNeedsInput
-                      ? "input"
-                      : "working"
-                }
-              />
-            </span>
+                    ? "input"
+                    : "working"
+              }
+            />
           ) : null}
 
           {primaryPullRequest !== null ? (
@@ -1042,7 +1117,7 @@ const ThreadCard = memo(function ThreadCard({
         framed={true}
         statusDotColorVar={portraitStatusPip.colorVar}
         statusActive={portraitStatusPip.active}
-        statusRingClass={isSelected ? "ring-[var(--row-bg)]" : "ring-[var(--surface-rail)]"}
+        statusRingClass="ring-[var(--row-bg)]"
         className="mt-0.5"
       />
       <div className="min-w-0 flex-1">{cardLines}</div>
@@ -1056,13 +1131,16 @@ const ThreadCard = memo(function ThreadCard({
       data-thread-card={thread.id}
       data-thread-dragging={isDragging ? "true" : undefined}
       data-thread-drop-indicator={dropIndicator ?? undefined}
+      data-selected={isSelected ? "true" : undefined}
+      data-tone={tone}
       onPointerDown={
         isRenaming || confirmDelete ? undefined : (event) => onDragPointerDown(event, thread.id)
       }
-      className={`group relative rounded-[var(--radius-control)] transition-colors ${urgencyCardClass} ${
+      className={`nav-thread group relative rounded-[var(--radius-control)] ${
         isDragging ? "opacity-45" : ""
       }`}
     >
+      {plan !== null ? <ThreadPlanTrace plan={plan} /> : null}
       {dropIndicator !== null ? (
         <div
           aria-hidden="true"
@@ -1147,6 +1225,7 @@ function SettledThreadRow({
   const [actionsFocused, setActionsFocused] = useState(false);
 
   const { thread, project } = summary;
+  const plan = useThreadPlanReadout(thread.id);
   const ageTimestamp = thread.settledAt ?? thread.updatedAt;
   const providerKey = thread.modelSelection.instanceId || thread.providerInstanceId;
   const portraitProvider = resolvePortraitProviderDriver(providerKey, providerDriverByInstanceId);
@@ -1179,10 +1258,10 @@ function SettledThreadRow({
   return (
     <div
       data-settled-thread-row={thread.id}
-      className={`group relative flex items-start rounded-[var(--radius-control)] transition-colors ${
-        isSelected ? ROW_BG_SELECTED_CLASS : ROW_BG_IDLE_CLASS
-      }`}
+      data-selected={isSelected ? "true" : undefined}
+      className="nav-thread group relative flex items-start rounded-[var(--radius-control)]"
     >
+      {plan !== null ? <ThreadPlanTrace plan={plan} /> : null}
       {isRenaming ? (
         <div className="flex min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-control)] px-2 py-1.5">
           {portrait ?? favicon}
@@ -1232,8 +1311,11 @@ function SettledThreadRow({
                 />
               ) : null}
               {hideProjectLabel ? null : (
-                <span className="min-w-0 truncate">{project?.title ?? t("No project")}</span>
+                <span data-thread-project="true" className="min-w-0 truncate">
+                  {project?.title ?? t("No project")}
+                </span>
               )}
+              {plan !== null ? <ThreadPlanChip plan={plan} /> : null}
               {thread.branch ? (
                 <span
                   data-thread-branch="true"
@@ -1460,22 +1542,14 @@ export const NavRail = memo(function NavRail({
   const telemetryByRootThreadId = useMemo(() => {
     const dedupedByRoot = new Map<
       string,
-      Map<
-        string,
-        {
-          readonly updatedAtMs: number;
-          readonly needsApproval: boolean;
-          readonly tone: SeatPipTone;
-        }
-      >
+      Map<string, { readonly updatedAtMs: number; readonly tone: AgentTone }>
     >();
 
     const recordForRoot = (
       rootId: string,
       canonicalKey: string,
       updatedAtMs: number,
-      needsApproval: boolean,
-      tone: SeatPipTone,
+      tone: AgentTone,
     ) => {
       let bucket = dedupedByRoot.get(rootId);
       if (bucket === undefined) {
@@ -1484,7 +1558,7 @@ export const NavRail = memo(function NavRail({
       }
       const existing = bucket.get(canonicalKey);
       if (existing === undefined || updatedAtMs >= existing.updatedAtMs) {
-        bucket.set(canonicalKey, { updatedAtMs, needsApproval, tone });
+        bucket.set(canonicalKey, { updatedAtMs, tone });
       }
     };
 
@@ -1497,31 +1571,26 @@ export const NavRail = memo(function NavRail({
         entry.pendingActions.length > 0
           ? operatorActions.some((action) => action.kind !== "question")
           : entry.phase === "awaiting_approval";
-      const tone: SeatPipTone = needsApproval
+      const tone: AgentTone = needsApproval
         ? "approval"
         : operatorActions.length > 0
           ? "input"
           : "working";
-      recordForRoot(entry.owningThreadId, canonicalKey, entry.updatedAtMs, needsApproval, tone);
+      recordForRoot(entry.owningThreadId, canonicalKey, entry.updatedAtMs, tone);
       if (entry.parentThreadId && entry.parentThreadId !== entry.owningThreadId) {
-        recordForRoot(entry.parentThreadId, canonicalKey, entry.updatedAtMs, needsApproval, tone);
+        recordForRoot(entry.parentThreadId, canonicalKey, entry.updatedAtMs, tone);
       }
     }
 
     const result = new Map<string, TelemetryChildSummary>();
     for (const [rootId, bucket] of dedupedByRoot) {
       let needsApproval = false;
-      const tones: SeatPipTone[] = [];
+      let needsInput = false;
       for (const child of bucket.values()) {
-        if (child.needsApproval) needsApproval = true;
-        tones.push(child.tone);
+        if (child.tone === "approval") needsApproval = true;
+        if (child.tone === "input") needsInput = true;
       }
-      tones.sort((left, right) => SEAT_PIP_PRIORITY[left] - SEAT_PIP_PRIORITY[right]);
-      result.set(rootId, {
-        activeCount: bucket.size,
-        needsApproval,
-        pips: tones.slice(0, SEAT_PIP_SLOTS),
-      });
+      result.set(rootId, { activeCount: bucket.size, needsApproval, needsInput });
     }
     return result;
   }, [subagentTelemetryByKey]);
