@@ -48,6 +48,8 @@ import {
   SplitFilePath,
   translateTurnItemStatus,
 } from "./commandRowShared.tsx";
+import { localizedActivityTitle } from "./activityTitle.ts";
+import { displaySystemNotice, displayWorkNotice } from "./workNotice.ts";
 import { resolveDynamicToolDisplayLabel } from "./dynamicToolDisplay.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
@@ -95,6 +97,7 @@ function ItemDurationMeta({
   readonly item: { readonly startedAt: string | null; readonly completedAt: string | null };
   readonly running: boolean;
 }) {
+  const t = useT("timeline");
   if (running) {
     const startMs = item.startedAt ? Date.parse(item.startedAt) : Number.NaN;
     if (!Number.isFinite(startMs) || startMs <= 0) return null;
@@ -111,7 +114,7 @@ function ItemDurationMeta({
   if (durationMs === null || durationMs < 1_000) return null;
   return (
     <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
-      {formatDurationMs(durationMs)}
+      {formatDurationMs(durationMs, "detailed", t)}
     </span>
   );
 }
@@ -315,7 +318,9 @@ function ErrorRow({ item }: { readonly item: WireOrchestrationV2ErrorTurnItem })
     item.retry?.retryDelayMs !== null &&
     item.retry?.retryDelayMs !== undefined &&
     item.retry.retryDelayMs > 0
-      ? t("retrying in {duration}", { duration: formatDurationMs(item.retry.retryDelayMs) })
+      ? t("retrying in {duration}", {
+          duration: formatDurationMs(item.retry.retryDelayMs, "detailed", t),
+        })
       : null;
 
   const copyPayload = [
@@ -628,7 +633,7 @@ export const CommandRow = memo(function CommandRow({
         ) : (
           <Info className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
         )}
-        <span className="min-w-0 flex-1 break-words">{item.message}</span>
+        <span className="min-w-0 flex-1 break-words">{displaySystemNotice(item.message, t)}</span>
       </div>
     );
   }
@@ -796,7 +801,7 @@ export const CommandRow = memo(function CommandRow({
         (item.exitCode !== undefined && item.exitCode !== 0));
     const running =
       !failed && !isStopped && (item.status === "running" || item.status === "pending");
-    const trimmedTitle = item.title?.trim() ?? "";
+    const trimmedTitle = localizedActivityTitle(item, t) ?? item.title?.trim() ?? "";
     const trimmedInput = item.input.trim();
     const hasDistinctTitle = trimmedTitle.length > 0 && trimmedTitle !== trimmedInput;
     const runningBinary = running ? commandBinary(trimmedInput) : null;
@@ -889,7 +894,9 @@ export const CommandRow = memo(function CommandRow({
           ) : durationMs !== null && durationMs >= 1_000 ? (
             <span className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden">
               <span className="shrink-0 text-[var(--ink-secondary)]">
-                {t("Thought for {duration}", { duration: formatDurationMs(durationMs) })}
+                {t("Thought for {duration}", {
+                  duration: formatDurationMs(durationMs, "detailed", t),
+                })}
               </span>
               {headPreview ? (
                 <span className="min-w-0 truncate text-[var(--ink-muted)]">{headPreview}</span>
@@ -939,7 +946,9 @@ export const CommandRow = memo(function CommandRow({
             {item.fileName ? (
               <SplitFilePath path={relPath} />
             ) : (
-              <span className="truncate">{item.title || t("File change")}</span>
+              <span className="truncate">
+                {localizedActivityTitle(item, t) ?? (item.title || t("File change"))}
+              </span>
             )}
           </span>
           <DiffStat additions={item.additions} deletions={item.deletions} />
@@ -977,7 +986,7 @@ export const CommandRow = memo(function CommandRow({
           )}
           <span className="min-w-0 flex-1 truncate">
             {item.title ? (
-              item.title
+              (localizedActivityTitle(item, t) ?? item.title)
             ) : rawPattern ? (
               <span className="font-mono text-xs">{rawPattern}</span>
             ) : (
@@ -1021,7 +1030,8 @@ export const CommandRow = memo(function CommandRow({
             <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
           )}
           <span className="min-w-0 flex-1 truncate">
-            {item.title || item.patterns?.join(", ") || t("Web search")}
+            {localizedActivityTitle(item, t) ??
+              (item.title || item.patterns?.join(", ") || t("Web search"))}
           </span>
           {resultCount !== undefined ? (
             <span className="tabular-nums shrink-0 text-2xs text-[var(--ink-muted)]">
@@ -1090,7 +1100,7 @@ export const CommandRow = memo(function CommandRow({
       ? Object.values(item.questionAnswer.attachmentsByQuestionId).flat()
       : [];
   let compactText = item.title || item.type;
-  if (item.type === "notification") compactText = item.summary;
+  if (item.type === "notification") compactText = displayWorkNotice(item, t);
   else if (item.type === "handoff")
     compactText = t("Context handoff ({strategy})", { strategy: item.strategy });
   else if (item.type === "run_interrupt_request") {
@@ -1106,7 +1116,9 @@ export const CommandRow = memo(function CommandRow({
     compactText =
       item.status === "failed"
         ? t("Stop failed. {message}", { message: item.message })
-        : item.message;
+        : item.message === "Stopped by user" || item.message === "Stopped by the provider"
+          ? t(item.message)
+          : item.message;
   } else if (item.type === "approval_request") {
     compactText =
       item.prompt ||

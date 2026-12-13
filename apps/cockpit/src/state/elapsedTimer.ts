@@ -1,3 +1,5 @@
+import { sourceText, type Translator } from "../i18n/index.ts";
+
 const TICK_INTERVAL_MS = 1_000;
 // oxlint-disable-next-line hobotnica/no-em-dash-copy -- missing-timestamp placeholder glyph, not prose copy
 const EMPTY_DURATION_PLACEHOLDER = "—";
@@ -9,30 +11,24 @@ export type ElapsedTimerFormat = "detailed" | "compact" | "quiet";
 const activeElements = new Map<HTMLElement, (nowMs: number) => void>();
 let sharedIntervalId: ReturnType<typeof setInterval> | null = null;
 
-export function formatCompactDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 1_000) return "0s";
-  const totalSeconds = Math.floor(ms / 1_000);
-  if (totalSeconds < 60) {
-    return `${totalSeconds}s`;
-  }
-  if (totalSeconds < 3_600) {
-    const minutes = Math.floor(totalSeconds / 60);
-    return `${minutes}m`;
-  }
-  const hours = Math.floor(totalSeconds / 3_600);
-  const minutes = Math.floor((totalSeconds % 3_600) / 60);
-  return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+export function formatCompactDuration(ms: number, t: Translator = sourceText): string {
+  const seconds = Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1_000) : 0;
+  if (seconds < 60) return t("{seconds}s", { seconds });
+  if (seconds < 3_600) return t("{minutes}m", { minutes: Math.floor(seconds / 60) });
+  const hours = Math.floor(seconds / 3_600);
+  const minutes = Math.floor((seconds % 3_600) / 60);
+  return minutes > 0 ? t("{hours}h {minutes}m", { hours, minutes }) : t("{hours}h", { hours });
 }
 
-export function formatQuietDuration(updatedAtMs: number, nowMs: number = Date.now()): string {
-  if (!Number.isFinite(updatedAtMs) || updatedAtMs <= 0 || !Number.isFinite(nowMs)) {
-    return "";
-  }
+export function formatQuietDuration(
+  updatedAtMs: number,
+  nowMs: number = Date.now(),
+  t: Translator = sourceText,
+): string {
+  if (!Number.isFinite(updatedAtMs) || updatedAtMs <= 0 || !Number.isFinite(nowMs)) return "";
   const diffMs = nowMs - updatedAtMs;
-  if (diffMs < QUIET_DURATION_THRESHOLD_MS) {
-    return "";
-  }
-  return `quiet ${formatCompactDuration(diffMs)}`;
+  if (diffMs < QUIET_DURATION_THRESHOLD_MS) return "";
+  return t("quiet {duration}", { duration: formatCompactDuration(diffMs, t) });
 }
 
 export function formatElapsedDuration(
@@ -40,38 +36,42 @@ export function formatElapsedDuration(
   completedAtMs: number | null,
   nowMs: number = Date.now(),
   format: ElapsedTimerFormat = "detailed",
+  t: Translator = sourceText,
 ): string {
   if (format === "quiet") {
     if (completedAtMs !== null) return "";
-    return formatQuietDuration(startedAtMs, nowMs);
+    return formatQuietDuration(startedAtMs, nowMs, t);
   }
   if (!Number.isFinite(startedAtMs) || startedAtMs <= 0) return EMPTY_DURATION_PLACEHOLDER;
   const endMs = completedAtMs !== null ? completedAtMs : nowMs;
   if (!Number.isFinite(endMs)) return EMPTY_DURATION_PLACEHOLDER;
-  return formatDurationMs(Math.floor((endMs - startedAtMs) / 1_000) * 1_000, format);
+  return formatDurationMs(Math.floor((endMs - startedAtMs) / 1_000) * 1_000, format, t);
 }
 
 export function formatDurationMs(
   durationMs: number,
   format: "detailed" | "compact" = "detailed",
+  t: Translator = sourceText,
 ): string {
-  if (format === "compact") {
-    return formatCompactDuration(durationMs);
-  }
-  if (!Number.isFinite(durationMs) || durationMs <= 0) return "0s";
+  if (format === "compact") return formatCompactDuration(durationMs, t);
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return t("{seconds}s", { seconds: 0 });
   if (durationMs < 60_000) {
     const seconds = durationMs / 1_000;
-    return `${Number.isInteger(seconds) ? seconds : Number(seconds.toFixed(1))}s`;
+    if (Number.isInteger(seconds)) return t("{seconds}s", { seconds });
+    const [whole, tenth] = seconds.toFixed(1).split(".");
+    return tenth === "0"
+      ? t("{seconds}s", { seconds: whole! })
+      : t("{seconds}.{tenth}s", { seconds: whole!, tenth: tenth! });
   }
   const totalSeconds = Math.floor(durationMs / 1_000);
   if (totalSeconds < 3_600) {
     const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+    const seconds = String(totalSeconds % 60).padStart(2, "0");
+    return t("{minutes}m {seconds}s", { minutes, seconds });
   }
   const hours = Math.floor(totalSeconds / 3_600);
-  const minutes = Math.floor((totalSeconds % 3_600) / 60);
-  return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+  const minutes = String(Math.floor((totalSeconds % 3_600) / 60)).padStart(2, "0");
+  return t("{hours}h {minutes}m", { hours, minutes });
 }
 
 function stopSharedIntervalIfIdle(): void {
@@ -120,11 +120,12 @@ export function registerElapsedElement(
   startedAtMs: number,
   completedAtMs: number | null,
   format: ElapsedTimerFormat = "detailed",
+  t: Translator = sourceText,
 ): () => void {
   let lastText: string | undefined;
   const live = completedAtMs === null && Number.isFinite(startedAtMs) && startedAtMs > 0;
   return subscribeClock(element, live, (nowMs) => {
-    const text = formatElapsedDuration(startedAtMs, completedAtMs, nowMs, format);
+    const text = formatElapsedDuration(startedAtMs, completedAtMs, nowMs, format, t);
     if (text === lastText) return;
     element.textContent = text;
     lastText = text;

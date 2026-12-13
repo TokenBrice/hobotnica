@@ -20,7 +20,9 @@ Open **Settings** anytime with `Ctrl+S` (`Cmd+,` on macOS) or from the gear on t
 
 ## Change the interface language
 
-Open **Settings → General → Interface** and choose **English** or **Српски (ћирилица)**. The change applies immediately and is saved in the local cockpit profile. To switch back, choose **Подешавања → Опште → Интерфејс → English**. Conversation content, project names, model identifiers, tool output and provider messages stay in their original language. The command palette accepts Serbian and English action names.
+Open **Settings → General → Interface** and choose **English** or **Српски (ћирилица)**. The change applies immediately and is saved in the local cockpit profile. To switch back, choose **Подешавања → Опште → Интерфејс → English**. The command palette accepts Serbian and English action names.
+
+Switching languages updates the labels in open conversations and saved history, including expanded tool groups, elapsed times and delegated-task notices. Commands, file paths, task names, model identifiers, agent-written text and raw output keep their original wording. Custom provider messages that Hobotnica cannot identify as generated labels also stay as received.
 
 ## Remove a project
 

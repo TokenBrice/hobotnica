@@ -130,7 +130,9 @@ function formatWorkedDuration(
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs - startMs < 1_000) {
     return null;
   }
-  return t("Worked {duration}", { duration: formatElapsedDuration(startMs, endMs) });
+  return t("Worked {duration}", {
+    duration: formatElapsedDuration(startMs, endMs, undefined, "detailed", t),
+  });
 }
 
 function truncatePlanSnippet(text: string, maxChars = 28): string {
@@ -886,7 +888,7 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
         ) : null}
         {summary.durationMs !== null ? (
           <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
-            {formatDurationMs(summary.durationMs)}
+            {formatDurationMs(summary.durationMs, "detailed", t)}
           </span>
         ) : null}
         {expanded ? (

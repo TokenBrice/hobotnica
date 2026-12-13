@@ -7,6 +7,7 @@ import {
 } from "@hobotnica/shared/hobotnicaMcpToolPresentation";
 
 import { getT, type Translator } from "../i18n/index.ts";
+import { localizedActivityTitle } from "./activityTitle.ts";
 import { relativizePath } from "./commandRowShared.tsx";
 
 function extractTargetArgDetail(input: unknown, projectRoot?: string | null): string | null {
@@ -58,6 +59,8 @@ export function resolveDynamicToolDisplayLabel(
   if (options?.showRawToolName) return item.title || item.toolName || "Tool";
 
   const t = options?.t ?? getT("timeline");
+  const builtIn = localizedActivityTitle(item, t);
+  if (builtIn !== null) return builtIn;
   const trimmedTitle = item.title?.trim() ?? "";
   const trimmedToolName = item.toolName?.trim() ?? "";
 

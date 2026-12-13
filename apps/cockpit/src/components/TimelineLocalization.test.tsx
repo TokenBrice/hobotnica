@@ -1,5 +1,6 @@
 import type {
   WireAssetCreateMarkdownMediaUrlsInput,
+  WireOrchestrationV2Notification,
   WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2TurnItem,
@@ -8,7 +9,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { setLanguage } from "../i18n/index.ts";
+import { getT, setLanguage } from "../i18n/index.ts";
 import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { commandOutputKey } from "../state/store/commandOutput.ts";
@@ -16,6 +17,7 @@ import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import {
   findButtonByText,
   makeProject,
+  makeActiveRun,
   makeProjection,
   makeThreadShell,
   T0,
@@ -25,11 +27,13 @@ import {
 } from "../testUtils/cockpitFixtures.ts";
 import { mockResizeObserver } from "../testUtils/mockResizeObserver.ts";
 import { CommandRow } from "./CommandRow.tsx";
+import { Composer } from "./Composer.tsx";
 import { ImageLightbox } from "./ImageLightbox.tsx";
 import { LocalMediaEmbed } from "./LocalMediaEmbed.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { MermaidDiagram } from "./MermaidDiagram.tsx";
 import type { QuoteTarget } from "./quoteExcerpt.ts";
+import { displaySystemNotice, displayWorkNotice } from "./workNotice.ts";
 import { Timeline } from "./Timeline.tsx";
 import { UnifiedDiffView } from "./UnifiedDiffView.tsx";
 
@@ -210,7 +214,7 @@ describe("Timeline domain Serbian Cyrillic localization", () => {
       expect(container.textContent).toContain("прекид и поновно покретање");
       expect(container.textContent).toContain("нов контекст");
       expect(container.textContent).toContain("Извршене 3 команде");
-      expect(container.textContent).toContain("Рад: 5m 00s");
+      expect(container.textContent).toContain("Рад: 5 мин 00 с");
       expect(container.textContent).toContain("Цео одговор");
       expect(container.textContent).toContain("Код · ts · 1 ред");
       expect(container.textContent).toContain("Окно 2");
@@ -406,6 +410,230 @@ describe("Timeline domain Serbian Cyrillic localization", () => {
     expect(container.textContent).toContain("diff_line_1");
     expect(container.textContent).toContain("photo-a.png");
     expect(container.textContent).toContain("invalid-mermaid-source %%%");
+  });
+
+  it("localizes saved provider action headings and task notices inside an open transcript without changing content", async () => {
+    const observer = mockResizeObserver();
+    const path = "/repo/docs/Read {count} in Serbian.md";
+    const command = 'ls -la .github/workflows/ && echo "Ran command"';
+    const task = 'Audit "Read" and {count} shortcuts';
+    const original = `Delegated task "${task}" finished`;
+    const rows = [
+      projectRow({
+        ...baseItem("read", 0),
+        type: "dynamic_tool",
+        toolName: "Read",
+        title: `Read ${path}`,
+        input: { file_path: path },
+      }),
+      projectRow({
+        ...baseItem("cmd", 1),
+        type: "command_execution",
+        title: "Ran command",
+        completedAt: new Date(T0_MS + 1800).toISOString(),
+        input: command,
+        exitCode: 0,
+      }),
+      projectRow({
+        ...baseItem("notice", 2),
+        type: "notification",
+        source: { kind: "delegated_task", taskIds: ["delegation-1"] },
+        outcome: "completed",
+        summary: original,
+      }),
+      projectRow({
+        ...baseItem("thought", 3),
+        type: "reasoning",
+        text: original,
+        streaming: false,
+      }),
+    ];
+    const projection = makeTimelineProjection(rows);
+    try {
+      useCockpitStore.setState({
+        activeThreadId: THREAD_ID,
+        activeThread: { ...createInitialActiveThreadState(), threadId: THREAD_ID, projection },
+        shell: {
+          ...useCockpitStore.getState().shell,
+          threadsById: { [THREAD_ID]: makeThreadShell(THREAD_ID) },
+        },
+        uiPrefs: { ...useCockpitStore.getState().uiPrefs, showRawDelegationTools: false },
+      });
+      act(() => root.render(<Timeline threadId={THREAD_ID} onOpenImage={vi.fn()} />));
+      const group = findButtonByText(container, "Ran 2 actions")!;
+      act(() => group.click());
+      expect(container.textContent).toContain(`Read ${path}`);
+      expect(container.textContent).toContain("Ran command" + command);
+      expect(container.textContent).toContain(original);
+
+      await act(async () => setLanguage("sr-Cyrl"));
+      expect(group.getAttribute("aria-expanded")).toBe("true");
+      expect(container.textContent).toContain("Извршене 2 радње");
+      expect(group.textContent).toContain("1,8 с");
+      expect(container.textContent).toContain(`Прочитана датотека ${path}`);
+      expect(container.textContent).toContain("Извршена команда" + command);
+      expect(container.textContent).toContain(`Делегирани задатак „${task}“ је завршен`);
+      expect(container.textContent?.split(original)).toHaveLength(2);
+      expect(useCockpitStore.getState().activeThread.projection).toBe(projection);
+      await act(async () => setLanguage("en"));
+      expect(container.textContent).toContain(`Read ${path}`);
+      expect(container.textContent).toContain("Ran command" + command);
+      expect(container.textContent?.split(original)).toHaveLength(3);
+    } finally {
+      observer.restore();
+    }
+  });
+
+  it("refreshes the live composer action title with the language even while the run is unchanged", async () => {
+    const activity = projectRow({
+      ...baseItem("live-read", 1),
+      type: "dynamic_tool",
+      toolName: "Read",
+      title: "Read src/main.ts",
+      status: "running",
+      completedAt: null,
+      input: { path: "src/main.ts" },
+    });
+    const projection = {
+      ...makeTimelineProjection([activity]),
+      runs: [makeActiveRun(THREAD_ID, "run-1")],
+    };
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      activeThread: { ...createInitialActiveThreadState(), threadId: THREAD_ID, projection },
+    });
+    act(() =>
+      root.render(
+        <Composer
+          threadId={THREAD_ID}
+          draftKey={THREAD_ID}
+          providers={[]}
+          modelSelection={null}
+          interactionMode="default"
+          hasActiveRun={true}
+          textareaRef={{ current: null }}
+          onChangeModelSelection={vi.fn()}
+          onSubmitMessage={vi.fn()}
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Read src/main.ts");
+    await act(async () => setLanguage("sr-Cyrl"));
+    expect(container.textContent).toContain("Читање датотеке src/main.ts");
+    expect(useCockpitStore.getState().activeThread.projection).toBe(projection);
+    await act(async () => setLanguage("en"));
+    expect(container.textContent).toContain("Read src/main.ts");
+  });
+
+  it("identifies stored work notice templates by their source, preserving all names and exit codes", async () => {
+    await act(async () => setLanguage("sr-Cyrl"));
+    const t = getT("timeline");
+    const notice = (source: WireOrchestrationV2Notification["source"], summary: string) =>
+      displayWorkNotice({ source, summary, outcome: "unknown" }, t);
+    const tasks = { kind: "delegated_task" as const, taskIds: ["a", "b"] };
+    expect(notice(tasks, 'Delegated task "A and B" has a question')).toBe(
+      "Делегирани задатак „A and B“ има питање",
+    );
+    expect(notice(tasks, "Delegated task failed")).toBe("Делегирани задатак није успео");
+    expect(notice(tasks, 'Delegated task "a" stopped')).toBe(
+      "Делегирани задатак „a“ је заустављен",
+    );
+    expect(notice(tasks, "Delegated task paused")).toBe("Делегирани задатак је паузиран");
+    expect(notice(tasks, "1 delegated task was stopped and 5 finished")).toBe(
+      "Делегирани задаци · заустављено 1 · завршено 5",
+    );
+    expect(
+      notice(tasks, "2 of 3 delegated tasks finished: Read {total}, Audit: Search and Replace"),
+    ).toBe("Делегирани задаци · завршено 2 од 3 · Read {total}, Audit: Search and Replace");
+    expect(notice(tasks, "Wave QA settled (2 members)")).toBe("Талас „QA“ је завршен (2 члана)");
+    expect(notice({ kind: "command" }, 'Command "echo {label}" failed (exit 1)')).toBe(
+      "Команда „echo {label}“ · неуспешно · излаз 1",
+    );
+    expect(notice({ kind: "monitor" }, 'Monitor "Dashboard" reported new output')).toBe(
+      "Монитор „Dashboard“ · нови излаз",
+    );
+    expect(
+      notice(
+        { kind: "background_task" },
+        'Subagent "Agent B" and command "Sleep 60 seconds" were stopped',
+      ),
+    ).toBe("Подагент „Agent B“ и команда „Sleep 60 seconds“ · заустављено");
+    expect(
+      notice(
+        { kind: "command" },
+        'Command "npm test" finished (exit 0) and command "npm run lint" failed (exit 1)',
+      ),
+    ).toBe(
+      "Команда „npm test“ · завршено · излаз 0 / команда „npm run lint“ · неуспешно · излаз 1",
+    );
+    expect(notice({ kind: "system" }, "Resumed thread")).toBe("Рад у нити је настављен");
+    expect(notice({ kind: "system" }, 'Delegated task "A" finished')).toBe(
+      'Delegated task "A" finished',
+    );
+    expect(notice(tasks, 'Delegated task "A" finished, check logs')).toBe(
+      'Delegated task "A" finished, check logs',
+    );
+    expect(notice({ kind: "command" }, 'Custom "Read"')).toBe('Custom "Read"');
+    expect(displaySystemNotice("Provider supplied Read", t)).toBe("Provider supplied Read");
+    expect(
+      displaySystemNotice(
+        "Cancelled because the server shut down before the provider work completed.",
+        t,
+      ),
+    ).toContain("сервер угасио");
+  });
+
+  it("recognizes native searches without rewriting a literal query or a command mistaken for a label", async () => {
+    const items: WireOrchestrationV2TurnItem[] = [
+      {
+        ...baseItem("grep", 0),
+        type: "file_search",
+        title: "Searched foo in bar in web",
+        pattern: "foo in bar",
+      },
+      {
+        ...baseItem("glob", 1),
+        type: "file_search",
+        title: "Searched files *.ts in src",
+        pattern: "/repo/src",
+      },
+      {
+        ...baseItem("web", 2),
+        type: "web_search",
+        title: "Web search: Read {query}",
+        patterns: ["Read {query}"],
+      },
+      {
+        ...baseItem("shell", 3),
+        type: "command_execution",
+        title: "Ran command",
+        input: "Ran command",
+      },
+      {
+        ...baseItem("direct", 4),
+        type: "command_execution",
+        title: "Review changes",
+        input: "git status",
+      },
+    ];
+    act(() =>
+      root.render(
+        <>
+          {items.map((item) => (
+            <CommandRow key={item.id} item={item} threadId={THREAD_ID} onOpenImage={vi.fn()} />
+          ))}
+        </>,
+      ),
+    );
+    await act(async () => setLanguage("sr-Cyrl"));
+    const labels = Array.from(container.querySelectorAll("button"), (el) => el.textContent);
+    expect(labels).toEqual([
+      "Претрага за „foo in bar“ у web",
+      "Претрага датотека „*.ts“ у src",
+      "Веб претрага · Read {query}",
+      "Ran command",
+      "Review changesgit status",
+    ]);
   });
 
   it("localizes expanded tool groups and running command tags live without replacing timeline items, while preserving raw mode and explicit colliding labels", async () => {

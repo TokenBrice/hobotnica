@@ -88,6 +88,55 @@ describe("resolveDynamicToolDisplayLabel", () => {
     expect(resolveDynamicToolDisplayLabel(waitedItem)).toBe("Waited for thread");
   });
 
+  it("translates native tool metadata only, leaving explicit titles, arguments and raw tools intact", async () => {
+    await setLanguage("sr-Cyrl");
+    const read = makeDynamicToolItem({
+      toolName: "Read",
+      title: "Read /repo/Read {count}.ts",
+      input: { path: "/repo/Read {count}.ts" },
+    });
+    expect(resolveDynamicToolDisplayLabel(read)).toBe("Прочитана датотека /repo/Read {count}.ts");
+    expect(resolveDynamicToolDisplayLabel({ ...read, status: "running" })).toBe(
+      "Читање датотеке /repo/Read {count}.ts",
+    );
+    expect(resolveDynamicToolDisplayLabel(read, { showRawToolName: true })).toBe(read.title);
+    expect(resolveDynamicToolDisplayLabel({ ...read, toolName: "custom_probe" })).toBe(read.title);
+    expect(
+      resolveDynamicToolDisplayLabel({
+        ...read,
+        title: "Read settings",
+        input: { file_path: "/repo/user.ts" },
+      }),
+    ).toBe("Read settings · /repo/user.ts");
+    expect(resolveDynamicToolDisplayLabel({ ...read, title: "Read file", input: {} })).toBe(
+      "Прочитана датотека",
+    );
+    expect(
+      resolveDynamicToolDisplayLabel({
+        ...read,
+        toolName: "Grep",
+        title: "Searched x in y in web",
+        input: { pattern: "x in y", path: "/repo/web" },
+      }),
+    ).toBe("Претрага за „x in y“ у web");
+    expect(
+      resolveDynamicToolDisplayLabel({
+        ...read,
+        toolName: "js",
+        title: "Run JavaScript",
+        input: { code: "1+1" },
+      }),
+    ).toBe("Извршавање JavaScript кода");
+    expect(
+      resolveDynamicToolDisplayLabel({
+        ...read,
+        toolName: "js",
+        title: "Run JavaScript",
+        input: { title: "Run JavaScript" },
+      }),
+    ).toBe("Run JavaScript");
+  });
+
   it("preserves explicit provider titles, non-MCP tool names, paths, and roles verbatim even when colliding with translated strings", async () => {
     await setLanguage("sr-Cyrl");
 

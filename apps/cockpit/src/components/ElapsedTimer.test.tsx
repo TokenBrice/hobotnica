@@ -1,6 +1,7 @@
 import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { setLanguage } from "../i18n/index.ts";
 import { getActiveElapsedTimerCount } from "../state/elapsedTimer.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { T0_MS, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
@@ -72,6 +73,23 @@ describe("ElapsedTimer", () => {
     });
     expect(getActiveElapsedTimerCount()).toBe(0);
     root = createRoot(container);
+  });
+
+  it("switches units in place without adding clocks or changing the underlying timestamps", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS + 64_000);
+    act(() => root.render(<ElapsedTimer startedAtMs={T0_MS} completedAtMs={null} />));
+    expect(container.textContent).toBe("1m 04s");
+    try {
+      await act(async () => setLanguage("sr-Cyrl"));
+      expect(container.textContent).toBe("1 мин 04 с");
+      expect(getActiveElapsedTimerCount()).toBe(1);
+      vi.advanceTimersByTime(1_000);
+      expect(container.textContent).toBe("1 мин 05 с");
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
+    expect(container.textContent).toBe("1m 05s");
   });
 
   it("ElapsedTimer quiet format stays empty under 90s, surfaces quiet stall tag at 90s with 0 extra renders, and clears on completion", () => {

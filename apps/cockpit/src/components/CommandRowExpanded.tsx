@@ -448,7 +448,7 @@ function CommandExecutionExpanded({
               <span>{translateTurnItemStatus(item.status, t)}</span>
             )}
             {durationMs !== null && durationMs >= 1_000 ? (
-              <span className="tabular-nums">· {formatDurationMs(durationMs)}</span>
+              <span className="tabular-nums">· {formatDurationMs(durationMs, "detailed", t)}</span>
             ) : null}
           </span>
         </div>

@@ -40,6 +40,7 @@ import {
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 
+import { localizedActivityTitle } from "./activityTitle.ts";
 import { useT, type Translator } from "../i18n/index.ts";
 import {
   beginDraftSubmission,
@@ -301,6 +302,7 @@ interface ResolvedRunActivityLabel {
 function resolveActiveRunActivity(
   projection: WireOrchestrationV2ThreadProjection,
   activeRun: WireOrchestrationV2Run | null,
+  timelineT: Translator,
 ): ResolvedRunActivityLabel {
   if (activeRun?.status === "preparing") {
     return { label: "Preparing workspace...", translatable: true };
@@ -314,7 +316,10 @@ function resolveActiveRunActivity(
       if (item.type === "reasoning") return { label: "Thinking...", translatable: true };
       if (item.type === "assistant_message") return { label: "Responding...", translatable: true };
       if (item.title && item.title.trim().length > 0) {
-        return { label: item.title.trim(), translatable: false };
+        return {
+          label: localizedActivityTitle(item, timelineT) ?? item.title.trim(),
+          translatable: false,
+        };
       }
       switch (item.type) {
         case "command_execution":
@@ -343,17 +348,18 @@ const runActivityByProjection = new WeakMap<
   WireOrchestrationV2ThreadProjection,
   {
     readonly activeRun: WireOrchestrationV2Run | null;
+    readonly timelineT: Translator;
     readonly label: string;
     readonly translatable: boolean;
   }
 >();
 
-function selectRunActivity(projection: WireOrchestrationV2ThreadProjection) {
+function selectRunActivity(projection: WireOrchestrationV2ThreadProjection, timelineT: Translator) {
   let activity = runActivityByProjection.get(projection);
-  if (activity === undefined) {
+  if (activity?.timelineT !== timelineT) {
     const activeRun = selectActiveRun(projection);
-    const resolved = resolveActiveRunActivity(projection, activeRun);
-    activity = { activeRun, label: resolved.label, translatable: resolved.translatable };
+    const resolved = resolveActiveRunActivity(projection, activeRun, timelineT);
+    activity = { activeRun, timelineT, ...resolved };
     runActivityByProjection.set(projection, activity);
   }
   return activity;
@@ -877,11 +883,12 @@ export const Composer = memo(function Composer({
     [fleetAgents, threadsById],
   );
 
+  const timelineT = useT("timeline");
   const { activeRun, label, translatable } = useCockpitStore(
     useShallow((state) => {
       const projection = rootSession(state, threadId).projection;
       return hasActiveRun && projection !== null && projection.thread.id === threadId
-        ? selectRunActivity(projection)
+        ? selectRunActivity(projection, timelineT)
         : EMPTY_RUN_ACTIVITY;
     }),
   );
