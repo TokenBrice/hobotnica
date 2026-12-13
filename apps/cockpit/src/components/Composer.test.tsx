@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit component test reading static stylesheets.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
 import type {
   WireProviderStatus,
   WireOrchestrationProjectShell,
@@ -491,11 +495,18 @@ describe("tactical composer instruments", () => {
       card.querySelector('[data-chip="mdl"] [aria-label="Select provider and model"]'),
     ).not.toBeNull();
 
+    // LEDs drain with the quota, like the topbar and quota micro bars: lit cells are what is left.
     const session = card.querySelector<HTMLElement>('[data-quota-window="session"]')!;
     expect(session.getAttribute("aria-label")).toBe("5h session: 60% remaining");
-    expect(session.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("40");
+    const sessionMeter = session.querySelector('[role="meter"]')!;
+    expect(sessionMeter.getAttribute("aria-valuenow")).toBe("60");
+    expect(sessionMeter.getAttribute("aria-label")).toBe("5h session: 60% remaining");
     expect(session.textContent).toBe("5h ");
     const weekly = card.querySelector<HTMLElement>('[data-quota-window="weekly"]')!;
+    const weeklyMeter = weekly.querySelector('[role="meter"]')!;
+    expect(weeklyMeter.getAttribute("aria-valuenow")).toBe("14");
+    expect(weeklyMeter.getAttribute("aria-label")).toBe("Weekly: 14% remaining");
+    expect(weeklyMeter.querySelectorAll('[data-cell="lit"]')).toHaveLength(1);
     expect(weekly.getAttribute("data-tone")).toBe("warn");
     expect(weekly.textContent).toBe("7d 14%");
     expect(card.querySelector("[data-context-alert]")).toBeNull();
@@ -577,5 +588,94 @@ describe("tactical composer instruments", () => {
     expect(queue.className).toBe("hud-cta");
     expect(queue.getAttribute("aria-label")).toMatch(/^Queue message \(Enter/u);
     expect(container.querySelector('[data-hud-cta="stop"]')).toBeNull();
+  });
+});
+
+describe("tactical composer CTA stylesheet", () => {
+  const STYLES = NodePath.resolve(import.meta.dirname, "../styles");
+  const workspaceCss = NodeFS.readFileSync(NodePath.join(STYLES, "hud-workspace.css"), "utf8");
+
+  function ruleBody(css: string, selector: string): string {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&").replace(/\s+/gu, "\\s*");
+    // Skip matches on the last line of a grouped selector list ("a,\\nb {").
+    const match = new RegExp(`(?:^|(?<!,)\\n)${escaped}\\s*\\{([^}]*)\\}`, "u").exec(css);
+    expect(match, `missing rule ${selector}`).not.toBeNull();
+    return match![1]!;
+  }
+
+  function tokenHex(css: string, token: string): string {
+    const match = new RegExp(`${token}:\\s*(#[0-9a-f]{6})\\s*;`, "iu").exec(css);
+    expect(match, `missing ${token}`).not.toBeNull();
+    return match![1]!;
+  }
+
+  function contrastOnWhite(hex: string, brightness = 1): number {
+    const channel = (offset: number) => {
+      const value = Math.min(
+        1,
+        (Number.parseInt(hex.slice(offset, offset + 2), 16) / 255) * brightness,
+      );
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    };
+    const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+    return 1.05 / (luminance + 0.05);
+  }
+
+  it("clips only the ::before paint layer so the outset focus ring is never cut at the chamfer", () => {
+    const base = ruleBody(workspaceCss, ".hud-cta, .hud-cta-ghost, .hud-stop");
+    expect(base).not.toMatch(/clip-path/u);
+    expect(base).toMatch(/isolation:\s*isolate;/u);
+    const layer = ruleBody(
+      workspaceCss,
+      ".hud-cta::before, .hud-cta-ghost::before, .hud-stop::before",
+    );
+    expect(layer).toMatch(/clip-path:\s*polygon\(/u);
+    expect(layer).toMatch(/z-index:\s*-1;/u);
+
+    const focus = ruleBody(
+      workspaceCss,
+      ".hud-cta:focus-visible, .hud-cta-ghost:focus-visible, .hud-stop:focus-visible",
+    );
+    expect(focus).toMatch(/outline:\s*2px solid var\(--ring-focus\);/u);
+    expect(focus).toMatch(/outline-offset:\s*2px;/u);
+
+    // No other CTA rule may clip the button box itself.
+    for (const [, selector, body] of workspaceCss.matchAll(/([^{}]+)\{([^}]*)\}/gu)) {
+      if (!/\.hud-(?:cta|cta-ghost|stop)\b/u.test(selector!) || !/clip-path/u.test(body!)) continue;
+      expect(selector!.trim()).toMatch(/::before$/u);
+    }
+  });
+
+  it("keeps white stop ink at AA contrast on every theme's failed-solid fill, hovered or not", () => {
+    const stop = ruleBody(workspaceCss, ".hud-stop");
+    expect(stop).toMatch(/color:\s*#ffffff;/u);
+    expect(ruleBody(workspaceCss, ".hud-stop::before")).toMatch(
+      /background-color:\s*var\(--status-failed-solid\);/u,
+    );
+    const hover = ruleBody(workspaceCss, ".hud-stop:hover:not(:disabled)::before");
+    expect(hover).not.toMatch(/background-color|--status-failed\b/u);
+    const brightness = Number(/filter:\s*brightness\(([\d.]+)\);/u.exec(hover)?.[1]);
+    expect(brightness).toBeGreaterThan(0);
+
+    const caelestiaSource = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "../../../server/src/bridge/ThemeSyncService.ts"),
+      "utf8",
+    );
+    const fills = {
+      nightrunner: tokenHex(
+        NodeFS.readFileSync(NodePath.join(STYLES, "tokens.css"), "utf8"),
+        "--status-failed-solid",
+      ),
+      obsidian: tokenHex(
+        NodeFS.readFileSync(NodePath.join(STYLES, "theme-obsidian.css"), "utf8"),
+        "--status-failed-solid",
+      ),
+      caelestia: /const stop = "(#[0-9a-f]{6})";/iu.exec(caelestiaSource)?.[1] ?? "",
+    };
+    for (const [theme, fill] of Object.entries(fills)) {
+      expect(fill, theme).toMatch(/^#[0-9a-f]{6}$/iu);
+      expect(contrastOnWhite(fill), theme).toBeGreaterThanOrEqual(4.5);
+      expect(contrastOnWhite(fill, brightness), `${theme} hover`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });
