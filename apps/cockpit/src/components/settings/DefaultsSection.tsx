@@ -2,8 +2,9 @@ import { HudSelect } from "../HudSelect.tsx";
 import type { WireRuntimeMode, WireThreadEnvMode } from "@hobotnica/contracts/cockpitWireTypes";
 import { Bot, FolderRoot, GitBranch, ListChecks, MessageSquare, Workflow } from "lucide-react";
 import { useMemo } from "react";
-import { useT } from "../../i18n/index.ts";
+import { useLanguage, useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
+import { describeModelDisplay } from "../../state/modelDisplay.ts";
 import { RUNTIME_MODE_OPTIONS } from "../../state/providerOptions.ts";
 import {
   decodeModelSelectionKey,
@@ -52,6 +53,7 @@ export function DefaultsSection({
   readonly onActionError: (message: string | null) => void;
 }) {
   const t = useT("preferences");
+  const language = useLanguage();
   const providers = useCockpitStore((state) => state.providers);
   const settings = useCockpitStore((state) => state.settings);
   const { savingField, runPatch } = useSettingsPatch(onActionError);
@@ -62,15 +64,18 @@ export function DefaultsSection({
   );
 
   const currentModelValue = encodeModelSelectionKey(settings?.defaultModelSelection);
-  const hasCurrentModelOption =
-    currentModelValue.length === 0 ||
-    enabledProvidersWithModels.some((provider) =>
-      provider.models.some(
-        (model) =>
-          encodeModelSelectionKey({ instanceId: provider.instanceId, model: model.slug }) ===
-          currentModelValue,
-      ),
+  const showModel = (model: (typeof providers)[number]["models"][number]) =>
+    describeModelDisplay({ ...model, name: model.name || model.slug }, language);
+  const currentModel = enabledProvidersWithModels
+    .flatMap((provider) =>
+      provider.models.map((model) => ({ instanceId: provider.instanceId, model })),
+    )
+    .find(
+      ({ instanceId, model }) =>
+        encodeModelSelectionKey({ instanceId, model: model.slug }) === currentModelValue,
     );
+  const hasCurrentModelOption = currentModelValue.length === 0 || currentModel !== undefined;
+  const currentModelDisplay = currentModel ? showModel(currentModel.model) : null;
 
   const currentRuntimeMode: WireRuntimeMode = settings?.defaultRuntimeMode ?? "auto";
   const currentRuntimeMeta = RUNTIME_MODE_OPTIONS.find((opt) => opt.id === currentRuntimeMode);
@@ -94,6 +99,7 @@ export function DefaultsSection({
             <HudSelect
               id="settings-default-model"
               aria-label={t("Default model")}
+              title={currentModelDisplay?.localized ? currentModelDisplay.original : undefined}
               value={currentModelValue}
               disabled={savingField === "defaultModelSelection"}
               onChange={(event) => {
@@ -114,17 +120,21 @@ export function DefaultsSection({
                   key={provider.instanceId}
                   label={provider.displayName || provider.instanceId}
                 >
-                  {provider.models.map((model) => (
-                    <option
-                      key={`${provider.instanceId}:${model.slug}`}
-                      value={encodeModelSelectionKey({
-                        instanceId: provider.instanceId,
-                        model: model.slug,
-                      })}
-                    >
-                      {model.name || model.slug}
-                    </option>
-                  ))}
+                  {provider.models.map((model) => {
+                    const shown = showModel(model);
+                    return (
+                      <option
+                        key={`${provider.instanceId}:${model.slug}`}
+                        value={encodeModelSelectionKey({
+                          instanceId: provider.instanceId,
+                          model: model.slug,
+                        })}
+                        title={shown.localized ? shown.original : undefined}
+                      >
+                        {shown.label}
+                      </option>
+                    );
+                  })}
                 </optgroup>
               ))}
             </HudSelect>

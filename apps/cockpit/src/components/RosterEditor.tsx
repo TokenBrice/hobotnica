@@ -2,7 +2,8 @@ import { HudSelect } from "./HudSelect.tsx";
 import type { WireProviderStatus, WireTeamRosterSeat } from "@hobotnica/contracts/cockpitWireTypes";
 import { AlertTriangle, Plus, Trash2 } from "lucide-react";
 import type { Ref } from "react";
-import { useT } from "../i18n/index.ts";
+import { useLanguage, useT } from "../i18n/index.ts";
+import { describeModelDisplay, localizeOptionLabel } from "../state/modelDisplay.ts";
 
 import {
   genericRosterKeywords,
@@ -36,6 +37,8 @@ export function RosterEditor({
   onChange,
 }: RosterEditorProps) {
   const t = useT("preferences");
+  const tc = useT("composer");
+  const language = useLanguage();
   const genericKeywords = genericRosterKeywords(parseRosterKeywords(draft.keywordsText));
   const totalSeats = rosterSeatCount(draft);
 
@@ -158,6 +161,13 @@ export function RosterEditor({
           const effort = descriptor
             ? seat.target?.options?.find((option) => option.id === descriptor.id)?.value
             : undefined;
+          const descriptorLabel = descriptor ? localizeOptionLabel(descriptor.label, tc) : "";
+          const models = (provider?.models ?? []).map((entry) =>
+            describeModelDisplay({ ...entry, name: entry.name || entry.slug }, language),
+          );
+          const modelShown = models.find((entry) => entry.slug === model);
+          const effortChoice = descriptor?.options.find((choice) => choice.id === effort);
+          const effortShown = effortChoice ? localizeOptionLabel(effortChoice.label, tc) : null;
           return (
             <div
               key={seat.id}
@@ -196,6 +206,7 @@ export function RosterEditor({
                   <span className={LABEL_TEXT_CLASS}>{t("Model")}</span>
                   <HudSelect
                     aria-label={t("Seat {index} model", { index: index + 1 })}
+                    title={modelShown?.localized ? modelShown.original : undefined}
                     value={model ?? ""}
                     disabled={providerId === undefined}
                     onChange={(event) =>
@@ -214,21 +225,30 @@ export function RosterEditor({
                           : model}
                       </option>
                     ) : null}
-                    {(provider?.models ?? []).map((entry) => (
-                      <option key={entry.slug} value={entry.slug}>
-                        {entry.name}
+                    {models.map((entry) => (
+                      <option
+                        key={entry.slug}
+                        value={entry.slug}
+                        title={entry.localized ? entry.original : undefined}
+                      >
+                        {entry.label}
                       </option>
                     ))}
                   </HudSelect>
                 </label>
                 {descriptor !== null ? (
                   <label className={`${LABEL_CLASS} flex-1`}>
-                    <span className={LABEL_TEXT_CLASS}>{descriptor.label}</span>
+                    <span className={LABEL_TEXT_CLASS}>{descriptorLabel}</span>
                     <HudSelect
                       aria-label={t("Seat {index} {option}", {
                         index: index + 1,
-                        option: descriptor.label,
+                        option: descriptorLabel,
                       })}
+                      title={
+                        effortChoice && effortShown !== effortChoice.label
+                          ? effortChoice.label
+                          : undefined
+                      }
                       value={typeof effort === "string" ? effort : ""}
                       onChange={(event) => {
                         const others = (seat.target?.options ?? []).filter(
@@ -248,11 +268,18 @@ export function RosterEditor({
                       className="w-full"
                     >
                       <option value="">{t("Default")}</option>
-                      {descriptor.options.map((choice) => (
-                        <option key={choice.id} value={choice.id}>
-                          {choice.label}
-                        </option>
-                      ))}
+                      {descriptor.options.map((choice) => {
+                        const label = localizeOptionLabel(choice.label, tc);
+                        return (
+                          <option
+                            key={choice.id}
+                            value={choice.id}
+                            title={label === choice.label ? undefined : choice.label}
+                          >
+                            {label}
+                          </option>
+                        );
+                      })}
                     </HudSelect>
                   </label>
                 ) : null}

@@ -7,8 +7,9 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { Gauge, ShieldAlert, Waypoints } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useT } from "../../i18n/index.ts";
+import { useLanguage, useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
+import { describeModelDisplay, localizeOptionLabel } from "../../state/modelDisplay.ts";
 import { formatResetCountdown } from "../../state/providerOptions.ts";
 import { reasoningDescriptorFor } from "../../state/teamRosters.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
@@ -33,6 +34,8 @@ export function QuotasAndFailover({
   readonly onActionError: (message: string | null) => void;
 }) {
   const t = useT("preferences");
+  const tc = useT("composer");
+  const language = useLanguage();
   const getQuotaPools = useCockpitStore((state) => state.getQuotaPools);
   const updateSettings = useCockpitStore((state) => state.updateSettings);
   const [pools, setPools] = useState<
@@ -181,7 +184,18 @@ export function QuotasAndFailover({
               descriptor && entry
                 ? entry.options?.find((option) => option.id === descriptor.id)?.value
                 : undefined;
-            const effortLabel = descriptor?.label ?? t("Effort");
+            const effortLabel = descriptor
+              ? localizeOptionLabel(descriptor.label, tc)
+              : t("Effort");
+            const models = (provider?.models ?? []).map((candidate) =>
+              describeModelDisplay(
+                { ...candidate, name: candidate.name || candidate.slug },
+                language,
+              ),
+            );
+            const modelShown = models.find((candidate) => candidate.slug === entry?.model);
+            const effortChoice = descriptor?.options.find((choice) => choice.id === effort);
+            const effortShown = effortChoice ? localizeOptionLabel(effortChoice.label, tc) : null;
             const state = entry !== null ? "set" : locked ? "locked" : "open";
 
             return (
@@ -257,6 +271,7 @@ export function QuotasAndFailover({
                       <HudSelect
                         aria-label={t("Fallback {index} model", { index: index + 1 })}
                         className="w-full"
+                        title={modelShown?.localized ? modelShown.original : undefined}
                         value={entry?.model ?? ""}
                         disabled={saving || entry === null}
                         onChange={(event) => {
@@ -275,9 +290,13 @@ export function QuotasAndFailover({
                             {t("{id} (unavailable)", { id: entry.model })}
                           </option>
                         ) : null}
-                        {(provider?.models ?? []).map((candidate) => (
-                          <option key={candidate.slug} value={candidate.slug}>
-                            {candidate.name}
+                        {models.map((candidate) => (
+                          <option
+                            key={candidate.slug}
+                            value={candidate.slug}
+                            title={candidate.localized ? candidate.original : undefined}
+                          >
+                            {candidate.label}
                           </option>
                         ))}
                       </HudSelect>
@@ -290,6 +309,11 @@ export function QuotasAndFailover({
                           option: effortLabel,
                         })}
                         className="w-full"
+                        title={
+                          effortChoice && effortShown !== effortChoice.label
+                            ? effortChoice.label
+                            : undefined
+                        }
                         value={typeof effort === "string" ? effort : ""}
                         disabled={saving || entry === null || descriptor === null}
                         onChange={(event) => {
@@ -320,11 +344,18 @@ export function QuotasAndFailover({
                         }}
                       >
                         <option value="">{t("Default")}</option>
-                        {(descriptor?.options ?? []).map((choice) => (
-                          <option key={choice.id} value={choice.id}>
-                            {choice.label}
-                          </option>
-                        ))}
+                        {(descriptor?.options ?? []).map((choice) => {
+                          const label = localizeOptionLabel(choice.label, tc);
+                          return (
+                            <option
+                              key={choice.id}
+                              value={choice.id}
+                              title={label === choice.label ? undefined : choice.label}
+                            >
+                              {label}
+                            </option>
+                          );
+                        })}
                       </HudSelect>
                     </label>
                   </div>
