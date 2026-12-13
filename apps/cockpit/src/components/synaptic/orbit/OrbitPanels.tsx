@@ -1,5 +1,7 @@
+import type { WireSubagentWorkingSetOp } from "@hobotnica/contracts/cockpitWireTypes";
 import { useState, type CSSProperties, type ReactNode } from "react";
 
+import { useT } from "../../../i18n/index.ts";
 import type { AttentionInboxRow } from "../../../state/attentionInbox.ts";
 import { formatCompactTokens } from "../../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
@@ -15,11 +17,14 @@ import { ElapsedTimer } from "../../ElapsedTimer.tsx";
 import { NeuralTapeSpark } from "../SynapticMeters.tsx";
 import {
   SEAT_STATE_LABEL,
+  agentStatusDetail,
   classifySeat,
   orbitSelectionId,
   seatLabel,
   seatSelection,
   seatSeverity,
+  seatStateLabel,
+  threadStatusLabel,
   type OrbitSelection,
   type OrbitSeverity,
 } from "./orbitScene.ts";
@@ -27,14 +32,13 @@ import {
 const EMPTY_TAPE: ReadonlyArray<never> = [];
 const EMPTY_KEYS: ReadonlyArray<string> = [];
 
-function countWord(count: number, singular: string, plural = `${singular}s`): string {
-  return `${count} ${count === 1 ? singular : plural}`;
-}
-
-function threadStatusWord(node: ConstellationThreadNode): string {
-  if (node.status.label !== null) return node.status.label;
-  return node.settled ? "Settled" : "Idle";
-}
+const WORKING_SET_OP_LABEL: Readonly<Record<WireSubagentWorkingSetOp, string>> = {
+  edit: "edit",
+  exec: "exec",
+  read: "read",
+  search: "search",
+  write: "write",
+};
 
 function threadSeverity(node: ConstellationThreadNode): OrbitSeverity {
   if (node.tone === "failed") return "failed";
@@ -68,18 +72,19 @@ const LIST_PREVIEW = 12;
 function CappedList<T>({
   items,
   label,
-  noun,
+  kind,
   expandedByDefault,
   itemKey,
   renderItem,
 }: {
   readonly items: ReadonlyArray<T>;
   readonly label: string;
-  readonly noun: string;
+  readonly kind: "seats" | "threads";
   readonly expandedByDefault: boolean;
   readonly itemKey: (item: T) => string;
   readonly renderItem: (item: T, index: number) => ReactNode;
 }) {
+  const t = useT("constellation");
   const [expanded, setExpanded] = useState(expandedByDefault);
   const shown = expanded ? items : items.slice(0, LIST_PREVIEW);
   return (
@@ -96,7 +101,11 @@ function CappedList<T>({
           aria-expanded={expanded}
           onClick={() => setExpanded((current) => !current)}
         >
-          {expanded ? `Show first ${LIST_PREVIEW}` : `Show all ${items.length} ${noun}`}
+          {expanded
+            ? t("Show first {count}", { count: LIST_PREVIEW })
+            : t(kind === "seats" ? "Show all {count} seats" : "Show all {count} threads", {
+                count: items.length,
+              })}
         </button>
       ) : null}
     </>
@@ -129,6 +138,7 @@ function ProviderMark({
   readonly instanceId: string | null;
   readonly onOpenProvider: (instanceId: string) => void;
 }) {
+  const t = useT("constellation");
   const identity = resolveProviderIdentityMeta(driver, instanceId);
   const label =
     instanceId !== null && instanceId !== identity.key
@@ -142,7 +152,7 @@ function ProviderMark({
           style={{ "--orbit-provider": identity.colorVar } as CSSProperties}
           aria-hidden="true"
         />
-        {identity.label} · instance unknown
+        {t("{label} · instance unknown", { label: identity.label })}
       </span>
     );
   }
@@ -152,7 +162,7 @@ function ProviderMark({
       className="syn-orbit-provider"
       data-provider={instanceId}
       onClick={() => onOpenProvider(instanceId)}
-      aria-label={`Open ${label} in Neural Grid`}
+      aria-label={t("Open {label} in Neural Grid", { label })}
     >
       <span
         className="syn-orbit-provider-mark"
@@ -213,6 +223,7 @@ function attentionFor(
 }
 
 function ReviewRequestButton({ row }: { readonly row: AttentionInboxRow | null }) {
+  const t = useT("constellation");
   if (row === null) return null;
   return (
     <button
@@ -221,7 +232,7 @@ function ReviewRequestButton({ row }: { readonly row: AttentionInboxRow | null }
       data-tone="attention"
       onClick={() => useCockpitStore.getState().jumpToAttention(row.destination, row.focus)}
     >
-      Review request
+      {t("Review request")}
     </button>
   );
 }
@@ -239,30 +250,31 @@ function ThreadActions({
   readonly canLocateWave: boolean;
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
+  const t = useT("constellation");
   const threadId = thread.thread.id;
   return (
-    <div className="syn-orbit-actions" role="group" aria-label="Thread actions">
+    <div className="syn-orbit-actions" role="group" aria-label={t("Thread actions")}>
       <button
         type="button"
         className="syn-orbit-action"
         data-tone="primary"
         onClick={() => useCockpitStore.getState().selectThread(threadId)}
       >
-        Open
+        {t("Open")}
       </button>
       {onOpenBeside !== undefined ? (
         <button type="button" className="syn-orbit-action" onClick={() => onOpenBeside(threadId)}>
-          Open beside
+          {t("Open beside")}
         </button>
       ) : null}
       <button
         type="button"
         className="syn-orbit-action"
         disabled={!canLocateWave}
-        title={canLocateWave ? undefined : "No wave is loaded for this thread"}
+        title={canLocateWave ? undefined : t("No wave is loaded for this thread")}
         onClick={() => onLocateWave(threadId)}
       >
-        Locate wave
+        {t("Locate wave")}
       </button>
       <ReviewRequestButton row={attention} />
     </div>
@@ -278,7 +290,9 @@ function SeatList({
   readonly onSelect: (selection: OrbitSelection) => void;
   readonly expanded: boolean;
 }) {
-  if (seats.length === 0) return <p className="syn-orbit-muted">No child seats in this view.</p>;
+  const t = useT("constellation");
+  if (seats.length === 0)
+    return <p className="syn-orbit-muted">{t("No child seats in this view.")}</p>;
   const rows = seats
     .map((seat) => ({ seat, state: classifySeat(seat.agent) }))
     .toSorted(
@@ -287,8 +301,8 @@ function SeatList({
   return (
     <CappedList
       items={rows}
-      label="Seats"
-      noun="seats"
+      label={t("Seats")}
+      kind="seats"
       expandedByDefault={expanded}
       itemKey={(row) => row.seat.taskId}
       renderItem={({ seat, state }, index) => (
@@ -301,7 +315,7 @@ function SeatList({
         >
           <small>{String(index + 1).padStart(2, "0")}</small>
           <span>{seatLabel(seat)}</span>
-          <span className="syn-orbit-seat-state">{SEAT_STATE_LABEL[state]}</span>
+          <span className="syn-orbit-seat-state">{seatStateLabel(state, t)}</span>
         </button>
       )}
     />
@@ -323,6 +337,7 @@ function SeatDetail({
   readonly onOpenProvider: (instanceId: string) => void;
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
+  const t = useT("constellation");
   const { agent } = seat;
   // A nested delegate's seat belongs to the thread that reported it, not the listed root.
   const ownerThreadId = agent.owningThreadId;
@@ -339,6 +354,8 @@ function SeatDetail({
   );
   const status = describeAgentStatus(agent, childShell);
   const state = classifySeat(agent);
+  const stateText = seatStateLabel(state, t);
+  const detailText = agentStatusDetail(status.detail, t);
   const activity = agent.isActive ? (agent.currentActivityLabel ?? agent.activeToolName) : null;
   const paths = [...new Set(agent.workingSet.map((entry) => entry.path))].slice(0, 3);
   return (
@@ -348,20 +365,24 @@ function SeatDetail({
       </div>
       <h2 className="syn-orbit-inspector-title">{seatLabel(seat)}</h2>
       <p className="syn-orbit-status" data-state={state}>
-        {SEAT_STATE_LABEL[state]}
-        {status.detail && status.detail !== SEAT_STATE_LABEL[state] ? ` · ${status.detail}` : ""}
+        {stateText}
+        {detailText && status.detail !== SEAT_STATE_LABEL[state] && detailText !== stateText
+          ? ` · ${detailText}`
+          : ""}
       </p>
       <dl className="syn-orbit-facts">
         {nested ? (
           <>
-            <dt>Owner</dt>
+            <dt>{t("Owner")}</dt>
             <dd data-slot="constellation-seat-owner">
-              {ownerTitle ?? "Delegate thread"} · nested delegate
-              {seat.depth > 1 ? `, ${seat.depth} levels deep` : ""}
+              {ownerTitle ?? t("Delegate thread")} ·{" "}
+              {seat.depth > 1
+                ? t("nested delegate, {count} levels deep", { count: seat.depth })
+                : t("nested delegate")}
             </dd>
           </>
         ) : null}
-        <dt>Provider</dt>
+        <dt>{t("Provider")}</dt>
         <dd>
           <ProviderMark
             driver={agent.providerDriver}
@@ -372,30 +393,32 @@ function SeatDetail({
             }
             onOpenProvider={onOpenProvider}
           />
-          {seat.provider.kind === "inferred" ? " · inferred" : null}
+          {seat.provider.kind === "inferred" ? ` · ${t("inferred")}` : null}
         </dd>
-        <dt>Model</dt>
+        <dt>{t("Model")}</dt>
         <dd>
           {agent.model === null
-            ? "Unknown"
+            ? t("Unknown")
             : `${agent.model}${agent.effort ? ` · ${agent.effort}` : ""}`}
         </dd>
-        <dt>Activity</dt>
-        <dd>{activity ?? (agent.isActive ? "No activity reported" : "Not running")}</dd>
-        <dt>Elapsed</dt>
+        <dt>{t("Activity")}</dt>
+        <dd>{activity ?? (agent.isActive ? t("No activity reported") : t("Not running"))}</dd>
+        <dt>{t("Elapsed")}</dt>
         <dd>
           <ElapsedTimer
             startedAtMs={agent.startedAtMs}
             completedAtMs={agent.completedAtMs}
             format="compact"
           />
-          {seat.totalTokens !== null ? ` · ${formatCompactTokens(seat.totalTokens)} tok` : ""}
+          {seat.totalTokens !== null
+            ? ` · ${t("{tokens} tok", { tokens: formatCompactTokens(seat.totalTokens) })}`
+            : ""}
         </dd>
-        <dt>Path</dt>
-        <dd className="syn-orbit-path">{seat.cwd ?? "Working directory not reported"}</dd>
+        <dt>{t("Path")}</dt>
+        <dd className="syn-orbit-path">{seat.cwd ?? t("Working directory not reported")}</dd>
         {paths.length > 0 ? (
           <>
-            <dt>Working set</dt>
+            <dt>{t("Working set")}</dt>
             <dd className="syn-orbit-path">{paths.join(", ")}</dd>
           </>
         ) : null}
@@ -406,21 +429,25 @@ function SeatDetail({
             samples={tape}
             width={180}
             height={18}
-            ariaLabel={`${agent.title} recorded activity`}
+            ariaLabel={t("{title} recorded activity", { title: agent.title })}
           />
-          <small>{countWord(tape.length, "recorded sample")}</small>
+          <small>
+            {t(tape.length === 1 ? "{count} recorded sample" : "{count} recorded samples", {
+              count: tape.length,
+            })}
+          </small>
         </div>
       ) : (
-        <p className="syn-orbit-muted">No recorded activity samples.</p>
+        <p className="syn-orbit-muted">{t("No recorded activity samples.")}</p>
       )}
-      <div className="syn-orbit-actions" role="group" aria-label="Seat actions">
+      <div className="syn-orbit-actions" role="group" aria-label={t("Seat actions")}>
         <button
           type="button"
           className="syn-orbit-action"
           data-tone="primary"
           onClick={() => inspectSeat(seat)}
         >
-          Inspect
+          {t("Inspect")}
         </button>
         <ReviewRequestButton row={attention} />
         <button
@@ -429,14 +456,14 @@ function SeatDetail({
           aria-pressed={pinned}
           onClick={() => useCockpitStore.getState().togglePinForCompare(ownerThreadId, agent.key)}
         >
-          {pinned ? "Pinned for Compare" : "Pin for Compare"}
+          {pinned ? t("Pinned for Compare") : t("Pin for Compare")}
         </button>
         <button
           type="button"
           className="syn-orbit-action"
           onClick={() => useCockpitStore.getState().selectThread(ownerThreadId)}
         >
-          Open owner
+          {t("Open owner")}
         </button>
         {onOpenBeside !== undefined ? (
           <button
@@ -444,7 +471,7 @@ function SeatDetail({
             className="syn-orbit-action"
             onClick={() => onOpenBeside(ownerThreadId)}
           >
-            Open owner beside
+            {t("Open owner beside")}
           </button>
         ) : null}
       </div>
@@ -461,20 +488,25 @@ function PathDetail({
   readonly cluster: ConstellationCluster;
   readonly onSelect: (selection: OrbitSelection) => void;
 }) {
+  const t = useT("constellation");
   const editors = collision.taskIds
     .map((taskId) => cluster.agents.find((node) => node.taskId === taskId))
     .filter((node): node is ConstellationAgentNode => node !== undefined);
   const relation = relationOfDirectories(editors.map((node) => node.cwd));
   return (
     <>
-      <div className="syn-orbit-kicker">Shared edit path</div>
+      <div className="syn-orbit-kicker">{t("Shared edit path")}</div>
       <h2 className="syn-orbit-inspector-title syn-orbit-path">{collision.path}</h2>
       <p className="syn-orbit-muted">
-        {countWord(editors.length, "seat")} of one thread edit this path. This is a path match, not
-        a detected Git conflict.
+        {t(
+          editors.length === 1
+            ? "{count} seat of one thread edit this path. This is a path match, not a detected Git conflict."
+            : "{count} seats of one thread edit this path. This is a path match, not a detected Git conflict.",
+          { count: editors.length },
+        )}
       </p>
       <p className="syn-orbit-status" data-relation={relation}>
-        {DIRECTORY_RELATION[relation]}
+        {t(DIRECTORY_RELATION[relation])}
       </p>
       <ul className="syn-orbit-seat-list">
         {editors.map((node) => {
@@ -494,9 +526,11 @@ function PathDetail({
               >
                 <span>{seatLabel(node)}</span>
                 <span className="syn-orbit-seat-state">
-                  {ops.length > 0 ? ops.join(", ") : "op unknown"}
+                  {ops.length > 0
+                    ? ops.map((op) => t(WORKING_SET_OP_LABEL[op])).join(", ")
+                    : t("op unknown")}
                 </span>
-                <small className="syn-orbit-path">{node.cwd ?? "directory unknown"}</small>
+                <small className="syn-orbit-path">{node.cwd ?? t("directory unknown")}</small>
               </button>
             </li>
           );
@@ -507,6 +541,7 @@ function PathDetail({
 }
 
 export function OrbitInspector(props: OrbitInspectorProps) {
+  const t = useT("constellation");
   const selectedKey = props.selection === null ? "overview" : orbitSelectionId(props.selection);
   return (
     <section
@@ -514,7 +549,7 @@ export function OrbitInspector(props: OrbitInspectorProps) {
       className="syn-orbit-inspector"
       data-slot="constellation-inspector"
       data-selection={selectedKey}
-      aria-label="Selection details"
+      aria-label={t("Selection details")}
       aria-live="polite"
     >
       <InspectorBody {...props} />
@@ -535,23 +570,35 @@ function InspectorBody({
   onStartDraft,
   overview,
 }: OrbitInspectorProps) {
+  const t = useT("constellation");
   if (selection === null) {
     return (
       <>
-        <div className="syn-orbit-kicker">Fleet overview</div>
+        <div className="syn-orbit-kicker">{t("Fleet overview")}</div>
         <h2 className="syn-orbit-inspector-title">
-          {countWord(overview.projects, "project")} · {countWord(overview.threads, "thread")} ·{" "}
-          {countWord(overview.seats, "seat")}
+          {t(overview.projects === 1 ? "{count} project" : "{count} projects", {
+            count: overview.projects,
+          })}{" "}
+          ·{" "}
+          {t(overview.threads === 1 ? "{count} thread" : "{count} threads", {
+            count: overview.threads,
+          })}{" "}
+          ·{" "}
+          {t(overview.seats === 1 ? "{count} seat" : "{count} seats", {
+            count: overview.seats,
+          })}
         </h2>
         <p
           className="syn-orbit-status"
           data-state={overview.failed > 0 ? "failed" : overview.needsYou > 0 ? "needs_you" : "idle"}
         >
-          {overview.needsYou > 0 ? `${overview.needsYou} needs you` : "Nothing waiting on you"}
-          {overview.failed > 0 ? ` · ${overview.failed} failed` : ""}
+          {overview.needsYou > 0
+            ? t("{count} needs you", { count: overview.needsYou })
+            : t("Nothing waiting on you")}
+          {overview.failed > 0 ? ` · ${t("{count} failed", { count: overview.failed })}` : ""}
         </p>
         <p className="syn-orbit-muted">
-          Trace a project, or select a thread or seat to inspect it here.
+          {t("Trace a project, or select a thread or seat to inspect it here.")}
         </p>
       </>
     );
@@ -562,32 +609,38 @@ function InspectorBody({
     return (
       <>
         <div className="syn-orbit-kicker">
-          {selection.kind === "threads" ? "Threads not drawn" : "Project"}
+          {selection.kind === "threads" ? t("Threads not drawn") : t("Project")}
         </div>
         <h2 className="syn-orbit-inspector-title">{cluster.title}</h2>
         <p className="syn-orbit-muted">
-          {countWord(cluster.threads.length, "thread")} · {countWord(cluster.agents.length, "seat")}
+          {t(cluster.threads.length === 1 ? "{count} thread" : "{count} threads", {
+            count: cluster.threads.length,
+          })}{" "}
+          ·{" "}
+          {t(cluster.agents.length === 1 ? "{count} seat" : "{count} seats", {
+            count: cluster.agents.length,
+          })}
           {cluster.project?.workspaceRoot ? ` · ${cluster.project.workspaceRoot}` : ""}
         </p>
-        <div className="syn-orbit-actions" role="group" aria-label="Project actions">
+        <div className="syn-orbit-actions" role="group" aria-label={t("Project actions")}>
           <button
             type="button"
             className="syn-orbit-action"
             onClick={() => onFilterProject(cluster.projectId)}
           >
-            Filter to project
+            {t("Filter to project")}
           </button>
           <button
             type="button"
             className="syn-orbit-action"
             onClick={() => onStartDraft(cluster.projectId)}
           >
-            New thread here
+            {t("New thread here")}
           </button>
         </div>
         {selection.kind === "threads" ? (
           <p className="syn-orbit-muted">
-            The map counts some threads in a +N mark. Select one to place it on the map.
+            {t("The map counts some threads in a +N mark. Select one to place it on the map.")}
           </p>
         ) : null}
         <CappedList
@@ -596,8 +649,8 @@ function InspectorBody({
               urgency(threadSeverity(left)) - urgency(threadSeverity(right)) ||
               compareText(left.thread.title, right.thread.title),
           )}
-          label="Threads"
-          noun="threads"
+          label={t("Threads")}
+          kind="threads"
           expandedByDefault={selection.kind === "threads"}
           itemKey={(node) => node.thread.id}
           renderItem={(node) => (
@@ -609,7 +662,7 @@ function InspectorBody({
               onClick={() => onSelect({ kind: "thread", threadId: node.thread.id })}
             >
               <span>{node.thread.title}</span>
-              <span className="syn-orbit-seat-state">{threadStatusWord(node)}</span>
+              <span className="syn-orbit-seat-state">{threadStatusLabel(node, t)}</span>
             </button>
           )}
         />
@@ -659,14 +712,17 @@ function InspectorBody({
   return (
     <>
       <div className="syn-orbit-kicker">
-        {cluster.title} / {selection.kind === "seats" ? "Seats not drawn" : "Thread"}
+        {cluster.title} / {selection.kind === "seats" ? t("Seats not drawn") : t("Thread")}
       </div>
       <h2 className="syn-orbit-inspector-title">{thread.thread.title}</h2>
       <p className="syn-orbit-status" data-severity={threadSeverity(thread)}>
-        {threadStatusWord(thread)} · {countWord(threadSeats.length, "seat")}
+        {threadStatusLabel(thread, t)} ·{" "}
+        {t(threadSeats.length === 1 ? "{count} seat" : "{count} seats", {
+          count: threadSeats.length,
+        })}
       </p>
       <dl className="syn-orbit-facts">
-        <dt>Provider</dt>
+        <dt>{t("Provider")}</dt>
         <dd>
           <ProviderMark
             driver={null}
@@ -674,13 +730,13 @@ function InspectorBody({
             onOpenProvider={onOpenProvider}
           />
         </dd>
-        <dt>Model</dt>
+        <dt>{t("Model")}</dt>
         <dd>{model.model}</dd>
-        <dt>Branch</dt>
-        <dd>{thread.thread.branch ?? "No branch"}</dd>
-        <dt>Path</dt>
+        <dt>{t("Branch")}</dt>
+        <dd>{thread.thread.branch ?? t("No branch")}</dd>
+        <dt>{t("Path")}</dt>
         <dd className="syn-orbit-path">
-          {thread.thread.worktreePath ?? cluster.project?.workspaceRoot ?? "Project root"}
+          {thread.thread.worktreePath ?? cluster.project?.workspaceRoot ?? t("Project root")}
         </dd>
       </dl>
       <ThreadActions
@@ -692,7 +748,7 @@ function InspectorBody({
       />
       {selection.kind === "seats" ? (
         <p className="syn-orbit-muted">
-          The map counts some seats in a +N mark. Select one to place it on the map.
+          {t("The map counts some seats in a +N mark. Select one to place it on the map.")}
         </p>
       ) : null}
       <SeatList seats={threadSeats} onSelect={onSelect} expanded={selection.kind === "seats"} />
@@ -701,17 +757,19 @@ function InspectorBody({
 }
 
 function MissingSelection({ onClear }: { readonly onClear: () => void }) {
+  const t = useT("constellation");
   return (
     <>
-      <div className="syn-orbit-kicker">Selection</div>
-      <h2 className="syn-orbit-inspector-title">No longer in this view</h2>
+      <div className="syn-orbit-kicker">{t("Selection")}</div>
+      <h2 className="syn-orbit-inspector-title">{t("No longer in this view")}</h2>
       <p className="syn-orbit-muted">
-        The selected item left the current filter or finished updating. Nothing was opened or
-        changed.
+        {t(
+          "The selected item left the current filter or finished updating. Nothing was opened or changed.",
+        )}
       </p>
       <div className="syn-orbit-actions">
         <button type="button" className="syn-orbit-action" onClick={onClear}>
-          Clear selection
+          {t("Clear selection")}
         </button>
       </div>
     </>

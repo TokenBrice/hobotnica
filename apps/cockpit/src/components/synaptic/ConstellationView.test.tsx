@@ -12,6 +12,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
 import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
@@ -1273,5 +1274,114 @@ describe("ConstellationView", () => {
     expect(dockRow.querySelector('[data-slot="constellation-launcher"]')).not.toBeNull();
     expect(dockRow.querySelector('[data-slot="constellation-attention"]')).not.toBeNull();
     expect(body.querySelector(".syn-const-dock-layer")).toBeNull();
+  });
+
+  it("switches Constellation UI and attention inbox copy live between English and Serbian Cyrillic while preserving user data", async () => {
+    const betaUnrepresented = makeNavThread("beta-req", "proj-b", {
+      title: "Beta deploy gate",
+      pendingRuntimeRequest: {
+        id: "req-live",
+        kind: "command",
+        createdAt: T0,
+      },
+      pendingOperatorActionCount: 3,
+      pendingOperatorActions: [],
+    });
+    seed({
+      threads: [alphaRun, alphaSide, betaUnrepresented, betaDone],
+      telemetry: [seatClaude, seatCodex],
+      providers: [CLAUDE, CODEX],
+    });
+    spyStore();
+    render();
+
+    try {
+      expect(
+        container.querySelector('[data-slot="constellation-attention"]')?.textContent,
+      ).toContain("Approval required");
+      expect(
+        container.querySelector('[data-slot="constellation-attention"]')?.textContent,
+      ).toContain("2 more in this thread");
+
+      await act(async () => setLanguage("sr-Cyrl"));
+
+      // Toolbar, mode/scope controls, and project names stay intact.
+      expect(findButtonByText(container, "ХОЛО")).toBeDefined();
+      expect(findButtonByText(container, "КАРТИЦЕ")).toBeDefined();
+      expect(findButtonByText(container, "Уживо")).toBeDefined();
+      expect(findButtonByText(container, "Све")).toBeDefined();
+      expect(findButtonByText(container, "Завршено")).toBeDefined();
+      expect(findButtonByText(container, "Сви пројекти")).toBeDefined();
+      expect(findButtonByText(container, "Нова нит")).toBeDefined();
+      expect(findButtonByText(container, "Alpha")).toBeDefined();
+
+      // deriveAttentionInbox(shell, tApprovals) refreshes synthesized rows while mounted.
+      const attentionText =
+        container.querySelector('[data-slot="constellation-attention"]')?.textContent ?? "";
+      expect(attentionText).toContain("Ток пажње");
+      expect(attentionText).toContain("Потребно одобрење");
+      expect(attentionText).toContain("Још 2 у овој нити");
+      expect(attentionText).toContain("Beta deploy gate");
+      expect(attentionText).toContain("Отвори Тријажу");
+
+      // OrbitInspector overview + shared edit path detail translate while keeping path/titles verbatim.
+      expect(inspector().textContent).toContain("Преглед Флоте");
+      expect(inspector().textContent).toContain("2 пројекта · 3 нити · 2 места");
+      act(() => mark("path:alpha-run:src/app.ts").click());
+      expect(inspector().textContent).toContain("Заједничка путања измене");
+      expect(inspector().textContent).toContain("src/app.ts");
+      expect(inspector().textContent).toContain("Различити радни директоријуми");
+      expect(inspector().textContent).toContain("измена");
+      expect(inspector().textContent).toContain("/wt/alpha-run");
+
+      // Fleet pulse HUD and provider quota dials translate status while preserving provider labels.
+      const hudText = container.querySelector('[data-slot="constellation-hud"]')?.textContent ?? "";
+      expect(hudText).toContain("Пулс Флоте");
+      expect(hudText).toContain("Активна места");
+      expect(hudText).toContain("Скупови провајдера");
+      expect(hudText).toContain("Claude");
+      expect(hudText).toContain("преостало 8%");
+      expect(hudText).toContain("спремно");
+
+      // Cards view translates cluster chrome, PR state, shared path banner, and satellite copy.
+      act(() => findButtonByText(container, "КАРТИЦЕ")!.click());
+      const clusterText =
+        container.querySelector('[data-slot="constellation-cluster"]')?.textContent ?? "";
+      expect(clusterText).toContain("Alpha");
+      expect(clusterText).toContain("Ship the alpha mission");
+      expect(clusterText).toContain("2 мисије");
+      expect(clusterText).toContain("#42 отворен");
+      expect(clusterText).toContain("ЗАЈЕДНИЧКА ПУТАЊА ИЗМЕНЕ · src/app.ts");
+      expect(clusterText).toContain("ток.");
+
+      // OmniLauncher translates labels and keeps settings-loading error live across language switches.
+      act(() => useCockpitStore.setState({ settings: null }));
+      const input = container.querySelector<HTMLInputElement>("input.syn-const-input")!;
+      act(() => setNativeValue(input, "Check deploy"));
+      await act(async () => {
+        container
+          .querySelector<HTMLFormElement>('[data-slot="constellation-launcher"]')!
+          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        "Подешавања се још учитавају. Ваше упутство је сачувано; покрените поново за тренутак.",
+      );
+
+      // Switching back to English restores original copy across all mounted surfaces.
+      await act(async () => setLanguage("en"));
+      expect(findButtonByText(container, "HOLO")).toBeDefined();
+      expect(findButtonByText(container, "CARDS")).toBeDefined();
+      expect(
+        container.querySelector('[data-slot="constellation-attention"]')?.textContent,
+      ).toContain("Approval required");
+      expect(
+        container.querySelector('[data-slot="constellation-attention"]')?.textContent,
+      ).toContain("2 more in this thread");
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        "Settings are still loading. Your directive is kept; launch again in a moment.",
+      );
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
   });
 });

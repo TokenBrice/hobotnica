@@ -4,6 +4,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
+import { setLanguage } from "../../../i18n/index.ts";
 import {
   type ConstellationCluster,
   type ConstellationSourceState,
@@ -22,11 +23,15 @@ import {
   ORBIT_W,
   type OrbitScene,
   type OrbitSceneOptions,
+  agentStatusDetail,
+  agentStatusLabel,
   buildOrbitScene,
   orbitPaintKey,
   resolveSceneMarkId,
-  seatSelection,
   seatBudgetForPlotWidth,
+  seatSelection,
+  seatStateLabel,
+  threadStatusLabel,
   traceIds,
 } from "./orbitScene.ts";
 
@@ -639,5 +644,36 @@ describe("seatBudgetForPlotWidth", () => {
     [420, 6],
   ])("gives a %ipx plot %i seat marks", (width, budget) => {
     expect(seatBudgetForPlotWidth(width)).toBe(budget);
+  });
+});
+
+describe("orbit display helpers localization", () => {
+  it("translates known status labels in Serbian Cyrillic and leaves unknown text untouched", async () => {
+    const clusters = clustersOf([running("a", "proj-a")], [seat("s1", "a")]);
+    const threadNode = clusters[0]!.threads[0]!;
+    try {
+      await setLanguage("sr-Cyrl");
+      expect(seatStateLabel("thinking")).toBe("Размишља");
+      expect(seatStateLabel("needs_you")).toBe("Чека на вас");
+      expect(threadStatusLabel(threadNode)).toBe("Ради");
+      expect(agentStatusLabel({ kind: "waiting_children", label: "Waiting on 1 agent" })).toBe(
+        "Чека 1 агента",
+      );
+      expect(agentStatusLabel({ kind: "waiting_children", label: "Waiting on 5 agents" })).toBe(
+        "Чека 5 агената",
+      );
+      expect(agentStatusLabel({ kind: "tool", label: "Custom mcp tool" })).toBe("Custom mcp tool");
+      expect(agentStatusDetail("Timed out (5m)")).toBe("Истекло време (5m)");
+      expect(agentStatusDetail("Server error: ECONNREFUSED")).toBe("Server error: ECONNREFUSED");
+
+      await setLanguage("en");
+      expect(seatStateLabel("thinking")).toBe("Thinking");
+      expect(agentStatusLabel({ kind: "waiting_children", label: "Waiting on 5 agents" })).toBe(
+        "Waiting on 5 agents",
+      );
+      expect(agentStatusDetail("Timed out (5m)")).toBe("Timed out (5m)");
+    } finally {
+      await setLanguage("en");
+    }
   });
 });

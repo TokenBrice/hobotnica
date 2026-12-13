@@ -6,6 +6,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../../../i18n/index.ts";
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
 import {
   type ConstellationCluster,
@@ -413,5 +414,71 @@ describe("OrbitalInstrument", () => {
     expect(attention()).toBe("△ 4 needs you");
     render({ clusters, attentionCount: 0 });
     expect(attention()).toBeNull();
+  });
+
+  it("switches orbital labels, plural counts, and legend live while keeping project and thread titles intact", async () => {
+    const clusters = fleet(
+      [
+        thread("alpha", "proj-a", { title: "Ship alpha" }),
+        thread("beta", "proj-b", { title: "Fix beta" }),
+      ],
+      [
+        awaiting("s1", "alpha"),
+        seat("s2", "alpha", {
+          workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+        seat("s3", "alpha", {
+          workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+        seat("s4", "beta"),
+        seat("s5", "beta"),
+      ],
+    );
+    render({ clusters, attentionCount: 1 });
+
+    try {
+      expect(container.querySelector('[data-slot="constellation-radar-tally"]')?.textContent).toBe(
+        "02 projects02 threads05 seats",
+      );
+
+      await act(async () => setLanguage("sr-Cyrl"));
+
+      expect(container.querySelector('[data-slot="constellation-radar-tally"]')?.textContent).toBe(
+        "02 пројекта02 нити05 места",
+      );
+      expect(
+        container.querySelector('[data-slot="constellation-crest"]')?.getAttribute("aria-label"),
+      ).toBe("Преглед Флоте");
+      const legend =
+        container.querySelector('[data-slot="constellation-radar-legend"]')?.textContent ?? "";
+      expect(legend).toContain("Место");
+      expect(legend).toContain("Нит");
+      expect(legend).toContain("Пројекат");
+      expect(legend).toContain("Заједничка путања измене");
+      expect(legend).toContain("△ 1 чека на вас");
+
+      const projectLabel = container.querySelector<HTMLButtonElement>(
+        '.syn-orbit-label[data-orbit-id="project:proj-a"]',
+      );
+      expect(projectLabel?.getAttribute("aria-label")).toContain("Project A");
+      expect(projectLabel?.getAttribute("aria-label")).toContain("1 нит");
+      expect(projectLabel?.getAttribute("aria-label")).toContain("3 места");
+      expect(projectLabel?.getAttribute("aria-label")).toContain("чека на вас");
+
+      const pathHit = container.querySelector<HTMLButtonElement>(
+        '[data-orbit-id="path:alpha:src/shared.ts"]',
+      );
+      expect(pathHit?.getAttribute("aria-label")).toBe(
+        "Заједничка путања измене src/shared.ts, 2 агента",
+      );
+
+      await act(async () => setLanguage("en"));
+      expect(container.querySelector('[data-slot="constellation-radar-tally"]')?.textContent).toBe(
+        "02 projects02 threads05 seats",
+      );
+      expect(pathHit?.getAttribute("aria-label")).toBe("Shared edit path src/shared.ts, 2 editors");
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
   });
 });

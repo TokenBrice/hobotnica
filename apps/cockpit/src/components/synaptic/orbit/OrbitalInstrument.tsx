@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import "../../../styles/synaptic-orbit.css";
+import { useT } from "../../../i18n/index.ts";
 import type { ConstellationCluster } from "../../../state/constellationSelectors.ts";
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
 import { OrbitCrestGlyph } from "./OrbitCrestGlyph.tsx";
@@ -39,7 +40,6 @@ import {
   ORBIT_RADIUS,
   ORBIT_TILT,
   ORBIT_W,
-  SEAT_STATE_LABEL,
   buildOrbitScene,
   curvePath,
   orbitPaintKey,
@@ -47,6 +47,8 @@ import {
   polylinePath,
   resolveSceneMarkId,
   seatBudgetForPlotWidth,
+  seatStateLabel,
+  threadStatusLabel,
   traceIds,
   type OrbitFocusItem,
   type OrbitPoint,
@@ -314,10 +316,6 @@ const SEVERITY_WORD: Readonly<Record<OrbitSeverity, string>> = {
   quiet: "quiet",
 };
 
-function countWord(count: number, singular: string, plural = `${singular}s`): string {
-  return `${count} ${count === 1 ? singular : plural}`;
-}
-
 function hexagonPoints(center: OrbitPoint, radius: number, sides: number): string {
   return Array.from({ length: sides }, (_, index) => {
     const angle = (index * Math.PI * 2) / sides;
@@ -439,6 +437,7 @@ export function OrbitalInstrument({
   title,
   attentionCount: suppliedAttentionCount,
 }: OrbitalInstrumentProps) {
+  const t = useT("constellation");
   const stageRef = useRef<HTMLDivElement | null>(null);
   const plotRef = useRef<HTMLDivElement | null>(null);
   const shellRef = useRef<HTMLCanvasElement | null>(null);
@@ -604,7 +603,7 @@ export function OrbitalInstrument({
 
   const threadTitle = (threadId: string) =>
     clusters.flatMap((cluster) => cluster.threads).find((node) => node.thread.id === threadId)
-      ?.thread.title ?? "thread";
+      ?.thread.title ?? t("thread");
   const crestCenter: OrbitPoint = { x: ORBIT_CX, y: ORBIT_CY - 8 - ORBIT_LIFT };
   // A waiting seat usually also flags its thread, so the fallback never adds the two.
   const attentionCount =
@@ -766,33 +765,44 @@ export function OrbitalInstrument({
           </div>
           <div className="syn-orbit-tally" data-slot="constellation-radar-tally">
             <span>
-              <b>{String(scene.totals.projects).padStart(2, "0")}</b> projects
+              <b>{String(scene.totals.projects).padStart(2, "0")}</b>{" "}
+              {t("projects", { count: scene.totals.projects })}
             </span>
             <span>
-              <b>{String(scene.totals.threads).padStart(2, "0")}</b> threads
+              <b>{String(scene.totals.threads).padStart(2, "0")}</b>{" "}
+              {t("threads", { count: scene.totals.threads })}
             </span>
             <span>
-              <b>{String(scene.totals.seats).padStart(2, "0")}</b> seats
+              <b>{String(scene.totals.seats).padStart(2, "0")}</b>{" "}
+              {t("seats", { count: scene.totals.seats })}
             </span>
           </div>
 
           <div
             className="syn-orbit-marks"
             role="group"
-            aria-label="Orbital map. Arrow keys move along a ring, Up and Down move between rings."
+            aria-label={t(
+              "Orbital map. Arrow keys move along a ring, Up and Down move between rings.",
+            )}
             onKeyDown={onMapKeyDown}
           >
             {scene.projects.map((project) => {
               const words = [
-                countWord(project.threadCount, "thread"),
-                countWord(project.seatCount, "seat"),
+                t(project.threadCount === 1 ? "{count} thread" : "{count} threads", {
+                  count: project.threadCount,
+                }),
+                t(project.seatCount === 1 ? "{count} seat" : "{count} seats", {
+                  count: project.seatCount,
+                }),
                 project.seatCounts.attention > 0
-                  ? `${project.seatCounts.attention} needs you`
+                  ? t("{count} needs you", { count: project.seatCounts.attention })
                   : null,
-                project.seatCounts.failed > 0 ? `${project.seatCounts.failed} failed` : null,
+                project.seatCounts.failed > 0
+                  ? t("{count} failed", { count: project.seatCounts.failed })
+                  : null,
               ].filter((part): part is string => part !== null);
               const select = () => onSelect(project.selection);
-              const label = `${project.title}, ${words.join(", ")}, ${SEVERITY_WORD[project.severity]}`;
+              const label = `${project.title}, ${words.join(", ")}, ${t(SEVERITY_WORD[project.severity])}`;
               if (!project.label.shown) {
                 return (
                   <button
@@ -854,60 +864,107 @@ export function OrbitalInstrument({
                 </button>,
               ];
             })}
-            {scene.threads.map((thread) => (
-              <span key={thread.id} className="syn-orbit-thread-slot" style={pct(thread.point)}>
-                <button
-                  {...itemProps(thread.id, () => onSelect(thread.selection))}
-                  className="syn-orbit-hit"
-                  data-kind="thread"
-                  data-severity={thread.severity}
-                  aria-label={`${thread.node.thread.title}, ${thread.node.status.label ?? (thread.node.settled ? "Settled" : "Idle")}, ${countWord(thread.seatCount, "seat")}`}
-                  title={thread.node.thread.title}
-                />
-                {thread.hiddenSeats !== null ? (
+            {scene.threads.map((thread) => {
+              const hiddenSeats = thread.hiddenSeats;
+              const hiddenSeatParts =
+                hiddenSeats === null
+                  ? null
+                  : [
+                      t(
+                        hiddenSeats.taskIds.length === 1
+                          ? "{count} more seat in {title}"
+                          : "{count} more seats in {title}",
+                        { count: hiddenSeats.taskIds.length, title: thread.node.thread.title },
+                      ),
+                      hiddenSeats.counts.attention > 0
+                        ? t("{count} needs you", { count: hiddenSeats.counts.attention })
+                        : null,
+                      hiddenSeats.counts.failed > 0
+                        ? t("{count} failed", { count: hiddenSeats.counts.failed })
+                        : null,
+                    ].filter((part): part is string => part !== null);
+              return (
+                <span key={thread.id} className="syn-orbit-thread-slot" style={pct(thread.point)}>
                   <button
-                    {...itemProps(thread.hiddenSeats.id, () =>
-                      onSelect(thread.hiddenSeats!.selection),
-                    )}
-                    className="syn-orbit-badge"
-                    style={{
-                      left: (thread.hiddenSeats.point.x - thread.point.x) * scale,
-                      top: (thread.hiddenSeats.point.y - thread.point.y) * scale,
-                    }}
-                    data-kind="seats"
-                    data-severity={thread.hiddenSeats.severity}
-                    aria-label={`${countWord(thread.hiddenSeats.taskIds.length, "more seat")} in ${thread.node.thread.title}${thread.hiddenSeats.counts.attention > 0 ? `, ${thread.hiddenSeats.counts.attention} needs you` : ""}${thread.hiddenSeats.counts.failed > 0 ? `, ${thread.hiddenSeats.counts.failed} failed` : ""}`}
-                  >
-                    +{thread.hiddenSeats.taskIds.length}
-                  </button>
-                ) : null}
-              </span>
-            ))}
-            {scene.threadAggregates.map((aggregate) => (
-              <button
-                key={aggregate.id}
-                {...itemProps(aggregate.id, () => onSelect(aggregate.selection))}
-                className="syn-orbit-hit syn-orbit-aggregate"
-                data-kind="threads"
-                data-severity={aggregate.severity}
-                style={pct(aggregate.point)}
-                aria-label={`${countWord(aggregate.threadIds.length, "more thread")} with ${countWord(aggregate.seatCount, "seat")}${aggregate.counts.attention > 0 ? `, ${aggregate.counts.attention} needs you` : ""}${aggregate.counts.failed > 0 ? `, ${aggregate.counts.failed} failed` : ""}`}
-              >
-                +{aggregate.threadIds.length}
-              </button>
-            ))}
-            {scene.seats.map((seat) => (
-              <button
-                key={seat.id}
-                {...itemProps(seat.id, () => onSelect(seat.selection))}
-                className="syn-orbit-hit"
-                data-kind="seat"
-                data-state={seat.state}
-                style={pct(seat.point)}
-                aria-label={`${seat.label}, ${SEAT_STATE_LABEL[seat.state]}, in ${threadTitle(seat.threadId)}`}
-                title={`${seat.label} · ${SEAT_STATE_LABEL[seat.state]}`}
-              />
-            ))}
+                    {...itemProps(thread.id, () => onSelect(thread.selection))}
+                    className="syn-orbit-hit"
+                    data-kind="thread"
+                    data-severity={thread.severity}
+                    aria-label={`${thread.node.thread.title}, ${threadStatusLabel(thread.node, t)}, ${t(
+                      thread.seatCount === 1 ? "{count} seat" : "{count} seats",
+                      { count: thread.seatCount },
+                    )}`}
+                    title={thread.node.thread.title}
+                  />
+                  {hiddenSeats !== null && hiddenSeatParts !== null ? (
+                    <button
+                      {...itemProps(hiddenSeats.id, () => onSelect(hiddenSeats.selection))}
+                      className="syn-orbit-badge"
+                      style={{
+                        left: (hiddenSeats.point.x - thread.point.x) * scale,
+                        top: (hiddenSeats.point.y - thread.point.y) * scale,
+                      }}
+                      data-kind="seats"
+                      data-severity={hiddenSeats.severity}
+                      aria-label={hiddenSeatParts.join(", ")}
+                    >
+                      +{hiddenSeats.taskIds.length}
+                    </button>
+                  ) : null}
+                </span>
+              );
+            })}
+            {scene.threadAggregates.map((aggregate) => {
+              const moreThreads = t(
+                aggregate.threadIds.length === 1 ? "{count} more thread" : "{count} more threads",
+                { count: aggregate.threadIds.length },
+              );
+              const aggregateSeats = t(
+                aggregate.seatCount === 1 ? "{count} seat" : "{count} seats",
+                { count: aggregate.seatCount },
+              );
+              const aggregateParts = [
+                t("{threads} with {seats}", { threads: moreThreads, seats: aggregateSeats }),
+                aggregate.counts.attention > 0
+                  ? t("{count} needs you", { count: aggregate.counts.attention })
+                  : null,
+                aggregate.counts.failed > 0
+                  ? t("{count} failed", { count: aggregate.counts.failed })
+                  : null,
+              ].filter((part): part is string => part !== null);
+              return (
+                <button
+                  key={aggregate.id}
+                  {...itemProps(aggregate.id, () => onSelect(aggregate.selection))}
+                  className="syn-orbit-hit syn-orbit-aggregate"
+                  data-kind="threads"
+                  data-severity={aggregate.severity}
+                  style={pct(aggregate.point)}
+                  aria-label={aggregateParts.join(", ")}
+                >
+                  +{aggregate.threadIds.length}
+                </button>
+              );
+            })}
+            {scene.seats.map((seat) => {
+              const stateLabel = seatStateLabel(seat.state, t);
+              return (
+                <button
+                  key={seat.id}
+                  {...itemProps(seat.id, () => onSelect(seat.selection))}
+                  className="syn-orbit-hit"
+                  data-kind="seat"
+                  data-state={seat.state}
+                  style={pct(seat.point)}
+                  aria-label={t("{seat}, {state}, in {thread}", {
+                    seat: seat.label,
+                    state: stateLabel,
+                    thread: threadTitle(seat.threadId),
+                  })}
+                  title={`${seat.label} · ${stateLabel}`}
+                />
+              );
+            })}
             {scene.paths.map((path) => (
               <button
                 key={path.id}
@@ -915,8 +972,14 @@ export function OrbitalInstrument({
                 className="syn-orbit-hit"
                 data-kind="path"
                 style={pct(path.point)}
-                aria-label={`Shared edit path ${path.collision.path}, ${countWord(path.collision.taskIds.length, "editor")}`}
-                title={`Shared edit path · ${path.collision.path}`}
+                aria-label={t("Shared edit path {path}, {editors}", {
+                  path: path.collision.path,
+                  editors: t(
+                    path.collision.taskIds.length === 1 ? "{count} editor" : "{count} editors",
+                    { count: path.collision.taskIds.length },
+                  ),
+                })}
+                title={t("Shared edit path · {path}", { path: path.collision.path })}
               />
             ))}
           </div>
@@ -928,26 +991,32 @@ export function OrbitalInstrument({
             data-posture={scene.severity}
             style={pct(crestCenter)}
             onClick={() => onSelect(null)}
-            aria-label="Fleet overview"
-            title="Fleet overview"
+            aria-label={t("Fleet overview")}
+            title={t("Fleet overview")}
           />
 
           <div className="syn-orbit-legend" data-slot="constellation-radar-legend">
             <span>
-              <em data-glyph="seat">●</em> Seat <em data-glyph="thread">◇</em> Thread{" "}
-              <em data-glyph="project">⬡</em> Project <em data-glyph="path">┄</em> Shared edit path
+              <em data-glyph="seat">●</em> {t("Seat")} <em data-glyph="thread">◇</em> {t("Thread")}{" "}
+              <em data-glyph="project">⬡</em> {t("Project")} <em data-glyph="path">┄</em>{" "}
+              {t("Shared edit path")}
             </span>
             <span>
               {attentionCount > 0 ? (
-                <em data-tone="attention">△ {attentionCount} needs you</em>
+                <em data-tone="attention">△ {t("{count} needs you", { count: attentionCount })}</em>
               ) : null}
               {scene.totals.seatCounts.failed > 0 ? (
-                <em data-tone="failed">✕ {scene.totals.seatCounts.failed} failed</em>
+                <em data-tone="failed">
+                  ✕ {t("{count} failed", { count: scene.totals.seatCounts.failed })}
+                </em>
               ) : null}
               {hiddenCount > 0 ? (
                 <span data-orbit-overflow={hiddenCount}>
-                  {scene.totals.visibleSeats} of {scene.totals.seats} seats drawn · {hiddenCount}{" "}
-                  counted in +N marks
+                  {t("{visible} of {total} seats drawn · {count} counted in +N marks", {
+                    visible: scene.totals.visibleSeats,
+                    total: scene.totals.seats,
+                    count: hiddenCount,
+                  })}
                 </span>
               ) : null}
             </span>

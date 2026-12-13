@@ -4,6 +4,7 @@ import type {
   WireOrchestrationProjectShell,
   WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
   WireOrchestrationV2ThreadShell,
+  WireServerProviderState,
   WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { matchRosters, resolveRosters } from "@hobotnica/shared/rosterMatch";
@@ -32,6 +33,7 @@ import {
 
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-constellation.css";
+import { useT } from "../../i18n/index.ts";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attentionInbox.ts";
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
@@ -47,7 +49,6 @@ import {
   type ConstellationCollision,
   type ConstellationFleetPulse,
   type ConstellationProviderPool,
-  type ConstellationThreadNode,
   type FiberCurve,
 } from "../../state/constellationSelectors.ts";
 import { groupFleetAgentsByWave, selectThreadFleet } from "../../state/fleetReducer.ts";
@@ -69,7 +70,13 @@ import { ElapsedTimer } from "../ElapsedTimer.tsx";
 import { ProjectFavicon } from "../ProjectFavicon.tsx";
 import { OrbitInspector } from "./orbit/OrbitPanels.tsx";
 import { OrbitalInstrument } from "./orbit/OrbitalInstrument.tsx";
-import { classifySeat, seatSeverity, type OrbitSelection } from "./orbit/orbitScene.ts";
+import {
+  agentStatusLabel,
+  classifySeat,
+  seatSeverity,
+  threadStatusLabel,
+  type OrbitSelection,
+} from "./orbit/orbitScene.ts";
 import { DualTrackQuotaDial, type HudMeterTone } from "./SynapticMeters.tsx";
 import { FiberTelemetryMarks } from "./SynapticWaveGraph.tsx";
 
@@ -139,6 +146,19 @@ const ATTENTION_KIND_LABELS: Readonly<Record<string, string>> = {
   question: "Question",
   secret: "Secret",
   paused_task: "Paused",
+};
+
+const PROVIDER_STATUS_LABEL: Readonly<Record<WireServerProviderState, string>> = {
+  ready: "ready",
+  warning: "warning",
+  error: "error",
+  disabled: "disabled",
+};
+
+const PR_STATE_LABEL: Readonly<Record<"open" | "closed" | "merged", string>> = {
+  open: "open",
+  closed: "closed",
+  merged: "merged",
 };
 
 function pathTail(path: string | null | undefined): string | null {
@@ -283,6 +303,7 @@ interface SatelliteCardProps {
 }
 
 const SatelliteCard = memo(function SatelliteCard({ node }: SatelliteCardProps) {
+  const t = useT("constellation");
   const childShell = useCockpitStore((state) =>
     node.agent.childThreadId === null
       ? null
@@ -308,7 +329,7 @@ const SatelliteCard = memo(function SatelliteCard({ node }: SatelliteCardProps) 
       style={{ "--syn-seat-color": identity.colorVar } as CSSProperties}
       onClick={() => inspectAgent(node)}
       title={`${label} · ${identity.label}`}
-      aria-label={`Inspect ${label}`}
+      aria-label={t("Inspect {label}", { label })}
     >
       <span className="flex min-w-0 items-center gap-1.5">
         <span className="syn-const-dot" aria-hidden="true" />
@@ -316,7 +337,7 @@ const SatelliteCard = memo(function SatelliteCard({ node }: SatelliteCardProps) 
           {label}
         </span>
         <span className="syn-const-pill" data-tone={tone}>
-          {status.label}
+          {agentStatusLabel(status, t)}
         </span>
       </span>
       <span className="flex min-w-0 items-center gap-1.5 text-[var(--ink-muted)]">
@@ -327,7 +348,7 @@ const SatelliteCard = memo(function SatelliteCard({ node }: SatelliteCardProps) 
           </span>
         ) : null}
         <span className="font-mono text-[10px] tabular-nums">
-          {formatCompactTokens(node.totalTokens ?? 0)} tok
+          {t("{tokens} tok", { tokens: formatCompactTokens(node.totalTokens ?? 0) })}
         </span>
         <ElapsedTimer
           startedAtMs={agent.startedAtMs}
@@ -340,16 +361,12 @@ const SatelliteCard = memo(function SatelliteCard({ node }: SatelliteCardProps) 
   );
 });
 
-function threadToneLabel(node: ConstellationThreadNode): string {
-  if (node.status.label !== null) return node.status.label;
-  return node.settled ? "Settled" : "Idle";
-}
-
 interface ClusterProps {
   readonly cluster: ConstellationCluster;
 }
 
 const ConstellationClusterView = memo(function ConstellationClusterView({ cluster }: ClusterProps) {
+  const t = useT("constellation");
   const satellites = useMemo(() => orderSatellites(cluster.agents), [cluster.agents]);
   const [expanded, setExpanded] = useState(false);
   const overflowCount = Math.max(0, satellites.length - MAX_SATELLITES);
@@ -367,7 +384,7 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
       data-slot="constellation-cluster"
       data-project-id={cluster.projectId}
       data-collision={cluster.collisions.length > 0 ? "true" : "false"}
-      aria-label={`${cluster.title} mission cluster`}
+      aria-label={t("{title} mission cluster", { title: cluster.title })}
     >
       <div className="syn-const-row">
         <button
@@ -376,15 +393,17 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
           data-slot="constellation-core"
           data-tone={featured.tone}
           onClick={() => openThread(featured.thread.id)}
-          aria-label={`Open ${featured.thread.title}`}
+          aria-label={t("Open {title}", { title: featured.thread.title })}
         >
           <span className="flex min-w-0 items-center gap-2">
             <ProjectFavicon project={cluster.project} title={cluster.title} size="md" />
             <span className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-[var(--ink-secondary)] uppercase">
               {cluster.title}
             </span>
-            <span className="syn-const-pill" title="Live missions in this project">
-              {cluster.threads.length} {cluster.threads.length === 1 ? "mission" : "missions"}
+            <span className="syn-const-pill" title={t("Live missions in this project")}>
+              {t(cluster.threads.length === 1 ? "{count} mission" : "{count} missions", {
+                count: cluster.threads.length,
+              })}
             </span>
           </span>
           <span className="line-clamp-2 text-sm leading-snug font-medium text-[var(--ink-primary)]">
@@ -392,7 +411,7 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="syn-const-pill" data-tone={featured.tone}>
-              {threadToneLabel(featured)}
+              {threadStatusLabel(featured, t)}
             </span>
             {worktreeLabel ? (
               <span
@@ -410,13 +429,13 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
                 data-slot="constellation-pr"
                 title={`${pr.repository}#${pr.number}`}
               >
-                <GitPullRequest className="h-2.5 w-2.5" aria-hidden="true" />#{pr.number}
-                {pr.isDraft ? " draft" : ` ${pr.state}`}
+                <GitPullRequest className="h-2.5 w-2.5" aria-hidden="true" />#{pr.number}{" "}
+                {t(pr.isDraft ? "draft" : PR_STATE_LABEL[pr.state])}
               </span>
             ) : null}
             {cluster.needsYouCount > 0 ? (
               <span className="syn-const-pill" data-tone="needs_you">
-                {cluster.needsYouCount} needs you
+                {t("{count} needs you", { count: cluster.needsYouCount })}
               </span>
             ) : null}
           </span>
@@ -429,7 +448,7 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
               collisions={cluster.collisions}
               slotCount={visible.length + (overflowCount > 0 ? 1 : 0)}
             />
-            <div className="syn-const-sats" role="list" aria-label="Active child agents">
+            <div className="syn-const-sats" role="list" aria-label={t("Active child agents")}>
               {visible.map((node) => (
                 <div key={node.taskId} role="listitem" className="min-w-0">
                   <SatelliteCard node={node} />
@@ -445,33 +464,38 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
                     onClick={() => setExpanded((current) => !current)}
                   >
                     <Users className="h-3 w-3" aria-hidden="true" />
-                    {expanded ? "Show fewer seats" : `+${overflowCount} more seats`}
+                    {expanded
+                      ? t("Show fewer seats")
+                      : t("+{count} more seats", { count: overflowCount })}
                   </button>
                 </div>
               ) : null}
             </div>
           </>
         ) : (
-          <p className="syn-const-no-seats">No active child agents</p>
+          <p className="syn-const-no-seats">{t("No active child agents")}</p>
         )}
       </div>
       {otherThreads.length > 0 ? (
         <div className="syn-const-missions">
-          {otherThreads.slice(0, MAX_MISSION_CHIPS).map((node) => (
-            <button
-              key={node.thread.id}
-              type="button"
-              className="syn-const-chip"
-              data-thread-id={node.thread.id}
-              onClick={() => openThread(node.thread.id)}
-              title={`${node.thread.title} · ${threadToneLabel(node)}`}
-            >
-              <span className="syn-const-pill" data-tone={node.tone}>
-                {threadToneLabel(node)}
-              </span>
-              <span className="truncate">{node.thread.title}</span>
-            </button>
-          ))}
+          {otherThreads.slice(0, MAX_MISSION_CHIPS).map((node) => {
+            const statusText = threadStatusLabel(node, t);
+            return (
+              <button
+                key={node.thread.id}
+                type="button"
+                className="syn-const-chip"
+                data-thread-id={node.thread.id}
+                onClick={() => openThread(node.thread.id)}
+                title={`${node.thread.title} · ${statusText}`}
+              >
+                <span className="syn-const-pill" data-tone={node.tone}>
+                  {statusText}
+                </span>
+                <span className="truncate">{node.thread.title}</span>
+              </button>
+            );
+          })}
           {otherThreads.length > MAX_MISSION_CHIPS ? (
             <span className="syn-const-pill">+{otherThreads.length - MAX_MISSION_CHIPS}</span>
           ) : null}
@@ -485,10 +509,15 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
           className="syn-const-collision"
           data-slot="constellation-collision"
           onClick={() => openCollision(cluster, collision)}
-          title={`${collision.seatTitles.join(", ")} edit ${collision.path} (path match, not a detected conflict)`}
+          title={t("{seats} edit {path} (path match, not a detected conflict)", {
+            seats: collision.seatTitles.join(", "),
+            path: collision.path,
+          })}
         >
           <TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="syn-const-collision-label">SHARED EDIT PATH · {collision.path}</span>
+          <span className="syn-const-collision-label">
+            {t("SHARED EDIT PATH · {path}", { path: collision.path })}
+          </span>
           <span className="min-w-0 flex-1 truncate text-right">
             {collision.seatTitles.join(" ⇄ ")}
           </span>
@@ -496,7 +525,9 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
       ))}
       {cluster.collisions.length > MAX_COLLISION_BANNERS ? (
         <p className="mt-1 font-mono text-[10px] text-[var(--status-failed)]">
-          +{cluster.collisions.length - MAX_COLLISION_BANNERS} more shared edit paths
+          {t("+{count} more shared edit paths", {
+            count: cluster.collisions.length - MAX_COLLISION_BANNERS,
+          })}
         </p>
       ) : null}
     </section>
@@ -504,6 +535,7 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
 });
 
 function AttentionStream({ rows }: { readonly rows: ReadonlyArray<AttentionInboxRow> }) {
+  const t = useT("constellation");
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const top = rows.slice(0, MAX_ATTENTION_ROWS);
@@ -511,19 +543,21 @@ function AttentionStream({ rows }: { readonly rows: ReadonlyArray<AttentionInbox
     <aside
       className="syn-const-dock syn-const-attention syn-surface"
       data-slot="constellation-attention"
-      aria-label="Live attention signal stream"
+      aria-label={t("Live attention signal stream")}
     >
       <header className="mb-2 flex items-center gap-2">
         <BellRing className="h-3.5 w-3.5 text-[var(--status-needs-you)]" aria-hidden="true" />
         <span className="text-[11px] font-semibold tracking-wide text-[var(--ink-secondary)] uppercase">
-          Attention stream
+          {t("Attention stream")}
         </span>
         <span className="syn-const-pill ml-auto" data-tone={rows.length > 0 ? "needs_you" : ""}>
           {rows.length}
         </span>
       </header>
       {top.length === 0 ? (
-        <p className="py-2 text-xs text-[var(--ink-muted)]">No pending signals. Fleet is clear.</p>
+        <p className="py-2 text-xs text-[var(--ink-muted)]">
+          {t("No pending signals. Fleet is clear.")}
+        </p>
       ) : (
         <ul className="flex flex-col gap-1.5">
           {top.map((row) => {
@@ -536,13 +570,13 @@ function AttentionStream({ rows }: { readonly rows: ReadonlyArray<AttentionInbox
               >
                 <span className="syn-const-pill" data-tone="needs_you">
                   {row.action === null
-                    ? "More"
-                    : (ATTENTION_KIND_LABELS[row.action.kind] ?? "Action")}
+                    ? t("More")
+                    : t(ATTENTION_KIND_LABELS[row.action.kind] ?? "Action")}
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-xs text-[var(--ink-primary)]">{row.label}</span>
                   <span className="truncate text-[10px] text-[var(--ink-muted)]">
-                    {project?.title ?? "Project"} · {destination.title}
+                    {project?.title ?? t("Project")} · {destination.title}
                   </span>
                 </span>
                 <button
@@ -551,9 +585,9 @@ function AttentionStream({ rows }: { readonly rows: ReadonlyArray<AttentionInbox
                   onClick={() =>
                     useCockpitStore.getState().jumpToAttention(row.destination, row.focus)
                   }
-                  aria-label={`Review ${row.label}`}
+                  aria-label={t("Review {label}", { label: row.label })}
                 >
-                  Review
+                  {t("Review")}
                 </button>
               </li>
             );
@@ -565,7 +599,7 @@ function AttentionStream({ rows }: { readonly rows: ReadonlyArray<AttentionInbox
         className="syn-const-chip mt-2 w-full justify-center"
         onClick={() => useCockpitStore.getState().setActiveLens("triage")}
       >
-        Open Triage Deck
+        {t("Open Triage Deck")}
       </button>
     </aside>
   );
@@ -577,7 +611,12 @@ interface OmniLauncherProps {
   readonly onStartDraft: (projectId?: string | null) => void;
 }
 
+type LauncherError =
+  | { readonly kind: "settings_loading" }
+  | { readonly kind: "message"; readonly message: string };
+
 function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLauncherProps) {
+  const t = useT("constellation");
   const providers = useCockpitStore((state) => state.providers);
   const settings = useCockpitStore((state) => state.settings);
   const launchingThreadId = useCockpitStore((state) => state.launchingThreadId);
@@ -586,7 +625,7 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
   const [worktreeOverride, setWorktreeOverride] = useState<boolean | null>(null);
   const [rosterId, setRosterId] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LauncherError | null>(null);
 
   const project =
     projectChoice !== null
@@ -664,7 +703,7 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
     if (busy || missingProject) return;
     const trimmed = text.trim();
     if (trimmed.length > 0 && settings === null) {
-      setError("Settings are still loading. Your directive is kept; launch again in a moment.");
+      setError({ kind: "settings_loading" });
       return;
     }
     if (project === null) {
@@ -714,7 +753,10 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
       setText("");
       setRosterId("");
     } catch (launchError) {
-      setError(launchError instanceof Error ? launchError.message : String(launchError));
+      setError({
+        kind: "message",
+        message: launchError instanceof Error ? launchError.message : String(launchError),
+      });
     } finally {
       setSubmitting(false);
     }
@@ -724,7 +766,7 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
     <form
       className="syn-const-dock syn-const-launch syn-surface-brand"
       data-slot="constellation-launcher"
-      aria-label="Omni-directive quick launcher"
+      aria-label={t("Omni-directive quick launcher")}
       onSubmit={(event) => void handleSubmit(event)}
     >
       <div className="flex items-center gap-2">
@@ -737,29 +779,29 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
             keepDestination();
             setText(event.target.value);
           }}
-          placeholder="Launch mission, steer fleet, or pick a roster..."
-          aria-label="Mission directive"
+          placeholder={t("Launch mission, steer fleet, or pick a roster...")}
+          aria-label={t("Mission directive")}
           disabled={busy}
         />
         <button type="submit" className="syn-const-cta" disabled={busy || missingProject}>
-          {busy ? "Launching" : "Launch"}
+          {busy ? t("Launching") : t("Launch")}
         </button>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <HudSelect
           density="compact"
           className="syn-const-select"
-          aria-label="Mission project"
+          aria-label={t("Mission project")}
           value={project?.id ?? ""}
           onChange={(event) => setProjectChoice(event.target.value || null)}
           disabled={busy || projects.length === 0}
         >
           {missingProject ? (
             <option value="" disabled>
-              Project unavailable · choose another
+              {t("Project unavailable · choose another")}
             </option>
           ) : projects.length === 0 ? (
-            <option value="">No projects</option>
+            <option value="">{t("No projects")}</option>
           ) : null}
           {projects.map((candidate) => (
             <option key={candidate.id} value={candidate.id}>
@@ -779,12 +821,12 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
           }}
         >
           <GitBranch className="h-3 w-3" aria-hidden="true" />
-          {useWorktree ? "New worktree" : "Project root"}
+          {useWorktree ? t("New worktree") : t("Project root")}
         </button>
         <HudSelect
           density="compact"
           className="syn-const-select"
-          aria-label="Saved roster"
+          aria-label={t("Saved roster")}
           value={roster?.id ?? ""}
           onChange={(event) => {
             keepDestination();
@@ -792,7 +834,7 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
           }}
           disabled={busy || rosters.length === 0}
         >
-          <option value="">{rosters.length === 0 ? "No saved rosters" : "No roster"}</option>
+          <option value="">{rosters.length === 0 ? t("No saved rosters") : t("No roster")}</option>
           {rosters.map((candidate) => (
             <option key={candidate.id} value={candidate.id}>
               {candidate.name}
@@ -801,7 +843,9 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
         </HudSelect>
         {error !== null ? (
           <span role="alert" className="min-w-0 truncate text-xs text-[var(--status-failed)]">
-            {error}
+            {error.kind === "settings_loading"
+              ? t("Settings are still loading. Your directive is kept; launch again in a moment.")
+              : error.message}
           </span>
         ) : null}
       </div>
@@ -841,9 +885,12 @@ function ProviderQuotaDial({
   readonly pool: ConstellationProviderPool;
   readonly onOpenProvider: (instanceId: string) => void;
 }) {
+  const t = useT("constellation");
   const remaining = pool.remainingPercent;
   const { primary, secondary } = splitPoolWindows(pool);
-  const readout = remaining === null ? "n/a" : `${Math.round(remaining)}% left`;
+  const readout =
+    remaining === null ? t("n/a") : t("{percent}% left", { percent: Math.round(remaining) });
+  const statusLabel = t(PROVIDER_STATUS_LABEL[pool.status]);
   const tone = poolDialTone(pool);
   const resets = [primary, secondary]
     .filter((window) => window?.resetCountdown != null)
@@ -857,35 +904,50 @@ function ProviderQuotaDial({
       style={{ "--syn-seat-color": pool.colorVar } as CSSProperties}
       onClick={() => onOpenProvider(pool.instanceId)}
       data-quota-tone={tone}
-      aria-label={`${pool.label} quota ${remaining === null ? "unreported" : `${Math.round(remaining)}% remaining`} · ${pool.status}`}
+      aria-label={
+        remaining === null
+          ? t("{label} quota unreported · {status}", { label: pool.label, status: statusLabel })
+          : t("{label} quota {percent}% remaining · {status}", {
+              label: pool.label,
+              percent: Math.round(remaining),
+              status: statusLabel,
+            })
+      }
     >
       <DualTrackQuotaDial
         primaryWindow={{
           percent: primary?.remainingPercent ?? null,
-          label: `${primary?.shortLabel ?? "Quota"} left`,
+          label: t("{label} left", { label: primary?.shortLabel ?? t("Quota") }),
         }}
         secondaryWindow={
           secondary === undefined
             ? null
-            : { percent: secondary.remainingPercent, label: `${secondary.shortLabel} left` }
+            : {
+                percent: secondary.remainingPercent,
+                label: t("{label} left", { label: secondary.shortLabel }),
+              }
         }
         tone={tone}
         size={40}
-        ariaLabel={`${pool.label} quota dial`}
+        ariaLabel={t("{label} quota dial", { label: pool.label })}
         className="syn-const-dial"
       />
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-xs font-medium text-[var(--ink-primary)]">{pool.label}</span>
         <span className="font-mono text-[10px] text-[var(--ink-muted)]">
-          {readout} · {pool.activeSeatCount} live · {pool.status}
+          {readout} · {t("{count} live", { count: pool.activeSeatCount })} · {statusLabel}
           {pool.rootRunCount > 0
-            ? ` · ${pool.rootRunCount} root${pool.rootRunCount === 1 ? "" : "s"}`
+            ? ` · ${t(pool.rootRunCount === 1 ? "{count} root" : "{count} roots", {
+                count: pool.rootRunCount,
+              })}`
             : null}
-          {pool.inferredSeatCount > 0 ? ` · ${pool.inferredSeatCount} inferred` : null}
+          {pool.inferredSeatCount > 0
+            ? ` · ${t("{count} inferred", { count: pool.inferredSeatCount })}`
+            : null}
         </span>
         {resets.length > 0 ? (
           <span className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
-            reset {resets.join(" · ")}
+            {t("reset {resets}", { resets: resets.join(" · ") })}
           </span>
         ) : null}
       </span>
@@ -902,28 +964,29 @@ interface FleetPulseHudProps {
 }
 
 function FleetPulseHud({ pulse, onOpenProvider, sinceLastVisit, children }: FleetPulseHudProps) {
+  const t = useT("constellation");
   const metrics = [
-    { label: "Active seats", value: String(pulse.activeSeatCount) },
-    { label: "Missions", value: String(pulse.activeRootThreadCount) },
-    { label: "Worktrees", value: String(pulse.activeWorktreeCount) },
-    { label: "Tokens", value: formatCompactTokens(pulse.activeTokenTotal) },
+    { id: "active-seats", label: t("Active seats"), value: String(pulse.activeSeatCount) },
+    { id: "missions", label: t("Missions"), value: String(pulse.activeRootThreadCount) },
+    { id: "worktrees", label: t("Worktrees"), value: String(pulse.activeWorktreeCount) },
+    { id: "tokens", label: t("Tokens"), value: formatCompactTokens(pulse.activeTokenTotal) },
   ];
   return (
     <aside
       className="syn-const-dock syn-const-hud syn-surface"
       data-slot="constellation-hud"
-      aria-label="Selection, fleet pulse and provider pools"
+      aria-label={t("Selection, fleet pulse and provider pools")}
     >
       {children}
       <header className="mb-2 flex items-center gap-2">
         <Radar className="h-3.5 w-3.5 text-[var(--syn-cyan)]" aria-hidden="true" />
         <span className="text-[11px] font-semibold tracking-wide text-[var(--ink-secondary)] uppercase">
-          Fleet pulse
+          {t("Fleet pulse")}
         </span>
       </header>
       <dl className="grid grid-cols-2 gap-1.5">
         {metrics.map((metric) => (
-          <div key={metric.label} className="syn-const-metric">
+          <div key={metric.id} className="syn-const-metric">
             <dt className="text-[10px] text-[var(--ink-muted)]">{metric.label}</dt>
             <dd className="font-mono text-base text-[var(--ink-primary)] tabular-nums">
               {metric.value}
@@ -937,11 +1000,17 @@ function FleetPulseHud({ pulse, onOpenProvider, sinceLastVisit, children }: Flee
       pulse.unattributedSeatCount > 0 ? (
         <p className="my-2 text-xs text-[var(--ink-secondary)]">
           {[
-            pulse.unreportedSeatCount > 0 ? `${pulse.unreportedSeatCount} not loaded` : null,
-            pulse.unownedSeatCount > 0 ? `${pulse.unownedSeatCount} without a known root` : null,
-            pulse.pausedSeatCount > 0 ? `${pulse.pausedSeatCount} paused` : null,
+            pulse.unreportedSeatCount > 0
+              ? t("{count} not loaded", { count: pulse.unreportedSeatCount })
+              : null,
+            pulse.unownedSeatCount > 0
+              ? t("{count} without a known root", { count: pulse.unownedSeatCount })
+              : null,
+            pulse.pausedSeatCount > 0
+              ? t("{count} paused", { count: pulse.pausedSeatCount })
+              : null,
             pulse.unattributedSeatCount > 0
-              ? `${pulse.unattributedSeatCount} outside enabled pools`
+              ? t("{count} outside enabled pools", { count: pulse.unattributedSeatCount })
               : null,
           ]
             .filter(Boolean)
@@ -950,17 +1019,23 @@ function FleetPulseHud({ pulse, onOpenProvider, sinceLastVisit, children }: Flee
       ) : null}
       {sinceLastVisit !== null ? (
         <p className="syn-const-since" data-slot="constellation-since-visit">
-          All projects · Since your visit {sinceLastVisit.minutesAgo} min ago,{" "}
-          {sinceLastVisit.added} new · {sinceLastVisit.settled} left live · {sinceLastVisit.waiting}{" "}
-          newly waiting
-          {sinceLastVisit.truncated ? " · partial baseline" : ""}
+          {t(
+            "All projects · Since your visit {minutes} min ago, {added} new · {settled} left live · {waiting} newly waiting",
+            {
+              minutes: sinceLastVisit.minutesAgo,
+              added: sinceLastVisit.added,
+              settled: sinceLastVisit.settled,
+              waiting: sinceLastVisit.waiting,
+            },
+          )}
+          {sinceLastVisit.truncated ? ` · ${t("partial baseline")}` : ""}
         </p>
       ) : null}
       <h3 className="mt-3 mb-1 text-[10px] font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
-        Provider pools
+        {t("Provider pools")}
       </h3>
       {pulse.providerPools.length === 0 ? (
-        <p className="text-xs text-[var(--ink-muted)]">No providers enabled.</p>
+        <p className="text-xs text-[var(--ink-muted)]">{t("No providers enabled.")}</p>
       ) : (
         <div className="flex flex-col gap-0.5">
           {pulse.providerPools.map((pool) => (
@@ -985,14 +1060,15 @@ function EmptyConstellation({
   onNewThread,
   onReviewWave,
 }: EmptyConstellationProps) {
+  const t = useT("constellation");
   const title = !hasProjects
-    ? "No projects in orbit"
+    ? t("No projects in orbit")
     : scope === "settled"
-      ? "No settled threads"
-      : "Nothing live in the constellation";
+      ? t("No settled threads")
+      : t("Nothing live in the constellation");
   const detail = !hasProjects
-    ? "Open a project to start a thread."
-    : "No thread in this view is running or waiting. Nothing is drawn that is not real.";
+    ? t("Open a project to start a thread.")
+    : t("No thread in this view is running or waiting. Nothing is drawn that is not real.");
   return (
     <div className="syn-const-empty syn-surface" data-slot="constellation-empty">
       <Radar className="h-6 w-6 text-[var(--syn-cyan)]" aria-hidden="true" />
@@ -1005,15 +1081,15 @@ function EmptyConstellation({
           onClick={() => useCockpitStore.getState().openAddProjectModal()}
         >
           <Plus className="h-3 w-3" aria-hidden="true" />
-          Open a project
+          {t("Open a project")}
         </button>
         <button type="button" className="syn-const-cta" onClick={onNewThread}>
           <Plus className="h-3 w-3" aria-hidden="true" />
-          New thread
+          {t("New thread")}
         </button>
         {onReviewWave !== null ? (
           <button type="button" className="syn-const-chip" onClick={onReviewWave}>
-            Review completed wave
+            {t("Review completed wave")}
           </button>
         ) : null}
       </div>
@@ -1162,12 +1238,13 @@ interface ProjectFilterProps {
 }
 
 function ProjectFilter({ projects, recents, selectedId, onChoose }: ProjectFilterProps) {
+  const t = useT("constellation");
   const { chips, overflow } = splitProjectChips(projects, recents, selectedId);
   return (
     <div
       className="syn-const-projects"
       role="group"
-      aria-label="Project filter"
+      aria-label={t("Project filter")}
       data-slot="constellation-project-filter"
     >
       <button
@@ -1177,7 +1254,7 @@ function ProjectFilter({ projects, recents, selectedId, onChoose }: ProjectFilte
         aria-pressed={selectedId === null}
         onClick={() => onChoose(null, false)}
       >
-        All projects
+        {t("All projects")}
       </button>
       {chips.map((project) => (
         <button
@@ -1198,13 +1275,13 @@ function ProjectFilter({ projects, recents, selectedId, onChoose }: ProjectFilte
         <HudSelect
           density="compact"
           className="syn-const-select syn-const-project-select"
-          aria-label="More projects"
+          aria-label={t("More projects")}
           value=""
           onChange={(event) => {
             if (event.target.value !== "") onChoose(event.target.value, true);
           }}
         >
-          <option value="">{`More projects (${overflow.length})`}</option>
+          <option value="">{t("More projects ({count})", { count: overflow.length })}</option>
           {overflow.map((project) => (
             <option key={project.id} value={project.id}>
               {project.title}
@@ -1228,6 +1305,8 @@ export function ConstellationView({
   onOpenProvider,
   locateWave = null,
 }: ConstellationViewProps) {
+  const t = useT("constellation");
+  const tApprovals = useT("approvals");
   const shell = useCockpitStore((state) => state.shell);
   const activeThread = useCockpitStore((state) => state.activeThread);
   const rootThreadsById = useCockpitStore((state) => state.rootThreadsById);
@@ -1325,7 +1404,7 @@ export function ConstellationView({
     () => selectConstellationFleetPulse(source, { projectId }),
     [projectId, source],
   );
-  const attentionRows = useMemo(() => deriveAttentionInbox(shell), [shell]);
+  const attentionRows = useMemo(() => deriveAttentionInbox(shell, tApprovals), [shell, tApprovals]);
 
   const waveFor = useCallback(
     (threadId: string, completedOnly = false): ReviewTarget | null => {
@@ -1417,13 +1496,19 @@ export function ConstellationView({
     reviewState?.cluster?.projectId ?? projectId ?? clusters[0]?.projectId ?? null;
   const projectTitle =
     reviewState?.cluster?.title ??
-    (projectId === null ? "All projects" : (shell.projectsById[projectId]?.title ?? "Project"));
+    (projectId === null
+      ? t("All projects")
+      : (shell.projectsById[projectId]?.title ?? t("Project")));
   const scopeLabel = inReview
-    ? "Review wave"
-    : (SCOPE_OPTIONS.find((option) => option.id === scope)?.label ?? "Live");
+    ? t("Review wave")
+    : t(SCOPE_OPTIONS.find((option) => option.id === scope)?.label ?? "Live");
   const heading = `${projectTitle}　/　${scopeLabel}`;
+  const waveLabel =
+    reviewState?.wave != null
+      ? (reviewState.wave.rosterName ?? t("Wave {number}", { number: reviewState.wave.waveNumber }))
+      : null;
   const plotTitle =
-    reviewState?.wave != null ? `${reviewState.wave.label} review` : "Orbital radar";
+    waveLabel !== null ? t("{wave} review", { wave: waveLabel }) : t("Orbital radar");
   const partial =
     scope !== "live" && !inReview && selectOlderSettledCursorForScope(shell, projectId) !== null;
   const loadOlder = useCockpitStore((state) => state.loadOlderSettledThreads);
@@ -1443,13 +1528,13 @@ export function ConstellationView({
       return (
         <div className="syn-const-empty syn-surface" data-slot="constellation-review-missing">
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-            This wave is not loaded
+            {t("This wave is not loaded")}
           </h2>
           <p className="text-xs text-[var(--ink-muted)]">
-            Its seats are not in the current fleet data. Nothing is drawn in their place.
+            {t("Its seats are not in the current fleet data. Nothing is drawn in their place.")}
           </p>
           <button type="button" className="syn-const-chip" onClick={() => setReview(null)}>
-            Leave review
+            {t("Leave review")}
           </button>
         </div>
       );
@@ -1498,9 +1583,9 @@ export function ConstellationView({
     <section
       className="syn-const-root syn-topo-canvas"
       data-slot="constellation-view"
-      aria-label="Constellation mission control"
+      aria-label={t("Constellation mission control")}
     >
-      <div className="syn-const-filterbar" role="toolbar" aria-label="Constellation filters">
+      <div className="syn-const-filterbar" role="toolbar" aria-label={t("Constellation filters")}>
         <ProjectFilter
           projects={projects}
           recents={recentProjects ?? []}
@@ -1510,7 +1595,7 @@ export function ConstellationView({
         <div
           className="syn-const-seg syn-const-mode"
           role="group"
-          aria-label="Constellation view"
+          aria-label={t("Constellation view")}
           data-slot="constellation-mode"
         >
           {MODE_OPTIONS.map((option) => (
@@ -1528,14 +1613,14 @@ export function ConstellationView({
               ) : (
                 <Orbit className="h-3 w-3" aria-hidden="true" />
               )}
-              {option.label}
+              {t(option.label)}
             </button>
           ))}
         </div>
         <div
           className="syn-const-seg"
           role="group"
-          aria-label="Thread scope"
+          aria-label={t("Thread scope")}
           data-slot="constellation-scope"
         >
           {SCOPE_OPTIONS.map((option) => (
@@ -1547,7 +1632,7 @@ export function ConstellationView({
               aria-pressed={!inReview && scope === option.id}
               onClick={() => setScope(option.id)}
             >
-              {option.label}
+              {t(option.label)}
             </button>
           ))}
           {inReview ? (
@@ -1558,9 +1643,9 @@ export function ConstellationView({
               aria-pressed="true"
               data-slot="constellation-review-chip"
               onClick={() => setReview(null)}
-              aria-label="Review wave, select to leave review"
+              aria-label={t("Review wave, select to leave review")}
             >
-              Review wave ×
+              {t("Review wave ×")}
             </button>
           ) : null}
         </div>
@@ -1573,38 +1658,42 @@ export function ConstellationView({
               void loadOlder(projectId ? [projectId] : undefined).catch(() => undefined)
             }
           >
-            {shell.olderSettledLoading ? "Loading older threads…" : "Load older threads"}
+            {shell.olderSettledLoading ? t("Loading older threads…") : t("Load older threads")}
           </button>
         ) : null}
         <button type="button" className="syn-const-cta" onClick={() => onStartDraft(projectId)}>
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          New thread
+          {t("New thread")}
         </button>
       </div>
 
       {reviewState !== null ? (
         <div className="syn-const-review" data-slot="constellation-review" role="status">
-          <span className="syn-const-review-kicker">Review wave</span>
+          <span className="syn-const-review-kicker">{t("Review wave")}</span>
           <strong>
-            {wave === null
-              ? "Wave not loaded"
-              : `${wave.label} · ${wave.completedCount} of ${wave.totalCount} done`}
+            {wave === null || waveLabel === null
+              ? t("Wave not loaded")
+              : t("{wave} · {completed} of {total} done", {
+                  wave: waveLabel,
+                  completed: wave.completedCount,
+                  total: wave.totalCount,
+                })}
           </strong>
           {wave !== null && wave.failedCount > 0 ? (
-            <span data-tone="failed">{wave.failedCount} failed</span>
+            <span data-tone="failed">{t("{count} failed", { count: wave.failedCount })}</span>
           ) : null}
           {wave !== null && wave.activeCount > 0 ? (
-            <span>{wave.activeCount} still running</span>
+            <span>{t("{count} still running", { count: wave.activeCount })}</span>
           ) : null}
-          <span>{reviewState.totalSeats} total in thread</span>
-          <span className="syn-const-review-note">Live totals are unchanged</span>
+          <span>{t("{count} total in thread", { count: reviewState.totalSeats })}</span>
+          <span className="syn-const-review-note">{t("Live totals are unchanged")}</span>
           <button
             type="button"
             className="syn-const-chip ml-auto"
             data-slot="constellation-leave-review"
             onClick={() => setReview(null)}
           >
-            Leave review
+            {t("Leave review")}
           </button>
         </div>
       ) : null}
