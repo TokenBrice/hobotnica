@@ -32,6 +32,7 @@ import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attent
 import {
   buildMessageDispatch,
   isEditableElement,
+  matchesLetterShortcut,
   newClientId,
 } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore, type CockpitStoreState } from "../../state/cockpitStore.ts";
@@ -263,11 +264,121 @@ function findFocusedRow(
   );
 }
 
-const RECOVERY_KEYS: Readonly<Record<string, "steer" | "stop" | "resume">> = {
-  s: "steer",
-  k: "stop",
-  r: "resume",
-};
+const RECOVERY_SHORTCUTS: ReadonlyArray<
+  readonly [letter: string, code: string, action: "steer" | "stop" | "resume"]
+> = [
+  ["s", "KeyS", "steer"],
+  ["k", "KeyK", "stop"],
+  ["r", "KeyR", "resume"],
+];
+
+const STRIKE_SHORTCUTS: ReadonlyArray<
+  readonly [letter: string, code: string, kind: "approve" | "deny" | "select"]
+> = [
+  ["a", "KeyA", "approve"],
+  ["d", "KeyD", "deny"],
+  ["x", "KeyX", "select"],
+];
+
+const EDITABLE_ANCESTOR_SELECTOR =
+  'input,textarea,select,[contenteditable=""],[contenteditable="true"],[role="textbox"],[role="combobox"],[role="searchbox"]';
+
+function isEditableNode(target: EventTarget | null): boolean {
+  if (isEditableElement(target)) return true;
+  return target instanceof HTMLElement && target.closest(EDITABLE_ANCESTOR_SELECTOR) !== null;
+}
+
+function isImeOrDeadKey(event: KeyboardEvent): boolean {
+  return (
+    event.isComposing ||
+    event.key === "Process" ||
+    event.key === "Dead" ||
+    // Legacy Chromium/WebKitGTK IME keydown reports keyCode 229 even when isComposing is false.
+    event.keyCode === 229
+  );
+}
+
+function matchDigitJump(event: KeyboardEvent): number | null {
+  if (!event.shiftKey && /^Digit[1-9]$/u.test(event.code)) {
+    return Number(event.code.slice(5)) - 1;
+  }
+  if (/^[1-9]$/u.test(event.key)) {
+    return Number(event.key) - 1;
+  }
+  return null;
+}
+
+function itemBaseSignature(item: QueueItem): string {
+  if (item.type === "stalled") {
+    const { seat } = item;
+    return JSON.stringify([
+      "stalled",
+      seat.key,
+      seat.subagentId,
+      seat.owningThreadId,
+      seat.childThreadId,
+      seat.childRunId,
+      seat.origin,
+    ]);
+  }
+  const { row } = item;
+  return JSON.stringify([
+    "inbox",
+    row.key,
+    row.thread.projectId,
+    row.thread.id,
+    row.destination,
+    row.thread.worktreePath,
+    row.action?.kind ?? null,
+    row.action?.id ?? null,
+    row.action?.summary ?? null,
+  ]);
+}
+
+function approvalPayloadSignature(candidate: ApprovalStrikeCandidate | undefined): string | null {
+  const item = candidate?.item ?? null;
+  if (item === null) return null;
+  return JSON.stringify([
+    candidate!.threadId,
+    candidate!.requestId,
+    candidate!.checkout ?? null,
+    item.id,
+    item.requestId,
+    item.requestKind,
+    item.prompt ?? null,
+    item.fullAccessOverride ?? null,
+    item.pushHooks ?? null,
+    item.options ?? null,
+  ]);
+}
+
+function approvalCheckedSignature(candidate: ApprovalStrikeCandidate): string {
+  return (
+    approvalPayloadSignature(candidate) ??
+    JSON.stringify([
+      "unhydrated",
+      candidate.threadId,
+      candidate.requestId,
+      candidate.checkout ?? null,
+    ])
+  );
+}
+
+function focusTargetMatchesKey(
+  target: CockpitStoreState["focusNeedsYouTarget"],
+  key: string | null,
+): boolean {
+  if (key === null) return false;
+  const wanted = target.pausedSubagentId ?? target.requestId;
+  if (!wanted || target.sourceAction === undefined) return false;
+  return key === JSON.stringify([target.sourceAction.threadId, target.sourceAction.kind, wanted]);
+}
+
+function detachedActionNotice(reason: "removed" | "changed"): string {
+  return reason === "changed"
+    ? "The selected request changed. Review and select it before deciding."
+    : "The previous request is no longer pending. Select a request before deciding.";
+}
 
 interface MetricCardProps {
   readonly tone: Tone;
@@ -349,6 +460,34 @@ interface StrikeTarget {
   readonly threadId: string;
   readonly requestId: string;
   readonly command: string | null;
+  readonly baseSig?: string | undefined;
+  readonly approvalSig?: string | null | undefined;
+}
+
+interface RawTrail {
+  readonly project: string | null;
+  readonly owner: string | null | undefined;
+  readonly thread: string;
+}
+
+interface SelectionAnchor {
+  readonly key: string;
+  readonly index: number;
+  readonly baseSig: string;
+  readonly approvalSig: string | null;
+  readonly label: string;
+  readonly trail: RawTrail;
+  readonly pill: string;
+  readonly tone: Tone;
+}
+
+interface DetachedSelection {
+  readonly reason: "removed" | "changed";
+  readonly departedIndex: number;
+  readonly label: string;
+  readonly trail: RawTrail;
+  readonly pill: string;
+  readonly tone: Tone;
 }
 
 /** A batch confirmation is bound to the exact approval set, filter and deck it was armed on. */
@@ -398,38 +537,13 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     [rows, stalledSeats.length],
   );
   const [category, setCategory] = useState<TriageCategory>("all");
-  const [selection, setSelection] = useState<{
-    readonly key: string | null;
-    readonly index: number;
-  }>({ key: null, index: 0 });
-  const [checkedKeys, setCheckedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [anchor, setAnchor] = useState<SelectionAnchor | null>(null);
+  const [detached, setDetached] = useState<DetachedSelection | null>(null);
+  const [checkedByKey, setCheckedByKey] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [pendingStrikeKeys, setPendingStrikeKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [armed, setArmed] = useState<ArmedStrike | null>(null);
   const [notice, setNotice] = useState<TriageNotice | null>(null);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
-  // Focus requests that were pending when Triage opened, or that arrive while it is open, pick
-  // their exact row instead of the oldest one.
-  const [seenFocusNonce, setSeenFocusNonce] = useState(
-    () => useCockpitStore.getState().consumedFocusNeedsYouNonce,
-  );
-  let focusJumped = false;
-  if (focusTarget.nonce > seenFocusNonce) {
-    setSeenFocusNonce(focusTarget.nonce);
-    const row = findFocusedRow(rows, focusTarget);
-    if (row === null) {
-      setNotice({ copy: "The request you opened was already resolved." });
-    } else if (row !== undefined && row.key !== selection.key) {
-      const visible = matchesTriageCategory(row, category);
-      const queue = visible ? items.filter((item) => matchesItem(item, category)) : items;
-      if (!visible) setCategory("all");
-      setSelection({ key: row.key, index: queue.findIndex((item) => item.key === row.key) });
-      focusJumped = true;
-    }
-  }
-  const filtered = useMemo(
-    () => items.filter((item) => matchesItem(item, category)),
-    [items, category],
-  );
 
   // Strike safety reads only details the hydrated projection holds; anything else stays manual.
   const approvalItems = indexApprovalItems(projection);
@@ -462,44 +576,181 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     [candidates],
   );
   const batches = useMemo(() => groupCommandApprovalBatches(candidates, t), [candidates, t]);
-  const checked = candidates.filter((candidate) => checkedKeys.has(candidate.key));
+  const checked = candidates.filter(
+    (candidate) => checkedByKey.get(candidate.key) === approvalCheckedSignature(candidate),
+  );
+  if (checkedByKey.size > checked.length) {
+    setCheckedByKey(
+      new Map(checked.map((candidate) => [candidate.key, approvalCheckedSignature(candidate)])),
+    );
+  }
+  const isCandidateChecked = (key: string) => {
+    const candidate = candidateByKey.get(key);
+    return candidate !== undefined && checkedByKey.get(key) === approvalCheckedSignature(candidate);
+  };
 
-  // A resolved item drops out of the queue: fall through to the item now at its position.
-  const keyedIndex =
-    selection.key === null ? -1 : filtered.findIndex((item) => item.key === selection.key);
-  const selectedIndex =
-    keyedIndex >= 0
-      ? keyedIndex
-      : filtered.length === 0
-        ? -1
-        : Math.min(selection.index, filtered.length - 1);
+  const rawTrailOf = (item: QueueItem): RawTrail => {
+    if (item.type === "inbox") {
+      const { row } = item;
+      return {
+        project: shell.projectsById[row.thread.projectId]?.title ?? null,
+        owner: row.destination === row.thread.id ? null : shell.threadsById[row.destination]?.title,
+        thread: row.thread.title,
+      };
+    }
+    const owner = shell.threadsById[item.seat.owningThreadId];
+    return {
+      project: owner ? (shell.projectsById[owner.projectId]?.title ?? null) : null,
+      owner: owner?.title,
+      thread: item.seat.title,
+    };
+  };
+
+  const resolveTrail = (raw: RawTrail): readonly [string, string | null | undefined, string] => [
+    raw.project ?? t(UNKNOWN_PROJECT),
+    raw.owner,
+    raw.thread,
+  ];
+
+  const makeAnchor = (item: QueueItem, index: number): SelectionAnchor => {
+    const meta = metaOf(item);
+    return {
+      key: item.key,
+      index,
+      baseSig: itemBaseSignature(item),
+      approvalSig:
+        item.type === "inbox" && item.row.action?.kind === "approval"
+          ? approvalPayloadSignature(candidateByKey.get(item.key))
+          : null,
+      label: item.type === "inbox" ? item.row.label : item.seat.title,
+      trail: rawTrailOf(item),
+      pill: meta.pill,
+      tone: meta.tone,
+    };
+  };
+
+  // Focus requests that were pending when Triage opened, or that arrive while it is open, pick
+  // their exact row instead of the oldest one.
+  const [seenFocusNonce, setSeenFocusNonce] = useState(
+    () => useCockpitStore.getState().consumedFocusNeedsYouNonce,
+  );
+  let focusJumped = false;
+  if (focusTarget.nonce > seenFocusNonce) {
+    setSeenFocusNonce(focusTarget.nonce);
+    const row = findFocusedRow(rows, focusTarget);
+    if (row === null && !focusTargetMatchesKey(focusTarget, anchor?.key ?? null)) {
+      setNotice({ copy: "The request you opened was already resolved." });
+    } else if (
+      row !== null &&
+      row !== undefined &&
+      (detached !== null || row.key !== anchor?.key)
+    ) {
+      const visible = matchesTriageCategory(row, category);
+      const queue = visible ? items.filter((item) => matchesItem(item, category)) : items;
+      if (!visible) setCategory("all");
+      const nextIndex = queue.findIndex((item) => item.key === row.key);
+      const targetItem = nextIndex >= 0 ? queue[nextIndex] : undefined;
+      if (targetItem !== undefined) {
+        setDetached(null);
+        setNotice(null);
+        setAnchor(makeAnchor(targetItem, nextIndex));
+        focusJumped = true;
+      }
+    }
+  }
+  const filtered = useMemo(
+    () => items.filter((item) => matchesItem(item, category)),
+    [items, category],
+  );
+
+  // An external removal or in-place replacement detaches selection instead of promoting a
+  // successor, so neither keyboard strikes nor deck clicks can hit an unreviewed request.
+  let selectedIndex = -1;
+  let effectiveDetached = detached;
+  if (!focusJumped) {
+    if (anchor !== null) {
+      const keyedIndex = filtered.findIndex((item) => item.key === anchor.key);
+      if (keyedIndex === -1) {
+        effectiveDetached = {
+          reason: "removed",
+          departedIndex: anchor.index,
+          label: anchor.label,
+          trail: anchor.trail,
+          pill: anchor.pill,
+          tone: anchor.tone,
+        };
+        setAnchor(null);
+        setDetached(effectiveDetached);
+        setArmed(null);
+        setNotice(null);
+      } else {
+        const currentItem = filtered[keyedIndex]!;
+        const currentBaseSig = itemBaseSignature(currentItem);
+        const currentApprovalSig =
+          currentItem.type === "inbox" && currentItem.row.action?.kind === "approval"
+            ? approvalPayloadSignature(candidateByKey.get(currentItem.key))
+            : null;
+        const replacedInPlace =
+          currentBaseSig !== anchor.baseSig ||
+          (anchor.approvalSig !== null && currentApprovalSig !== anchor.approvalSig);
+        if (replacedInPlace) {
+          effectiveDetached = {
+            reason: "changed",
+            departedIndex: keyedIndex,
+            label: anchor.label,
+            trail: anchor.trail,
+            pill: anchor.pill,
+            tone: anchor.tone,
+          };
+          setAnchor(null);
+          setDetached(effectiveDetached);
+          setArmed(null);
+          setNotice(null);
+        } else {
+          selectedIndex = keyedIndex;
+          if (
+            anchor.index !== keyedIndex ||
+            (anchor.approvalSig === null && currentApprovalSig !== null)
+          ) {
+            setAnchor({
+              ...anchor,
+              index: keyedIndex,
+              approvalSig: currentApprovalSig ?? anchor.approvalSig,
+            });
+          }
+        }
+      }
+    } else if (effectiveDetached === null && filtered.length > 0) {
+      selectedIndex = 0;
+      setAnchor(makeAnchor(filtered[0]!, 0));
+    }
+  }
   const selectedItem = selectedIndex >= 0 ? (filtered[selectedIndex] ?? null) : null;
   const selectedRow = selectedItem?.type === "inbox" ? selectedItem.row : null;
   const selectedSeat = selectedItem?.type === "stalled" ? selectedItem.seat : null;
   const selectedKey = selectedItem?.key ?? null;
-  // After a focus jump this render is replayed with the new selection, so it must not resync.
-  if (
-    !focusJumped &&
-    selectedItem !== null &&
-    (selection.key !== selectedItem.key || selection.index !== selectedIndex)
-  ) {
-    setSelection({ key: selectedItem.key, index: selectedIndex });
-  }
+  const candidateIndex =
+    effectiveDetached !== null && filtered.length > 0
+      ? Math.min(effectiveDetached.departedIndex, filtered.length - 1)
+      : -1;
+  const candidateItem = candidateIndex >= 0 ? (filtered[candidateIndex] ?? null) : null;
 
-  const selectIndex = (index: number) => {
-    const item = filtered[index];
-    if (!item) return;
-    setSelection({ key: item.key, index });
+  const selectItem = (item: QueueItem, index: number) => {
+    setDetached(null);
+    setNotice(null);
+    setAnchor(makeAnchor(item, index));
     scrollCardIntoView(listRef.current, index);
   };
 
   const toggleChecked = (key: string) => {
-    if (!candidateByKey.has(key)) return;
+    const candidate = candidateByKey.get(key);
+    if (candidate === undefined) return;
+    const sig = approvalCheckedSignature(candidate);
     setArmed(null);
-    setCheckedKeys((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+    setCheckedByKey((current) => {
+      const next = new Map(current);
+      if (next.get(key) === sig) next.delete(key);
+      else next.set(key, sig);
       return next;
     });
   };
@@ -508,19 +759,65 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     targets: ReadonlyArray<StrikeTarget>,
     decision: WireProviderApprovalDecision,
   ) => {
-    // Answer only real runtime requests that are not already in flight.
-    const live = targets.filter(
-      (target) => !isSyntheticRequestId(target.requestId) && !pendingStrikeKeys.has(target.key),
-    );
-    if (live.length === 0) return;
+    // Re-verify live eligibility against the current store right before dispatch so a stale or
+    // substituted request never receives an unintended decision.
+    const state = useCockpitStore.getState();
+    const nonPending = targets.filter((target) => !pendingStrikeKeys.has(target.key));
+    if (nonPending.length === 0) return;
+    const liveRowsByKey = new Map(deriveAttentionInbox(state.shell).map((row) => [row.key, row]));
+    const liveApprovalItems = indexApprovalItems(state.activeThread.projection);
+    const live = nonPending.filter((target) => {
+      if (isSyntheticRequestId(target.requestId)) return false;
+      const liveRow = liveRowsByKey.get(target.key);
+      if (liveRow?.action?.kind !== "approval" || liveRow.action.id !== target.requestId) {
+        return false;
+      }
+      if (
+        target.baseSig !== undefined &&
+        itemBaseSignature({ type: "inbox", key: liveRow.key, row: liveRow }) !== target.baseSig
+      ) {
+        return false;
+      }
+      const liveCandidate: ApprovalStrikeCandidate = {
+        key: liveRow.key,
+        threadId: liveRow.thread.id,
+        requestId: liveRow.action.id,
+        item: liveApprovalItems.get(approvalKey(liveRow.thread.id, liveRow.action.id)) ?? null,
+        checkout: liveRow.thread.worktreePath,
+      };
+      if (
+        target.approvalSig !== undefined &&
+        target.approvalSig !== null &&
+        approvalPayloadSignature(liveCandidate) !== target.approvalSig
+      ) {
+        return false;
+      }
+      if (decision === "accept") {
+        const verdict = classifyApprovalStrike(liveCandidate);
+        if (
+          !verdict.safe ||
+          verdict.requestId !== target.requestId ||
+          verdict.command !== target.command
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+    if (live.length === 0 || (nonPending.length > 1 && live.length !== nonPending.length)) {
+      setArmed(null);
+      setNotice({
+        copy: "That request is no longer pending or changed. Review the queue before deciding.",
+      });
+      return;
+    }
     const keys = live.map((target) => target.key);
     setArmed(null);
     setNotice(null);
     setPendingStrikeKeys((current) => new Set([...current, ...keys]));
-    const { dispatchCommand } = useCockpitStore.getState();
     const results = await Promise.allSettled(
       live.map((target) =>
-        dispatchCommand({
+        state.dispatchCommand({
           type: "runtime-request.respond",
           commandId: newClientId("cmd"),
           threadId: target.threadId,
@@ -531,7 +828,11 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     );
     const failed = results.filter((result) => result.status === "rejected").length;
     setPendingStrikeKeys((current) => new Set([...current].filter((key) => !keys.includes(key))));
-    setCheckedKeys((current) => new Set([...current].filter((key) => !keys.includes(key))));
+    setCheckedByKey((current) => {
+      const next = new Map(current);
+      for (const key of keys) next.delete(key);
+      return next;
+    });
     if (failed > 0) {
       setNotice({
         copy:
@@ -552,6 +853,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       threadId: candidate.threadId,
       requestId: verdict.requestId,
       command: verdict.command,
+      approvalSig: approvalPayloadSignature(candidate),
     };
   };
 
@@ -560,7 +862,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const deckShowsSelected = () => deckShowsOnly(deckRef.current, selectedCardKey);
 
   const approveSelected = () => {
-    if (selectedRow?.action?.kind !== "approval") return;
+    if (selectedItem?.type !== "inbox" || selectedRow?.action?.kind !== "approval") return;
     const verdict = verdictByKey.get(selectedRow.key);
     if (!verdict?.safe) {
       setNotice({ copy: STRIKE_BLOCK_NOTICE[verdict?.reason ?? "unverified"] });
@@ -571,11 +873,13 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       return;
     }
     const target = strikeTargetOf(selectedRow.key);
-    if (target !== null) void respond([target], "accept");
+    if (target !== null) {
+      void respond([{ ...target, baseSig: itemBaseSignature(selectedItem) }], "accept");
+    }
   };
 
   const denySelected = () => {
-    if (selectedRow?.action?.kind !== "approval") return;
+    if (selectedItem?.type !== "inbox" || selectedRow?.action?.kind !== "approval") return;
     const requestId = selectedRow.action.id;
     if (isSyntheticRequestId(requestId)) {
       setNotice({ copy: STRIKE_BLOCK_NOTICE.unverified });
@@ -586,7 +890,16 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       return;
     }
     void respond(
-      [{ key: selectedRow.key, threadId: selectedRow.thread.id, requestId, command: null }],
+      [
+        {
+          key: selectedRow.key,
+          threadId: selectedRow.thread.id,
+          requestId,
+          command: null,
+          baseSig: itemBaseSignature(selectedItem),
+          approvalSig: approvalPayloadSignature(candidateByKey.get(selectedRow.key)),
+        },
+      ],
       "decline",
     );
   };
@@ -626,8 +939,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       item.type === "inbox" && trayCardKeyOfRow(item.row) === cardKey;
     const index = filtered.findIndex(matches);
     if (index >= 0) {
-      setNotice(null);
-      selectIndex(index);
+      selectItem(filtered[index]!, index);
       return;
     }
     const allIndex = items.findIndex(matches);
@@ -637,10 +949,8 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       });
       return;
     }
-    setNotice(null);
     setCategory("all");
-    setSelection({ key: items[allIndex]!.key, index: allIndex });
-    scrollCardIntoView(listRef.current, allIndex);
+    selectItem(items[allIndex]!, allIndex);
   };
 
   const runRecovery = async (seat: StalledSeat, action: "steer" | "stop" | "resume") => {
@@ -660,6 +970,24 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
         : null;
     if (steer !== null && !steer.ok) {
       setNotice({ copy: STEER_BLOCK_NOTICE[steer.reason], values: { title: seat.title } });
+      return;
+    }
+    const entry = state.subagentTelemetryByKey[seat.key];
+    const child =
+      seat.childThreadId === null ? undefined : state.shell.threadsById[seat.childThreadId];
+    const seatStillLive =
+      entry !== undefined &&
+      entry.completedAtMs === null &&
+      entry.workState !== "paused" &&
+      entry.subagentId === seat.subagentId &&
+      entry.owningThreadId === seat.owningThreadId &&
+      entry.childThreadId === seat.childThreadId &&
+      entry.origin === seat.origin &&
+      (child?.activeRunId ?? null) === seat.childRunId;
+    if (!seatStillLive) {
+      setNotice({
+        copy: "That stalled seat is no longer live or changed. Review the queue before recovering.",
+      });
       return;
     }
     setRecoveryBusy(true);
@@ -703,54 +1031,82 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (
       event.defaultPrevented ||
-      event.isComposing ||
+      isImeOrDeadKey(event) ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
-      isEditableElement(event.target) ||
+      isEditableNode(event.target) ||
+      isEditableNode(globalThis.document?.activeElement ?? null) ||
       isTopmostLayerOpen(useCockpitStore.getState())
     ) {
       return;
     }
-    // Caps Lock reports `K` without Shift: letters compare lowercased and recovery needs Shift.
-    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-    const strike: Readonly<Record<string, () => void>> = {
-      a: approveSelected,
-      d: denySelected,
-      x: () => {
-        if (selectedRow?.action?.kind === "approval") toggleChecked(selectedRow.key);
-      },
-    };
-    if (event.shiftKey && Object.hasOwn(RECOVERY_KEYS, key)) {
+    // Match printable ASCII logically and non-Latin layouts (e.g. Serbian Cyrillic) by physical
+    // code, keeping Caps Lock uppercase distinct from Shift-gated recovery chords.
+    const recoveryAction = event.shiftKey
+      ? RECOVERY_SHORTCUTS.find(([letter, code]) => matchesLetterShortcut(event, letter, code))?.[2]
+      : undefined;
+    if (recoveryAction !== undefined) {
+      if (effectiveDetached !== null) {
+        event.preventDefault();
+        if (event.repeat) return;
+        setNotice({ copy: detachedActionNotice(effectiveDetached.reason) });
+        return;
+      }
       if (selectedSeat === null) return;
       event.preventDefault();
       // A held key auto-repeats; mutating strikes fire once per physical press.
       if (event.repeat) return;
-      void runRecovery(selectedSeat, RECOVERY_KEYS[key]!);
+      void runRecovery(selectedSeat, recoveryAction);
       return;
     }
-    if (!event.shiftKey && Object.hasOwn(strike, key)) {
+    const strikeKind = !event.shiftKey
+      ? STRIKE_SHORTCUTS.find(([letter, code]) => matchesLetterShortcut(event, letter, code))?.[2]
+      : undefined;
+    if (strikeKind !== undefined) {
+      if (effectiveDetached !== null) {
+        event.preventDefault();
+        if (event.repeat) return;
+        setNotice({ copy: detachedActionNotice(effectiveDetached.reason) });
+        return;
+      }
       if (selectedRow?.action?.kind !== "approval") return;
       event.preventDefault();
       if (event.repeat) return;
-      strike[key]!();
+      if (strikeKind === "approve") approveSelected();
+      else if (strikeKind === "deny") denySelected();
+      else toggleChecked(selectedRow.key);
+      return;
+    }
+    const isDown =
+      (!event.shiftKey && matchesLetterShortcut(event, "j", "KeyJ")) || event.key === "ArrowDown";
+    const isUp =
+      (!event.shiftKey && matchesLetterShortcut(event, "k", "KeyK")) || event.key === "ArrowUp";
+    const digitJump = matchDigitJump(event);
+    if (!isDown && !isUp && digitJump === null) return;
+    if (effectiveDetached !== null && event.repeat) {
+      event.preventDefault();
       return;
     }
     let next: number | null = null;
-    if ((key === "j" && !event.shiftKey) || key === "ArrowDown") {
-      next = Math.min(selectedIndex + 1, filtered.length - 1);
-    } else if ((key === "k" && !event.shiftKey) || key === "ArrowUp") {
-      next = Math.max(selectedIndex - 1, 0);
-    } else if (/^[1-9]$/u.test(event.key)) {
-      next = Number(event.key) - 1;
+    if (isDown) {
+      next =
+        effectiveDetached !== null
+          ? Math.min(effectiveDetached.departedIndex, filtered.length - 1)
+          : Math.min(selectedIndex + 1, filtered.length - 1);
+    } else if (isUp) {
+      next =
+        effectiveDetached !== null
+          ? Math.max(Math.min(effectiveDetached.departedIndex, filtered.length) - 1, 0)
+          : Math.max(selectedIndex - 1, 0);
+    } else {
+      next = digitJump;
     }
     if (next === null || next < 0 || next >= filtered.length) return;
     event.preventDefault();
     const item = filtered[next];
     if (!item) return;
-    setNotice(null);
-    setSelection({ key: item.key, index: next });
-    scrollCardIntoView(listRef.current, next);
+    selectItem(item, next);
   });
 
   useEffect(() => {
@@ -843,6 +1199,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       threadId: strike.threadId,
       requestId: strike.requestId,
       command: strike.command,
+      approvalSig: approvalPayloadSignature(candidateByKey.get(strike.key)),
     }));
   const armedTargets =
     armed === null
@@ -911,8 +1268,17 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                 className="syn-triage-tab"
                 data-category={id}
                 onClick={() => {
+                  const nextFiltered = items.filter((item) => matchesItem(item, id));
                   setCategory(id);
-                  setSelection((current) => ({ ...current, index: 0 }));
+                  if (effectiveDetached !== null) return;
+                  if (anchor !== null) {
+                    const kept = nextFiltered.findIndex((item) => item.key === anchor.key);
+                    if (kept >= 0) {
+                      setAnchor({ ...anchor, index: kept });
+                      return;
+                    }
+                  }
+                  setAnchor(nextFiltered.length > 0 ? makeAnchor(nextFiltered[0]!, 0) : null);
                 }}
               >
                 {`${t(CATEGORY_LABELS[id])} (${counts[id]})`}
@@ -941,7 +1307,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                       <ul className="syn-triage-discovery-list">
                         {batch.strikes.map((strike) => {
                           const seat = shell.threadsById[strike.threadId]?.title ?? strike.threadId;
-                          const isChecked = checkedKeys.has(strike.key);
+                          const isChecked = isCandidateChecked(strike.key);
                           return (
                             <li
                               key={strike.key}
@@ -1043,6 +1409,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                             threadId: candidate.threadId,
                             requestId: candidate.requestId,
                             command: null,
+                            approvalSig: approvalPayloadSignature(candidate),
                           })),
                           "decline",
                         )
@@ -1065,7 +1432,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
             {filtered.map((item, index) => {
               const meta = metaOf(item);
               const isApproval = item.type === "inbox" && item.row.action?.kind === "approval";
-              const isChecked = checkedKeys.has(item.key) && candidateByKey.has(item.key);
+              const isChecked = isCandidateChecked(item.key);
               const isCurrent = index === selectedIndex;
               const label = item.type === "inbox" ? item.row.label : item.seat.title;
               return (
@@ -1091,10 +1458,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                     data-triage-index={index}
                     data-triage-kind={item.type === "stalled" ? "stalled" : undefined}
                     aria-current={isCurrent ? "true" : undefined}
-                    onClick={() => {
-                      setNotice(null);
-                      selectIndex(index);
-                    }}
+                    onClick={() => selectItem(item, index)}
                   >
                     <span className="syn-triage-kbd" aria-hidden="true">
                       {index < 9 ? index + 1 : "·"}
@@ -1127,10 +1491,15 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
               );
             })}
           </ol>
-          <p className="syn-triage-footer">
+          <p
+            className="syn-triage-footer"
+            data-triage-hint={effectiveDetached !== null ? "selection-required" : "active"}
+          >
             {t("J/K Navigate · 1-9 Jump · Esc Return")}
             <br />
-            {t("A Approve · D Deny · X Select · ⇧S Steer · ⇧K Stop · ⇧R Resume")}
+            {effectiveDetached !== null
+              ? t("Select a request before pressing A, D, X or recovery keys")
+              : t("A Approve · D Deny · X Select · ⇧S Steer · ⇧K Stop · ⇧R Resume")}
           </p>
         </aside>
 
@@ -1278,6 +1647,27 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
               busy={recoveryBusy}
               onRecover={(action) => void runRecovery(selectedSeat, action)}
             />
+          ) : effectiveDetached !== null ? (
+            <SelectionRequiredStage
+              detached={effectiveDetached}
+              departedTrail={resolveTrail(effectiveDetached.trail)}
+              nextItem={
+                candidateItem === null
+                  ? null
+                  : {
+                      label:
+                        candidateItem.type === "inbox"
+                          ? candidateItem.row.label
+                          : candidateItem.seat.title,
+                      trail: resolveTrail(rawTrailOf(candidateItem)),
+                      pill: metaOf(candidateItem).pill,
+                      tone: metaOf(candidateItem).tone,
+                    }
+              }
+              onSelectNext={
+                candidateItem === null ? null : () => selectItem(candidateItem, candidateIndex)
+              }
+            />
           ) : (
             <p role="status" className="text-xs text-[var(--ink-muted)]">
               {t("Pick another filter to see pending items.")}
@@ -1285,6 +1675,100 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
           )}
         </section>
       </div>
+    </div>
+  );
+}
+
+function SelectionRequiredStage({
+  detached,
+  departedTrail,
+  nextItem,
+  onSelectNext,
+}: {
+  readonly detached: DetachedSelection;
+  readonly departedTrail: readonly [string, string | null | undefined, string];
+  readonly nextItem: {
+    readonly label: string;
+    readonly trail: readonly [string, string | null | undefined, string];
+    readonly pill: string;
+    readonly tone: Tone;
+  } | null;
+  readonly onSelectNext: (() => void) | null;
+}) {
+  const t = useT("approvals");
+  const changed = detached.reason === "changed";
+  return (
+    <div
+      className="syn-triage-detached"
+      role="status"
+      data-triage-replacement={detached.reason}
+      data-tone="gold"
+    >
+      <div className="flex items-center gap-2">
+        <span className="syn-triage-pill">{t("SELECTION REQUIRED")}</span>
+      </div>
+      <h2 className="syn-triage-title">
+        {t(
+          changed ? "The selected request changed." : "The selected request is no longer pending.",
+        )}
+      </h2>
+      <p className="text-xs text-[var(--ink-secondary)]">
+        {t(
+          changed
+            ? "One-key decisions and the resolution deck are paused until you review and select a request."
+            : "A successor is not selected automatically. Choose a request from the queue before approving, denying or recovering.",
+        )}
+      </p>
+
+      <div className="syn-triage-detached-grid">
+        <div
+          className="syn-triage-detached-card"
+          data-triage-departed="true"
+          data-tone={detached.tone}
+        >
+          <span className="syn-triage-heading">{t("Previous request")}</span>
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span className="syn-triage-pill">{t(detached.pill)}</span>
+          </span>
+          <span className="syn-triage-card-label">{detached.label}</span>
+          <OwnerTrail segments={departedTrail} />
+        </div>
+
+        {nextItem !== null ? (
+          <div
+            className="syn-triage-detached-card"
+            data-triage-successor="true"
+            data-tone={nextItem.tone}
+          >
+            <span className="syn-triage-heading">{t("Next in queue")}</span>
+            <span className="flex flex-wrap items-center gap-1.5">
+              <span className="syn-triage-pill">{t(nextItem.pill)}</span>
+            </span>
+            <span className="syn-triage-card-label">{nextItem.label}</span>
+            <OwnerTrail segments={nextItem.trail} />
+          </div>
+        ) : null}
+      </div>
+
+      {onSelectNext !== null ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            className="syn-triage-action"
+            data-triage-select-next="true"
+            onClick={onSelectNext}
+          >
+            {t(changed ? "Review updated request" : "Select next request")}
+          </button>
+          <span className="text-xs text-[var(--ink-muted)]">
+            {t("Or press J, K or 1-9, or click any queue card.")}
+          </span>
+        </div>
+      ) : (
+        <p className="text-xs text-[var(--ink-muted)]">
+          {t("Pick another filter to see pending items.")}
+        </p>
+      )}
     </div>
   );
 }

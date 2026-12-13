@@ -252,6 +252,29 @@ export default {
   "Operator recovery": "Оператерски опоравак",
   'Steer "{text}"': "Усмери „{text}”",
   Resume: "Настави рад",
+  "SELECTION REQUIRED": "ПОТРЕБАН ИЗБОР",
+  "The selected request is no longer pending.": "Изабрани захтев више није на чекању.",
+  "The selected request changed.": "Изабрани захтев се променио.",
+  "A successor is not selected automatically. Choose a request from the queue before approving, denying or recovering.":
+    "Следећи захтев се не бира аутоматски. Изаберите захтев из реда пре одобравања, одбијања или опоравка.",
+  "One-key decisions and the resolution deck are paused until you review and select a request.":
+    "Одлуке једним тастером и панел за одлуку су паузирани док не прегледате и не изаберете захтев.",
+  "Previous request": "Претходни захтев",
+  "Next in queue": "Следеће у реду",
+  "Select next request": "Изабери следећи захтев",
+  "Review updated request": "Прегледај измењени захтев",
+  "Or press J, K or 1-9, or click any queue card.":
+    "Или притисните J, K или 1-9, или кликните на било коју картицу у реду.",
+  "Select a request before pressing A, D, X or recovery keys":
+    "Изаберите захтев пре притиска на A, D, X или тастере опоравка",
+  "The previous request is no longer pending. Select a request before deciding.":
+    "Претходни захтев више није на чекању. Изаберите захтев пре одлуке.",
+  "The selected request changed. Review and select it before deciding.":
+    "Изабрани захтев се променио. Прегледајте га и изаберите пре одлуке.",
+  "That request is no longer pending or changed. Review the queue before deciding.":
+    "Тај захтев више није на чекању или се променио. Прегледајте ред пре одлуке.",
+  "That stalled seat is no longer live or changed. Review the queue before recovering.":
+    "То заглављено место више није активно или се променило. Прегледајте ред пре опоравка.",
 
   // Blast radius, tray provenance and seat wait states
   "MAIN CHECKOUT": "ГЛАВНА РАДНА КОПИЈА",
