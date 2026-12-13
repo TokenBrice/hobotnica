@@ -300,19 +300,19 @@ export default {
   "Approve routine edits and safe commands automatically.":
     "Аутоматски одобрава рутинске измене и безбедне команде.",
   "Auto-approve file edits while prompting before shell commands.":
-    "Аутоматски одобрава измене датотека, а тражи потврду пре команди шкољке.",
+    "Аутоматски одобрава измене датотека. За команде у терминалу тражи потврду.",
   "Require explicit approval before commands and file changes.":
     "Захтева изричито одобрење пре команди и измена датотека.",
-  Elevated: "Повишено",
+  Elevated: "Виша овлашћења",
   Balanced: "Уравнотежено",
   Scoped: "Ограничено",
   Strict: "Строго",
   "No prompts": "Без упита",
-  "Safe auto": "Безбедно ауто",
+  "Safe auto": "Само безбедно",
   "Edits only": "Само измене",
   "Always ask": "Увек питај",
   "Shell commands and file edits execute without approval prompts.":
-    "Команде шкољке и измене датотека извршавају се без упита за одобрење.",
+    "Агент може да извршава команде у терминалу и мења датотеке без ваше потврде.",
   "Permissions: {mode}": "Дозволе: {mode}",
   "Permissions: {mode} · {cue}": "Дозволе: {mode} · {cue}",
   "Permissions mode": "Режим дозвола",

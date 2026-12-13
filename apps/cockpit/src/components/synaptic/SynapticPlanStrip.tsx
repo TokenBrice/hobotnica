@@ -396,7 +396,7 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
           type="button"
           data-plan-toggle=""
           aria-expanded={expanded}
-          aria-controls={listId}
+          aria-controls={expanded ? listId : undefined}
           aria-label={toggleAriaLabel}
           title={expanded ? t("Collapse mission plan (Alt+T)") : t("Expand mission plan (Alt+T)")}
           onClick={() => toggleRunControlBar(threadId)}

@@ -209,7 +209,10 @@ function instanceCaption(
   providers: ReadonlyArray<WireProviderStatus>,
 ): string | null {
   const shared = providers.filter((entry) => entry.driver === provider.driver).length > 1;
-  const named = provider.displayName !== undefined && provider.displayName !== provider.instanceId;
+  const named =
+    provider.displayName &&
+    provider.displayName.toLowerCase() !== provider.instanceId.toLowerCase();
+  if (provider.driver === provider.instanceId) return shared ? provider.instanceId : null;
   return shared || named ? `${provider.instanceId} · ${provider.driver}` : null;
 }
 
@@ -1454,7 +1457,7 @@ export function NeuralGridView({
                 <strong className="syn-grid-port-name">
                   <span className="truncate">{slot.label}</span>
                 </strong>
-                <span className="syn-grid-minor">
+                <span className="syn-grid-minor syn-grid-access">
                   {slot.access} ·{" "}
                   {slot.isolation === "worktree"
                     ? t("Worktree")

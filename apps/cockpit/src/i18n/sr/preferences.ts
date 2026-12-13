@@ -50,7 +50,7 @@ export default {
   "Every cockpit shortcut, read-only.": "Све пречице кокпита, само за читање.",
   Interface: "Интерфејс",
   "Theme, HUD chrome, and how the thread stream reads.":
-    "Тема, HUD оквир и начин на који се чита ток нити.",
+    "Тема, изглед контрола и приказ разговора.",
   Defaults: "Подразумевано",
   "The model, permissions, and workspace every new thread starts with.":
     "Модел, дозволе и радни простор са којима почиње свака нова нит.",
@@ -124,14 +124,14 @@ export default {
     "Nightrunner HUD у тамноплавој, неутрални угљеносиви Obsidian или живи тамни Material 3 токени из Caelestia.",
   "HUD intensity": "Интензитет HUD-а",
   "How loud the HUD chrome is: quiet edges, balanced, or sharp luminous trims.":
-    "Колико је HUD оквир наглашен: тихе ивице, уравнотежено или оштре светлеће ивице.",
+    "Изаберите колико ће оквири и светлосни ефекти бити уочљиви.",
   Reading: "Читање",
-  "How the thread stream lays out.": "Како је распоређен ток нити.",
+  "How the thread stream lays out.": "Распоред порука у разговору.",
   "Stream width": "Ширина тока",
   "Maximum reading measure for the thread stream and composer.":
     "Највећа ширина за читање тока нити и поља за поруку.",
   "Show raw delegation tool calls in timeline":
-    "Прикажи сирове позиве алата за делегирање на временској линији",
+    "Прикажи изворне позиве алата за делегирање у разговору",
   "Display low-level subagent dispatch and status tool rows alongside wave cards.":
     "Приказује редове алата нижег нивоа за слање и статус подагената уз картице таласа.",
 
@@ -153,7 +153,7 @@ export default {
   "Approve routine edits and safe commands automatically.":
     "Аутоматски одобрава рутинске измене и безбедне команде.",
   "Auto-approve file edits while prompting before shell commands.":
-    "Аутоматски одобрава измене датотека, а тражи потврду пре команди шкољке.",
+    "Аутоматски одобрава измене датотека. За команде у терминалу тражи потврду.",
   "Require explicit approval before commands and file changes.":
     "Захтева изричито одобрење пре команди и измена датотека.",
   "Workspace & mode": "Радни простор и режим",
@@ -392,7 +392,7 @@ export default {
   "Seat counts must be positive whole numbers.": "Број места мора бити позитиван цео број.",
   "A roster can expand to at most {max} seats.": "Састав може да има највише {max} места.",
   "Waking after each seat allows at most {max} seats.":
-    "Буђење после сваког места дозвољава највише {max} места.",
+    "Када се чека извештај сваког агента појединачно, састав може да има највише {max} места.",
   "Max parallel must be a positive whole number.":
     "Највише паралелно мора бити позитиван цео број.",
   ID: "ID",

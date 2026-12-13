@@ -127,7 +127,7 @@ describe("Composer domain Serbian Cyrillic localization", () => {
     expect(container.textContent).toContain("Прихвати измене");
     expect(container.textContent).toContain("Увек питај");
     expect(container.textContent).toContain(
-      "Команде шкољке и измене датотека извршавају се без упита за одобрење.",
+      "Агент може да извршава команде у терминалу и мења датотеке без ваше потврде.",
     );
     expect(container.textContent).toContain("Размишља...");
     expect(container.textContent).toContain("/clear");

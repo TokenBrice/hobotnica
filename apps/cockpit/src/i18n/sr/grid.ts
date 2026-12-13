@@ -236,10 +236,10 @@ export default {
   "Add a provider": "Додај провајдера",
   "No live load in {scope}": "Нема активног оптерећења у: {scope}",
   "Routes light up here when a root or seat starts. Every provider stands by below.":
-    "Руте се овде пале када се покрене корен или место. Сви провајдери чекају у приправности испод.",
-  "This roster plans no seats": "Овај састав не планира места",
+    "Везе се приказују када се покрене главна нит или подагент. Доступни провајдери су испод.",
+  "This roster plans no seats": "Састав још нема места",
   "Pick or create a roster to see how its seats would route.":
-    "Изаберите или направите састав да бисте видели како би се његова места усмерила.",
+    "Изаберите или направите састав да бисте видели расподелу по провајдерима.",
   "Add a seat to route it to a provider.": "Додајте место да бисте га усмерили на провајдера.",
 
   // Ports, statuses, and counts
@@ -354,7 +354,7 @@ export default {
   Target: "Циљ",
   "Current load · {roots} · {seats}": "Тренутно оптерећење · {roots} · {seats}",
   "Planned roles": "Планиране улоге",
-  "This roster plans no seats here.": "Овај састав не планира места овде.",
+  "This roster plans no seats here.": "Састав још нема места овде.",
 
   // Live roster box and readiness
   "Unsaved roster edits": "Несачуване измене састава",
@@ -370,12 +370,12 @@ export default {
   "Ready for a draft": "Спремно за нацрт",
   "Draft changes": "Измене нацрта",
   "No seats have launched. A forecast cannot promise capacity.":
-    "Ниједно место није покренуто. Прогноза не може да гарантује капацитет.",
+    "Агенти још нису покренути. Доступност провајдера може да се промени.",
 
   // Roster architect panel
-  "Wake when all settle": "Пробуди кад се сва заврше",
-  "Wake after each seat": "Пробуди после сваког места",
-  "Wake on first failure": "Пробуди при првој грешци",
+  "Wake when all settle": "Јави када сви заврше",
+  "Wake after each seat": "Јави када сваки агент заврши",
+  "Wake on first failure": "Јави при првој грешци",
   "Add a keyword so the composer can match this roster":
     "Додајте кључну реч да би поље за поруку могло да препозна овај састав",
   "A local roster with this ID overrides this definition":
@@ -399,7 +399,7 @@ export default {
   "Copy into a local roster with the same ID, which then overrides this one":
     "Копирај у локални састав са истим ID-јем, који затим замењује овај",
   "Override locally": "Замени локално",
-  "Roster architect": "Архитекта састава",
+  "Roster architect": "Уређивач састава",
   "{count} saved roster": SAVED_ROSTER_COUNT,
   "{count} saved rosters": SAVED_ROSTER_COUNT,
   "{count} from hobotnica.json": "{count} из hobotnica.json",

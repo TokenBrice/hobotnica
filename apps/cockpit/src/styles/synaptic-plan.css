@@ -4,7 +4,8 @@
   position: relative;
   z-index: var(--z-sticky);
   flex-shrink: 0;
-  margin: 0.5rem 0.75rem 0;
+  width: min(var(--stream-measure), calc(100% - 1.5rem));
+  margin: 0.5rem auto 0;
   border-radius: var(--radius-shell);
   container-name: syn-plan;
   container-type: inline-size;
@@ -219,6 +220,7 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
+  max-height: min(46vh, 34rem);
   border-top: 1px solid color-mix(in oklab, var(--syn-cyan) 28%, var(--hairline-subtle));
   border-radius: 0 0 calc(var(--radius-shell) - 1px) calc(var(--radius-shell) - 1px);
   background:
@@ -431,6 +433,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-height: 0;
   max-height: min(44vh, 340px);
   margin: 0;
   padding: 0.5rem 0.625rem 0.625rem;
@@ -668,11 +671,7 @@
 }
 
 /* Stealth mode strips decorative glows, corner brackets, and tinted washes while preserving hierarchy. */
-[data-hud="stealth"] .syn-plan[data-expanded="true"] .syn-plan-active {
-  visibility: hidden;
-}
-
-.syn-plan[data-expanded="true"] {
+[data-hud="stealth"] .syn-plan[data-expanded="true"] {
   box-shadow: none;
 }
 

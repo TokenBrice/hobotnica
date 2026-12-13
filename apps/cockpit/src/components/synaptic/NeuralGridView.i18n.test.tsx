@@ -412,7 +412,7 @@ describe("NeuralGridView live language switching", () => {
       // Roster preview + plan memo invalidation while mounted
       act(() => container.querySelector<HTMLElement>('[data-grid-mode-toggle="preview"]')!.click());
       expect(container.querySelector("[data-roster-architect]")?.textContent).toContain(
-        "Архитекта састава",
+        "Уређивач састава",
       );
       expect(
         container.querySelector('[data-wave-spec-hub="review-council"]')?.textContent,
@@ -422,7 +422,7 @@ describe("NeuralGridView live language switching", () => {
       ).toContain("4 места · 3 слота");
       expect(
         container.querySelector('[data-wave-spec-hub="review-council"]')?.textContent,
-      ).toContain("Пробуди при првој грешци");
+      ).toContain("Јави при првој грешци");
       expect(container.querySelector("[data-plan-warnings]")?.textContent).toContain(
         "Codex има још 12% у прозору Сесија",
       );
