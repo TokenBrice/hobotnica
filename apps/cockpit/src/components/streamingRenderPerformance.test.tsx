@@ -14,6 +14,7 @@ import {
   makeProjection,
   makeThreadShell,
   useCockpitTestRoot,
+  setWindowWidth,
 } from "../testUtils/cockpitFixtures.ts";
 import { App } from "../App.tsx";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -33,7 +34,11 @@ vi.mock("react", async (importOriginal) => {
   return {
     ...react,
     memo(Component: ComponentType<object>, compare?: (left: object, right: object) => boolean) {
-      if (Component.name !== "NavRail" && Component.name !== "ThreadCard") {
+      if (
+        Component.name !== "NavRail" &&
+        Component.name !== "ThreadCard" &&
+        Component.name !== "Timeline"
+      ) {
         return react.memo(Component, compare);
       }
       // Profile inside the memo boundary so a skipped render cannot count as a commit.
@@ -41,9 +46,11 @@ vi.mock("react", async (importOriginal) => {
         (props: object) => (
           <react.Profiler
             id={
-              Component.name === "ThreadCard" && "summary" in props
-                ? `ThreadCard:${(props.summary as { thread: { id: string } }).thread.id}`
-                : Component.name
+              Component.name === "Timeline" && "threadId" in props
+                ? `Timeline:${String(props.threadId)}`
+                : Component.name === "ThreadCard" && "summary" in props
+                  ? `ThreadCard:${(props.summary as { thread: { id: string } }).thread.id}`
+                  : Component.name
             }
             onRender={navCommit}
           >
@@ -107,7 +114,71 @@ describe("streaming render performance", () => {
 
   useCockpitTestRoot((view) => ({ container, root } = view));
 
+  it("commits only the receiving timeline during interleaved multi-project streaming", async () => {
+    setWindowWidth(2006);
+    const ids = ["lead", "second", "third"];
+    const threads = ids.map(makeThread);
+    const sessions = threads.map((thread) => ({
+      ...createInitialActiveThreadState(),
+      threadId: thread.id,
+      projection: makeStreamingProjection(thread),
+    }));
+    useCockpitStore.setState({
+      authStatus: "authenticated",
+      connectionState: "connected",
+      initialize: async () => ({ authenticated: true, mode: "local" }),
+      activeThreadId: "lead",
+      activeThread: sessions[0]!,
+      rootThreadsById: { second: sessions[1]!, third: sessions[2]! },
+      workspace: { order: ids, recent: ids, count: 3, focus: false, replacement: null },
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+      },
+    });
+    await import("./ChatPane.tsx");
+    await act(async () => root.render(<App />));
+    expect(container.querySelectorAll("[data-chat-pane]")).toHaveLength(3);
+    for (const id of ids)
+      expect(navCommit.mock.calls.some(([key]) => key === "Timeline:" + id)).toBe(true);
+    navCommit.mockClear();
+    for (let frame = 1; frame <= 100; frame++) {
+      const id = frame % 2 ? "second" : "third";
+      act(() =>
+        useCockpitStore.setState((state) => ({
+          rootThreadsById: {
+            ...state.rootThreadsById,
+            [id]: applyThreadStreamItem(state.rootThreadsById[id]!, id, {
+              kind: "event",
+              sequence: frame + 1,
+              event: {
+                type: "turn-item.updated",
+                id: "event-" + frame,
+                threadId: id,
+                occurredAt: NOW,
+                payload: { ...makeAssistantItem(id), text: id + " token " + frame },
+              },
+            }),
+          },
+        })),
+      );
+    }
+    expect(container.querySelector('[data-chat-pane="second"]')?.textContent).toContain(
+      "second token 99",
+    );
+    expect(container.querySelector('[data-chat-pane="third"]')?.textContent).toContain(
+      "third token 100",
+    );
+    expect(navCommit.mock.calls.filter(([key]) => key === "Timeline:lead")).toHaveLength(0);
+    expect(navCommit.mock.calls.filter(([key]) => key === "Timeline:second")).toHaveLength(50);
+    expect(navCommit.mock.calls.filter(([key]) => key === "Timeline:third")).toHaveLength(50);
+    navCommit.mockClear();
+    setWindowWidth(1024);
+  });
+
   it("streams 200 assistant frames without navigation commits or fleet re-derivation", async () => {
+    navCommit.mockClear();
     vi.useFakeTimers();
     const thread = makeThread("active");
     const projection = makeStreamingProjection(thread);
@@ -218,7 +289,7 @@ describe("streaming render performance", () => {
 
     expect(container.textContent).toContain("Assistant token 200");
     expect(workspaceCommit.mock.calls.length).toBeGreaterThanOrEqual(200);
-    expect(navCommit).not.toHaveBeenCalled();
+    expect(navCommit.mock.calls.filter(([key]) => !key.startsWith("Timeline:"))).toHaveLength(0);
     expect(readWorkingSet).not.toHaveBeenCalled();
 
     act(() => {

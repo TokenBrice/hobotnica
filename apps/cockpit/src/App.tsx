@@ -14,6 +14,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
   type RefObject,
+  type ReactNode,
 } from "react";
 
 import { AppStatusBanner } from "./components/AppStatusBanner.tsx";
@@ -222,6 +223,20 @@ function resolveCurrentSynapsePanels(state: CockpitStoreState, viewportWidth: nu
     state.activeLens === "synapse" && threadId !== null,
   );
   return { layout, fleetVisible: layout.showFleet, panels };
+}
+
+// Keep an edited roster and spatial selection across detours. Hidden activities drop their subscriptions.
+function VisitedLens({
+  visible,
+  children,
+}: {
+  readonly visible: boolean;
+  readonly children: ReactNode;
+}) {
+  const [visited, setVisited] = useState(visible);
+  if (visible && !visited) setVisited(true);
+  if (!visited && !visible) return null;
+  return <Activity mode={visible ? "visible" : "hidden"}>{children}</Activity>;
 }
 
 function CockpitWorkspace() {
@@ -1264,7 +1279,51 @@ function CockpitWorkspace() {
             compact={viewportWidth < TOPBAR_COMPACT_BREAKPOINT_PX}
           />
 
-          {isFullLensActive ? (
+          <VisitedLens visible={activeLens === "constellation"}>
+            <div
+              data-spatial-preset="constellation"
+              data-half-tile={layout.isHalfTile ? "true" : "false"}
+              className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-canvas)]"
+            >
+              {activeLens === "constellation" ? topBanners : null}
+              <PanelErrorBoundary panelName="Constellation" placement="main">
+                <Suspense
+                  fallback={
+                    <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
+                      Loading Constellation...
+                    </div>
+                  }
+                >
+                  <ConstellationView onStartDraft={handleStartDraft} />
+                </Suspense>
+              </PanelErrorBoundary>
+            </div>
+          </VisitedLens>
+          <VisitedLens visible={activeLens === "grid"}>
+            <div
+              data-spatial-preset="grid"
+              data-half-tile={layout.isHalfTile ? "true" : "false"}
+              className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-canvas)]"
+            >
+              {activeLens === "grid" ? topBanners : null}
+              <PanelErrorBoundary panelName="Neural Grid" placement="main">
+                <Suspense
+                  fallback={
+                    <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
+                      Loading Neural Grid...
+                    </div>
+                  }
+                >
+                  <NeuralGridView
+                    initialProviderId={gridProvider}
+                    onOpenBeside={openBeside}
+                    onOpenSettingsTab={(tab) => openSettingsModal(tab)}
+                  />
+                </Suspense>
+              </PanelErrorBoundary>
+            </div>
+          </VisitedLens>
+          {activeLens === "grid" || activeLens === "constellation" ? null : isFullLensActive ? (
             <div
               data-spatial-preset={activeLens}
               data-half-tile={layout.isHalfTile ? "true" : "false"}
@@ -1273,19 +1332,8 @@ function CockpitWorkspace() {
               className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-canvas)]"
             >
               {topBanners}
-              {activeLens === "constellation" ? (
-                <PanelErrorBoundary panelName="Constellation" placement="main">
-                  <Suspense
-                    fallback={
-                      <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
-                        Loading Constellation...
-                      </div>
-                    }
-                  >
-                    <ConstellationView onStartDraft={handleStartDraft} />
-                  </Suspense>
-                </PanelErrorBoundary>
-              ) : activeLens === "triage" ? (
+
+              {activeLens === "triage" ? (
                 <PanelErrorBoundary panelName="Attention Triage" placement="main">
                   <Suspense
                     fallback={
@@ -1295,22 +1343,6 @@ function CockpitWorkspace() {
                     }
                   >
                     <AttentionTriageView onOpenThread={(targetId) => selectThread(targetId)} />
-                  </Suspense>
-                </PanelErrorBoundary>
-              ) : activeLens === "grid" ? (
-                <PanelErrorBoundary panelName="Neural Grid" placement="main">
-                  <Suspense
-                    fallback={
-                      <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
-                        Loading Neural Grid...
-                      </div>
-                    }
-                  >
-                    <NeuralGridView
-                      initialProviderId={gridProvider}
-                      onOpenBeside={openBeside}
-                      onOpenSettingsTab={(tab) => openSettingsModal(tab)}
-                    />
                   </Suspense>
                 </PanelErrorBoundary>
               ) : (

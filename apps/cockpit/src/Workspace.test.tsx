@@ -204,4 +204,25 @@ describe("independent conversation workspace", () => {
     expect(store.getState().rootThreadsById.delta?.threadId).toBe("delta");
     expect(store.getState().rootThreadsById.gamma?.projection?.thread.id).toBe("gamma");
   });
+  it("retains an unsaved roster through a workspace detour and restores the selected conversation", async () => {
+    seed();
+    await import("./components/synaptic/NeuralGridView.tsx");
+    store.setState({ activeLens: "grid" });
+    await mount();
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-grid-mode-toggle="preview"]')!.click(),
+    );
+    const create = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("New Roster"),
+    )!;
+    act(() => create.click());
+    const name = () =>
+      container.querySelector<HTMLInputElement>('input[aria-label="Roster name"]')!;
+    act(() => setNativeValue(name(), "Ship review"));
+    act(() => store.getState().setActiveLens("synapse"));
+    expect(count()).toBe("3");
+    act(() => store.getState().setActiveLens("grid"));
+    expect(name().value).toBe("Ship review");
+    expect(store.getState().activeThreadId).toBe("alpha");
+  });
 });
