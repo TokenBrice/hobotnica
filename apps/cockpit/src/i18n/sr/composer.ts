@@ -343,6 +343,7 @@ export default {
 
   // Composer dispatch actions, stop statuses & delivery receipts
   Steer: "Усмери",
+  Restart: "Рестарт",
   "Interrupt & restart": "Прекини и поново покрени",
   Queue: "У ред",
   "Stopping...": "Заустављање...",

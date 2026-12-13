@@ -577,19 +577,6 @@ button.hud-stamp.hud-tag:hover {
   }
 }
 
-/* Narrow tiles: context alert drops to its own line so model, access and send keep a row. */
-@container composer (width < 420px) {
-  .hud-composer-tools > [data-composer-instruments] {
-    order: -1;
-    flex-basis: 100%;
-    justify-content: flex-end;
-  }
-
-  .hud-chip[data-chip="mdl"] [data-model-effort] {
-    display: none;
-  }
-}
-
 /* Delegation wave frame and council header. */
 .hud-wave-frame {
   border: 1px solid transparent;

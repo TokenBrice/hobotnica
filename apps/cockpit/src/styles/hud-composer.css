@@ -482,6 +482,7 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
 }
 
 .hud-cmd-deck .hud-deck-model > div {
+  container: model-trigger / inline-size;
   display: flex;
   flex: 1 1 0;
   align-items: stretch;
@@ -1086,19 +1087,78 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
     padding: 0 8px;
     letter-spacing: 0.08em;
   }
+}
+.hud-restart-compact {
+  display: none;
+}
 
-  .hud-cmd-deck .hud-cta-ghost > span {
-    max-width: 108px;
+@container composer (width < 720px) {
+  .hud-restart-full {
+    display: none;
+  }
+  .hud-restart-compact {
+    display: inline;
+  }
+  .hud-cmd-deck[data-has-split-cta] :is(.hud-cta, .hud-cta-ghost) {
+    padding-inline: 8px;
+    gap: 4px;
+    letter-spacing: 0.06em;
+  }
+}
+
+/* The effort and name share a column only when their own segment needs the space. */
+@container model-trigger (width < 240px) {
+  .hud-cmd-deck .hud-deck-model[data-chip="mdl"] [data-model-trigger]:has([data-model-effort]) {
+    display: grid;
+    grid-template-columns: 15px minmax(0, 1fr) 10px;
+    grid-template-rows: 14px 13px;
+    align-content: center;
+    gap: 0 5px;
+    padding-inline: 7px;
+    font-size: 11.5px;
+    line-height: 14px;
+    text-align: left;
+  }
+  .hud-deck-model [data-model-trigger] > svg {
+    grid-row: 1 / -1;
+  }
+  .hud-deck-model [data-model-trigger] > svg:last-child {
+    grid-column: 3;
+  }
+  .hud-cmd-deck .hud-deck-model [data-model-trigger] [data-model-effort] {
+    grid-column: 2;
+    grid-row: 2;
+    padding: 0;
+    border: none;
+    background: none;
+    font-size: 10.5px;
+    line-height: 13px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  .hud-cmd-deck[data-has-split-cta="true"] .hud-deck-model [data-model-effort] {
+}
+@container model-trigger (width < 155px) {
+  .hud-cmd-deck .hud-deck-model[data-chip="mdl"] [data-model-trigger]:has([data-model-effort]) {
+    grid-template-columns: 15px minmax(0, 1fr);
+  }
+  .hud-cmd-deck .hud-deck-model [data-model-trigger] > svg:last-child {
     display: none;
   }
 }
-
+@container model-trigger (width < 100px) {
+  .hud-cmd-deck .hud-deck-model[data-chip="mdl"] [data-model-trigger] {
+    padding-inline: 5px;
+    gap: 3px;
+  }
+}
+@container composer (width < 520px) {
+  .hud-cmd-deck[data-has-split-cta] .hud-perm-chevron,
+  .hud-cmd-deck[data-has-split-cta] .hud-cta > svg,
+  .hud-cmd-deck[data-has-split-cta] .hud-cta-ghost > svg {
+    display: none;
+  }
+}
 @container composer (width < 500px) {
   .hud-cmd-deck .hud-cta-label,
   .hud-cmd-deck .hud-stop-label {

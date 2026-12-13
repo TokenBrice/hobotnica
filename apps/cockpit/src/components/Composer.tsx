@@ -2091,8 +2091,21 @@ export const Composer = memo(function Composer({
                           data-hud-cta="steer"
                           className="hud-cta-ghost"
                         >
-                          <CornerDownRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                          <span>{actionLabel}</span>
+                          {activeAction === "restart" ? (
+                            <>
+                              <RotateCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span className="hud-restart-full">{actionLabel}</span>
+                              <span className="hud-restart-compact">{t("Restart")}</span>
+                            </>
+                          ) : (
+                            <>
+                              <CornerDownRight
+                                className="h-3.5 w-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>{actionLabel}</span>
+                            </>
+                          )}
                         </button>
                       ) : null}
                       <button

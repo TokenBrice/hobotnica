@@ -21,6 +21,8 @@ import { NewThreadDraft } from "./NewThreadDraft.tsx";
 import { SettingsModal } from "./SettingsModal.tsx";
 import {
   findButton,
+  makeActiveRun,
+  makeRunningTurn,
   makeProjection,
   makeProvider,
   makeRepoProject,
@@ -817,6 +819,29 @@ describe("tactical composer instruments", () => {
     expect(queue.className).toBe("hud-cta");
     expect(queue.getAttribute("aria-label")).toMatch(/^Queue message \(Enter/u);
     expect(container.querySelector('[data-hud-cta="stop"]')).toBeNull();
+
+    // A restart-only provider still names the interruption, even when a narrow pane
+    // uses the compact label to leave room for the selected model.
+    act(() => {
+      const run = makeActiveRun("thread-hud", "run-restart");
+      useCockpitStore.setState((state) => ({
+        activeThreadId: "thread-hud",
+        activeThread: {
+          ...state.activeThread,
+          projection: makeProjection(
+            "thread-hud",
+            makeRunningTurn(run, {
+              supportsActiveSteering: false,
+              supportsSteeringByInterruptRestart: true,
+            }),
+          ),
+        },
+      }));
+    });
+    const restart = container.querySelector<HTMLButtonElement>('[data-hud-cta="steer"]')!;
+    expect(restart.getAttribute("aria-label")).toContain("Interrupt & restart");
+    expect(restart.querySelector(".hud-restart-compact")?.textContent).toBe("Restart");
+    expect(container.querySelector('[data-hud-cta="queue"]')).toBe(queue);
   });
 });
 
