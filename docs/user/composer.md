@@ -81,3 +81,5 @@ When an agent or any of its delegated subagents requires input, the **Needs You*
 - **Approvals**: Approve once, approve for the session, or deny (with optional decline feedback when supported by the provider).
 - **Questions**: Select single-choice or multi-select options, type a custom answer, or dismiss non-blocking questions.
 - **Secret requests**: Enter sensitive values in a masked private card without exposing them to chat history or `localStorage` (see [Secrets](./secrets.md)).
+
+In **Triage** (`Ctrl+4`), check the project, thread and request above the controls. If a request is removed or replaced while you are deciding, the next one waits for you to select it. Click its card, navigate with the arrow keys or choose **Select next request**. Press `Ctrl+Shift+S` to return to the conversation or Council review you left.

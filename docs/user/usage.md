@@ -13,6 +13,10 @@ The picker shows the tightest session and weekly allowances for the highlighted 
 
 Pure API-key accounts generally do not report subscription quota windows.
 
+**Connected** describes provider health. A connected provider can have an exhausted allowance. The working rows show each window separately and emphasize the tightest one for the requested model family. The standby rack keeps compact gauges. An unknown balance or a failed refresh is different from a confirmed zero. Check the timestamp before acting on a cached value. Grid marks readings six hours old or older as stale.
+
+In **Roster preview**, follow a capacity warning to **Diagnostics** to check the account, or [compare alternatives for the planned seat](./subagents.md#check-provider-load-and-plan-a-roster). Estimates cannot guarantee capacity. Changing the preview leaves all running agents on their current providers.
+
 ## Local dashboard readings
 
 If a provider has no applicable quota report, Neural Grid and Constellation can use your Caelestia dashboard's existing local cache at `~/.cache/ai-usage-widget/usage-state.json`. The Grid inspector identifies these readings as **Caelestia**. All percentages in the Grid are **remaining**, so 0% used on the dashboard means 100% left.

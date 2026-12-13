@@ -73,11 +73,15 @@ Quota gauges show the amount remaining in the named window. An unknown quota doe
 
 Select a project and **Roster preview** to see how the seats of a saved team would be distributed. Review parallelism, access, workspace isolation, inherited choices and quota warnings. Only providers with planned seats appear on the routes. Check the other providers in the rack below. A preview does not reserve capacity or start work. Save local changes before using the roster in a draft. For a shared ID, a local roster takes precedence over the project definition.
 
-Expand **Diagnostics** to see provider readiness, runtime and release details. Live measurements are labeled separately from configured policies. From here you can refresh providers or open the relevant Settings section.
+Select a warning or choose **Compare alternatives** on a planned seat. The preview shows how changing its provider or model would affect the assignment, effort, options and checks. For repeated seats, the default changes one seat and leaves its siblings alone. Choose the whole group explicitly to move it together. **Apply to draft** changes only the unsaved roster. Review the result and save it separately. A project roster can be copied to a local override. The repository file stays unchanged.
+
+Choose **Diagnostics** beside a warning to find the affected instance, including when two accounts share a driver. **Connection** opens that instance in Settings. **Limits** opens the shared failover settings. Closing Settings returns to the same Grid draft. You can also expand Diagnostics directly to refresh providers and check runtime or release details.
 
 ## Fleet Rail, Live Child Inspector, and Council Compare
 
 The execution stage distinguishes the selected wave from the total fleet for the thread. With no seat selected, its wave report shows activity or results, outstanding decisions and changed paths. Select a seat to inspect it. Close the inspector to return to the same wave. In a split workspace, open Fleet to see the stage and pin it beside the chats when space permits.
+
+The numbered marks use each seat’s recorded index, including zero. An older seat with no number keeps its title. A blocking review, a failed run and an approval request have different symbols and labels. Use **First blocker** or **Next blocker** to reach an exception even when only part of the wave is visible. In Focus, expand the routine steps when you need their details.
 
 Use **Compare** for the displayed wave or **Compare pinned** for your chosen seats. The verdict matrix summarizes reviews. Switch to columns to examine individual reports. A comparison digest goes into the owning conversation’s draft.
 
@@ -90,9 +94,11 @@ Cockpit provides dedicated spatial panels for steering parallel agent waves:
 
 ### Comparing reviews
 
+Select a topic and open the evidence for a seat. Use **Add to Synthesis** to choose findings. During this session, Council remembers your topic, position, open columns and choices for the wave or exact set of compared seats. When you open a report in the Inspector or visit Triage, press `Ctrl+Shift+S` to return. Council flags changed or missing reports and drops choices tied to outdated evidence.
+
 Compare opens blocking reviews first when choosing its initial columns. Open any seat to load its full review. Findings appear in severity order, with blockers first, followed by major and minor issues. Each row includes the file, line and proposed fix when supplied. **Split verdicts** flags an approval alongside a block or a request for changes. The original reports stay available in their columns.
 
-**Copy Digest** and **Insert Digest** cover the selected round, including seats outside the visible columns. The digest names the seat and verdict on each finding, even when two reviewers disagree about the same line. Open a seat before copying or inserting to include its detailed findings. The digest labels summary-only, unavailable and truncated reports. When a large review table would crowd out the evidence, the digest switches to verdict totals and priority excerpts. **Insert Digest** adds Markdown to the composer without sending it.
+**Copy Digest** and **Insert Digest** cover the selected round, including seats outside the visible columns. The digest names the seat and verdict on each finding, even when two reviewers disagree about the same line. Open a seat before copying or inserting to include its detailed findings. The digest labels summary-only, unavailable and truncated reports. When a large review table would crowd out the evidence, the digest switches to verdict totals and priority excerpts. **Insert Digest** opens a preview. Check the destination and source before confirming. You can also preview just the chosen findings or a remediation request from the synthesis buffer. If the contents change during review, check the updated draft first. Confirmation appends Markdown to the existing draft without sending it.
 
 Review tasks request structured results by default. If a custom schema supplies only a verdict, Compare still counts the full Markdown report when available and marks the structured findings unavailable. With `outputSchema: false`, Compare uses the report's Markdown headings or a short excerpt.
 
