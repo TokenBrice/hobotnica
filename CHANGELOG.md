@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
+Hobotnica 0.4.0 brings independent conversations into one desktop workspace. Choose **Two** or **Three** on the command strip to work across projects. Use **Focus** to concentrate on one conversation while keeping its agents within reach.
+
+### Added
+
+- **Multi-project panes** keep separate drafts, attachments, models, permissions, queues and reading positions. Open a thread beside the current one with `Shift+Enter` in the command palette. **Quote into…** previews selected text, code or an answer before adding it to another pane’s draft.
+- **Holographic Constellation** connects projects, threads and agents on an orbital map. Locate a completed wave from Fleet, trace a seat to its owner or provider, and use the inspector to reach grouped seats. Cards and an accessible SVG fallback remain available.
+- **Neural Grid** shows live provider load, roster previews and runtime diagnostics. Eligible local instances can display Caelestia’s cached Antigravity, Grok and GLM allowances, plus DeepSeek’s USD balance and estimated spend today. These readings never determine routing or failover.
+- **Serbian Cyrillic** is available in Settings → General → Interface. Switch languages in place, including in saved conversations, model options and tool activity. Commands, file paths, agent text and provider output keep their original wording.
+
+### Changed
+
+- The bottom command strip and corner fan replace the vertical dock. Press `Ctrl+1` through `Ctrl+5` for Constellation, Workspace, Council, Triage and Neural Grid. Use `Ctrl+B` for Threads, `Ctrl+E` for the palette, `Ctrl+G` for models and `Ctrl+S` for Settings. An open model picker owns `Ctrl+1` through `Ctrl+9`.
+- **Approval shortcuts have changed.** `Alt+A` now opens Triage. In the palette’s `!ap` results, use `Ctrl+Shift+A` or `Ctrl+Shift+D` to approve or deny an eligible highlighted request. The existing numbered Alt+Shift view shortcuts still work.
+- The execution stage shows outcomes, changed paths and comparison actions for the selected wave. Triage identifies the project and thread that own each decision.
+- The composer combines attachments, permissions, model choice and send controls in one adaptive bar. Plan mode is available from the model picker or `/plan`. Click the mission bar or press `Ctrl+T` to see the steps. Threads shows the same progress separately from the agent count.
+- Settings separates interface, defaults, projects, integrations and system controls. Providers & Auth separates connections from limits and routing.
+
+### Fixed
+
+- Switching panes, recovering a connection or finishing a delayed launch preserves the intended destination. Command output and board shortcuts stay with their source conversation.
+- Opening Fleet from Focus keeps one conversation visible. Returning to Constellation restores both rendering layers immediately, including after the desktop discards a hidden canvas.
+- Provider readiness counts in Neural Grid keep the figures and separator distinct in both compact and expanded views.
+
 ## [0.3.9] - 2026-12-13
 
 Hobotnica introduces the Synaptic Ghost 3.0 spatial command OS across the Cockpit: a 5-lens dock with a fused 44px instrument header, the Nightrunner default theme with a HUD intensity dial, segmented LED telemetry gauges, a Cephalopod Orbital Radar, a Council Verdict Matrix, a keyboard Attention Triage deck, and a verb-first `GHOST//CMD` command palette.
@@ -527,7 +552,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.9...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/TokenBrice/hobotnica/compare/v0.3.9...v0.4.0
 [0.3.9]: https://github.com/TokenBrice/hobotnica/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/TokenBrice/hobotnica/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/TokenBrice/hobotnica/compare/v0.3.6...v0.3.7
