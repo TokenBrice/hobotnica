@@ -242,6 +242,67 @@ describe("ConstellationView", () => {
     expect(container.textContent).not.toContain("Beta shipped");
   });
 
+  it("lets the Cards project name take priority over the mission pill by wrapping the pill when a pane is open", () => {
+    const pharos = makeProject({
+      id: "proj-pharos",
+      title: "Pharosville",
+      workspaceRoot: "/repo/pharosville",
+      projectIcon: { kind: "emoji", emoji: "P" },
+    });
+    const primary = makeNavThread("pharos-run", "proj-pharos", {
+      title: "Ship telemetry bridge",
+      status: "running",
+      activityRunStatus: "running",
+      activeRunId: "run-p",
+    });
+    const secondary = makeNavThread("pharos-side", "proj-pharos", {
+      title: "Review worker logs",
+      status: "running",
+      activityRunStatus: "running",
+      activeRunId: "run-p2",
+    });
+    const secondarySeat = makeTelemetryEntry({
+      key: "seat-pharos",
+      subagentId: "seat-pharos",
+      owningThreadId: "pharos-side",
+      title: "Inspector",
+    });
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-pharos": pharos },
+        threadsById: { "pharos-run": primary, "pharos-side": secondary },
+      },
+      subagentTelemetryByKey: { "seat-pharos": secondarySeat },
+      providers: [CLAUDE],
+      activeThreadId: "pharos-run",
+      workspace: soloWorkspace("pharos-run"),
+    });
+    renderCards();
+
+    const cluster = clusterFor("proj-pharos");
+    const core = cluster.querySelector<HTMLElement>('[data-slot="constellation-core"]')!;
+    const head = core.querySelector<HTMLElement>('[data-slot="constellation-core-head"]')!;
+    const identity = head.querySelector<HTMLElement>(".syn-const-core-identity")!;
+    const project = identity.querySelector<HTMLElement>(".syn-const-core-project")!;
+    const missionPill = head.querySelector<HTMLElement>(":scope > .syn-const-pill")!;
+    expect(core.dataset.paneNumber).toBe("1");
+    expect(identity.querySelector('[data-slot="constellation-pane-badge"]')?.textContent).toBe(
+      "01",
+    );
+    expect(identity.querySelector('[data-slot="constellation-pane-ticks"]')).not.toBeNull();
+    expect(project.textContent).toBe("Pharosville");
+    expect(missionPill.textContent).toBe("2 missions");
+    expect(identity.contains(missionPill)).toBe(false);
+
+    const rule = (selector: string) =>
+      CONSTELLATION_CSS.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
+    expect(rule(".syn-const-core-head")).toContain("flex-wrap: wrap");
+    expect(rule(".syn-const-core-identity")).toContain("flex: 1 1 auto");
+    expect(rule(".syn-const-core-identity")).toContain("max-width: 100%");
+    expect(rule(".syn-const-core-project")).toContain("flex: 1 1 auto");
+  });
+
   it("draws one provider-colored tentacle per active seat", () => {
     seed();
     renderCards();

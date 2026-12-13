@@ -622,12 +622,12 @@ const ConstellationClusterView = memo(function ConstellationClusterView({
           onClick={() => onSelect({ kind: "thread", threadId: threadNode.thread.id })}
           aria-label={t("Select {title}", { title: threadNode.thread.title })}
         >
-          <span className="flex min-w-0 items-center gap-2">
-            <PaneChip pane={pane} />
-            <span className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-[var(--ink-secondary)] uppercase">
-              {cluster.title}
+          <span className="syn-const-core-head" data-slot="constellation-core-head">
+            <span className="syn-const-core-identity">
+              <PaneChip pane={pane} />
+              <span className="syn-const-core-project">{cluster.title}</span>
+              {pane !== null ? <PaneTicks pane={pane} /> : null}
             </span>
-            {pane !== null ? <PaneTicks pane={pane} /> : null}
           </span>
           <span className="line-clamp-2 text-sm leading-snug font-medium text-[var(--ink-primary)]">
             {threadNode.thread.title}
@@ -708,13 +708,13 @@ const ConstellationClusterView = memo(function ConstellationClusterView({
             onClick={() => onSelect({ kind: "thread", threadId: featured.thread.id })}
             aria-label={t("Select {title}", { title: featured.thread.title })}
           >
-            <span className="flex min-w-0 items-center gap-2">
-              <PaneChip pane={featuredPane} />
-              <ProjectFavicon project={cluster.project} title={cluster.title} size="md" />
-              <span className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-[var(--ink-secondary)] uppercase">
-                {cluster.title}
+            <span className="syn-const-core-head" data-slot="constellation-core-head">
+              <span className="syn-const-core-identity">
+                <PaneChip pane={featuredPane} />
+                <ProjectFavicon project={cluster.project} title={cluster.title} size="md" />
+                <span className="syn-const-core-project">{cluster.title}</span>
+                {featuredPane !== null ? <PaneTicks pane={featuredPane} /> : null}
               </span>
-              {featuredPane !== null ? <PaneTicks pane={featuredPane} /> : null}
               <span className="syn-const-pill" title={t("Live missions in this project")}>
                 {t(cluster.threads.length === 1 ? "{count} mission" : "{count} missions", {
                   count: cluster.threads.length,

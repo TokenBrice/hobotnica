@@ -1140,7 +1140,13 @@ function layoutProjectLabels(
           Math.max(LABEL_MIN_Y, ORBIT_CY + (project.point.y - ORBIT_CY - offset) * rise),
         ),
       }))
-      .toSorted((left, right) => left.y - right.y || compareIds(left.project.id, right.project.id));
+      // Sort by hexagon height before packing so clamped top/bottom pairs keep their vertical order.
+      .toSorted(
+        (left, right) =>
+          left.project.point.y - right.project.point.y ||
+          Math.sin(toRad(left.project.angle)) - Math.sin(toRad(right.project.angle)) ||
+          compareIds(left.project.id, right.project.id),
+      );
     for (let index = 1; index < desired.length; index += 1) {
       desired[index]!.y = Math.max(desired[index]!.y, desired[index - 1]!.y + pitch);
     }
@@ -1149,8 +1155,14 @@ function layoutProjectLabels(
       desired[index]!.y = Math.max(LABEL_MIN_Y, Math.min(desired[index]!.y, limit));
     }
     const sign = side === "left" ? -1 : 1;
+    // Share one elbow column per side so every diagonal spans the same band and cannot cross stubs.
+    const elbowReach = members.reduce(
+      (max, project) => Math.max(max, Math.abs(project.point.x - ORBIT_CX) + 8),
+      307,
+    );
+    const elbowX = round2(ORBIT_CX + sign * elbowReach);
+    const gutterX = round2(ORBIT_CX + sign * Math.max(elbowReach + 8, 344));
     for (const { project, y } of desired) {
-      const reach = Math.max(Math.abs(project.point.x - ORBIT_CX) + 8, 307);
       placed.set(project.projectId, {
         side,
         y: round2(y),
@@ -1158,8 +1170,8 @@ function layoutProjectLabels(
         maxWidthPx: labelWidth(side, y),
         leader: [
           project.point,
-          { x: round2(ORBIT_CX + sign * reach), y: project.point.y },
-          { x: round2(ORBIT_CX + sign * Math.max(reach + 8, 344)), y: round2(y) },
+          { x: elbowX, y: project.point.y },
+          { x: gutterX, y: round2(y) },
           { x: ORBIT_CX + sign * 430, y: round2(y) },
         ],
       });
