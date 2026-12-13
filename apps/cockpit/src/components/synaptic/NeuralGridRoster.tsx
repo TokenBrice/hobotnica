@@ -1,7 +1,17 @@
 import { hudSelectOwnsEscape } from "../hudSelectModel.ts";
 import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
 import { matchRosters } from "@hobotnica/shared/rosterMatch";
-import { ChevronDown, ChevronUp, Copy, FileCode2, Pencil, Plus, Rocket, Users } from "lucide-react";
+import {
+  ArrowLeftRight,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  FileCode2,
+  Pencil,
+  Plus,
+  Rocket,
+  Users,
+} from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -25,7 +35,10 @@ import {
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import { RosterEditor } from "../RosterEditor.tsx";
 import { Pill } from "./NeuralGridParts.tsx";
+import { RosterAlternatives } from "./RosterAlternatives.tsx";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
+import { planRoster } from "./gridWorkload.ts";
+import { useQuotaProviders } from "./useQuotaProviders.ts";
 
 type OpenSettingsTab = (tab: SettingsModalTab) => void;
 export type StartDraft = (projectId?: string) => void;
@@ -99,6 +112,9 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
     readonly originalId: string | null;
     readonly draft: RosterDraft;
   } | null>(null);
+  const [comparingSlotId, setComparingSlotId] = useState<string | null>(null);
+  const [pendingCompareSlotId, setPendingCompareSlotId] = useState<string | null>(null);
+  const compareReturnFocusRef = useRef<HTMLElement | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -145,8 +161,24 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
     selected.source.kind === "local" &&
     editing.originalId === selected.roster.id;
 
+  const restoreCompareFocus = () => {
+    const previous = compareReturnFocusRef.current;
+    compareReturnFocusRef.current = null;
+    if (previous !== null && previous.isConnected) {
+      previous.focus();
+    }
+  };
+
+  const selectKey = (key: string | null) => {
+    setComparingSlotId(null);
+    setPendingCompareSlotId(null);
+    compareReturnFocusRef.current = null;
+    setSelectedKey(key);
+  };
+
   const startEditing = (originalId: string | null, draft: RosterDraft) => {
     if (dirty) {
+      setPendingCompareSlotId(null);
       setPendingEditTarget({ originalId, draft });
       setDiscardPromptOpen(true);
       return;
@@ -154,6 +186,9 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
     setSaveError(null);
     setDiscardPromptOpen(false);
     setPendingEditTarget(null);
+    setPendingCompareSlotId(null);
+    setComparingSlotId(null);
+    compareReturnFocusRef.current = null;
     setEditorOpen(true);
     setEditing({ originalId, initialDraft: draft, draft });
   };
@@ -161,16 +196,23 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
   const closeEditor = () => {
     setDiscardPromptOpen(false);
     setPendingEditTarget(null);
+    setPendingCompareSlotId(null);
+    setComparingSlotId(null);
+    compareReturnFocusRef.current = null;
     setSaveError(null);
     setEditing(null);
   };
 
   const discardEdits = () => {
     const queued = pendingEditTarget;
+    const queuedCompare = pendingCompareSlotId;
     setDiscardPromptOpen(false);
     setPendingEditTarget(null);
+    setPendingCompareSlotId(null);
+    setComparingSlotId(null);
     setSaveError(null);
     if (queued !== null) {
+      compareReturnFocusRef.current = null;
       setEditorOpen(true);
       setEditing({
         originalId: queued.originalId,
@@ -179,21 +221,78 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
       });
     } else {
       setEditing(null);
+      if (queuedCompare !== null) {
+        setComparingSlotId(queuedCompare);
+      } else {
+        compareReturnFocusRef.current = null;
+      }
     }
   };
 
   const keepEditing = () => {
     setDiscardPromptOpen(false);
     setPendingEditTarget(null);
+    setPendingCompareSlotId(null);
   };
 
   const requestCancel = () => {
     setPendingEditTarget(null);
+    setPendingCompareSlotId(null);
     if (dirty) {
       setDiscardPromptOpen(true);
       return;
     }
     closeEditor();
+  };
+
+  const compareSeat = (slotId: string) => {
+    const active = globalThis.document?.activeElement;
+    if (comparingSlotId === null && active instanceof HTMLElement) {
+      compareReturnFocusRef.current = active;
+    }
+    if (editing !== null && (editsSelected || editing.originalId === null)) {
+      if (!editing.draft.seats.some((seat) => seat.id === slotId)) return;
+      setComparingSlotId(slotId);
+      return;
+    }
+    if (selected === null || !selected.roster.seats.some((seat) => seat.id === slotId)) return;
+    if (dirty) {
+      setPendingEditTarget(null);
+      setPendingCompareSlotId(slotId);
+      setDiscardPromptOpen(true);
+      return;
+    }
+    if (editing !== null) {
+      setEditing(null);
+    }
+    setComparingSlotId(slotId);
+  };
+
+  const closeCompare = () => {
+    setComparingSlotId(null);
+    restoreCompareFocus();
+  };
+
+  const applyAlternativeDraft = (nextDraft: RosterDraft) => {
+    if (editing !== null && (editsSelected || editing.originalId === null)) {
+      setEditing((current) => (current === null ? current : { ...current, draft: nextDraft }));
+      setEditorOpen(true);
+      setComparingSlotId(null);
+      restoreCompareFocus();
+      return;
+    }
+    if (selected === null) return;
+    if (selected.source.kind === "repo" && selected.shadowed) return;
+    const initialDraft = draftFromRoster(selected.roster);
+    const originalId = selected.source.kind === "local" ? selected.roster.id : null;
+    setSaveError(null);
+    setDiscardPromptOpen(false);
+    setPendingEditTarget(null);
+    setPendingCompareSlotId(null);
+    setEditorOpen(true);
+    setEditing({ originalId, initialDraft, draft: nextDraft });
+    setComparingSlotId(null);
+    restoreCompareFocus();
   };
 
   const save = async () => {
@@ -222,7 +321,7 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
     repoRosterCount,
     selected,
     selectedIndex,
-    selectKey: setSelectedKey,
+    selectKey,
     editing,
     editsSelected,
     dirty,
@@ -239,10 +338,15 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
     closeEditor,
     promptDiscard: () => {
       setPendingEditTarget(null);
+      setPendingCompareSlotId(null);
       setDiscardPromptOpen(true);
     },
     updateDraft: (draft: RosterDraft) =>
       setEditing((current) => (current === null ? current : { ...current, draft })),
+    comparingSlotId,
+    compareSeat,
+    closeCompare,
+    applyAlternativeDraft,
     save,
     scopeProjectId,
     // An unscoped Grid still drafts into the composer's current project, so match rosters there.
@@ -355,10 +459,12 @@ function WaveSpecHub({
   workbench,
   entry,
   onStartDraft,
+  defaultCompareSlotId,
 }: {
   readonly workbench: RosterWorkbench;
   readonly entry: RosterEntry;
   readonly onStartDraft: StartDraft | undefined;
+  readonly defaultCompareSlotId: string | null;
 }) {
   const t = useT("grid");
   const { roster, source } = entry;
@@ -454,6 +560,18 @@ function WaveSpecHub({
             {t("Override locally")}
           </button>
         )}
+        {defaultCompareSlotId !== null ? (
+          <button
+            type="button"
+            className="syn-grid-btn"
+            data-roster-compare={defaultCompareSlotId}
+            aria-expanded={workbench.comparingSlotId !== null}
+            onClick={() => workbench.compareSeat(defaultCompareSlotId)}
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("Compare alternatives")}
+          </button>
+        ) : null}
       </div>
       {readiness.blocked !== null && readiness.keyword !== null ? (
         <p className="syn-grid-hub-blocked" data-draft-blocked="">
@@ -491,6 +609,7 @@ export function RosterArchitectPanel({
     selected,
     selectedIndex,
     editing,
+    editsSelected,
     dirty,
     discardPromptOpen,
     validationError,
@@ -498,11 +617,48 @@ export function RosterArchitectPanel({
     saving,
     saveError,
     editorOpen,
+    comparingSlotId,
+    compareSeat,
+    closeCompare,
+    applyAlternativeDraft,
   } = workbench;
-  const providers = useCockpitStore((state) => state.providers);
+  const reportedProviders = useCockpitStore((state) => state.providers);
+  const providers = useQuotaProviders(reportedProviders);
   const keepEditingRef = useRef<HTMLButtonElement>(null);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const prevCompareOpenRef = useRef(false);
   const idBase = useId();
   const tabId = (index: number) => `${idBase}-tab-${index}`;
+
+  const editingPreview = editing !== null && (editsSelected || editing.originalId === null);
+  const compareDraft = editingPreview
+    ? editing.draft
+    : selected !== null
+      ? draftFromRoster(selected.roster)
+      : null;
+  const compareRepoReadOnly =
+    !editingPreview && selected !== null && selected.source.kind === "repo";
+  const compareRepoShadowed = compareRepoReadOnly && selected.shadowed;
+  const compareOpen = comparingSlotId !== null && compareDraft !== null;
+
+  const defaultCompareSlotId = useMemo(() => {
+    if (compareDraft === null || compareDraft.seats.length === 0) return null;
+    const plan = planRoster(rosterFromDraft(compareDraft), providers, t);
+    const warned = plan.warnings.find((warning) => warning.level === "check");
+    return warned?.slotId ?? compareDraft.seats[0]?.id ?? null;
+  }, [compareDraft, providers, t]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- prevents focus falling to body when the trigger that opened Compare unmounted
+  useEffect(() => {
+    if (prevCompareOpenRef.current && !compareOpen) {
+      const doc = globalThis.document;
+      const active = doc?.activeElement ?? null;
+      if (active === null || active === doc?.body) {
+        saveButtonRef.current?.focus();
+      }
+    }
+    prevCompareOpenRef.current = compareOpen;
+  }, [compareOpen]);
 
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     const last = entries.length - 1;
@@ -531,9 +687,9 @@ export function RosterArchitectPanel({
 
   const editingOpen = editing !== null;
   const { keepEditing, promptDiscard, closeEditor } = workbench;
-  // Capture Escape anywhere in Grid while the inline roster editor is open (unless a top-level modal owns Escape).
+  // Capture Escape anywhere in Grid while Compare Alternatives or the inline roster editor is open (unless a top-level modal owns Escape).
   useEffect(() => {
-    if (!editingOpen) return;
+    if (!editingOpen && !compareOpen) return;
     const onWindowKeyDown = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
@@ -560,7 +716,8 @@ export function RosterArchitectPanel({
       }
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (discardPromptOpen) keepEditing();
+      if (compareOpen) closeCompare();
+      else if (discardPromptOpen) keepEditing();
       else if (dirty) promptDiscard();
       else closeEditor();
     };
@@ -568,12 +725,22 @@ export function RosterArchitectPanel({
     return () => {
       globalThis.window?.removeEventListener("keydown", onWindowKeyDown, true);
     };
-  }, [closeEditor, discardPromptOpen, dirty, editingOpen, keepEditing, promptDiscard]);
+  }, [
+    closeCompare,
+    closeEditor,
+    compareOpen,
+    discardPromptOpen,
+    dirty,
+    editingOpen,
+    keepEditing,
+    promptDiscard,
+  ]);
 
   // Layer-local Escape: consumed here so the App arbiter does not also leave the Grid lens.
   const handleEditorKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (
       event.key !== "Escape" ||
+      hudSelectOwnsEscape(event.target) ||
       event.defaultPrevented ||
       event.nativeEvent.isComposing ||
       event.altKey ||
@@ -585,7 +752,8 @@ export function RosterArchitectPanel({
     }
     event.preventDefault();
     event.stopPropagation();
-    if (discardPromptOpen) keepEditing();
+    if (compareOpen) closeCompare();
+    else if (discardPromptOpen) keepEditing();
     else workbench.requestCancel();
   };
 
@@ -689,7 +857,12 @@ export function RosterArchitectPanel({
 
       {selected !== null ? (
         <div id={`${idBase}-panel`} role="tabpanel" aria-labelledby={tabId(selectedIndex)}>
-          <WaveSpecHub workbench={workbench} entry={selected} onStartDraft={onStartDraft} />
+          <WaveSpecHub
+            workbench={workbench}
+            entry={selected}
+            onStartDraft={onStartDraft}
+            defaultCompareSlotId={defaultCompareSlotId}
+          />
         </div>
       ) : editing === null ? (
         <div data-roster-empty="" className="syn-grid-empty">
@@ -712,6 +885,25 @@ export function RosterArchitectPanel({
             {t("Create First Roster")}
           </button>
         </div>
+      ) : null}
+
+      {compareOpen && comparingSlotId !== null && compareDraft !== null ? (
+        <RosterAlternatives
+          key={comparingSlotId}
+          draft={compareDraft}
+          slotId={comparingSlotId}
+          repoReadOnly={compareRepoReadOnly}
+          repoShadowed={compareRepoShadowed}
+          onSwitchToLocal={
+            compareRepoShadowed && selected !== null
+              ? () => workbench.selectKey(`local:${selected.roster.id}`)
+              : undefined
+          }
+          onSelectSlot={compareSeat}
+          onApplyDraft={applyAlternativeDraft}
+          onClose={closeCompare}
+          onOpenTab={onOpenTab}
+        />
       ) : null}
 
       {editing !== null ? (
@@ -741,6 +933,7 @@ export function RosterArchitectPanel({
                 {t("Cancel")}
               </button>
               <button
+                ref={saveButtonRef}
                 type="button"
                 className="syn-grid-btn"
                 data-tone="brand"
