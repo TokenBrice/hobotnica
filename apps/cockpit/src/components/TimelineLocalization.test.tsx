@@ -407,4 +407,163 @@ describe("Timeline domain Serbian Cyrillic localization", () => {
     expect(container.textContent).toContain("photo-a.png");
     expect(container.textContent).toContain("invalid-mermaid-source %%%");
   });
+
+  it("localizes expanded tool groups and running command tags live without replacing timeline items, while preserving raw mode and explicit colliding labels", async () => {
+    const observer = mockResizeObserver();
+    try {
+      const rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem> = [
+        projectRow({
+          ...baseItem("dyn-cap", 0),
+          type: "dynamic_tool",
+          title: "hobotnica.orchestrator_capabilities",
+          toolName: "hobotnica.orchestrator_capabilities",
+          input: undefined,
+        }),
+        projectRow({
+          ...baseItem("dyn-wait", 1),
+          type: "dynamic_tool",
+          title: "hobotnica-direct.hobotnica_thread_wait",
+          toolName: "hobotnica-direct.hobotnica_thread_wait",
+          input: undefined,
+        }),
+        projectRow({
+          ...baseItem("dyn-read", 2),
+          type: "dynamic_tool",
+          title: "hobotnica_thread_read",
+          toolName: "hobotnica_thread_read",
+          input: { path: "/repo/completed" },
+        }),
+        projectRow({
+          ...baseItem("dyn-explicit-collide", 3),
+          type: "dynamic_tool",
+          title: "Checked model capabilities",
+          toolName: "custom_probe",
+          input: undefined,
+        }),
+        projectRow({
+          ...baseItem("dyn-status-collide", 4),
+          type: "dynamic_tool",
+          title: "completed",
+          toolName: "custom_status_probe",
+          input: { path: "/repo/failed" },
+        }),
+        projectRow({
+          ...baseItem("cmd-running", 5),
+          type: "command_execution",
+          status: "running",
+          completedAt: null,
+          title: null,
+          input: "completed --short",
+        }),
+      ];
+
+      const state = useCockpitStore.getState();
+      const projection = makeTimelineProjection(rows);
+      useCockpitStore.setState({
+        activeThreadId: THREAD_ID,
+        uiPrefs: { ...state.uiPrefs, showRawDelegationTools: false },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: THREAD_ID,
+          projection,
+        },
+        shell: {
+          ...state.shell,
+          projectsById: {
+            "proj-alpha": makeProject({
+              id: "proj-alpha",
+              title: "Alpha",
+              workspaceRoot: "/repo",
+            }),
+          },
+          threadsById: {
+            [THREAD_ID]: makeThreadShell(THREAD_ID, {
+              projectId: "proj-alpha",
+              title: "Parser investigation",
+              branch: "feat/i18n",
+            }),
+          },
+        },
+      } as Partial<ReturnType<typeof useCockpitStore.getState>>);
+
+      act(() => {
+        root.render(<Timeline threadId={THREAD_ID} onOpenImage={vi.fn()} />);
+      });
+
+      const groupBtn = findButtonByText(container, "Ran 5 actions")!;
+      expect(groupBtn).toBeTruthy();
+      act(() => groupBtn.click());
+
+      const readDynamicRowLabels = () =>
+        Array.from(container.querySelectorAll<HTMLButtonElement>('button[data-signal="tool"]')).map(
+          (button) => button.textContent ?? "",
+        );
+
+      expect(readDynamicRowLabels()).toEqual([
+        "Checked model capabilities",
+        "Waited for thread",
+        "Read thread · completed",
+        "Checked model capabilities",
+        "completed · failed",
+      ]);
+      expect(container.textContent).toContain("TOOL_RUN · completed");
+      expect(container.textContent).toContain("completed --short");
+
+      // Switch to Serbian live without replacing the mounted projection or timeline items.
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+
+      expect(useCockpitStore.getState().activeThread.projection).toBe(projection);
+      expect(container.textContent).toContain("Извршено 5 радњи");
+      expect(readDynamicRowLabels()).toEqual([
+        "Проверене могућности модела",
+        "Сачекана нит",
+        "Прочитана нит · completed",
+        "Checked model capabilities",
+        "completed · failed",
+      ]);
+      expect(container.textContent).toContain("АЛАТ · completed");
+      expect(container.textContent).toContain("completed --short");
+      expect(container.textContent).not.toContain("TOOL_RUN");
+
+      // Enabling raw mode in Serbian shows raw MCP tool identifiers verbatim.
+      act(() => {
+        useCockpitStore.setState((current) => ({
+          uiPrefs: { ...current.uiPrefs, showRawDelegationTools: true },
+        }));
+      });
+      expect(readDynamicRowLabels()).toEqual([
+        "hobotnica.orchestrator_capabilities",
+        "hobotnica-direct.hobotnica_thread_wait",
+        "hobotnica_thread_read",
+        "Checked model capabilities",
+        "completed",
+      ]);
+
+      // Disabling raw mode and switching back to English restores English generated labels.
+      act(() => {
+        useCockpitStore.setState((current) => ({
+          uiPrefs: { ...current.uiPrefs, showRawDelegationTools: false },
+        }));
+      });
+      await act(async () => {
+        await setLanguage("en");
+      });
+      const restoredGroupBtn = findButtonByText(container, "Ran 5 actions")!;
+      if (restoredGroupBtn.getAttribute("aria-expanded") !== "true") {
+        act(() => restoredGroupBtn.click());
+      }
+      expect(readDynamicRowLabels()).toEqual([
+        "Checked model capabilities",
+        "Waited for thread",
+        "Read thread · completed",
+        "Checked model capabilities",
+        "completed · failed",
+      ]);
+      expect(container.textContent).toContain("TOOL_RUN · completed");
+    } finally {
+      observer.restore();
+    }
+  });
 });

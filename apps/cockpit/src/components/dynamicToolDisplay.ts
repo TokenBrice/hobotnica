@@ -2,9 +2,11 @@ import type { WireOrchestrationV2DynamicToolTurnItem } from "@hobotnica/contract
 import {
   isHobotnicaMcpToolName,
   parseMcpToolInput,
+  resolveHobotnicaMcpToolDefinition,
   resolveHobotnicaMcpToolLabel,
 } from "@hobotnica/shared/hobotnicaMcpToolPresentation";
 
+import { getT, type Translator } from "../i18n/index.ts";
 import { relativizePath } from "./commandRowShared.tsx";
 
 function extractTargetArgDetail(input: unknown, projectRoot?: string | null): string | null {
@@ -50,10 +52,12 @@ export function resolveDynamicToolDisplayLabel(
     readonly showRawToolName?: boolean | undefined;
     readonly includeInputDetail?: boolean | undefined;
     readonly projectRoot?: string | null | undefined;
+    readonly t?: Translator | undefined;
   },
 ): string {
   if (options?.showRawToolName) return item.title || item.toolName || "Tool";
 
+  const t = options?.t ?? getT("timeline");
   const trimmedTitle = item.title?.trim() ?? "";
   const trimmedToolName = item.toolName?.trim() ?? "";
 
@@ -68,23 +72,25 @@ export function resolveDynamicToolDisplayLabel(
     return appendDetail(trimmedTitle);
   }
 
-  const resolvedMcp = resolveHobotnicaMcpToolLabel(
-    trimmedToolName || trimmedTitle,
-    item.input,
-    item.status,
-  );
+  const toolRef = trimmedToolName || trimmedTitle;
+  const resolvedMcp = resolveHobotnicaMcpToolLabel(toolRef, item.input, item.status);
   if (resolvedMcp !== null) {
+    const localizedMcp =
+      resolveHobotnicaMcpToolDefinition(toolRef, item.input) !== null
+        ? t(resolvedMcp)
+        : resolvedMcp;
     const targetDetail = extractTargetArgDetail(item.input, options?.projectRoot);
-    if (targetDetail !== null && !resolvedMcp.toLowerCase().includes(targetDetail.toLowerCase())) {
-      return `${resolvedMcp} · ${targetDetail}`;
+    if (targetDetail !== null && !localizedMcp.toLowerCase().includes(targetDetail.toLowerCase())) {
+      return `${localizedMcp} · ${targetDetail}`;
     }
     if (options?.includeInputDetail) {
       const inputRecord = parseMcpToolInput(item.input);
       const detailRole = typeof inputRecord?.role === "string" ? inputRecord.role.trim() : "";
-      if (detailRole.length > 0) return `${resolvedMcp} · ${detailRole}`;
+      if (detailRole.length > 0) return `${localizedMcp} · ${detailRole}`;
     }
-    return resolvedMcp;
+    return localizedMcp;
   }
 
-  return appendDetail(trimmedTitle || trimmedToolName || "Tool");
+  const fallback = trimmedTitle || trimmedToolName;
+  return appendDetail(fallback.length > 0 ? fallback : t("Tool"));
 }

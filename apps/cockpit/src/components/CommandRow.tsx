@@ -639,6 +639,7 @@ export const CommandRow = memo(function CommandRow({
     const summaryLabel = resolveDynamicToolDisplayLabel(item, {
       showRawToolName,
       projectRoot,
+      t,
     });
     const running = item.status === "running" || item.status === "pending";
     const failed = item.status === "failed";
@@ -833,7 +834,7 @@ export const CommandRow = memo(function CommandRow({
             )}
           </span>
           {running && runningBinary !== null ? (
-            <HudTag tone="cyan">TOOL_RUN · {runningBinary}</HudTag>
+            <HudTag tone="cyan">{t("TOOL_RUN · {tool}", { tool: runningBinary })}</HudTag>
           ) : null}
           <ItemDurationMeta item={item} running={running} />
           {isStopped ? (
