@@ -2,7 +2,19 @@ import type {
   WireProviderInstanceConfig,
   WireProviderStatus,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { Check, Copy, RefreshCw } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  CircleCheck,
+  CircleDashed,
+  CircleOff,
+  CircleX,
+  Copy,
+  Power,
+  RefreshCw,
+  Settings2,
+  TriangleAlert,
+} from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { findProviderForCanonicalKey } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
@@ -21,7 +33,8 @@ import {
   readProviderConfig,
 } from "../ProviderInstanceConfigForm.tsx";
 import { QuotasAndFailover } from "./QuotasAndFailover.tsx";
-import { CANONICAL_SETTINGS_PROVIDERS } from "./shared.tsx";
+import { type ProvidersSectionId, SettingsSectionPanel } from "./settingsNav.tsx";
+import { CANONICAL_SETTINGS_PROVIDERS, type SettingsTone, SettingsStamp } from "./shared.tsx";
 import { copyWithFeedback, useTimedFeedback } from "../useTimedFeedback.ts";
 
 const DEFAULT_GLM_INSTANCE_ID = "glm-acp";
@@ -38,16 +51,12 @@ function isBinaryMissing(provider: WireProviderStatus | null): boolean {
   return diagnostic.length === 0 || MISSING_BINARY_DIAGNOSTIC.test(diagnostic);
 }
 
-function statusColorFor(provider: WireProviderStatus | null): string {
-  if (provider === null || !provider.enabled || provider.status === "disabled") {
-    return "var(--ink-muted)";
-  }
-  if (provider.status === "ready") return "var(--status-success)";
-  if (provider.status === "warning" || isBinaryMissing(provider)) {
-    return "var(--status-needs-you)";
-  }
-  if (provider.status === "error") return "var(--status-failed)";
-  return "var(--ink-muted)";
+function providerTone(provider: WireProviderStatus | null): SettingsTone {
+  if (provider === null || !provider.enabled || provider.status === "disabled") return "muted";
+  if (provider.status === "ready") return "ready";
+  if (provider.status === "warning" || isBinaryMissing(provider)) return "warn";
+  if (provider.status === "error") return "fail";
+  return "muted";
 }
 
 function statusLabelFor(provider: WireProviderStatus | null): string {
@@ -57,6 +66,16 @@ function statusLabelFor(provider: WireProviderStatus | null): string {
   if (provider.status === "ready") return "Ready";
   if (provider.status === "warning") return "Warning";
   return "Error";
+}
+
+const ICON_CLASS = "h-3.5 w-3.5 shrink-0";
+
+function ToneGlyph({ tone, off }: { readonly tone: SettingsTone; readonly off?: boolean }) {
+  if (tone === "ready") return <CircleCheck className={ICON_CLASS} aria-hidden="true" />;
+  if (tone === "warn") return <TriangleAlert className={ICON_CLASS} aria-hidden="true" />;
+  if (tone === "fail") return <CircleX className={ICON_CLASS} aria-hidden="true" />;
+  if (off) return <CircleOff className={ICON_CLASS} aria-hidden="true" />;
+  return <CircleDashed className={ICON_CLASS} aria-hidden="true" />;
 }
 
 function isAntigravityProvider(
@@ -71,15 +90,13 @@ function isAntigravityProvider(
   );
 }
 
-interface ProviderThreePartStatusProps {
+interface ProviderSignalChainProps {
   readonly provider: WireProviderStatus | null;
   readonly configuredCommandPath?: string | null;
 }
 
-function ProviderThreePartStatus({
-  provider,
-  configuredCommandPath,
-}: ProviderThreePartStatusProps) {
+/** Binary, Account, and Models read as one chain: each stage gates the next. */
+function ProviderSignalChain({ provider, configuredCommandPath }: ProviderSignalChainProps) {
   const isDisabled = provider !== null && !provider.enabled;
   const binaryText =
     provider === null
@@ -89,12 +106,8 @@ function ProviderThreePartStatus({
         : provider.installed
           ? "Installed"
           : "Not found";
-  const binaryColor =
-    provider === null || isDisabled
-      ? "var(--ink-muted)"
-      : provider.installed
-        ? "var(--status-success)"
-        : "var(--status-needs-you)";
+  const binaryTone: SettingsTone =
+    provider === null || isDisabled ? "muted" : provider.installed ? "ready" : "warn";
   const binaryDetail =
     (provider?.installedVersion ?? provider?.version)
       ? `v${provider.installedVersion ?? provider.version}`
@@ -109,12 +122,12 @@ function ProviderThreePartStatus({
         : accountStatus === "unauthenticated"
           ? "Unauthenticated"
           : "Unknown";
-  const accountColor =
+  const accountTone: SettingsTone =
     accountStatus === "authenticated"
-      ? "var(--status-success)"
+      ? "ready"
       : accountStatus === "unauthenticated"
-        ? "var(--status-needs-you)"
-        : "var(--ink-secondary)";
+        ? "warn"
+        : "muted";
   const accountDetail = provider?.auth.email ?? provider?.auth.label ?? null;
 
   const modelCount = provider?.models.length ?? 0;
@@ -123,52 +136,40 @@ function ProviderThreePartStatus({
     provider.enabled &&
     provider.auth.status === "authenticated" &&
     modelCount === 0;
+  const modelTone: SettingsTone = zeroModelsWarning ? "warn" : modelCount > 0 ? "ready" : "muted";
 
   return (
-    <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] p-2.5 text-2xs max-sm:grid-cols-1">
-      <div className="min-w-0">
-        <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
-          Binary
-        </div>
-        <div className="mt-0.5 flex items-center gap-1.5">
-          <span className="font-medium" style={{ color: binaryColor }}>
-            {binaryText}
-          </span>
-          {binaryDetail ? (
-            <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
-              {binaryDetail}
-            </span>
-          ) : null}
+    <div className="stg-chain" data-provider-chain="true">
+      <div className="stg-chain-cell" data-tone={binaryTone}>
+        <ToneGlyph tone={binaryTone} off={isDisabled} />
+        <div className="min-w-0">
+          <div className="stg-chain-label">Binary</div>
+          <div className="stg-chain-value">
+            <span data-tone-text="true">{binaryText}</span>
+          </div>
+          {binaryDetail ? <span className="stg-chain-detail">{binaryDetail}</span> : null}
         </div>
       </div>
-
-      <div className="min-w-0">
-        <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
-          Account
-        </div>
-        <div className="mt-0.5 flex min-w-0 flex-col">
-          <span className="font-medium" style={{ color: accountColor }}>
-            {accountLabel}
-          </span>
-          {accountDetail ? (
-            <span className="truncate text-2xs text-[var(--ink-secondary)]">{accountDetail}</span>
-          ) : null}
+      <div className="stg-chain-cell" data-tone={accountTone}>
+        <ToneGlyph tone={accountTone} />
+        <div className="min-w-0">
+          <div className="stg-chain-label">Account</div>
+          <div className="stg-chain-value">
+            <span data-tone-text="true">{accountLabel}</span>
+          </div>
+          {accountDetail ? <span className="stg-chain-detail">{accountDetail}</span> : null}
         </div>
       </div>
-
-      <div className="min-w-0">
-        <div className="text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
-          Models
-        </div>
-        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-          <span className="tabular-nums font-mono font-medium text-[var(--ink-primary)]">
-            {modelCount} {modelCount === 1 ? "model" : "models"}
-          </span>
-          {zeroModelsWarning ? (
-            <span className="rounded-full bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 text-2xs text-[var(--status-needs-you)]">
-              Catalog empty
+      <div className="stg-chain-cell" data-tone={modelTone}>
+        <ToneGlyph tone={modelTone} />
+        <div className="min-w-0">
+          <div className="stg-chain-label">Models</div>
+          <div className="stg-chain-value">
+            <span className="tabular-nums font-mono">
+              {modelCount} {modelCount === 1 ? "model" : "models"}
             </span>
-          ) : null}
+            {zeroModelsWarning ? <SettingsStamp tone="warn">Catalog empty</SettingsStamp> : null}
+          </div>
         </div>
       </div>
     </div>
@@ -218,10 +219,15 @@ function isGlmProviderCard(
 
 export interface ProvidersTabProps {
   readonly refreshingAll: boolean;
+  readonly activeSection: ProvidersSectionId;
   readonly onActionError: (message: string | null) => void;
 }
 
-export function ProvidersTab({ refreshingAll, onActionError }: ProvidersTabProps) {
+function providerCardDomId(cardKey: string): string {
+  return `settings-provider-${cardKey.replace(/[^A-Za-z0-9_-]/gu, "-")}`;
+}
+
+export function ProvidersTab({ refreshingAll, activeSection, onActionError }: ProvidersTabProps) {
   const providers = useCockpitStore((state) => state.providers);
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
   const settings = useCockpitStore((state) => state.settings);
@@ -236,6 +242,7 @@ export function ProvidersTab({ refreshingAll, onActionError }: ProvidersTabProps
     null,
   );
   const [refreshingInstanceId, setRefreshingInstanceId] = useState<string | null>(null);
+  const [configOpenByCard, setConfigOpenByCard] = useState<Readonly<Record<string, boolean>>>({});
   const { feedback: copiedKey, showFeedback } = useTimedFeedback<string>(1_600);
 
   const canonicalRows = useMemo(
@@ -527,52 +534,74 @@ export function ProvidersTab({ refreshingAll, onActionError }: ProvidersTabProps
       loginCommand.length > 0 &&
       (provider === null || provider.auth.status !== "authenticated");
 
+    const tone = providerTone(provider);
+    const hasConfig = isGrok || isGlm || isDeepSeek;
+    const configConflict = glmConflictDriver !== null || deepseekConflictDriver !== null;
+    const configNeedsAttention =
+      configConflict || (provider !== null && provider.enabled && provider.status !== "ready");
+    const configOpen = configOpenByCard[cardKey] ?? configNeedsAttention;
+    const configPanelId = `${providerCardDomId(cardKey)}-config`;
+    const configHint = isGrok
+      ? savedGrokPath.length > 0
+        ? savedGrokPath
+        : "Binary path"
+      : isGlm
+        ? "API key, executable, limits"
+        : "API key, binary, sessions";
+    const hasDiagnostic = binaryMissing || (diagnosticText && provider?.status !== "ready");
+    const diagnosticFails = provider?.status === "error" && !binaryMissing;
+
     return (
       <li
         key={cardKey}
+        id={providerCardDomId(cardKey)}
+        tabIndex={-1}
         data-provider-card={cardKey}
-        className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 text-xs shadow-[var(--edge-light)]"
+        data-tone={tone}
+        className="stg-provider"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <ProviderIcon
-              provider={isGlm ? "glm" : (provider?.driver ?? canonicalKey ?? cardKey)}
-              providerName={displayName}
-              size={16}
-              colored
-            />
-            <span className="truncate font-semibold text-[var(--ink-primary)]">{displayName}</span>
-            {provider?.version ? (
-              <span className="tabular-nums rounded-full bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-muted)]">
-                v{provider.version}
-              </span>
-            ) : null}
-          </div>
+        <div className="stg-provider-head">
+          <ProviderIcon
+            provider={isGlm ? "glm" : (provider?.driver ?? canonicalKey ?? cardKey)}
+            providerName={displayName}
+            size={18}
+            colored
+          />
+          <span className="stg-provider-name">{displayName}</span>
+          {provider?.version ? (
+            <SettingsStamp tone="muted" mono>
+              v{provider.version}
+            </SettingsStamp>
+          ) : null}
+          <span className="stg-stamp" data-tone={tone} data-provider-status="true">
+            <ToneGlyph tone={tone} off={provider !== null && !provider.enabled} />
+            {statusLabelFor(provider)}
+          </span>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <span
-              className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-2xs font-medium"
-              style={{ color: statusColorFor(provider) }}
-            >
-              {statusLabelFor(provider)}
-            </span>
+          <div className="stg-provider-actions">
             {provider !== null ? (
               <button
                 type="button"
                 disabled={isRefreshing}
                 onClick={() => void handleRefreshOne(provider.instanceId)}
                 aria-label={`Refresh ${provider.displayName || provider.instanceId}`}
-                className="inline-flex cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                title="Refresh status and models"
+                className="stg-btn"
+                data-variant="ghost"
+                data-size="icon"
               >
-                <RefreshCw className="h-3.5 w-3.5" />
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             ) : null}
             <button
               type="button"
               disabled={isBusy || toggleBlocked}
               onClick={() => void handleToggleProvider(cardKey, provider, canonicalKey)}
-              className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="stg-btn"
+              data-variant={provider === null || !provider.enabled ? "primary" : undefined}
+              data-size="sm"
             >
+              <Power className="h-3.5 w-3.5" aria-hidden="true" />
               {isBusy
                 ? "..."
                 : provider === null
@@ -584,180 +613,269 @@ export function ProvidersTab({ refreshingAll, onActionError }: ProvidersTabProps
           </div>
         </div>
 
-        <ProviderThreePartStatus
-          provider={provider}
-          configuredCommandPath={configuredCommandPath}
-        />
+        <div className="stg-provider-body">
+          <ProviderSignalChain provider={provider} configuredCommandPath={configuredCommandPath} />
 
-        {showCliLoginChip ? (
-          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] pt-2 text-2xs text-[var(--ink-secondary)]">
-            <span>Sign in via terminal CLI:</span>
-            <button
-              type="button"
-              onClick={() => handleCopyLogin(cardKey, loginCommand)}
-              aria-label={`Copy ${displayName} login command`}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1 font-mono text-2xs text-[var(--ink-primary)] transition-colors hover:border-[var(--hairline-strong)] hover:bg-[var(--surface-hover)]"
-            >
-              <span>{loginCommand}</span>
-              {copiedKey === cardKey ? (
-                <Check className="h-3 w-3 text-[var(--status-success)]" />
-              ) : (
-                <Copy className="h-3 w-3 text-[var(--ink-muted)]" />
-              )}
-            </button>
-          </div>
-        ) : null}
-
-        {isAntigravity && provider !== null ? (
-          <AntigravityAuthControls
-            instanceId={provider.instanceId}
-            provider={provider}
-            authState={providerAuthByInstanceId[provider.instanceId] ?? null}
-          />
-        ) : null}
-
-        {isGlm ? (
-          <GlmConfigControls
-            key={glmId}
-            glmId={glmId}
-            provider={provider}
-            existingInstance={existingInstance}
-            settingsLoaded={settings !== null}
-            conflictDriver={glmConflictDriver}
-            pending={busyProviderId !== null}
-            onPendingChange={(next) => setBusyProviderId(next ? cardKey : null)}
-          />
-        ) : null}
-
-        {isDeepSeek ? (
-          <DeepSeekConfigControls
-            key={deepseekId}
-            deepseekId={deepseekId}
-            provider={provider}
-            existingInstance={existingInstance}
-            settingsLoaded={settings !== null}
-            conflictDriver={deepseekConflictDriver}
-            pending={busyProviderId !== null}
-            onPendingChange={(next) => setBusyProviderId(next ? cardKey : null)}
-          />
-        ) : null}
-
-        {isGrok ? (
-          <form
-            onSubmit={(event) => void handleSaveGrokPath(event, provider, cardKey)}
-            className="mt-2.5 flex items-end gap-2 border-t border-[var(--hairline-subtle)] pt-2.5"
-          >
-            <label className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className="text-2xs font-medium text-[var(--ink-muted)]">Binary path</span>
-              <input
-                type="text"
-                value={grokPath}
-                readOnly={isBusy}
-                onChange={(event) =>
-                  setGrokPathDraft({ instanceId: grokId, value: event.target.value })
-                }
-                placeholder={DEFAULT_PROVIDER_BINARY.grok}
-                className="min-w-0 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={busyProviderId !== null || grokPath.trim() === savedGrokPath}
-              className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Save
-            </button>
-          </form>
-        ) : null}
-
-        {binaryMissing || (diagnosticText && provider?.status !== "ready") ? (
-          <p
-            className={`mt-2 break-words rounded-[var(--radius-control)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-2xs ${
-              provider?.status === "error" && !binaryMissing
-                ? "text-[var(--status-failed)]"
-                : "text-[var(--ink-secondary)]"
-            }`}
-          >
-            {diagnosticText}
-            {diagnosticText && binaryMissing ? " " : null}
-            {binaryMissing ? (
-              <span className={`block text-[var(--ink-muted)] ${diagnosticText ? "mt-1" : ""}`}>
-                {binaryIsPath ? "Check that " : "Install "}
-                {expectedBinary ? (
-                  <code className="font-mono text-[var(--ink-secondary)]">{expectedBinary}</code>
+          {showCliLoginChip ? (
+            <div className="stg-signin">
+              <span>Sign in from a terminal:</span>
+              <button
+                type="button"
+                onClick={() => handleCopyLogin(cardKey, loginCommand)}
+                aria-label={`Copy ${displayName} login command`}
+                title="Copy command"
+                className="stg-cmd"
+              >
+                <span className="stg-cmd-prompt" aria-hidden="true">
+                  $
+                </span>
+                <span className="truncate">{loginCommand}</span>
+                {copiedKey === cardKey ? (
+                  <Check
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]"
+                    aria-hidden="true"
+                  />
                 ) : (
-                  "the provider CLI"
+                  <Copy
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+                    aria-hidden="true"
+                  />
                 )}
-                {binaryIsPath ? " exists and is executable" : null}
-                {isGrok || isDeepSeek
-                  ? `${binaryIsPath ? "," : ""} or set the binary path above or add it to PATH`
-                  : binaryIsPath
-                    ? null
-                    : isGlm
-                      ? " or set the executable path above"
-                      : " or add it to PATH"}
-                {isGlm ? ", then Save & Test." : ", then refresh."}
-              </span>
-            ) : null}
-          </p>
-        ) : null}
+              </button>
+            </div>
+          ) : null}
 
-        {modelRefreshError !== null ? (
-          <p
-            role="status"
-            data-model-refresh-error="true"
-            className="mt-2 break-words rounded-[var(--radius-control)] bg-[var(--status-needs-you-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-needs-you)]"
-          >
-            Model refresh failed: {modelRefreshError}
-          </p>
-        ) : null}
+          {isAntigravity && provider !== null ? (
+            <AntigravityAuthControls
+              instanceId={provider.instanceId}
+              provider={provider}
+              authState={providerAuthByInstanceId[provider.instanceId] ?? null}
+            />
+          ) : null}
+
+          {hasConfig ? (
+            <div>
+              <button
+                type="button"
+                aria-expanded={configOpen}
+                aria-controls={configPanelId}
+                onClick={() =>
+                  setConfigOpenByCard((current) => ({ ...current, [cardKey]: !configOpen }))
+                }
+                className="stg-disclosure"
+              >
+                <ChevronRight className="stg-disclosure-chev h-4 w-4" aria-hidden="true" />
+                <Settings2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Configuration</span>
+                <span className="stg-disclosure-hint">{configHint}</span>
+              </button>
+              <div id={configPanelId} hidden={!configOpen} className="stg-disclosure-panel">
+                {isGlm ? (
+                  <GlmConfigControls
+                    key={glmId}
+                    glmId={glmId}
+                    provider={provider}
+                    existingInstance={existingInstance}
+                    settingsLoaded={settings !== null}
+                    conflictDriver={glmConflictDriver}
+                    pending={busyProviderId !== null}
+                    onPendingChange={(next) => setBusyProviderId(next ? cardKey : null)}
+                  />
+                ) : null}
+
+                {isDeepSeek ? (
+                  <DeepSeekConfigControls
+                    key={deepseekId}
+                    deepseekId={deepseekId}
+                    provider={provider}
+                    existingInstance={existingInstance}
+                    settingsLoaded={settings !== null}
+                    conflictDriver={deepseekConflictDriver}
+                    pending={busyProviderId !== null}
+                    onPendingChange={(next) => setBusyProviderId(next ? cardKey : null)}
+                  />
+                ) : null}
+
+                {isGrok ? (
+                  <form
+                    onSubmit={(event) => void handleSaveGrokPath(event, provider, cardKey)}
+                    className="flex flex-wrap items-end gap-2 pt-3"
+                  >
+                    <label className="stg-field min-w-0 flex-1">
+                      <span className="stg-field-label">Binary path</span>
+                      <input
+                        type="text"
+                        value={grokPath}
+                        readOnly={isBusy}
+                        onChange={(event) =>
+                          setGrokPathDraft({ instanceId: grokId, value: event.target.value })
+                        }
+                        placeholder={DEFAULT_PROVIDER_BINARY.grok}
+                        className="stg-input"
+                        data-mono="true"
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={busyProviderId !== null || grokPath.trim() === savedGrokPath}
+                      className="stg-btn"
+                    >
+                      Save
+                    </button>
+                  </form>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {hasDiagnostic ? (
+            <p
+              className="stg-note"
+              data-provider-diagnostic="true"
+              data-tone={diagnosticFails ? "fail" : "info"}
+              data-strong={diagnosticFails ? "true" : undefined}
+            >
+              {diagnosticText}
+              {diagnosticText && binaryMissing ? " " : null}
+              {binaryMissing ? (
+                <span className="block" data-provider-install-hint="true">
+                  {binaryIsPath ? "Check that " : "Install "}
+                  {expectedBinary ? <code>{expectedBinary}</code> : "the provider CLI"}
+                  {binaryIsPath ? " exists and is executable" : null}
+                  {isGrok || isDeepSeek
+                    ? `${binaryIsPath ? "," : ""} or set the binary path above or add it to PATH`
+                    : binaryIsPath
+                      ? null
+                      : isGlm
+                        ? " or set the executable path above"
+                        : " or add it to PATH"}
+                  {isGlm ? ", then Save & Test." : ", then refresh."}
+                </span>
+              ) : null}
+            </p>
+          ) : null}
+
+          {modelRefreshError !== null ? (
+            <p role="status" data-model-refresh-error="true" className="stg-note" data-tone="warn">
+              Model refresh failed: {modelRefreshError}
+            </p>
+          ) : null}
+        </div>
       </li>
     );
   };
 
-  return (
-    <div className="space-y-5 text-xs">
-      {settings ? (
-        <QuotasAndFailover
-          settings={settings}
-          providers={providers}
-          onActionError={onActionError}
-        />
-      ) : null}
-      <section className="space-y-2.5">
-        <h3 className="text-2xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
-          Providers
-        </h3>
-        <ul className="space-y-2.5">
-          {canonicalRows.map(({ spec, provider }) =>
-            renderProviderCard({
-              cardKey: spec.key,
-              canonicalKey: spec.key,
-              defaultLabel: spec.defaultLabel,
-              loginCommand: spec.loginCommand,
-              provider,
-            }),
-          )}
-        </ul>
-      </section>
+  const allRows = [
+    ...canonicalRows.map(({ spec, provider }) => ({
+      cardKey: spec.key as string,
+      label: provider?.displayName || spec.defaultLabel,
+      iconKey: spec.key === "glm" ? "glm" : (provider?.driver ?? spec.key),
+      provider,
+    })),
+    ...customProviders.map((provider) => ({
+      cardKey: provider.instanceId,
+      label: provider.displayName || provider.instanceId,
+      iconKey: provider.driver,
+      provider,
+    })),
+  ];
+  const readyCount = allRows.filter((row) => providerTone(row.provider) === "ready").length;
 
-      {customProviders.length > 0 ? (
-        <section className="space-y-2.5">
-          <h3 className="text-2xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
-            Additional Providers
+  const jumpToCard = (cardKey: string) => {
+    const card = globalThis.document?.getElementById(providerCardDomId(cardKey));
+    card?.scrollIntoView?.({ block: "start" });
+    card?.focus({ preventScroll: true });
+  };
+
+  return (
+    <>
+      <SettingsSectionPanel id="connections" active={activeSection === "connections"}>
+        <div className="stg-fleet">
+          <div className="stg-fleet-readout">
+            <span className="stg-kicker">Fleet</span>
+            <span className="stg-fleet-count">
+              {readyCount}
+              <span>/{allRows.length}</span>
+            </span>
+            <span className="text-[var(--ink-secondary)]">ready</span>
+          </div>
+          <ul className="stg-fleet-list" aria-label="Jump to provider">
+            {allRows.map((row) => {
+              const tone = providerTone(row.provider);
+              return (
+                <li key={row.cardKey}>
+                  <button
+                    type="button"
+                    data-tone={tone}
+                    onClick={() => jumpToCard(row.cardKey)}
+                    title={`${row.label}: ${statusLabelFor(row.provider)}`}
+                    className="stg-fleet-chip"
+                  >
+                    <ProviderIcon
+                      provider={row.iconKey}
+                      providerName={row.label}
+                      size={14}
+                      colored
+                    />
+                    <span>{row.label}</span>
+                    <span className="stg-dot" aria-hidden="true" />
+                    <span className="sr-only">{statusLabelFor(row.provider)}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+
+        <section aria-labelledby="settings-providers-built-in" className="stg-stack">
+          <h3 id="settings-providers-built-in" className="stg-section-label">
+            Built-in providers
           </h3>
-          <ul className="space-y-2.5">
-            {customProviders.map((provider) =>
+          <ul className="stg-provider-list">
+            {canonicalRows.map(({ spec, provider }) =>
               renderProviderCard({
-                cardKey: provider.instanceId,
-                defaultLabel: provider.displayName || provider.instanceId,
-                loginCommand: "",
+                cardKey: spec.key,
+                canonicalKey: spec.key,
+                defaultLabel: spec.defaultLabel,
+                loginCommand: spec.loginCommand,
                 provider,
               }),
             )}
           </ul>
         </section>
-      ) : null}
-    </div>
+
+        {customProviders.length > 0 ? (
+          <section aria-labelledby="settings-providers-additional" className="stg-stack">
+            <h3 id="settings-providers-additional" className="stg-section-label">
+              Additional providers
+            </h3>
+            <ul className="stg-provider-list">
+              {customProviders.map((provider) =>
+                renderProviderCard({
+                  cardKey: provider.instanceId,
+                  defaultLabel: provider.displayName || provider.instanceId,
+                  loginCommand: "",
+                  provider,
+                }),
+              )}
+            </ul>
+          </section>
+        ) : null}
+      </SettingsSectionPanel>
+
+      <SettingsSectionPanel id="limits" active={activeSection === "limits"}>
+        {settings ? (
+          <QuotasAndFailover
+            settings={settings}
+            providers={providers}
+            onActionError={onActionError}
+          />
+        ) : (
+          <p className="stg-note" data-tone="muted">
+            Quota settings load with the server settings.
+          </p>
+        )}
+      </SettingsSectionPanel>
+    </>
   );
 }

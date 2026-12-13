@@ -1,8 +1,10 @@
+import { ScrollText } from "lucide-react";
+import type { CSSProperties } from "react";
+import { SettingsGroup, settingsGroupTitleId } from "./shared.tsx";
+
 // Mirrors MAX_DELEGATION_GUIDANCE_LENGTH in @hobotnica/contracts (cockpit imports contracts as types only).
 const MAX_DELEGATION_GUIDANCE_LENGTH = 1000;
-
-const SAVE_CLASS =
-  "inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-40";
+const GROUP_ID = "settings-group-delegation-guidance";
 
 interface DelegationGuidanceProps {
   readonly value: string;
@@ -21,42 +23,61 @@ export function DelegationGuidance({
   onChange,
   onSave,
 }: DelegationGuidanceProps) {
+  const usage = value.length / MAX_DELEGATION_GUIDANCE_LENGTH;
   return (
-    <section className="space-y-1.5">
-      <label
-        htmlFor="settings-delegation-guidance"
-        className="font-medium text-[var(--ink-primary)]"
-      >
-        Delegation guidance
-      </label>
-      <p id="settings-delegation-guidance-hint" className="text-2xs text-[var(--ink-muted)]">
-        The orchestrating agent reads this as operatorGuidance each time it calls
-        orchestrator_capabilities, so an edit reaches a thread on its next call. At most 1,000
-        characters. A repository can add its own delegationGuidance in hobotnica.json, returned
-        beside it as projectGuidance; this text wins a conflict.
-      </p>
-      <textarea
-        id="settings-delegation-guidance"
-        aria-describedby="settings-delegation-guidance-hint"
-        rows={6}
-        maxLength={MAX_DELEGATION_GUIDANCE_LENGTH}
-        className="block w-full min-w-0 resize-none overflow-x-hidden overflow-y-auto break-words rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-xs leading-relaxed text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
-        value={value}
-        onChange={(event) => onChange(event.currentTarget.value)}
-      />
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="tabular-nums text-2xs text-[var(--ink-muted)]">
-          {value.length}/{MAX_DELEGATION_GUIDANCE_LENGTH}
-        </span>
-        <button
-          type="button"
-          disabled={!settingsLoaded || !dirty || saving}
-          onClick={onSave}
-          className={SAVE_CLASS}
+    <SettingsGroup
+      id={GROUP_ID}
+      icon={<ScrollText className="h-4 w-4" />}
+      title="Delegation guidance"
+      description="Operator rules the orchestrating agent reads before it delegates."
+      meta={
+        dirty ? (
+          <span className="stg-stamp" data-tone="warn">
+            Unsaved
+          </span>
+        ) : null
+      }
+      padded
+    >
+      <div className="flex flex-col gap-2">
+        <p id="settings-delegation-guidance-hint" className="stg-row-desc">
+          The orchestrating agent reads this as operatorGuidance each time it calls
+          orchestrator_capabilities, so an edit reaches a thread on its next call. At most 1,000
+          characters. A repository can add its own delegationGuidance in hobotnica.json, returned
+          beside it as projectGuidance; this text wins a conflict.
+        </p>
+        <textarea
+          id="settings-delegation-guidance"
+          aria-labelledby={settingsGroupTitleId(GROUP_ID)}
+          aria-describedby="settings-delegation-guidance-hint"
+          rows={6}
+          maxLength={MAX_DELEGATION_GUIDANCE_LENGTH}
+          className="stg-input block w-full resize-none overflow-x-hidden overflow-y-auto break-words"
+          value={value}
+          onChange={(event) => onChange(event.currentTarget.value)}
+        />
+        <div
+          className="stg-count-meter"
+          data-tone={usage > 0.9 ? "warn" : undefined}
+          aria-hidden="true"
         >
-          Save guidance
-        </button>
+          <span style={{ width: `${Math.min(usage, 1) * 100}%` } as CSSProperties} />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="stg-mono text-[var(--ink-muted)]">
+            {value.length}/{MAX_DELEGATION_GUIDANCE_LENGTH}
+          </span>
+          <button
+            type="button"
+            disabled={!settingsLoaded || !dirty || saving}
+            onClick={onSave}
+            className="stg-btn"
+            data-variant={dirty ? "primary" : undefined}
+          >
+            Save guidance
+          </button>
+        </div>
       </div>
-    </section>
+    </SettingsGroup>
   );
 }

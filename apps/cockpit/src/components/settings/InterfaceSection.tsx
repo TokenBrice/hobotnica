@@ -1,0 +1,165 @@
+import { BookOpenText, Crosshair, EyeOff, Palette, Zap } from "lucide-react";
+import type { CSSProperties } from "react";
+import { useCockpitStore } from "../../state/cockpitStore.ts";
+import type { CockpitStreamWidth, HudIntensity } from "../../state/localPersistence.ts";
+import {
+  type SegmentedOption,
+  SegmentedControl,
+  SettingsGroup,
+  SettingsRow,
+  SettingsSwitchRow,
+  useSettingsPatch,
+} from "./shared.tsx";
+
+type ThemePreference = "nightrunner" | "obsidian" | "caelestia";
+
+function ThemeSwatch({ theme }: { readonly theme: ThemePreference }) {
+  return (
+    <span className="stg-swatch" data-swatch={theme} aria-hidden="true">
+      <span />
+      <span />
+      <span />
+    </span>
+  );
+}
+
+const THEME_OPTIONS: ReadonlyArray<SegmentedOption<ThemePreference>> = [
+  {
+    id: "nightrunner",
+    label: "Nightrunner (default)",
+    preview: <ThemeSwatch theme="nightrunner" />,
+  },
+  { id: "obsidian", label: "Obsidian", preview: <ThemeSwatch theme="obsidian" /> },
+  { id: "caelestia", label: "Caelestia M3 (live)", preview: <ThemeSwatch theme="caelestia" /> },
+];
+
+const HUD_INTENSITY_OPTIONS: ReadonlyArray<SegmentedOption<HudIntensity>> = [
+  { id: "stealth", label: "Stealth", icon: <EyeOff className="h-3.5 w-3.5" aria-hidden="true" /> },
+  {
+    id: "tactical",
+    label: "Tactical",
+    icon: <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />,
+  },
+  { id: "overdrive", label: "Overdrive", icon: <Zap className="h-3.5 w-3.5" aria-hidden="true" /> },
+];
+
+function MeasureGlyph({ fill }: { readonly fill: string }) {
+  return (
+    <span
+      className="stg-measure"
+      style={{ "--stg-measure": fill } as CSSProperties}
+      aria-hidden="true"
+    />
+  );
+}
+
+const STREAM_WIDTH_OPTIONS: ReadonlyArray<SegmentedOption<CockpitStreamWidth>> = [
+  {
+    id: "comfortable",
+    label: "Comfortable",
+    hint: "744px",
+    icon: <MeasureGlyph fill="40%" />,
+  },
+  { id: "wide", label: "Wide", hint: "1152px", icon: <MeasureGlyph fill="66%" /> },
+  { id: "full", label: "Full", hint: "100%", icon: <MeasureGlyph fill="calc(100% - 6px)" /> },
+];
+
+/** General > Interface: theme, HUD chrome, and reading layout. */
+export function InterfaceSection({
+  onActionError,
+}: {
+  readonly onActionError: (message: string | null) => void;
+}) {
+  const settings = useCockpitStore((state) => state.settings);
+  const serverTheme = useCockpitStore((state) => state.serverTheme);
+  const uiPrefs = useCockpitStore((state) => state.uiPrefs);
+  const setStreamWidth = useCockpitStore((state) => state.setStreamWidth);
+  const hudIntensity = useCockpitStore((state) => state.hudIntensity);
+  const setHudIntensity = useCockpitStore((state) => state.setHudIntensity);
+  const setShowRawDelegationTools = useCockpitStore((state) => state.setShowRawDelegationTools);
+  const { savingField, runPatch } = useSettingsPatch(onActionError);
+
+  const currentThemePreference = settings?.themePreference ?? "nightrunner";
+  const currentStreamWidth: CockpitStreamWidth = uiPrefs.streamWidth ?? "comfortable";
+
+  const themeStatus =
+    serverTheme?.active === "caelestia" ? (
+      <p role="status" data-theme-status="caelestia" className="stg-note" data-tone="ready">
+        {serverTheme.schemeName
+          ? `Active scheme: ${serverTheme.schemeName}`
+          : "Active scheme: Caelestia M3"}
+      </p>
+    ) : serverTheme?.fallbackReason ? (
+      <p role="status" data-theme-status="fallback" className="stg-note" data-tone="warn">
+        Fallback to {serverTheme.active === "obsidian" ? "Obsidian" : "Nightrunner"}:{" "}
+        {serverTheme.fallbackReason}
+      </p>
+    ) : null;
+
+  return (
+    <>
+      <SettingsGroup
+        id="settings-group-display"
+        icon={<Palette className="h-4 w-4" />}
+        title="Display"
+        description="Palette and chrome for the whole cockpit."
+      >
+        <SettingsRow
+          stacked
+          label="Theme"
+          description="Nightrunner navy HUD, the neutral Obsidian charcoal, or live dark Material 3 tokens from Caelestia."
+          control={
+            <SegmentedControl
+              label="Theme"
+              variant="tiles"
+              value={currentThemePreference}
+              options={THEME_OPTIONS}
+              disabled={savingField === "themePreference"}
+              onSelect={(next) => void runPatch("themePreference", { themePreference: next })}
+            />
+          }
+          footer={themeStatus}
+        />
+        <SettingsRow
+          label="HUD intensity"
+          description="How loud the HUD chrome is: quiet edges, balanced, or sharp luminous trims."
+          control={
+            <SegmentedControl
+              label="HUD intensity"
+              value={hudIntensity}
+              options={HUD_INTENSITY_OPTIONS}
+              onSelect={setHudIntensity}
+            />
+          }
+        />
+      </SettingsGroup>
+
+      <SettingsGroup
+        id="settings-group-reading"
+        icon={<BookOpenText className="h-4 w-4" />}
+        title="Reading"
+        description="How the thread stream lays out."
+      >
+        <SettingsRow
+          label="Stream width"
+          description="Maximum reading measure for the thread stream and composer."
+          control={
+            <SegmentedControl
+              label="Stream width"
+              value={currentStreamWidth}
+              options={STREAM_WIDTH_OPTIONS}
+              onSelect={setStreamWidth}
+            />
+          }
+        />
+        <SettingsSwitchRow
+          id="settings-raw-delegation-tools"
+          title="Show raw delegation tool calls in timeline"
+          description="Display low-level subagent dispatch and status tool rows alongside wave cards."
+          checked={uiPrefs.showRawDelegationTools}
+          onToggle={(nextChecked) => setShowRawDelegationTools(nextChecked)}
+        />
+      </SettingsGroup>
+    </>
+  );
+}

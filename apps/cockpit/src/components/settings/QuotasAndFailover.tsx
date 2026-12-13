@@ -4,15 +4,22 @@ import type {
   WireServerSettings,
   WireWsUnaryRpcMap,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { Gauge, ShieldAlert, Waypoints } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { formatResetCountdown } from "../../state/providerOptions.ts";
 import { reasoningDescriptorFor } from "../../state/teamRosters.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import { QuotaMicroBars } from "../QuotaMicroBars.tsx";
-import { SettingsSwitchRow } from "./shared.tsx";
+import { SettingsGroup, SettingsRow, SettingsStamp, SettingsSwitchRow } from "./shared.tsx";
 
 const MAX_FAILOVER_CHAIN_LAYERS = 3;
+
+const FAILOVER_MODE_HINTS: Readonly<Record<string, string>> = {
+  manual: "A limited thread waits for you to choose how it continues.",
+  "same-driver": "A limited run continues on the next eligible chain entry with the same driver.",
+  "cross-provider": "A limited run continues on the next eligible chain entry from any provider.",
+};
 
 export function QuotasAndFailover({
   settings,
@@ -80,38 +87,40 @@ export function QuotasAndFailover({
     void save({ quotaFailoverChain: nextChain });
   };
 
-  const inputClass =
-    "w-full min-w-0 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50";
-  const labelTextClass = "text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]";
+  const modeHint = FAILOVER_MODE_HINTS[settings.quotaFailoverMode] ?? null;
 
   return (
-    <section className="space-y-2.5 text-xs" data-quotas-failover-section="true">
-      <h3 className="text-2xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
-        Quotas &amp; Failover
-      </h3>
-      <div className="space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label htmlFor="quota-failover-mode" className="font-medium text-[var(--ink-primary)]">
-            Automatic failover
-          </label>
-          <select
-            id="quota-failover-mode"
-            aria-label="Automatic failover"
-            className="w-64 max-w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            value={settings.quotaFailoverMode}
-            disabled={saving}
-            onChange={(event) =>
-              void save({
-                quotaFailoverMode: event.currentTarget
-                  .value as WireServerSettings["quotaFailoverMode"],
-              })
-            }
-          >
-            <option value="manual">Manual only</option>
-            <option value="same-driver">Same provider driver</option>
-            <option value="cross-provider">Across eligible providers</option>
-          </select>
-        </div>
+    <div className="stg-stack" data-quotas-failover-section="true">
+      <SettingsGroup
+        id="settings-group-failover-policy"
+        icon={<ShieldAlert className="h-4 w-4" />}
+        title="Failover policy"
+        description="What a thread does when its model hits a quota limit."
+      >
+        <SettingsRow
+          label="Automatic failover"
+          labelFor="quota-failover-mode"
+          description={modeHint}
+          control={
+            <select
+              id="quota-failover-mode"
+              aria-label="Automatic failover"
+              className="stg-input"
+              value={settings.quotaFailoverMode}
+              disabled={saving}
+              onChange={(event) =>
+                void save({
+                  quotaFailoverMode: event.currentTarget
+                    .value as WireServerSettings["quotaFailoverMode"],
+                })
+              }
+            >
+              <option value="manual">Manual only</option>
+              <option value="same-driver">Same provider driver</option>
+              <option value="cross-provider">Across eligible providers</option>
+            </select>
+          }
+        />
         <SettingsSwitchRow
           id="quota-auto-resume"
           title="Resume limited threads after reset"
@@ -120,49 +129,80 @@ export function QuotasAndFailover({
           disabled={saving}
           onToggle={(checked) => void save({ autoResumeLimitedThreads: checked })}
         />
-        <div className="space-y-2.5 border-t border-[var(--hairline-subtle)] pt-3">
-          <div className="space-y-0.5">
-            <h4 className="font-medium text-[var(--ink-primary)]">Failover chain</h4>
-            <p className="text-2xs text-[var(--ink-muted)]">
-              When the current model hits a quota limit, try these models in order (up to{" "}
-              {MAX_FAILOVER_CHAIN_LAYERS} layers).
-            </p>
-          </div>
-          <div className="space-y-2">
-            {Array.from({ length: MAX_FAILOVER_CHAIN_LAYERS }, (_, index) => {
-              const entry = chain[index] ?? null;
-              const slotDisabled = saving || index > chain.length;
-              const provider = entry
-                ? (providers.find((candidate) => candidate.instanceId === entry.instanceId) ?? null)
-                : null;
-              const providerMissing = entry !== null && provider === null;
-              const modelMissing =
-                entry !== null &&
-                provider !== null &&
-                !provider.models.some((candidate) => candidate.slug === entry.model);
-              const descriptor =
-                entry !== null ? reasoningDescriptorFor(provider, entry.model) : null;
-              const effort =
-                descriptor && entry
-                  ? entry.options?.find((option) => option.id === descriptor.id)?.value
-                  : undefined;
-              const effortLabel = descriptor?.label ?? "Effort";
+      </SettingsGroup>
 
-              return (
-                <div
-                  key={index}
-                  data-failover-layer={index + 1}
-                  className="space-y-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] p-2.5"
-                >
-                  <div className="text-2xs font-medium text-[var(--ink-secondary)]">
+      <SettingsGroup
+        id="settings-group-failover-chain"
+        icon={<Waypoints className="h-4 w-4" />}
+        title="Failover chain"
+        description={`When the current model hits a quota limit, try these models in order (up to ${MAX_FAILOVER_CHAIN_LAYERS} layers).`}
+        meta={
+          <SettingsStamp tone={chain.length > 0 ? "info" : "muted"} mono>
+            {chain.length}/{MAX_FAILOVER_CHAIN_LAYERS}
+          </SettingsStamp>
+        }
+      >
+        <ol className="stg-route">
+          <li className="stg-route-node" data-state="origin">
+            <span className="stg-route-index" aria-hidden="true">
+              00
+            </span>
+            <div className="stg-route-card">
+              <div className="stg-route-title">
+                Current model
+                <span className="stg-route-hint">The model a thread runs when it is limited.</span>
+              </div>
+            </div>
+          </li>
+          {Array.from({ length: MAX_FAILOVER_CHAIN_LAYERS }, (_, index) => {
+            const entry = chain[index] ?? null;
+            const locked = index > chain.length;
+            const slotDisabled = saving || locked;
+            const provider = entry
+              ? (providers.find((candidate) => candidate.instanceId === entry.instanceId) ?? null)
+              : null;
+            const providerMissing = entry !== null && provider === null;
+            const modelMissing =
+              entry !== null &&
+              provider !== null &&
+              !provider.models.some((candidate) => candidate.slug === entry.model);
+            const descriptor =
+              entry !== null ? reasoningDescriptorFor(provider, entry.model) : null;
+            const effort =
+              descriptor && entry
+                ? entry.options?.find((option) => option.id === descriptor.id)?.value
+                : undefined;
+            const effortLabel = descriptor?.label ?? "Effort";
+            const state = entry !== null ? "set" : locked ? "locked" : "open";
+
+            return (
+              <li
+                key={index}
+                data-failover-layer={index + 1}
+                data-state={state}
+                className="stg-route-node"
+              >
+                <span className="stg-route-index" aria-hidden="true">
+                  {String(index + 1).padStart(2, "0")}
+                </span>
+                <div className="stg-route-card">
+                  <div className="stg-route-title">
                     Fallback {index + 1}
+                    {entry !== null && (providerMissing || modelMissing) ? (
+                      <SettingsStamp tone="warn">Unavailable</SettingsStamp>
+                    ) : null}
+                    {locked ? (
+                      <span className="stg-route-hint">Set fallback {index} first.</span>
+                    ) : entry === null ? (
+                      <span className="stg-route-hint">Optional. Pick a provider to add it.</span>
+                    ) : null}
                   </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    <label className="flex min-w-0 flex-col gap-1">
-                      <span className={labelTextClass}>Provider</span>
+                  <div className="stg-route-fields">
+                    <label className="stg-field">
+                      <span className="stg-field-label">Provider</span>
                       <select
                         aria-label={`Fallback ${index + 1} provider`}
-                        className={inputClass}
+                        className="stg-input"
                         value={entry?.instanceId ?? ""}
                         disabled={slotDisabled}
                         onChange={(event) => {
@@ -197,11 +237,11 @@ export function QuotasAndFailover({
                         ))}
                       </select>
                     </label>
-                    <label className="flex min-w-0 flex-col gap-1">
-                      <span className={labelTextClass}>Model</span>
+                    <label className="stg-field">
+                      <span className="stg-field-label">Model</span>
                       <select
                         aria-label={`Fallback ${index + 1} model`}
-                        className={inputClass}
+                        className="stg-input"
                         value={entry?.model ?? ""}
                         disabled={saving || entry === null}
                         onChange={(event) => {
@@ -225,11 +265,11 @@ export function QuotasAndFailover({
                         ))}
                       </select>
                     </label>
-                    <label className="flex min-w-0 flex-col gap-1">
-                      <span className={labelTextClass}>{effortLabel}</span>
+                    <label className="stg-field">
+                      <span className="stg-field-label">{effortLabel}</span>
                       <select
                         aria-label={`Fallback ${index + 1} ${effortLabel}`}
-                        className={inputClass}
+                        className="stg-input"
                         value={typeof effort === "string" ? effort : ""}
                         disabled={saving || entry === null || descriptor === null}
                         onChange={(event) => {
@@ -269,24 +309,33 @@ export function QuotasAndFailover({
                     </label>
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-        <div className="space-y-2 border-t border-[var(--hairline-subtle)] pt-3">
-          <h4 className="font-medium text-[var(--ink-primary)]">Reporting accounts</h4>
+              </li>
+            );
+          })}
+        </ol>
+      </SettingsGroup>
+
+      <SettingsGroup
+        id="settings-group-quota-reports"
+        icon={<Gauge className="h-4 w-4" />}
+        title="Quota reports"
+        description="Usage windows from every account currently reporting quota."
+        padded
+      >
+        <div className="stg-stack">
           {poolError ? (
-            <p role="status" className="text-2xs text-[var(--ink-muted)]">
+            <p role="status" className="stg-note" data-tone="warn">
               Could not load quota reports.
             </p>
           ) : null}
           {pools?.length === 0 ? (
-            <p className="text-2xs text-[var(--ink-muted)]">No accounts are reporting quota.</p>
+            <p className="stg-row-desc">No accounts are reporting quota.</p>
           ) : null}
           {pools?.map(({ driver, reportingAccounts, windows }) => (
-            <div key={driver} className="space-y-1">
-              <p className="break-words text-2xs text-[var(--ink-secondary)]">
-                {driver} · {reportingAccounts.join(", ")}
+            <div key={driver} className="flex flex-col gap-1.5">
+              <p className="stg-row-desc break-words">
+                <span className="stg-mono text-[var(--ink-secondary)]">{driver}</span> ·{" "}
+                {reportingAccounts.join(", ")}
               </p>
               <QuotaMicroBars
                 layout="stacked"
@@ -306,7 +355,7 @@ export function QuotasAndFailover({
             </div>
           ))}
         </div>
-      </div>
-    </section>
+      </SettingsGroup>
+    </div>
   );
 }

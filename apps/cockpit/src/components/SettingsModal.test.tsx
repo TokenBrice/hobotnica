@@ -240,6 +240,36 @@ function findButtonByText(root: ParentNode, text: string | RegExp): HTMLButtonEl
   );
 }
 
+function primarySettingsTabs(root: ParentNode): HTMLButtonElement[] {
+  return Array.from(
+    root.querySelectorAll<HTMLButtonElement>(
+      '[role="tablist"][aria-label="Settings tabs"] [role="tab"]',
+    ),
+  );
+}
+
+function sectionTab(root: ParentNode, label: string): HTMLButtonElement {
+  const tab = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(
+      '[role="tablist"]:not([aria-label="Settings tabs"]) [role="tab"]',
+    ),
+  ).find((candidate) => candidate.textContent?.includes(label));
+  if (tab === undefined) throw new Error(`missing settings section tab ${label}`);
+  return tab;
+}
+
+/** Selects a General or Providers sub-section and returns its now-visible panel. */
+function openSection(root: HTMLElement, label: string): HTMLElement {
+  const tab = sectionTab(root, label);
+  act(() => {
+    tab.click();
+  });
+  const panel = root.querySelector<HTMLElement>(`#${tab.getAttribute("aria-controls")}`)!;
+  expect(tab.getAttribute("aria-selected")).toBe("true");
+  expect(panel.hidden).toBe(false);
+  return panel;
+}
+
 describe("SettingsModal", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -316,22 +346,29 @@ describe("SettingsModal", () => {
     await act(async () => {
       root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
     });
-    expect(container.textContent).toContain("Quotas & Failover");
-    expect(container.textContent).toContain("Failover chain");
-    expect(container.textContent).toContain("Reporting accounts");
-    expect(container.textContent).toContain("Usage report only");
-    expect(container.querySelector('[aria-label="Weekly: 62% remaining"]')).not.toBeNull();
-    expect(container.querySelectorAll("textarea")).toHaveLength(0);
-
+    // Connections opens first; quota routing waits behind its own sub-section.
+    const limitsPanel = container.querySelector<HTMLElement>("#settings-section-limits")!;
+    expect(limitsPanel.hidden).toBe(true);
+    expect(sectionTab(container, "Limits & routing").textContent).toContain("Manual");
+    expect(openSection(container, "Limits & routing")).toBe(limitsPanel);
+    expect(container.querySelector<HTMLElement>("#settings-section-connections")!.hidden).toBe(
+      true,
+    );
     const quotasSection = container.querySelector<HTMLElement>(
       '[data-quotas-failover-section="true"]',
-    );
-    expect(quotasSection?.className).toContain("text-xs");
-    const quotasHeading = quotasSection?.querySelector("h3");
-    expect(quotasHeading?.className).toContain("text-2xs");
-    expect(quotasHeading?.className).toContain("uppercase");
-    const quotasMode = container.querySelector<HTMLSelectElement>("#quota-failover-mode");
-    expect(quotasMode?.className).toContain("text-xs");
+    )!;
+    expect(limitsPanel.contains(quotasSection)).toBe(true);
+    expect(quotasSection.textContent).toContain("Failover policy");
+    expect(quotasSection.textContent).toContain("Failover chain");
+    expect(quotasSection.textContent).toContain("Quota reports");
+    expect(quotasSection.textContent).toContain("Usage report only");
+    expect(container.querySelector('[aria-label="Weekly: 62% remaining"]')).not.toBeNull();
+    expect(container.querySelectorAll("textarea")).toHaveLength(0);
+    expect(
+      Array.from(quotasSection.querySelectorAll("[data-failover-layer]")).map((layer) =>
+        layer.getAttribute("data-state"),
+      ),
+    ).toEqual(["open", "locked", "locked"]);
 
     const provider1 = container.querySelector<HTMLSelectElement>(
       '[aria-label="Fallback 1 provider"]',
@@ -452,7 +489,7 @@ describe("SettingsModal", () => {
       root.render(<Harness />);
     });
 
-    expect(container.textContent).toContain("Providers · 1/6 ready");
+    expect(container.querySelector("[data-provider-readiness]")?.textContent).toBe("1/6 ready");
     expect(subscribeProviderAuth).toHaveBeenCalledWith("antigravity");
     expect(unsubscribeProviderAuth).not.toHaveBeenCalled();
 
@@ -480,13 +517,12 @@ describe("SettingsModal", () => {
 
     // ClaudeVille Bridge is folded into General -> Integrations (4 tabs total).
     expect(findButtonByText(container, "ClaudeVille Bridge")).toBeNull();
-    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(4);
+    expect(primarySettingsTabs(container)).toHaveLength(4);
     act(() => {
       findButtonByText(container, "General")!.click();
     });
-    expect(container.querySelector("#settings-integrations")?.textContent).toContain(
-      "Integrations",
-    );
+    const integrationsPanel = openSection(container, "Integrations");
+    expect(integrationsPanel.querySelector("#settings-integrations")).not.toBeNull();
     expect(container.textContent).toContain("Loopback default (127.0.0.1:4000)");
     expect(container.textContent).toContain("hobotnica-telemetry.v1");
     expect(container.textContent).toContain("hobotnica-desktop");
@@ -860,25 +896,26 @@ describe("SettingsModal", () => {
     });
 
     const card = (key: string) => container.querySelector(`[data-provider-card="${key}"]`)!;
-    const chip = (key: string) =>
-      card(key).querySelector<HTMLElement>("span.rounded-full.font-medium")!;
-    const diagnostic = (key: string) => card(key).querySelector<HTMLParagraphElement>("p.mt-2");
+    const chip = (key: string) => card(key).querySelector<HTMLElement>("[data-provider-status]")!;
+    const diagnostic = (key: string) =>
+      card(key).querySelector<HTMLParagraphElement>("[data-provider-diagnostic]");
 
     expect(container.textContent).not.toContain("Missing");
 
     const claudeCard = card("claude");
     expect(chip("claude").textContent).toBe("Not installed");
-    expect(chip("claude").style.color).toBe("var(--status-needs-you)");
+    expect(chip("claude").dataset.tone).toBe("warn");
+    expect(claudeCard.getAttribute("data-tone")).toBe("warn");
     expect(claudeCard.textContent).toContain("Not found");
     expect(claudeCard.textContent).not.toContain("claude /login");
     const claudeHint = diagnostic("claude")!;
-    expect(claudeHint.className).toContain("text-[var(--ink-secondary)]");
-    expect(claudeHint.className).not.toContain("status-failed");
+    expect(claudeHint.dataset.tone).toBe("info");
+    expect(claudeHint.dataset.strong).toBeUndefined();
     expect(claudeHint.textContent).toBe(
       "Claude Agent CLI (`claude`) was not found on PATH. Install claude or add it to PATH, then refresh.",
     );
     expect(claudeHint.querySelector("code")?.textContent).toBe("claude");
-    expect(claudeHint.querySelector("span.block")?.className).toContain("mt-1");
+    expect(claudeHint.querySelector("[data-provider-install-hint]")).not.toBeNull();
 
     const glmHint = diagnostic("glm")!;
     expect(chip("glm").textContent).toBe("Not installed");
@@ -900,7 +937,7 @@ describe("SettingsModal", () => {
 
     expect(chip("custom-acp").textContent).toBe("Error");
     const brokenDiagnostic = diagnostic("custom-acp")!;
-    expect(brokenDiagnostic.className).toContain("text-[var(--status-failed)]");
+    expect(brokenDiagnostic.dataset.tone).toBe("fail");
     expect(brokenDiagnostic.textContent).toBe("ACP handshake failed.");
   });
 
@@ -958,12 +995,12 @@ describe("SettingsModal", () => {
     });
 
     const card = (key: string) => container.querySelector(`[data-provider-card="${key}"]`)!;
-    const chip = (key: string) =>
-      card(key).querySelector<HTMLElement>("span.rounded-full.font-medium")!;
-    const diagnostic = (key: string) => card(key).querySelector<HTMLParagraphElement>("p.mt-2")!;
+    const chip = (key: string) => card(key).querySelector<HTMLElement>("[data-provider-status]")!;
+    const diagnostic = (key: string) =>
+      card(key).querySelector<HTMLParagraphElement>("[data-provider-diagnostic]")!;
 
     expect(chip("codex").textContent).toBe("Not installed");
-    expect(chip("codex").style.color).toBe("var(--status-needs-you)");
+    expect(chip("codex").dataset.tone).toBe("warn");
     expect(diagnostic("codex").textContent).toContain(
       "can be run. Check that C:\\Tools\\codex.exe exists and is executable, then refresh.",
     );
@@ -977,8 +1014,8 @@ describe("SettingsModal", () => {
       ],
     ] as const) {
       expect(chip(key).textContent).toBe("Error");
-      expect(chip(key).style.color).toBe("var(--status-failed)");
-      expect(diagnostic(key).className).toContain("text-[var(--status-failed)]");
+      expect(chip(key).dataset.tone).toBe("fail");
+      expect(diagnostic(key).dataset.tone).toBe("fail");
       expect(diagnostic(key).textContent).toBe(message);
       expect(card(key).textContent).not.toContain("Not installed");
       expect(card(key).textContent).not.toContain("PATH");
@@ -1233,10 +1270,10 @@ describe("SettingsModal", () => {
       root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
     });
 
-    expect(container.textContent).toContain("Providers · 1/7 ready");
+    expect(container.querySelector("[data-provider-readiness]")?.textContent).toBe("1/7 ready");
     expect(container.textContent).toContain("codex login");
     expect(container.textContent).toContain("claude /login");
-    expect(container.textContent).toContain("Additional Providers");
+    expect(container.textContent).toContain("Additional providers");
     expect(container.textContent).toContain("Custom ACP");
     expect(container.textContent).toContain("Connecting to Antigravity...");
 
@@ -2285,7 +2322,7 @@ describe("SettingsModal", () => {
       });
 
       const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
-      const tabs = Array.from(dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+      const tabs = primarySettingsTabs(dialog);
       expect(tabs).toHaveLength(4);
       expect(tabs[0]!.getAttribute("aria-controls")).toBe("settings-tabpanel-providers");
       expect(dialog.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-providers");
@@ -2339,7 +2376,7 @@ describe("SettingsModal", () => {
         dialog.querySelectorAll<HTMLElement>(
           'a[href]:not([tabindex="-1"]), button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([type="hidden"]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
         ),
-      );
+      ).filter((element) => element.closest("[hidden]") === null);
       const first = tabbable[0]!;
       const last = tabbable[tabbable.length - 1]!;
 
@@ -3422,6 +3459,127 @@ describe("SettingsModal", () => {
       settingsDirty: false,
       settingsDiscardPrompt: null,
     });
+  });
+
+  it("splits General into arrow-key sub-sections that keep drafts mounted and maps the legacy bridge link to Integrations", () => {
+    const settings = makeSettings();
+    useCockpitStore.setState({
+      providers: [],
+      settings,
+      serverConfig: makeServerConfigState(settings, []),
+    });
+    const onTabChange = vi.fn();
+    act(() => {
+      root.render(<SettingsModal open tab="general" onTabChange={onTabChange} onClose={vi.fn()} />);
+    });
+
+    const subnav = container.querySelector('[role="tablist"][aria-label="General sections"]')!;
+    const sections = Array.from(subnav.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(sections.map((tab) => tab.textContent?.trim())).toEqual([
+      "Interface",
+      "Defaults",
+      "Projects",
+      "Integrations",
+      "System",
+    ]);
+    const panelFor = (tab: HTMLButtonElement) =>
+      container.querySelector<HTMLElement>(`#${tab.getAttribute("aria-controls")}`)!;
+    const visibleSections = () =>
+      sections.filter((tab) => !panelFor(tab).hidden).map((tab) => tab.textContent?.trim());
+    expect(visibleSections()).toEqual(["Interface"]);
+    expect(sections.map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1, -1]);
+    expect(container.querySelector("h2")?.textContent).toBe("Interface");
+
+    openSection(container, "Projects");
+    expect(container.querySelector("h2")?.textContent).toBe("Projects");
+    const baseDir = container.querySelector<HTMLInputElement>("#settings-project-base-dir")!;
+    act(() => {
+      setInputValue(baseDir, "/home/dev/scratch");
+    });
+
+    const press = (tab: HTMLButtonElement, key: string) => {
+      act(() => {
+        tab.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      });
+    };
+    press(sections[2]!, "ArrowRight");
+    expect(visibleSections()).toEqual(["Integrations"]);
+    expect(document.activeElement).toBe(sections[3]);
+    press(sections[3]!, "End");
+    expect(visibleSections()).toEqual(["System"]);
+    press(sections[4]!, "ArrowRight");
+    expect(visibleSections()).toEqual(["Interface"]);
+    press(sections[0]!, "ArrowLeft");
+    expect(document.activeElement).toBe(sections[4]);
+    press(sections[4]!, "Home");
+    expect(visibleSections()).toEqual(["Interface"]);
+    openSection(container, "Projects");
+    expect(baseDir.value).toBe("/home/dev/scratch");
+    expect(onTabChange).not.toHaveBeenCalled();
+
+    act(() => {
+      root.render(<SettingsModal open tab="bridge" onTabChange={onTabChange} onClose={vi.fn()} />);
+    });
+    expect(visibleSections()).toEqual(["Integrations"]);
+    expect(primarySettingsTabs(container)[1]!.getAttribute("aria-selected")).toBe("true");
+    act(() => {
+      sectionTab(container, "Defaults").click();
+    });
+    expect(onTabChange).toHaveBeenCalledWith("general");
+    act(() => {
+      root.render(<SettingsModal open tab="general" onTabChange={onTabChange} onClose={vi.fn()} />);
+    });
+    expect(visibleSections()).toEqual(["Defaults"]);
+  });
+
+  it("keeps provider configuration behind a disclosure that opens for providers needing attention", () => {
+    const grok = makeSettingsProvider({ instanceId: "grok", driver: "grok", displayName: "Grok" });
+    const brokenGrok = makeSettingsProvider({
+      instanceId: "work",
+      driver: "grok",
+      displayName: "Work",
+      status: "error",
+      message: "Grok exited with code 1",
+    });
+    useCockpitStore.setState({ settings: makeSettings(), providers: [grok, brokenGrok] });
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+
+    const disclosure = (key: string) => {
+      const card = container.querySelector(`[data-provider-card="${key}"]`)!;
+      const button = card.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+      const panel = container.querySelector<HTMLElement>(
+        `#${button.getAttribute("aria-controls")}`,
+      )!;
+      return { card, button, panel };
+    };
+
+    const ready = disclosure("grok");
+    expect(ready.card.getAttribute("data-tone")).toBe("ready");
+    expect(ready.button.getAttribute("aria-expanded")).toBe("false");
+    expect(ready.panel.hidden).toBe(true);
+    expect(ready.panel.querySelector('input[placeholder="grok"]')).not.toBeNull();
+    act(() => {
+      ready.button.click();
+    });
+    expect(ready.button.getAttribute("aria-expanded")).toBe("true");
+    expect(ready.panel.hidden).toBe(false);
+
+    const broken = disclosure("work");
+    expect(broken.card.getAttribute("data-tone")).toBe("fail");
+    expect(broken.button.getAttribute("aria-expanded")).toBe("true");
+    expect(broken.panel.hidden).toBe(false);
+    act(() => {
+      broken.button.click();
+    });
+    expect(broken.panel.hidden).toBe(true);
+
+    const jump = container.querySelector('[aria-label="Jump to provider"]')!;
+    act(() => {
+      findButtonByText(jump, "Work")!.click();
+    });
+    expect(document.activeElement).toBe(broken.card);
   });
 
   it("renders Phase 5 Theme selector with scheme/fallback status, Integrations switches, and excludes githobotnica from generic file-editor defaults", async () => {

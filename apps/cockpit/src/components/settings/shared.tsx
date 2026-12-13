@@ -1,5 +1,8 @@
 import type { WireModelSelection } from "@hobotnica/contracts/cockpitWireTypes";
+import { useState, type ReactNode } from "react";
+import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { CANONICAL_PROVIDER_META, type CanonicalProviderKey } from "../../state/providerOptions.ts";
+import { errorMessageOf } from "../../state/valueHelpers.ts";
 
 interface CanonicalProviderCardSpec {
   readonly key: CanonicalProviderKey;
@@ -20,12 +23,167 @@ export const CANONICAL_SETTINGS_PROVIDERS: ReadonlyArray<CanonicalProviderCardSp
   { key: "deepseek", defaultLabel: "DeepSeek", loginCommand: "" },
 ];
 
+/** Status voice shared by stamps, notes, and stripes in the settings console stylesheet. */
+export type SettingsTone = "ready" | "warn" | "fail" | "muted" | "info" | "brand";
+
+type SettingsPatch = Parameters<
+  ReturnType<typeof useCockpitStore.getState>["updateSettings"]
+>[0]["patch"];
+
+/** Autosaves one server settings field at a time and reports failures inline or to the modal. */
+export function useSettingsPatch(onActionError: (message: string | null) => void) {
+  const updateSettings = useCockpitStore((state) => state.updateSettings);
+  const [savingField, setSavingField] = useState<string | null>(null);
+
+  const runPatch = async (
+    fieldKey: string,
+    patch: SettingsPatch,
+    options?: {
+      readonly onSuccess?: () => void;
+      readonly onError?: (message: string) => void;
+    },
+  ) => {
+    setSavingField(fieldKey);
+    onActionError(null);
+    try {
+      await updateSettings({ patch });
+      options?.onSuccess?.();
+    } catch (error) {
+      const message = errorMessageOf(error);
+      if (options?.onError) options.onError(message);
+      else onActionError(message);
+    } finally {
+      setSavingField(null);
+    }
+  };
+
+  return { savingField, runPatch };
+}
+
+interface SettingsGroupProps {
+  readonly id: string;
+  readonly icon: ReactNode;
+  readonly title: string;
+  readonly description?: ReactNode | undefined;
+  readonly meta?: ReactNode | undefined;
+  /** Pads the body evenly when it holds free content rather than rows. */
+  readonly padded?: boolean | undefined;
+  readonly children: ReactNode;
+}
+
+export function settingsGroupTitleId(id: string): string {
+  return `${id}-title`;
+}
+
+function settingsGroupDescriptionId(id: string): string {
+  return `${id}-desc`;
+}
+
+/** A titled console panel; rows inside it split by hairlines. */
+export function SettingsGroup({
+  id,
+  icon,
+  title,
+  description,
+  meta,
+  padded,
+  children,
+}: SettingsGroupProps) {
+  return (
+    <section id={id} aria-labelledby={settingsGroupTitleId(id)} className="stg-group">
+      <header className="stg-group-head">
+        <span className="stg-group-icon" aria-hidden="true">
+          {icon}
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 id={settingsGroupTitleId(id)} className="stg-group-title">
+            {title}
+          </h3>
+          {description ? (
+            <p id={settingsGroupDescriptionId(id)} className="stg-group-desc">
+              {description}
+            </p>
+          ) : null}
+        </div>
+        {meta ? <div className="stg-group-meta">{meta}</div> : null}
+      </header>
+      <div className="stg-group-body" data-pad={padded ? "block" : undefined}>
+        {children}
+      </div>
+    </section>
+  );
+}
+
+interface SettingsRowProps {
+  readonly label: ReactNode;
+  /** Renders the label as a `<label>` for this control id. */
+  readonly labelFor?: string | undefined;
+  readonly labelId?: string | undefined;
+  readonly description?: ReactNode | undefined;
+  readonly descriptionId?: string | undefined;
+  readonly control?: ReactNode | undefined;
+  /** Full-width content under the label and control, such as feedback. */
+  readonly footer?: ReactNode | undefined;
+  /** Puts the control under the label even on wide panels. */
+  readonly stacked?: boolean | undefined;
+  /** Hangs the row off the one above it as a dependent option. */
+  readonly nested?: boolean | undefined;
+  readonly onTextClick?: (() => void) | undefined;
+}
+
+export function SettingsRow({
+  label,
+  labelFor,
+  labelId,
+  description,
+  descriptionId,
+  control,
+  footer,
+  stacked,
+  nested,
+  onTextClick,
+}: SettingsRowProps) {
+  return (
+    <div
+      className="stg-row"
+      data-layout={stacked ? "stack" : undefined}
+      data-nested={nested ? "true" : undefined}
+    >
+      <div className="stg-row-main">
+        <div
+          className="stg-row-text"
+          data-toggles={onTextClick ? "true" : undefined}
+          onClick={onTextClick}
+        >
+          {labelFor ? (
+            <label id={labelId} htmlFor={labelFor} className="stg-row-label">
+              {label}
+            </label>
+          ) : (
+            <div id={labelId} className="stg-row-label">
+              {label}
+            </div>
+          )}
+          {description ? (
+            <p id={descriptionId} className="stg-row-desc">
+              {description}
+            </p>
+          ) : null}
+        </div>
+        {control ? <div className="stg-row-control">{control}</div> : null}
+      </div>
+      {footer}
+    </div>
+  );
+}
+
 interface SettingsSwitchRowProps {
   readonly id: string;
   readonly title: string;
   readonly description: string;
   readonly checked: boolean;
-  readonly disabled?: boolean;
+  readonly disabled?: boolean | undefined;
+  readonly nested?: boolean | undefined;
   readonly onToggle: (nextChecked: boolean) => void;
 }
 
@@ -35,50 +193,113 @@ export function SettingsSwitchRow({
   description,
   checked,
   disabled,
+  nested,
   onToggle,
 }: SettingsSwitchRowProps) {
   const labelId = `${id}-label`;
   const descId = `${id}-desc`;
   return (
-    <div className="flex items-center justify-between gap-3 border-t border-[var(--hairline-subtle)] pt-3">
-      <div
-        className={disabled ? "opacity-60" : "cursor-pointer"}
-        onClick={() => {
-          if (!disabled) onToggle(!checked);
-        }}
-      >
-        <div id={labelId} className="font-medium text-[var(--ink-primary)]">
-          {title}
-        </div>
-        <div id={descId} className="text-2xs text-[var(--ink-muted)]">
-          {description}
-        </div>
-      </div>
-      <button
-        id={id}
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-labelledby={labelId}
-        aria-describedby={descId}
-        disabled={disabled}
-        onClick={() => onToggle(!checked)}
-        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-          checked
-            ? "border-[var(--accent-primary)] bg-[var(--accent-primary)]"
-            : "border-[var(--hairline-strong)] bg-[var(--surface-elevated)]"
-        }`}
-      >
-        <span
-          aria-hidden="true"
-          className={`pointer-events-none block h-3.5 w-3.5 rounded-full transition-transform ${
-            checked
-              ? "translate-x-[18px] bg-[var(--accent-primary-foreground)]"
-              : "translate-x-0.5 bg-[var(--ink-secondary)]"
-          }`}
-        />
-      </button>
+    <SettingsRow
+      label={title}
+      labelId={labelId}
+      description={description}
+      descriptionId={descId}
+      nested={nested}
+      onTextClick={disabled ? undefined : () => onToggle(!checked)}
+      control={
+        <span className="stg-switch-wrap">
+          <span className="stg-switch-state" data-on={checked} aria-hidden="true">
+            {checked ? "On" : "Off"}
+          </span>
+          <button
+            id={id}
+            type="button"
+            role="switch"
+            aria-checked={checked}
+            aria-labelledby={labelId}
+            aria-describedby={descId}
+            disabled={disabled}
+            onClick={() => onToggle(!checked)}
+            className="stg-switch"
+          >
+            <span aria-hidden="true" className="stg-switch-knob" />
+          </button>
+        </span>
+      }
+    />
+  );
+}
+
+export interface SegmentedOption<T extends string> {
+  readonly id: T;
+  readonly label: string;
+  readonly icon?: ReactNode | undefined;
+  /** Secondary mono readout after the label, such as a width. */
+  readonly hint?: string | undefined;
+  /** Decoration above the label in the tiles variant. */
+  readonly preview?: ReactNode | undefined;
+}
+
+interface SegmentedControlProps<T extends string> {
+  readonly label: string;
+  readonly value: T;
+  readonly options: ReadonlyArray<SegmentedOption<T>>;
+  readonly disabled?: boolean | undefined;
+  readonly variant?: "tiles" | undefined;
+  readonly onSelect: (next: T) => void;
+}
+
+/** Mutually exclusive toggle buttons; selecting the current option is a no-op. */
+export function SegmentedControl<T extends string>({
+  label,
+  value,
+  options,
+  disabled,
+  variant,
+  onSelect,
+}: SegmentedControlProps<T>) {
+  return (
+    <div role="group" aria-label={label} className="stg-seg" data-variant={variant}>
+      {options.map((option) => {
+        const selected = option.id === value;
+        return (
+          <button
+            key={option.id}
+            type="button"
+            aria-pressed={selected}
+            disabled={disabled}
+            onClick={() => {
+              if (!selected) onSelect(option.id);
+            }}
+            className="stg-seg-btn"
+          >
+            {option.preview}
+            {option.icon}
+            <span>{option.label}</span>
+            {option.hint ? <span className="stg-seg-hint">{option.hint}</span> : null}
+          </button>
+        );
+      })}
     </div>
+  );
+}
+
+export function SettingsStamp({
+  tone,
+  icon,
+  mono,
+  children,
+}: {
+  readonly tone: SettingsTone;
+  readonly icon?: ReactNode | undefined;
+  readonly mono?: boolean | undefined;
+  readonly children: ReactNode;
+}) {
+  return (
+    <span className="stg-stamp" data-tone={tone} data-mono={mono ? "true" : undefined}>
+      {icon}
+      {children}
+    </span>
   );
 }
 

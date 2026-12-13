@@ -1,5 +1,5 @@
 import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
-import { Copy, GitBranch, Pencil, Plus, Trash2 } from "lucide-react";
+import { Copy, FileCode2, GitBranch, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -13,16 +13,10 @@ import {
 } from "../state/teamRosters.ts";
 import { RosterEditor } from "./RosterEditor.tsx";
 import { DelegationGuidance } from "./settings/DelegationGuidance.tsx";
+import { SettingsGroup, SettingsStamp } from "./settings/shared.tsx";
 
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
-const ACTION_CLASS =
-  "inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40";
-const BADGE_CLASS =
-  "shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-muted)]";
-const LIST_CLASS =
-  "divide-y divide-[var(--hairline-subtle)] overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] shadow-[var(--edge-light)]";
-const PRIMARY_CLASS =
-  "inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-40";
+const ICON_CLASS = "h-3.5 w-3.5";
 
 interface EditingState {
   readonly originalId: string | null;
@@ -39,12 +33,18 @@ interface RepoRosterGroup {
 function RosterSummary({ roster }: { readonly roster: WireTeamRoster }) {
   return (
     <>
-      <div className="truncate font-medium text-[var(--ink-primary)]">
+      <div className="stg-list-title">
         {roster.name} · {rosterSeatCount(roster)} seats
       </div>
-      <div className="truncate font-mono text-2xs text-[var(--ink-muted)]">
-        {roster.keywords.join(", ")}
-      </div>
+      {roster.keywords.length > 0 ? (
+        <div className="stg-chips">
+          {roster.keywords.map((keyword) => (
+            <span key={keyword} className="stg-chip">
+              {keyword}
+            </span>
+          ))}
+        </div>
+      ) : null}
     </>
   );
 }
@@ -172,155 +172,193 @@ export function TeamsSettingsTab({
 
   if (editing !== null) {
     return (
-      <div className="space-y-4 text-xs">
+      <div className="stg-stack">
+        <SettingsGroup
+          id="settings-group-roster-editor"
+          icon={<Pencil className="h-4 w-4" />}
+          title={editing.originalId === null ? "New roster" : "Edit roster"}
+          description="Seats expand into delegated agents when a message mentions a keyword."
+          meta={rosterDirty ? <SettingsStamp tone="warn">Unsaved</SettingsStamp> : null}
+          padded
+        >
+          <RosterEditor
+            draft={editing.draft}
+            providers={providers}
+            error={validationError}
+            onChange={(draft) => setEditing({ ...editing, draft })}
+          />
+          <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--hairline-subtle)] pt-3">
+            <button
+              type="button"
+              onClick={() => setEditing(null)}
+              className="stg-btn"
+              data-variant="ghost"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={saving || validationError !== null || !settingsLoaded}
+              onClick={() => void handleSave()}
+              className="stg-btn"
+              data-variant="primary"
+            >
+              {saving ? "Saving..." : "Save roster"}
+            </button>
+          </div>
+        </SettingsGroup>
         {guidanceField}
-        <RosterEditor
-          draft={editing.draft}
-          providers={providers}
-          error={validationError}
-          onChange={(draft) => setEditing({ ...editing, draft })}
-        />
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--hairline-subtle)] pt-3">
-          <button type="button" onClick={() => setEditing(null)} className={ACTION_CLASS}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={saving || validationError !== null || !settingsLoaded}
-            onClick={() => void handleSave()}
-            className={PRIMARY_CLASS}
-          >
-            {saving ? "Saving..." : "Save roster"}
-          </button>
-        </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4 text-xs">
-      {guidanceField}
-      <p className="text-2xs text-[var(--ink-secondary)]">
-        A roster defines a named set of agent models and efforts. When a message mentions one of its
-        keywords, the orchestrating agent can delegate across those seats.
-      </p>
-
-      {rosters.length === 0 ? (
-        <p className="text-2xs text-[var(--ink-muted)]">No rosters yet.</p>
-      ) : (
-        <ul className={LIST_CLASS}>
-          {rosters.map((roster) => (
-            <li
-              key={roster.id}
-              data-team-roster={roster.id}
-              className="flex items-center justify-between gap-2 px-3 py-2"
-            >
-              <div className="min-w-0">
-                <RosterSummary roster={roster} />
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                {repoRosterIds.has(roster.id) ? (
-                  <span className={BADGE_CLASS}>Overrides hobotnica.json</span>
-                ) : null}
-                {confirmingDeleteId === roster.id ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmingDeleteId(null)}
-                      className={ACTION_CLASS}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Confirm delete ${roster.name}`}
-                      disabled={saving || !settingsLoaded}
-                      onClick={() =>
-                        void persist(rosters.filter((entry) => entry.id !== roster.id)).then(
-                          (saved) => {
-                            if (saved) setConfirmingDeleteId(null);
-                          },
-                        )
-                      }
-                      className={`${ACTION_CLASS} text-[var(--status-failed)]`}
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      Confirm delete
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      aria-label={`Edit ${roster.name}`}
-                      onClick={() => startEditing(roster.id, draftFromRoster(roster))}
-                      className={ACTION_CLASS}
-                    >
-                      <Pencil className="h-3 w-3" />
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Duplicate ${roster.name}`}
-                      onClick={() =>
-                        startEditing(null, {
-                          ...draftFromRoster(roster),
-                          id: availableRosterId(roster.id, rosters),
-                          name: `${roster.name} copy`,
-                        })
-                      }
-                      className={ACTION_CLASS}
-                    >
-                      <Copy className="h-3 w-3" />
-                      Duplicate
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Delete ${roster.name}`}
-                      disabled={saving || !settingsLoaded}
-                      onClick={() => setConfirmingDeleteId(roster.id)}
-                      className={ACTION_CLASS}
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      Delete
-                    </button>
-                  </>
-                )}
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {repoGroups.map((group) => (
-        <section key={group.projectId} className="space-y-1.5">
-          <h3 className="truncate text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]">
-            {group.projectTitle}
-          </h3>
-          <ul className={LIST_CLASS}>
-            {group.rosters.map((roster) => (
+    <div className="stg-stack">
+      <SettingsGroup
+        id="settings-group-rosters"
+        icon={<Users className="h-4 w-4" />}
+        title="Rosters"
+        description="A roster defines a named set of agent models and efforts. When a message mentions one of its keywords, the orchestrating agent can delegate across those seats."
+        meta={
+          <button
+            type="button"
+            onClick={() => startEditing(null, NEW_ROSTER_DRAFT)}
+            className="stg-btn"
+            data-variant="primary"
+            data-size="sm"
+          >
+            <Plus className={ICON_CLASS} aria-hidden="true" />
+            New roster
+          </button>
+        }
+      >
+        {rosters.length === 0 ? (
+          <p className="stg-row-desc py-3">No rosters yet.</p>
+        ) : (
+          <ul className="stg-list">
+            {rosters.map((roster) => (
               <li
                 key={roster.id}
-                data-repo-team-roster={roster.id}
-                className="flex items-center justify-between gap-2 px-3 py-2"
+                data-team-roster={roster.id}
+                className="stg-list-row"
+                data-armed={confirmingDeleteId === roster.id ? "true" : undefined}
               >
                 <div className="min-w-0">
                   <RosterSummary roster={roster} />
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <span className={BADGE_CLASS}>Defined in hobotnica.json</span>
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                  {repoRosterIds.has(roster.id) ? (
+                    <SettingsStamp tone="brand">Overrides hobotnica.json</SettingsStamp>
+                  ) : null}
+                  {confirmingDeleteId === roster.id ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingDeleteId(null)}
+                        className="stg-btn"
+                        data-variant="ghost"
+                        data-size="sm"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Confirm delete ${roster.name}`}
+                        disabled={saving || !settingsLoaded}
+                        onClick={() =>
+                          void persist(rosters.filter((entry) => entry.id !== roster.id)).then(
+                            (saved) => {
+                              if (saved) setConfirmingDeleteId(null);
+                            },
+                          )
+                        }
+                        className="stg-btn"
+                        data-variant="danger"
+                        data-size="sm"
+                      >
+                        <Trash2 className={ICON_CLASS} aria-hidden="true" />
+                        Confirm delete
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={`Edit ${roster.name}`}
+                        onClick={() => startEditing(roster.id, draftFromRoster(roster))}
+                        className="stg-btn"
+                        data-variant="ghost"
+                        data-size="sm"
+                      >
+                        <Pencil className={ICON_CLASS} aria-hidden="true" />
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Duplicate ${roster.name}`}
+                        onClick={() =>
+                          startEditing(null, {
+                            ...draftFromRoster(roster),
+                            id: availableRosterId(roster.id, rosters),
+                            name: `${roster.name} copy`,
+                          })
+                        }
+                        className="stg-btn"
+                        data-variant="ghost"
+                        data-size="sm"
+                      >
+                        <Copy className={ICON_CLASS} aria-hidden="true" />
+                        Duplicate
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete ${roster.name}`}
+                        disabled={saving || !settingsLoaded}
+                        onClick={() => setConfirmingDeleteId(roster.id)}
+                        className="stg-btn"
+                        data-variant="ghost"
+                        data-size="sm"
+                      >
+                        <Trash2 className={ICON_CLASS} aria-hidden="true" />
+                        Delete
+                      </button>
+                    </>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </SettingsGroup>
+
+      {repoGroups.map((group) => (
+        <SettingsGroup
+          key={group.projectId}
+          id={`settings-group-repo-rosters-${group.projectId}`}
+          icon={<FileCode2 className="h-4 w-4" />}
+          title={group.projectTitle}
+          description="Shared by this repository in hobotnica.json. Override one to change it locally."
+        >
+          <ul className="stg-list">
+            {group.rosters.map((roster) => (
+              <li key={roster.id} data-repo-team-roster={roster.id} className="stg-list-row">
+                <div className="min-w-0">
+                  <RosterSummary roster={roster} />
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                  <SettingsStamp tone="muted">Defined in hobotnica.json</SettingsStamp>
                   {localRosterIds.has(roster.id) ? (
-                    <span className="px-2 py-1 text-2xs text-[var(--ink-muted)]">
-                      Overridden locally
-                    </span>
+                    <SettingsStamp tone="brand">Overridden locally</SettingsStamp>
                   ) : (
                     <button
                       type="button"
                       aria-label={`Override ${roster.name} locally`}
                       onClick={() => startEditing(null, draftFromRoster(roster))}
-                      className={ACTION_CLASS}
+                      className="stg-btn"
+                      data-variant="ghost"
+                      data-size="sm"
                     >
-                      <GitBranch className="h-3 w-3" />
+                      <GitBranch className={ICON_CLASS} aria-hidden="true" />
                       Override locally
                     </button>
                   )}
@@ -328,19 +366,10 @@ export function TeamsSettingsTab({
               </li>
             ))}
           </ul>
-        </section>
+        </SettingsGroup>
       ))}
 
-      <div className="flex justify-end">
-        <button
-          type="button"
-          onClick={() => startEditing(null, NEW_ROSTER_DRAFT)}
-          className={PRIMARY_CLASS}
-        >
-          <Plus className="h-3.5 w-3.5" />
-          New roster
-        </button>
-      </div>
+      {guidanceField}
     </div>
   );
 }
