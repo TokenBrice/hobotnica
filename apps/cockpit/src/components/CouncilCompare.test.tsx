@@ -700,9 +700,20 @@ describe("CouncilCompare matrix hydration and scope", () => {
       writable: true,
     });
     const ids = SEAT_IDS.slice(0, 3);
-    const subagents = ids.map((id, index) =>
-      makeSubagent(id, index === 0 ? "## Blockers\n- Guard queued draft." : seatMarkdown(id)),
-    );
+    const efforts = ["xhigh", "persistent", "vendor-turbo"] as const;
+    const subagents = ids.map((id, index) => {
+      const base = makeSubagent(
+        id,
+        index === 0 ? "## Blockers\n- Guard queued draft." : seatMarkdown(id),
+      );
+      return {
+        ...base,
+        modelSelection: {
+          ...base.modelSelection!,
+          options: [{ id: "reasoningEffort", value: efforts[index]! }],
+        },
+      };
+    });
     const items = subagents.map((agent, index) => ({
       ...makeTurnItem(agent),
       id: `sr-item-${index}`,
@@ -768,6 +779,15 @@ describe("CouncilCompare matrix hydration and scope", () => {
       expect(container.querySelector('[role="status"]')?.textContent).toContain(
         "Showing 2 of 3: replaced oldest column",
       );
+      expect(container.querySelector('[data-verdict-seat-key="seat-1"]')?.textContent).toContain(
+        "gpt-6.2-astra · xhigh",
+      );
+      expect(container.querySelector('[data-verdict-seat-key="seat-2"]')?.textContent).toContain(
+        "gpt-6.2-astra · persistent",
+      );
+      expect(container.querySelector('[data-verdict-seat-key="seat-3"]')?.textContent).toContain(
+        "gpt-6.2-astra · vendor-turbo",
+      );
 
       await act(async () => setLanguage("sr-Cyrl"));
       expect(container.querySelector("h2")?.textContent).toBe("Поређење већа");
@@ -783,8 +803,18 @@ describe("CouncilCompare matrix hydration and scope", () => {
       expect(container.querySelector('[data-verdict-seat-key="seat-1"]')?.textContent).toContain(
         "Б:1 К:1 с:1",
       );
+      expect(container.querySelector('[data-verdict-seat-key="seat-1"]')?.textContent).toContain(
+        "gpt-6.2-astra · Врло високо",
+      );
+      expect(container.querySelector('[data-verdict-seat-key="seat-2"]')?.textContent).toContain(
+        "gpt-6.2-astra · Истрајно",
+      );
+      expect(container.querySelector('[data-verdict-seat-key="seat-3"]')?.textContent).toContain(
+        "gpt-6.2-astra · vendor-turbo",
+      );
       const seat1Col = container.querySelector('[data-compare-column-key="seat-1"]');
       if (seat1Col) {
+        expect(seat1Col.textContent).toContain("gpt-6.2-astra · Врло високо");
         expect(seat1Col.textContent).toContain("Комплетан преглед");
         expect(seat1Col.textContent).toContain("Исправка: Preserve the queue.");
         expect(seat1Col.textContent).toContain("Draft lost on retry");
@@ -799,12 +829,20 @@ describe("CouncilCompare matrix hydration and scope", () => {
       expect(container.querySelector('[role="status"]')?.textContent).toContain(
         "Showing 2 of 3: replaced oldest column",
       );
+      expect(container.querySelector('[data-verdict-seat-key="seat-1"]')?.textContent).toContain(
+        "gpt-6.2-astra · xhigh",
+      );
+      expect(container.querySelector('[data-verdict-seat-key="seat-2"]')?.textContent).toContain(
+        "gpt-6.2-astra · persistent",
+      );
 
       await act(async () => setLanguage("sr-Cyrl"));
       act(() => findButtonByText(container, "Убаци резиме (4 места)")!.click());
       const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]!.text;
       expect(digest).toContain("## Council Compare Digest");
       expect(digest).toContain("**Coverage:** 4 seats");
+      expect(digest).toContain("Codex · gpt-6.2-astra · (xhigh)");
+      expect(digest).toContain("Codex · gpt-6.2-astra · (persistent)");
       expect(digest).toContain("Draft lost on retry (send.ts:42) · Fix: Preserve the queue.");
       expect(digest).toContain("seat-gone (not found)");
     } finally {

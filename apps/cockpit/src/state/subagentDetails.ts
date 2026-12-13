@@ -1,6 +1,8 @@
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { getT } from "../i18n/index.ts";
 import { isShellRuntimeRequestOperatorTargeted, type FleetAgentEntry } from "./fleetReducer.ts";
+import { localizeOptionLabel } from "./modelDisplay.ts";
 import { getOperatorPendingActions } from "./subagentFormat.ts";
 import { nonEmptyString } from "./valueHelpers.ts";
 
@@ -30,11 +32,13 @@ export function formatCompactModelEffort(
   const cleanEffort = nonEmptyString(effort);
   const formattedModel =
     cleanModel !== null ? (compact ? compactModelName(cleanModel) : cleanModel) : null;
+  const formattedEffort =
+    cleanEffort !== null ? localizeOptionLabel(cleanEffort, getT("composer")) : null;
 
-  if (formattedModel !== null && cleanEffort !== null) {
-    return `${formattedModel} · ${cleanEffort}`;
+  if (formattedModel !== null && formattedEffort !== null) {
+    return `${formattedModel} · ${formattedEffort}`;
   }
-  return formattedModel ?? cleanEffort ?? null;
+  return formattedModel ?? formattedEffort ?? null;
 }
 
 export function resolveFirstOperatorPendingRequestId(

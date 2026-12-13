@@ -641,7 +641,10 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
     restoreWindowWidth: true,
   });
 
-  function renderLiveWave(lastTurnActivityAtMs: number) {
+  function renderLiveWave(
+    lastTurnActivityAtMs: number,
+    efforts?: { readonly alpha?: string; readonly beta?: string },
+  ) {
     const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
       "child-a": makeFleetTelemetry({
         key: "child-a",
@@ -651,6 +654,7 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
         title: "Seat Alpha",
         providerDriver: "codex",
         providerInstanceId: "codex",
+        ...(efforts?.alpha ? { effort: efforts.alpha } : {}),
         phase: "thinking",
         planProgress: { completed: 1, total: 4, currentStep: "Audit guards" },
         tokenUsage: { totalTokens: 12_000 },
@@ -665,6 +669,7 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
         title: "Seat Beta",
         providerDriver: "claudeAgent",
         providerInstanceId: "claudeAgent",
+        ...(efforts?.beta ? { effort: efforts.beta } : {}),
         phase: "tool_running",
         activeToolName: "grep",
         tokenUsage: { inputTokens: 3_000, outputTokens: 500 },
@@ -760,12 +765,17 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
     vi.setSystemTime(T0_MS + 60_000);
     const head = () =>
       container.querySelector("[data-wave-hud-head] .hud-wave-head-title")?.textContent;
+    const alphaTitle = () =>
+      container.querySelector<HTMLElement>('[data-wave-child-key="child-a"] [data-wave-inspect]')
+        ?.title;
     const betaTitle = () =>
       container.querySelector<HTMLElement>('[data-wave-child-key="child-b"] [data-wave-inspect]')
         ?.title;
     try {
-      renderLiveWave(T0_MS + 50_000);
+      renderLiveWave(T0_MS + 50_000, { alpha: "xhigh", beta: "persistent" });
       expect(head()).toBe("Council wave · 2 seats");
+      expect(alphaTitle()).toContain("gpt-6.2-astra · xhigh");
+      expect(betaTitle()).toContain("gpt-6.2-astra · persistent");
 
       await act(async () => {
         await setLanguage("sr-Cyrl");
@@ -777,7 +787,9 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
       expect(stamp("child-a")?.textContent).toBe("РАЗМИШЉА");
       expect(stamp("child-b")?.getAttribute("data-agent-stamp")).toBe("TOOL_RUN");
       expect(stamp("child-b")?.textContent).toBe("АЛАТ");
+      expect(alphaTitle()).toContain("gpt-6.2-astra · Врло високо");
       expect(betaTitle()).toContain("Seat Beta");
+      expect(betaTitle()).toContain("gpt-6.2-astra · Истрајно");
       expect(betaTitle()).toContain("Претражује датотеке");
       expect(container.textContent).toContain("Audit guards");
       expect(
@@ -793,6 +805,8 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
     }
     expect(head()).toBe("Council wave · 2 seats");
     expect(stamp("child-b")?.textContent).toBe("TOOL_RUN");
+    expect(alphaTitle()).toContain("gpt-6.2-astra · xhigh");
+    expect(betaTitle()).toContain("gpt-6.2-astra · persistent");
     expect(betaTitle()).toContain("Searching files");
   });
 });

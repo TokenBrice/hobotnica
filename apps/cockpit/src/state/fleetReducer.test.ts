@@ -9,6 +9,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import {
   buildCouncilCompareDigest,
   extractMarkdownHeadings,
@@ -1765,6 +1766,62 @@ describe("fleetReducer", () => {
     expect(nonReviewDigest).toContain("### Completed Agent\n");
     const completedExcerpt = nonReviewDigest.split("### Completed Agent\n")[1]!.split("\n\n")[0]!;
     expect(completedExcerpt.length).toBeLessThanOrEqual(400);
+  });
+
+  it("localizes known effort levels in formatCompactModelEffort in Serbian while keeping models, custom labels, missing values, and English unchanged", async () => {
+    expect(formatCompactModelEffort("claude-opus-5-5-20250929", "xhigh", true)).toBe(
+      "opus-5.5 · xhigh",
+    );
+    expect(formatCompactModelEffort("claude-opus-5-5-20250929", "Extra High", false)).toBe(
+      "claude-opus-5-5-20250929 · Extra High",
+    );
+    expect(formatCompactModelEffort("gpt-6.2-astra", "persistent", true)).toBe(
+      "gpt-6.2-astra · persistent",
+    );
+    expect(formatCompactModelEffort("gpt-6.2-astra", "Vendor Turbo", true)).toBe(
+      "gpt-6.2-astra · Vendor Turbo",
+    );
+    expect(formatCompactModelEffort(null, "persistent", true)).toBe("persistent");
+    expect(formatCompactModelEffort("claude-opus-5-5-20250929", null, true)).toBe("opus-5.5");
+    expect(formatCompactModelEffort("claude-opus-5-5-20250929", "   ", true)).toBe("opus-5.5");
+    expect(formatCompactModelEffort(null, null, true)).toBeNull();
+    expect(formatCompactModelEffort(undefined, "   ", false)).toBeNull();
+
+    try {
+      await setLanguage("sr-Cyrl");
+      expect(formatCompactModelEffort("claude-opus-5-5-20250929", "xhigh", true)).toBe(
+        "opus-5.5 · Врло високо",
+      );
+      expect(formatCompactModelEffort("claude-opus-5-5-20250929", "Extra High", false)).toBe(
+        "claude-opus-5-5-20250929 · Врло високо",
+      );
+      expect(formatCompactModelEffort("gpt-6.2-astra", "persistent", true)).toBe(
+        "gpt-6.2-astra · Истрајно",
+      );
+      expect(formatCompactModelEffort("gpt-6.2-astra", "Persistent", true)).toBe(
+        "gpt-6.2-astra · Истрајно",
+      );
+      expect(formatCompactModelEffort(null, "persistent", true)).toBe("Истрајно");
+      expect(formatCompactModelEffort("gpt-6.2-astra", "Vendor Turbo", true)).toBe(
+        "gpt-6.2-astra · Vendor Turbo",
+      );
+      expect(formatCompactModelEffort("claude-opus-5-5-20250929", "Ultrathink", true)).toBe(
+        "opus-5.5 · Ultrathink",
+      );
+      expect(formatCompactModelEffort("claude-opus-5-5-20250929", null, true)).toBe("opus-5.5");
+      expect(formatCompactModelEffort("claude-opus-5-5-20250929", "   ", true)).toBe("opus-5.5");
+      expect(formatCompactModelEffort(null, null, true)).toBeNull();
+      expect(formatCompactModelEffort("", "   ", false)).toBeNull();
+    } finally {
+      await setLanguage("en");
+    }
+
+    expect(formatCompactModelEffort("claude-opus-5-5-20250929", "xhigh", true)).toBe(
+      "opus-5.5 · xhigh",
+    );
+    expect(formatCompactModelEffort("gpt-6.2-astra", "persistent", true)).toBe(
+      "gpt-6.2-astra · persistent",
+    );
   });
 
   it("includes W3 shell pendingOperatorActions in attention filter, wave needsYouCount, and countFleetAttentionAgents", () => {
