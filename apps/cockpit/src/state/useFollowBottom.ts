@@ -548,71 +548,88 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     scrollEl?.addEventListener("touchmove", handleTouchMove, { passive: true });
     scrollEl?.addEventListener("pointerdown", handlePointerDown);
 
+    const reconcileResize = () => {
+      const currentScroller = scrollerRef.current;
+      const currentContent = contentRef.current;
+      if (!currentScroller || !currentContent || !ready) return;
+      const collapsedToZero =
+        wasVisibleInResizeRef.current &&
+        currentScroller.clientHeight === 0 &&
+        currentScroller.clientWidth === 0 &&
+        currentScroller.scrollHeight === 0;
+      if (isScrollerHidden(currentScroller) || collapsedToZero) {
+        wasHiddenInResizeRef.current = true;
+        return;
+      }
+      if (currentScroller.clientHeight > 0 || currentScroller.clientWidth > 0) {
+        wasVisibleInResizeRef.current = true;
+      }
+      onMeasureRef.current?.(currentScroller);
+
+      const prevWidth = lastMeasuredWidthRef.current;
+      const nextWidth = measureContentWidth(currentScroller, currentContent);
+      const widthChanged = prevWidth > 0 && nextWidth > 0 && Math.abs(nextWidth - prevWidth) >= 1;
+      if (nextWidth > 0) lastMeasuredWidthRef.current = nextWidth;
+
+      const revealedFromCssHide = wasHiddenInResizeRef.current;
+      wasHiddenInResizeRef.current = false;
+
+      if (scrollStateRef.current.isFollowingBottom) {
+        pinToBottom(currentScroller);
+        return;
+      }
+
+      const heightChanged =
+        currentScroller.scrollHeight !== scrollStateRef.current.lastScrollHeight;
+      const activeAnchor =
+        heldAnchorRef.current ??
+        (widthChanged || heightChanged || revealedFromCssHide
+          ? lastReadingAnchorRef.current
+          : null);
+      if (activeAnchor !== null) {
+        reapplyHeldAnchor(currentScroller, activeAnchor);
+        const pending = pendingPersistRef.current;
+        if (
+          pending?.scopeKey === scopeKey &&
+          pending.position.scrollTop !== currentScroller.scrollTop
+        ) {
+          pendingPersistRef.current = {
+            scopeKey,
+            position: { ...pending.position, scrollTop: currentScroller.scrollTop },
+          };
+        }
+      } else if (revealedFromCssHide && scrollStateRef.current.scrollTop > 0) {
+        writeScrollTop(currentScroller, scrollStateRef.current.scrollTop);
+      }
+      scrollStateRef.current.scrollTop = currentScroller.scrollTop;
+      scrollStateRef.current.lastScrollHeight = currentScroller.scrollHeight;
+      const shouldShowJumpLatest =
+        currentScroller.scrollHeight - currentScroller.scrollTop - currentScroller.clientHeight >
+        jumpThresholdPx;
+      syncJumpLatestState(shouldShowJumpLatest);
+      if (!shouldShowJumpLatest) syncNewActivityState(false);
+    };
+
+    let resizeFrame: number | null = null;
     const observer =
       contentEl && typeof globalThis.ResizeObserver !== "undefined"
-        ? new globalThis.ResizeObserver(() => {
-            const currentScroller = scrollerRef.current;
-            const currentContent = contentRef.current;
-            if (!currentScroller || !currentContent || !ready) return;
-            const collapsedToZero =
-              wasVisibleInResizeRef.current &&
-              currentScroller.clientHeight === 0 &&
-              currentScroller.clientWidth === 0 &&
-              currentScroller.scrollHeight === 0;
-            if (isScrollerHidden(currentScroller) || collapsedToZero) {
-              wasHiddenInResizeRef.current = true;
+        ? new globalThis.ResizeObserver((entries) => {
+            // At fractional zoom WebKit can resize a Markdown block again during delivery.
+            // Coalesce content-only changes, but restore the viewport immediately on resize.
+            if (
+              !Number.isInteger(globalThis.devicePixelRatio ?? 1) &&
+              entries.every((entry) => entry.target === contentEl) &&
+              typeof requestAnimationFrame === "function"
+            ) {
+              resizeFrame ??= requestAnimationFrame(() => {
+                resizeFrame = null;
+                reconcileResize();
+              });
               return;
             }
-            if (currentScroller.clientHeight > 0 || currentScroller.clientWidth > 0) {
-              wasVisibleInResizeRef.current = true;
-            }
-            onMeasureRef.current?.(currentScroller);
-
-            const prevWidth = lastMeasuredWidthRef.current;
-            const nextWidth = measureContentWidth(currentScroller, currentContent);
-            const widthChanged =
-              prevWidth > 0 && nextWidth > 0 && Math.abs(nextWidth - prevWidth) >= 1;
-            if (nextWidth > 0) lastMeasuredWidthRef.current = nextWidth;
-
-            const revealedFromCssHide = wasHiddenInResizeRef.current;
-            wasHiddenInResizeRef.current = false;
-
-            if (scrollStateRef.current.isFollowingBottom) {
-              pinToBottom(currentScroller);
-              return;
-            }
-
-            const heightChanged =
-              currentScroller.scrollHeight !== scrollStateRef.current.lastScrollHeight;
-            const activeAnchor =
-              heldAnchorRef.current ??
-              (widthChanged || heightChanged || revealedFromCssHide
-                ? lastReadingAnchorRef.current
-                : null);
-            if (activeAnchor !== null) {
-              reapplyHeldAnchor(currentScroller, activeAnchor);
-              const pending = pendingPersistRef.current;
-              if (
-                pending?.scopeKey === scopeKey &&
-                pending.position.scrollTop !== currentScroller.scrollTop
-              ) {
-                pendingPersistRef.current = {
-                  scopeKey,
-                  position: { ...pending.position, scrollTop: currentScroller.scrollTop },
-                };
-              }
-            } else if (revealedFromCssHide && scrollStateRef.current.scrollTop > 0) {
-              writeScrollTop(currentScroller, scrollStateRef.current.scrollTop);
-            }
-            scrollStateRef.current.scrollTop = currentScroller.scrollTop;
-            scrollStateRef.current.lastScrollHeight = currentScroller.scrollHeight;
-            const shouldShowJumpLatest =
-              currentScroller.scrollHeight -
-                currentScroller.scrollTop -
-                currentScroller.clientHeight >
-              jumpThresholdPx;
-            syncJumpLatestState(shouldShowJumpLatest);
-            if (!shouldShowJumpLatest) syncNewActivityState(false);
+            if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+            resizeFrame = null;
+            reconcileResize();
           })
         : null;
     if (observer && contentEl) {
@@ -621,6 +638,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     }
     return () => {
       observer?.disconnect();
+      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
       scrollEl?.removeEventListener("click", handleInspect, true);
       scrollEl?.removeEventListener("wheel", handleWheel);
       scrollEl?.removeEventListener("touchstart", handleTouchStart);

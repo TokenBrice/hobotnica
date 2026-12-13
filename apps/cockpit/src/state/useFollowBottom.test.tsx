@@ -43,19 +43,20 @@ function makeRect(top: number, height: number, width: number): DOMRect {
 
 function mockResizeObserver() {
   const original = globalThis.ResizeObserver;
-  let callback: (() => void) | null = null;
+  let callback: ((target?: Element) => void) | null = null;
   globalThis.ResizeObserver = class MockResizeObserver {
     constructor(cb: ResizeObserverCallback) {
-      callback = () => cb([], this as unknown as ResizeObserver);
+      callback = (target) =>
+        cb(target ? [{ target } as ResizeObserverEntry] : [], this as unknown as ResizeObserver);
     }
     observe() {}
     unobserve() {}
     disconnect() {}
   } as unknown as typeof ResizeObserver;
   return {
-    trigger: () => {
+    trigger: (target?: Element) => {
       act(() => {
-        callback?.();
+        callback?.(target);
       });
     },
     restore: () => {
@@ -187,6 +188,60 @@ describe("useFollowBottom passage anchoring", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it("coalesces fractional-zoom content growth outside resize delivery and drops stale frames", () => {
+    const observer = mockResizeObserver();
+    const frames = new Map<number, FrameRequestCallback>();
+    let frameId = 0;
+    vi.stubGlobal("devicePixelRatio", 1.25);
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.set(++frameId, callback);
+      return frameId;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    try {
+      const apiRef: RefObject<UseFollowBottomResult | null> = { current: null };
+      act(() =>
+        root.render(
+          <FollowBottomHarness options={{ scopeKey: "zoom" }} apiRef={apiRef}>
+            Reply
+          </FollowBottomHarness>,
+        ),
+      );
+      const scroller = apiRef.current!.scrollerRef.current!;
+      const content = apiRef.current!.contentRef.current!;
+      const geometry: LayoutGeometry = {
+        viewportTop: 0,
+        viewportHeight: 201,
+        contentWidth: 488,
+        scrollHeight: 588,
+        boxes: new Map(),
+      };
+      installGeometryMock(scroller, content, geometry);
+      observer.trigger(scroller);
+      expect(scroller.scrollTop).toBe(387);
+      geometry.scrollHeight = 700;
+      observer.trigger(content);
+      geometry.scrollHeight = 800;
+      observer.trigger(content);
+      expect(scroller.scrollTop).toBe(387);
+      expect(frames.size).toBe(1);
+      act(() => {
+        const callbacks = [...frames.values()];
+        frames.clear();
+        for (const cb of callbacks) cb(0);
+      });
+      expect(scroller.scrollTop).toBe(599);
+      geometry.scrollHeight = 850;
+      observer.trigger(content);
+      expect(frames.size).toBe(1);
+      act(() => root.render(null));
+      expect(frames.size).toBe(0);
+    } finally {
+      observer.restore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps following when WebKit coalesces a clamped bottom write with async Markdown growth", () => {
