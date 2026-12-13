@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import * as wordsBridge from "../markdown/wordsBridge.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { commandOutputKey } from "../state/store/commandOutput.ts";
 import { DEFAULT_COCKPIT_UI_PREFS } from "../state/localPersistence.ts";
 import { applyThreadStreamItem, createInitialActiveThreadState } from "../state/threadSync.ts";
 import { CommandRow } from "./CommandRow.tsx";
@@ -529,6 +530,11 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
 
     expect(subscribeCommandOutput).toHaveBeenCalledWith("thread-parent", "cmd-inherited-1");
     expect(getTurnItem).toHaveBeenCalledWith("thread-parent", "tool-inherited-1");
+
+    act(() => {
+      cmdToggle!.click();
+    });
+    expect(unsubscribeCommandOutput).toHaveBeenCalledWith("thread-parent", "cmd-inherited-1");
   });
 
   it("deduplicates non-adjacent subagent rows of the same wave while preserving interleaved reasoning rows", async () => {
@@ -2247,7 +2253,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     act(() => {
       useCockpitStore.setState({
         commandOutputsByItemId: {
-          "cmd-trunc-1": {
+          [commandOutputKey(threadId, "cmd-trunc-1")]: {
             itemId: "cmd-trunc-1",
             threadId,
             text: "PASS all tests",

@@ -27,6 +27,7 @@ import {
 } from "../markdown/highlightBridge.ts";
 import { resolvePreferredEditor, type LightboxImage } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { commandOutputKey } from "../state/store/commandOutput.ts";
 import { formatDurationMs } from "../state/elapsedTimer.ts";
 import { computeItemDurationMs, relativizePath, SplitFilePath } from "./commandRowShared.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
@@ -238,7 +239,9 @@ function CommandExecutionExpanded({
 }) {
   const subscribeCommandOutput = useCockpitStore((state) => state.subscribeCommandOutput);
   const unsubscribeCommandOutput = useCockpitStore((state) => state.unsubscribeCommandOutput);
-  const liveOutput = useCockpitStore((state) => state.commandOutputsByItemId[item.id] ?? null);
+  const liveOutput = useCockpitStore(
+    (state) => state.commandOutputsByItemId[commandOutputKey(threadId, item.id)] ?? null,
+  );
 
   const [wrapped, setWrapped] = useState(false);
   const [ansiRenderer, setAnsiRenderer] = useState<AnsiRenderer | null>(() =>
@@ -253,7 +256,7 @@ function CommandExecutionExpanded({
   useEffect(() => {
     subscribeCommandOutput(threadId, item.id);
     return () => {
-      unsubscribeCommandOutput(item.id);
+      unsubscribeCommandOutput(threadId, item.id);
     };
   }, [item.id, subscribeCommandOutput, threadId, unsubscribeCommandOutput]);
 

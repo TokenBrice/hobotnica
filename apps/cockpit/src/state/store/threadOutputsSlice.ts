@@ -1,4 +1,4 @@
-import { applyCommandOutputFrame } from "./commandOutput.ts";
+import { applyCommandOutputFrame, commandOutputKey } from "./commandOutput.ts";
 import type { StoreContext } from "./context.ts";
 import { KeyedRpcStreamPool } from "./keyedRpcStreamPool.ts";
 import { isTerminalWorktreePhase } from "./storeHelpers.ts";
@@ -14,49 +14,93 @@ interface DesiredWorktreeSetup {
 export function createThreadOutputsSlice(ctx: StoreContext) {
   const { set } = ctx;
   const commandOutputTrailingCr = new Map<string, boolean>();
+  // Surfaces that expanded each (source thread, item); the stream lives while any remain.
+  const commandOutputRefs = new Map<string, number>();
+  // Attach token per key: frames from a replaced, dropped or pre-disconnect handle are ignored.
+  const commandOutputAttach = new Map<string, number>();
+  let nextCommandOutputAttach = 0;
   const reportError = (error: { readonly message: string }) => ctx.reportError(error.message);
 
   const commandOutputs = new KeyedRpcStreamPool<
     "orchestration.subscribeCommandOutput",
-    { readonly threadId: string }
+    { readonly threadId: string; readonly itemId: string }
   >({
     tag: "orchestration.subscribeCommandOutput",
     getClient: () => ctx.runtime.rpcClient,
-    payload: (itemId, { threadId }) => ({ threadId, itemId }),
+    payload: (_key, { threadId, itemId }) => ({ threadId, itemId }),
     replaceLive: true,
     keepDesiredOnError: false,
     dropDesiredOnEnd: true,
     onReportableError: reportError,
-    handlers: (itemId, { threadId }) => ({
-      onValue: (frame) => {
-        set((state) => {
-          const { tail, trailingCr } = applyCommandOutputFrame(
-            state.commandOutputsByItemId[itemId],
-            commandOutputTrailingCr.get(itemId) ?? false,
-            threadId,
-            itemId,
-            frame,
-          );
-          commandOutputTrailingCr.set(itemId, trailingCr);
-          return { commandOutputsByItemId: { ...state.commandOutputsByItemId, [itemId]: tail } };
-        });
-        if (!frame.running) commandOutputs.desired.delete(itemId);
-      },
-      onEnd: () => {
-        commandOutputTrailingCr.delete(itemId);
-        set((state) => {
-          const current = state.commandOutputsByItemId[itemId];
-          if (current === undefined || !current.running) return state;
-          return {
-            commandOutputsByItemId: {
-              ...state.commandOutputsByItemId,
-              [itemId]: { ...current, running: false },
-            },
-          };
-        });
-      },
-    }),
+    handlers: (key, { threadId, itemId }) => {
+      const attach = ++nextCommandOutputAttach;
+      commandOutputAttach.set(key, attach);
+      commandOutputTrailingCr.delete(key);
+      const current = () => commandOutputAttach.get(key) === attach;
+      return {
+        onValue: (frame) => {
+          if (!current()) return;
+          set((state) => {
+            const { tail, trailingCr } = applyCommandOutputFrame(
+              state.commandOutputsByItemId[key],
+              commandOutputTrailingCr.get(key) ?? false,
+              threadId,
+              itemId,
+              frame,
+            );
+            commandOutputTrailingCr.set(key, trailingCr);
+            return { commandOutputsByItemId: { ...state.commandOutputsByItemId, [key]: tail } };
+          });
+          if (!frame.running) commandOutputs.desired.delete(key);
+        },
+        onEnd: () => {
+          if (!current()) return;
+          commandOutputAttach.delete(key);
+          commandOutputTrailingCr.delete(key);
+          set((state) => {
+            const tail = state.commandOutputsByItemId[key];
+            if (tail === undefined || !tail.running) return state;
+            return {
+              commandOutputsByItemId: {
+                ...state.commandOutputsByItemId,
+                [key]: { ...tail, running: false },
+              },
+            };
+          });
+        },
+      };
+    },
   });
+
+  const subscribeCommandOutput = (threadId: string, itemId: string) => {
+    const key = commandOutputKey(threadId, itemId);
+    const refs = commandOutputRefs.get(key) ?? 0;
+    commandOutputRefs.set(key, refs + 1);
+    // A finished tail stays cached for extra surfaces; anything else (first ref, a stream torn
+    // down while still expanded) needs the desired key back.
+    if (refs > 0 && commandOutputs.desired.has(key)) return;
+    if (refs > 0 && ctx.get().commandOutputsByItemId[key]?.running === false) return;
+    commandOutputs.want(key, { threadId, itemId });
+  };
+
+  const unsubscribeCommandOutput = (threadId: string, itemId: string) => {
+    const key = commandOutputKey(threadId, itemId);
+    const refs = commandOutputRefs.get(key) ?? 0;
+    if (refs > 1) {
+      commandOutputRefs.set(key, refs - 1);
+      return;
+    }
+    if (refs === 0) return;
+    commandOutputRefs.delete(key);
+    commandOutputAttach.delete(key);
+    commandOutputs.drop(key);
+    commandOutputTrailingCr.delete(key);
+    if (ctx.get().commandOutputsByItemId[key] === undefined) return;
+    set((state) => {
+      const { [key]: _released, ...rest } = state.commandOutputsByItemId;
+      return { commandOutputsByItemId: rest };
+    });
+  };
 
   const worktreeSetups = new KeyedRpcStreamPool<
     "orchestration.subscribeWorktreeSetup",
@@ -108,11 +152,8 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
     "subscribeWorktreeSetup" | "subscribeCommandOutput" | "unsubscribeCommandOutput"
   > = {
     subscribeWorktreeSetup,
-    subscribeCommandOutput: (threadId, itemId) => commandOutputs.want(itemId, { threadId }),
-    unsubscribeCommandOutput: (itemId) => {
-      commandOutputs.drop(itemId);
-      commandOutputTrailingCr.delete(itemId);
-    },
+    subscribeCommandOutput,
+    unsubscribeCommandOutput,
   };
 
   return {
@@ -120,8 +161,13 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
     commandOutputs,
     worktreeSetups,
     subscribeWorktreeSetup,
+    /**
+     * Closes every output stream. Reference counts survive so still-expanded surfaces
+     * resubscribe on reconnect (`clearDesired: false`) or on their next subscribe.
+     */
     unsubscribeAllCommandOutputs: (clearDesired: boolean) => {
       commandOutputs.clear(clearDesired);
+      commandOutputAttach.clear();
       commandOutputTrailingCr.clear();
     },
   };

@@ -25,6 +25,7 @@ import {
   writePersistedNavigation,
   type StorageLike,
 } from "./localPersistence.ts";
+import { commandOutputKey } from "./store/commandOutput.ts";
 import { defaultSetDocumentTitle } from "./store/storeHelpers.ts";
 import type { CockpitStoreDependencies } from "./store/types.ts";
 import { resolveCouncilSeatKeys } from "./store/uiSlice.ts";
@@ -1203,7 +1204,9 @@ describe("cockpitStore", () => {
         { kind: "append", text: "line 2\n", truncated: false, running: false },
       ],
     });
-    expect(store.getState().commandOutputsByItemId["cmd-anchor"]).toEqual({
+    expect(
+      store.getState().commandOutputsByItemId[commandOutputKey("thread-1", "cmd-anchor")],
+    ).toEqual({
       itemId: "cmd-anchor",
       threadId: "thread-1",
       text: "line 1\nline 2\n",
@@ -1834,7 +1837,9 @@ describe("cockpitStore", () => {
         { kind: "append", text: "progress 100%", truncated: false, running: true },
       ],
     });
-    expect(store.getState().commandOutputsByItemId["cmd-live"]?.text).toBe("progress 100%");
+    expect(
+      store.getState().commandOutputsByItemId[commandOutputKey("thread-1", "cmd-live")]?.text,
+    ).toBe("progress 100%");
 
     const hugeChunk = `${"x".repeat(1024)}\n`.repeat(80);
     ws1.receiveJson({
@@ -1842,7 +1847,8 @@ describe("cockpitStore", () => {
       requestId: cmdReq1.id,
       values: [{ kind: "append", text: hugeChunk, truncated: false, running: true }],
     });
-    const bounded = store.getState().commandOutputsByItemId["cmd-live"]!;
+    const bounded =
+      store.getState().commandOutputsByItemId[commandOutputKey("thread-1", "cmd-live")]!;
     expect(bounded.text.length).toBeLessThanOrEqual(64 * 1024);
     expect(bounded.truncated).toBe(true);
 
@@ -4497,6 +4503,100 @@ describe("cockpitStore", () => {
     expect(store.getState().lastVisitedAtByThreadId).toEqual({});
   });
 
+  it("keys command output by source thread and item, reference counts surfaces, ignores released frames, and reattaches across reconnect", async () => {
+    const { createStore, initialize, sockets } = makeStoreHarness();
+    const store = createStore();
+    const ws1 = await initialize(store);
+    const keyA = commandOutputKey("thread-a", "cmd-1");
+    const keyB = commandOutputKey("thread-b", "cmd-1");
+    const interrupted = (socket: FakeWebSocket, requestId: string) =>
+      socket.sentFrames.some((f) => f._tag === "Interrupt" && f.requestId === requestId);
+
+    // Two panes expand thread-a's item; a third root expands an unrelated item with the same local ID.
+    store.getState().subscribeCommandOutput("thread-a", "cmd-1");
+    store.getState().subscribeCommandOutput("thread-a", "cmd-1");
+    store.getState().subscribeCommandOutput("thread-b", "cmd-1");
+    const requests1 = ws1.findRequests("orchestration.subscribeCommandOutput");
+    expect(requests1.map((request) => request.payload)).toEqual([
+      { threadId: "thread-a", itemId: "cmd-1" },
+      { threadId: "thread-b", itemId: "cmd-1" },
+    ]);
+    const [reqA, reqB] = requests1 as [(typeof requests1)[number], (typeof requests1)[number]];
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: reqA.id,
+      values: [{ kind: "replace", text: "alpha\r", truncated: false, running: true }],
+    });
+    ws1.receiveJson({
+      _tag: "Chunk",
+      requestId: reqB.id,
+      values: [{ kind: "replace", text: "beta\n", truncated: false, running: true }],
+    });
+    expect(store.getState().commandOutputsByItemId[keyA]).toMatchObject({
+      threadId: "thread-a",
+      itemId: "cmd-1",
+      text: "alpha",
+    });
+    expect(store.getState().commandOutputsByItemId[keyB]).toMatchObject({
+      threadId: "thread-b",
+      text: "beta\n",
+    });
+
+    // Collapsing one of two surfaces keeps the shared stream and tail.
+    store.getState().unsubscribeCommandOutput("thread-a", "cmd-1");
+    expect(interrupted(ws1, reqA.id)).toBe(false);
+    expect(store.getState().commandOutputsByItemId[keyA]?.text).toBe("alpha");
+
+    // Disconnect/reconnect reattaches each desired (thread, item) once with a fresh tail fold.
+    ws1.dropConnection();
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.advanceTimersByTime(250);
+    const ws2 = sockets[1]!;
+    ws2.open();
+    const requests2 = ws2.findRequests("orchestration.subscribeCommandOutput");
+    expect(requests2.map((request) => request.payload)).toEqual([
+      { threadId: "thread-a", itemId: "cmd-1" },
+      { threadId: "thread-b", itemId: "cmd-1" },
+    ]);
+    const [reqA2, reqB2] = requests2 as [(typeof requests2)[number], (typeof requests2)[number]];
+    ws2.receiveJson({
+      _tag: "Chunk",
+      requestId: reqA2.id,
+      values: [{ kind: "replace", text: "alpha 2\n", truncated: false, running: true }],
+    });
+    expect(store.getState().commandOutputsByItemId[keyA]?.text).toBe("alpha 2\n");
+
+    // The last surface releases: stream closes, cached tail goes, and late frames are ignored.
+    store.getState().unsubscribeCommandOutput("thread-a", "cmd-1");
+    store.getState().unsubscribeCommandOutput("thread-a", "cmd-1");
+    expect(interrupted(ws2, reqA2.id)).toBe(true);
+    expect(store.getState().commandOutputsByItemId[keyA]).toBeUndefined();
+    ws2.receiveJson({
+      _tag: "Chunk",
+      requestId: reqA2.id,
+      values: [{ kind: "append", text: "late\n", truncated: false, running: true }],
+    });
+    expect(store.getState().commandOutputsByItemId[keyA]).toBeUndefined();
+    expect(store.getState().commandOutputsByItemId[keyB]?.text).toBe("beta\n");
+
+    // A finished tail serves an extra surface from cache without a second stream.
+    ws2.receiveJson({
+      _tag: "Chunk",
+      requestId: reqB2.id,
+      values: [{ kind: "replace", text: "done\n", truncated: false, running: false }],
+    });
+    store.getState().subscribeCommandOutput("thread-b", "cmd-1");
+    expect(ws2.findRequests("orchestration.subscribeCommandOutput")).toHaveLength(2);
+    store.getState().unsubscribeCommandOutput("thread-b", "cmd-1");
+    expect(store.getState().commandOutputsByItemId[keyB]?.text).toBe("done\n");
+
+    // Full teardown closes the remaining stream and clears tails.
+    store.getState().reset();
+    expect(interrupted(ws2, reqB2.id)).toBe(true);
+    expect(store.getState().commandOutputsByItemId).toEqual({});
+  });
+
   it("tracks droppedLines on command output, run control bar & plan dismissal state, decoupled compare seat keys, highlightWave auto-clear, and clears navOverlayOpen on sidebar collapse", async () => {
     const { createStore, initialize } = makeStoreHarness();
     const store = createStore();
@@ -4514,7 +4614,9 @@ describe("cockpitStore", () => {
         { kind: "append", text: "tail-2\n", truncated: true, droppedLines: 155, running: false },
       ],
     });
-    expect(store.getState().commandOutputsByItemId["cmd-dropped"]).toEqual({
+    expect(
+      store.getState().commandOutputsByItemId[commandOutputKey("thread-1", "cmd-dropped")],
+    ).toEqual({
       itemId: "cmd-dropped",
       threadId: "thread-1",
       text: "tail-1\ntail-2\n",

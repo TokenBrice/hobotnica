@@ -263,6 +263,7 @@ export interface CockpitStoreState {
   readonly globalNeedsYouCount: number;
   readonly activeThreadId: string | null;
   readonly activeThread: ActiveThreadState;
+  /** Live tails keyed by `commandOutputKey(sourceThreadId, itemId)`. */
   readonly commandOutputsByItemId: Readonly<Record<string, CommandOutputTail>>;
   readonly worktreeSetupByThreadId: Readonly<Record<string, WireWorktreeSetupSnapshot | null>>;
   readonly subagentTelemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>;
@@ -466,8 +467,9 @@ export interface CockpitStoreState {
   readonly cancelWorktreeSetup: (
     threadId: string,
   ) => Promise<UnaryRpcResponse<"orchestration.worktreeSetup.cancel">>;
+  /** Reference counted per (source thread, item): each expanded surface subscribes once. */
   readonly subscribeCommandOutput: (threadId: string, itemId: string) => void;
-  readonly unsubscribeCommandOutput: (itemId: string) => void;
+  readonly unsubscribeCommandOutput: (threadId: string, itemId: string) => void;
   readonly answerSecretRequest: UnaryRpc<"secrets.answerRequest">;
   readonly deletePendingAttachment: (attachmentId: string) => Promise<void>;
   readonly uploadAttachment: (threadId: string, file: File) => Promise<WireChatAttachment>;

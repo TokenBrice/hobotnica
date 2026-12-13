@@ -110,3 +110,8 @@ export function applyCommandOutputFrame(
     },
   };
 }
+
+/** Store key for one command item's live tail: local item IDs repeat across source threads. */
+export function commandOutputKey(threadId: string, itemId: string): string {
+  return `${threadId}\u0000${itemId}`;
+}
