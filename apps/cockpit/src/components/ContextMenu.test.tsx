@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { createInitialShellState } from "../state/shellReducer.ts";
 import {
   closeContextMenu,
   getContextMenuState,
@@ -15,7 +17,7 @@ import {
 } from "../state/contextMenu.ts";
 import { ContextMenu } from "./ContextMenu.tsx";
 import { normalizeContextMenuItems, resolveContextMenuContent } from "./contextMenuBuilders.ts";
-import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
+import { makeNavThread, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 function ContextMenuHost() {
   const menu = useContextMenuState();
@@ -370,6 +372,56 @@ describe("ContextMenu component", () => {
         .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     });
     expect(document.activeElement).toBe(radios[0]);
+  });
+
+  it("relabels built-in menus and an open submenu on a live language switch, leaving caller labels intact", async () => {
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        threadsById: {
+          "thread-1": makeNavThread("thread-1", "proj-1", { title: "Fix login flow" }),
+        },
+      },
+    });
+    act(() => {
+      root.render(<ContextMenuHost />);
+      openContextMenu(100, 100, { kind: "thread", threadId: "thread-1" });
+    });
+    const primary = () => container.querySelector<HTMLElement>('[data-context-menu="primary"]')!;
+    const submenu = () => container.querySelector<HTMLElement>('[data-context-menu="submenu"]');
+    const labelsIn = (menu: HTMLElement | null) =>
+      Array.from(menu?.querySelectorAll('[role^="menuitem"]') ?? []).map((el) => el.textContent);
+    expect(primary().getAttribute("aria-label")).toBe("Actions for Fix login flow");
+    const copy = Array.from(
+      primary().querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent === "Copy");
+    act(() => copy!.click());
+    expect(labelsIn(submenu())).toContain("Thread ID");
+
+    try {
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+      expect(primary().getAttribute("aria-label")).toBe("Радње за Fix login flow");
+      expect(labelsIn(primary())).toEqual(expect.arrayContaining(["Заврши", "Рачвај нит"]));
+      expect(submenu()?.getAttribute("aria-label")).toBe("Копирај");
+      expect(labelsIn(submenu())).toEqual(["ID нити", "Наслов нити", "Назив гране"]);
+
+      act(() => closeContextMenu());
+      act(() => {
+        openContextMenu(100, 100, {
+          kind: "custom",
+          label: "Caller menu",
+          items: [{ kind: "action", id: "a", label: "Caller action", onSelect: vi.fn() }],
+        });
+      });
+      expect(primary().getAttribute("aria-label")).toBe("Caller menu");
+      expect(labelsIn(primary())).toEqual(["Caller action"]);
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+    }
   });
 
   it("end-aligns menus anchored to a trigger's right edge", () => {

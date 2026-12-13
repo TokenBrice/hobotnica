@@ -9,6 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 
+import { useT } from "../i18n/index.ts";
 import {
   closeContextMenu,
   type ContextMenuItem,
@@ -118,7 +119,11 @@ function handleVerticalMenuKeyDown(
 }
 
 export function ContextMenu({ menu }: ContextMenuProps) {
-  const { label, items } = useMemo(() => resolveContextMenuContent(menu.payload), [menu.payload]);
+  const t = useT("palette");
+  const { label, items } = useMemo(
+    () => resolveContextMenuContent(menu.payload, t),
+    [menu.payload, t],
+  );
   const rootRef = useRef<HTMLDivElement | null>(null);
   const primaryMenuRef = useRef<HTMLDivElement | null>(null);
   const submenuRef = useRef<HTMLDivElement | null>(null);
@@ -338,6 +343,15 @@ export function ContextMenu({ menu }: ContextMenuProps) {
 
   if (items.length === 0) return null;
 
+  // An open submenu follows the rebuilt items, so a language switch also relabels it.
+  const liveSubmenu =
+    openSubmenu === null
+      ? null
+      : (items.find(
+          (item): item is ContextMenuSubmenuItem =>
+            item.kind === "submenu" && item.id === openSubmenu.id,
+        ) ?? openSubmenu);
+
   return (
     <div
       ref={rootRef}
@@ -361,11 +375,11 @@ export function ContextMenu({ menu }: ContextMenuProps) {
         {renderMenuItems(items, false)}
       </div>
 
-      {openSubmenu !== null ? (
+      {openSubmenu !== null && liveSubmenu !== null ? (
         <div
           ref={submenuRef}
           role="menu"
-          aria-label={openSubmenu.label}
+          aria-label={liveSubmenu.label}
           data-context-menu="submenu"
           style={{
             left: `${openSubmenu.left}px`,
@@ -384,7 +398,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
           }}
           className="fixed z-[var(--z-critical)] max-h-[calc(100vh-16px)] min-w-[196px] max-w-[264px] overflow-x-hidden overflow-y-auto rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 text-xs text-[var(--ink-primary)] shadow-[var(--shadow-popover)]"
         >
-          {renderMenuItems(openSubmenu.items, true)}
+          {renderMenuItems(liveSubmenu.items, true)}
         </div>
       ) : null}
     </div>

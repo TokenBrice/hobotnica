@@ -57,6 +57,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { useT, type Translator } from "../i18n/index.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-palette.css";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../state/attentionInbox.ts";
@@ -164,6 +165,8 @@ interface QuickActionEntry {
   readonly kind: "action";
   readonly id: string;
   readonly label: string;
+  /** English label, so a translated palette still matches the original command name. */
+  readonly sourceLabel: string;
   readonly keywords: string;
   readonly shortcut?: string;
   readonly disabled?: boolean;
@@ -314,15 +317,58 @@ const VERB_HINTS: ReadonlyArray<{
   { mode: "context", sigil: "", verb: "ctx", insert: "ctx " },
 ];
 
-const EMPTY_MODE_COPY: Readonly<Record<PaletteMode, string>> = {
-  default: "No matching commands or threads.",
-  seats: "No live seats match.",
-  approvals: "No pending approvals.",
-  context: "No live thread reports context usage yet.",
-  verbs: "No rosters or wave actions match.",
-  waves: "No waves match.",
-  files: "No working-set files match.",
-};
+function emptyModeCopy(mode: PaletteMode, t: Translator): string {
+  switch (mode) {
+    case "default":
+      return t("No matching commands or threads.");
+    case "seats":
+      return t("No live seats match.");
+    case "approvals":
+      return t("No pending approvals.");
+    case "context":
+      return t("No live thread reports context usage yet.");
+    case "verbs":
+      return t("No rosters or wave actions match.");
+    case "waves":
+      return t("No waves match.");
+    case "files":
+      return t("No working-set files match.");
+  }
+}
+
+/** Approval kinds are wire codes, so each known one maps to its own catalog entry. */
+function approvalKindLabel(
+  kind: NonNullable<AttentionInboxRow["action"]>["kind"] | null,
+  t: Translator,
+): string {
+  switch (kind) {
+    case null:
+      return t("MORE");
+    case "approval":
+      return t("APPROVAL");
+    case "question":
+      return t("QUESTION");
+    case "secret":
+      return t("SECRET");
+    case "paused_task":
+      return t("PAUSED_TASK");
+  }
+}
+
+function workingSetOpLabel(op: WireSubagentWorkingSetEntry["op"], t: Translator): string {
+  switch (op) {
+    case "edit":
+      return t("EDIT");
+    case "exec":
+      return t("EXEC");
+    case "read":
+      return t("READ");
+    case "search":
+      return t("SEARCH");
+    case "write":
+      return t("WRITE");
+  }
+}
 
 /** Splits a leading verb sigil (`@`, `!ap`, `#wave`, `/`, `>roster`, `ctx`) from its search term. */
 function parsePaletteQuery(raw: string): ParsedPaletteQuery {
@@ -408,15 +454,16 @@ function sameStopBinding(
 function describeSeatStamp(
   seat: WireSubagentTelemetryEntry,
   wait: SeatWaitState | null,
+  t: Translator,
 ): SeatStamp {
-  if (seat.workState === "paused") return { label: "PAUSED", tone: "warn" };
-  if (seat.phase === "failed") return { label: "FAILED", tone: "critical" };
-  if (seat.phase === "interrupted") return { label: "STOPPED", tone: "muted" };
+  if (seat.workState === "paused") return { label: t("PAUSED"), tone: "warn" };
+  if (seat.phase === "failed") return { label: t("FAILED"), tone: "critical" };
+  if (seat.phase === "interrupted") return { label: t("STOPPED"), tone: "muted" };
   if (seat.phase === "completed" || seat.completedAtMs !== null) {
-    return { label: "DONE", tone: "success" };
+    return { label: t("DONE"), tone: "success" };
   }
   if (seat.phase === "awaiting_approval" || seat.pendingActions.length > 0) {
-    return { label: "GATE", tone: "warn" };
+    return { label: t("GATE"), tone: "warn" };
   }
   if (wait !== null) {
     return {
@@ -426,12 +473,14 @@ function describeSeatStamp(
   }
   if (seat.phase === "tool_running") {
     return {
-      label: seat.activeToolName ? `TOOL_RUN · ${seat.activeToolName}` : "TOOL_RUN",
+      label: seat.activeToolName
+        ? t("TOOL_RUN · {tool}", { tool: seat.activeToolName })
+        : t("TOOL_RUN"),
       tone: "working",
     };
   }
-  if (seat.phase === "thinking") return { label: "THINKING", tone: "working" };
-  return { label: "STARTING", tone: "cyan" };
+  if (seat.phase === "thinking") return { label: t("THINKING"), tone: "working" };
+  return { label: t("STARTING"), tone: "cyan" };
 }
 
 function seatTitle(seat: WireSubagentTelemetryEntry): string {
@@ -641,6 +690,7 @@ export function CommandPalette({
   onOpenModelPicker,
   workspaceActions,
 }: CommandPaletteProps) {
+  const t = useT("palette");
   const shell = useCockpitStore((state) => state.shell);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const activeProjection = useCockpitStore((state) => state.activeThread.projection);
@@ -736,7 +786,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:new-thread",
-        label: "New thread",
+        label: t("New thread"),
+        sourceLabel: "New thread",
         keywords: "draft create compose start",
         icon: <Plus className={ICON_CLASS} />,
         run: () => {
@@ -748,7 +799,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:add-project",
-        label: "Add project",
+        label: t("Add project"),
+        sourceLabel: "Add project",
         keywords: "project folder repo clone github workspace",
         icon: <FolderPlus className={ICON_CLASS} />,
         run: () => {
@@ -759,7 +811,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:open-settings",
-        label: "Open Settings",
+        label: t("Open Settings"),
+        sourceLabel: "Open Settings",
         keywords: "settings preferences general configuration",
         shortcut: "Ctrl+,",
         icon: <Settings className={ICON_CLASS} />,
@@ -771,7 +824,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:toggle-nav",
-        label: "Toggle Navigation Rail",
+        label: t("Toggle Navigation Rail"),
+        sourceLabel: "Toggle Navigation Rail",
         keywords: "sidebar drawer threads projects zone 1 collapse",
         shortcut: "Ctrl+B",
         icon: <LayoutPanelLeft className={ICON_CLASS} />,
@@ -783,11 +837,12 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:toggle-fleet",
-        label: "Toggle Fleet Rail",
+        label: t("Toggle Fleet Rail"),
+        sourceLabel: "Toggle Fleet Rail",
         keywords: "subagents workers zone 3",
         shortcut: "Alt+3",
         disabled: !hasActiveThread,
-        disabledReason: "No active thread",
+        disabledReason: t("No active thread"),
         icon: <PanelRight className={ICON_CLASS} />,
         run: () => {
           toggleFleetPanel(useCockpitStore.getState());
@@ -797,7 +852,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:jump-needs-you",
-        label: "Jump to Oldest Needs You",
+        label: t("Jump to Oldest Needs You"),
+        sourceLabel: "Jump to Oldest Needs You",
         keywords: "approval question secret blocked pending",
         shortcut: "Alt+U",
         icon: <AlertTriangle className="h-3.5 w-3.5 text-[var(--status-needs-you)]" />,
@@ -805,13 +861,14 @@ export function CommandPalette({
           close();
           void import("./AttentionInboxModal.tsx")
             .then(({ jumpToOldestAttention }) => jumpToOldestAttention())
-            .catch(() => useCockpitStore.getState().setLastError("Could not open Needs You."));
+            .catch(() => useCockpitStore.getState().setLastError(t("Could not open Needs You.")));
         },
       },
       {
         kind: "action",
         id: "action:attention-inbox",
-        label: "Open Attention Inbox",
+        label: t("Open Attention Inbox"),
+        sourceLabel: "Open Attention Inbox",
         keywords: "approval question secret blocked pending",
         shortcut: "Alt+I",
         icon: <AlertTriangle className={ICON_CLASS} />,
@@ -823,12 +880,13 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:attention-return",
-        label: "Return to Interrupted Work",
+        label: t("Return to Interrupted Work"),
+        sourceLabel: "Return to Interrupted Work",
         keywords: "attention resume",
         shortcut: "Alt+R",
         icon: <Undo2 className={ICON_CLASS} />,
         disabled: !hasReturnPoint,
-        disabledReason: "No interrupted work",
+        disabledReason: t("No interrupted work"),
         run: () => {
           close();
           useCockpitStore.getState().returnToInterruptedWork();
@@ -839,7 +897,8 @@ export function CommandPalette({
             {
               kind: "action" as const,
               id: "action:dismiss-attention-return",
-              label: "Dismiss Return Point",
+              label: t("Dismiss Return Point"),
+              sourceLabel: "Dismiss Return Point",
               keywords: "attention interrupted work",
               icon: <Undo2 className={ICON_CLASS} />,
               run: () => {
@@ -852,11 +911,12 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:toggle-tasklist",
-        label: "Toggle Run Control Bar / Tasklist",
+        label: t("Toggle Run Control Bar / Tasklist"),
+        sourceLabel: "Toggle Run Control Bar / Tasklist",
         keywords: "tasklist task list run bar plan checklist steps",
         shortcut: "Alt+T",
         disabled: !hasVisiblePlan,
-        disabledReason: hasActiveThread ? "No task list" : "No active thread",
+        disabledReason: hasActiveThread ? t("No task list") : t("No active thread"),
         icon: <ListTodo className={ICON_CLASS} />,
         run: () => {
           const threadId = useCockpitStore.getState().activeThreadId;
@@ -867,11 +927,12 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:toggle-compare",
-        label: "Toggle Council Compare",
+        label: t("Toggle Council Compare"),
+        sourceLabel: "Toggle Council Compare",
         keywords: "compare subagents diff",
         shortcut: "Alt+C",
         disabled: !canCompare,
-        disabledReason: hasActiveThread ? "Needs 2+ agents" : "No active thread",
+        disabledReason: hasActiveThread ? t("Needs 2+ agents") : t("No active thread"),
         icon: <Columns2 className={ICON_CLASS} />,
         run: () => {
           const state = useCockpitStore.getState();
@@ -888,11 +949,12 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:toggle-half-tile",
-        label: "Toggle Half-Tile Split",
+        label: t("Toggle Half-Tile Split"),
+        sourceLabel: "Toggle Half-Tile Split",
         keywords: "split orchestrate inspect hyprland layout",
         shortcut: "Alt+]",
         disabled: !hasActiveThread,
-        disabledReason: "No active thread",
+        disabledReason: t("No active thread"),
         icon: <SplitSquareHorizontal className={ICON_CLASS} />,
         run: () => {
           const state = useCockpitStore.getState();
@@ -926,7 +988,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:lens-constellation",
-        label: "Open Constellation (Spatial Mission Control)",
+        label: t("Open Constellation (Spatial Mission Control)"),
+        sourceLabel: "Open Constellation (Spatial Mission Control)",
         keywords: "constellation overview home spatial missions graph map clusters",
         shortcut: "Alt+Q",
         icon: <Network className={ICON_CLASS} />,
@@ -938,7 +1001,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:lens-synapse",
-        label: "Open Synapse Workspace",
+        label: t("Open Synapse Workspace"),
+        sourceLabel: "Open Synapse Workspace",
         keywords: "synapse thread workspace stream narrative execution",
         shortcut: "Alt+W",
         icon: <Activity className={ICON_CLASS} />,
@@ -950,7 +1014,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:lens-council",
-        label: "Open Council Verdict Matrix",
+        label: t("Open Council Verdict Matrix"),
+        sourceLabel: "Open Council Verdict Matrix",
         keywords: "council matrix verdict synthesis compare arena",
         shortcut: "Alt+C",
         icon: <Columns2 className={ICON_CLASS} />,
@@ -962,7 +1027,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:lens-triage",
-        label: "Open Attention Triage & Secret Vault",
+        label: t("Open Attention Triage & Secret Vault"),
+        sourceLabel: "Open Attention Triage & Secret Vault",
         keywords: "triage inbox approvals secrets questions blast radius",
         shortcut: "Alt+A",
         icon: <Bell className={ICON_CLASS} />,
@@ -974,7 +1040,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:lens-grid",
-        label: "Open Neural Grid (Providers, Failover & Rosters)",
+        label: t("Open Neural Grid (Providers, Failover & Rosters)"),
+        sourceLabel: "Open Neural Grid (Providers, Failover & Rosters)",
         keywords: "neural grid providers quota failover rosters hobotnica.json runtime",
         shortcut: "Alt+E",
         icon: <Cpu className={ICON_CLASS} />,
@@ -986,7 +1053,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:configure-providers",
-        label: "Configure Providers",
+        label: t("Configure Providers"),
+        sourceLabel: "Configure Providers",
         keywords: "providers auth codex claude antigravity gemini glm login models",
         icon: <Server className={ICON_CLASS} />,
         run: () => {
@@ -997,7 +1065,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:keyboard-shortcuts",
-        label: "Keyboard Shortcuts",
+        label: t("Keyboard Shortcuts"),
+        sourceLabel: "Keyboard Shortcuts",
         keywords: "keybindings hotkeys shortcuts azerty keys",
         icon: <Keyboard className={ICON_CLASS} />,
         run: () => {
@@ -1008,7 +1077,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:claudeville-bridge",
-        label: "ClaudeVille Bridge",
+        label: t("ClaudeVille Bridge"),
+        sourceLabel: "ClaudeVille Bridge",
         keywords: "claudeville hyprland bridge telemetry focus",
         icon: <Radio className={ICON_CLASS} />,
         run: () => {
@@ -1019,7 +1089,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:refresh-providers",
-        label: "Refresh Providers",
+        label: t("Refresh Providers"),
+        sourceLabel: "Refresh Providers",
         keywords: "models health quota reload status",
         icon: <RefreshCw className={ICON_CLASS} />,
         run: () => {
@@ -1044,6 +1115,7 @@ export function CommandPalette({
     setCompareOpen,
     setHalfTileMode,
     subagentTelemetryByKey,
+    t,
     threadSubagents,
   ]);
 
@@ -1061,7 +1133,8 @@ export function CommandPalette({
           {
             kind: "action",
             id: "action:switch-model",
-            label: "Switch model",
+            label: t("Switch model"),
+            sourceLabel: "Switch model",
             keywords: "model provider picker effort runtime",
             shortcut: "Alt+M",
             icon: <Cpu className={ICON_CLASS} />,
@@ -1080,7 +1153,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:toggle-settle",
-        label: settled ? "Move thread to active" : "Settle thread",
+        label: settled ? t("Move thread to active") : t("Settle thread"),
+        sourceLabel: settled ? "Move thread to active" : "Settle thread",
         keywords: "settle archive done unsettle restore active",
         icon: settled ? (
           <ArchiveRestore className={ICON_CLASS} />
@@ -1101,7 +1175,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:fork-thread",
-        label: "Fork thread",
+        label: t("Fork thread"),
+        sourceLabel: "Fork thread",
         keywords: "fork branch copy duplicate",
         icon: <GitFork className={ICON_CLASS} />,
         run: () => {
@@ -1128,10 +1203,11 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:open-in-editor",
-        label: "Open in editor",
+        label: t("Open in editor"),
+        sourceLabel: "Open in editor",
         keywords: "editor vscode cursor zed workspace worktree code",
         disabled: activeThreadCwd === null,
-        disabledReason: "No workspace",
+        disabledReason: t("No workspace"),
         icon: <ExternalLink className={ICON_CLASS} />,
         run: () => {
           close();
@@ -1151,6 +1227,7 @@ export function CommandPalette({
     openInEditor,
     selectThread,
     setCommandPaletteOpen,
+    t,
   ]);
 
   const workspaceEntries = useMemo<ReadonlyArray<QuickActionEntry>>(() => {
@@ -1165,7 +1242,8 @@ export function CommandPalette({
         ? {
             kind: "action",
             id: "action:exit-focus",
-            label: "Exit Focus",
+            label: t("Exit Focus"),
+            sourceLabel: "Exit Focus",
             keywords: "focus restore panes layout unfocus leave zen",
             icon: <Minimize2 className={ICON_CLASS} />,
             run: thenClose(toggleFocus),
@@ -1173,17 +1251,19 @@ export function CommandPalette({
         : {
             kind: "action",
             id: "action:focus-chat",
-            label: "Focus current chat",
+            label: t("Focus current chat"),
+            sourceLabel: "Focus current chat",
             keywords: "focus isolate single pane zen reading",
             disabled: !hasActiveThread,
-            disabledReason: "No thread",
+            disabledReason: t("No thread"),
             icon: <Maximize2 className={ICON_CLASS} />,
             run: thenClose(toggleFocus),
           },
       {
         kind: "action",
         id: "action:panes-two",
-        label: "Show two panes",
+        label: t("Show two panes"),
+        sourceLabel: "Show two panes",
         keywords: "split side by side layout columns 2 panes workspace",
         icon: <Columns2 className={ICON_CLASS} />,
         run: thenClose(() => setPaneCount(2)),
@@ -1191,7 +1271,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:panes-three",
-        label: "Show three panes",
+        label: t("Show three panes"),
+        sourceLabel: "Show three panes",
         keywords: "split side by side layout columns 3 panes workspace",
         icon: <Columns3 className={ICON_CLASS} />,
         run: thenClose(() => setPaneCount(3)),
@@ -1199,7 +1280,8 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:pane-next",
-        label: "Next pane",
+        label: t("Next pane"),
+        sourceLabel: "Next pane",
         keywords: "cycle pane switch right activate workspace",
         icon: <ArrowRight className={ICON_CLASS} />,
         run: thenClose(() => cyclePane(1)),
@@ -1207,13 +1289,14 @@ export function CommandPalette({
       {
         kind: "action",
         id: "action:pane-previous",
-        label: "Previous pane",
+        label: t("Previous pane"),
+        sourceLabel: "Previous pane",
         keywords: "cycle pane switch left activate workspace",
         icon: <ArrowLeft className={ICON_CLASS} />,
         run: thenClose(() => cyclePane(-1)),
       },
     ];
-  }, [hasActiveThread, setCommandPaletteOpen, workspaceActions]);
+  }, [hasActiveThread, setCommandPaletteOpen, t, workspaceActions]);
 
   const canOpenBeside = (entry: PaletteEntry | undefined): entry is ThreadResultEntry =>
     workspaceActions !== undefined && entry?.kind === "thread" && entry.threadId !== activeThreadId;
@@ -1231,6 +1314,7 @@ export function CommandPalette({
     const lower = trimmedQuery.toLowerCase();
     const matches = (action: QuickActionEntry) =>
       action.label.toLowerCase().includes(lower) ||
+      action.sourceLabel.toLowerCase().includes(lower) ||
       action.keywords.toLowerCase().includes(lower) ||
       (action.shortcut?.toLowerCase().includes(lower) ?? false);
     return [...threadActions, ...workspaceEntries, ...quickActions].filter(matches);
@@ -1247,7 +1331,7 @@ export function CommandPalette({
         kind: "thread",
         id: `thread:${thread.id}`,
         threadId: thread.id,
-        title: thread.title || "Untitled thread",
+        title: thread.title || t("Untitled thread"),
         project,
         projectTitle: project?.title ?? null,
         settled: isThreadSettled(thread),
@@ -1306,7 +1390,7 @@ export function CommandPalette({
     }
 
     return [...byThreadId.values()];
-  }, [activeRemoteData, shell.projectsById, shell.threadsById, trimmedQuery]);
+  }, [activeRemoteData, shell.projectsById, shell.threadsById, t, trimmedQuery]);
 
   const indexedSeats = useMemo<ReadonlyArray<InspectableSeat>>(() => {
     if (mode !== "default" && mode !== "seats" && mode !== "files") return [];
@@ -1336,7 +1420,7 @@ export function CommandPalette({
     const entries: Array<SeatResultEntry> = [];
     for (const seat of candidates) {
       if (entries.length >= limit) break;
-      const threadTitle = shell.threadsById[seat.owningThreadId]?.title || "Untitled thread";
+      const threadTitle = shell.threadsById[seat.owningThreadId]?.title || t("Untitled thread");
       const title = seatTitle(seat);
       const fields = [
         title,
@@ -1363,7 +1447,7 @@ export function CommandPalette({
         seat,
         title,
         threadTitle,
-        stamp: describeSeatStamp(seat, wait),
+        stamp: describeSeatStamp(seat, wait, t),
         tokens: seatTokenCount(seat),
         flatline,
         run: () => inspectSeatAndClose(seat, close),
@@ -1388,6 +1472,7 @@ export function CommandPalette({
     parsed.term,
     setCommandPaletteOpen,
     shell.threadsById,
+    t,
     trimmedQuery,
   ]);
 
@@ -1398,9 +1483,11 @@ export function CommandPalette({
     for (const row of deriveAttentionInbox(shell)) {
       const destination = shell.threadsById[row.destination] ?? row.thread;
       const project = shell.projectsById[row.thread.projectId] ?? null;
-      const kindLabel = row.action === null ? "MORE" : row.action.kind.toUpperCase();
-      const threadTitle = destination.title || "Untitled thread";
-      if (!matchesTerm(parsed.term, [row.label, kindLabel, threadTitle, project?.title])) continue;
+      const sourceKindLabel = row.action === null ? "MORE" : row.action.kind.toUpperCase();
+      const kindLabel = approvalKindLabel(row.action?.kind ?? null, t);
+      const threadTitle = destination.title || t("Untitled thread");
+      const fields = [row.label, kindLabel, sourceKindLabel, threadTitle, project?.title];
+      if (!matchesTerm(parsed.term, fields)) continue;
       const inline = resolveInlineApproval(row, projections);
       const action = row.action;
       const toTriage =
@@ -1435,7 +1522,7 @@ export function CommandPalette({
       });
     }
     return entries;
-  }, [activeProjection, inspectedProjection, mode, parsed.term, setCommandPaletteOpen, shell]);
+  }, [activeProjection, inspectedProjection, mode, parsed.term, setCommandPaletteOpen, shell, t]);
 
   const contextEntries = useMemo<ReadonlyArray<ContextResultEntry>>(() => {
     if (mode !== "context") return [];
@@ -1456,7 +1543,7 @@ export function CommandPalette({
       const usage: ThreadContextWindowUsage | null = selectContextWindowUsage(projection);
       if (usage === null || usage.percent === null || usage.maxTokens === null) continue;
       if (usage.maxTokens <= 0) continue;
-      const title = projection.thread.title || "Untitled thread";
+      const title = projection.thread.title || t("Untitled thread");
       if (!matchesTerm(parsed.term, [title])) continue;
       const maxTokens = usage.maxTokens;
       rows.push({
@@ -1499,6 +1586,7 @@ export function CommandPalette({
     mode,
     parsed.term,
     setCommandPaletteOpen,
+    t,
   ]);
 
   const rosterLaunching = rosterLaunch?.status === "launching";
@@ -1541,7 +1629,10 @@ export function CommandPalette({
               )
                 .then(() => setRosterLaunch(null))
                 .catch((error: unknown) => {
-                  const message = `Could not dispatch ${roster.name}: ${error instanceof Error ? error.message : String(error)}`;
+                  const message = t("Could not dispatch {roster}: {error}", {
+                    roster: roster.name,
+                    error: error instanceof Error ? error.message : String(error),
+                  });
                   setRosterLaunch({ status: "failed", message });
                   const store = useCockpitStore.getState();
                   if (!store.commandPaletteOpen) store.setLastError(message);
@@ -1567,6 +1658,7 @@ export function CommandPalette({
     rosterProjectId,
     setCommandPaletteOpen,
     subagentTelemetryByKey,
+    t,
   ]);
 
   const activeWaves = useMemo<ReadonlyArray<FleetWaveGroup>>(() => {
@@ -1604,7 +1696,8 @@ export function CommandPalette({
       stops.push({
         kind: "action",
         id: `wave-stop:${wave.waveId}`,
-        label: `Stop wave · ${label}`,
+        label: t("Stop wave · {wave}", { wave: label }),
+        sourceLabel: `Stop wave · ${label}`,
         keywords: `stop wave halt cancel kill ${stoppable.length} active`,
         icon: <OctagonX className="h-3.5 w-3.5 text-[var(--status-failed)]" />,
         confirm: { threadId, waveId: wave.waveId, seatCount: stoppable.length, label },
@@ -1621,13 +1714,20 @@ export function CommandPalette({
             .then((result) => {
               if (result.failed.length > 0) {
                 store.setLastError(
-                  `Stopped ${result.stopped.length} of ${ids.length} seats in ${label}.`,
+                  t("Stopped {stopped} of {count} seats in {wave}.", {
+                    stopped: result.stopped.length,
+                    count: ids.length,
+                    wave: label,
+                  }),
                 );
               }
             })
             .catch((error: unknown) =>
               store.setLastError(
-                `Could not stop ${label}: ${error instanceof Error ? error.message : String(error)}`,
+                t("Could not stop {wave}: {error}", {
+                  wave: label,
+                  error: error instanceof Error ? error.message : String(error),
+                }),
               ),
             );
         },
@@ -1639,7 +1739,8 @@ export function CommandPalette({
       reviews.push({
         kind: "action",
         id: `wave-review:${wave.waveId}`,
-        label: `Draft review · ${label}`,
+        label: t("Draft review · {wave}", { wave: label }),
+        sourceLabel: `Draft review · ${label}`,
         keywords: "draft review synthesize digest compare wave",
         icon: <Waves className={ICON_CLASS} />,
         run: () => {
@@ -1656,9 +1757,9 @@ export function CommandPalette({
       });
     }
     const matches = (verb: QuickActionEntry) =>
-      matchesTerm(parsed.term, [verb.label, verb.keywords]);
+      matchesTerm(parsed.term, [verb.label, verb.sourceLabel, verb.keywords]);
     return { reviews: reviews.filter(matches), stops: stops.filter(matches) };
-  }, [activeThreadId, activeWaves, parsed.term, setCommandPaletteOpen]);
+  }, [activeThreadId, activeWaves, parsed.term, setCommandPaletteOpen, t]);
 
   const waveEntries = useMemo<ReadonlyArray<WaveResultEntry>>(() => {
     if (mode !== "waves") return [];
@@ -1677,12 +1778,12 @@ export function CommandPalette({
       }
     }
     const rows = [...groups.values()].map(({ threadId, waveId, seats }) => {
-      const threadTitle = shell.threadsById[threadId]?.title || "Untitled thread";
+      const threadTitle = shell.threadsById[threadId]?.title || t("Untitled thread");
       const rosterName = seats.find((seat) => seat.rosterName)?.rosterName ?? null;
       return {
         kind: "wave" as const,
         id: `wave:${threadId}:${waveId}`,
-        label: rosterName ?? `Wave · ${seats.length} seats`,
+        label: rosterName ?? t("Wave · {count} seats", { count: seats.length }),
         threadTitle,
         activeCount: seats.filter(isSeatLive).length,
         totalCount: seats.length,
@@ -1708,7 +1809,7 @@ export function CommandPalette({
           right.latestMs - left.latestMs,
       )
       .map(({ latestMs: _latestMs, searchable: _searchable, ...row }) => row);
-  }, [mode, parsed.term, setCommandPaletteOpen, shell.threadsById, subagentTelemetryByKey]);
+  }, [mode, parsed.term, setCommandPaletteOpen, shell.threadsById, subagentTelemetryByKey, t]);
 
   const fileEntries = useMemo<ReadonlyArray<FileResultEntry>>(() => {
     if (mode !== "files") return [];
@@ -1777,42 +1878,42 @@ export function CommandPalette({
     const groupsByMode = (): ReadonlyArray<Omit<PaletteSection, "offset">> => {
       switch (mode) {
         case "seats":
-          return [{ label: "Live Seats", entries: seatEntries }];
+          return [{ label: t("Live Seats"), entries: seatEntries }];
         case "approvals":
-          return [{ label: "Pending Approvals", entries: approvalEntries }];
+          return [{ label: t("Pending Approvals"), entries: approvalEntries }];
         case "context":
-          return [{ label: "Context Pressure", entries: contextEntries }];
+          return [{ label: t("Context Pressure"), entries: contextEntries }];
         case "verbs":
           // Destructive stops come last so a bare `>` never highlights one by default.
           return [
-            { label: "Wave Actions", entries: waveVerbEntries.reviews },
-            { label: "Rosters", entries: rosterEntries },
-            { label: "Stop Waves", entries: waveVerbEntries.stops },
+            { label: t("Wave Actions"), entries: waveVerbEntries.reviews },
+            { label: t("Rosters"), entries: rosterEntries },
+            { label: t("Stop Waves"), entries: waveVerbEntries.stops },
           ];
         case "waves":
-          return [{ label: "Waves", entries: waveEntries }];
+          return [{ label: t("Waves"), entries: waveEntries }];
         case "files":
-          return [{ label: "Working Set", entries: fileEntries }];
+          return [{ label: t("Working Set"), entries: fileEntries }];
         case "default":
           return isEmptyQuery
             ? [
                 {
-                  label: "Quick Actions",
+                  label: t("Quick Actions"),
                   entries: quickActions.slice(0, EMPTY_QUERY_PRIMARY_ACTION_COUNT),
                 },
-                { label: activeThread ? "This Thread" : "Draft", entries: threadActions },
-                { label: "Workspace", entries: workspaceEntries },
-                { label: "Live Seats", entries: seatEntries },
-                { label: "Recent Threads", entries: threadResults },
+                { label: activeThread ? t("This Thread") : t("Draft"), entries: threadActions },
+                { label: t("Workspace"), entries: workspaceEntries },
+                { label: t("Live Seats"), entries: seatEntries },
+                { label: t("Recent Threads"), entries: threadResults },
                 {
-                  label: "More Actions",
+                  label: t("More Actions"),
                   entries: quickActions.slice(EMPTY_QUERY_PRIMARY_ACTION_COUNT),
                 },
               ]
             : [
-                { label: "Actions", entries: filteredActions },
-                { label: "Live Seats", entries: seatEntries },
-                { label: "Threads", entries: threadResults },
+                { label: t("Actions"), entries: filteredActions },
+                { label: t("Live Seats"), entries: seatEntries },
+                { label: t("Threads"), entries: threadResults },
               ];
       }
     };
@@ -1832,6 +1933,7 @@ export function CommandPalette({
     quickActions,
     rosterEntries,
     seatEntries,
+    t,
     threadActions,
     threadResults,
     waveEntries,
@@ -1894,11 +1996,15 @@ export function CommandPalette({
       decision: approve ? "accept" : "decline",
     })
       .catch((error: unknown) =>
-        useCockpitStore
-          .getState()
-          .setLastError(
-            `Could not ${approve ? "approve" : "deny"} request: ${error instanceof Error ? error.message : String(error)}`,
-          ),
+        useCockpitStore.getState().setLastError(
+          approve
+            ? t("Could not approve request: {error}", {
+                error: error instanceof Error ? error.message : String(error),
+              })
+            : t("Could not deny request: {error}", {
+                error: error instanceof Error ? error.message : String(error),
+              }),
+        ),
       )
       .finally(() =>
         setRespondingKeys((current) => {
@@ -2042,7 +2148,7 @@ export function CommandPalette({
         </span>
         <span className="flex shrink-0 items-center gap-1.5">
           {sameStopBinding(armedStop, action.confirm)
-            ? renderStamp({ label: "CONFIRM", tone: "critical" })
+            ? renderStamp({ label: t("CONFIRM"), tone: "critical" })
             : null}
           {action.disabled && action.disabledReason ? (
             <span className="rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)]">
@@ -2083,7 +2189,7 @@ export function CommandPalette({
           <span className="flex min-w-0 items-center gap-2">
             <ProjectFavicon
               project={entry.project}
-              title={entry.projectTitle ?? "Scratch"}
+              title={entry.projectTitle ?? t("Scratch")}
               size="xs"
             />
             <span className="truncate font-medium text-[var(--ink-primary)]">{entry.title}</span>
@@ -2091,7 +2197,7 @@ export function CommandPalette({
               <span
                 className={`shrink-0 rounded-[var(--radius-chip)] px-1.5 py-0.5 text-2xs font-medium ${badgeClass}`}
               >
-                current
+                {t("current")}
               </span>
             ) : null}
           </span>
@@ -2104,7 +2210,7 @@ export function CommandPalette({
               </span>
             ) : null}
             <span className={`rounded-[var(--radius-chip)] px-1.5 py-0.5 ${badgeClass}`}>
-              {entry.settled ? "settled" : "active"}
+              {entry.settled ? t("settled") : t("active")}
             </span>
           </span>
         </div>
@@ -2126,7 +2232,7 @@ export function CommandPalette({
           <button
             type="button"
             className="ghost-cmd-act"
-            aria-label={`Open ${entry.title} beside`}
+            aria-label={t("Open {title} beside", { title: entry.title })}
             aria-keyshortcuts="Shift+Enter"
             onMouseEnter={() => setSelectedIndex(flatIndex)}
             onKeyDown={(event) => {
@@ -2135,7 +2241,7 @@ export function CommandPalette({
             onClick={() => openEntryBeside(entry)}
           >
             <PanelRightOpen className="h-3 w-3" aria-hidden="true" />
-            <kbd className="ghost-cmd-act-key">[ Shift+Enter ]</kbd> Open beside
+            <kbd className="ghost-cmd-act-key">[ Shift+Enter ]</kbd> {t("Open beside")}
           </button>
         </span>
       </div>
@@ -2178,7 +2284,7 @@ export function CommandPalette({
               stalled={entry.flatline}
               width={56}
               height={12}
-              ariaLabel={`${entry.title} activity tape`}
+              ariaLabel={t("{title} activity tape", { title: entry.title })}
             />
             {entry.tokens === null ? null : <span>{formatCompactTokens(entry.tokens)} tok</span>}
             <ElapsedTimer
@@ -2218,7 +2324,7 @@ export function CommandPalette({
             </span>
             {inline === null ? (
               <span className="ghost-cmd-meta">
-                {renderStamp({ label: "TRIAGE", tone: "muted" })}
+                {renderStamp({ label: t("TRIAGE"), tone: "muted" })}
               </span>
             ) : null}
           </span>
@@ -2235,24 +2341,24 @@ export function CommandPalette({
               className="ghost-cmd-act"
               data-tone="approve"
               disabled={busy}
-              aria-label={`Approve ${entry.label}`}
+              aria-label={t("Approve {label}", { label: entry.label })}
               aria-keyshortcuts="Alt+A"
               onKeyDown={stopKeys}
               onClick={() => respondInline(entry.id, inline, true)}
             >
-              <kbd className="ghost-cmd-act-key">[ Alt+A ]</kbd> Approve
+              <kbd className="ghost-cmd-act-key">[ Alt+A ]</kbd> {t("Approve")}
             </button>
             <button
               type="button"
               className="ghost-cmd-act"
               data-tone="deny"
               disabled={busy}
-              aria-label={`Deny ${entry.label}`}
+              aria-label={t("Deny {label}", { label: entry.label })}
               aria-keyshortcuts="Alt+D"
               onKeyDown={stopKeys}
               onClick={() => respondInline(entry.id, inline, false)}
             >
-              <kbd className="ghost-cmd-act-key">[ Alt+D ]</kbd> Deny
+              <kbd className="ghost-cmd-act-key">[ Alt+D ]</kbd> {t("Deny")}
             </button>
           </span>
         )}
@@ -2266,7 +2372,7 @@ export function CommandPalette({
         <span className="ghost-cmd-cluster">
           <span className="hud-index">{String(entry.rank).padStart(2, "0")}</span>
           <span className="truncate font-medium text-[var(--ink-primary)]">{entry.title}</span>
-          {entry.isSeat ? renderStamp({ label: "SEAT", tone: "working" }) : null}
+          {entry.isSeat ? renderStamp({ label: t("SEAT"), tone: "working" }) : null}
         </span>
         <span className="ghost-cmd-meta">
           <HudLedMeter
@@ -2277,7 +2383,10 @@ export function CommandPalette({
             tone={resolveQuotaTone(entry.percent)}
             width={72}
             height={8}
-            ariaLabel={`${entry.title} context ${Math.round(entry.percent)}%`}
+            ariaLabel={t("{title} context {percent}%", {
+              title: entry.title,
+              percent: Math.round(entry.percent),
+            })}
           />
           <span className="ghost-cmd-readout">
             {formatCompactTokens(entry.usedTokens)}/{formatCompactTokens(entry.maxTokens)}
@@ -2296,17 +2405,21 @@ export function CommandPalette({
           <span className="ghost-cmd-cluster">
             <Users className={ICON_CLASS} />
             <span className="truncate font-medium text-[var(--ink-primary)]">
-              {entry.prompt === null ? entry.roster.name : `Dispatch ${entry.roster.name}`}
+              {entry.prompt === null
+                ? entry.roster.name
+                : t("Dispatch {roster}", { roster: entry.roster.name })}
             </span>
-            {entry.recent ? renderStamp({ label: "RECENT", tone: "cyan" }) : null}
+            {entry.recent ? renderStamp({ label: t("RECENT"), tone: "cyan" }) : null}
             {renderStamp({
-              label: entry.source === "repo" ? "REPO" : "SAVED",
+              label: entry.source === "repo" ? t("REPO") : t("SAVED"),
               tone: entry.source === "repo" ? "brand" : "muted",
             })}
           </span>
           <span className="ghost-cmd-meta">
             <span>
-              {seats} {seats === 1 ? "seat" : "seats"}
+              {seats === 1
+                ? t("{count} seat", { count: seats })
+                : t("{count} seats", { count: seats })}
             </span>
             {entry.roster.keywords.slice(0, 3).map((keyword) => (
               <span key={keyword} className="hud-stamp ghost-cmd-stamp" data-tone="working">
@@ -2317,7 +2430,9 @@ export function CommandPalette({
         </span>
         <span className="ghost-cmd-sub">
           {entry.prompt === null
-            ? `Start a mission draft with ${entry.roster.keywords[0]}:`
+            ? t("Start a mission draft with {keyword}:", {
+                keyword: entry.roster.keywords[0] ?? "",
+              })
             : `${entry.roster.keywords[0]}: ${entry.prompt}`}
         </span>
       </button>
@@ -2337,8 +2452,8 @@ export function CommandPalette({
             </span>
           </span>
           <span className="ghost-cmd-meta">
-            {entry.collision ? renderStamp({ label: "COLLISION", tone: "critical" }) : null}
-            {renderStamp({ label: entry.op.toUpperCase(), tone: "muted" })}
+            {entry.collision ? renderStamp({ label: t("COLLISION"), tone: "critical" }) : null}
+            {renderStamp({ label: workingSetOpLabel(entry.op, t), tone: "muted" })}
           </span>
         </span>
         <span className="ghost-cmd-sub">{entry.seatTitles.join(" · ")}</span>
@@ -2353,14 +2468,17 @@ export function CommandPalette({
           <Waves className={ICON_CLASS} />
           <span className="truncate font-medium text-[var(--ink-primary)]">{entry.label}</span>
           {entry.needsYouCount > 0
-            ? renderStamp({ label: `GATE ${entry.needsYouCount}`, tone: "warn" })
+            ? renderStamp({
+                label: t("GATE {count}", { count: entry.needsYouCount }),
+                tone: "warn",
+              })
             : null}
         </span>
         <span className="ghost-cmd-meta">
           <span className="ghost-cmd-readout">
             {entry.activeCount}/{entry.totalCount}
           </span>
-          <span>live</span>
+          <span>{t("live")}</span>
         </span>
       </span>
       <span className="ghost-cmd-sub">{entry.threadTitle}</span>
@@ -2389,7 +2507,8 @@ export function CommandPalette({
   };
 
   const highlighted = allEntries[clampedIndex];
-  const modeStamp = MODE_STAMPS[mode];
+  const modeStamp =
+    mode === "default" ? { ...MODE_STAMPS.default, label: t("READY") } : MODE_STAMPS[mode];
 
   return (
     <div
@@ -2405,7 +2524,7 @@ export function CommandPalette({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Command palette"
+        aria-label={t("Command palette")}
         data-palette-mode={mode}
         className="ghost-cmd hud-chamfer hud-rim-dual w-full max-w-xl overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)]"
       >
@@ -2422,8 +2541,8 @@ export function CommandPalette({
             type="text"
             value={query}
             onChange={(event) => changeQuery(event.target.value)}
-            placeholder="Search fleet, threads, or spawn wave..."
-            aria-label="Search commands and threads"
+            placeholder={t("Search fleet, threads, or spawn wave...")}
+            aria-label={t("Search commands and threads")}
             role="combobox"
             aria-expanded={allEntries.length > 0}
             aria-controls={listboxId}
@@ -2435,13 +2554,13 @@ export function CommandPalette({
           />
           {searching ? (
             <span className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
-              searching...
+              {t("searching...")}
             </span>
           ) : null}
           <kbd className="cockpit-kbd shrink-0">Esc</kbd>
         </div>
 
-        <div className="ghost-cmd-hints" aria-label="Verb prefixes">
+        <div className="ghost-cmd-hints" aria-label={t("Verb prefixes")}>
           {VERB_HINTS.map((hint) => (
             <button
               key={hint.insert}
@@ -2449,7 +2568,7 @@ export function CommandPalette({
               tabIndex={-1}
               className="ghost-cmd-hint"
               data-active={mode === hint.mode ? "true" : undefined}
-              aria-label={`Filter by ${hint.sigil}${hint.verb}`}
+              aria-label={t("Filter by {prefix}", { prefix: `${hint.sigil}${hint.verb}` })}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") event.stopPropagation();
               }}
@@ -2465,9 +2584,15 @@ export function CommandPalette({
           <div role="alert" className="ghost-cmd-notice" data-tone="critical">
             <OctagonX className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="ghost-cmd-notice-copy">
-              Stop {armedEntry.confirm.label}? {armedEntry.confirm.seatCount} live{" "}
-              {armedEntry.confirm.seatCount === 1 ? "seat" : "seats"} will be interrupted. Enter
-              confirms, Esc cancels.
+              {armedEntry.confirm.seatCount === 1
+                ? t(
+                    "Stop {wave}? {count} live seat will be interrupted. Enter confirms, Esc cancels.",
+                    { wave: armedEntry.confirm.label, count: armedEntry.confirm.seatCount },
+                  )
+                : t(
+                    "Stop {wave}? {count} live seats will be interrupted. Enter confirms, Esc cancels.",
+                    { wave: armedEntry.confirm.label, count: armedEntry.confirm.seatCount },
+                  )}
             </span>
             <button
               type="button"
@@ -2477,7 +2602,7 @@ export function CommandPalette({
               }}
               onClick={cancelArmedStop}
             >
-              Cancel
+              {t("Cancel")}
             </button>
             <button
               type="button"
@@ -2488,8 +2613,9 @@ export function CommandPalette({
               }}
               onClick={() => executeEntry(armedEntry)}
             >
-              Stop {armedEntry.confirm.seatCount}{" "}
-              {armedEntry.confirm.seatCount === 1 ? "seat" : "seats"}
+              {armedEntry.confirm.seatCount === 1
+                ? t("Stop {count} seat", { count: armedEntry.confirm.seatCount })
+                : t("Stop {count} seats", { count: armedEntry.confirm.seatCount })}
             </button>
           </div>
         ) : null}
@@ -2497,7 +2623,7 @@ export function CommandPalette({
         {rosterLaunch?.status === "launching" ? (
           <div role="status" className="ghost-cmd-notice" data-tone="working">
             <span className="ghost-cmd-notice-copy">
-              Launching {rosterLaunch.rosterName} mission...
+              {t("Launching {roster} mission...", { roster: rosterLaunch.rosterName })}
             </span>
           </div>
         ) : rosterLaunch?.status === "failed" ? (
@@ -2514,7 +2640,7 @@ export function CommandPalette({
           >
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             <span className="min-w-0 truncate">
-              Remote thread search failed: {activeRemoteError}
+              {t("Remote thread search failed: {error}", { error: activeRemoteError })}
             </span>
           </div>
         ) : null}
@@ -2532,23 +2658,23 @@ export function CommandPalette({
             }}
             className="w-full cursor-pointer px-3 py-2 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
           >
-            {activeRemoteError ? "Retry search" : "Continue search"}
+            {activeRemoteError ? t("Retry search") : t("Continue search")}
           </button>
         ) : null}
 
         <div
           id={listboxId}
           role="listbox"
-          aria-label="Command palette results"
+          aria-label={t("Command palette results")}
           className="max-h-[55vh] overflow-x-hidden overflow-y-auto p-1.5"
         >
           {allEntries.length === 0 ? (
             <div className="px-3 py-6 text-center text-xs text-[var(--ink-muted)]">
               {searching
-                ? "Searching threads..."
+                ? t("Searching threads...")
                 : continueSearch
-                  ? "Search incomplete."
-                  : EMPTY_MODE_COPY[mode]}
+                  ? t("Search incomplete.")
+                  : emptyModeCopy(mode, t)}
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -2573,37 +2699,39 @@ export function CommandPalette({
             <Command className="h-3 w-3 shrink-0" />
             <span className="inline-flex items-center gap-1">
               <kbd className="cockpit-kbd">↑↓</kbd>
-              <span>Navigate</span>
+              <span>{t("Navigate")}</span>
             </span>
             <span className="inline-flex items-center gap-1">
               <kbd className="cockpit-kbd">Enter</kbd>
-              <span>Run</span>
+              <span>{t("Run")}</span>
             </span>
             {highlighted?.kind === "approval" && highlighted.inline !== null ? (
               <span className="inline-flex items-center gap-1">
                 <kbd className="cockpit-kbd">Alt+A</kbd>
                 <kbd className="cockpit-kbd">Alt+D</kbd>
-                <span>Approve / Deny</span>
+                <span>{t("Approve / Deny")}</span>
               </span>
             ) : null}
             {hasAltRun(highlighted) ? (
               <span className="inline-flex items-center gap-1">
                 <kbd className="cockpit-kbd">Alt+Enter</kbd>
-                <span>Worktree</span>
+                <span>{t("Worktree")}</span>
               </span>
             ) : null}
             {canOpenBeside(highlighted) ? (
               <span className="inline-flex items-center gap-1">
                 <kbd className="cockpit-kbd">Shift+Enter</kbd>
-                <span>Open beside</span>
+                <span>{t("Open beside")}</span>
               </span>
             ) : null}
             <span className="inline-flex items-center gap-1">
               <kbd className="cockpit-kbd">Esc</kbd>
-              <span>Close</span>
+              <span>{t("Close")}</span>
             </span>
           </span>
-          <span className="tabular-nums font-mono">{allEntries.length} items</span>
+          <span className="tabular-nums font-mono">
+            {t("{count} items", { count: allEntries.length })}
+          </span>
         </div>
       </div>
     </div>

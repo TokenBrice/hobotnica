@@ -5,6 +5,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { ContextMenuItem, ContextMenuPayload } from "../state/contextMenu.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
@@ -157,6 +158,55 @@ describe("unified thread context menu builder", () => {
 
     const unordered = resolveContextMenuContent(navRowPayload(row));
     expect(labels(unordered.items).some((label) => label.startsWith("Move "))).toBe(false);
+  });
+
+  it("localizes built-in labels in Serbian while copied values, payloads, and project names stay verbatim", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const remoteRow = rowElement({
+      "data-remote-active-row": "remote-1",
+      "data-remote-project": "proj-1",
+    });
+    await setLanguage("sr-Cyrl");
+    try {
+      const remote = resolveContextMenuContent(navRowPayload(remoteRow));
+      expect(remote.label).toBe("Радње за Нит без наслова");
+      expect(labels(remote.items)).toEqual([
+        "Отвори нит",
+        "Филтрирај по пројекту Hobotnica",
+        "Копирај",
+      ]);
+      const copy = remote.items.find((item) => item.kind === "submenu");
+      if (copy?.kind !== "submenu") throw new Error("missing copy submenu");
+      selectItem(copy.items, "Наслов нити");
+      expect(writeText).toHaveBeenLastCalledWith("Untitled thread");
+      selectItem(copy.items, "ID нити");
+      expect(writeText).toHaveBeenLastCalledWith("remote-1");
+
+      const menu = resolveContextMenuContent(
+        navRowPayload(rowElement({ "data-thread-card": "active" })),
+      );
+      expect(labels(menu.items)).toEqual(
+        expect.arrayContaining([
+          "Нова нит у пројекту Hobotnica",
+          "Заврши",
+          "Преименуј нит",
+          "Аутоматско завршавање",
+          "Обриши",
+        ]),
+      );
+      selectItem(menu.items, "Заврши");
+      expect(dispatchCommand).toHaveBeenLastCalledWith({
+        type: "thread.settle",
+        commandId: expect.any(String),
+        threadId: "active",
+      });
+    } finally {
+      await setLanguage("en");
+    }
+    const english = resolveContextMenuContent(navRowPayload(remoteRow));
+    expect(english.label).toBe("Actions for Untitled thread");
+    expect(labels(english.items)).toEqual(["Open thread", "Filter by Hobotnica", "Copy"]);
   });
 
   it("copies inherited fork messages found only in visibleTurnItems", () => {

@@ -12,6 +12,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
@@ -792,8 +793,7 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     return onStartDraft;
   }
 
-  const input = () =>
-    container.querySelector<HTMLInputElement>('input[aria-label="Search commands and threads"]')!;
+  const input = () => container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
   const type = (value: string) => act(() => setNativeValue(input(), value));
   const options = () => Array.from(container.querySelectorAll<HTMLElement>('[role="option"]'));
   const press = (key: string, init: KeyboardEventInit = {}) =>
@@ -1437,6 +1437,59 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(spies.setCommandPaletteOpen).toHaveBeenCalledWith(false);
   });
 
+  it("localizes operator rows and the stop confirmation in Serbian while prompts and stop payloads stay intact", async () => {
+    const spies = operatorSpies();
+    seed({
+      telemetry: [
+        seat("a", { title: "Seat A", phase: "thinking" }),
+        seat("b", { title: "Seat B", phase: "thinking" }),
+      ],
+      projection: makeProjection(THREAD_ID),
+    });
+    await act(async () => {
+      await setLanguage("sr-Cyrl");
+    });
+    try {
+      mount();
+      type("@");
+      const seats = container.querySelector('[role="group"][aria-label="Активна места"]');
+      expect(seats?.textContent).toContain("Seat A");
+      expect(seats?.textContent).toContain("РАЗМИШЉА");
+      expect(container.querySelector('svg[aria-label="Seat A: трака активности"]')).not.toBeNull();
+
+      type(">");
+      const review = options().find((row) => row.textContent?.includes("Нацрт прегледа"));
+      act(() => review!.click());
+      const updater = spies.updateThreadDraft.mock.lastCall?.[1] as (draft: {
+        readonly text: string;
+      }) => { readonly text: string };
+      expect(updater({ text: "" }).text).toMatch(/^Review wave ".+": compare the 2 seat results/u);
+
+      // English keywords keep matching after translation.
+      type(">stop wave");
+      const stop = options().find((row) => row.textContent?.includes("Заустави талас"));
+      act(() => stop!.click());
+      const strip = Array.from(container.querySelectorAll('[role="alert"]')).find((el) =>
+        el.textContent?.includes("Enter потврђује"),
+      );
+      expect(strip?.textContent).toMatch(
+        /Зауставити .+\? Биће прекинута 2 активна места\. Enter потврђује, Esc отказује\./u,
+      );
+      expect(strip?.textContent).toContain("Откажи");
+      expect(strip?.textContent).toContain("Заустави 2 места");
+      expect(stop!.textContent).toContain("ПОТВРДИ");
+      press("Enter");
+      expect(spies.stopSubagentWave).toHaveBeenCalledWith(
+        THREAD_ID,
+        expect.arrayContaining(["sub-a", "sub-b"]),
+      );
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+    }
+  });
+
   it("never stops a live wave on > then Enter, and re-arms when the affected seat count drifts", () => {
     const spies = operatorSpies();
     seed({
@@ -1722,5 +1775,83 @@ describe("CommandPalette workspace actions", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("CommandPalette Serbian Cyrillic interface", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await act(async () => {
+      await setLanguage("en");
+    });
+  });
+
+  it("switches built-in copy while mounted, matches translated titles and English keywords, and keeps user data", async () => {
+    vi.useFakeTimers();
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeProject() },
+        threadsById: { "thread-1": makeThreadShell("thread-1", { title: "Fix login flow" }) },
+      },
+      activeThreadId: "thread-1",
+      commandPaletteOpen: true,
+      dispatchCommand,
+      setCommandPaletteOpen: vi.fn(),
+      searchThreads: vi.fn().mockResolvedValue({ matches: [], threads: [] }),
+    });
+    act(() => {
+      root.render(<CommandPalette onStartDraft={vi.fn()} />);
+    });
+    const input = () => container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    const group = (label: string) =>
+      container.querySelector(`[role="group"][aria-label="${label}"]`)?.textContent ?? "";
+    expect(input().placeholder).toBe("Search fleet, threads, or spawn wave...");
+
+    await act(async () => {
+      await setLanguage("sr-Cyrl");
+    });
+    expect(input().placeholder).toBe("Претражите флоту, нити или покрените талас...");
+    expect(input().getAttribute("aria-label")).toBe("Претрага команди и нити");
+    expect(container.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe(
+      "Палета команди",
+    );
+    expect(group("Брзе радње")).toContain("Нова нит");
+    expect(group("Ова нит")).toContain("Заврши нит");
+    expect(group("Недавне нити")).toContain("Fix login flow");
+    expect(group("Недавне нити")).toContain("тренутна");
+    expect(group("Недавне нити")).toContain("Hobotnica");
+    expect(container.textContent).toContain("СПРЕМНО");
+    expect(container.textContent).toContain("Кретање");
+    expect(container.querySelector('[aria-label="Филтрирај по @seat"]')).not.toBeNull();
+
+    for (const query of ["подешавања", "preferences", "Open Settings"]) {
+      act(() => setNativeValue(input(), query));
+      expect(findOption(container, "Отвори подешавања")?.textContent).toContain("Ctrl+,");
+    }
+    act(() => setNativeValue(input(), "заврши"));
+    act(() => findOption(container, "Заврши нит")!.click());
+    expect(dispatchCommand).toHaveBeenLastCalledWith({
+      type: "thread.settle",
+      commandId: expect.any(String),
+      threadId: "thread-1",
+    });
+
+    act(() => setNativeValue(input(), "zzz-no-match"));
+    expect(container.textContent).toContain("Нема одговарајућих команди ни нити.");
+
+    act(() => setNativeValue(input(), ""));
+    await act(async () => {
+      await setLanguage("en");
+    });
+    expect(input().placeholder).toBe("Search fleet, threads, or spawn wave...");
+    expect(group("Quick Actions")).toContain("New thread");
+    expect(container.textContent).not.toContain("Нова нит");
   });
 });

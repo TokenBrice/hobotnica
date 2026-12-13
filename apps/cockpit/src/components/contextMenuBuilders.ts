@@ -1,3 +1,4 @@
+import { getT, type Translator } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import { newClientId, resolvePreferredEditor } from "../state/cockpitHelpers.ts";
 import { stopStatus } from "../state/composerDispatch.ts";
@@ -48,27 +49,30 @@ export function normalizeContextMenuItems(
   return normalized;
 }
 
-function buildCopySubmenu(opts: {
-  readonly id: string;
-  readonly title: string;
-  readonly branch?: string | null | undefined;
-  readonly cwd?: string | null | undefined;
-}): ContextMenuItem {
+function buildCopySubmenu(
+  t: Translator,
+  opts: {
+    readonly id: string;
+    readonly title: string;
+    readonly branch?: string | null | undefined;
+    readonly cwd?: string | null | undefined;
+  },
+): ContextMenuItem {
   return {
     kind: "submenu",
     id: "copy",
-    label: "Copy",
+    label: t("Copy"),
     items: [
       {
         kind: "action",
         id: "copy-id",
-        label: "Thread ID",
+        label: t("Thread ID"),
         onSelect: () => copyTextToClipboard(opts.id),
       },
       {
         kind: "action",
         id: "copy-title",
-        label: "Thread title",
+        label: t("Thread title"),
         onSelect: () => copyTextToClipboard(opts.title || "Untitled thread"),
       },
       ...(opts.branch
@@ -76,7 +80,7 @@ function buildCopySubmenu(opts: {
             {
               kind: "action" as const,
               id: "copy-branch",
-              label: "Branch name",
+              label: t("Branch name"),
               onSelect: () => copyTextToClipboard(opts.branch!),
             },
           ]
@@ -86,7 +90,7 @@ function buildCopySubmenu(opts: {
             {
               kind: "action" as const,
               id: "copy-cwd",
-              label: "Workspace path",
+              label: t("Workspace path"),
               onSelect: () => copyTextToClipboard(opts.cwd!),
             },
           ]
@@ -106,9 +110,12 @@ interface ThreadMenuOptions {
   readonly reorder?: ThreadMenuReorder | undefined;
 }
 
-const EMPTY_THREAD_MENU = { label: "Thread actions", items: [] };
+function emptyThreadMenu(t: Translator) {
+  return { label: t("Thread actions"), items: [] };
+}
 
 function buildThreadMenu(
+  t: Translator,
   state: CockpitState,
   options: ThreadMenuOptions,
 ): { readonly label: string; readonly items: ReadonlyArray<ContextMenuItem> } {
@@ -116,7 +123,7 @@ function buildThreadMenu(
   const shellThread = state.shell.threadsById[threadId] ?? null;
   const projection = rootSession(state, threadId).projection;
   const thread = shellThread ?? projection?.thread ?? null;
-  if (!thread) return EMPTY_THREAD_MENU;
+  if (!thread) return emptyThreadMenu(t);
 
   const project = state.shell.projectsById[thread.projectId] ?? null;
   const settled = isThreadSettled(thread);
@@ -140,7 +147,7 @@ function buildThreadMenu(
       {
         kind: "action",
         id: "new-thread",
-        label: project ? `New thread in ${project.title}` : "New thread",
+        label: project ? t("New thread in {project}", { project: project.title }) : t("New thread"),
         onSelect: () => onStartDraft(project?.id ?? null),
       },
       { kind: "separator", id: "sep-new" },
@@ -152,17 +159,22 @@ function buildThreadMenu(
       {
         kind: "action",
         id: "move-top",
-        label: "Move to top",
+        label: t("Move to top"),
         onSelect: () => reorder.onMove("top"),
       },
-      { kind: "action", id: "move-up", label: "Move up", onSelect: () => reorder.onMove("up") },
+      {
+        kind: "action",
+        id: "move-up",
+        label: t("Move up"),
+        onSelect: () => reorder.onMove("up"),
+      },
     );
   }
   if (reorder?.canMoveDown) {
     items.push({
       kind: "action",
       id: "move-down",
-      label: "Move down",
+      label: t("Move down"),
       onSelect: () => reorder.onMove("down"),
     });
   }
@@ -170,7 +182,7 @@ function buildThreadMenu(
   items.push({
     kind: "action",
     id: "toggle-settle",
-    label: settled ? "Move to active" : "Settle",
+    label: settled ? t("Move to active") : t("Settle"),
     onSelect: () =>
       dispatch(
         settled
@@ -184,7 +196,7 @@ function buildThreadMenu(
     items.push({
       kind: "action",
       id: "rename",
-      label: "Rename thread",
+      label: t("Rename thread"),
       onSelect: () => onRename(threadId),
     });
   }
@@ -192,7 +204,7 @@ function buildThreadMenu(
     {
       kind: "action",
       id: "regenerate-title",
-      label: "Regenerate title",
+      label: t("Regenerate title"),
       onSelect: () =>
         dispatch({
           type: "thread.metadata.update",
@@ -204,7 +216,7 @@ function buildThreadMenu(
     {
       kind: "action",
       id: "fork",
-      label: "Fork thread",
+      label: t("Fork thread"),
       onSelect: () => {
         const targetThreadId = newClientId("thread");
         dispatch(
@@ -230,7 +242,9 @@ function buildThreadMenu(
     items.push({
       kind: "action",
       id: "filter-project",
-      label: isFilteredToProject ? "Show all projects" : `Filter by ${project.title}`,
+      label: isFilteredToProject
+        ? t("Show all projects")
+        : t("Filter by {project}", { project: project.title }),
       onSelect: () => state.setSelectedProjectFilterId(isFilteredToProject ? null : project.id),
     });
   }
@@ -238,12 +252,12 @@ function buildThreadMenu(
     {
       kind: "submenu",
       id: "auto-settle",
-      label: "Auto-settle behavior",
+      label: t("Auto-settle behavior"),
       items: [
         {
           kind: "action",
           id: "auto-settle-on",
-          label: "Auto-settle enabled",
+          label: t("Auto-settle enabled"),
           checked: autoSettleEnabled,
           onSelect: () =>
             dispatch({
@@ -256,7 +270,7 @@ function buildThreadMenu(
         {
           kind: "action",
           id: "auto-settle-off",
-          label: "Keep active",
+          label: t("Keep active"),
           checked: !autoSettleEnabled,
           onSelect: () =>
             dispatch({
@@ -274,14 +288,16 @@ function buildThreadMenu(
     items.push({
       kind: "action",
       id: "open-editor",
-      label: "Open workspace in editor",
+      label: t("Open workspace in editor"),
       onSelect: () => {
         const editor = resolvePreferredEditor(state.serverConfig.config?.availableEditors);
         void state.openInEditor({ editor, cwd }).catch(() => undefined);
       },
     });
   }
-  items.push(buildCopySubmenu({ id: threadId, title: thread.title, branch: thread.branch, cwd }));
+  items.push(
+    buildCopySubmenu(t, { id: threadId, title: thread.title, branch: thread.branch, cwd }),
+  );
 
   if (activeRun) {
     const stopping = stopStatus(state, projection, activeRun) !== null;
@@ -290,14 +306,14 @@ function buildThreadMenu(
       {
         kind: "action",
         id: "stop",
-        label: stopping ? "Stopping..." : "Stop",
+        label: stopping ? t("Stopping...") : t("Stop"),
         disabled: stopping,
         onSelect: () => void state.stopRun(threadId, activeRun.id),
       },
       {
         kind: "action",
         id: "force-stop",
-        label: "Force stop",
+        label: t("Force stop"),
         danger: true,
         disabled: state.pendingStops.get(activeRun.id) === "force",
         onSelect: () => void state.stopRun(threadId, activeRun.id, "force"),
@@ -312,7 +328,7 @@ function buildThreadMenu(
       {
         kind: "action",
         id: "delete",
-        label: "Delete",
+        label: t("Delete"),
         danger: true,
         onSelect: () => onRequestDelete(threadId),
       },
@@ -320,7 +336,7 @@ function buildThreadMenu(
   }
 
   return {
-    label: `Actions for ${thread.title || "thread"}`,
+    label: t("Actions for {title}", { title: thread.title || t("thread") }),
     items: normalizeContextMenuItems(items),
   };
 }
@@ -340,7 +356,10 @@ function findMessageText(state: CockpitState, messageItemId: string | null): str
     : "";
 }
 
-export function resolveContextMenuContent(payload: ContextMenuPayload): {
+export function resolveContextMenuContent(
+  payload: ContextMenuPayload,
+  t: Translator = getT("palette"),
+): {
   readonly label: string;
   readonly items: ReadonlyArray<ContextMenuItem>;
 } {
@@ -352,7 +371,7 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
       };
 
     case "thread":
-      return buildThreadMenu(useCockpitStore.getState(), {
+      return buildThreadMenu(t, useCockpitStore.getState(), {
         threadId: payload.threadId,
         onRename: payload.onRename,
       });
@@ -369,17 +388,18 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
       } = payload.rowEl.dataset;
       const remoteId = remoteActiveRow ?? remoteSettledRow;
       if (remoteId) {
+        // The copied title keeps its English fallback; only the menu label is localized.
         const title = remoteTitle || "Untitled thread";
         const project = remoteProject ? (state.shell.projectsById[remoteProject] ?? null) : null;
         const isFilteredToProject =
           project !== null && state.selectedProjectFilterId === project.id;
         return {
-          label: `Actions for ${title}`,
+          label: t("Actions for {title}", { title: remoteTitle || t("Untitled thread") }),
           items: normalizeContextMenuItems([
             {
               kind: "action",
               id: "open-thread",
-              label: "Open thread",
+              label: t("Open thread"),
               onSelect: () => payload.onSelect(remoteId),
             },
             ...(project
@@ -387,21 +407,23 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
                   {
                     kind: "action" as const,
                     id: "filter-project",
-                    label: isFilteredToProject ? "Show all projects" : `Filter by ${project.title}`,
+                    label: isFilteredToProject
+                      ? t("Show all projects")
+                      : t("Filter by {project}", { project: project.title }),
                     onSelect: () =>
                       state.setSelectedProjectFilterId(isFilteredToProject ? null : project.id),
                   },
                 ]
               : []),
             { kind: "separator", id: "sep-copy" },
-            buildCopySubmenu({ id: remoteId, title }),
+            buildCopySubmenu(t, { id: remoteId, title }),
           ]),
         };
       }
 
       const threadId = threadCard ?? settledThreadRow;
-      if (!threadId) return EMPTY_THREAD_MENU;
-      return buildThreadMenu(state, {
+      if (!threadId) return emptyThreadMenu(t);
+      return buildThreadMenu(t, state, {
         threadId,
         onSelect: payload.onSelect,
         onStartDraft: payload.onStartDraft,
@@ -430,14 +452,14 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
           payload.target?.closest("pre")?.textContent?.trim() ||
           "";
         const linkHref = payload.target?.closest("a[href]")?.getAttribute("href") ?? "";
-        const copyLabel = messageRole === "user" ? "Copy message" : "Copy response";
+        const copyLabel = messageRole === "user" ? t("Copy message") : t("Copy response");
 
         const messageItems: ContextMenuItem[] = [];
         if (selectedText.length > 0) {
           messageItems.push({
             kind: "action",
             id: "copy-selection",
-            label: "Copy selection",
+            label: t("Copy selection"),
             shortcut: "Ctrl+C",
             onSelect: () => copyTextToClipboard(selectedText),
           });
@@ -446,7 +468,7 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
           messageItems.push({
             kind: "action",
             id: "copy-code",
-            label: "Copy code block",
+            label: t("Copy code block"),
             onSelect: () => copyTextToClipboard(codeBlockText),
           });
         }
@@ -454,7 +476,7 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
           messageItems.push({
             kind: "action",
             id: "copy-link",
-            label: "Copy link",
+            label: t("Copy link"),
             onSelect: () => copyTextToClipboard(linkHref),
           });
         }
@@ -470,7 +492,7 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
           });
         }
         return {
-          label: "Message actions",
+          label: t("Message actions"),
           items: normalizeContextMenuItems(messageItems),
         };
       }
@@ -481,14 +503,14 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
           canPinLibrary(readViewportWidth(), state.workspace) &&
           !payload.isDesktopSidebarCollapsed);
       return {
-        label: "Workspace actions",
+        label: t("Workspace actions"),
         items: normalizeContextMenuItems([
           ...(selectedText.length > 0
             ? [
                 {
                   kind: "action" as const,
                   id: "copy-selection",
-                  label: "Copy",
+                  label: t("Copy"),
                   shortcut: "Ctrl+C",
                   onSelect: () => copyTextToClipboard(selectedText),
                 },
@@ -498,20 +520,20 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
           {
             kind: "action",
             id: "new-thread",
-            label: "New thread",
+            label: t("New thread"),
             onSelect: () => payload.onStartDraft(state.selectedProjectFilterId),
           },
           {
             kind: "action",
             id: "command-palette",
-            label: "Command palette",
+            label: t("Command palette"),
             shortcut: "Ctrl+K",
             onSelect: () => state.setCommandPaletteOpen(true),
           },
           {
             kind: "action",
             id: "toggle-sidebar",
-            label: libraryVisible ? "Hide sidebar" : "Show sidebar",
+            label: libraryVisible ? t("Hide sidebar") : t("Show sidebar"),
             shortcut: "Ctrl+B",
             onSelect: () => toggleThreadLibrary(useCockpitStore.getState()),
           },
@@ -519,14 +541,14 @@ export function resolveContextMenuContent(payload: ContextMenuPayload): {
           {
             kind: "action",
             id: "settings",
-            label: "Settings",
+            label: t("Settings"),
             shortcut: "Ctrl+,",
             onSelect: () => state.openSettingsModal("general"),
           },
           {
             kind: "action",
             id: "shortcuts",
-            label: "Keyboard shortcuts",
+            label: t("Keyboard shortcuts"),
             onSelect: () => state.openSettingsModal("keybindings"),
           },
         ]),
