@@ -1,3 +1,4 @@
+import { workspaceCommand, shortcutLens } from "./state/workspaceShortcuts.ts";
 import { hudSelectOwnsEscape } from "./components/hudSelectModel.ts";
 import { useT } from "./i18n/index.ts";
 import {
@@ -37,7 +38,6 @@ import {
 import {
   isEditableElement,
   matchesLetterShortcut,
-  lensShortcutFor,
   resolvePreferredEditor,
   type ForwardedShortcutEvent,
   type LightboxImage,
@@ -126,11 +126,7 @@ const CouncilLensPicker = retryableLazy(() =>
     default: mod.CouncilLensPicker,
   })),
 );
-import {
-  useCockpitStore,
-  type InspectedChildTarget,
-  type SynapticLens,
-} from "./state/cockpitStore.ts";
+import { useCockpitStore, type InspectedChildTarget } from "./state/cockpitStore.ts";
 import {
   closeContextMenu,
   getContextMenuState,
@@ -175,7 +171,7 @@ const FLEET_RAIL_FALLBACK = (
   />
 );
 
-// Lazy rails may still be fetching their chunk when Alt+1/Alt+3/Alt+4 opens them, so retry for a few frames.
+// Lazy rails may still be fetching their chunk when search, Fleet or Inspect opens them, so retry for a few frames.
 function focusPanelWhenMounted(
   ref: RefObject<HTMLElement | null>,
   select = false,
@@ -393,7 +389,7 @@ function CockpitWorkspace() {
     void loadStreamColumn().catch(() => undefined);
   }, [activeThreadId]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- prefetches the lazy nav rail so Alt+1 can focus its search while the sidebar starts collapsed
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- prefetches the lazy nav rail so Ctrl+F can focus its search while the sidebar starts collapsed
   useEffect(() => {
     void loadNavRail().catch(() => undefined);
   }, []);
@@ -545,6 +541,14 @@ function CockpitWorkspace() {
     setModelPickerOpenNonce((prev) => prev + 1);
   }, []);
 
+  const toggleFocus = useCallback(() => {
+    const state = useCockpitStore.getState();
+    if (state.activeLens !== "synapse") {
+      state.setActiveLens("synapse");
+      if (state.workspace.focus) return;
+    }
+    state.toggleFocus();
+  }, []);
   const triggerShortcut = useCallback(
     (shortcut: ForwardedShortcutEvent) => {
       const currentState = useCockpitStore.getState();
@@ -559,12 +563,9 @@ function CockpitWorkspace() {
         currentState.commandPaletteOpen ||
         currentState.attentionInboxOpen;
 
-      if (
-        (shortcut.ctrlKey || shortcut.metaKey) &&
-        !shortcut.altKey &&
-        !shortcut.shiftKey &&
-        matchesLetterShortcut(shortcut, "k", "KeyK")
-      ) {
+      const command = workspaceCommand(shortcut);
+      if (!command) return false;
+      if (command === "palette") {
         if (
           currentState.settingsModalOpen ||
           currentState.addProjectModalOpen ||
@@ -576,12 +577,7 @@ function CockpitWorkspace() {
         return true;
       }
 
-      if (
-        (shortcut.ctrlKey || shortcut.metaKey) &&
-        !shortcut.altKey &&
-        !shortcut.shiftKey &&
-        matchesLetterShortcut(shortcut, ",", "Comma")
-      ) {
+      if (command === "settings") {
         if (
           currentState.addProjectModalOpen ||
           currentState.commandPaletteOpen ||
@@ -601,213 +597,188 @@ function CockpitWorkspace() {
         return false;
       }
 
-      if (
-        (shortcut.ctrlKey || shortcut.metaKey) &&
-        !shortcut.altKey &&
-        !shortcut.shiftKey &&
-        matchesLetterShortcut(shortcut, "b", "KeyB")
-      ) {
+      if (command === "threads") {
         toggleThreadLibrary(currentState);
         return true;
       }
+      const lens = shortcutLens(command, shortcut, currentState.activeLens);
+      if (lens) {
+        currentState.setActiveLens(lens);
+        return true;
+      }
+      if (command === "focus" && currentState.activeThreadId !== null) {
+        toggleFocus();
+        return true;
+      }
+      const viewportWidthNow = readViewportWidth();
+      const isHalfTileNow = viewportWidthNow <= HALF_TILE_BREAKPOINT_PX;
+      const currentThreadId = currentState.activeThreadId;
+      const resolveCurrentAgents = () => {
+        if (!currentThreadId) return [];
+        const agents = selectThreadFleet(currentState, currentThreadId);
+        const waveId = currentState.selectedWaveIdByThreadId[currentThreadId];
+        const selected = waveId ? agents.filter((agent) => agent.waveId === waveId) : [];
+        return selected.length ? selected : agents;
+      };
 
-      if (shortcut.altKey && shortcut.shiftKey && !shortcut.ctrlKey && !shortcut.metaKey) {
-        const lensByCode: Readonly<Record<string, SynapticLens>> = {
-          Digit1: "constellation",
-          Digit2: "synapse",
-          Digit3: "council",
-          Digit4: "triage",
-          Digit5: "grid",
-        };
-        const targetLens = shortcut.code ? lensByCode[shortcut.code] : undefined;
-        if (targetLens) {
-          currentState.setActiveLens(targetLens);
-          return true;
-        }
+      if (command === "model") {
+        openModelPicker();
+        return true;
       }
 
-      if (shortcut.altKey && !shortcut.ctrlKey && !shortcut.metaKey && !shortcut.shiftKey) {
-        const viewportWidthNow = readViewportWidth();
-        const isHalfTileNow = viewportWidthNow <= HALF_TILE_BREAKPOINT_PX;
-        const currentThreadId = currentState.activeThreadId;
-        const resolveCurrentAgents = () => {
-          if (!currentThreadId) return [];
-          const agents = selectThreadFleet(currentState, currentThreadId);
-          const waveId = currentState.selectedWaveIdByThreadId[currentThreadId];
-          const selected = waveId ? agents.filter((agent) => agent.waveId === waveId) : [];
-          return selected.length ? selected : agents;
-        };
-
-        const lens = lensShortcutFor(shortcut);
-        if (lens) {
-          currentState.setActiveLens(
-            lens === "council" && currentState.activeLens === "council" ? "synapse" : lens,
-          );
-          return true;
-        }
-
-        if (matchesLetterShortcut(shortcut, "m", "KeyM")) {
-          openModelPicker();
-          return true;
-        }
-
-        if (shortcut.code === "Digit1") {
-          pendingComposerFocusRef.current = null;
-          if (!canPinLibrary(viewportWidthNow, currentState.workspace)) {
-            const nextOpen = !currentState.navOverlayOpen;
-            currentState.setNavOverlayOpen(nextOpen);
-            if (nextOpen) focusPanelWhenMounted(navSearchRef, true);
-          } else {
-            if (currentState.activeLens !== "synapse") currentState.setActiveLens("synapse");
-            if (currentState.uiPrefs.sidebarCollapsed || currentState.workspace.order.length > 1) {
-              currentState.setSidebarCollapsed(false);
-              if (currentState.navOverlayOpen) currentState.setNavOverlayOpen(false);
-            }
-            focusPanelWhenMounted(navSearchRef, true);
+      if (command === "search") {
+        pendingComposerFocusRef.current = null;
+        if (!canPinLibrary(viewportWidthNow, currentState.workspace)) {
+          const nextOpen = !currentState.navOverlayOpen;
+          currentState.setNavOverlayOpen(nextOpen);
+          if (nextOpen) focusPanelWhenMounted(navSearchRef, true);
+        } else {
+          if (currentState.activeLens !== "synapse") currentState.setActiveLens("synapse");
+          if (currentState.uiPrefs.sidebarCollapsed || currentState.workspace.order.length > 1) {
+            currentState.setSidebarCollapsed(false);
+            if (currentState.navOverlayOpen) currentState.setNavOverlayOpen(false);
           }
-          return true;
+          focusPanelWhenMounted(navSearchRef, true);
         }
+        return true;
+      }
 
-        if (shortcut.code === "Digit2") {
-          if (currentState.compareOpen) {
-            currentState.setCompareOpen(false);
-          }
-          if (currentState.activeLens !== "synapse") {
-            currentState.setActiveLens("synapse");
-          }
-          if (currentState.navOverlayOpen) {
-            currentState.setNavOverlayOpen(false);
-          }
-          const { panels: currentPanels } = resolveCurrentSynapsePanels(
-            useCockpitStore.getState(),
-            viewportWidthNow,
-          );
-          if (isHalfTileNow || currentPanels.overlayFleet || currentPanels.overlayInspector) {
-            if (currentState.halfTileMode === "inspect") {
-              currentState.setHalfTileMode("orchestrate");
-            }
-            if (currentThreadId) {
-              currentState.setFleetRailOpen(currentThreadId, false);
-            }
-            if (currentState.inspectedChild.target !== null) {
-              currentState.inspectSubagent(null);
-            }
-          }
-          // A shortcut forwarded by a board can change the selected pane before its ref has committed.
-          composerForPane(composerTextareaRef.current, currentThreadId)?.focus();
-          focusComposerAfterRender(currentThreadId);
-          return true;
+      if (command === "composer") {
+        if (currentState.compareOpen) {
+          currentState.setCompareOpen(false);
         }
-
-        if (shortcut.code === "Digit3") {
-          pendingComposerFocusRef.current = null;
-          if (toggleFleetPanel(currentState)) focusPanelWhenMounted(fleetRailRef);
-          return true;
+        if (currentState.activeLens !== "synapse") {
+          currentState.setActiveLens("synapse");
         }
-
-        if (shortcut.code === "Digit4") {
-          pendingComposerFocusRef.current = null;
+        if (currentState.navOverlayOpen) {
+          currentState.setNavOverlayOpen(false);
+        }
+        const { panels: currentPanels } = resolveCurrentSynapsePanels(
+          useCockpitStore.getState(),
+          viewportWidthNow,
+        );
+        if (isHalfTileNow || currentPanels.overlayFleet || currentPanels.overlayInspector) {
+          if (currentState.halfTileMode === "inspect") {
+            currentState.setHalfTileMode("orchestrate");
+          }
+          if (currentThreadId) {
+            currentState.setFleetRailOpen(currentThreadId, false);
+          }
           if (currentState.inspectedChild.target !== null) {
-            const revealFocusStage =
-              currentState.workspace.focus && !currentState.workspace.focusStageOpen;
-            if (revealFocusStage) currentState.revealFocusInspector();
-            if (currentState.activeLens !== "synapse" || revealFocusStage) {
-              currentState.setActiveLens("synapse");
-              if (isHalfTileNow) {
-                currentState.setHalfTileMode("inspect");
-              }
-              focusPanelWhenMounted(inspectorRef);
-              return true;
-            }
-            const activeEl = globalThis.document?.activeElement ?? null;
-            const inspectorHasFocus = Boolean(
-              inspectorRef.current && activeEl && inspectorRef.current.contains(activeEl),
-            );
+            currentState.inspectSubagent(null);
+          }
+        }
+        // A shortcut forwarded by a board can change the selected pane before its ref has committed.
+        composerForPane(composerTextareaRef.current, currentThreadId)?.focus();
+        focusComposerAfterRender(currentThreadId);
+        return true;
+      }
+
+      if (command === "fleet") {
+        pendingComposerFocusRef.current = null;
+        if (toggleFleetPanel(currentState)) focusPanelWhenMounted(fleetRailRef);
+        return true;
+      }
+
+      if (command === "inspector") {
+        pendingComposerFocusRef.current = null;
+        if (currentState.inspectedChild.target !== null) {
+          const revealFocusStage =
+            currentState.workspace.focus && !currentState.workspace.focusStageOpen;
+          if (revealFocusStage) currentState.revealFocusInspector();
+          if (currentState.activeLens !== "synapse" || revealFocusStage) {
+            currentState.setActiveLens("synapse");
             if (isHalfTileNow) {
-              if (currentState.halfTileMode !== "inspect") {
-                currentState.setHalfTileMode("inspect");
-                focusPanelWhenMounted(inspectorRef);
-              } else if (inspectorHasFocus) {
-                currentState.setHalfTileMode("orchestrate");
-              } else {
-                inspectorRef.current?.focus();
-              }
+              currentState.setHalfTileMode("inspect");
+            }
+            focusPanelWhenMounted(inspectorRef);
+            return true;
+          }
+          const activeEl = globalThis.document?.activeElement ?? null;
+          const inspectorHasFocus = Boolean(
+            inspectorRef.current && activeEl && inspectorRef.current.contains(activeEl),
+          );
+          if (isHalfTileNow) {
+            if (currentState.halfTileMode !== "inspect") {
+              currentState.setHalfTileMode("inspect");
+              focusPanelWhenMounted(inspectorRef);
             } else if (inspectorHasFocus) {
-              currentState.inspectSubagent(null);
+              currentState.setHalfTileMode("orchestrate");
             } else {
               inspectorRef.current?.focus();
             }
-          } else if (currentThreadId) {
-            const target = pickDefaultInspectTarget(currentThreadId, resolveCurrentAgents());
-            if (target !== null) {
-              currentState.inspectSubagent(target);
-              if (isHalfTileNow) {
-                currentState.setHalfTileMode("inspect");
-              }
-              focusPanelWhenMounted(inspectorRef);
+          } else if (inspectorHasFocus) {
+            currentState.inspectSubagent(null);
+          } else {
+            inspectorRef.current?.focus();
+          }
+        } else if (currentThreadId) {
+          const target = pickDefaultInspectTarget(currentThreadId, resolveCurrentAgents());
+          if (target !== null) {
+            currentState.inspectSubagent(target);
+            if (isHalfTileNow) {
+              currentState.setHalfTileMode("inspect");
             }
+            focusPanelWhenMounted(inspectorRef);
           }
-          return true;
         }
+        return true;
+      }
 
-        if (shortcut.code === "BracketRight" || shortcut.key === "]") {
-          const nextMode = currentState.halfTileMode === "inspect" ? "orchestrate" : "inspect";
-          if (
-            nextMode === "inspect" &&
-            currentState.inspectedChild.target === null &&
-            currentThreadId
-          ) {
-            const target = pickDefaultInspectTarget(currentThreadId, resolveCurrentAgents());
-            if (target !== null) {
-              currentState.inspectSubagent(target);
-            }
+      if (command === "halfTile") {
+        const nextMode = currentState.halfTileMode === "inspect" ? "orchestrate" : "inspect";
+        if (
+          nextMode === "inspect" &&
+          currentState.inspectedChild.target === null &&
+          currentThreadId
+        ) {
+          const target = pickDefaultInspectTarget(currentThreadId, resolveCurrentAgents());
+          if (target !== null) {
+            currentState.inspectSubagent(target);
           }
-          currentState.setHalfTileMode(nextMode);
-          return true;
         }
+        currentState.setHalfTileMode(nextMode);
+        return true;
+      }
 
-        if (matchesLetterShortcut(shortcut, "p", "KeyP")) {
-          if (currentThreadId && currentState.inspectedChild.target !== null) {
-            currentState.togglePinForCompare(
-              currentThreadId,
-              currentState.inspectedChild.target.key,
-            );
+      if (command === "pin") {
+        if (currentThreadId && currentState.inspectedChild.target !== null) {
+          currentState.togglePinForCompare(currentThreadId, currentState.inspectedChild.target.key);
+        }
+        return true;
+      }
+
+      if (command === "plan") {
+        if (currentThreadId !== null) {
+          const visiblePlan = selectVisibleStickyTodoPlan(
+            currentState.activeThread.projection,
+            currentState.dismissedCompletedPlanKeyByThreadId[currentThreadId] ?? null,
+          );
+          if (visiblePlan === null) {
+            return false;
           }
+          currentState.toggleRunControlBar(currentThreadId);
           return true;
         }
+        return false;
+      }
 
-        if (matchesLetterShortcut(shortcut, "t", "KeyT")) {
-          if (currentThreadId !== null) {
-            const visiblePlan = selectVisibleStickyTodoPlan(
-              currentState.activeThread.projection,
-              currentState.dismissedCompletedPlanKeyByThreadId[currentThreadId] ?? null,
-            );
-            if (visiblePlan === null) {
-              return false;
-            }
-            currentState.toggleRunControlBar(currentThreadId);
-            return true;
-          }
-          return false;
-        }
-
-        const jumpToOldest = matchesLetterShortcut(shortcut, "u", "KeyU");
-        if (jumpToOldest || matchesLetterShortcut(shortcut, "i", "KeyI")) {
-          void loadAttentionInbox()
-            .then(({ jumpToOldestAttention, openAttentionInbox }) =>
-              jumpToOldest ? jumpToOldestAttention() : openAttentionInbox(),
-            )
-            .catch((error: unknown) => reportCommandFailure("open Needs You", error));
-          return true;
-        }
-        if (matchesLetterShortcut(shortcut, "r", "KeyR") && currentState.attentionReturnPoint) {
-          currentState.returnToInterruptedWork();
-          return true;
-        }
+      const jumpToOldest = command === "oldest";
+      if (jumpToOldest || command === "inbox") {
+        void loadAttentionInbox()
+          .then(({ jumpToOldestAttention, openAttentionInbox }) =>
+            jumpToOldest ? jumpToOldestAttention() : openAttentionInbox(),
+          )
+          .catch((error: unknown) => reportCommandFailure("open Needs You", error));
+        return true;
+      }
+      if (command === "back" && currentState.attentionReturnPoint) {
+        currentState.returnToInterruptedWork();
+        return true;
       }
       return false;
     },
-    [focusComposerAfterRender, lightbox, openModelPicker],
+    [focusComposerAfterRender, lightbox, openModelPicker, toggleFocus],
   );
 
   const lightboxOpenRef = useRef(false);
@@ -946,7 +917,8 @@ function CockpitWorkspace() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat)
+        return;
       if (
         triggerShortcut({
           key: event.key,
@@ -1074,14 +1046,6 @@ function CockpitWorkspace() {
       state.setNavOverlayOpen(true);
       focusPanelWhenMounted(navSearchRef, true);
     }
-  }, []);
-  const toggleFocus = useCallback(() => {
-    const state = useCockpitStore.getState();
-    if (state.activeLens !== "synapse") {
-      state.setActiveLens("synapse");
-      if (state.workspace.focus) return;
-    }
-    state.toggleFocus();
   }, []);
   const cyclePane = useCallback(
     (direction: 1 | -1) => {

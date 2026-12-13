@@ -1,3 +1,4 @@
+import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import type {
   WireClaudeVilleFocusStatus,
   WireOrchestrationV2ThreadShell,
@@ -1032,7 +1033,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
           <h2 className="text-xs font-medium text-[var(--ink-primary)]">{t("Fleet")}</h2>
           <button
             type="button"
-            aria-label={t("Close fleet rail (Alt+3)")}
+            aria-label={t("Close fleet rail ({keys})", { keys: SHORTCUT.fleet })}
             onClick={() => setFleetRailOpen(threadId, false)}
             className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
@@ -1132,9 +1133,9 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
           {compareCandidateKeys.length >= 2 ? (
             <button
               type="button"
-              aria-label={`${compareLabel} (Alt+C)`}
+              aria-label={`${compareLabel} (${SHORTCUT.council})`}
               data-fleet-focus="compare"
-              title={`${compareLabel} (Alt+C)`}
+              title={`${compareLabel} (${SHORTCUT.council})`}
               onClick={handleOpenCompare}
               className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
@@ -1152,7 +1153,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
           ) : null}
           <button
             type="button"
-            aria-label={t("Close fleet rail (Alt+3)")}
+            aria-label={t("Close fleet rail ({keys})", { keys: SHORTCUT.fleet })}
             onClick={() => setFleetRailOpen(threadId, false)}
             className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >

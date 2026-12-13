@@ -94,10 +94,10 @@ export default {
   "Context Window": "Контекстни прозор",
   Grouped: "Груписано",
   Tools: "Алати",
-  "Toggle Fleet Rail (Alt+3)": "Прикажи или сакриј траку Флоте (Alt+3)",
-  "{total} total in thread, {active} active (Alt+3)":
-    "{total} укупно у нити, {active} активно (Alt+3)",
-  "Toggle Council Compare (Alt+C)": "Прикажи или сакриј поређење Већа (Alt+C)",
+  "Toggle Fleet Rail ({keys})": "Прикажи или сакриј траку Флоте ({keys})",
+  "{total} total in thread, {active} active ({keys})":
+    "{total} укупно у нити, {active} активно ({keys})",
+  "Toggle Council Compare ({keys})": "Прикажи или сакриј поређење Већа ({keys})",
   "Force stop thread": "Принудно заустави нит",
   "Stopping...": "Заустављање...",
   "Force stop": "Принудно заустави",
@@ -163,8 +163,8 @@ export default {
   "Show 25 more": "Прикажи још 25",
   "Open settings, provider needs attention": "Отвори подешавања, провајдер захтева пажњу",
   "Open settings": "Отвори подешавања",
-  "Settings (Ctrl+,) · provider needs attention": "Подешавања (Ctrl+,) · провајдер захтева пажњу",
-  "Settings (Ctrl+,)": "Подешавања (Ctrl+,)",
+  "Settings ({keys}) · provider needs attention": "Подешавања ({keys}) · провајдер захтева пажњу",
+  "Settings ({keys})": "Подешавања ({keys})",
   "Open command palette": "Отвори палету команди",
-  "Command palette (Ctrl+K)": "Палета команди (Ctrl+K)",
+  "Command palette ({keys})": "Палета команди ({keys})",
 } satisfies Messages;

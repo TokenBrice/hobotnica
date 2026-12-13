@@ -1,3 +1,4 @@
+import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { rosterTargetForWave } from "../../state/teamRosters.ts";
 import type { WirePublicMessageDispatchCommand } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -526,8 +527,9 @@ function ThreadSynapseExecutionStage({
   }, [allAgents, pinnedKeys, waveSeatKeys]);
   const compareLabel =
     waveLabel === null
-      ? t("Compare seats (Alt+C)")
-      : t("Compare {count} {wave} seats (Alt+C)", {
+      ? t("Compare seats ({keys})", { keys: SHORTCUT.council })
+      : t("Compare {count} {wave} seats ({keys})", {
+          keys: SHORTCUT.council,
           count: waveSeatKeys.length,
           wave: waveLabel,
         });
@@ -629,7 +631,7 @@ function ThreadSynapseExecutionStage({
             {t("Compare")}
             {canCompare ? ` ${waveSeatKeys.length}` : ""}
           </span>
-          <kbd className="syn-stage-kbd">Alt+C</kbd>
+          <kbd className="syn-stage-kbd">{SHORTCUT.council}</kbd>
         </button>
         {onTogglePin ? (
           <button

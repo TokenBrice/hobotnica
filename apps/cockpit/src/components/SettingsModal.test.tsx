@@ -506,11 +506,11 @@ describe("SettingsModal", () => {
     act(() => {
       keybindingsTab.click();
     });
-    expect(container.textContent).toContain("Ctrl+K");
-    expect(container.textContent).toContain("Alt+M");
-    expect(container.textContent).toContain("Alt+U");
-    expect(container.textContent).toContain("Alt+I");
-    expect(container.textContent).toContain("Alt+R");
+    expect(container.textContent).toContain("Ctrl+E");
+    expect(container.textContent).toContain("Ctrl+G");
+    expect(container.textContent).toContain("Ctrl+Shift+G");
+    expect(container.textContent).toContain("Ctrl+Shift+4");
+    expect(container.textContent).toContain("Ctrl+Shift+S");
     expect(container.textContent).not.toContain("KeyK");
     expect(container.textContent).not.toContain("Digit1");
     expect(container.textContent).not.toContain("event.code");
@@ -2829,7 +2829,7 @@ describe("SettingsModal", () => {
     });
     expect(container.textContent).toContain("Ctrl+B");
     expect(container.textContent).toContain("Show or hide Threads");
-    expect(container.textContent).toContain("Alt+T");
+    expect(container.textContent).toContain("Ctrl+T");
     expect(container.textContent).toContain("Toggle task list / run bar");
     expect(container.querySelectorAll("kbd.cockpit-kbd").length).toBeGreaterThanOrEqual(17);
 

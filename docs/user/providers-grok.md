@@ -9,7 +9,7 @@ Hobotnica runs Grok Build through the local CLI using `grok agent stdio`. The Gr
 2. Run `grok login` on that machine. For a headless or remote host, use `grok login --device-auth`.
    If you use an API key, set `XAI_API_KEY` in the Grok provider's **Environment** settings.
    [Authentication options](https://docs.x.ai/build/enterprise#authentication)
-3. Open **Settings → Providers & Auth** (`Ctrl+,`), enable **Grok**, and click **Refresh**.
+3. Open **Settings → Providers & Auth** (`Ctrl+S`), enable **Grok**, and click **Refresh**.
 
 Hobotnica can find `grok` on `PATH`, at `$GROK_HOME/bin/grok`, or at `~/.grok/bin/grok`. The home-directory paths are useful when Hobotnica runs as a `systemd --user` service with a different `PATH` than your shell. Set **Binary path** to use a specific executable.
 

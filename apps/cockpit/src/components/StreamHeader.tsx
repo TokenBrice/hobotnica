@@ -1,3 +1,4 @@
+import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import { useT, type Translator } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import {
@@ -439,7 +440,7 @@ export const StreamHeader = memo(function StreamHeader({
         kind: "action",
         id: "header-fleet",
         label: effectiveFleetVisible ? t("Hide Fleet") : t("Show Fleet"),
-        shortcut: "Alt+3",
+        shortcut: SHORTCUT.fleet,
         onSelect: handleToggleFleet,
       });
     }
@@ -448,7 +449,7 @@ export const StreamHeader = memo(function StreamHeader({
         kind: "action",
         id: "header-compare",
         label: compareOpen ? t("Close Council Compare") : t("Council Compare"),
-        shortcut: "Alt+C",
+        shortcut: SHORTCUT.council,
         onSelect: handleToggleCompare,
       });
     }
@@ -707,7 +708,7 @@ export const StreamHeader = memo(function StreamHeader({
             type="button"
             onClick={returnToInterruptedWork}
             aria-label={returnLabel}
-            title={`${returnLabel} (Alt+R)`}
+            title={`${returnLabel} (${SHORTCUT.back})`}
             className="inline-flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-full px-2 text-2xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <Undo2 className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -854,8 +855,9 @@ export const StreamHeader = memo(function StreamHeader({
             ref={fleetToggleRef}
             type="button"
             onClick={handleToggleFleet}
-            aria-label={t("Toggle Fleet Rail (Alt+3)")}
-            title={t("{total} total in thread, {active} active (Alt+3)", {
+            aria-label={t("Toggle Fleet Rail ({keys})", { keys: SHORTCUT.fleet })}
+            title={t("{total} total in thread, {active} active ({keys})", {
+              keys: SHORTCUT.fleet,
               total: totalAgentCount,
               active: activeAgentCount,
             })}
@@ -895,8 +897,8 @@ export const StreamHeader = memo(function StreamHeader({
             ref={compareToggleRef}
             type="button"
             onClick={handleToggleCompare}
-            title={t("Toggle Council Compare (Alt+C)")}
-            aria-label={t("Toggle Council Compare (Alt+C)")}
+            title={t("Toggle Council Compare ({keys})", { keys: SHORTCUT.council })}
+            aria-label={t("Toggle Council Compare ({keys})", { keys: SHORTCUT.council })}
             aria-pressed={compareOpen}
             className={`hud-hdr-bracket hud-hdr-fold inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-xs ${
               compareOpen

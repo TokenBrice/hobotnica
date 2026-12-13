@@ -1,3 +1,4 @@
+import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import type {
   WireOrchestrationProjectShell,
   WireOrchestrationV2ThreadShell,
@@ -2790,8 +2791,8 @@ export const NavRail = memo(function NavRail({
               }
               title={
                 hasProviderWarning
-                  ? t("Settings (Ctrl+,) · provider needs attention")
-                  : t("Settings (Ctrl+,)")
+                  ? t("Settings ({keys}) · provider needs attention", { keys: SHORTCUT.settings })
+                  : t("Settings ({keys})", { keys: SHORTCUT.settings })
               }
               className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
@@ -2812,7 +2813,7 @@ export const NavRail = memo(function NavRail({
                 if (isOverlay) onCloseOverlay?.();
               }}
               aria-label={t("Open command palette")}
-              title={t("Command palette (Ctrl+K)")}
+              title={t("Command palette ({keys})", { keys: SHORTCUT.palette })}
               className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <Command className="h-3.5 w-3.5" />

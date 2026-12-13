@@ -6,7 +6,7 @@ By default, one of your configured coding agents (**Claude**, **Codex**, or **An
 
 ## Supported text generator drivers
 
-Open `userdata/settings.json` from **Settings → General → Open settings.json in editor** (`Ctrl+,`) to configure a text generator under `textGenerators` and select it as `textGenerationModelSelection`:
+Open `userdata/settings.json` from **Settings → General → Open settings.json in editor** (`Ctrl+S`) to configure a text generator under `textGenerators` and select it as `textGenerationModelSelection`:
 
 - **OpenAI-compatible (`openaiCompatible`)**: Works with OpenAI, OpenRouter, or local OpenAI-compatible endpoints (such as Ollama at `http://localhost:11434/v1` or LM Studio on the host).
 - **Anthropic (`anthropic`)**: Calls the Anthropic Messages API directly with an API key.

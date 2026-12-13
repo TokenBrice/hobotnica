@@ -1,12 +1,12 @@
 # ACP providers
 
-Hobotnica runs any ACP-compatible coding agent installed on your machine as a local command, including **GLM / Z.AI** via `glm-acp-agent`. It never downloads agents: online [ACP Registry](https://agentclientprotocol.com/get-started/registry) downloads are disabled, so install the agent yourself and point Hobotnica at its executable. Built-in first-party drivers (**Codex**, **Claude**, **Antigravity**, **Grok**, and **DeepSeek**) have dedicated cards in **Settings → Providers & Auth** (`Ctrl+,`).
+Hobotnica runs any ACP-compatible coding agent installed on your machine as a local command, including **GLM / Z.AI** via `glm-acp-agent`. It never downloads agents: online [ACP Registry](https://agentclientprotocol.com/get-started/registry) downloads are disabled, so install the agent yourself and point Hobotnica at its executable. Built-in first-party drivers (**Codex**, **Claude**, **Antigravity**, **Grok**, and **DeepSeek**) have dedicated cards in **Settings → Providers & Auth** (`Ctrl+S`).
 
 Hobotnica negotiates ACP v2 preview when supported and falls back to ACP v1 automatically. For `claude-agent-acp`, set `CLAUDE_AGENT_ACP_EXPERIMENTAL_V2=0` in the instance's environment overrides if you need ACP v1.
 
 ## GLM (Z.AI) via local ACP
 
-Cockpit's **Settings → Providers & Auth** (`Ctrl+,`) includes a dedicated **GLM (Z.AI)** local ACP configuration card:
+Cockpit's **Settings → Providers & Auth** (`Ctrl+S`) includes a dedicated **GLM (Z.AI)** local ACP configuration card:
 
 1. Install `glm-acp-agent`. Hobotnica finds it on `PATH` or under `$XDG_DATA_HOME/glm-acp-agent`, or at the absolute path in `HOBOTNICA_GLM_ACP_AGENT`; you can also set **Executable path** and optional **Extra args** on the card. When it finds the agent at startup or on **Refresh All**, Hobotnica adds a `glm-acp` instance once. If you delete that instance it stays deleted, and an existing `glm-acp` instance that belongs to another provider is left alone. A disabled `glm-acp` stays disabled; only a missing, non-executable, or moved executable path is repaired.
 2. Give it your Z.AI GLM Coding Plan key: paste it into **`Z_AI_API_KEY`** on the card (stored as a secret), or set `Z_AI_API_KEY` (or `ZAI_API_KEY`) in the Hobotnica server environment. For the Linux user service, add an `Environment=` line via `systemctl --user edit hobotnica.service` and restart. Run `glm-acp-agent --setup` in a terminal only to configure the agent for standalone CLI use outside Hobotnica.
@@ -39,14 +39,14 @@ Credentials stay in the agent's own store; changing a shared login stops running
 
 ## Models and commands
 
-- **Models & options**: Reported automatically by the agent in the Model Picker (`Alt+M`). New threads start from the agent's own default for each option, such as GLM's `thought_level`; a level picked in one thread does not become the default for the next.
+- **Models & options**: Reported automatically by the agent in the Model Picker (`Ctrl+G`). New threads start from the agent's own default for each option, such as GLM's `thought_level`; a level picked in one thread does not become the default for the next.
 - **Commands**: Agent-advertised slash commands appear in the composer `/` menu.
 
 ## Permissions and terminals
 
 ACP agents enforce their own sandbox and approval rules. When an agent requests approval, Hobotnica answers according to the thread's [permission mode](./permission-modes.md):
 
-- **Supervised**: Shows approval requests in the **Needs You** tray (`Alt+U`).
+- **Supervised**: Shows approval requests in the **Needs You** tray (`Ctrl+Shift+G`).
 - **Auto-accept edits**: Auto-approves edits inside the thread's folders; asks for everything else.
 - **Auto** and **Full access**: Approves automatically.
 

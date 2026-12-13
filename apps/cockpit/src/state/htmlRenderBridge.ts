@@ -1,7 +1,6 @@
+import { boardShortcuts, workspaceCommand } from "./workspaceShortcuts.ts";
 import {
   clampHtmlFrameHeight,
-  matchesLetterShortcut,
-  LENS_KEYS,
   type ForwardedShortcutEvent,
   type LightboxImage,
 } from "./cockpitHelpers.ts";
@@ -137,34 +136,8 @@ function isBareEscape(ev: ForwardedShortcutEvent): boolean {
 
 export function isForwardedCockpitShortcut(ev: ForwardedShortcutEvent): boolean {
   if (isBareEscape(ev)) return true;
-  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) {
-    return (
-      ev.code === "Digit1" ||
-      ev.code === "Digit2" ||
-      ev.code === "Digit3" ||
-      ev.code === "Digit4" ||
-      ev.code === "BracketRight" ||
-      ev.key === "]" ||
-      LENS_KEYS.some(({ key }) => matchesLetterShortcut(ev, key, "Key" + key.toUpperCase())) ||
-      matchesLetterShortcut(ev, "m", "KeyM") ||
-      matchesLetterShortcut(ev, "p", "KeyP") ||
-      matchesLetterShortcut(ev, "t", "KeyT") ||
-      matchesLetterShortcut(ev, "i", "KeyI") ||
-      matchesLetterShortcut(ev, "r", "KeyR") ||
-      matchesLetterShortcut(ev, "u", "KeyU")
-    );
-  }
-  if (
-    (ev.ctrlKey || ev.metaKey) &&
-    !ev.altKey &&
-    !ev.shiftKey &&
-    (matchesLetterShortcut(ev, "b", "KeyB") ||
-      matchesLetterShortcut(ev, "k", "KeyK") ||
-      matchesLetterShortcut(ev, ",", "Comma"))
-  ) {
-    return true;
-  }
-  return false;
+  const command = workspaceCommand(ev);
+  return command !== undefined && command !== "approve" && command !== "deny";
 }
 
 export function parseHtmlRenderBridgeMessage(data: unknown): HtmlRenderBridgeEvent | null {
@@ -251,7 +224,12 @@ export function parseHtmlRenderBridgeMessage(data: unknown): HtmlRenderBridgeEve
       record.method === "hobotnica/notifications/keydown" ||
       record.method === "t3/notifications/keydown"
     ) {
-      if (typeof params.key === "string" && typeof params.code === "string") {
+      if (
+        params.repeat !== true &&
+        params.isComposing !== true &&
+        typeof params.key === "string" &&
+        typeof params.code === "string"
+      ) {
         const shortcut: ForwardedShortcutEvent = {
           key: params.key,
           code: params.code,
@@ -299,6 +277,8 @@ export function parseHtmlRenderBridgeMessage(data: unknown): HtmlRenderBridgeEve
     }
     if (
       record.type === "keydown" &&
+      record.repeat !== true &&
+      record.isComposing !== true &&
       typeof record.key === "string" &&
       typeof record.code === "string"
     ) {
@@ -325,30 +305,7 @@ export function buildCockpitHtmlRenderShortcutsMessage() {
     method: "hobotnica/notifications/shortcuts" as const,
     params: {
       shortcuts: [
-        { key: "1", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
-        { key: "2", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
-        { key: "3", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
-        { key: "4", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
-        { key: "]", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
-        ...LENS_KEYS.map(({ key }) => ({
-          key,
-          metaKey: false,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: true,
-        })),
-        { key: "m", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
-        { key: "p", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
-        { key: "t", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
-        { key: "i", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
-        { key: "r", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
-        { key: "u", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
-        { key: "b", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false },
-        { key: "b", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },
-        { key: "k", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false },
-        { key: "k", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },
-        { key: ",", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false },
-        { key: ",", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },
+        ...boardShortcuts,
         // The frame bootstrap lowercases event.key before matching.
         { key: "escape", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false },
       ],

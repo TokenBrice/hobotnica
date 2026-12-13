@@ -222,7 +222,7 @@
   padding-right: 6px;
 }
 
-/* Inline [ Alt+Y ] Approve / [ Alt+D ] Deny controls; unclipped so focus rings stay visible. */
+/* Inline Approve / Deny controls; unclipped so focus rings stay visible. */
 .ghost-cmd-act {
   --ghost-act-c: var(--ink-secondary);
   display: inline-flex;

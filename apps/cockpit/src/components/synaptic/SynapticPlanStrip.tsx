@@ -1,3 +1,4 @@
+import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import type { WireOrchestrationV2PlanStep } from "@hobotnica/contracts/cockpitWireTypes";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { memo, useId, useMemo, useRef, type KeyboardEvent } from "react";
@@ -336,7 +337,7 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
   const dismissedPlanKey = useCockpitStore(
     (state) => state.dismissedCompletedPlanKeyByThreadId[threadId] ?? null,
   );
-  // Shares Alt+T expansion with the classic task bar so the shortcut drives both views.
+  // Shares Ctrl+T expansion with the classic task bar so the shortcut drives both views.
   const expanded = useCockpitStore(
     (state) => state.runControlBarExpandedByThreadId[threadId] ?? false,
   );
@@ -359,10 +360,15 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
   const explanation = plan.explanation?.trim() ?? "";
   const objective = expanded ? selectFeaturedObjective(plan) : null;
   const summaryParts = expanded ? buildPlanSummaryParts(plan, t) : [];
-  const toggleValues = { done: plan.completed, count: plan.total, active: activeLabel };
+  const toggleValues = {
+    keys: SHORTCUT.plan,
+    done: plan.completed,
+    count: plan.total,
+    active: activeLabel,
+  };
   const toggleAriaLabel = expanded
-    ? t("Collapse mission plan, {done} of {count} steps, {active} (Alt+T)", toggleValues)
-    : t("Expand mission plan, {done} of {count} steps, {active} (Alt+T)", toggleValues);
+    ? t("Collapse mission plan, {done} of {count} steps, {active} ({keys})", toggleValues)
+    : t("Expand mission plan, {done} of {count} steps, {active} ({keys})", toggleValues);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (
@@ -398,7 +404,11 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
           aria-expanded={expanded}
           aria-controls={expanded ? listId : undefined}
           aria-label={toggleAriaLabel}
-          title={expanded ? t("Collapse mission plan (Alt+T)") : t("Expand mission plan (Alt+T)")}
+          title={
+            expanded
+              ? t("Collapse mission plan ({keys})", { keys: SHORTCUT.plan })
+              : t("Expand mission plan ({keys})", { keys: SHORTCUT.plan })
+          }
           onClick={() => toggleRunControlBar(threadId)}
           className="syn-plan-toggle"
         >
@@ -457,7 +467,7 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
               </span>
             </div>
             <div aria-hidden="true" className="syn-plan-kbd-hints">
-              <kbd className="cockpit-kbd">Alt+T</kbd>
+              <kbd className="cockpit-kbd">{SHORTCUT.plan}</kbd>
               <kbd className="cockpit-kbd">Esc</kbd>
             </div>
           </div>

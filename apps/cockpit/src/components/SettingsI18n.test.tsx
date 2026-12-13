@@ -324,9 +324,9 @@ describe("Settings Serbian Cyrillic localization", () => {
       container.querySelector<HTMLButtonElement>("#settings-tab-keybindings")!.click();
     });
     const shortcutRow = Array.from(container.querySelectorAll("tbody tr")).find(
-      (candidate) => candidate.querySelector("kbd")?.textContent === "Ctrl+K",
+      (candidate) => candidate.querySelector("kbd")?.textContent === "Ctrl+E",
     )!;
-    expect(shortcutRow.textContent).toBe("Ctrl+KОтвори палету команди");
+    expect(shortcutRow.textContent).toBe("Ctrl+EОтвори палету команди");
     expect(container.querySelector("thead")?.textContent).toBe("ПречицаРадња");
   });
 

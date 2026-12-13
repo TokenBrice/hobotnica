@@ -1395,7 +1395,7 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
     const compareWaveBtn = container.querySelector<HTMLButtonElement>(
       '[data-fleet-focus="compare"]',
     );
-    expect(compareWaveBtn?.getAttribute("aria-label")).toBe("Compare wave (Alt+C)");
+    expect(compareWaveBtn?.getAttribute("aria-label")).toBe("Compare wave (Ctrl+3)");
     act(() => {
       compareWaveBtn!.click();
     });
@@ -1406,7 +1406,7 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
     act(() => {
       useCockpitStore.getState().togglePinForCompare("thread-u", "seat-a");
     });
-    expect(compareWaveBtn?.getAttribute("aria-label")).toBe("Compare pinned (2) (Alt+C)");
+    expect(compareWaveBtn?.getAttribute("aria-label")).toBe("Compare pinned (2) (Ctrl+3)");
 
     // Reset to 1 pin and mount CouncilCompare -> Seat Gamma is opened FIRST alongside Seat Alpha (2 visible columns).
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -1448,7 +1448,7 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
 
     // Quarter-tile Nav Rail button in Compare header opens nav overlay.
     const compareNavBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open navigation rail (Alt+1)"]',
+      'button[aria-label="Open navigation rail (Ctrl+F)"]',
     );
     expect(compareNavBtn).not.toBeNull();
     act(() => {

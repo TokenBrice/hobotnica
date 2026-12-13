@@ -146,7 +146,7 @@ describe("split workspace HTML board shortcuts", () => {
     expect(document.activeElement).toBe(iframe);
   }
 
-  async function forwardAlt2(win: Window) {
+  async function forwardComposer(win: Window, legacy = false) {
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent("message", {
@@ -154,7 +154,9 @@ describe("split workspace HTML board shortcuts", () => {
           data: {
             jsonrpc: "2.0",
             method: "hobotnica/notifications/keydown",
-            params: { key: "2", code: "Digit2", altKey: true },
+            params: legacy
+              ? { key: "2", code: "Digit2", altKey: true }
+              : { key: " ", code: "Space", ctrlKey: true },
           },
         }),
       );
@@ -179,7 +181,7 @@ describe("split workspace HTML board shortcuts", () => {
     });
   }
 
-  it("targets the board's own chat when Alt+2 is forwarded from a frame in an inactive split pane", async () => {
+  it("targets the board's own chat when Ctrl+Space or Alt+2 is forwarded from a frame in an inactive split pane", async () => {
     const dispatch = seed();
     await mount();
     expect(container.querySelector("[data-thread-panes]")?.getAttribute("data-thread-panes")).toBe(
@@ -191,7 +193,7 @@ describe("split workspace HTML board shortcuts", () => {
     focusFrameSilently(byPane.get("beta")!.iframe);
     expect(store.getState().activeThreadId).toBe("alpha");
 
-    await forwardAlt2(byPane.get("beta")!.win);
+    await forwardComposer(byPane.get("beta")!.win);
     expect(store.getState().activeThreadId).toBe("beta");
     expect(pane("beta").getAttribute("data-pane-active")).toBe("true");
     expect(document.activeElement).toBe(composer("beta"));
@@ -208,7 +210,7 @@ describe("split workspace HTML board shortcuts", () => {
 
     dispatch.mockClear();
     focusFrameSilently(byPane.get("alpha")!.iframe);
-    await forwardAlt2(byPane.get("alpha")!.win);
+    await forwardComposer(byPane.get("alpha")!.win, true);
     expect(store.getState().activeThreadId).toBe("alpha");
     expect(document.activeElement).toBe(composer("alpha"));
 

@@ -2,7 +2,7 @@
 
 Hobotnica separates **Cockpit UI preferences** (saved locally in browser storage, such as stream width, sidebar collapse, and raw delegation tool visibility) from **server settings** (stored on disk at `<hobotnica-home>/userdata/settings.json`, default `~/.local/share/hobotnica/userdata/settings.json`).
 
-Open **Settings** anytime with `Ctrl+,` (`Cmd+,` on macOS) or from the gear on the command strip. Use the left rail to select a category and the row above the controls to select a section.
+Open **Settings** anytime with `Ctrl+S` (`Cmd+,` on macOS) or from the gear on the command strip. Use the left rail to select a category and the row above the controls to select a section.
 
 ## Cockpit Settings tabs
 

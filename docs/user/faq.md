@@ -32,4 +32,4 @@ Configure automatic worktree cleanup in `userdata/settings.json` (see [Settings 
 
 ## Why is my provider not showing up or marked unavailable?
 
-Usually the provider CLI is not installed, not signed in, or not on the `PATH` seen by the server (especially under `systemd --user` or version managers like mise/fnm/nvm). Authenticate in your terminal first (`claude auth login` or `codex login`), check the provider card in **Settings → Providers & Auth** (`Ctrl+,`), and click **Refresh**. If a slow machine hits readiness probe timeouts, raise `HOBOTNICA_CODEX_PROBE_TIMEOUT_MS` or `HOBOTNICA_CLAUDE_PROBE_TIMEOUT_MS` and restart.
+Usually the provider CLI is not installed, not signed in, or not on the `PATH` seen by the server (especially under `systemd --user` or version managers like mise/fnm/nvm). Authenticate in your terminal first (`claude auth login` or `codex login`), check the provider card in **Settings → Providers & Auth** (`Ctrl+S`), and click **Refresh**. If a slow machine hits readiness probe timeouts, raise `HOBOTNICA_CODEX_PROBE_TIMEOUT_MS` or `HOBOTNICA_CLAUDE_PROBE_TIMEOUT_MS` and restart.

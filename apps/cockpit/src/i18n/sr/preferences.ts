@@ -85,8 +85,7 @@ export default {
   "Focus the selected chat’s composer": "Фокусирај поље за поруку изабраног разговора",
   "Toggle Fleet for the selected chat": "Прикажи или сакриј Флоту за изабрани разговор",
   "Focus or toggle Live Child Inspector": "Фокусирај, прикажи или сакриј праћење подагента уживо",
-  "Switch Synaptic OS lens (Constellation, Synapse, Council, Triage, Neural Grid)":
-    "Промени Synaptic OS приказ (Сазвежђе, Синапса, Веће, Тријажа, Неуронска мрежа)",
+  "Toggle Focus for the selected chat": "Укључи или искључи фокус за изабрани разговор",
   "Open Constellation": "Отвори Сазвежђе",
   "Return to the conversation workspace": "Врати се у радни простор разговора",
   "Open Neural Grid": "Отвори Неуронску мрежу",

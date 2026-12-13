@@ -1,3 +1,4 @@
+import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import { formatWaveLabel } from "../state/fleetWaveLabel.ts";
 import type {
   WireDelegatedStructuredResult,
@@ -967,7 +968,7 @@ export function CouncilCompare({
             {shouldShowNavToggle ? (
               <button
                 type="button"
-                aria-label={t("Open navigation rail (Alt+1)")}
+                aria-label={t("Open navigation rail ({keys})", { keys: SHORTCUT.search })}
                 onClick={handleOpenNav}
                 className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >

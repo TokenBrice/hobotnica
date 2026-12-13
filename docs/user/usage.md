@@ -6,8 +6,8 @@ Hobotnica tracks per-provider subscription quota windows (when reported by the p
 
 When a provider reports active allowance windows (such as 5-hour session, 7-day weekly, or 30-day monthly limits):
 
-- **Model Picker (`Alt+M`)**: Displays compact quota micro-bars (`5h`, `7d`, `30d`) with remaining percentage and a pace indicator tick.
-- **Neural Grid** (`Alt+E`) shows remaining quotas beside provider loads. Select a provider for individual windows, reset times and the age of the report.
+- **Model Picker (`Ctrl+G`)**: Displays compact quota micro-bars (`5h`, `7d`, `30d`) with remaining percentage and a pace indicator tick.
+- **Neural Grid** (`Ctrl+5`) shows remaining quotas beside provider loads. Select a provider for individual windows, reset times and the age of the report.
 
 The picker shows the tightest session and weekly allowances for the highlighted model. For example, if Claude reports that Fable is out of weekly quota, Sonnet remains available while the shared limits have room. Automatic failover skips other versions and aliases that share the rejected allowance. A model limit that matches no catalog entry appears only in quota reports.
 
@@ -19,6 +19,7 @@ If a provider has no applicable quota report, Neural Grid and Constellation can 
 
 - Antigravity has separate five-hour and weekly allowances for Gemini and for Claude/GPT. The inspector shows both families. The overview shows the Google allowance for Gemini and Gemma. Roster checks use the requested model family.
 - Grok reports its weekly allowance. GLM uses the Z.AI five-hour and weekly allowances.
+- DeepSeek shows a USD balance and estimated spend since the dashboard’s first reading today. At local midnight, the daily figure clears until the dashboard reports a new baseline. If the dashboard flags a top-up, the display indicates it instead of estimating spend from the balance change.
 
 Readings are limited to the matching default local instances. A missing or invalid cache leaves the quota unknown. Each reading expires at its reset or, without a reset time, after the window duration. All readings expire within seven days. Hobotnica reads this file locally, makes no additional provider requests and never uses dashboard readings to choose an automatic failover.
 
@@ -29,7 +30,7 @@ When a provider hits a rate or subscription limit mid-turn:
 - The thread displays a **Limited** status badge in the Navigation Rail along with the exhausted window and reset time when reported by the provider.
 - Once the limit resets, Hobotnica's usage-limit recovery worker can resume eligible waiting work automatically, or you can send a follow-up message once your allowance replenishes.
 - When a delegated child fails on a usage limit with a known reset, `orchestrator_capabilities` lists that model under `modelBlocks` until the reset, and new delegations to it carry a warning. Hobotnica does not hold or reroute them.
-- Token counts for active threads and subagents also appear in the **Fleet Rail** (`Alt+3`).
+- Token counts for active threads and subagents also appear in the **Fleet Rail** (`Ctrl+D`).
 
 When Codex reports plan windows, Hobotnica uses those windows for delegation, failover, and retries. A separate monthly credit cap applies only when there are no plan windows. If several applicable windows are exhausted, the retry time is the latest of their resets. A missing reset leaves the snapshot’s retry time unknown.
 

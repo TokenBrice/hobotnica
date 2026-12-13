@@ -9,7 +9,7 @@ Ask an agent for a visual (for example, "show this breakdown as a chart" or "moc
 - **Opaque sandbox & link confirmation**: Rendered HTML runs in a sandboxed opaque origin with no access to your Hobotnica cookies or RPC socket. External link clicks from inside the frame are always gated behind an explicit confirmation prompt in the Cockpit.
 - **Cockpit theme integration**: Hobotnica passes its theme variables (`--background`, `--foreground`, `--card`, `--chart-1`..`--chart-6`, etc.) so visuals match the Cockpit palette automatically.
 - **Local images**: Local images referenced by absolute path are embedded when published so renders stay intact even if the original files move or are deleted.
-- **Keyboard shortcuts**: Cockpit shortcuts (such as `Alt+M` and `Ctrl+K`) forward cleanly out of the rendered frame.
+- **Keyboard shortcuts**: Cockpit shortcuts (such as `Ctrl+G` and `Ctrl+E`) forward cleanly out of the rendered frame.
 
 ## Interactive decision and variant boards
 

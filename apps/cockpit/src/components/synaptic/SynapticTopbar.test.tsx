@@ -80,7 +80,7 @@ describe("SynapticTopbar", () => {
     expect(topbar.querySelector('[data-slot="synaptic-quota-chips"]')).toBeNull();
     expect(topbar.querySelector("[data-quota-chip]")).toBeNull();
     expect(topbar.querySelector('button[aria-label^="Search fleet"]')).toBeNull();
-    expect(topbar.textContent).not.toContain("Ctrl+K");
+    expect(topbar.textContent).not.toContain("Ctrl+E");
     expect(topbar.textContent).not.toContain("70%");
     expect(topbar.textContent).not.toContain("55%");
 

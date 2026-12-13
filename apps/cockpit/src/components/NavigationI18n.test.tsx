@@ -97,8 +97,8 @@ describe("Navigation Serbian Cyrillic localization", () => {
     expect(container.querySelector('[data-thread-attention=""]')?.getAttribute("aria-label")).toBe(
       "Review Approval for Fix Settings crash",
     );
-    expect(container.querySelector('[title="Settings (Ctrl+,)"]')).not.toBeNull();
-    expect(container.querySelector('[title="Command palette (Ctrl+K)"]')).not.toBeNull();
+    expect(container.querySelector('[title="Settings (Ctrl+S)"]')).not.toBeNull();
+    expect(container.querySelector('[title="Command palette (Ctrl+E)"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="2 active subagents"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="5 active subagents"]')).not.toBeNull();
 
@@ -123,8 +123,8 @@ describe("Navigation Serbian Cyrillic localization", () => {
     );
     expect(container.querySelector('[aria-label="2 активна подагента"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="5 активних подагената"]')).not.toBeNull();
-    expect(container.querySelector('[title="Подешавања (Ctrl+,)"]')).not.toBeNull();
-    expect(container.querySelector('[title="Палета команди (Ctrl+K)"]')).not.toBeNull();
+    expect(container.querySelector('[title="Подешавања (Ctrl+S)"]')).not.toBeNull();
+    expect(container.querySelector('[title="Палета команди (Ctrl+E)"]')).not.toBeNull();
 
     // User and repository data remain untouched.
     expect(container.textContent).toContain("Acme Repo");
@@ -236,8 +236,8 @@ describe("Navigation Serbian Cyrillic localization", () => {
     });
 
     expect(container.querySelector('[aria-label="Open navigation"]')).not.toBeNull();
-    expect(container.querySelector('[aria-label="Toggle Fleet Rail (Alt+3)"]')).not.toBeNull();
-    expect(container.querySelector('[title="Return to Open (Alt+R)"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="Toggle Fleet Rail (Ctrl+D)"]')).not.toBeNull();
+    expect(container.querySelector('[title="Return to Open (Ctrl+Shift+S)"]')).not.toBeNull();
 
     await act(async () => {
       await setLanguage("sr-Cyrl");
@@ -245,9 +245,9 @@ describe("Navigation Serbian Cyrillic localization", () => {
 
     expect(container.querySelector('[aria-label="Отвори навигацију"]')).not.toBeNull();
     expect(
-      container.querySelector('[aria-label="Прикажи или сакриј траку Флоте (Alt+3)"]'),
+      container.querySelector('[aria-label="Прикажи или сакриј траку Флоте (Ctrl+D)"]'),
     ).not.toBeNull();
-    expect(container.querySelector('[title="Повратак на Open (Alt+R)"]')).not.toBeNull();
+    expect(container.querySelector('[title="Повратак на Open (Ctrl+Shift+S)"]')).not.toBeNull();
     expect(container.querySelector('[data-settled-chip="true"]')?.textContent).toBe("Завршено");
     expect(container.querySelector('[aria-label="Радње над нити"]')).not.toBeNull();
     expect(

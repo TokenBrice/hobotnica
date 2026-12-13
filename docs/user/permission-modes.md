@@ -1,6 +1,6 @@
 # Permission modes
 
-Permission modes control when an agent must ask for your approval before running commands or editing files. Set the mode per thread from the composer's **Permissions** pill, or set the default for new threads in **Settings → General** (`Ctrl+,`).
+Permission modes control when an agent must ask for your approval before running commands or editing files. Set the mode per thread from the composer's **Permissions** pill, or set the default for new threads in **Settings → General** (`Ctrl+S`).
 
 | Mode                  | Behavior                                                                                           |
 | --------------------- | -------------------------------------------------------------------------------------------------- |
@@ -9,7 +9,7 @@ Permission modes control when an agent must ask for your approval before running
 | **Auto**              | Uses the provider's automatic review to approve routine actions and ask about risky ones (`auto`). |
 | **Full access**       | Runs commands and edits without approval prompts (`full-access`).                                  |
 
-Permission modes never stop an agent from asking clarifying questions. Subagent approval requests bubble up into the parent thread's **Needs You** tray with the subagent's badge so you can approve without leaving your main conversation (`Alt+U`).
+Permission modes never stop an agent from asking clarifying questions. Subagent approval requests bubble up into the parent thread's **Needs You** tray with the subagent's badge so you can approve without leaving your main conversation (`Ctrl+Shift+G`).
 
 ## Git push hooks below Full access
 

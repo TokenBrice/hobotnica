@@ -652,7 +652,7 @@ describe("LiveChildInspector", () => {
 
     // Quarter-tile Nav Rail button + Back button appear in narrow inspector header.
     const navToggle = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open navigation rail (Alt+1)"]',
+      'button[aria-label="Open navigation rail (Ctrl+F)"]',
     );
     expect(navToggle).not.toBeNull();
     act(() => {

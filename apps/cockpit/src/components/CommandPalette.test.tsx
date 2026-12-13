@@ -710,7 +710,7 @@ describe("CommandPalette Fleet toggle", () => {
       root.render(<StreamHeader />);
     });
     const headerFleetBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle Fleet Rail (Alt+3)"]',
+      'button[aria-label="Toggle Fleet Rail (Ctrl+D)"]',
     )!;
     expect(headerFleetBtn.getAttribute("aria-pressed")).toBe("false");
     act(() => {
@@ -979,11 +979,13 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     ).toHaveLength(0);
     expect(approveButtons[0]!.closest('[role="option"]')).toBeNull();
     expect(approveButtons[0]!.closest('[role="listbox"]')).not.toBeNull();
-    expect(approveButtons[0]!.textContent).toContain("[ Alt+Y ]");
+    expect(approveButtons[0]!.textContent).toContain("[ Ctrl+Shift+A ]");
     expect(container.querySelector('button[aria-label^="Deny "]')?.textContent).toContain(
-      "[ Alt+D ]",
+      "[ Ctrl+Shift+D ]",
     );
-    expect(rows[0]?.getAttribute("aria-keyshortcuts")).toBe("Alt+Y Alt+D");
+    expect(rows[0]?.getAttribute("aria-keyshortcuts")).toBe(
+      "Control+Shift+A Control+Shift+D Alt+Y Alt+D",
+    );
     expect(rows[1]?.textContent).toContain("TRIAGE");
     expect(rows.find((row) => row.textContent?.includes("Needs API token"))?.dataset.tone).toBe(
       "critical",
@@ -1286,7 +1288,7 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(options()[0]?.textContent).not.toContain("COLLISION");
   });
 
-  it("!ap answers the highlighted inline approval with Alt+Y and Alt+D, ignoring repeats and compositions", async () => {
+  it("!ap answers the highlighted inline approval with Ctrl+Shift+A and Ctrl+Shift+D, ignoring repeats and compositions", async () => {
     const spies = operatorSpies();
     const request: WireOrchestrationV2RuntimeRequest = {
       kind: "command",
@@ -1344,7 +1346,8 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     // A lens shortcut must not approve the highlighted command, including under a Cyrillic layout.
     press("a", { altKey: true });
     press("а", { altKey: true, code: "KeyA" });
-    expect(spies.setActiveLens).toHaveBeenCalledTimes(2);
+    press("4", { ctrlKey: true, code: "Digit4" });
+    expect(spies.setActiveLens).toHaveBeenCalledTimes(3);
     expect(spies.setActiveLens).toHaveBeenCalledWith("triage");
     expect(spies.setCommandPaletteOpen).toHaveBeenCalledWith(false);
     spies.setCommandPaletteOpen.mockClear();
@@ -1352,7 +1355,7 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     press("y", { altKey: true, repeat: true });
     expect(spies.dispatchCommand).not.toHaveBeenCalled();
 
-    press("y", { altKey: true });
+    press("а", { ctrlKey: true, shiftKey: true, code: "KeyA" });
     await flush();
     expect(spies.dispatchCommand).toHaveBeenCalledTimes(1);
     expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
@@ -1364,7 +1367,7 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
       }),
     );
 
-    press("D", { altKey: true });
+    press("D", { ctrlKey: true, shiftKey: true, code: "KeyD" });
     await flush();
     expect(spies.dispatchCommand).toHaveBeenCalledTimes(2);
     expect(spies.dispatchCommand).toHaveBeenLastCalledWith(
@@ -1989,7 +1992,7 @@ describe("CommandPalette workspace actions", () => {
       (option) => option.textContent,
     );
     expect(labels).toEqual([
-      "Focus current chat",
+      "Focus current chatCtrl+Shift+F",
       "Show two panes",
       "Show three panes",
       "Next pane",
@@ -2165,7 +2168,7 @@ describe("CommandPalette Serbian Cyrillic interface", () => {
 
     for (const query of ["подешавања", "preferences", "Open Settings"]) {
       act(() => setNativeValue(input(), query));
-      expect(findOption(container, "Отвори подешавања")?.textContent).toContain("Ctrl+,");
+      expect(findOption(container, "Отвори подешавања")?.textContent).toContain("Ctrl+S");
     }
     act(() => setNativeValue(input(), "заврши"));
     act(() => findOption(container, "Заврши нит")!.click());

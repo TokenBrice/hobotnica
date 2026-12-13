@@ -1,3 +1,4 @@
+import { workspaceCommand, shortcutLens, SHORTCUT } from "../state/workspaceShortcuts.ts";
 import type {
   WireOrchestrationProjectShell,
   WireOrchestrationV2ApprovalRequestTurnItem,
@@ -63,8 +64,6 @@ import "../styles/hud-palette.css";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../state/attentionInbox.ts";
 import {
   formatCompactTokens,
-  lensShortcutFor,
-  matchesLetterShortcut,
   newClientId,
   resolvePreferredEditor,
 } from "../state/cockpitHelpers.ts";
@@ -693,7 +692,7 @@ function approvalRowIdFrom(node: EventTarget | null): string | null {
     : null;
 }
 
-/** Inline Alt+Y/Alt+D act only when focus is in the search input or agrees with the highlighted row. */
+/** Inline decisions act only when focus is in the search input or agrees with the highlighted row. */
 function approvalShortcutTargetMatches(
   event: KeyboardEvent<HTMLDivElement>,
   highlightedId: string,
@@ -736,7 +735,7 @@ export function CommandPalette({
       ? (state.threadSubagentsByThreadId[state.activeThreadId]?.entries ?? EMPTY_SUBAGENTS)
       : EMPTY_SUBAGENTS,
   );
-  // Same resolver as Alt+C and the stream header: selected multi-seat wave, then pins or latest wave.
+  // Same resolver as Ctrl+3 and the stream header: selected multi-seat wave, then pins or latest wave.
   const compareCandidateCount = useCockpitStore((state) =>
     state.activeThreadId ? resolveCouncilSeatKeys(state, state.activeThreadId).length : 0,
   );
@@ -845,7 +844,7 @@ export function CommandPalette({
         label: t("Open Settings"),
         sourceLabel: "Open Settings",
         keywords: "settings preferences general configuration",
-        shortcut: "Ctrl+,",
+        shortcut: SHORTCUT.settings,
         icon: <Settings className={ICON_CLASS} />,
         run: () => {
           close();
@@ -858,7 +857,7 @@ export function CommandPalette({
         label: t("Toggle Navigation Rail"),
         sourceLabel: "Toggle Navigation Rail",
         keywords: "sidebar drawer threads projects zone 1 collapse",
-        shortcut: "Ctrl+B",
+        shortcut: SHORTCUT.threads,
         icon: <LayoutPanelLeft className={ICON_CLASS} />,
         run: () => {
           toggleThreadLibrary(useCockpitStore.getState());
@@ -871,7 +870,7 @@ export function CommandPalette({
         label: t("Toggle Fleet Rail"),
         sourceLabel: "Toggle Fleet Rail",
         keywords: "subagents workers zone 3",
-        shortcut: "Alt+3",
+        shortcut: SHORTCUT.fleet,
         disabled: !hasActiveThread,
         disabledReason: t("No active thread"),
         icon: <PanelRight className={ICON_CLASS} />,
@@ -886,7 +885,7 @@ export function CommandPalette({
         label: t("Jump to Oldest Needs You"),
         sourceLabel: "Jump to Oldest Needs You",
         keywords: "approval question secret blocked pending",
-        shortcut: "Alt+U",
+        shortcut: SHORTCUT.oldest,
         icon: <AlertTriangle className="h-3.5 w-3.5 text-[var(--status-needs-you)]" />,
         run: () => {
           close();
@@ -901,7 +900,7 @@ export function CommandPalette({
         label: t("Open Attention Inbox"),
         sourceLabel: "Open Attention Inbox",
         keywords: "approval question secret blocked pending",
-        shortcut: "Alt+I",
+        shortcut: SHORTCUT.inbox,
         icon: <AlertTriangle className={ICON_CLASS} />,
         run: () => {
           close();
@@ -914,7 +913,7 @@ export function CommandPalette({
         label: t("Return to Interrupted Work"),
         sourceLabel: "Return to Interrupted Work",
         keywords: "attention resume",
-        shortcut: "Alt+R",
+        shortcut: SHORTCUT.back,
         icon: <Undo2 className={ICON_CLASS} />,
         disabled: !hasReturnPoint,
         disabledReason: t("No interrupted work"),
@@ -945,7 +944,7 @@ export function CommandPalette({
         label: t("Toggle Run Control Bar / Tasklist"),
         sourceLabel: "Toggle Run Control Bar / Tasklist",
         keywords: "tasklist task list run bar plan checklist steps",
-        shortcut: "Alt+T",
+        shortcut: SHORTCUT.plan,
         disabled: !hasVisiblePlan,
         disabledReason: hasActiveThread ? t("No task list") : t("No active thread"),
         icon: <ListTodo className={ICON_CLASS} />,
@@ -961,7 +960,7 @@ export function CommandPalette({
         label: t("Toggle Council Compare"),
         sourceLabel: "Toggle Council Compare",
         keywords: "compare subagents diff",
-        shortcut: "Alt+C",
+        shortcut: SHORTCUT.council,
         disabled: !canCompare,
         disabledReason: hasActiveThread ? t("Needs 2+ agents") : t("No active thread"),
         icon: <Columns2 className={ICON_CLASS} />,
@@ -983,7 +982,7 @@ export function CommandPalette({
         label: t("Toggle Half-Tile Split"),
         sourceLabel: "Toggle Half-Tile Split",
         keywords: "split orchestrate inspect hyprland layout",
-        shortcut: "Alt+]",
+        shortcut: SHORTCUT.halfTile,
         disabled: !hasActiveThread,
         disabledReason: t("No active thread"),
         icon: <SplitSquareHorizontal className={ICON_CLASS} />,
@@ -1022,7 +1021,7 @@ export function CommandPalette({
         label: t("Open Constellation (Spatial Mission Control)"),
         sourceLabel: "Open Constellation (Spatial Mission Control)",
         keywords: "constellation overview home spatial missions graph map clusters",
-        shortcut: "Alt+Q",
+        shortcut: SHORTCUT.constellation,
         icon: <Network className={ICON_CLASS} />,
         run: () => {
           close();
@@ -1035,7 +1034,7 @@ export function CommandPalette({
         label: t("Open Synapse Workspace"),
         sourceLabel: "Open Synapse Workspace",
         keywords: "synapse thread workspace stream narrative execution",
-        shortcut: "Alt+W",
+        shortcut: SHORTCUT.synapse,
         icon: <Activity className={ICON_CLASS} />,
         run: () => {
           close();
@@ -1048,7 +1047,7 @@ export function CommandPalette({
         label: t("Open Council Verdict Matrix"),
         sourceLabel: "Open Council Verdict Matrix",
         keywords: "council matrix verdict synthesis compare arena",
-        shortcut: "Alt+C",
+        shortcut: SHORTCUT.council,
         icon: <Columns2 className={ICON_CLASS} />,
         run: () => {
           close();
@@ -1061,7 +1060,7 @@ export function CommandPalette({
         label: t("Open Attention Triage & Secret Vault"),
         sourceLabel: "Open Attention Triage & Secret Vault",
         keywords: "triage inbox approvals secrets questions blast radius",
-        shortcut: "Alt+A",
+        shortcut: SHORTCUT.triage,
         icon: <Bell className={ICON_CLASS} />,
         run: () => {
           close();
@@ -1074,7 +1073,7 @@ export function CommandPalette({
         label: t("Open Neural Grid (Providers, Failover & Rosters)"),
         sourceLabel: "Open Neural Grid (Providers, Failover & Rosters)",
         keywords: "neural grid providers quota failover rosters hobotnica.json runtime",
-        shortcut: "Alt+E",
+        shortcut: SHORTCUT.grid,
         icon: <Cpu className={ICON_CLASS} />,
         run: () => {
           close();
@@ -1167,7 +1166,7 @@ export function CommandPalette({
             label: t("Switch model"),
             sourceLabel: "Switch model",
             keywords: "model provider picker effort runtime",
-            shortcut: "Alt+M",
+            shortcut: SHORTCUT.model,
             icon: <Cpu className={ICON_CLASS} />,
             run: () => {
               close();
@@ -1273,6 +1272,7 @@ export function CommandPalette({
         ? {
             kind: "action",
             id: "action:exit-focus",
+            shortcut: SHORTCUT.focus,
             label: t("Exit Focus"),
             sourceLabel: "Exit Focus",
             keywords: "focus restore panes layout unfocus leave zen",
@@ -1282,6 +1282,7 @@ export function CommandPalette({
         : {
             kind: "action",
             id: "action:focus-chat",
+            shortcut: SHORTCUT.focus,
             label: t("Focus current chat"),
             sourceLabel: "Focus current chat",
             keywords: "focus isolate single pane zen reading",
@@ -2109,20 +2110,28 @@ export function CommandPalette({
       setCommandPaletteOpen(false);
       return;
     }
-    const plainAlt = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-    const lens = plainAlt ? lensShortcutFor(event) : undefined;
+    const command = workspaceCommand(event);
+    const store = useCockpitStore.getState();
+    const lens = shortcutLens(command, event, store.activeLens);
     if (lens) {
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
       setCommandPaletteOpen(false);
-      const store = useCockpitStore.getState();
-      store.setActiveLens(lens === "council" && store.activeLens === lens ? "synapse" : lens);
+      store.setActiveLens(lens);
       return;
     }
-    const approve = matchesLetterShortcut(event, "y", "KeyY");
-    const deny = !approve && matchesLetterShortcut(event, "d", "KeyD");
-    if (plainAlt && (approve || deny)) {
+    if (command === "focus" && workspaceActions && hasActiveThread) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        setCommandPaletteOpen(false);
+        workspaceActions.toggleFocus();
+      }
+      return;
+    }
+    const approve = command === "approve";
+    if (approve || command === "deny") {
       const entry = allEntries[clampedIndex];
       const active = globalThis.document?.activeElement ?? null;
       const hasFocusedApprovalControl =
@@ -2171,7 +2180,8 @@ export function CommandPalette({
     if (event.key === "Enter") {
       event.preventDefault();
       const entry = allEntries[clampedIndex];
-      if (event.altKey && hasAltRun(entry)) {
+      if (event.repeat) return;
+      if (event.altKey !== event.ctrlKey && !event.metaKey && !event.shiftKey && hasAltRun(entry)) {
         entry.altRun();
         return;
       }
@@ -2392,7 +2402,9 @@ export function CommandPalette({
           onFocus={() => setSelectedIndex(flatIndex)}
           className={`${props.className} ghost-cmd-hazard`}
           data-tone={entry.critical ? "critical" : undefined}
-          aria-keyshortcuts={inline === null ? undefined : "Alt+Y Alt+D"}
+          aria-keyshortcuts={
+            inline === null ? undefined : "Control+Shift+A Control+Shift+D Alt+Y Alt+D"
+          }
         >
           <span className="ghost-cmd-line">
             <span className="ghost-cmd-cluster">
@@ -2419,13 +2431,13 @@ export function CommandPalette({
               data-tone="approve"
               disabled={busy}
               aria-label={t("Approve {label}", { label: entry.label })}
-              aria-keyshortcuts="Alt+Y"
+              aria-keyshortcuts="Control+Shift+A Alt+Y"
               onMouseEnter={() => setSelectedIndex(flatIndex)}
               onFocus={() => setSelectedIndex(flatIndex)}
               onKeyDown={stopKeys}
               onClick={() => respondInline(entry, true)}
             >
-              <kbd className="ghost-cmd-act-key">[ Alt+Y ]</kbd> {t("Approve")}
+              <kbd className="ghost-cmd-act-key">[ {SHORTCUT.approve} ]</kbd> {t("Approve")}
             </button>
             <button
               type="button"
@@ -2433,13 +2445,13 @@ export function CommandPalette({
               data-tone="deny"
               disabled={busy}
               aria-label={t("Deny {label}", { label: entry.label })}
-              aria-keyshortcuts="Alt+D"
+              aria-keyshortcuts="Control+Shift+D Alt+D"
               onMouseEnter={() => setSelectedIndex(flatIndex)}
               onFocus={() => setSelectedIndex(flatIndex)}
               onKeyDown={stopKeys}
               onClick={() => respondInline(entry, false)}
             >
-              <kbd className="ghost-cmd-act-key">[ Alt+D ]</kbd> {t("Deny")}
+              <kbd className="ghost-cmd-act-key">[ {SHORTCUT.deny} ]</kbd> {t("Deny")}
             </button>
           </span>
         )}
@@ -2788,14 +2800,14 @@ export function CommandPalette({
             </span>
             {highlighted?.kind === "approval" && highlighted.inline !== null ? (
               <span className="inline-flex items-center gap-1">
-                <kbd className="cockpit-kbd">Alt+Y</kbd>
-                <kbd className="cockpit-kbd">Alt+D</kbd>
+                <kbd className="cockpit-kbd">{SHORTCUT.approve}</kbd>
+                <kbd className="cockpit-kbd">{SHORTCUT.deny}</kbd>
                 <span>{t("Approve / Deny")}</span>
               </span>
             ) : null}
             {hasAltRun(highlighted) ? (
               <span className="inline-flex items-center gap-1">
-                <kbd className="cockpit-kbd">Alt+Enter</kbd>
+                <kbd className="cockpit-kbd">Ctrl+Enter</kbd>
                 <span>{t("Worktree")}</span>
               </span>
             ) : null}

@@ -4,7 +4,7 @@ Hobotnica runs Google's official Antigravity ACP agent (`AntigravityDriver`) on 
 
 ## Set up Antigravity
 
-1. Open **Settings → Providers & Auth** (`Ctrl+,`) and locate the **Antigravity** card.
+1. Open **Settings → Providers & Auth** (`Ctrl+S`) and locate the **Antigravity** card.
 2. Enable Antigravity and sign in using either:
    - **Use agy CLI sign-in**: Imports an existing local `agy` CLI login when detected on your machine.
    - **Sign in with Google**: Starts Google browser OAuth; if the callback does not finish automatically, paste the authorization code or redirect URL into the code field and click **Submit code**.
@@ -18,7 +18,7 @@ Hobotnica runs Google's official Antigravity ACP agent (`AntigravityDriver`) on 
 - Google Gemini models and thinking levels come from your Antigravity account (third-party models are omitted so they run through their native providers).
 - Use `/plan` for planning, `/compact` to summarize (if supported by your runtime), or `/clear` for a fresh session.
 - **Native goals**: Send `/goal <objective>` when supported by your runtime. Use `/stop` (or the stop button) to interrupt, then tell Antigravity to stop pursuing it before starting new work.
-- **Subagents**: Batched provider-native subagent activity appears read-only in the **Fleet Rail** (`Alt+3`).
+- **Subagents**: Batched provider-native subagent activity appears read-only in the **Fleet Rail** (`Ctrl+D`).
 - Antigravity creates empty `.gemini/skills` and `.agents/skills` directories in workspaces on start (untracked by Git).
 
 ### Skills and attachments

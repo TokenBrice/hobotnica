@@ -353,20 +353,6 @@ export const IS_MAC =
       "",
   );
 
-export const LENS_KEYS = [
-  { key: "q", lens: "constellation" },
-  { key: "w", lens: "synapse" },
-  { key: "e", lens: "grid" },
-  { key: "a", lens: "triage" },
-  { key: "c", lens: "council" },
-] as const;
-
-export function lensShortcutFor(shortcut: ForwardedShortcutEvent) {
-  return LENS_KEYS.find(({ key }) =>
-    matchesLetterShortcut(shortcut, key, "Key" + key.toUpperCase()),
-  )?.lens;
-}
-
 export function matchesLetterShortcut(
   shortcut: ForwardedShortcutEvent,
   letter: string,

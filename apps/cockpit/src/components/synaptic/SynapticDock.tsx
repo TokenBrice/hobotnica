@@ -1,3 +1,4 @@
+import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { useT } from "../../i18n/index.ts";
 import { Command, MessagesSquare, Minimize2, PanelLeft, Settings, SquarePen } from "lucide-react";
 import {
@@ -37,10 +38,9 @@ export interface SynapticDockProps {
   readonly children?: ReactNode;
 }
 
-const MOD_PREFIX = IS_MAC ? "⌘" : "Ctrl+";
-const SIDEBAR_SHORTCUT = `${MOD_PREFIX}B`;
-const PALETTE_SHORTCUT = `${MOD_PREFIX}K`;
-const SETTINGS_SHORTCUT = `${MOD_PREFIX},`;
+const SIDEBAR_SHORTCUT = IS_MAC ? "⌘B" : SHORTCUT.threads;
+const PALETTE_SHORTCUT = IS_MAC ? "⌘K" : SHORTCUT.palette;
+const SETTINGS_SHORTCUT = IS_MAC ? "⌘," : SHORTCUT.settings;
 const FAN_NAV_KEYS = new Set([
   "ArrowUp",
   "ArrowDown",
@@ -268,7 +268,7 @@ export const SynapticDock = memo(function SynapticDock({
     {
       id: "constellation",
       label: t("Constellation"),
-      hint: "Alt+Q",
+      hint: SHORTCUT.constellation,
       current: activeLens === "constellation",
       disabled: false,
       badge: null,
@@ -276,7 +276,7 @@ export const SynapticDock = memo(function SynapticDock({
     {
       id: "grid",
       label: t("Neural Grid"),
-      hint: "Alt+E",
+      hint: SHORTCUT.grid,
       current: activeLens === "grid",
       disabled: false,
       badge: null,
@@ -284,7 +284,7 @@ export const SynapticDock = memo(function SynapticDock({
     {
       id: "triage",
       label: t("Triage"),
-      hint: "Alt+A",
+      hint: SHORTCUT.triage,
       current: activeLens === "triage",
       disabled: false,
       badge: globalNeedsYouCount > 0 ? pendingLabel : null,
@@ -292,7 +292,7 @@ export const SynapticDock = memo(function SynapticDock({
     {
       id: "focus",
       label: t(focusMode ? "Exit focus" : "Focus"),
-      hint: "",
+      hint: SHORTCUT.focus,
       current: false,
       disabled: onToggleFocus === undefined,
       badge: null,
@@ -386,8 +386,8 @@ export const SynapticDock = memo(function SynapticDock({
             <button
               type="button"
               className="syn-strip-btn"
-              aria-label={t("Back to workspace (Alt+W)")}
-              title={t("Back to workspace (Alt+W)")}
+              aria-label={t("Back to workspace ({keys})", { keys: SHORTCUT.synapse })}
+              title={t("Back to workspace ({keys})", { keys: SHORTCUT.synapse })}
               onClick={() => setActiveLens("synapse")}
             >
               <MessagesSquare className="h-3.5 w-3.5" aria-hidden="true" />

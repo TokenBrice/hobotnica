@@ -124,7 +124,7 @@ describe("FleetRail wave header layout", () => {
 
     const compare = container.querySelector<HTMLButtonElement>('[data-fleet-focus="compare"]')!;
     expect(compare.getAttribute("aria-label")).toBe(
-      "Compare pinned (2), 1 stale pin ignored (Alt+C)",
+      "Compare pinned (2), 1 stale pin ignored (Ctrl+3)",
     );
     expect(compare.querySelector("[data-fleet-stale-pins]")?.textContent).toContain("1 stale");
     act(() => compare.click());

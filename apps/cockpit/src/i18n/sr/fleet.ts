@@ -150,7 +150,7 @@ export default {
   "{count} tool": { one: "{count} алат", few: "{count} алата", other: "{count} алата" },
   "{count} tools": { one: "{count} алат", few: "{count} алата", other: "{count} алата" },
   "Fleet waves rail": "Трака таласа Флоте",
-  "Close fleet rail (Alt+3)": "Затвори траку Флоте (Alt+3)",
+  "Close fleet rail ({keys})": "Затвори траку Флоте ({keys})",
   "No subagents on this thread yet.": "У овој нити још нема подагената.",
   Attention: "Пажња",
   "Compare pinned ({count})": "Упореди закачене ({count})",
@@ -211,7 +211,7 @@ export default {
   Result: "Резултат",
   Tools: "Алати",
   "Live child inspector": "Инспектор подређеног агента уживо",
-  "Open navigation rail (Alt+1)": "Отвори навигациону траку (Alt+1)",
+  "Open navigation rail ({keys})": "Отвори навигациону траку ({keys})",
   "Back to {label}": "Назад на {label}",
   "Previous subagent": "Претходни подагент",
   "Next subagent": "Следећи подагент",
@@ -372,8 +372,8 @@ export default {
   },
   Steering: "Усмеравање",
   "Steer {count}": "Усмери {count}",
-  "Compare seats (Alt+C)": "Упореди места (Alt+C)",
-  "Compare {count} {wave} seats (Alt+C)": "Упореди места ({count}): {wave} (Alt+C)",
+  "Compare seats ({keys})": "Упореди места ({keys})",
+  "Compare {count} {wave} seats ({keys})": "Упореди места ({count}): {wave} ({keys})",
   "Live execution stage": "Праћење извршавања уживо",
   "Live Execution Stage": "Праћење извршавања уживо",
   "{done} of {count} done, {running} running, {needsYou} need you, {failed} failed; {total} total in thread":
@@ -426,12 +426,12 @@ export default {
   },
   "{count} queued": "{count} у реду",
   "Mission plan progress": "Напредак плана мисије",
-  "Collapse mission plan, {done} of {count} steps, {active} (Alt+T)":
-    "Скупи план мисије, {done} од {count} корака, {active} (Alt+T)",
-  "Expand mission plan, {done} of {count} steps, {active} (Alt+T)":
-    "Прошири план мисије, {done} од {count} корака, {active} (Alt+T)",
-  "Collapse mission plan (Alt+T)": "Скупи план мисије (Alt+T)",
-  "Expand mission plan (Alt+T)": "Прошири план мисије (Alt+T)",
+  "Collapse mission plan, {done} of {count} steps, {active} ({keys})":
+    "Скупи план мисије, {done} од {count} корака, {active} ({keys})",
+  "Expand mission plan, {done} of {count} steps, {active} ({keys})":
+    "Прошири план мисије, {done} од {count} корака, {active} ({keys})",
+  "Collapse mission plan ({keys})": "Скупи план мисије ({keys})",
+  "Expand mission plan ({keys})": "Прошири план мисије ({keys})",
   "{done}/{count} steps": {
     one: "{done}/{count} корак",
     few: "{done}/{count} корака",

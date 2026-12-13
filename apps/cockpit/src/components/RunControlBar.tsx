@@ -1,3 +1,4 @@
+import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import type { WireOrchestrationV2PlanStep } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -524,7 +525,11 @@ export const RunControlBar = memo(function RunControlBar({
           <button
             type="button"
             onClick={() => toggleRunControlBar(threadId)}
-            aria-label={expanded ? t("Collapse task list (Alt+T)") : t("Expand task list (Alt+T)")}
+            aria-label={
+              expanded
+                ? t("Collapse task list ({keys})", { keys: SHORTCUT.plan })
+                : t("Expand task list ({keys})", { keys: SHORTCUT.plan })
+            }
             className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             {expanded ? (
@@ -549,7 +554,7 @@ export const RunControlBar = memo(function RunControlBar({
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                <kbd className="cockpit-kbd">Alt+T</kbd>
+                <kbd className="cockpit-kbd">{SHORTCUT.plan}</kbd>
                 <kbd className="cockpit-kbd">Esc</kbd>
               </div>
             </div>

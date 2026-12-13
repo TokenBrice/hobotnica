@@ -10,7 +10,7 @@ Hobotnica runs coding agents on your machine via a local Node server (`hobotnica
 
 - **Node.js 26.13.1 or newer**
 - **Git** (plus **`gh` `>= 2.81`** for GitHub PR and issue integration)
-- **At least one installed, authenticated coding agent**: Hobotnica drives agent harnesses already installed on your machine: **Claude Code**, **Codex**, **Antigravity**, **Grok Build**, **DeepSeek**, or any local **ACP** agent (such as `glm-acp-agent` for GLM / Z.AI). You can start Hobotnica first and finish provider setup in **Settings → Providers & Auth** (`Ctrl+,`).
+- **At least one installed, authenticated coding agent**: Hobotnica drives agent harnesses already installed on your machine: **Claude Code**, **Codex**, **Antigravity**, **Grok Build**, **DeepSeek**, or any local **ACP** agent (such as `glm-acp-agent` for GLM / Z.AI). You can start Hobotnica first and finish provider setup in **Settings → Providers & Auth** (`Ctrl+S`).
 - **Chrome / Chromium**: Required for server-side headless HTML render previews or the Linux Chrome `--app` launcher fallback.
 
 ### To build / develop from source
@@ -66,7 +66,7 @@ Check out the new release and run `vp i` and `vp run --filter hobotnica build` a
 
 ## Providers
 
-Open **Settings → Providers & Auth** (`Ctrl+,`) to inspect binary status, authentication state, and available models for each provider, or click **Refresh All** to re-probe.
+Open **Settings → Providers & Auth** (`Ctrl+S`) to inspect binary status, authentication state, and available models for each provider, or click **Refresh All** to re-probe.
 
 | Provider        | Install and authenticate                                                                                         | Guide                                     |
 | --------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |

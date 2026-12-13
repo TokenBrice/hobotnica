@@ -8,28 +8,28 @@ Choose **Two** or **Three** on the bottom command strip to arrange independent c
 
 Each conversation keeps its own draft, attachments, model, permissions, queue and reading position. Click inside a pane or focus its composer to select it. The lit frame, pane number and destination above the message tell you which project will receive your next message. Shortcuts follow the selected pane. Closing a pane leaves its thread and any running work intact.
 
-- **Focus** isolates the selected conversation and reduces the visual effects. Open **Fleet** (`Alt+3`) or inspect an agent to keep a single conversation beside its agents. In a very narrow desktop tile the panel opens over the conversation. `Escape` closes the panel first. Choose **Exit focus** to restore your arrangement. This is separate from **Summarize routine tools** in the thread header or its actions menu.
+- **Focus** (`Ctrl+Shift+F`) isolates the selected conversation and reduces the visual effects. Open **Fleet** (`Ctrl+D`) or inspect an agent to keep a single conversation beside its agents. In a very narrow desktop tile the panel opens over the conversation. `Escape` closes the panel first. Choose **Exit focus** to restore your arrangement. This is separate from **Summarize routine tools** in the thread header or its actions menu.
 - When the window narrows, use the numbered tabs to bring a hidden conversation back. Widen the window to see more of the same conversations at once. The palette also offers **Next pane** and **Previous pane**.
 - **Threads** (`Ctrl+B`) opens the searchable library. It can sit beside your conversations when they have room. In a narrow window it opens over the workspace.
 - Click **Command** at the lower left to open the fan, then choose Threads, Constellation, Neural Grid, Triage or Focus. You can also drag from the crest toward an action and release. Move back to the center to cancel. Use the arrow keys to move between commands and `Escape` to close.
-- Use `Alt+C` to compare subagents or open the Council picker. Press it again or use `Alt+W` to return to the workspace. See [Fleet and Council](./subagents.md#fleet-rail-live-child-inspector-and-council-compare).
+- Use `Ctrl+3` to compare subagents or open the Council picker. Use `Ctrl+2` to return to the workspace. See [Fleet and Council](./subagents.md#fleet-rail-live-child-inspector-and-council-compare).
 
 ## Start a thread
 
-- Click **New thread** in the Navigation Rail or run **New thread** from the Command Palette (`Ctrl+K`) to open a new thread draft.
-- Pick a registered project (or add/clone one via **Add project**), choose **Local checkout** or **New worktree** (with base branch), select a model (`Alt+M`), and set [permission mode](./permission-modes.md).
+- Click **New thread** in the Navigation Rail or run **New thread** from the Command Palette (`Ctrl+E`) to open a new thread draft.
+- Pick a registered project (or add/clone one via **Add project**), choose **Local checkout** or **New worktree** (with base branch), select a model (`Ctrl+G`), and set [permission mode](./permission-modes.md).
 - New threads inherit your configured defaults in **Settings → General** (unless overridden by `hobotnica.json` / `t3.json` or project settings).
 - While a new worktree is being created or running `runOnWorktreeCreate` scripts, the **Worktree Setup Strip** reports progress and lets you retry if preparation fails. If a parallel setup script fails, the agent continues. The notice shows the exit result. Select **Terminal output** to toggle the last few lines, or dismiss the notice.
 
 ## Navigation Rail and thread status
 
-The Threads library on the left (`Ctrl+B` to collapse/expand, `Alt+1` to focus search) organizes your projects and threads:
+The Threads library on the left (`Ctrl+B` to collapse/expand, `Ctrl+F` to focus search) organizes your projects and threads:
 
-- **Version badge** shows the version of the server the Cockpit is connected to.
+- The pane number and illuminated segment identify where each open conversation sits. **Plan** shows the completed steps and total for its visible mission plan. **Agents** counts active subagents separately. Dismissing a plan also hides its readout in Threads.
 - **Project switcher**: Filter the rail to a single project or view all projects. Right-click a project in the switcher for **Select** or **Remove**; see [Remove a project](./project-settings.md#remove-a-project).
 - **Status badges**: Each thread row shows live state—**Approval** or **Input** (needs attention), **Setting up**, **Goal**, **Working**, **Waiting**, **Limited** (quota exhausted), **Failed**, or **Done**—along with elapsed run time, active subagent count, provider icons, and linked GitHub PR status.
 - Click **Approval**, **Input**, or **Paused** to review the matching item. A paused task opens in the thread that delegated it, even when another subagent started it. Click elsewhere on the row to open the listed thread.
-- Press `Alt+U` to jump to the oldest pending approval, question, secret request, or paused task. Press `Alt+I` to open the **Attention Inbox** and `Alt+R` to return to your original view.
+- Press `Ctrl+Shift+G` to jump to the oldest pending approval, question, secret request, or paused task. Press `Ctrl+Shift+4` to open the **Attention Inbox** and `Ctrl+Shift+S` to return to your original view.
 - **Reorder threads** by dragging a row within **Active**. To move a row without dragging, right-click it and choose **Move to top**, **Move up**, or **Move down** when available.
 - **Thread context menu** opens on right-click. Use it to rename a thread, settle it, open its workspace, or copy thread details.
 - **Settle and fork**:
@@ -38,13 +38,13 @@ The Threads library on the left (`Ctrl+B` to collapse/expand, `Alt+1` to focus s
 
 ### Return to earlier messages
 
-Switching threads or pressing `Alt+R` brings back the thread’s draft and the row you were reading at the same offset. If a command finished and joined a group while you were away, the timeline returns to the group header. If the row is outside the loaded history, the timeline checks up to four earlier pages before falling back to the saved scroll position. Scroll, use a navigation key such as `Page Up`, or switch threads to cancel the search. You can still load older history manually.
+Switching threads or pressing `Ctrl+Shift+S` brings back the thread’s draft and the row you were reading at the same offset. If a command finished and joined a group while you were away, the timeline returns to the group header. If the row is outside the loaded history, the timeline checks up to four earlier pages before falling back to the saved scroll position. Scroll, use a navigation key such as `Page Up`, or switch threads to cancel the search. You can still load older history manually.
 
 Opening tool details pauses automatic scrolling. An expanded command stays open when it finishes, even as nearby commands group together. Scroll to the bottom or choose **Jump to latest** to follow new output again. Moving between visible agents with the arrow keys keeps automatic scrolling active.
 
 ### Automatic settlement
 
-Configure automatic settlement in **Settings → General** (`Ctrl+,`):
+Configure automatic settlement in **Settings → General** (`Ctrl+S`):
 
 - **Auto-settle inactive threads after (days)**: Automatically settles idle threads after the configured number of days (leave blank to disable).
 - **Auto-settle thread on PR merge**: Moves a thread to **Settled** automatically once its linked GitHub pull request merges. Active work, pending approvals/questions, and watched PRs block auto-settlement.
@@ -55,7 +55,7 @@ Cockpit opens a recent window of the conversation and requests compact responses
 
 ## Search threads and messages
 
-- Use the Navigation Rail search box (`Alt+1`) or the Command Palette (`Ctrl+K`) to search threads by title, branch, project, and message contents across active and settled threads.
+- Use the Navigation Rail search box (`Ctrl+F`) or the Command Palette (`Ctrl+E`) to search threads by title, branch, project, and message contents across active and settled threads.
 - Select **Continue search** to check older history or see more matches. A search can be incomplete even when the first page has no matches. Changing the query or project starts a new search.
 - Open the active thread's workspace directory in your preferred local editor from the stream header.
 
@@ -63,9 +63,9 @@ Cockpit opens a recent window of the conversation and requests compact responses
 
 When a thread spawns delegated or native subagents, Hobotnica adapts its spatial grid automatically:
 
-- **Fleet Rail (`Alt+3`)**: Shows all subagents grouped by delegation wave, with live status, activity snippets, token counts, and quick review/stop actions.
-- **Live Child Inspector (`Alt+4`)**: Opens a subagent's live stream beside your main thread (and lets you message interactive delegated children).
-- **Council Compare (`Alt+C`)**: Compares 2+ subagent outputs side-by-side (pin agents with `Alt+P` and insert a compare digest into your composer).
-- **Half-tile split (`Alt+]`)**: Designed for side-by-side tiling window managers (such as Hyprland half-screen tiles), toggling smoothly between Orchestrate and Inspect views.
+- **Fleet Rail (`Ctrl+D`)**: Shows all subagents grouped by delegation wave, with live status, activity snippets, token counts, and quick review/stop actions.
+- **Live Child Inspector (`Ctrl+Backquote`)**: Opens a subagent's live stream beside your main thread (and lets you message interactive delegated children).
+- **Council Compare (`Ctrl+3`)**: Compares 2+ subagent outputs side-by-side (pin agents with `Ctrl+Shift+B` and insert a compare digest into your composer).
+- **Half-tile split (`Ctrl+Shift+T`)**: Designed for side-by-side tiling window managers (such as Hyprland half-screen tiles), toggling smoothly between Orchestrate and Inspect views.
 
 See [Subagents and Fleet Rail](./subagents.md) for full details.

@@ -8,7 +8,7 @@ export default {
   Commands: "Команде",
   "Dismiss commands": "Затвори команде",
   "{count} pending": "На чекању: {count}",
-  "Back to workspace (Alt+W)": "Назад на радни простор (Alt+W)",
+  "Back to workspace ({keys})": "Назад на радни простор ({keys})",
   New: "Нова нит",
   "Settings ({keys}), provider needs attention": "Подешавања ({keys}), проверите провајдера",
   "Settings ({keys}) · provider needs attention": "Подешавања ({keys}) · проверите провајдера",

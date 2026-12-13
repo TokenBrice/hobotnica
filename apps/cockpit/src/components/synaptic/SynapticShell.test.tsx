@@ -175,12 +175,12 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     const fused = topbar?.querySelector('[data-fused-stream-header="true"]');
     expect(fused?.getAttribute("aria-label")).toBe("Mission controls");
     expect(fused?.querySelector('button[aria-label^="Thread title:"]')).not.toBeNull();
-    expect(fused?.querySelector('button[aria-label="Toggle Fleet Rail (Alt+3)"]')).not.toBeNull();
+    expect(fused?.querySelector('button[aria-label="Toggle Fleet Rail (Ctrl+D)"]')).not.toBeNull();
     expect(container.querySelector("main header")).toBeNull();
 
     // Topbar keeps runtime health in the popover without quota bars while the stream owns the bar.
     expect(topbar?.querySelector('[data-slot="synaptic-quota-chips"]')).toBeNull();
-    expect(topbar?.textContent).not.toContain("Ctrl+K");
+    expect(topbar?.textContent).not.toContain("Ctrl+E");
     const runtimeTrigger = topbar!.querySelector<HTMLButtonElement>(
       '[data-slot="synaptic-runtime-trigger"]',
     )!;
@@ -354,7 +354,7 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
       }),
     );
     const fleetToggle = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle Fleet Rail (Alt+3)"]',
+      'button[aria-label="Toggle Fleet Rail (Ctrl+D)"]',
     );
     await settle(() => fleetToggle?.click());
     expect(useCockpitStore.getState().fleetOpenByThreadId["thread-1"]).toBe(false);
@@ -720,7 +720,7 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     expect(topbar?.textContent).not.toContain("36%");
     expect(topbar?.textContent).not.toContain("78%");
     expect(topbar?.textContent).not.toContain("51%");
-    expect(topbar?.textContent).not.toContain("Ctrl+K");
+    expect(topbar?.textContent).not.toContain("Ctrl+E");
     expect(topbar?.querySelector('button[aria-label^="Search fleet"]')).toBeNull();
   });
 

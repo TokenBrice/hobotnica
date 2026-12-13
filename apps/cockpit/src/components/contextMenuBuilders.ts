@@ -1,3 +1,4 @@
+import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import { getT, type Translator } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import { newClientId, resolvePreferredEditor } from "../state/cockpitHelpers.ts";
@@ -527,14 +528,14 @@ export function resolveContextMenuContent(
             kind: "action",
             id: "command-palette",
             label: t("Command palette"),
-            shortcut: "Ctrl+K",
+            shortcut: SHORTCUT.palette,
             onSelect: () => state.setCommandPaletteOpen(true),
           },
           {
             kind: "action",
             id: "toggle-sidebar",
             label: libraryVisible ? t("Hide sidebar") : t("Show sidebar"),
-            shortcut: "Ctrl+B",
+            shortcut: SHORTCUT.threads,
             onSelect: () => toggleThreadLibrary(useCockpitStore.getState()),
           },
           { kind: "separator", id: "sep-settings" },
@@ -542,7 +543,7 @@ export function resolveContextMenuContent(
             kind: "action",
             id: "settings",
             label: t("Settings"),
-            shortcut: "Ctrl+,",
+            shortcut: SHORTCUT.settings,
             onSelect: () => state.openSettingsModal("general"),
           },
           {

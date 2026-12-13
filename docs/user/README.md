@@ -12,7 +12,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 - **Hobotnica drives your existing agents.** Built-in providers are [Codex](./providers-codex.md), [Claude Code](./providers-claude.md), [Google Antigravity](./providers-antigravity.md), [Grok Build](./providers-grok.md), [DeepSeek](./providers-deepseek.md), and any local [ACP-compatible agent](./providers-acp.md), including GLM / Z.AI via `glm-acp-agent`. You can switch providers or models mid-thread and let one agent delegate tasks to another.
 - **Projects**: A project points to a folder on your machine (a Git repo or a plain folder).
 - **Threads & Worktrees**: Each task gets its own **thread**. Run a thread in the project's main checkout, or create an isolated Git **worktree** so multiple agents can work in parallel without stepping on each other.
-- **Fleet Rail & Council Compare**: Inspect parallel delegated and provider-native subagents in the **Fleet Rail** (`Alt+3`), drill into live output in the **Live Child Inspector** (`Alt+4`), and compare outputs side-by-side in **Council Compare** (`Alt+C`).
+- **Fleet Rail & Council Compare**: Inspect parallel delegated and provider-native subagents in the **Fleet Rail** (`Ctrl+D`), drill into live output in the **Live Child Inspector** (`Ctrl+Backquote`), and compare outputs side-by-side in **Council Compare** (`Ctrl+3`).
 - **Permission modes**: Control per thread whether an agent asks before acting (**Supervised**), auto-approves file edits (**Auto-accept edits**), uses provider auto-review (**Auto**), or runs without prompts (**Full access**).
 
 ## Prerequisites and expectations
@@ -32,7 +32,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
    vp run start
    ```
 
-2. **Set up at least one agent** via **Settings → Providers & Auth** (`Ctrl+,`), or sign in from your terminal (`claude auth login`, `codex login`).
+2. **Set up at least one agent** via **Settings → Providers & Auth** (`Ctrl+S`), or sign in from your terminal (`claude auth login`, `codex login`).
 3. **Add or clone a project** and start a thread ([Working with threads](./thread-sidebar.md)).
 4. **Optional — Linux user service, desktop shell & Hyprland**: Install the `systemd --user` service, optional `hobotnica-desktop` Tauri v2 shell, and `hobotnica-open` launcher ([Linux background service](./background-service.md)).
 

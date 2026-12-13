@@ -39,7 +39,7 @@ export default {
   "Not raised": "Није пријављено",
   "None found": "Ништа није пронађено",
   "Council Compare": "Поређење већа",
-  "Open navigation rail (Alt+1)": "Отвори траку за навигацију (Alt+1)",
+  "Open navigation rail ({keys})": "Отвори траку за навигацију ({keys})",
   "Close Council Compare (Esc)": "Затвори Поређење већа (Esc)",
   "Council view mode": "Режим приказа већа",
   Matrix: "Матрица",

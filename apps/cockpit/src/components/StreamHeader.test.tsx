@@ -290,7 +290,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
 
     // Fleet toggle is borderless (no ring-focus box) and shows live status dot + active/total count when agents exist.
     const fleetBtn = header?.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle Fleet Rail (Alt+3)"]',
+      'button[aria-label="Toggle Fleet Rail (Ctrl+D)"]',
     );
     expect(fleetBtn).not.toBeNull();
     expect(fleetBtn?.className).not.toContain("border-[var(--ring-focus)]");
@@ -300,7 +300,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
 
     // Compare button toggles unified setCompareOpen without boxed border.
     const compareBtn = header?.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle Council Compare (Alt+C)"]',
+      'button[aria-label="Toggle Council Compare (Ctrl+3)"]',
     );
     expect(compareBtn).not.toBeNull();
     expect(compareBtn?.className).not.toContain("border-[var(--ring-focus)]");
@@ -648,15 +648,15 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       root.render(<StreamHeader isHalfTile={true} fleetVisible={false} />);
     });
 
-    expect(container.querySelector('button[aria-label="Toggle Fleet Rail (Alt+3)"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Toggle Fleet Rail (Ctrl+D)"]')).toBeNull();
     expect(container.querySelector('[data-settled-chip="true"]')).toBeNull();
 
-    // If the rail is open anyway (Alt+3), the toggle stays so it can be closed again.
+    // If the rail is open anyway (Ctrl+D), the toggle stays so it can be closed again.
     act(() => {
       root.render(<StreamHeader isHalfTile={true} fleetVisible={true} />);
     });
     const fleetBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle Fleet Rail (Alt+3)"]',
+      'button[aria-label="Toggle Fleet Rail (Ctrl+D)"]',
     );
     expect(fleetBtn).not.toBeNull();
     expect(fleetBtn?.textContent?.trim()).toBe("");
@@ -664,7 +664,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
       root.render(<StreamHeader isHalfTile={true} fleetVisible={false} />);
     });
     expect(
-      container.querySelector('button[aria-label="Toggle Council Compare (Alt+C)"]'),
+      container.querySelector('button[aria-label="Toggle Council Compare (Ctrl+3)"]'),
     ).toBeNull();
     expect(container.querySelector('button[aria-label*="half-tile split"]')).toBeNull();
   });
@@ -936,7 +936,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
 
     // Fleet pill shows amber needs_you dot + amber tint, and clicking closes Inspector AND opens Fleet.
     const fleetBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle Fleet Rail (Alt+3)"]',
+      'button[aria-label="Toggle Fleet Rail (Ctrl+D)"]',
     )!;
     expect(fleetBtn.querySelector('[data-fleet-status-dot="needs_you"]')).not.toBeNull();
     expect(fleetBtn.className).toContain("bg-[var(--status-needs-you-surface)]");
@@ -1493,9 +1493,9 @@ describe("StreamHeader fused instrument header and context instrument", () => {
     expect(header.querySelector('[data-header-project-detail="favicon"]')?.className).toContain(
       "hud-hdr-tight",
     );
-    expect(button("Toggle Council Compare (Alt+C)").className).toContain("hud-hdr-fold");
+    expect(button("Toggle Council Compare (Ctrl+3)").className).toContain("hud-hdr-fold");
     expect(button("Summarize routine tools").className).toContain("hud-hdr-fold");
-    expect(button("Toggle Fleet Rail (Alt+3)").className).toContain("hud-hdr-tight");
+    expect(button("Toggle Fleet Rail (Ctrl+D)").className).toContain("hud-hdr-tight");
     const forceStop = button("Force stop thread");
     expect(forceStop.querySelector(".hud-hdr-stop-label")?.textContent).toBe("Force stop");
 
@@ -1528,8 +1528,8 @@ describe("StreamHeader fused instrument header and context instrument", () => {
     document.head.append(narrowSlot);
     try {
       const shown = (element: Element) => getComputedStyle(element).display !== "none";
-      expect(shown(button("Toggle Council Compare (Alt+C)"))).toBe(false);
-      expect(shown(button("Toggle Fleet Rail (Alt+3)"))).toBe(false);
+      expect(shown(button("Toggle Council Compare (Ctrl+3)"))).toBe(false);
+      expect(shown(button("Toggle Fleet Rail (Ctrl+D)"))).toBe(false);
       expect(shown(forceStop)).toBe(true);
       expect(shown(forceStop.querySelector(".hud-hdr-stop-label")!)).toBe(false);
       expect(shown(button("Thread actions"))).toBe(true);

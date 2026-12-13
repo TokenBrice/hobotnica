@@ -6,7 +6,7 @@ Hobotnica is built for parallel multi-agent orchestration—both subagents deleg
 
 | Type                          | How it starts                                                                                | Interactive?                                | Where approvals go                                           |
 | ----------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------ |
-| **Hobotnica-delegated child** | Parent calls `delegate_task` (can target another provider/model or an isolated Git worktree) | Yes—inspectable and steer/messageable       | Surfaces in the parent's **Needs You** tray (`Alt+U`)        |
+| **Hobotnica-delegated child** | Parent calls `delegate_task` (can target another provider/model or an isolated Git worktree) | Yes—inspectable and steer/messageable       | Surfaces in the parent's **Needs You** tray (`Ctrl+Shift+G`) |
 | **Provider-native subagent**  | Spawned internally by Claude, Codex, or Antigravity                                          | Read-only—message the parent thread instead | Bubbles up to the parent's **Needs You** tray with its badge |
 
 - **Permissions ceiling**: A delegated subagent can never exceed its parent thread's [permission mode](./permission-modes.md).
@@ -55,9 +55,9 @@ For a single task, include the following guidance in the parent request. You can
 
 ## Follow a conversation in Constellation
 
-Open **Command → Constellation** or press `Alt+Q`. In **Holo** each outer hexagon is a project, a diamond marks a thread, and the inner lights are agent seats. Select a mark to trace its owner and read the details. The octopus at the center returns to the overview. Use arrow keys to move around and between rings. When Stealth or forced colors are active, or canvas is unavailable, the same map uses SVG.
+Open **Command → Constellation** or press `Ctrl+1`. In **Holo** each outer hexagon is a project, a diamond marks a thread, and the inner lights are agent seats. Select a mark to trace its owner and read the details. The octopus at the center returns to the overview. Use arrow keys to move around and between rings. When Stealth or forced colors are active, or canvas is unavailable, the same map uses SVG.
 
-The project filter keeps up to three recent projects visible alongside **All projects**. Choose **More projects** for the rest. Select a **+N** mark to list the grouped seats in the inspector, then choose a seat to locate it. Switch to **Cards** for a project overview. When viewing older work, use **Load older threads** if the list is partial.
+Choose **New thread** above the map to start work. Open **Triage** with `Ctrl+4` for the full attention queue. The project filter keeps up to three recent projects visible alongside **All projects**. Choose **More projects** for the rest. Select a **+N** mark to list the grouped seats in the inspector, then choose a seat to locate it. Switch to **Cards** for a project overview. When viewing older work, use **Load older threads** if the list is partial.
 
 - Select a seat to inspect it, review an outstanding request or pin it for comparison. Selecting its provider opens **Neural Grid**.
 - Choose **Locate wave** in the execution stage to review completed results on the map. **Leave review** restores the previous scope. Fleet pulse and provider counts always describe live work.
@@ -65,11 +65,13 @@ The project filter keeps up to three recent projects visible alongside **All pro
 
 ## Check provider load and plan a roster
 
-Open **Neural Grid** from Command or press `Alt+E`. Under **Live load**, select a provider to trace the conversations using it. Select a conversation to see its providers instead. Root runs and active child seats are counted separately. Paused work, missing data and seats without an identifiable provider have separate indicators. Use **Open beside** to bring a conversation into the workspace.
+Open **Neural Grid** from Command or press `Ctrl+5`. Under **Live load**, select a provider to trace the conversations using it. Select a conversation to see its providers instead. Root runs and active child seats are counted separately. Paused work, missing data and seats without an identifiable provider have separate indicators. Use **Open beside** to bring a conversation into the workspace.
 
 Quota gauges show the amount remaining in the named window. An unknown quota does not imply that the provider has run out. Check the [source, age and reset information](./usage.md#local-dashboard-readings). Configured failover order is a policy. The available recovery choices for a limited thread depend on the current server offer.
 
-Select a project and **Roster preview** to see how the seats of a saved team would be distributed. Review parallelism, access, workspace isolation, inherited choices and quota warnings. Only providers with planned seats appear on the routes. Check the other providers in the rack below. A preview does not reserve capacity or start work. Save local changes before using the roster in a draft. For a shared ID, a local roster takes precedence over the project definition. **Diagnostics** contains runtime and provider settings links.
+Select a project and **Roster preview** to see how the seats of a saved team would be distributed. Review parallelism, access, workspace isolation, inherited choices and quota warnings. Only providers with planned seats appear on the routes. Check the other providers in the rack below. A preview does not reserve capacity or start work. Save local changes before using the roster in a draft. For a shared ID, a local roster takes precedence over the project definition.
+
+Expand **Diagnostics** to see provider readiness, runtime and release details. Live measurements are labeled separately from configured policies. From here you can refresh providers or open the relevant Settings section.
 
 ## Fleet Rail, Live Child Inspector, and Council Compare
 
@@ -80,9 +82,9 @@ Use **Compare** for the displayed wave or **Compare pinned** for your chosen sea
 Cockpit provides dedicated spatial panels for steering parallel agent waves:
 
 - **Delegation Wave Cards**: Each agent counts once. Expand the summary to see requests and failures first. On wide panes the bars align start and end times across agents. A dashed segment shows time waiting for your decision. Move between assignments with `j` and `k` or the arrow keys, then press Enter to inspect one. The card stays open while a row has focus. Enable **Show raw delegation tool calls in timeline** in **Settings → General → Interface** if you also want the underlying tool call rows.
-- **Fleet Rail (`Alt+3`)**: Lists every subagent in the active thread grouped by wave, showing model/effort, current tool or activity snippet, token count, and status. When every agent uses the same model and effort, Fleet shows them once in the wave header. Click an agent to inspect it. Fleet remembers each thread’s filter, expanded waves, and scroll position when you return.
-- **Live Child Inspector (`Alt+4`)**: Streams a selected subagent's timeline side-by-side with your main thread. On narrow/half-tile layouts (e.g. a 50% Hyprland tile), press `Alt+]` to toggle between Orchestrate and Inspect views.
-- **Council Compare (`Alt+C`)** opens subagent reports side by side. Press `Alt+P` in the Inspector to pin or unpin a seat for comparison.
+- **Fleet Rail (`Ctrl+D`)**: Lists every subagent in the active thread grouped by wave, showing model/effort, current tool or activity snippet, token count, and status. When every agent uses the same model and effort, Fleet shows them once in the wave header. Click an agent to inspect it. Fleet remembers each thread’s filter, expanded waves, and scroll position when you return.
+- **Live Child Inspector (`Ctrl+Backquote`)**: Streams a selected subagent's timeline side-by-side with your main thread. On narrow/half-tile layouts (e.g. a 50% Hyprland tile), press `Ctrl+Shift+T` to toggle between Orchestrate and Inspect views.
+- **Council Compare (`Ctrl+3`)** opens subagent reports side by side. Press `Ctrl+Shift+B` in the Inspector to pin or unpin a seat for comparison.
 
 ### Comparing reviews
 
@@ -96,7 +98,7 @@ Review tasks request structured results by default. If a custom schema supplies 
 
 Wave counts show each agent once, even if it has several requests. **Attention** shows agents waiting for you, paused tasks, and failures. Large waves initially show up to 16 agents, prioritizing the inspected agent and those needing attention. Choose **Show more** to see the rest.
 
-Click **Review** or press `r` on a focused agent to open its **Needs You** item. Press `Alt+R` to return. Use `j` and `k` to move between visible agents.
+Click **Review** or press `r` on a focused agent to open its **Needs You** item. Press `Ctrl+Shift+S` to return. Use `j` and `k` to move between visible agents.
 
 **Stop** on an individual agent takes effect immediately. **Stop Wave** asks you to confirm the number of agents affected, including paused agents and those hidden by the current filter. Completed agents are unaffected.
 

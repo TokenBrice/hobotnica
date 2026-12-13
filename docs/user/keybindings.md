@@ -1,46 +1,46 @@
 # Keybindings
 
-Hobotnica's Cockpit binds global keyboard shortcuts to physical key positions (`event.code` for digits and symbols, layout-aware letters), keeping navigation chords consistent across QWERTY, AZERTY, and other keyboard layouts.
-
-Open **Settings → Keybindings** (`Ctrl+,`) anytime to view the shortcut reference.
-
-> Note: On macOS, `Cmd` works wherever `Ctrl` is listed below.
+Open **Settings → Keybindings** with `Ctrl+S` for the in-app reference. The five views use the first five keys of the number row, including on AZERTY. Letter shortcuts follow the active Latin layout and use physical keys on Cyrillic layouts.
 
 ## Cockpit workspace shortcuts
 
-| Shortcut        | Key code       | Action                                                                                            |
-| --------------- | -------------- | ------------------------------------------------------------------------------------------------- |
-| `Ctrl+K`        | `KeyK`         | Open or close the Command Palette (search threads and quick actions)                              |
-| `Ctrl+,`        | `Comma`        | Open or close Settings                                                                            |
-| `Ctrl+B`        | `KeyB`         | Toggle Threads beside or over your conversations                                                  |
-| `Alt+M`         | `KeyM`         | Open the Model Picker                                                                             |
-| `Ctrl+1-9`      | `Digit1`–`9`   | Select a numbered visible model while the Model Picker is open                                    |
-| `Alt+1`         | `Digit1`       | Focus the Navigation Rail search input (expanding or opening if hidden)                           |
-| `Alt+2`         | `Digit2`       | Focus the Composer (returning from Compare or Inspect mode on narrow tiles)                       |
-| `Alt+3`         | `Digit3`       | Toggle Fleet for the selected conversation                                                        |
-| `Alt+4`         | `Digit4`       | Focus or toggle the **Live Child Inspector**                                                      |
-| `Alt+Q`         | `KeyQ`         | Open Constellation                                                                                |
-| `Alt+W`         | `KeyW`         | Return to the workspace                                                                           |
-| `Alt+E`         | `KeyE`         | Open Neural Grid                                                                                  |
-| `Alt+A`         | `KeyA`         | Open Triage                                                                                       |
-| `Alt+Y`         | `KeyY`         | Approve the highlighted request in the palette's `!ap` results when an inline action is available |
-| `Alt+D`         | `KeyD`         | Deny the highlighted inline request in the palette's `!ap` results                                |
-| `Alt+Shift+1-5` | `Digit1`–`5`   | Switch **Synaptic OS lens** (Constellation, Synapse, Council, Triage, Neural Grid)                |
-| `Alt+T`         | `KeyT`         | Toggle the task list / run control bar                                                            |
-| `Alt+]`         | `BracketRight` | Toggle Half-tile Split between Orchestrate and Inspect views                                      |
-| `Alt+C`         | `KeyC`         | Toggle **Council** (compare eligible seats or show the picker)                                    |
-| `Alt+P`         | `KeyP`         | Pin or unpin the inspected subagent for Council Compare                                           |
-| `Alt+U`         | `KeyU`         | Jump to the oldest **Needs You** approval, question, or secret request                            |
-| `Alt+I`         | `KeyI`         | Open the **Attention Inbox**: every pending approval, question, and secret request                |
-| `Alt+R`         | `KeyR`         | Return to the thread you were in before jumping to a Needs You item                               |
-| `Enter`         | `Enter`        | Send message (or queue while a run is active)                                                     |
-| `Ctrl+Enter`    | `Enter`        | Steer, interrupt and restart, or queue as shown in the composer (send when idle)                  |
-| `Shift+Enter`   | `Enter`        | Insert a newline in the Composer or open the selected palette thread beside the current one       |
-| `Esc`           | `Escape`       | Dismiss the topmost dialog, fan or drawer, return to chat, or exit Focus                          |
+| Shortcut         | Action                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------- |
+| `Ctrl+1`         | Open Constellation                                                                                |
+| `Ctrl+2`         | Return to the conversation workspace                                                              |
+| `Ctrl+3`         | Open Council to compare seats or choose a wave                                                    |
+| `Ctrl+4`         | Open Triage                                                                                       |
+| `Ctrl+5`         | Open Neural Grid                                                                                  |
+| `Ctrl+B`         | Show or hide Threads                                                                              |
+| `Ctrl+E`         | Open or close the Command Palette                                                                 |
+| `Ctrl+S`         | Open or close Settings                                                                            |
+| `Ctrl+F`         | Focus Threads search, or toggle the library in a narrow window                                    |
+| `Ctrl+Space`     | Focus the selected conversation’s composer                                                        |
+| `Ctrl+D`         | Toggle Fleet for the selected conversation                                                        |
+| `Ctrl+Backquote` | Focus or toggle the Live Child Inspector using the key to the left of 1                           |
+| `Ctrl+G`         | Open the Model Picker                                                                             |
+| `Ctrl+1-9`       | Choose a numbered visible model while the picker is open                                          |
+| `Ctrl+T`         | Expand or collapse the mission plan                                                               |
+| `Ctrl+Shift+F`   | Enter or exit Focus for the selected conversation                                                 |
+| `Ctrl+Shift+T`   | Switch between Orchestrate and Inspect in a half-width tile                                       |
+| `Ctrl+Shift+B`   | Pin or unpin the inspected seat for Council Compare                                               |
+| `Ctrl+Shift+G`   | Jump to the oldest Needs You item                                                                 |
+| `Ctrl+Shift+4`   | Open the Attention Inbox                                                                          |
+| `Ctrl+Shift+S`   | Return to the work you left for a Needs You item                                                  |
+| `Ctrl+Shift+A`   | Approve the highlighted request in the palette’s `!ap` results when an inline action is available |
+| `Ctrl+Shift+D`   | Deny the highlighted inline request in the palette’s `!ap` results                                |
+| `Enter`          | Send a message or queue it while a run is active                                                  |
+| `Ctrl+Enter`     | Steer, interrupt and restart, or queue as shown in the composer. Send when idle                   |
+| `Shift+Enter`    | Insert a newline in the composer or open a palette thread beside the current one                  |
+| `Esc`            | Dismiss the topmost dialog, popover, fan or drawer, return to chat, or exit Focus                 |
+
+The Model Picker has priority over view shortcuts. Close it with `Escape` to use the number row for navigation again. In a browser, some shortcuts may be reserved for tabs or other browser commands.
+
+The previous shortcuts still work. Use `Alt+Shift+1` through `Alt+Shift+5` for the same views, or `Alt+Q`, `Alt+W`, `Alt+C`, `Alt+A` and `Alt+E` in that order. A second `Alt+C` returns from Council. The palette also opens with `Ctrl+K`, Settings with `Ctrl+,`, and the Model Picker with `Alt+M`. The palette’s inline approval and denial aliases are `Alt+Y` and `Alt+D`.
 
 ## Keyboard focus behavior
 
-- Opening Settings (`Ctrl+,`), Add Project, or the Command Palette (`Ctrl+K`) traps `Tab` focus inside the modal and restores focus to your previous element on close.
+- Opening Settings (`Ctrl+S`), Add Project, or the Command Palette (`Ctrl+E`) traps `Tab` focus inside the modal and restores focus to your previous element on close.
 - Inside Settings, use `ArrowUp` / `ArrowDown` (or `Home` / `End`) on the section tablist to switch tabs (`Providers & Auth`, `General`, `Teams & Rosters`, `Keybindings`).
 - `Escape` inside an editable input/textarea does not dismiss background panels until you close any active modal or overlay first.
 

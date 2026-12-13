@@ -5,7 +5,7 @@ Hobotnica runs DeepSeek through the local DeepSeek CLI (`dsh`) over ACP. The Dee
 ## Set up DeepSeek
 
 1. On the machine running the Hobotnica server, install the CLI with `npm i -g @deepseek-ai/dsh`.
-2. Open **Settings → Providers & Auth** (`Ctrl+,`) and enable **DeepSeek**.
+2. Open **Settings → Providers & Auth** (`Ctrl+S`) and enable **DeepSeek**.
 3. Enter your key in the **`DEEPSEEK_API_KEY`** field and click **Save**. Hobotnica stores it as a secret in that instance's environment and refreshes the provider.
 
 Hobotnica looks for the CLI in this order: the instance's **Binary path**, the `HOBOTNICA_DSH_BINARY` variable in the server's environment, then `dsh` on `PATH`. Set **Binary path** when Hobotnica runs as a `systemd --user` service with a different `PATH` than your shell. [Background service](./background-service.md)

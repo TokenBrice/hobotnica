@@ -172,6 +172,34 @@ describe("html render board bridge", () => {
     });
   });
 
+  it("allows the new view keys from focused boards and rejects repeated or permission-changing shortcuts", () => {
+    const params = { key: "&", code: "Digit1", ctrlKey: true };
+    const message = { jsonrpc: "2.0", method: "hobotnica/notifications/keydown", params };
+    expect(parseHtmlRenderBridgeMessage(message)?.kind).toBe("keydown");
+    expect(
+      parseHtmlRenderBridgeMessage({ ...message, params: { ...params, repeat: true } }),
+    ).toBeNull();
+    expect(parseHtmlRenderBridgeMessage({ type: "keydown", ...params, repeat: true })).toBeNull();
+    for (const key of ["a", "d"]) {
+      expect(
+        parseHtmlRenderBridgeMessage({
+          ...message,
+          params: { key, code: "Key" + key.toUpperCase(), ctrlKey: true, shiftKey: true },
+        }),
+      ).toBeNull();
+    }
+    const table = buildCockpitHtmlRenderShortcutsMessage().params.shortcuts;
+    for (const key of ["1", "2", "3", "4", "5"]) {
+      expect(table).toContainEqual({
+        key,
+        ctrlKey: true,
+        shiftKey: false,
+        altKey: false,
+        metaKey: false,
+      });
+    }
+  });
+
   it("round-trips bare Escape through the lowercased shortcut table", () => {
     const shortcuts = buildCockpitHtmlRenderShortcutsMessage().params.shortcuts;
     expect(shortcuts).toContainEqual({

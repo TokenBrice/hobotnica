@@ -1,6 +1,6 @@
 # Messages and context
 
-Use the Cockpit composer (`Alt+2` to focus) to send prompts, attach images and files, pick models and reasoning options, invoke slash commands, and steer or queue follow-ups while an agent is working.
+Use the Cockpit composer (`Ctrl+Space` to focus) to send prompts, attach images and files, pick models and reasoning options, invoke slash commands, and steer or queue follow-ups while an agent is working.
 
 The attachment control and the permission switch sit at the left of each composer's lower bar. Check the project, thread and access level before sending. **Full Access** has an amber striped indicator. Each pane keeps its own permission choice.
 
@@ -31,12 +31,13 @@ Resuming a message whose workspace was already prepared skips setup and starts t
 
 ## Model picker and options
 
-Open the Model Picker from the composer toolbar or press `Alt+M`:
+Open the Model Picker with `Ctrl+G` or click the model name between permissions and send.
 
 - Pick across ready provider instances (**Claude**, **Codex**, **Antigravity**, and configured **ACP** agents), or press `Ctrl+1`–`Ctrl+9` to pick a numbered visible model directly.
-- Adjust provider-advertised options (such as reasoning effort or thinking level) and **Interaction mode** (`Default` vs `Plan`).
-- Switch providers mid-thread—Hobotnica hands off conversation context seamlessly.
-- Check provider-reported limits in the picker or open **Neural Grid** with `Alt+E` for [usage and quotas](./usage.md). The context meter shows how much of the conversation fits in the current context window.
+- Adjust reasoning effort and other options for the highlighted model. In Serbian, search for a built-in model by its Cyrillic display name or its original name.
+- Choose **Default** or **Plan** in the picker, or type `/default` or `/plan`. A Plan indicator appears beside the model when Plan mode is active.
+- Switch providers mid-thread while retaining the conversation context.
+- Check provider-reported limits in the picker or open **Neural Grid** with `Ctrl+5` for [usage and quotas](./usage.md). The context meter shows how much of the conversation fits in the current context window.
 
 ## Attach images and files
 
@@ -65,7 +66,7 @@ Provider-specific slash commands (such as `/compact` or Claude/Antigravity skill
 
 ## Mission plan
 
-Click anywhere on the mission plan bar or press `Alt+T` to expand or collapse it. The numbered steps show progress and reported durations. When a long plan is open, the current objective stays visible as you scroll. Use the separate dismiss control to clear a completed plan.
+Click anywhere on the mission plan bar or press `Ctrl+T` to expand or collapse it. The numbered steps show progress and reported durations. When a long plan is open, the current objective stays visible as you scroll. Use the separate dismiss control to clear a completed plan.
 
 ## Goals
 
@@ -73,7 +74,7 @@ With Claude, Codex, and supported Antigravity runtimes, send `/goal <criteria>` 
 
 ## Answering approvals, questions, and secret requests
 
-When an agent or any of its delegated subagents requires input, the **Needs You** tray appears above the composer (press `Alt+U` from anywhere to jump to the next pending item):
+When an agent or any of its delegated subagents requires input, the **Needs You** tray appears above the composer (press `Ctrl+Shift+G` from anywhere to jump to the next pending item):
 
 - **Approvals**: Approve once, approve for the session, or deny (with optional decline feedback when supported by the provider).
 - **Questions**: Select single-choice or multi-select options, type a custom answer, or dismiss non-blocking questions.

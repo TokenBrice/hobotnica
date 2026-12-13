@@ -524,7 +524,7 @@ describe("SynapticWaveGraph", () => {
       "live-claude",
     ]);
     expect(pin.getAttribute("aria-pressed")).toBe("true");
-    // The stage header owns Compare (Alt+C); the graph toolbar must not duplicate it.
+    // The stage header owns Compare (Ctrl+3); the graph toolbar must not duplicate it.
     expect(graph().querySelector("[data-graph-compare]")).toBeNull();
     expect(findButtonByText(graph(), "Compare")).toBeUndefined();
 
@@ -839,7 +839,7 @@ describe("SynapseExecutionStage", () => {
       WAVE_OLD,
     );
     expect(useCockpitStore.getState().selectedWaveIdByThreadId[THREAD_ID]).toBe(WAVE_OLD);
-    expect(compare().getAttribute("aria-label")).toContain("seats (Alt+C)");
+    expect(compare().getAttribute("aria-label")).toContain("seats (Ctrl+3)");
 
     // A remount (lens switch) restores the persisted wave rather than the newest one.
     act(() => root.render(<div />));

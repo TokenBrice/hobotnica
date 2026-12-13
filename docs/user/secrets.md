@@ -4,7 +4,7 @@ Let agents request one-off credentials through a private in-thread card instead 
 
 ## When an agent asks for a secret
 
-When an agent calls `request_secret`, Hobotnica displays a private **Secret Request** card in the thread's **Needs You** tray (`Alt+U`) with masked password inputs (`autoComplete="new-password"`):
+When an agent calls `request_secret`, Hobotnica displays a private **Secret Request** card in the thread's **Needs You** tray (`Ctrl+Shift+G`) with masked password inputs (`autoComplete="new-password"`):
 
 - Enter the requested value (or multi-field credentials such as email + password) and click **Submit**, or click **Decline** to refuse.
 - If the agent provided a setup or sign-in link, an **Open setup** button opens it externally.
