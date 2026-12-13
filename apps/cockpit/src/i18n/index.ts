@@ -4,6 +4,7 @@ import { resolveStorage } from "../state/localPersistence.ts";
 export type Language = "en" | "sr-Cyrl";
 type Forms = { readonly one: string; readonly few: string; readonly other: string };
 export type Messages = Readonly<Record<string, string | Forms>>;
+type Domain = keyof typeof import("./serbian.ts").default;
 type Values = Readonly<Record<string, string | number>>;
 export type Translator = (source: string, values?: Values) => string;
 
@@ -40,7 +41,7 @@ function lookup(messages: Messages | undefined, source: string) {
 }
 
 /** Translate interface copy only. User text, model names and ids belong in named substitutions. */
-export function getT(domain: string): Translator {
+export function getT(domain: Domain): Translator {
   if (language === "en") return interpolate;
   const existing = functions.get(domain);
   if (existing) return existing;
@@ -59,7 +60,7 @@ export function getT(domain: string): Translator {
   return translate;
 }
 
-export function useT(domain: string): Translator {
+export function useT(domain: Domain): Translator {
   useLanguage();
   return getT(domain);
 }
