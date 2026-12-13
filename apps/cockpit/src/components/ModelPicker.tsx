@@ -125,7 +125,7 @@ export function ModelPicker({
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
       handleClose({ restoreFocus: true });
@@ -184,6 +184,8 @@ export function ModelPicker({
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         aria-label="Select provider and model"
+        title={effortLabel ? `${triggerLabel} · ${effortLabel}` : triggerLabel}
+        data-model-trigger="true"
         className={`inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 text-ui font-medium transition-colors ${
           isOpen
             ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
@@ -196,9 +198,11 @@ export function ModelPicker({
           size={15}
           colored
         />
-        <span className="max-w-[128px] truncate">{triggerLabel}</span>
+        <span className="min-w-0 max-w-[128px] truncate">{triggerLabel}</span>
         {effortLabel ? (
-          <span className="shrink-0 font-normal text-[var(--ink-muted)]">{effortLabel}</span>
+          <span data-model-effort="true" className="shrink-0 font-normal text-[var(--ink-muted)]">
+            {effortLabel}
+          </span>
         ) : null}
         <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
       </button>

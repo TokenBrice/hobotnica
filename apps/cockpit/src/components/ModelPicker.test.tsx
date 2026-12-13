@@ -181,6 +181,8 @@ describe("ModelPicker", () => {
     expect(svg).not.toBeNull();
     expect(trigger?.textContent).toContain("Opus 4.6");
     expect(trigger?.textContent).toContain("Extra High");
+    // Narrow tiles truncate the name and hide the effort; the title keeps both readable.
+    expect(trigger?.getAttribute("title")).toBe("Opus 4.6 · Extra High");
     expect(trigger?.textContent).not.toContain("xhigh");
     expect(trigger?.textContent).not.toContain("claude-opus-4-6");
     expect(trigger?.textContent).not.toContain("Full Access");

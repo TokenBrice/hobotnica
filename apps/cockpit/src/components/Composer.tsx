@@ -30,6 +30,7 @@ import {
   memo,
   useDeferredValue,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -330,7 +331,7 @@ function PermissionsPill({
       }
     };
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.isComposing) {
         event.preventDefault();
         event.stopPropagation();
         setMenuOpen(false);
@@ -351,16 +352,14 @@ function PermissionsPill({
         data-runtime-mode={runtimeMode}
         data-permissions-compact={compact ? "true" : undefined}
         title={compact ? `Permissions: ${label}` : undefined}
-        className={`inline-flex items-center justify-center gap-1 rounded-[var(--radius-control)] text-xs ${
-          compact ? "size-7" : "h-7 px-2"
-        } ${
+        className={`hud-perm inline-flex h-7 items-center justify-center gap-1 rounded-[var(--radius-control)] px-1.5 text-xs ${
           isElevated
             ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]"
             : "text-[var(--ink-muted)]"
         }`}
       >
         <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        {compact ? null : <span>{label}</span>}
+        <span className="hud-perm-label">{label}</span>
       </span>
     );
   }
@@ -377,9 +376,7 @@ function PermissionsPill({
         aria-label={`Permissions: ${label}`}
         title={`Permissions: ${label}`}
         onClick={() => setMenuOpen((prev) => !prev)}
-        className={`inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] border border-transparent text-xs font-medium transition-colors ${
-          compact ? "size-7" : "h-7 px-2"
-        } ${
+        className={`hud-perm inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] border border-transparent px-1.5 text-xs font-medium transition-colors ${
           menuOpen
             ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
             : isElevated
@@ -387,11 +384,8 @@ function PermissionsPill({
               : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         }`}
       >
-        <Shield
-          className={compact ? "h-3.5 w-3.5 shrink-0" : "h-3 w-3 shrink-0"}
-          aria-hidden="true"
-        />
-        {compact ? null : <span>{label}</span>}
+        <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span className="hud-perm-label">{label}</span>
       </button>
 
       {menuOpen ? (
@@ -515,6 +509,9 @@ export const Composer = memo(function Composer({
   const slashMenuRef = useRef<HTMLDivElement | null>(null);
   const rosterPopoverRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef(0);
+  const composerId = useId();
+  const menuId = `${composerId}-menu`;
+  const recipientId = `${composerId}-recipient`;
 
   const uploadingItems = useMemo(
     () => pendingUploads.filter((entry) => entry.status === "uploading"),
@@ -1091,6 +1088,7 @@ export const Composer = memo(function Composer({
         {showSlashMenu ? (
           <div
             ref={slashMenuRef}
+            id={menuId}
             role="listbox"
             aria-label="Slash commands"
             className="absolute right-0 bottom-full left-0 z-[var(--z-popover)] mb-2 max-h-56 overflow-x-hidden overflow-y-auto rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
@@ -1098,6 +1096,7 @@ export const Composer = memo(function Composer({
             {slashCommands.map((cmd, idx) => (
               <button
                 key={`${cmd.source}:${cmd.name}`}
+                id={`${menuId}-${idx}`}
                 data-slash-index={idx}
                 type="button"
                 role="option"
@@ -1134,6 +1133,7 @@ export const Composer = memo(function Composer({
         ) : showRosterMenu ? (
           <div
             ref={slashMenuRef}
+            id={menuId}
             role="listbox"
             aria-label="Team rosters"
             className="absolute right-0 bottom-full left-0 z-[var(--z-popover)] mb-2 max-h-56 overflow-x-hidden overflow-y-auto rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
@@ -1141,6 +1141,7 @@ export const Composer = memo(function Composer({
             {rosterOptions.map((roster, idx) => (
               <button
                 key={roster.id}
+                id={`${menuId}-${idx}`}
                 data-slash-index={idx}
                 type="button"
                 role="option"
@@ -1175,7 +1176,7 @@ export const Composer = memo(function Composer({
             role="dialog"
             aria-label={`${inspectedRoster.name} seats`}
             onKeyDown={(event) => {
-              if (event.key !== "Escape") return;
+              if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
               event.preventDefault();
               setInspectedRosterId(null);
             }}
@@ -1302,7 +1303,7 @@ export const Composer = memo(function Composer({
           className="hud-composer hud-rim-dual @container/composer rounded-[var(--radius-shell)] shadow-[var(--shadow-composer)]"
         >
           {recipient ? (
-            <div className="night-recipient">
+            <div className="night-recipient" id={recipientId}>
               <span className="truncate" title={recipient}>
                 {recipient}
               </span>
@@ -1515,10 +1516,16 @@ export const Composer = memo(function Composer({
                 : "Ask anything · / commands · paste or drop image")
             }
             aria-label="Prompt composer"
-            className="block max-h-[220px] min-h-[48px] min-w-0 w-full resize-none overflow-x-hidden overflow-y-auto break-words bg-transparent px-4 pt-3.5 pb-2 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+            aria-describedby={recipient ? recipientId : undefined}
+            aria-autocomplete="list"
+            aria-controls={showSlashMenu || showRosterMenu ? menuId : undefined}
+            aria-activedescendant={
+              showSlashMenu || showRosterMenu ? `${menuId}-${clampedSlashIndex}` : undefined
+            }
+            className="hud-composer-input block max-h-[220px] min-h-[48px] min-w-0 w-full resize-none overflow-x-hidden overflow-y-auto break-words bg-transparent px-4 pt-3.5 pb-2 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 pt-0.5 pb-2">
+          <div className="hud-composer-bar flex flex-wrap items-center justify-between gap-1.5 px-2.5 pt-0.5 pb-2">
             <div className="flex min-w-0 items-center gap-1">
               <input
                 ref={fileInputRef}
@@ -1542,7 +1549,7 @@ export const Composer = memo(function Composer({
               </button>
             </div>
 
-            <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+            <div className="hud-composer-tools ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
               {hasUploadingAttachments ? (
                 <span
                   role="status"
@@ -1556,7 +1563,7 @@ export const Composer = memo(function Composer({
               ) : null}
 
               {quotaWindows.length > 0 || contextAlert.band !== null ? (
-                <span className="hud-instruments">
+                <span className="hud-instruments" data-composer-instruments="true">
                   {quotaWindows.map((window) => {
                     const used = Math.round(window.usedPercent);
                     const remaining = Math.round(window.remainingPercent);
@@ -1635,9 +1642,6 @@ export const Composer = memo(function Composer({
 
               {showModeChip ? (
                 <span className="hud-chip" data-chip="mode">
-                  <span className="hud-chip-key" aria-hidden="true">
-                    MODE
-                  </span>
                   {interactionMode === "plan" ? (
                     <button
                       type="button"
@@ -1687,9 +1691,6 @@ export const Composer = memo(function Composer({
               ) : null}
 
               <span className="hud-chip" data-chip="mdl">
-                <span className="hud-chip-key" aria-hidden="true">
-                  MDL
-                </span>
                 <ModelPicker
                   providers={providers}
                   modelSelection={modelSelection}

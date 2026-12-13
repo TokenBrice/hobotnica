@@ -1493,7 +1493,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
       );
       expect(compactPermBtn).not.toBeNull();
       expect(compactPermBtn?.getAttribute("data-permissions-compact")).toBe("true");
-      expect(compactPermBtn?.textContent?.trim()).toBe("");
+      expect(compactPermBtn?.textContent?.trim()).toBe("Auto");
 
       act(() => {
         stopBtn!.click();

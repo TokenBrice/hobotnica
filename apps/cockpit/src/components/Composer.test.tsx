@@ -489,7 +489,7 @@ describe("tactical composer instruments", () => {
     expect(card.querySelector("textarea")?.className).toContain("overflow-x-hidden");
 
     const chipKeys = Array.from(card.querySelectorAll(".hud-chip-key")).map((el) => el.textContent);
-    expect(chipKeys).toEqual(["WT", "MODE", "MDL"]);
+    expect(chipKeys).toEqual(["WT"]);
     expect(card.querySelector('[data-chip="wt"]')?.textContent).toContain("feat/hud");
     expect(
       card.querySelector('[data-chip="mdl"] [aria-label="Select provider and model"]'),

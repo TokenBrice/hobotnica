@@ -288,6 +288,48 @@ button.hud-stamp.hud-tag:hover {
   display: none;
 }
 
+/*
+ * Input legibility: the draft is the loudest text in the card. Unlayered, so it wins over the
+ * Tailwind size utility; a wider tile (or Focus) steps up to a calmer 15px measure.
+ */
+.hud-composer-input {
+  font-size: 14px;
+  line-height: 1.5;
+  caret-color: var(--syn-cyan);
+}
+
+.hud-composer-input::placeholder {
+  color: color-mix(in oklab, var(--ink-secondary) 72%, var(--ink-muted));
+  opacity: 1;
+}
+
+.hud-composer-bar {
+  border-top: 1px solid color-mix(in oklab, var(--hairline-subtle) 70%, transparent);
+  padding-top: 6px;
+}
+
+/* The model trigger yields width before the send block does, so long names truncate. */
+.hud-chip[data-chip="mdl"] {
+  flex-shrink: 1;
+}
+
+.hud-chip[data-chip="mdl"] [data-model-trigger] {
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  letter-spacing: 0;
+}
+
+.hud-perm-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.hud-perm[data-permissions-compact="true"] .hud-perm-label {
+  color: var(--ink-secondary);
+}
+
 /* Footer instrument row: mono keyed chips, quota LEDs, and the context warning pill. */
 .hud-chip {
   display: inline-flex;
@@ -549,6 +591,12 @@ button.hud-stamp.hud-tag:hover {
   border-radius: var(--radius-control);
 }
 
+@container composer (width >= 480px) {
+  .hud-composer-input {
+    font-size: 15px;
+  }
+}
+
 @container composer (width < 560px) {
   .hud-chip-key,
   .hud-cta-label,
@@ -563,6 +611,25 @@ button.hud-stamp.hud-tag:hover {
   .hud-cta,
   .hud-stop {
     padding: 0 9px;
+  }
+}
+
+/* Narrow tiles and phones: quota drops to its own line so model, access and send keep a row. */
+@container composer (width < 420px) {
+  .hud-composer-tools > [data-composer-instruments] {
+    order: -1;
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+
+  .hud-chip[data-chip="mdl"] [data-model-effort] {
+    display: none;
+  }
+}
+
+@container composer (width < 300px) {
+  .hud-perm[data-permissions-compact="true"] .hud-perm-label {
+    display: none;
   }
 }
 
