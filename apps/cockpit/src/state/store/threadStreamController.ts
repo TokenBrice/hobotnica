@@ -29,6 +29,11 @@ export interface ThreadSlot {
   /** Generation to use when a snapshot frame replaced the projection. */
   readonly regenerate: (applied: ActiveThreadState) => number;
   readonly shouldResume: (state: CockpitStoreState, threadId: string) => boolean;
+  /**
+   * Whether paging failures also raise the global `lastError`; a background session keeps them
+   * on its own `error`. Defaults to true.
+   */
+  readonly reportsGlobalErrors?: (state: CockpitStoreState) => boolean;
   /** Extra state written alongside folded frames (fleet auto-open, error recovery). */
   readonly onFrames?: (
     state: CockpitStoreState,
@@ -58,6 +63,14 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
       })
     | null = null;
   let historyCursorRefreshAttempted = false;
+  // The session `error` a paging failure wrote, cleared again by the next successful page.
+  let pagingError: string | null = null;
+  const reportsGlobal = (state: CockpitStoreState) => slot.reportsGlobalErrors?.(state) ?? true;
+  const clearPagingError = (thread: ActiveThreadState): ActiveThreadState => {
+    const stale = pagingError;
+    pagingError = null;
+    return stale !== null && thread.error === stale ? { ...thread, error: null } : thread;
+  };
 
   const readCursor = (state: ActiveThreadState) =>
     cursor?.threadId === state.threadId &&
@@ -219,8 +232,9 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
       if (epoch !== ctx.runtime.epoch || signal?.aborted) return;
       patchIfCurrent(threadId, generation, (current) => {
         const next = mergeOlderHistoryPage(current, generation, page);
-        if (next !== current) historyCursorRefreshAttempted = false;
-        return next;
+        if (next === current) return current;
+        historyCursorRefreshAttempted = false;
+        return clearPagingError(next);
       });
     } catch (error) {
       if (signal?.aborted) return;
@@ -238,6 +252,7 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
         cursor = null;
       }
       const message = errorMessageOf(error);
+      if (!refresh) pagingError = message;
       set((state) => ({
         ...slot.write(state, {
           ...slot.read(state),
@@ -245,7 +260,7 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
           ...(invalidCursor ? { historyCursor: null, hasMoreHistory: false } : {}),
           ...(refresh ? { lastSequence: null, synchronized: false } : { error: message }),
         }),
-        ...(refresh ? {} : { lastError: message }),
+        ...(refresh || !reportsGlobal(state) ? {} : { lastError: message }),
       }));
       if (refresh) {
         stream.dispose();
@@ -290,23 +305,34 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
         view: "work",
       });
       if (ctx.runtime.epoch !== epoch) return;
-      patchIfCurrent(threadId, generation, (current) =>
-        mergeDeferredWorkPage(current, generation, resolvedAnchorItemId, page, anchorCursor),
-      );
+      patchIfCurrent(threadId, generation, (current) => {
+        const next = mergeDeferredWorkPage(
+          current,
+          generation,
+          resolvedAnchorItemId,
+          page,
+          anchorCursor,
+        );
+        return next === current ? current : clearPagingError(next);
+      });
     } catch (error) {
       if (ctx.runtime.epoch !== epoch) return;
       ctx.handleHttpAuthError(error);
       const latest = slot.read(get());
       // A failure for a thread the slot has since left is nobody's error.
       if (latest.threadId !== threadId || latest.snapshotGeneration !== generation) return;
+      const message = errorMessageOf(error);
+      const global = reportsGlobal(get());
+      if (!global) pagingError = message;
       patchIfCurrent(
         threadId,
         generation,
         (current) => ({
           ...current,
           loadingDeferredWorkCursors: omitKey(current.loadingDeferredWorkCursors, anchorCursor),
+          ...(global ? {} : { error: message }),
         }),
-        { lastError: errorMessageOf(error) },
+        global ? { lastError: message } : {},
       );
       throw error;
     }
@@ -325,6 +351,7 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
     resetCursor: () => {
       cursor = null;
       historyCursorRefreshAttempted = false;
+      pagingError = null;
     },
   };
 }

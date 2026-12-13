@@ -37,6 +37,21 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
       commandOutputAttach.set(key, attach);
       commandOutputTrailingCr.delete(key);
       const current = () => commandOutputAttach.get(key) === attach;
+      const settle = () => {
+        if (!current()) return;
+        commandOutputAttach.delete(key);
+        commandOutputTrailingCr.delete(key);
+        set((state) => {
+          const tail = state.commandOutputsByItemId[key];
+          if (tail === undefined || !tail.running) return state;
+          return {
+            commandOutputsByItemId: {
+              ...state.commandOutputsByItemId,
+              [key]: { ...tail, running: false },
+            },
+          };
+        });
+      };
       return {
         onValue: (frame) => {
           if (!current()) return;
@@ -53,21 +68,9 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
           });
           if (!frame.running) commandOutputs.desired.delete(key);
         },
-        onEnd: () => {
-          if (!current()) return;
-          commandOutputAttach.delete(key);
-          commandOutputTrailingCr.delete(key);
-          set((state) => {
-            const tail = state.commandOutputsByItemId[key];
-            if (tail === undefined || !tail.running) return state;
-            return {
-              commandOutputsByItemId: {
-                ...state.commandOutputsByItemId,
-                [key]: { ...tail, running: false },
-              },
-            };
-          });
-        },
+        onEnd: () => settle(),
+        // A failed stream will not report completion, so its tail must stop claiming to run.
+        onError: () => settle(),
       };
     },
   });

@@ -10,6 +10,8 @@ import { isReportableStreamError } from "./storeHelpers.ts";
 interface KeyedStreamHandlers<Tag extends WireWsStreamRpcTag> {
   readonly onValue: (value: WireWsStreamRpcMap[Tag]["response"]) => void;
   readonly onEnd?: () => void;
+  /** A reportable failure ended this handle; disconnects stay silent and reattach instead. */
+  readonly onError?: (error: CockpitRpcError) => void;
 }
 
 interface KeyedRpcStreamPoolOptions<Tag extends WireWsStreamRpcTag, Desired> {
@@ -68,6 +70,7 @@ export class KeyedRpcStreamPool<Tag extends WireWsStreamRpcTag, Desired> {
         this.handles.delete(key);
         if (!isReportableStreamError(error, options.getClient())) return;
         if (!options.keepDesiredOnError) this.desired.delete(key);
+        handlers.onError?.(error);
         options.onReportableError(error);
       },
     });
