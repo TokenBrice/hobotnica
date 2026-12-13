@@ -4,8 +4,21 @@
  * component, so every rule is scoped to .mp-* and nothing relies on ancestor overflow or z-index.
  * Glow follows --hud-glow-scale; Stealth drops the corner ticks and tether light.
  */
+.mp-panel[data-pane-number="1"] {
+  --pane-signal: var(--syn-cyan);
+}
+
+.mp-panel[data-pane-number="2"] {
+  --pane-signal: color-mix(in oklab, var(--accent-brand) 70%, var(--ink-primary));
+}
+
+.mp-panel[data-pane-number="3"] {
+  --pane-signal: color-mix(in oklab, var(--provider-deepseek) 78%, var(--ink-primary));
+}
+
 .mp-panel {
-  --mp-edge: color-mix(in oklab, var(--syn-cyan) 30%, var(--hairline-strong));
+  --mp-signal: var(--pane-signal, var(--syn-cyan));
+  --mp-edge: color-mix(in oklab, var(--mp-signal) 34%, var(--hairline-strong));
   --mp-corner: color-mix(in oklab, var(--accent-brand) 82%, transparent);
   --mp-tick: linear-gradient(var(--mp-corner), var(--mp-corner)) no-repeat;
   --mp-mono: var(--font-mono);
@@ -30,6 +43,11 @@
   text-align: left;
 }
 
+.mp-panel[data-pane-number] {
+  --mp-edge: color-mix(in oklab, var(--pane-signal) 50%, var(--hairline-strong));
+  --mp-corner: color-mix(in oklab, var(--pane-signal) 86%, transparent);
+}
+
 /* Trigger link: a lit stem across the gap to the footer chip that owns the panel. */
 .mp-tether {
   display: none;
@@ -40,10 +58,10 @@
   margin-left: -6px;
   pointer-events: none;
   background:
-    linear-gradient(var(--syn-cyan), var(--syn-cyan)) center / 1px 100% no-repeat,
+    linear-gradient(var(--mp-signal), var(--mp-signal)) center / 1px 100% no-repeat,
     linear-gradient(var(--mp-edge), var(--mp-edge)) center bottom / 12px 1px no-repeat;
   filter: drop-shadow(
-    0 0 calc(4px * var(--hud-glow-scale)) color-mix(in oklab, var(--syn-cyan) 70%, transparent)
+    0 0 calc(4px * var(--hud-glow-scale)) color-mix(in oklab, var(--mp-signal) 70%, transparent)
   );
 }
 
@@ -73,10 +91,107 @@
     var(--mp-tick) calc(100% - 3px) calc(100% - 3px) / 1px 14px,
     var(--surface-panel);
   box-shadow:
-    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 20%, transparent),
+    inset 0 1px 0 color-mix(in oklab, var(--mp-signal) 26%, transparent),
     0 24px 60px -20px rgba(0, 0, 0, 0.92),
     0 0 calc(28px * var(--hud-glow-scale)) calc(-10px * var(--hud-glow-scale))
-      color-mix(in oklab, var(--accent-brand) 46%, transparent);
+      color-mix(in oklab, var(--mp-signal) 42%, transparent);
+}
+
+/* Pane destination strip: shown only when the picker belongs to a conversation pane. */
+.mp-dest {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 12px;
+  border-bottom: 1px solid color-mix(in oklab, var(--mp-signal) 34%, var(--hairline-subtle));
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--mp-signal) 13%, var(--surface-rail)),
+    var(--surface-rail) 68%
+  );
+  font-family: var(--mp-mono);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
+.mp-dest-slot {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+}
+
+.mp-dest-slot b {
+  padding: 1px 5px;
+  border-radius: 2px;
+  background: var(--mp-signal);
+  color: var(--accent-primary-foreground);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.mp-dest-cuts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  transform: skewX(-18deg);
+}
+
+.mp-dest-cuts > span {
+  width: 3px;
+  height: 9px;
+  border-radius: 0.5px;
+  background: color-mix(in oklab, var(--ink-faint) 48%, transparent);
+}
+
+.mp-dest-cuts > span[data-lit] {
+  background: var(--mp-signal);
+}
+
+.mp-dest-project {
+  flex-shrink: 0;
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--ink-primary);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-dest-sep {
+  flex-shrink: 0;
+  color: var(--ink-faint);
+}
+
+.mp-dest-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-prose);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-dest-branch {
+  margin-left: auto;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 210px;
+  overflow: hidden;
+  padding: 1px 6px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-chip);
+  background: var(--surface-code);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mp-body {
@@ -125,16 +240,16 @@
 }
 
 .mp-search:focus-within {
-  border-color: color-mix(in oklab, var(--syn-cyan) 60%, transparent);
+  border-color: color-mix(in oklab, var(--mp-signal) 60%, transparent);
   box-shadow: 0 0 calc(12px * var(--hud-glow-scale)) calc(-4px * var(--hud-glow-scale))
-    color-mix(in oklab, var(--syn-cyan) 55%, transparent);
+    color-mix(in oklab, var(--mp-signal) 55%, transparent);
 }
 
 .mp-search-icon {
   flex-shrink: 0;
   width: 14px;
   height: 14px;
-  color: var(--syn-cyan);
+  color: var(--mp-signal);
 }
 
 .mp-search-input {
@@ -146,7 +261,7 @@
   color: var(--ink-primary);
   font: inherit;
   font-size: 13px;
-  caret-color: var(--syn-cyan);
+  caret-color: var(--mp-signal);
 }
 
 .mp-search-input:focus,
@@ -318,8 +433,8 @@
 }
 
 .mp-segment-button[aria-pressed="true"] {
-  background: var(--syn-cyan-surface);
-  box-shadow: inset 0 -2px 0 var(--syn-cyan);
+  background: color-mix(in oklab, var(--mp-signal) 13%, transparent);
+  box-shadow: inset 0 -2px 0 var(--mp-signal);
   color: var(--ink-primary);
   font-weight: 600;
 }
@@ -386,7 +501,7 @@
 }
 
 .mp-row {
-  --mp-accent: var(--syn-cyan);
+  --mp-accent: var(--mp-signal);
   position: relative;
   display: flex;
   align-items: center;
@@ -407,8 +522,8 @@
 }
 
 .mp-row[data-highlighted="true"] {
-  background: color-mix(in oklab, var(--syn-cyan) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--syn-cyan) 24%, transparent);
+  background: color-mix(in oklab, var(--mp-signal) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--mp-signal) 26%, transparent);
   color: var(--ink-primary);
 }
 
@@ -418,9 +533,9 @@
   bottom: 7px;
   left: 0;
   width: 2px;
-  background: var(--syn-cyan);
+  background: var(--mp-signal);
   box-shadow: 0 0 calc(8px * var(--hud-glow-scale))
-    color-mix(in oklab, var(--syn-cyan) 70%, transparent);
+    color-mix(in oklab, var(--mp-signal) 70%, transparent);
   pointer-events: none;
 }
 
@@ -466,8 +581,8 @@
 }
 
 .mp-row[data-highlighted="true"] .mp-slot {
-  border-color: color-mix(in oklab, var(--syn-cyan) 55%, transparent);
-  color: var(--syn-cyan);
+  border-color: color-mix(in oklab, var(--mp-signal) 55%, transparent);
+  color: var(--mp-signal);
 }
 
 .mp-row-icon {
@@ -538,10 +653,10 @@
   align-items: center;
   gap: 4px;
   padding: 2px 6px;
-  border: 1px solid color-mix(in oklab, var(--syn-cyan) 42%, transparent);
+  border: 1px solid color-mix(in oklab, var(--mp-signal) 42%, transparent);
   border-radius: 2px;
-  background: var(--syn-cyan-surface);
-  color: var(--syn-cyan);
+  background: color-mix(in oklab, var(--mp-signal) 13%, transparent);
+  color: var(--mp-signal);
   font-family: var(--mp-mono);
   font-size: 10.5px;
   font-weight: 600;
@@ -694,7 +809,7 @@
 }
 
 .mp-action:hover {
-  border-color: var(--syn-cyan-border);
+  border-color: color-mix(in oklab, var(--mp-signal) 44%, transparent);
 }
 
 .mp-list-column:has(.mp-visual) .mp-list {
@@ -711,7 +826,7 @@
 .mp-dial {
   display: none;
   position: relative;
-  color: var(--syn-cyan);
+  color: var(--mp-signal);
   background:
     radial-gradient(
       ellipse closest-side,
@@ -734,7 +849,7 @@
 }
 .mp-dial > svg {
   filter: drop-shadow(
-    0 0 calc(4px * var(--hud-glow-scale, 1)) color-mix(in oklab, var(--syn-cyan) 48%, transparent)
+    0 0 calc(4px * var(--hud-glow-scale, 1)) color-mix(in oklab, var(--mp-signal) 48%, transparent)
   );
 }
 .mp-dial-mark,
@@ -762,7 +877,7 @@
   max-width: 90%;
 }
 .mp-dial-value b {
-  color: var(--syn-cyan);
+  color: var(--mp-signal);
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -787,11 +902,11 @@
 }
 
 .mp-deck[data-preview="true"] .mp-deck-head {
-  box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--syn-cyan) 45%, transparent);
+  box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--mp-signal) 45%, transparent);
 }
 
 .mp-deck[data-preview="true"] .mp-deck-title {
-  color: var(--syn-cyan);
+  color: var(--mp-signal);
 }
 
 .mp-deck-icon {
@@ -856,16 +971,16 @@
 }
 
 .mp-choice:hover {
-  border-color: var(--syn-cyan-border);
+  border-color: color-mix(in oklab, var(--mp-signal) 44%, transparent);
   color: var(--ink-primary);
 }
 
 .mp-choice[aria-pressed="true"] {
-  --mp-meter: var(--syn-cyan);
-  border-color: color-mix(in oklab, var(--syn-cyan) 64%, transparent);
-  background-color: var(--syn-cyan-surface);
+  --mp-meter: var(--mp-signal);
+  border-color: color-mix(in oklab, var(--mp-signal) 64%, transparent);
+  background-color: color-mix(in oklab, var(--mp-signal) 13%, transparent);
   box-shadow: 0 0 calc(12px * var(--hud-glow-scale)) calc(-5px * var(--hud-glow-scale))
-    color-mix(in oklab, var(--syn-cyan) 60%, transparent);
+    color-mix(in oklab, var(--mp-signal) 60%, transparent);
   color: var(--ink-primary);
   font-weight: 600;
 }
@@ -932,7 +1047,7 @@
 }
 
 .mp-switch {
-  --mp-switch-on: var(--syn-cyan);
+  --mp-switch-on: var(--mp-signal);
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
@@ -1035,8 +1150,8 @@
   width: 6px;
   height: 6px;
   border-radius: 1px;
-  background: var(--syn-cyan);
-  box-shadow: 0 0 calc(6px * var(--hud-glow-scale)) var(--syn-cyan);
+  background: var(--mp-signal);
+  box-shadow: 0 0 calc(6px * var(--hud-glow-scale)) var(--mp-signal);
 }
 
 .mp-armed-name {
@@ -1065,15 +1180,24 @@
   --mp-edge: var(--hairline-strong);
 }
 
+[data-hud="stealth"] .mp-dest {
+  background: var(--surface-rail);
+}
+
 [data-hud="stealth"] .mp-tether {
   background: linear-gradient(var(--hairline-strong), var(--hairline-strong)) center / 1px 100%
     no-repeat;
 }
 
-/* Focus keeps the console legible but quiet: no ambient glow, no corner light. */
+/* Focus keeps the console legible but quiet: no ambient glow, soft destination cue. */
+[data-chat-focus] .mp-panel,
 [data-focus-mode="true"] .mp-panel {
   --hud-glow-scale: 0;
-  --mp-corner: color-mix(in oklab, var(--accent-brand) 36%, transparent);
+  --mp-corner: color-mix(in oklab, var(--mp-signal) 36%, transparent);
+}
+
+[data-chat-focus] .mp-dest {
+  background: var(--surface-rail);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1086,6 +1210,8 @@
 
 @media (forced-colors: active) {
   .mp-frame,
+  .mp-dest,
+  .mp-dest-branch,
   .mp-search,
   .mp-choice,
   .mp-switch,
@@ -1093,12 +1219,20 @@
     border-color: CanvasText;
   }
 
+  .mp-dest-cuts > span {
+    forced-color-adjust: none;
+    background: transparent;
+    border: 1px solid GrayText;
+  }
+
+  .mp-dest-cuts > span[data-lit],
   .mp-tether,
   .mp-row-indicator,
   .mp-led,
   .mp-armed-led {
     forced-color-adjust: none;
     background: Highlight;
+    border-color: Highlight;
   }
 
   .mp-row[data-highlighted="true"],

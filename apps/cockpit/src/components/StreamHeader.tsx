@@ -80,6 +80,7 @@ const OVERFLOW_MENU_LABEL = "Thread actions";
 
 export interface StreamHeaderProps {
   readonly paneSlot?: number | undefined;
+  readonly focusPaneSlot?: 1 | 2 | 3 | undefined;
   readonly paneWorking?: boolean;
   readonly paneAttention?: boolean;
   readonly threadId?: string;
@@ -138,6 +139,7 @@ function formatContextBreakdownTitle(usage: ThreadContextWindowUsage, t: Transla
 export const StreamHeader = memo(function StreamHeader({
   threadId,
   paneSlot,
+  focusPaneSlot,
   paneWorking = false,
   paneAttention = false,
   fleetVisible,
@@ -560,10 +562,10 @@ export const StreamHeader = memo(function StreamHeader({
           title={checkoutDrift ?? checkoutLabel}
           data-thread-checkout=""
           data-checkout-drift={checkoutDrift !== null ? "true" : undefined}
-          className={`inline-flex min-w-0 max-w-[150px] cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 font-mono text-xs ${
+          className={`inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 font-mono text-xs ${
             checkoutDrift !== null
-              ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
-              : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              ? "max-w-[180px] shrink-0 border border-[var(--status-needs-you)]/45 bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
+              : "max-w-[150px] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           }`}
         >
           {checkoutDrift !== null ? (
@@ -621,6 +623,22 @@ export const StreamHeader = memo(function StreamHeader({
               </button>
             ) : null}
           </div>
+        ) : null}
+
+        {fused && focusPaneSlot !== undefined ? (
+          <span
+            data-focus-pane-slot={focusPaneSlot}
+            data-pane-number={focusPaneSlot}
+            title={t("Open in pane {slot}", { slot: focusPaneSlot })}
+            className="night-focus-slot"
+          >
+            <b>0{focusPaneSlot}</b>
+            <span aria-hidden="true" data-pane-cuts={focusPaneSlot} className="pane-cuts">
+              {[1, 2, 3].map((cut) => (
+                <span key={cut} data-lit={cut <= focusPaneSlot ? "true" : undefined} />
+              ))}
+            </span>
+          </span>
         ) : null}
 
         <span
@@ -982,6 +1000,7 @@ export const StreamHeader = memo(function StreamHeader({
         role="group"
         aria-label={t("Mission controls")}
         data-fused-stream-header="true"
+        data-pane-number={focusPaneSlot}
         onContextMenu={handleHeaderContextMenu}
         className="hud-hdr-fused @container/header"
       >

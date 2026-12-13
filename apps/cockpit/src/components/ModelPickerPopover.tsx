@@ -19,6 +19,7 @@ import {
 } from "react";
 
 import { useLanguage, useT, type Translator } from "../i18n/index.ts";
+import type { PaneDestination } from "./ModelPicker.tsx";
 import { getAvailableModelsForProvider } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
@@ -67,11 +68,16 @@ export interface ModelPickerPopoverProps {
   readonly cwd?: string | null | undefined;
   readonly align: "left" | "right";
   readonly placement: "top" | "bottom";
+  readonly destination?: PaneDestination | undefined;
   readonly ultrathinkEnabled?: boolean | undefined;
   readonly onToggleUltrathink?: (() => void) | undefined;
   readonly onSelectModel: (next: WireModelSelection) => void;
   readonly onChangeInteractionMode?: ((mode: WireProviderInteractionMode) => void) | undefined;
   readonly onClose: (options?: { readonly restoreFocus?: boolean }) => void;
+}
+
+function parsePaneSlot(raw: string | undefined): 1 | 2 | 3 | undefined {
+  return raw === "1" ? 1 : raw === "2" ? 2 : raw === "3" ? 3 : undefined;
 }
 
 type ProviderHealth = "ready" | "attention" | "fault" | "off";
@@ -279,7 +285,7 @@ function EffortDial({
                 index + 1 === step
                   ? "var(--ink-primary)"
                   : index < step
-                    ? "var(--syn-cyan)"
+                    ? "var(--mp-signal, var(--syn-cyan))"
                     : "currentColor"
               }
             />
@@ -330,6 +336,7 @@ export function ModelPickerPopover({
   cwd,
   align,
   placement,
+  destination,
   ultrathinkEnabled,
   onToggleUltrathink,
   onSelectModel,
@@ -337,6 +344,7 @@ export function ModelPickerPopover({
   onClose,
 }: ModelPickerPopoverProps) {
   const t = useT("composer");
+  const tNav = useT("navigation");
   const language = useLanguage();
   const favorites = useCockpitStore((state) => state.settings?.favorites ?? null);
   const toggleModelFavorite = useCockpitStore((state) => state.toggleModelFavorite);
@@ -351,12 +359,19 @@ export function ModelPickerPopover({
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const [legacyExpandedOverride, setLegacyExpandedOverride] = useState<boolean | null>(null);
+  const [draftSplitSlot, setDraftSplitSlot] = useState<1 | 2 | 3 | undefined>(undefined);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- promotes the dialog to the top layer and pins it to the trigger while panes scroll, the window resizes or the content changes size
   useLayoutEffect(() => {
     const panel = popoverRef.current;
     const anchor = panel?.parentElement;
     if (!panel || !anchor) return;
+    if (destination === undefined) {
+      const splitDraft = panel.closest<HTMLElement>('[data-chat-pane="draft"][data-split]');
+      setDraftSplitSlot(parsePaneSlot(splitDraft?.dataset.paneNumber));
+    } else {
+      setDraftSplitSlot(undefined);
+    }
     if (panel.hasAttribute("popover")) {
       try {
         panel.showPopover();
@@ -405,7 +420,7 @@ export function ModelPickerPopover({
       globalThis.window?.removeEventListener("resize", place);
       globalThis.document?.removeEventListener("scroll", handleScroll, true);
     };
-  }, [align, placement]);
+  }, [align, destination, placement]);
 
   const favoriteKeySet = useMemo(() => {
     const set = new Set<string>();
@@ -1169,6 +1184,11 @@ export function ModelPickerPopover({
     );
   };
 
+  const effectiveDestination: PaneDestination | null =
+    destination ??
+    (draftSplitSlot ? { slot: draftSplitSlot, project: tNav("New thread"), title: "" } : null);
+  const destinationSlot = effectiveDestination?.slot;
+
   return (
     <div
       ref={popoverRef}
@@ -1176,11 +1196,48 @@ export function ModelPickerPopover({
       aria-label={t("Model and execution settings")}
       popover={supportsPopover() ? "manual" : undefined}
       data-model-picker-popover="true"
+      data-pane-number={destinationSlot}
       data-align={align}
       className="mp-panel"
     >
       <span aria-hidden="true" className="mp-tether" />
       <div className="mp-frame">
+        {effectiveDestination ? (
+          <div
+            className="mp-dest"
+            data-model-picker-destination="true"
+            data-pane-number={destinationSlot}
+          >
+            {destinationSlot ? (
+              <span className="mp-dest-slot" data-open-pane={destinationSlot}>
+                <b>0{destinationSlot}</b>
+                <span aria-hidden="true" data-pane-cuts={destinationSlot} className="mp-dest-cuts">
+                  {[1, 2, 3].map((cut) => (
+                    <span key={cut} data-lit={cut <= destinationSlot ? "true" : undefined} />
+                  ))}
+                </span>
+              </span>
+            ) : null}
+            <span className="mp-dest-project" title={effectiveDestination.project}>
+              {effectiveDestination.project}
+            </span>
+            {effectiveDestination.title ? (
+              <>
+                <span aria-hidden="true" className="mp-dest-sep">
+                  /
+                </span>
+                <span className="mp-dest-title" title={effectiveDestination.title}>
+                  {effectiveDestination.title}
+                </span>
+              </>
+            ) : null}
+            {effectiveDestination.branch ? (
+              <span className="mp-dest-branch" title={effectiveDestination.branch}>
+                {effectiveDestination.branch}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         <div className="mp-body">
           <div className="mp-spine">
             <div className="mp-search">

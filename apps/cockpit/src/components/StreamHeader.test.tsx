@@ -1647,6 +1647,77 @@ describe("StreamHeader fused instrument header and context instrument", () => {
       "42.0k",
     );
   });
+
+  it("carries pane slot number, cuts, and branch drift warning across split and Focus fused headers", async () => {
+    const threadId = "thread-dest-header";
+    seedHeader(threadId, { usedTokens: 12_000, maxTokens: 200_000 });
+    useCockpitStore.setState((state) => ({
+      connectionState: "connected",
+      listVcsRefs: vi.fn().mockResolvedValue({
+        isRepo: true,
+        refs: [{ name: "hotfix/drift", current: true }],
+      }),
+      shell: {
+        ...state.shell,
+        threadsById: {
+          ...state.shell.threadsById,
+          [threadId]: {
+            ...state.shell.threadsById[threadId]!,
+            title: "Release check",
+            branch: "main",
+          },
+        },
+      },
+      activeThread: {
+        ...state.activeThread,
+        projection: {
+          ...state.activeThread.projection!,
+          thread: {
+            ...state.activeThread.projection!.thread,
+            title: "Release check",
+            branch: "main",
+          },
+        },
+      },
+    }));
+
+    // Split 2-line header: slot 02, 2 strong cuts, and drift warning inside .night-identity.
+    await act(async () => {
+      root.render(<StreamHeader threadId={threadId} paneSlot={2} />);
+      await Promise.resolve();
+    });
+    const identity = container.querySelector<HTMLElement>(".night-identity")!;
+    expect(identity.dataset.paneNumber).toBe("2");
+    expect(identity.querySelector(".night-slot b")?.textContent).toBe("02");
+    expect(
+      Array.from(identity.querySelectorAll<HTMLElement>("[data-pane-cuts] > span"), (cut) =>
+        cut.hasAttribute("data-lit"),
+      ),
+    ).toEqual([true, true, false]);
+    const splitDrift = identity.querySelector<HTMLElement>('[data-checkout-drift="true"]');
+    expect(splitDrift?.textContent).toContain("hotfix/drift");
+    expect(splitDrift?.getAttribute("title")).toBe("Launched on main");
+
+    // Focus fused header: soft slot 02 + 2 cuts and reserved amber drift warning.
+    const slot = document.createElement("div");
+    container.appendChild(slot);
+    await act(async () => {
+      root.render(<StreamHeader threadId={threadId} focusPaneSlot={2} topbarSlot={slot} />);
+      await Promise.resolve();
+    });
+    const fused = slot.querySelector<HTMLElement>('[data-fused-stream-header="true"]')!;
+    expect(fused.dataset.paneNumber).toBe("2");
+    const focusBadge = fused.querySelector<HTMLElement>('[data-focus-pane-slot="2"]')!;
+    expect(focusBadge.querySelector("b")?.textContent).toBe("02");
+    expect(
+      Array.from(focusBadge.querySelectorAll<HTMLElement>("[data-pane-cuts] > span"), (cut) =>
+        cut.hasAttribute("data-lit"),
+      ),
+    ).toEqual([true, true, false]);
+    const focusDrift = fused.querySelector<HTMLElement>('[data-checkout-drift="true"]');
+    expect(focusDrift?.textContent).toContain("hotfix/drift");
+    expect(focusDrift?.className).toContain("shrink-0");
+  });
 });
 
 describe("ContextBreakdownPopover diagnostics", () => {

@@ -128,24 +128,32 @@
   color: var(--accent-brand);
 }
 
+.nav-thread[data-nav-pane],
+.nav-thread[data-pane-number="1"],
+.nav-pane-locator[data-pane-number="1"] {
+  --pane-signal: var(--syn-cyan);
+}
+.nav-thread[data-nav-pane="2"],
+.nav-thread[data-pane-number="2"],
+.nav-pane-locator[data-pane-number="2"] {
+  --pane-signal: color-mix(in oklab, var(--accent-brand) 70%, var(--ink-primary));
+}
+.nav-thread[data-nav-pane="3"],
+.nav-thread[data-pane-number="3"],
+.nav-pane-locator[data-pane-number="3"] {
+  --pane-signal: color-mix(in oklab, var(--provider-deepseek) 78%, var(--ink-primary));
+}
 .nav-thread[data-nav-pane] {
-  --nav-pane: var(--syn-cyan);
   border-radius: 3px;
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--nav-pane) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--pane-signal) 18%, transparent);
   background-image: linear-gradient(
     106deg,
-    color-mix(in oklab, var(--nav-pane) 9%, transparent),
+    color-mix(in oklab, var(--pane-signal) 9%, transparent),
     transparent 64%
   );
 }
-.nav-thread[data-nav-pane="2"] {
-  --nav-pane: color-mix(in oklab, var(--accent-brand) 70%, var(--ink-primary));
-}
-.nav-thread[data-nav-pane="3"] {
-  --nav-pane: color-mix(in oklab, var(--provider-deepseek) 78%, var(--ink-primary));
-}
 .nav-thread[data-nav-pane] .nav-thread-project {
-  color: var(--nav-pane);
+  color: var(--pane-signal);
 }
 
 .nav-thread-meta {
@@ -279,18 +287,18 @@
 .nav-thread[data-selected] {
   --row-bg: color-mix(
     in oklab,
-    var(--accent-brand) 9%,
-    color-mix(in oklab, var(--syn-cyan) 4%, var(--surface-rail))
+    var(--pane-signal, var(--accent-brand)) 9%,
+    color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 4%, var(--surface-rail))
   );
   background-image: linear-gradient(
     90deg,
-    color-mix(in oklab, var(--syn-cyan) 11%, transparent),
-    transparent 44%
+    color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 12%, transparent),
+    transparent 46%
   );
 }
 
 .nav-thread[data-selected]:is(:not([data-tone]), [data-tone="working"], [data-tone="done"]) {
-  --nav-edge: var(--syn-cyan);
+  --nav-edge: var(--pane-signal, var(--syn-cyan));
 }
 
 .nav-thread[data-selected]::before {
@@ -304,9 +312,10 @@
   content: "";
   position: absolute;
   inset: 0;
-  border: 1px solid color-mix(in oklab, var(--syn-cyan) 28%, transparent);
+  border: 1px solid color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 36%, transparent);
   border-radius: inherit;
-  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 14%, transparent);
+  box-shadow: inset 0 1px 0
+    color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 18%, transparent);
   pointer-events: none;
 }
 
@@ -319,44 +328,55 @@
 }
 
 .nav-thread[data-selected] .nav-thread-project {
-  color: color-mix(in oklab, var(--syn-cyan) 30%, var(--ink-primary));
+  color: color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 34%, var(--ink-primary));
 }
 
-/* Pane locator: fixed 34px slot so labels align on every row while the chat is split. */
+/* Pane locator: fixed 38px slot so labels align on every row while the chat is split. */
 .nav-pane-locator {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 4px;
-  width: 34px;
+  gap: 5px;
+  width: 38px;
   height: 16px;
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
   line-height: 16px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--nav-pane, var(--syn-cyan));
+  color: var(--pane-signal, var(--syn-cyan));
 }
 
-.nav-pane-map {
-  display: inline-grid;
-  grid-auto-flow: column;
-  grid-auto-columns: 4px;
-  gap: 1px;
-  height: 10px;
-  padding: 1px;
-  border: 1px solid color-mix(in oklab, var(--nav-pane, var(--syn-cyan)) 46%, transparent);
-  border-radius: 2px;
+.nav-thread[data-selected] .nav-pane-slot {
+  font-weight: 700;
 }
 
-.nav-pane-map > span {
-  background-color: color-mix(in oklab, var(--nav-pane, var(--syn-cyan)) 14%, transparent);
+.nav-pane-cuts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  transform: skewX(-18deg);
 }
 
-.nav-pane-map > span[data-lit] {
-  background-color: var(--nav-pane, var(--syn-cyan));
+.nav-pane-cuts > span {
+  width: 2.5px;
+  height: 9px;
+  border-radius: 0.5px;
+  background-color: color-mix(in oklab, var(--ink-faint) 46%, transparent);
+}
+
+.nav-pane-cuts > span[data-lit] {
+  background-color: color-mix(
+    in oklab,
+    var(--pane-signal, var(--syn-cyan)) 82%,
+    var(--ink-secondary)
+  );
+}
+
+.nav-thread[data-selected] .nav-pane-cuts > span[data-lit] {
+  background-color: var(--pane-signal, var(--syn-cyan));
   box-shadow: 0 0 calc(3px * var(--hud-glow-scale))
-    color-mix(in oklab, var(--nav-pane, var(--syn-cyan)) 70%, transparent);
+    color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 70%, transparent);
 }
 
 /* Label/value readouts on the meta line: "PLAN 3/7", "AGENTS 2". */
@@ -465,7 +485,7 @@
 
 @media (forced-colors: active) {
   .nav-thread::before,
-  .nav-pane-map > span,
+  .nav-pane-cuts > span,
   .nav-plan-trace {
     forced-color-adjust: none;
   }
@@ -482,16 +502,19 @@
     border: 2px solid Highlight;
   }
 
-  .nav-pane-map {
+  .nav-pane-cuts > span {
+    background-color: transparent;
+    border: 1px solid GrayText;
+  }
+
+  .nav-pane-cuts > span[data-lit] {
+    background-color: CanvasText;
     border-color: CanvasText;
   }
 
-  .nav-pane-map > span {
-    background-color: Canvas;
-  }
-
-  .nav-pane-map > span[data-lit] {
+  .nav-thread[data-selected] .nav-pane-cuts > span[data-lit] {
     background-color: Highlight;
+    border-color: Highlight;
   }
 
   .nav-plan-trace {

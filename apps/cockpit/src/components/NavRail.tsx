@@ -799,8 +799,8 @@ function AgentCountChip({ count, tone }: { readonly count: number; readonly tone
   );
 }
 
-/** Mini map of the split: one cell per pane, the thread's own cell lit, slot number beside it. */
-function PaneLocator({ slot, count }: { readonly slot: number; readonly count: number }) {
+/** Slot chip and 1-3 slanted cuts matching the open pane; keeps unopened rows aligned. */
+function PaneLocator({ slot }: { readonly slot: number }) {
   const t = useT("navigation");
   if (slot === 0) {
     return <span aria-hidden="true" data-pane-locator-spacer="" className="nav-pane-locator" />;
@@ -808,16 +808,17 @@ function PaneLocator({ slot, count }: { readonly slot: number; readonly count: n
   return (
     <span
       data-open-pane={slot}
+      data-pane-number={slot}
       title={t("Open in pane {slot}", { slot })}
       className="nav-pane-locator"
     >
-      <span aria-hidden="true" className="nav-pane-map">
-        {Array.from({ length: count }, (_, index) => (
-          <span key={index} data-lit={index + 1 === slot ? "true" : undefined} />
-        ))}
-      </span>
       <span className="nav-pane-slot">
         <span className="sr-only">{t("Pane")} </span>0{slot}
+      </span>
+      <span aria-hidden="true" data-pane-cuts={slot} className="nav-pane-cuts">
+        {[1, 2, 3].map((cut) => (
+          <span key={cut} data-lit={cut <= slot ? "true" : undefined} />
+        ))}
       </span>
     </span>
   );
@@ -980,7 +981,7 @@ const ThreadCard = memo(function ThreadCard({
     <>
       <div className="flex h-5 items-center gap-1.5">
         <ProjectFavicon project={project} title={project?.title ?? t("Scratch")} size="xs" />
-        {paneCount > 0 ? <PaneLocator slot={paneNumber} count={paneCount} /> : null}
+        {paneCount > 0 ? <PaneLocator slot={paneNumber} /> : null}
         {hideProjectLabel ? null : (
           <span data-thread-project="true" className="nav-thread-project min-w-0 flex-1 truncate">
             {project?.title ?? t("No project")}
@@ -1131,6 +1132,7 @@ const ThreadCard = memo(function ThreadCard({
     <div
       data-thread-card={thread.id}
       data-nav-pane={paneNumber || undefined}
+      data-pane-number={paneNumber || undefined}
       data-thread-dragging={isDragging ? "true" : undefined}
       data-thread-drop-indicator={dropIndicator ?? undefined}
       data-selected={isSelected ? "true" : undefined}

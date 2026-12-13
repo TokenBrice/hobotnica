@@ -4,6 +4,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../i18n/index.ts";
+import { useCockpitStore } from "../state/cockpitStore.ts";
 import { ModelPickerPopover } from "./ModelPickerPopover.tsx";
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
@@ -263,5 +264,110 @@ describe("ModelPickerPopover", () => {
       instanceId: "deepseek",
       model: "deepseek-v4-pro",
     });
+  });
+
+  it("never mislabels a standalone picker even when multi-pane threads are active, and shows slot cuts when pane-scoped", () => {
+    const provider: WireProviderStatus = {
+      instanceId: "claudeAgent",
+      driver: "claudeAgent",
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-13T12:00:00.000Z",
+      models: [
+        { slug: "claude-opus-4-6", name: "Claude Opus 4.6", isCustom: false, capabilities: null },
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+    useCockpitStore.setState({
+      activeThreadId: "thread-2",
+      workspace: {
+        order: ["thread-1", "thread-2", "thread-3"],
+        recent: ["thread-2", "thread-1", "thread-3"],
+        count: 3,
+        focus: false,
+        replacement: null,
+      },
+    });
+
+    // Standalone picker has no destination header and no pane number.
+    act(() => {
+      root.render(
+        <ModelPickerPopover
+          providers={[provider]}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          interactionMode="default"
+          align="left"
+          placement="top"
+          onSelectModel={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    const standalone = container.querySelector<HTMLElement>("[data-model-picker-popover]")!;
+    expect(standalone.dataset.paneNumber).toBeUndefined();
+    expect(standalone.querySelector("[data-model-picker-destination]")).toBeNull();
+
+    // Pane-scoped picker inherits data-pane-number, 1-3 strong cuts, and verbatim destination.
+    for (const slot of [1, 2, 3] as const) {
+      act(() => {
+        root.render(
+          <ModelPickerPopover
+            providers={[provider]}
+            modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+            interactionMode="default"
+            align="left"
+            placement="top"
+            destination={{
+              slot,
+              project: `Project-${slot}`,
+              title: "Release check",
+              branch: `fix/pane-${slot}`,
+            }}
+            onSelectModel={vi.fn()}
+            onClose={vi.fn()}
+          />,
+        );
+      });
+      const panel = container.querySelector<HTMLElement>("[data-model-picker-popover]")!;
+      expect(panel.dataset.paneNumber).toBe(String(slot));
+      const dest = panel.querySelector<HTMLElement>("[data-model-picker-destination]")!;
+      expect(dest.textContent).toContain(`0${slot}`);
+      expect(dest.textContent).toContain(`Project-${slot}`);
+      expect(dest.textContent).toContain("Release check");
+      expect(dest.textContent).toContain(`fix/pane-${slot}`);
+      expect(
+        Array.from(dest.querySelectorAll<HTMLElement>("[data-pane-cuts] > span"), (cut) =>
+          cut.hasAttribute("data-lit"),
+        ),
+      ).toEqual([1 <= slot, 2 <= slot, 3 <= slot]);
+    }
+
+    // Single-chat destination shows project/title/branch without a split slot number or cuts.
+    act(() => {
+      root.render(
+        <ModelPickerPopover
+          providers={[provider]}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          interactionMode="default"
+          align="left"
+          placement="top"
+          destination={{ project: "SoloRepo", title: "Audit", branch: "main" }}
+          onSelectModel={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    const soloPanel = container.querySelector<HTMLElement>("[data-model-picker-popover]")!;
+    expect(soloPanel.dataset.paneNumber).toBeUndefined();
+    const soloDest = soloPanel.querySelector<HTMLElement>("[data-model-picker-destination]")!;
+    expect(soloDest.querySelector("[data-pane-cuts]")).toBeNull();
+    expect(soloDest.textContent).toContain("SoloRepo");
+    expect(soloDest.textContent).toContain("Audit");
+    expect(soloDest.textContent).toContain("main");
   });
 });

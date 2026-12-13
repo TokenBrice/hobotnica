@@ -13,6 +13,7 @@ import { BoardFeedbackRoutingContext } from "../state/boardFeedbackRouting.ts";
 import { hasPendingOperatorActions } from "../state/threadSync.ts";
 import { hasPausedDelegatedTask } from "../state/fleetReducer.ts";
 import { indexChildNeedsYouCounts } from "../state/shellReducer.ts";
+import { PaneDestinationContext, type PaneDestination } from "./ModelPicker.tsx";
 import { StreamColumn, type StreamColumnProps } from "./StreamColumn.tsx";
 
 interface ChatPaneProps extends Omit<StreamColumnProps, "hasNeedsYou" | "composer"> {
@@ -35,7 +36,9 @@ export function ChatPane({
   const order = useCockpitStore((state) => state.workspace.order);
   const shell = useCockpitStore((state) => state.shell);
   const slot = order.indexOf(activeThreadId) + 1;
-  const split = order.length > 1 && !quiet;
+  const hasSplitSlots = order.length > 1;
+  const split = hasSplitSlots && !quiet;
+  const paneSlotNumber = hasSplitSlots && slot >= 1 && slot <= 3 ? (slot as 1 | 2 | 3) : undefined;
   const quoteTargets = useMemo(
     () =>
       order.flatMap((id, index) => {
@@ -157,6 +160,21 @@ export function ChatPane({
   }, [activeThreadId, dispatchCommand]);
 
   const closePane = useCockpitStore((state) => state.closePane);
+  const projectTitle = thread ? (shell.projectsById[thread.projectId]?.title ?? t("Scratch")) : "";
+  const threadTitle = thread ? thread.title || t("Untitled") : "";
+  const threadBranch = thread?.branch ?? null;
+  const paneDestination = useMemo<PaneDestination | null>(
+    () =>
+      thread
+        ? {
+            slot: paneSlotNumber,
+            project: projectTitle,
+            title: threadTitle,
+            branch: threadBranch,
+          }
+        : null,
+    [paneSlotNumber, projectTitle, thread, threadBranch, threadTitle],
+  );
   if (!thread || unavailable || thread.deletedAt !== null)
     return (
       <div className="m-auto space-y-3 p-4" role="status">
@@ -183,45 +201,68 @@ export function ChatPane({
         ) : null}
       </div>
     );
+  const recipient =
+    split || (quiet && paneSlotNumber !== undefined)
+      ? threadBranch
+        ? t("To 0{slot} / {project} / {title} · {branch}", {
+            slot,
+            project: projectTitle,
+            title: threadTitle,
+            branch: threadBranch,
+          })
+        : t("To 0{slot} / {project} / {title}", {
+            slot,
+            project: projectTitle,
+            title: threadTitle,
+          })
+      : quiet
+        ? threadBranch
+          ? t("To {project} / {title} · {branch}", {
+              project: projectTitle,
+              title: threadTitle,
+              branch: threadBranch,
+            })
+          : t("To {project} / {title}", {
+              project: projectTitle,
+              title: threadTitle,
+            })
+        : undefined;
   return (
     <BoardFeedbackRoutingContext.Provider value={boardRouting}>
-      <StreamColumn
-        {...props}
-        header={{
-          ...props.header,
-          paneSlot: split ? slot : undefined,
-          paneWorking: activeRunId !== null,
-          paneAttention: hasNeedsYou,
-        }}
-        quoteTargets={quoteTargets}
-        threadId={activeThreadId}
-        showSynapticPlanStrip={true}
-        hasNeedsYou={hasNeedsYou}
-        composer={{
-          recipient: split
-            ? t("To 0{slot} / {project} / {title}", {
-                slot,
-                project: shell.projectsById[thread.projectId]?.title ?? t("Scratch"),
-                title: thread.title || t("Untitled"),
-              })
-            : undefined,
-          providers,
-          modelSelection: thread.modelSelection,
-          interactionMode: thread.interactionMode,
-          runtimeMode: thread.runtimeMode,
-          cwd,
-          hasActiveRun: activeRunId !== null,
-          textareaRef: active ? activeRef : localRef,
-          modelPickerOpenNonce: active ? modelPickerOpenNonce : 0,
-          onChangeModelSelection: handleModelSelectionChange,
-          onChangeInteractionMode: handleInteractionModeChange,
-          onChangeRuntimeMode: handleRuntimeModeChange,
-          onSubmitMessage: handleActiveThreadSubmit,
-          onStopActiveRun: handleStopActiveRun,
-          onForkThread: handleForkThread,
-          onSettleThread: handleSettleThread,
-        }}
-      />
+      <PaneDestinationContext.Provider value={paneDestination}>
+        <StreamColumn
+          {...props}
+          header={{
+            ...props.header,
+            paneSlot: split ? slot : undefined,
+            focusPaneSlot: quiet ? paneSlotNumber : undefined,
+            paneWorking: activeRunId !== null,
+            paneAttention: hasNeedsYou,
+          }}
+          quoteTargets={quoteTargets}
+          threadId={activeThreadId}
+          showSynapticPlanStrip={true}
+          hasNeedsYou={hasNeedsYou}
+          composer={{
+            recipient,
+            providers,
+            modelSelection: thread.modelSelection,
+            interactionMode: thread.interactionMode,
+            runtimeMode: thread.runtimeMode,
+            cwd,
+            hasActiveRun: activeRunId !== null,
+            textareaRef: active ? activeRef : localRef,
+            modelPickerOpenNonce: active ? modelPickerOpenNonce : 0,
+            onChangeModelSelection: handleModelSelectionChange,
+            onChangeInteractionMode: handleInteractionModeChange,
+            onChangeRuntimeMode: handleRuntimeModeChange,
+            onSubmitMessage: handleActiveThreadSubmit,
+            onStopActiveRun: handleStopActiveRun,
+            onForkThread: handleForkThread,
+            onSettleThread: handleSettleThread,
+          }}
+        />
+      </PaneDestinationContext.Provider>
     </BoardFeedbackRoutingContext.Provider>
   );
 }

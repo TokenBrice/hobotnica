@@ -4,7 +4,16 @@ import type {
   WireProviderStatus,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { ChevronDown } from "lucide-react";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { useLanguage, useT } from "../i18n/index.ts";
 import { getAvailableModelsForProvider } from "../state/cockpitHelpers.ts";
@@ -37,6 +46,17 @@ const LazyModelPickerPopover = retryableLazy(() =>
   loadModelPickerPopover().then((mod) => ({ default: mod.ModelPickerPopover })),
 );
 
+export interface PaneDestination {
+  /** 1-3 when the conversation occupies a numbered split pane; omitted for a single chat. */
+  readonly slot?: 1 | 2 | 3 | undefined;
+  readonly project: string;
+  readonly title: string;
+  readonly branch?: string | null | undefined;
+}
+
+/** Explicit pane destination provided by ChatPane; stays null for standalone pickers. */
+export const PaneDestinationContext = createContext<PaneDestination | null>(null);
+
 export interface ModelPickerProps {
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly modelSelection: WireModelSelection | null;
@@ -45,6 +65,7 @@ export interface ModelPickerProps {
   readonly align?: "left" | "right" | undefined;
   readonly placement?: "top" | "bottom" | undefined;
   readonly openTriggerNonce?: number | undefined;
+  readonly destination?: PaneDestination | undefined;
   readonly ultrathinkEnabled?: boolean | undefined;
   readonly onToggleUltrathink?: (() => void) | undefined;
   readonly onChangeModelSelection?: ((next: WireModelSelection) => void) | undefined;
@@ -60,6 +81,7 @@ export function ModelPicker({
   align = "left",
   placement = "bottom",
   openTriggerNonce,
+  destination,
   ultrathinkEnabled,
   onToggleUltrathink,
   onChangeModelSelection,
@@ -68,6 +90,8 @@ export function ModelPicker({
 }: ModelPickerProps) {
   const t = useT("composer");
   const language = useLanguage();
+  const contextDestination = useContext(PaneDestinationContext);
+  const resolvedDestination = destination ?? contextDestination ?? undefined;
   const hasOverlayOpen = useCockpitStore(
     (state) => state.settingsModalOpen || state.addProjectModalOpen || state.commandPaletteOpen,
   );
@@ -254,6 +278,7 @@ export function ModelPicker({
               cwd={cwd}
               align={align}
               placement={placement}
+              destination={resolvedDestination}
               ultrathinkEnabled={ultrathinkEnabled}
               onToggleUltrathink={onToggleUltrathink}
               onSelectModel={handleSelectModel}
