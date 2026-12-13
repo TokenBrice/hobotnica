@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -64,23 +65,36 @@ interface ElementSize {
 
 const ZERO_SIZE: ElementSize = { width: 0, height: 0 };
 
-/** Content-box size from a ResizeObserver; zero until measured or where observers are missing. */
-function useElementSize(ref: RefObject<HTMLElement | null>): ElementSize {
+/**
+ * Content-box size, read in the mount or Activity reveal commit and then from a ResizeObserver.
+ * A 0x0 read is `display: none` (a hidden lens), so the last real size is kept for the reveal.
+ * The ref holds the latest read; while it differs from the state, a re-render is queued.
+ */
+function useElementSize(
+  ref: RefObject<HTMLElement | null>,
+): readonly [ElementSize, RefObject<ElementSize>] {
   const [size, setSize] = useState<ElementSize>(ZERO_SIZE);
-  useEffect(() => {
+  const latest = useRef<ElementSize>(ZERO_SIZE);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mirrors the stage box from layout and its ResizeObserver
+  useLayoutEffect(() => {
     const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() =>
-      setSize((current) => {
-        const width = Math.round(el.clientWidth);
-        const height = Math.round(el.clientHeight);
-        return current.width === width && current.height === height ? current : { width, height };
-      }),
-    );
+    if (!el) return;
+    const measure = () => {
+      const width = Math.round(el.clientWidth);
+      const height = Math.round(el.clientHeight);
+      if (width === 0 || height === 0) return;
+      latest.current = { width, height };
+      setSize((current) =>
+        current.width === width && current.height === height ? current : { width, height },
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
   }, [ref]);
-  return size;
+  return [size, latest];
 }
 
 function subscribeMedia(query: string) {
@@ -447,7 +461,7 @@ export function OrbitalInstrument({
   const paintCacheRef = useRef<OrbitPaintCache | null>(null);
   const paintRequestRef = useRef<OrbitPaintRequest | null>(null);
   const frameRef = useRef<number | null>(null);
-  const stage = useElementSize(stageRef);
+  const [stage, measuredStageRef] = useElementSize(stageRef);
   const intensity = useCockpitStore((state) => state.hudIntensity);
   const forcedColors = useMediaQuery("(forced-colors: active)");
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
@@ -500,15 +514,28 @@ export function OrbitalInstrument({
     order[0]?.id ??
     null;
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- queues the canvas paint; newer inputs join the one pending frame, so bursts never starve it
-  useEffect(() => {
+  // Runs on mount and on every Activity reveal. While hidden, WebKitGTK may purge the canvas
+  // backing stores without a context event, so hiding forgets what the surfaces showed.
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- releases the pending canvas frame and paint cache on hide and unmount
+  useLayoutEffect(
+    () => () => {
+      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+      paintRequestRef.current = null;
+      paintCacheRef.current = null;
+    },
+    [],
+  );
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- paints canvases nothing has drawn yet in this commit, then folds later inputs into one pending frame
+  useLayoutEffect(() => {
     const shell = shellRef.current;
     const live = liveRef.current;
     const plot = plotRef.current;
     if (!material || !measured || !visible || shell === null || live === null || plot === null) {
       paintRequestRef.current = null;
-      // The SVG tier unmounts the canvases; drop their backing stores and crest layers with them.
-      if (!material) paintCacheRef.current = null;
+      // The SVG tier unmounts the canvases, and a hidden document may lose their backing stores.
+      if (!material || !visible) paintCacheRef.current = null;
       return;
     }
     paintRequestRef.current = {
@@ -521,24 +548,37 @@ export function OrbitalInstrument({
       themeKey,
       painted,
     };
-    if (frameRef.current !== null) return;
-    frameRef.current = requestAnimationFrame(() => {
+    const flush = () => {
       frameRef.current = null;
       const request = paintRequestRef.current;
       if (request === null) return;
       paintCacheRef.current ??= createPaintCache();
       if (!paintOrbitFrame(paintCacheRef.current, request)) setContextLost(true);
-    });
-  }, [material, measured, visible, plotWidth, plotHeight, rich, painted, themeKey]);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- releases the pending canvas frame on unmount
-  useEffect(
-    () => () => {
+    };
+    const cache = paintCacheRef.current;
+    if (cache === null || cache.shell?.canvas !== shell || cache.live?.canvas !== live) {
+      // Blank surfaces never reach the screen: mount, reveal and remount paint before this commit
+      // shows. A size read in this commit re-renders synchronously, so that pass paints instead.
+      const next = measuredStageRef.current;
+      if (next.width !== stage.width || next.height !== stage.height) return;
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    },
-    [],
-  );
+      flush();
+      return;
+    }
+    if (frameRef.current !== null) return;
+    frameRef.current = requestAnimationFrame(flush);
+  }, [
+    material,
+    measured,
+    visible,
+    plotWidth,
+    plotHeight,
+    rich,
+    painted,
+    themeKey,
+    stage,
+    measuredStageRef,
+  ]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- drops to the SVG tier when WebKit discards the canvas context
   useEffect(() => {

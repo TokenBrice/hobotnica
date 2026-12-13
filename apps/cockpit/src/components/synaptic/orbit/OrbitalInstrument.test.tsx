@@ -2,7 +2,7 @@ import type {
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { act } from "react";
+import { Activity, act } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -114,6 +114,22 @@ const frames = new Map<number, FrameRequestCallback>();
 let nextFrame = 1;
 const tokens = new Map<string, string>();
 const contexts = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+const observers = new Set<{ readonly callback: ResizeObserverCallback }>();
+
+function resizeTo(width: number, height: number) {
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(width);
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(height);
+  act(() => {
+    for (const observer of observers) observer.callback([], observer as unknown as ResizeObserver);
+  });
+}
+
+function setDocumentVisibility(state: DocumentVisibilityState) {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+}
 
 function fakeContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
   const existing = contexts.get(canvas);
@@ -181,6 +197,7 @@ describe("OrbitalInstrument", () => {
       return id;
     });
     vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    observers.clear();
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -189,9 +206,12 @@ describe("OrbitalInstrument", () => {
           this.callback = callback;
         }
         observe() {
+          observers.add(this);
           this.callback([], this as unknown as ResizeObserver);
         }
-        disconnect() {}
+        disconnect() {
+          observers.delete(this);
+        }
       },
     );
     vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1000);
@@ -265,6 +285,142 @@ describe("OrbitalInstrument", () => {
     expect(shellCanvasOf(vi.mocked(paintOrbitLive).mock.calls.at(-1)!)).toBe(live);
     // The crest arrives as cached layers, never redrawn inline on the live surface.
     expect(vi.mocked(paintOrbitLive).mock.calls.at(-1)![2].crest?.layers).toHaveLength(3);
+  });
+
+  function renderInLens(
+    mode: "visible" | "hidden",
+    overrides: Partial<OrbitalInstrumentProps> = {},
+  ) {
+    const props: OrbitalInstrumentProps = {
+      clusters: fleet(),
+      selection: null,
+      onSelect: () => {},
+      heading: "All projects / Live",
+      title: "Fleet",
+      ...overrides,
+    };
+    act(() =>
+      root.render(
+        <Activity mode={mode}>
+          <OrbitalInstrument {...props} />
+        </Activity>,
+      ),
+    );
+  }
+
+  const plot = () => container.querySelector<HTMLElement>(".syn-orbit-plot")!;
+
+  it("paints the first material before any frame, never leaving a blank plot", () => {
+    render();
+    expect(frames.size).toBe(0);
+    expect(plot().style.width).toBe("1000px");
+    expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(paintOrbitLive)).toHaveBeenCalledTimes(1);
+    expect(shellCanvasOf(vi.mocked(paintOrbitShell).mock.calls[0]!)).toBe(surfaces(container)[0]);
+  });
+
+  it("repaints both canvases the moment a hidden Activity is revealed", () => {
+    renderInLens("visible");
+    flushFrames();
+    const [shell, live] = surfaces(container);
+    expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(1);
+
+    renderInLens("hidden");
+    renderInLens("visible");
+    // WebKitGTK can purge the backing store of a canvas under display: none, so the
+    // same elements must be redrawn in the reveal commit, not on a later frame.
+    expect(surfaces(container)).toEqual([shell, live]);
+    expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(2);
+    expect(shellCanvasOf(vi.mocked(paintOrbitShell).mock.calls[1]!)).toBe(shell);
+    expect(vi.mocked(paintOrbitLive)).toHaveBeenCalledTimes(2);
+    expect(shellCanvasOf(vi.mocked(paintOrbitLive).mock.calls[1]!)).toBe(live);
+    expect(frames.size).toBe(0);
+    // Nothing keeps working once the reveal is drawn.
+    flushFrames();
+    expect(vi.mocked(paintOrbitLive)).toHaveBeenCalledTimes(2);
+    expect(frames.size).toBe(0);
+  });
+
+  it("drops a frame pending at hide and draws the latest marks on reveal", () => {
+    renderInLens("visible");
+    flushFrames();
+    renderInLens("visible", { selection: { kind: "project", projectId: "proj-b" } });
+    expect(frames.size).toBe(1);
+
+    renderInLens("hidden", { selection: { kind: "project", projectId: "proj-b" } });
+    expect(frames.size).toBe(0);
+    renderInLens("visible", { selection: { kind: "project", projectId: "proj-a" } });
+    expect(frames.size).toBe(0);
+    expect(vi.mocked(paintOrbitLive).mock.calls.at(-1)![2].selectedId).toBe("project:proj-a");
+    expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(2);
+  });
+
+  it("measures and repaints at the new size when the pane resized while hidden", () => {
+    renderInLens("visible");
+    flushFrames();
+    renderInLens("hidden");
+    // display: none reads as 0x0 before the observer disconnects; that is not a real size.
+    resizeTo(0, 0);
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(740);
+    renderInLens("visible");
+    const [shell, live] = surfaces(container);
+    expect(plot().style.width).toBe("800px");
+    expect(shell!.width).toBe(800);
+    expect(live!.width).toBe(800);
+    expect(shellCanvasOf(vi.mocked(paintOrbitShell).mock.calls.at(-1)!)).toBe(shell);
+    expect(frames.size).toBe(0);
+  });
+
+  it("keeps the measured plot when an observer reports a collapsed stage", () => {
+    render();
+    resizeTo(0, 0);
+    expect(plot().style.width).toBe("1000px");
+    expect(plot().dataset.material).toBe("canvas");
+    expect(surfaces(container)[0]!.width).toBe(1000);
+  });
+
+  it("redraws on return from a hidden document and does no work while hidden", () => {
+    render();
+    flushFrames();
+    setDocumentVisibility("hidden");
+    render({ selection: { kind: "project", projectId: "proj-a" } });
+    flushFrames();
+    expect(vi.mocked(paintOrbitLive)).toHaveBeenCalledTimes(1);
+
+    setDocumentVisibility("visible");
+    expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(paintOrbitLive)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(paintOrbitLive).mock.calls.at(-1)![2].selectedId).toBe("project:proj-a");
+    expect(frames.size).toBe(0);
+  });
+
+  it("falls back to the SVG map when the context is lost with a frame pending", () => {
+    const props = render();
+    flushFrames();
+    act(() =>
+      root.render(
+        <OrbitalInstrument {...props} selection={{ kind: "project", projectId: "proj-a" }} />,
+      ),
+    );
+    expect(frames.size).toBe(1);
+    const [shell] = surfaces(container);
+    act(() => {
+      shell!.dispatchEvent(new Event("contextlost"));
+    });
+    expect(plot().dataset.material).toBe("svg");
+    expect(surfaces(container)).toEqual([]);
+    expect(container.querySelectorAll(".syn-orbit-fallback .syn-orbit-ring")).toHaveLength(3);
+    flushFrames();
+    expect(vi.mocked(paintOrbitLive)).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the SVG map in the first commit when no 2D context is available", () => {
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(null);
+    render();
+    expect(plot().dataset.material).toBe("svg");
+    expect(container.querySelectorAll(".syn-orbit-fallback .syn-orbit-ring")).toHaveLength(3);
+    expect(vi.mocked(paintOrbitShell)).not.toHaveBeenCalled();
   });
 
   it("leaves material, crest and tokens alone on a telemetry tick", () => {
