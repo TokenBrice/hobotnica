@@ -672,6 +672,70 @@ describe("NeuralGridView", () => {
     expect(scope()).toBe("");
   });
 
+  it("shows Caelestia on Grok and GLM and retires each window even without a socket update", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS);
+    try {
+      seedStore(makeSettings());
+      const weekly = {
+        id: "weekly",
+        label: "Weekly",
+        kind: "weekly" as const,
+        usedPercent: 0,
+        resetsAt: new Date(T0_MS + 120_000).toISOString(),
+      };
+      useCockpitStore.setState({
+        connectionState: "connected",
+        providers: [
+          makeProvider({
+            instanceId: "grok",
+            driver: "grok",
+            displayName: "Grok",
+            dashboardUsageLimits: { checkedAt: T0, windows: [weekly] },
+          }),
+          makeProvider({
+            instanceId: "glm-acp",
+            driver: "acpRegistry",
+            displayName: "GLM",
+            dashboardUsageLimits: {
+              checkedAt: T0,
+              lastProbeFailed: true,
+              windows: [
+                {
+                  id: "five-hour",
+                  label: "5h",
+                  kind: "session",
+                  usedPercent: 12,
+                  resetsAt: new Date(T0_MS + 60_000).toISOString(),
+                },
+                { ...weekly, usedPercent: 66 },
+              ],
+            },
+          }),
+        ],
+      });
+      render();
+      expect(port("grok").textContent).toContain("100% left · 7d");
+      expect(port("glm-acp").textContent).toContain("34% left · 7d");
+      click(port("glm-acp"));
+      expect(inspector().textContent).toContain("88% left");
+      expect(inspector().textContent).toContain("Caelestia · latest refresh failed");
+      act(() => useCockpitStore.setState({ connectionState: "reconnecting" }));
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(inspector().textContent).not.toContain("88% left");
+      expect(inspector().textContent).toContain("34% left");
+      expect(inspector().textContent).toContain("reconnecting · Caelestia");
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(inspector().querySelector("[data-quota-window]")).toBeNull();
+      expect(port("grok").textContent).toContain("Quota unknown");
+      expect(useCockpitStore.getState().providers[1]?.dashboardUsageLimits?.windows).toHaveLength(
+        2,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the quota check age current with one timer and none while Grid is hidden", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(Date.parse(T0) + 3 * 60_000 + 30_000));

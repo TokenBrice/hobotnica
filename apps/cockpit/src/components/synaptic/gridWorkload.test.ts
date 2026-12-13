@@ -5,6 +5,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
+import { dashboardSnapshot } from "./gridDashboard.ts";
 import { selectFleetIndex, selectFleetScope } from "../../state/fleetIndex.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../../state/threadSync.ts";
@@ -359,6 +360,100 @@ describe("planRoster", () => {
 });
 
 describe("readQuota", () => {
+  const antigravity = makeProvider({
+    instanceId: "antigravity",
+    driver: "antigravity",
+    dashboardUsageLimits: {
+      checkedAt: T0,
+      windows: [
+        {
+          id: "gemini-5h",
+          label: "Gemini 5h",
+          kind: "session",
+          usedPercent: 3,
+          windowDurationMins: 300,
+        },
+        {
+          id: "gemini-weekly",
+          label: "Gemini weekly",
+          kind: "weekly",
+          usedPercent: 10,
+          windowDurationMins: 10080,
+        },
+        {
+          id: "third-party-5h",
+          label: "Claude/GPT 5h",
+          kind: "session",
+          usedPercent: 0,
+          windowDurationMins: 300,
+        },
+        {
+          id: "third-party-weekly",
+          label: "Claude/GPT weekly",
+          kind: "weekly",
+          usedPercent: 96,
+          windowDurationMins: 10080,
+        },
+      ],
+    },
+  });
+
+  it("shows both Antigravity families separately and advises the requested model only", () => {
+    expect(readQuota(antigravity).windows).toHaveLength(4);
+    expect(readQuota(antigravity).tightest?.remainingPercent).toBe(90);
+    expect(
+      readQuota(antigravity, "gemini-4-neon").dialWindows.map((w) => w.remainingPercent),
+    ).toEqual([97, 90]);
+    expect(
+      readQuota(antigravity, "claude-opus").dialWindows.map((w) => w.remainingPercent),
+    ).toEqual([100, 4]);
+    expect(readQuota(antigravity, "unknown").tightest).toBeNull();
+    const plan = planRoster(
+      {
+        id: "test",
+        name: "Test",
+        keywords: ["test"],
+        seats: ["gpt-5", "gemini-4-neon"].map((model) => ({
+          id: model,
+          target: { providerInstanceId: "antigravity", model },
+        })),
+      },
+      [antigravity],
+    );
+    expect(plan.warnings.filter((w) => w.kind === "low-quota").map((w) => w.slotId)).toEqual([
+      "gpt-5",
+    ]);
+  });
+
+  it("uses an available provider report first without editing provider data", () => {
+    const provider = {
+      ...antigravity,
+      usageLimits: {
+        checkedAt: T0,
+        windows: [{ id: "weekly", kind: "weekly" as const, label: "Weekly", usedPercent: 85 }],
+      },
+    };
+    const quota = readQuota(provider);
+    expect(quota.source).toBe("provider");
+    expect(quota.tightest?.remainingPercent).toBe(15);
+    expect(quota.windows).toHaveLength(1);
+    expect(antigravity.dashboardUsageLimits?.windows).toHaveLength(4);
+    expect(antigravity.usageLimits).toBeUndefined();
+  });
+
+  it("expires readings without a reset after one window and discards out-of-range timestamps", () => {
+    const at = (ms: number) => dashboardSnapshot([antigravity], T0_MS + ms);
+    const hour = 60 * 60_000;
+    expect(at(0).deadline).toBe(T0_MS + 5 * hour);
+    expect(at(5 * hour).providers[0]?.dashboardUsageLimits?.windows.map((w) => w.kind)).toEqual([
+      "weekly",
+      "weekly",
+    ]);
+    expect(at(168 * hour).providers[0]?.dashboardUsageLimits).toBeUndefined();
+    expect(at(-hour).providers[0]?.dashboardUsageLimits).toBeUndefined();
+    expect(at(-hour).deadline).toBe(Infinity);
+  });
+
   it("keeps unknown, unauthenticated, refresh failure and exhaustion distinct", () => {
     expect(readQuota(makeProvider()).state).toBe("unknown");
     expect(readQuota(makeProvider({ auth: { status: "unauthenticated" } })).state).toBe(

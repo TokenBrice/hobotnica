@@ -43,6 +43,7 @@ import {
   type StartDraft,
   useRosterWorkbench,
 } from "./NeuralGridRoster.tsx";
+import { useGridProviders } from "./gridDashboard.ts";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 import {
   buildDestRows,
@@ -214,7 +215,11 @@ function quotaCaption(provider: WireProviderStatus | null): string {
   const quota = readQuota(provider);
   if (quota.state === "reported" || quota.state === "limited") {
     const tightest = quota.tightest!;
-    return `${Math.round(tightest.remainingPercent)}% left · ${tightest.shortLabel}`;
+    const label =
+      quota.source === "dashboard" && provider?.driver === "antigravity"
+        ? tightest.label
+        : tightest.shortLabel;
+    return `${Math.round(tightest.remainingPercent)}% left · ${label}`;
   }
   return quota.word;
 }
@@ -478,7 +483,7 @@ function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
   const age = formatAge(quota.checkedAt, now);
   const stale = connectionState !== "connected";
   return (
-    <div className="syn-grid-quota" data-quota-state={quota.state}>
+    <div className="syn-grid-quota" data-quota-state={quota.state} data-quota-source={quota.source}>
       {quota.windows.length === 0 ? (
         <p className="text-xs text-[var(--ink-secondary)]">
           {quota.state === "unauthenticated"
@@ -490,13 +495,20 @@ function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
                 : "Quota unreported. Check the provider before adding seats."}
         </p>
       ) : (
-        quota.windows.map((window) => <QuotaScale key={window.id} window={window} />)
+        quota.windows.map((window) => (
+          <QuotaScale
+            key={window.id}
+            window={window}
+            now={quota.source === "dashboard" ? now : undefined}
+          />
+        ))
       )}
       {quota.checkedAt !== null ? (
         <span className="syn-grid-fine" data-quota-freshness={stale ? "stale" : "live"}>
           {stale
             ? `Last known value · connection ${CONNECTION_META[connectionState].label.toLowerCase()}`
-            : `Checked ${age ?? "at an unknown time"} · provider report`}
+            : `Checked ${age ?? "at an unknown time"} · ${quota.source === "dashboard" ? "Caelestia" : "provider report"}`}
+          {stale && quota.source === "dashboard" ? " · Caelestia" : ""}
           {quota.lastProbeFailed ? " · latest refresh failed" : ""}
         </span>
       ) : null}
@@ -917,7 +929,7 @@ export function NeuralGridView({
   onStartDraft,
 }: NeuralGridViewProps) {
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
-  const providers = useCockpitStore((state) => state.providers);
+  const providers = useGridProviders(useCockpitStore((state) => state.providers));
   const settings = useCockpitStore((state) => state.settings);
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
   const connectionState = useCockpitStore((state) => state.connectionState);

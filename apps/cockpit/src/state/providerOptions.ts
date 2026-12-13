@@ -590,7 +590,7 @@ export interface QuotaMicroBarWindow extends QuotaWindowEvaluation {
   readonly shortLabel: string;
 }
 
-function resolveQuotaShortLabel(win: QuotaWindowEvaluation): string {
+export function resolveQuotaShortLabel(win: QuotaWindowEvaluation): string {
   if (win.kind === "session") return "5h";
   if (win.kind === "weekly") return "7d";
   if (win.kind === "monthly") return "30d";

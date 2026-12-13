@@ -10,14 +10,14 @@ import {
 
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import type { QuotaMicroBarWindow } from "../../state/providerOptions.ts";
-import { selectProviderQuotaWindows } from "../../state/providerOptions.ts";
+import { formatResetCountdown } from "../../state/providerOptions.ts";
 import { DualTrackQuotaDial, type HudMeterTone } from "./SynapticMeters.tsx";
 import {
   placeRoutes,
   ROUTE_ROW_UNITS,
   ROUTE_VIEW_WIDTH,
   settingsFailoverRank,
-  tightestQuotaWindow,
+  readQuota,
 } from "./gridWorkload.ts";
 
 export type Tone = "ok" | "warn" | "fail" | "cyan" | "brand" | "neutral";
@@ -106,13 +106,13 @@ export function buildMeshEntries(
   const healthOrder: Readonly<Record<MeshHealth, number>> = { ok: 0, auth: 1, unavailable: 2 };
   return providers
     .map((provider, index) => {
-      const windows = selectProviderQuotaWindows(provider);
+      const quota = readQuota(provider);
       return {
         provider,
         index,
         health: meshHealthOf(provider),
-        quota: tightestQuotaWindow(windows),
-        ...splitQuotaTracks(windows),
+        quota: quota.tightest,
+        ...splitQuotaTracks(quota.dialWindows),
         chainRank: chainRanks.get(provider.instanceId) ?? null,
         inFailoverChain: failoverChain.has(provider.instanceId),
         refreshError: modelRefreshErrors[provider.instanceId] ?? provider.modelRefreshError ?? null,
@@ -394,7 +394,17 @@ export function openThread(threadId: string) {
   useCockpitStore.getState().selectThread(threadId);
 }
 
-export function QuotaScale({ window }: { readonly window: QuotaMicroBarWindow }) {
+export function QuotaScale({
+  window,
+  now,
+}: {
+  readonly window: QuotaMicroBarWindow;
+  readonly now?: number | undefined;
+}) {
+  const reset =
+    now === undefined
+      ? window.resetCountdown
+      : formatResetCountdown(window.resetsAt ?? undefined, now);
   const remaining = Math.round(window.remainingPercent);
   const tone = window.remainingPercent < 10 ? "fail" : window.isWarning ? "warn" : "ok";
   return (
@@ -411,9 +421,7 @@ export function QuotaScale({ window }: { readonly window: QuotaMicroBarWindow })
       />
       <span className="tabular-nums">{remaining}% left</span>
       <span className="syn-grid-scale-reset">
-        {window.resetCountdown === null
-          ? "No reset reported"
-          : `${window.shortLabel} resets in ${window.resetCountdown}`}
+        {reset === null ? "No reset reported" : `${window.shortLabel} resets in ${reset}`}
       </span>
     </div>
   );

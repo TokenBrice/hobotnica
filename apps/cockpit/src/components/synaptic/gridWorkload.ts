@@ -16,6 +16,8 @@ import {
 } from "../../state/fleetIndex.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
 import {
+  evaluateQuotaWindow,
+  resolveQuotaShortLabel,
   resolveProviderIdentityMeta,
   selectProviderQuotaWindows,
   type QuotaMicroBarWindow,
@@ -417,6 +419,8 @@ export type QuotaReadoutState =
 export interface QuotaReadout {
   readonly state: QuotaReadoutState;
   readonly word: string;
+  readonly source: "provider" | "dashboard";
+  readonly dialWindows: ReadonlyArray<QuotaMicroBarWindow>;
   readonly windows: ReadonlyArray<QuotaMicroBarWindow>;
   readonly tightest: QuotaMicroBarWindow | null;
   readonly checkedAt: string | null;
@@ -433,7 +437,7 @@ const QUOTA_WORD: Readonly<Record<QuotaReadoutState, string>> = {
   unsupported: "Not reported by this CLI",
 };
 
-export function tightestQuotaWindow(
+function tightestQuotaWindow(
   windows: ReadonlyArray<QuotaMicroBarWindow>,
 ): QuotaMicroBarWindow | null {
   let tightest: QuotaMicroBarWindow | null = null;
@@ -443,10 +447,30 @@ export function tightestQuotaWindow(
   return tightest;
 }
 
-export function readQuota(provider: WireProviderStatus | null): QuotaReadout {
-  const windows = selectProviderQuotaWindows(provider);
-  const tightest = tightestQuotaWindow(windows);
-  const limits = provider?.usageLimits;
+// Gemini and Claude/GPT spend separate Antigravity allowances. A single dial must
+// never pair a 5h reading from one family with a weekly reading from the other.
+function familyWindows(windows: ReadonlyArray<QuotaMicroBarWindow>, model?: string) {
+  const gemini = windows.filter((window) => window.id.startsWith("gemini-"));
+  const thirdParty = windows.filter((window) => window.id.startsWith("third-party-"));
+  if (!model) return gemini.length > 0 ? gemini : thirdParty;
+  if (/gemini/i.test(model)) return gemini;
+  if (/claude|gpt/i.test(model)) return thirdParty;
+  return [];
+}
+
+export function readQuota(provider: WireProviderStatus | null, model?: string): QuotaReadout {
+  const native = selectProviderQuotaWindows(provider, model);
+  const dashboard = native.length === 0 ? provider?.dashboardUsageLimits : undefined;
+  const limits = dashboard ?? provider?.usageLimits;
+  const windows = dashboard
+    ? dashboard.windows.map((window) => {
+        const value = evaluateQuotaWindow(window, Date.parse(dashboard.checkedAt));
+        return { ...value, shortLabel: resolveQuotaShortLabel(value) };
+      })
+    : native;
+  const dialWindows =
+    dashboard && provider?.driver === "antigravity" ? familyWindows(windows, model) : windows;
+  const tightest = tightestQuotaWindow(dialWindows);
   const state: QuotaReadoutState =
     provider?.auth.status === "unauthenticated"
       ? "unauthenticated"
@@ -462,6 +486,8 @@ export function readQuota(provider: WireProviderStatus | null): QuotaReadout {
   return {
     state,
     word: QUOTA_WORD[state],
+    source: dashboard ? "dashboard" : "provider",
+    dialWindows,
     windows,
     tightest,
     checkedAt: limits?.checkedAt ?? null,
@@ -640,7 +666,7 @@ export function planRoster(
       } else if (provider.auth.status === "unauthenticated") {
         warn("unauthenticated", `${name} is not authenticated`);
       } else {
-        const quota = readQuota(provider);
+        const quota = readQuota(provider, model);
         if (quota.tightest !== null && quota.tightest.isWarning) {
           warn(
             "low-quota",
