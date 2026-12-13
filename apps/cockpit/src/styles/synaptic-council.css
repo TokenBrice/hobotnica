@@ -1,0 +1,779 @@
+/* Council Verdict Matrix (Synaptic Ghost 2.0 screen 3). Lazy: imported only by CouncilVerdictMatrix. */
+
+.syn-council {
+  --syn-sev-blocker: var(--status-failed);
+  --syn-sev-major: color-mix(in oklab, var(--status-failed) 42%, var(--status-needs-you));
+  --syn-sev-risk: var(--status-needs-you);
+  --syn-sev-minor: color-mix(in oklab, var(--status-needs-you) 45%, var(--ink-secondary));
+  --syn-sev-note: var(--syn-cyan);
+  --syn-sev-pass: var(--status-success);
+  --syn-sev-na: var(--ink-muted);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-primary);
+}
+
+.syn-council-mono {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.syn-council button {
+  font: inherit;
+}
+
+.syn-council button:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
+}
+
+.syn-council button:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+/* Consensus telemetry bar */
+
+.syn-council-telemetry {
+  display: flex;
+  flex-shrink: 0;
+  align-items: stretch;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--hairline-subtle);
+  background-color: color-mix(in oklab, var(--surface-panel) 84%, transparent);
+}
+
+.syn-council-seat-strip {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.syn-council-seat-card {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 5px;
+  width: 196px;
+  padding: 11px 10px 9px;
+  overflow: hidden;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-panel);
+  box-shadow: var(--edge-light);
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.syn-council-seat-card::before {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  content: "";
+  background-color: var(--syn-seat-color, var(--ink-secondary));
+  box-shadow: 0 0 12px
+    color-mix(in oklab, var(--syn-seat-color, var(--ink-secondary)) 60%, transparent);
+}
+
+.syn-council-seat-card:hover {
+  border-color: color-mix(in oklab, var(--syn-seat-color, var(--ink-secondary)) 45%, transparent);
+  background-color: var(--surface-popover);
+}
+
+.syn-council-seat-title {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-council-seat-meta {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-council-verdict {
+  --syn-tone: var(--ink-muted);
+  align-self: flex-start;
+  padding: 2px 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--syn-tone);
+  border: 1px solid color-mix(in oklab, var(--syn-tone) 36%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--syn-tone) 14%, transparent);
+}
+
+.syn-council-verdict[data-tone="approve"] {
+  --syn-tone: var(--status-success);
+}
+
+.syn-council-verdict[data-tone="block"] {
+  --syn-tone: var(--status-failed);
+}
+
+.syn-council-verdict[data-tone="changes"] {
+  --syn-tone: var(--status-needs-you);
+}
+
+.syn-council-verdict[data-tone="working"] {
+  --syn-tone: var(--status-working);
+}
+
+.syn-council-gauge {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 12px;
+  border-radius: var(--radius-card);
+}
+
+.syn-council-gauge svg {
+  width: 96px;
+  height: 58px;
+  overflow: visible;
+}
+
+.syn-council-gauge-track,
+.syn-council-gauge-value {
+  fill: none;
+  stroke-linecap: round;
+  stroke-width: 8;
+}
+
+.syn-council-gauge-track {
+  stroke: var(--hairline-strong);
+}
+
+.syn-council-gauge-value {
+  stroke: var(--syn-cyan);
+  filter: drop-shadow(0 0 5px color-mix(in oklab, var(--syn-cyan) 55%, transparent));
+}
+
+.syn-council-gauge[data-split="true"] .syn-council-gauge-value {
+  stroke: var(--status-needs-you);
+  filter: drop-shadow(0 0 5px color-mix(in oklab, var(--status-needs-you) 55%, transparent));
+}
+
+.syn-council-gauge-pct {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 600;
+  fill: var(--ink-primary);
+}
+
+.syn-council-gauge-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--ink-secondary);
+}
+
+.syn-council-split-badge {
+  align-self: flex-start;
+  padding: 2px 6px;
+  color: var(--status-needs-you);
+  border: 1px solid color-mix(in oklab, var(--status-needs-you) 40%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: var(--status-needs-you-surface);
+}
+
+.syn-council-ghost-btn {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  align-self: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-control);
+  background-color: transparent;
+}
+
+.syn-council-ghost-btn:hover {
+  color: var(--ink-primary);
+  border-color: var(--syn-cyan-border);
+  background-color: var(--surface-hover);
+}
+
+/* Body: matrix + drawer (65%) beside the synthesis buffer (35%) */
+
+.syn-council-body {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 65fr) minmax(280px, 35fr);
+  gap: 12px;
+  min-height: 0;
+  padding: 12px 16px 16px;
+}
+
+.syn-council-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.syn-council-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-shell);
+}
+
+.syn-council-panel-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 12px;
+  color: var(--ink-muted);
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.syn-council-matrix {
+  flex: 1 1 55%;
+  min-height: 150px;
+}
+
+.syn-council-matrix-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.syn-council-matrix-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.5fr) repeat(var(--syn-council-seats, 1), minmax(92px, 1fr));
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: max-content;
+  padding: 7px 12px;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  border-bottom: 1px solid var(--hairline-subtle);
+  background-color: transparent;
+}
+
+.syn-council-matrix-row:hover {
+  background-color: var(--surface-hover);
+}
+
+.syn-council-matrix-row[aria-pressed="true"] {
+  background-color: var(--syn-cyan-surface);
+  box-shadow:
+    inset 0 0 0 1px var(--syn-cyan-border),
+    inset 3px 0 0 var(--syn-cyan);
+}
+
+.syn-council-matrix-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  cursor: default;
+  color: var(--ink-muted);
+  background-color: var(--surface-popover);
+}
+
+.syn-council-matrix-head:hover {
+  background-color: var(--surface-popover);
+}
+
+.syn-council-head-seat {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.syn-council-head-seat span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-council-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background-color: var(--syn-seat-color, var(--ink-muted));
+  box-shadow: 0 0 6px color-mix(in oklab, var(--syn-seat-color, var(--ink-muted)) 60%, transparent);
+}
+
+.syn-council-topic {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.syn-council-topic span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-council-divergence {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background-color: var(--status-needs-you);
+  box-shadow: 0 0 6px color-mix(in oklab, var(--status-needs-you) 70%, transparent);
+}
+
+.syn-sev {
+  --syn-sev: var(--syn-sev-na);
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  padding: 2px 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  color: var(--syn-sev);
+  border: 1px solid color-mix(in oklab, var(--syn-sev) 34%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--syn-sev) 13%, transparent);
+}
+
+.syn-sev[data-sev="blocker"] {
+  --syn-sev: var(--syn-sev-blocker);
+}
+
+.syn-sev[data-sev="major"] {
+  --syn-sev: var(--syn-sev-major);
+}
+
+.syn-sev[data-sev="risk"] {
+  --syn-sev: var(--syn-sev-risk);
+}
+
+.syn-sev[data-sev="minor"] {
+  --syn-sev: var(--syn-sev-minor);
+}
+
+.syn-sev[data-sev="note"] {
+  --syn-sev: var(--syn-sev-note);
+}
+
+.syn-sev[data-sev="pass"] {
+  --syn-sev: var(--syn-sev-pass);
+}
+
+.syn-sev[data-sev="na"] {
+  border-style: dashed;
+  background-color: transparent;
+}
+
+/* Evidence & divergence drawer */
+
+.syn-council-drawer {
+  flex: 1 1 45%;
+  min-height: 190px;
+}
+
+.syn-council-drawer-title {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: normal;
+  text-overflow: ellipsis;
+  text-transform: none;
+  white-space: nowrap;
+  color: var(--ink-primary);
+}
+
+.syn-council-evidence-grid {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  align-content: start;
+  gap: 10px;
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+}
+
+.syn-council-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--hairline-subtle);
+  border-top: 2px solid var(--syn-seat-color, var(--ink-muted));
+  border-radius: var(--radius-card);
+  background-color: var(--surface-popover);
+}
+
+.syn-council-evidence-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.syn-council-evidence-head span:nth-child(2) {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-council-evidence-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  color: var(--ink-primary);
+}
+
+.syn-council-evidence-text {
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  color: var(--ink-secondary);
+}
+
+.syn-council-code {
+  max-height: 200px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre;
+  color: var(--ink-prose);
+  border: 1px solid var(--hairline-subtle);
+  border-left: 2px solid var(--syn-cyan-border);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-code);
+}
+
+.syn-tok-k {
+  color: color-mix(in oklab, var(--accent-brand) 70%, var(--ink-primary));
+}
+
+.syn-tok-s {
+  color: var(--status-success);
+}
+
+.syn-tok-n {
+  color: var(--status-needs-you);
+}
+
+.syn-tok-c {
+  font-style: italic;
+  color: var(--ink-muted);
+}
+
+.syn-tok-add {
+  color: var(--status-success);
+}
+
+.syn-tok-del {
+  color: var(--status-failed);
+}
+
+.syn-council-add {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  height: 26px;
+  margin-top: auto;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--syn-cyan);
+  cursor: pointer;
+  border: 1px solid var(--syn-cyan-border);
+  border-radius: var(--radius-control);
+  background-color: transparent;
+}
+
+.syn-council-add:hover {
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-council-add[aria-pressed="true"] {
+  color: var(--status-success);
+  border-color: color-mix(in oklab, var(--status-success) 42%, transparent);
+  background-color: var(--status-success-surface);
+}
+
+.syn-council-empty {
+  padding: 18px 12px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+/* Synthesis buffer */
+
+.syn-council-buffer-head {
+  position: relative;
+  padding-left: 44px;
+  color: var(--ink-secondary);
+}
+
+.syn-council-fiber {
+  position: absolute;
+  top: 50%;
+  left: 8px;
+  width: 30px;
+  height: 34px;
+  transform: translateY(-50%);
+}
+
+.syn-council-fiber path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-width: 1.4;
+}
+
+.syn-council-fiber circle {
+  fill: var(--syn-cyan);
+}
+
+.syn-council-fiber-stop-a {
+  stop-color: var(--syn-cyan);
+}
+
+.syn-council-fiber-stop-b {
+  stop-color: var(--accent-brand);
+}
+
+.syn-council-auto {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.syn-council-link-btn {
+  padding: 2px 6px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  border: 0;
+  border-radius: var(--radius-chip);
+  background-color: transparent;
+}
+
+.syn-council-link-btn:hover {
+  color: var(--ink-primary);
+  background-color: var(--surface-hover);
+}
+
+.syn-council-buffer-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 88px;
+  padding: 8px;
+  overflow-y: auto;
+}
+
+.syn-council-pick {
+  display: grid;
+  grid-template-columns: 3px minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-popover);
+}
+
+.syn-council-pick-rail {
+  border-radius: 999px;
+  background-color: var(--syn-seat-color, var(--ink-muted));
+}
+
+.syn-council-pick-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.syn-council-pick-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.syn-council-pick-meta span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-council-pick-summary {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--ink-secondary);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.syn-council-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  color: var(--ink-muted);
+  cursor: pointer;
+  border: 0;
+  border-radius: var(--radius-chip);
+  background-color: transparent;
+}
+
+.syn-council-icon-btn:hover {
+  color: var(--ink-primary);
+  background-color: var(--surface-hover);
+}
+
+.syn-council-preview-label {
+  padding: 8px 12px 6px;
+  color: var(--ink-muted);
+}
+
+.syn-council-preview {
+  flex: 0 1 38%;
+  min-height: 96px;
+  margin: 0 8px;
+  padding: 10px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink-prose);
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-code);
+}
+
+.syn-council-actions {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+}
+
+.syn-council-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: var(--radius-control);
+}
+
+.syn-council-btn-primary {
+  color: var(--accent-primary-foreground);
+  border: 1px solid transparent;
+  background-color: var(--accent-primary);
+  box-shadow: var(--shadow-cta);
+}
+
+.syn-council-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-primary-hover);
+}
+
+.syn-council-btn-rim {
+  color: var(--syn-cyan);
+  border: 1px solid var(--syn-cyan-border);
+  background-color: transparent;
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 18%, transparent);
+}
+
+.syn-council-btn-rim:hover:not(:disabled) {
+  background-color: var(--syn-cyan-surface);
+}
+
+@media (max-width: 960px) {
+  .syn-council-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    overflow-y: auto;
+  }
+
+  .syn-council-main {
+    height: 640px;
+  }
+
+  .syn-council-buffer {
+    height: 600px;
+  }
+
+  .syn-council-telemetry {
+    flex-wrap: wrap;
+  }
+
+  .syn-council-seat-strip {
+    flex-basis: 100%;
+  }
+}

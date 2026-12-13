@@ -1,0 +1,905 @@
+/* Synapse Execution Stage (lazy): plan strip, wave graph, working-set matrix, inspector deck. */
+
+.syn-stage {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  color: var(--ink-primary);
+}
+
+.syn-stage-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.625rem;
+  height: var(--topbar-height);
+  padding: 0 0.75rem;
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.syn-stage-eyebrow {
+  font: 600 0.625rem / 1 var(--font-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--syn-cyan);
+  white-space: nowrap;
+}
+
+.syn-stage-counts {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 0.5rem;
+  overflow: hidden;
+  font: 0.6875rem var(--font-mono);
+  color: var(--ink-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.syn-stage-btn {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.syn-stage-btn:hover:not(:disabled),
+.syn-stage-btn[aria-expanded="true"] {
+  color: var(--ink-primary);
+  background-color: var(--surface-hover);
+  border-color: var(--hairline-subtle);
+}
+
+.syn-stage-btn:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.syn-stage-btn[data-tone="danger"]:hover:not(:disabled),
+.syn-stage-btn[data-tone="danger"][aria-expanded="true"] {
+  color: var(--status-failed);
+  background-color: var(--status-failed-surface);
+}
+
+.syn-stage-btn[data-icon-only="true"] {
+  width: 26px;
+  padding: 0;
+}
+
+.syn-stage-kbd {
+  padding: 0 0.25rem;
+  border-radius: var(--radius-chip);
+  background: var(--surface-kbd);
+  font: 0.625rem var(--font-mono);
+  color: var(--ink-muted);
+}
+
+.syn-stage-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.625rem;
+  min-height: 0;
+  padding: 0.625rem;
+}
+
+.syn-stage-top {
+  container: syn-stage-top / inline-size;
+  flex-shrink: 0;
+  max-height: 48%;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-radius: var(--radius-shell);
+}
+
+.syn-stage-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+}
+
+.syn-stage-top-grid > * + * {
+  border-left: 1px solid var(--hairline-subtle);
+}
+
+@container syn-stage-top (width < 720px) {
+  .syn-stage-top-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .syn-stage-top-grid > * + * {
+    border-left: 0;
+    border-top: 1px solid var(--hairline-subtle);
+  }
+}
+
+.syn-stage-deck {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 12rem;
+  overflow: hidden;
+  border-radius: var(--radius-shell);
+}
+
+.syn-stage-deck > aside {
+  flex: 1;
+  min-height: 0;
+  border-left: 0;
+}
+
+.syn-stage-deck-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.625rem;
+  padding: 1.5rem 1rem;
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.syn-stage-cta {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--syn-cyan-border);
+  border-radius: var(--radius-card);
+  background: var(--syn-cyan-surface);
+  font-size: 0.75rem;
+  font-weight: 550;
+  color: var(--syn-cyan);
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(56, 242, 255, 0.18);
+}
+
+.syn-stage-cta:hover {
+  color: var(--ink-primary);
+  border-color: var(--hairline-focus);
+}
+
+.syn-section-title {
+  font: 600 0.625rem / 1 var(--font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+/* Wave graph */
+
+.syn-graph {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.625rem 0.75rem 0.75rem;
+}
+
+.syn-graph-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.syn-graph-select {
+  min-width: 0;
+  max-width: 14rem;
+  height: 26px;
+  padding: 0 0.375rem;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface-popover);
+  font-size: 0.6875rem;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.syn-graph-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-card);
+  background: var(--surface-subtle);
+}
+
+.syn-graph-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 22px;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-control);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.syn-graph-tab:hover {
+  color: var(--ink-secondary);
+}
+
+.syn-graph-tab[aria-selected="true"] {
+  color: var(--ink-primary);
+  background: var(--surface-active);
+}
+
+.syn-graph-tab-count {
+  font: 0.625rem var(--font-mono);
+  opacity: 0.75;
+}
+
+.syn-graph-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border-radius: var(--radius-card);
+  background: var(--status-failed-surface);
+  font-size: 0.75rem;
+}
+
+.syn-graph-body {
+  --syn-seat-h: 3.25rem;
+  --syn-seat-gap: 0.375rem;
+  display: grid;
+  grid-template-columns: 5.5rem 3.5rem minmax(0, 1fr);
+  align-items: center;
+}
+
+.syn-graph-hub {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.5rem 0.25rem;
+  border: 1px solid var(--syn-brand-border);
+  border-radius: var(--radius-shell);
+  background: radial-gradient(
+    circle at 50% 30%,
+    var(--syn-brand-surface),
+    var(--surface-panel) 70%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(168, 107, 255, 0.22),
+    0 0 18px -6px var(--syn-brand-border);
+  text-align: center;
+}
+
+.syn-graph-hub-label {
+  font: 600 0.5625rem / 1 var(--font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent-brand);
+}
+
+.syn-graph-hub-meta {
+  max-width: 100%;
+  overflow: hidden;
+  font: 0.625rem var(--font-mono);
+  color: var(--ink-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-graph-fibers {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.syn-fiber-glow {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 5;
+  stroke-opacity: 0.12;
+  stroke-linecap: round;
+}
+
+.syn-fiber-core {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-opacity: 0.85;
+  stroke-linecap: round;
+}
+
+.syn-fiber[data-state="idle"] .syn-fiber-core {
+  stroke-dasharray: 3 4;
+  stroke-opacity: 0.45;
+}
+
+.syn-fiber[data-state="idle"] .syn-fiber-glow {
+  stroke-opacity: 0.05;
+}
+
+.syn-fiber[data-selected="true"] .syn-fiber-core {
+  stroke-width: 2.2;
+  stroke-opacity: 1;
+  stroke-dasharray: none;
+}
+
+.syn-fiber[data-selected="true"] .syn-fiber-glow {
+  stroke-width: 8;
+  stroke-opacity: 0.26;
+}
+
+.syn-graph-seats {
+  display: flex;
+  flex-direction: column;
+  gap: var(--syn-seat-gap);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.syn-seat {
+  position: relative;
+  display: flex;
+  height: var(--syn-seat-h);
+  min-width: 0;
+  align-items: stretch;
+  border: 1px solid var(--hairline-subtle);
+  border-left: 2px solid var(--syn-seat-color, var(--ink-faint));
+  border-radius: var(--radius-card);
+  background: var(--surface-popover);
+  box-shadow: var(--edge-light);
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.syn-seat:hover {
+  border-color: var(--hairline-strong);
+  border-left-color: var(--syn-seat-color, var(--ink-faint));
+}
+
+.syn-seat[data-selected="true"] {
+  border-color: var(--syn-cyan-border);
+  border-left-color: var(--syn-seat-color, var(--syn-cyan));
+  background: var(--surface-elevated);
+  box-shadow:
+    inset 0 1px 0 rgba(56, 242, 255, 0.24),
+    0 0 0 1px var(--syn-cyan-border),
+    0 0 20px -4px var(--syn-cyan-border);
+}
+
+.syn-seat[data-attention="true"]:not([data-selected="true"]) {
+  border-color: rgba(255, 200, 87, 0.38);
+  border-left-color: var(--syn-seat-color, var(--status-needs-you));
+}
+
+.syn-seat-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.2rem;
+  padding: 0 0.25rem 0 0.5rem;
+  border-radius: var(--radius-card);
+  text-align: left;
+  cursor: pointer;
+}
+
+.syn-seat-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.syn-seat-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: 0.75rem;
+  font-weight: 550;
+  color: var(--ink-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-seat-role {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  font-size: 0.625rem;
+  color: var(--ink-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-seat-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+  overflow: hidden;
+  font: 0.625rem var(--font-mono);
+  color: var(--ink-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.syn-seat-meta > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.syn-status-pill {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 7.5rem;
+  padding: 0 0.375rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--syn-pill-color, var(--ink-muted)) 14%, transparent);
+  font-size: 0.625rem;
+  font-weight: 550;
+  line-height: 1rem;
+  color: var(--syn-pill-color, var(--ink-muted));
+  white-space: nowrap;
+}
+
+.syn-status-pill::before {
+  content: "";
+  flex-shrink: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 6px currentColor;
+}
+
+.syn-status-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.syn-seat-pin {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-self: center;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 0.25rem;
+  border-radius: var(--radius-control);
+  color: var(--ink-faint);
+  cursor: pointer;
+}
+
+.syn-seat-pin:hover {
+  color: var(--ink-primary);
+  background: var(--surface-hover);
+}
+
+.syn-seat-pin[aria-pressed="true"] {
+  color: var(--accent-brand);
+  background: var(--syn-brand-surface);
+}
+
+.syn-graph-more {
+  align-self: flex-start;
+  margin-left: 9rem;
+  padding: 0.125rem 0.375rem;
+  border-radius: var(--radius-control);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.syn-graph-more:hover {
+  color: var(--ink-primary);
+  background: var(--surface-hover);
+}
+
+.syn-graph-empty {
+  padding: 1rem 0.5rem;
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+@container syn-stage-top (width < 420px) {
+  .syn-graph-body {
+    grid-template-columns: 4.25rem 2rem minmax(0, 1fr);
+  }
+
+  .syn-graph-more {
+    margin-left: 6.25rem;
+  }
+
+  .syn-seat-role {
+    display: none;
+  }
+}
+
+/* Working-set matrix */
+
+.syn-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.625rem 0.75rem 0.75rem;
+}
+
+.syn-matrix-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.syn-matrix-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.6875rem;
+}
+
+.syn-matrix-table th,
+.syn-matrix-table td {
+  padding: 0.25rem 0.3rem;
+  border-bottom: 1px solid var(--hairline-subtle);
+  font-weight: 400;
+  vertical-align: middle;
+}
+
+.syn-matrix-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.syn-matrix-table thead th {
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.syn-matrix-table tr[data-collision="true"] > * {
+  background: var(--status-failed-surface);
+}
+
+.syn-matrix-table tr[data-collision="true"] > :first-child {
+  box-shadow: inset 2px 0 0 var(--status-failed);
+}
+
+.syn-matrix-file-cell {
+  width: 100%;
+  max-width: 0;
+  text-align: left;
+}
+
+.syn-matrix-file {
+  display: flex;
+  min-width: 8rem;
+  max-width: 100%;
+  align-items: center;
+  gap: 0.375rem;
+  border-radius: var(--radius-chip);
+  font-family: var(--font-mono);
+  text-align: left;
+}
+
+button.syn-matrix-file {
+  cursor: pointer;
+}
+
+button.syn-matrix-file:hover .syn-matrix-file-name {
+  color: var(--ink-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--status-failed);
+}
+
+.syn-matrix-file-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-matrix-file-dir {
+  color: var(--ink-faint);
+}
+
+.syn-matrix-file-name {
+  color: var(--ink-secondary);
+}
+
+.syn-collision-badge {
+  flex-shrink: 0;
+  padding: 0 0.3rem;
+  border: 1px solid color-mix(in srgb, var(--status-failed) 55%, transparent);
+  border-radius: var(--radius-chip);
+  background: var(--status-failed-surface);
+  font: 600 0.5625rem / 0.9rem var(--font-mono);
+  letter-spacing: 0.08em;
+  color: var(--status-failed);
+  box-shadow: 0 0 10px -2px color-mix(in srgb, var(--status-failed) 70%, transparent);
+}
+
+.syn-matrix-seat-head {
+  min-width: 1.75rem;
+  text-align: center;
+}
+
+.syn-matrix-seat-btn {
+  display: inline-flex;
+  max-width: 4.5rem;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.0625rem 0.25rem;
+  border-radius: var(--radius-chip);
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.syn-matrix-seat-btn:hover,
+.syn-matrix-seat-btn[aria-current="true"] {
+  color: var(--ink-primary);
+  background: var(--surface-hover);
+}
+
+.syn-matrix-seat-btn > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-matrix-swatch {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--syn-seat-color, var(--ink-muted));
+}
+
+.syn-matrix-cell {
+  text-align: center;
+}
+
+.syn-matrix-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.syn-matrix-dot::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--syn-seat-color, var(--ink-secondary));
+  box-shadow: 0 0 6px -1px var(--syn-seat-color, transparent);
+}
+
+.syn-matrix-dot[data-op="read"]::before {
+  background: transparent;
+  border: 1.5px solid var(--syn-seat-color, var(--ink-muted));
+  box-shadow: none;
+  opacity: 0.7;
+}
+
+.syn-matrix-dot[data-collision="true"]::before {
+  background: var(--status-failed);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--status-failed) 25%, transparent),
+    0 0 10px var(--status-failed);
+}
+
+.syn-matrix-dot:hover {
+  background: var(--surface-hover);
+}
+
+.syn-matrix-dot[aria-current="true"] {
+  box-shadow: 0 0 0 1px var(--syn-cyan-border);
+}
+
+.syn-matrix-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.625rem;
+  color: var(--ink-muted);
+}
+
+.syn-matrix-empty {
+  padding: 1rem 0.5rem;
+  border: 1px dashed var(--hairline-strong);
+  border-radius: var(--radius-card);
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+/* Mission plan strip */
+
+.syn-plan-strip {
+  position: relative;
+  z-index: var(--z-sticky);
+  flex-shrink: 0;
+  margin: 0.5rem 0.75rem 0;
+  border-radius: var(--radius-shell);
+}
+
+.syn-plan-row {
+  display: flex;
+  min-height: 2.25rem;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0 0.5rem 0 0.75rem;
+}
+
+.syn-plan-dots {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.syn-plan-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-faint);
+}
+
+.syn-plan-dot[data-status="running"] {
+  background: var(--syn-cyan);
+  box-shadow:
+    0 0 0 2px var(--syn-cyan-surface),
+    0 0 8px var(--syn-cyan);
+}
+
+.syn-plan-dot[data-status="completed"] {
+  background: var(--status-success);
+  box-shadow: 0 0 6px -1px var(--status-success);
+}
+
+.syn-plan-dot[data-status="failed"] {
+  background: var(--status-failed);
+  box-shadow: 0 0 6px -1px var(--status-failed);
+}
+
+.syn-plan-dot[data-status="skipped"] {
+  background: transparent;
+  border: 1px solid var(--ink-faint);
+}
+
+.syn-plan-bar {
+  display: flex;
+  width: 4.5rem;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--surface-active);
+}
+
+.syn-plan-bar > [data-segment="completed"] {
+  background: var(--status-success);
+}
+
+.syn-plan-bar > [data-segment="running"] {
+  background: var(--syn-cyan);
+}
+
+.syn-plan-bar > [data-segment="failed"] {
+  background: var(--status-failed);
+}
+
+.syn-plan-count {
+  flex-shrink: 0;
+  font: 500 0.6875rem var(--font-mono);
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.syn-plan-active {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-plan-strip[data-state="running"] .syn-plan-active {
+  color: var(--ink-primary);
+}
+
+.syn-plan-strip[data-state="completed"] .syn-plan-active {
+  color: var(--status-success);
+}
+
+.syn-plan-strip[data-state="failed"] .syn-plan-active {
+  color: var(--status-failed);
+}
+
+.syn-plan-list {
+  max-height: min(40vh, 320px);
+  margin: 0;
+  padding: 0.25rem 0.5rem 0.5rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-top: 1px solid var(--hairline-subtle);
+  list-style: none;
+}
+
+.syn-plan-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.3rem 0.375rem;
+  border-radius: var(--radius-control);
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+}
+
+.syn-plan-step > span {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.syn-plan-step > svg {
+  margin-top: 0.15rem;
+}
+
+.syn-plan-step[data-status="running"] {
+  background: var(--syn-cyan-surface);
+  box-shadow: inset 2px 0 0 var(--syn-cyan);
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.syn-plan-step[data-status="completed"] {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+.syn-plan-step[data-status="failed"] {
+  background: var(--status-failed-surface);
+  color: var(--status-failed);
+}
+
+.syn-plan-step[data-status="skipped"] {
+  color: var(--ink-faint);
+}

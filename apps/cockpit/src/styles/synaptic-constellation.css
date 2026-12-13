@@ -1,0 +1,487 @@
+/* Constellation lens (lazy): spatial mission clusters, docked attention stream, launcher and fleet HUD. */
+
+.syn-const-root {
+  --syn-const-rose: var(--status-failed);
+  --syn-const-amber: var(--status-needs-you);
+  --syn-const-hud-w: 232px;
+  --syn-const-attention-w: 300px;
+  --syn-const-sat-h: 64px;
+  --syn-const-sat-gap: 10px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--ink-primary);
+}
+
+.syn-const-filterbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--hairline-subtle);
+  background-color: color-mix(in oklab, var(--surface-canvas) 82%, transparent);
+}
+
+.syn-const-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  max-width: 200px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-chip);
+  background-color: var(--surface-chip);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.syn-const-chip:hover {
+  color: var(--ink-primary);
+  border-color: var(--hairline-strong);
+}
+
+.syn-const-chip[data-active="true"] {
+  color: var(--ink-primary);
+  border-color: var(--syn-cyan-border);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-const-seg {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-chip);
+  background-color: var(--surface-rail);
+}
+
+.syn-const-seg > .syn-const-chip {
+  height: 22px;
+  border-color: transparent;
+  background-color: transparent;
+}
+
+.syn-const-seg > .syn-const-chip[data-active="true"] {
+  border-color: var(--syn-cyan-border);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-const-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--syn-brand-border);
+  border-radius: var(--radius-control);
+  background-color: var(--syn-brand-surface);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--accent-brand) 30%, transparent);
+}
+
+.syn-const-cta:hover {
+  border-color: var(--accent-brand);
+}
+
+.syn-const-cta:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.syn-const-field {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px calc(var(--syn-const-hud-w) + 40px) 196px 24px;
+}
+
+.syn-const-clusters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 600px), 1fr));
+  gap: 28px;
+  align-items: start;
+}
+
+.syn-const-cluster {
+  position: relative;
+  padding: 16px;
+  border: 1px solid color-mix(in oklab, var(--syn-cyan) 10%, transparent);
+  border-radius: var(--radius-shell);
+  background-image: radial-gradient(
+    circle at 18% 42%,
+    color-mix(in oklab, var(--syn-cyan) 8%, transparent),
+    transparent 62%
+  );
+}
+
+.syn-const-cluster[data-collision="true"] {
+  border-color: color-mix(in oklab, var(--syn-const-rose) 38%, transparent);
+}
+
+.syn-const-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.syn-const-missions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.syn-const-no-seats {
+  margin-left: 24px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.syn-const-core {
+  display: flex;
+  flex: 0 0 250px;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+  border-radius: var(--radius-card);
+  text-align: left;
+  cursor: pointer;
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 26%, transparent),
+    0 0 0 1px color-mix(in oklab, var(--syn-cyan) 12%, transparent),
+    0 0 32px -10px color-mix(in oklab, var(--syn-cyan) 45%, transparent);
+  transition: border-color 120ms ease;
+}
+
+.syn-const-core:hover {
+  border-color: var(--syn-cyan);
+}
+
+.syn-const-core[data-tone="needs_you"] {
+  border-color: color-mix(in oklab, var(--syn-const-amber) 55%, transparent);
+}
+
+.syn-const-tentacles {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.syn-const-tentacle {
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  opacity: 0.85;
+}
+
+.syn-const-tentacle-glow {
+  fill: none;
+  stroke-width: 5;
+  stroke-linecap: round;
+  opacity: 0.14;
+}
+
+.syn-const-anchor {
+  fill: var(--syn-cyan);
+}
+
+.syn-const-collision-arc {
+  fill: none;
+  stroke: var(--syn-const-rose);
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
+  filter: drop-shadow(0 0 4px var(--syn-const-amber));
+}
+
+.syn-const-sats {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: var(--syn-const-sat-gap);
+  min-width: 0;
+  max-width: 270px;
+}
+
+.syn-const-sat {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  box-sizing: border-box;
+  height: var(--syn-const-sat-h);
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--hairline-subtle);
+  border-left: 2px solid var(--syn-seat-color, var(--syn-cyan));
+  border-radius: var(--radius-card);
+  background-color: var(--surface-panel);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+
+.syn-const-sat:hover {
+  border-color: var(--hairline-strong);
+  border-left-color: var(--syn-seat-color, var(--syn-cyan));
+}
+
+.syn-const-sat[data-colliding="true"] {
+  border-color: color-mix(in oklab, var(--syn-const-rose) 60%, transparent);
+  border-left-color: var(--syn-const-rose);
+  box-shadow: 0 0 18px -6px color-mix(in oklab, var(--syn-const-rose) 70%, transparent);
+}
+
+.syn-const-more {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  border-left-color: var(--hairline-strong);
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.syn-const-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background-color: var(--syn-seat-color, var(--ink-muted));
+  box-shadow: 0 0 6px var(--syn-seat-color, transparent);
+}
+
+.syn-const-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-chip);
+  background-color: var(--surface-chip);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.syn-const-pill[data-tone="running"] {
+  color: var(--status-working);
+  border-color: color-mix(in oklab, var(--status-working) 40%, transparent);
+}
+
+.syn-const-pill[data-tone="needs_you"] {
+  color: var(--status-needs-you);
+  border-color: color-mix(in oklab, var(--status-needs-you) 45%, transparent);
+}
+
+.syn-const-pill[data-tone="failed"] {
+  color: var(--status-failed);
+  border-color: color-mix(in oklab, var(--status-failed) 45%, transparent);
+}
+
+.syn-const-pill[data-tone="success"],
+.syn-const-pill[data-tone="pr-open"] {
+  color: var(--status-success);
+  border-color: color-mix(in oklab, var(--status-success) 40%, transparent);
+}
+
+.syn-const-pill[data-tone="pr-merged"] {
+  color: var(--status-merged);
+  border-color: color-mix(in oklab, var(--status-merged) 40%, transparent);
+}
+
+.syn-const-collision {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in oklab, var(--syn-const-rose) 60%, transparent);
+  border-radius: var(--radius-card);
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--syn-const-rose) 20%, transparent),
+    color-mix(in oklab, var(--syn-const-amber) 14%, transparent)
+  );
+  color: color-mix(in oklab, var(--syn-const-amber) 78%, white);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 0 26px -8px color-mix(in oklab, var(--syn-const-rose) 70%, transparent);
+}
+
+.syn-const-collision:hover {
+  border-color: var(--syn-const-amber);
+}
+
+.syn-const-collision-label {
+  flex: none;
+  color: var(--syn-const-rose);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.syn-const-dock-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.syn-const-dock {
+  position: absolute;
+  z-index: 5;
+  border-radius: var(--radius-shell);
+  pointer-events: auto;
+}
+
+.syn-const-attention {
+  bottom: 16px;
+  left: 16px;
+  width: var(--syn-const-attention-w);
+  padding: 12px;
+}
+
+.syn-const-launch {
+  right: calc(var(--syn-const-hud-w) + 32px);
+  bottom: 16px;
+  left: calc(var(--syn-const-attention-w) + 32px);
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 10px 12px;
+}
+
+.syn-const-hud {
+  top: 64px;
+  right: 16px;
+  bottom: 16px;
+  width: var(--syn-const-hud-w);
+  padding: 12px;
+  overflow-y: auto;
+}
+
+.syn-const-input {
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-rail);
+  color: var(--ink-primary);
+  font-size: 13px;
+}
+
+.syn-const-input:focus-visible {
+  border-color: var(--syn-cyan-border);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring-focus);
+}
+
+.syn-const-select {
+  height: 26px;
+  max-width: 160px;
+  padding: 0 6px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-rail);
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.syn-const-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-rail);
+}
+
+.syn-const-ring-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  text-align: left;
+  cursor: pointer;
+}
+
+.syn-const-ring-btn:hover {
+  border-color: var(--hairline-subtle);
+  background-color: var(--surface-hover);
+}
+
+.syn-const-ring-track {
+  fill: none;
+  stroke: var(--hairline-subtle);
+  stroke-width: 3;
+}
+
+.syn-const-ring-fill {
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.syn-const-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 420px;
+  margin: 12vh auto 0;
+  padding: 28px;
+  border-radius: var(--radius-shell);
+  text-align: center;
+}
+
+@media (max-width: 1180px) {
+  .syn-const-root {
+    overflow-y: auto;
+  }
+
+  .syn-const-field {
+    flex: none;
+    overflow: visible;
+    padding: 20px 16px;
+  }
+
+  .syn-const-dock-layer {
+    position: static;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 0 16px 16px;
+    pointer-events: auto;
+  }
+
+  .syn-const-dock {
+    position: static;
+    width: auto;
+    max-width: none;
+    margin: 0;
+  }
+}

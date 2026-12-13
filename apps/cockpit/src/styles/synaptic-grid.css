@@ -1,0 +1,381 @@
+/* Neural Grid lens (Synaptic Ghost 2.0 screen 5). Lazy: imported only by NeuralGridView. Static, no animations. */
+
+.syn-grid-root {
+  min-height: 100%;
+  padding: 16px;
+  color: var(--ink-primary);
+}
+
+.syn-grid-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 3fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.syn-grid-main,
+.syn-grid-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.syn-grid-side {
+  position: sticky;
+  top: 0;
+}
+
+.syn-grid-panel {
+  border-radius: var(--radius-shell);
+  padding: 14px 16px 16px;
+  min-width: 0;
+}
+
+.syn-grid-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--syn-cyan);
+}
+
+.syn-grid-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hairline-strong);
+  background-color: var(--surface-elevated);
+  padding: 5px 10px;
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.syn-grid-btn:hover:not(:disabled) {
+  color: var(--ink-primary);
+  border-color: var(--syn-cyan-border);
+}
+
+.syn-grid-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.syn-grid-btn[data-tone="brand"] {
+  color: var(--ink-primary);
+  border-color: var(--syn-brand-border);
+  background-color: var(--syn-brand-surface);
+}
+
+.syn-grid-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+  background-color: var(--surface-chip);
+}
+
+.syn-grid-pill[data-tone="ok"] {
+  color: var(--status-success);
+  background-color: var(--status-success-surface);
+}
+
+.syn-grid-pill[data-tone="warn"] {
+  color: var(--status-needs-you);
+  background-color: var(--status-needs-you-surface);
+}
+
+.syn-grid-pill[data-tone="fail"] {
+  color: var(--status-failed);
+  background-color: var(--status-failed-surface);
+}
+
+.syn-grid-pill[data-tone="cyan"] {
+  color: var(--syn-cyan);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-grid-pill[data-tone="brand"] {
+  color: var(--accent-brand);
+  background-color: var(--syn-brand-surface);
+}
+
+/* Provider neural mesh: a linear failover track, cards joined by static conduits. */
+.syn-mesh-track {
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.syn-mesh-card {
+  --syn-mesh-color: var(--ink-secondary);
+  display: flex;
+  flex: 0 0 200px;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  border-radius: var(--radius-card);
+  border: 1px solid color-mix(in oklab, var(--syn-mesh-color) 42%, transparent);
+  background-color: color-mix(in oklab, var(--syn-mesh-color) 5%, var(--surface-elevated));
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-mesh-color) 32%, transparent),
+    0 10px 28px -20px rgba(0, 0, 0, 0.9);
+  padding: 12px;
+}
+
+.syn-mesh-card[data-health="unavailable"] {
+  border-style: dashed;
+  opacity: 0.66;
+}
+
+.syn-mesh-ring {
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+}
+
+.syn-mesh-ring-track {
+  stroke: var(--hairline-strong);
+}
+
+.syn-mesh-ring-fill {
+  stroke: var(--syn-mesh-color);
+  transition: stroke-dashoffset 240ms ease;
+}
+
+.syn-mesh-ring[data-tone="warn"] .syn-mesh-ring-fill {
+  stroke: var(--status-needs-you);
+}
+
+.syn-mesh-ring[data-tone="fail"] .syn-mesh-ring-fill {
+  stroke: var(--status-failed);
+}
+
+.syn-mesh-ring-value {
+  fill: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.syn-mesh-ring-caption {
+  fill: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  letter-spacing: 0.12em;
+}
+
+.syn-mesh-conduit {
+  display: flex;
+  flex: 0 0 64px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--syn-cyan);
+}
+
+.syn-mesh-conduit svg {
+  width: 60px;
+  height: 18px;
+}
+
+.syn-mesh-conduit-start {
+  stop-color: var(--syn-cyan);
+}
+
+.syn-mesh-conduit-end {
+  stop-color: var(--accent-brand);
+}
+
+.syn-mesh-conduit-spacer {
+  flex: 0 0 14px;
+}
+
+/* Cephalopod roster blueprint: hub, tentacle column, fixed-height seats keep the SVG geometry deterministic. */
+.syn-roster-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hairline-subtle);
+  padding: 4px 10px;
+  font-size: var(--text-2xs);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.syn-roster-tab:hover {
+  color: var(--ink-primary);
+}
+
+.syn-roster-tab[aria-selected="true"] {
+  color: var(--ink-primary);
+  border-color: var(--syn-brand-border);
+  background-color: var(--syn-brand-surface);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--accent-brand) 30%, transparent);
+}
+
+.syn-blueprint {
+  display: grid;
+  grid-template-columns: minmax(176px, 232px) 72px minmax(0, 1fr);
+  align-items: center;
+}
+
+.syn-blueprint-hub {
+  border-radius: var(--radius-card);
+  padding: 12px;
+  min-width: 0;
+}
+
+.syn-blueprint-tentacles {
+  display: block;
+  width: 72px;
+  overflow: visible;
+}
+
+.syn-blueprint-seats {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.syn-seat-card {
+  --syn-mesh-color: var(--ink-muted);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  height: 88px;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--hairline-subtle);
+  border-left: 3px solid var(--syn-mesh-color);
+  background-color: color-mix(in oklab, var(--syn-mesh-color) 4%, var(--surface-elevated));
+  padding: 8px 12px;
+}
+
+.syn-seat-pills {
+  display: flex;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.syn-roster-editor {
+  border-radius: var(--radius-card);
+  border: 1px solid var(--syn-brand-border);
+  background-color: var(--surface-canvas);
+  padding: 12px;
+}
+
+/* Local runtime guard telemetry. */
+.syn-guard-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 0;
+  border-top: 1px solid var(--hairline-subtle);
+}
+
+.syn-guard-row:first-child {
+  border-top: 0;
+}
+
+.syn-guard-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: var(--ink-muted);
+}
+
+.syn-guard-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background-color: var(--ink-muted);
+}
+
+.syn-guard-dot[data-tone="ok"] {
+  background-color: var(--status-success);
+  box-shadow: 0 0 0 3px var(--status-success-surface);
+}
+
+.syn-guard-dot[data-tone="warn"] {
+  background-color: var(--status-needs-you);
+  box-shadow: 0 0 0 3px var(--status-needs-you-surface);
+}
+
+.syn-guard-dot[data-tone="fail"] {
+  background-color: var(--status-failed);
+  box-shadow: 0 0 0 3px var(--status-failed-surface);
+}
+
+@media (max-width: 1023.98px) {
+  .syn-grid-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .syn-grid-side {
+    position: static;
+  }
+}
+
+@media (max-width: 639.98px) {
+  .syn-grid-root {
+    padding: 12px;
+  }
+
+  .syn-mesh-track {
+    flex-direction: column;
+    overflow-x: visible;
+  }
+
+  .syn-mesh-card {
+    flex-basis: auto;
+  }
+
+  .syn-mesh-conduit {
+    flex-basis: 44px;
+  }
+
+  .syn-mesh-conduit svg {
+    transform: rotate(90deg);
+  }
+
+  .syn-mesh-conduit-spacer {
+    flex-basis: 10px;
+  }
+
+  .syn-blueprint {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .syn-blueprint-tentacles {
+    display: none;
+  }
+}
