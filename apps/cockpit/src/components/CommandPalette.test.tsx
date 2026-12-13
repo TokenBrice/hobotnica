@@ -1464,3 +1464,201 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     );
   });
 });
+
+describe("CommandPalette workspace actions", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  function makeWorkspaceActions(focusMode = false) {
+    return {
+      focusMode,
+      toggleFocus: vi.fn(),
+      setPaneCount: vi.fn(),
+      cyclePane: vi.fn(),
+      openBeside: vi.fn(),
+    };
+  }
+
+  function renderWorkspacePalette(
+    options: {
+      readonly activeThreadId?: string | null;
+      readonly workspaceActions?: ReturnType<typeof makeWorkspaceActions> | undefined;
+    } = {},
+  ) {
+    const activeThreadId =
+      options.activeThreadId === undefined ? "thread-alpha" : options.activeThreadId;
+    const mocks = {
+      selectThread: vi.fn(),
+      setCommandPaletteOpen: vi.fn(),
+      searchThreads: vi.fn().mockResolvedValue({ matches: [] }),
+    };
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": fixtureMakeProject() },
+        threadsById: {
+          "thread-alpha": makeThreadShell("thread-alpha", { title: "Alpha parser", updatedAt: T1 }),
+          "thread-beta": makeThreadShell("thread-beta", {
+            title: "Beta renderer",
+            updatedAt: FIXTURE_T0,
+          }),
+        },
+      },
+      activeThreadId,
+      activeThread: { ...createInitialActiveThreadState(), threadId: activeThreadId },
+      commandPaletteOpen: true,
+      ...mocks,
+    });
+    act(() => {
+      root.render(
+        <CommandPalette onStartDraft={vi.fn()} workspaceActions={options.workspaceActions} />,
+      );
+    });
+    return mocks;
+  }
+
+  const input = () => container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+  const besideButtons = () =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>("button")).filter((button) =>
+      button.getAttribute("aria-label")?.endsWith(" beside"),
+    );
+  const pressEnter = (init: KeyboardEventInit = {}) =>
+    act(() => {
+      input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...init }));
+    });
+  const typeQuery = (value: string) =>
+    act(() => {
+      setNativeValue(input(), value);
+    });
+
+  it("lists Focus, pane count, and pane cycling in a Workspace group and closes before each runs", () => {
+    const workspace = makeWorkspaceActions();
+    const mocks = renderWorkspacePalette({ workspaceActions: workspace });
+
+    const group = container.querySelector('[role="group"][aria-label="Workspace"]');
+    const labels = Array.from(group?.querySelectorAll('[role="option"]') ?? []).map(
+      (option) => option.textContent,
+    );
+    expect(labels).toEqual([
+      "Focus current chat",
+      "Show two panes",
+      "Show three panes",
+      "Next pane",
+      "Previous pane",
+    ]);
+
+    act(() => findOption(container, "Focus current chat")!.click());
+    expect(workspace.toggleFocus).toHaveBeenCalledTimes(1);
+    expect(mocks.setCommandPaletteOpen).toHaveBeenLastCalledWith(false);
+    expect(mocks.setCommandPaletteOpen.mock.invocationCallOrder[0]).toBeLessThan(
+      workspace.toggleFocus.mock.invocationCallOrder[0]!,
+    );
+
+    act(() => findOption(container, "Show two panes")!.click());
+    act(() => findOption(container, "Show three panes")!.click());
+    expect(workspace.setPaneCount.mock.calls).toEqual([[2], [3]]);
+
+    act(() => findOption(container, "Next pane")!.click());
+    act(() => findOption(container, "Previous pane")!.click());
+    expect(workspace.cyclePane.mock.calls).toEqual([[1], [-1]]);
+    expect(mocks.selectThread).not.toHaveBeenCalled();
+  });
+
+  it("offers Exit Focus while focused, finds it by search, and runs it on Enter", () => {
+    vi.useFakeTimers();
+    try {
+      const workspace = makeWorkspaceActions(true);
+      renderWorkspacePalette({ workspaceActions: workspace });
+      expect(findOption(container, "Focus current chat")).toBeUndefined();
+
+      typeQuery("exit focus");
+      expect(input().value).toBe("exit focus");
+      expect(input().getAttribute("aria-activedescendant")).toBe(
+        findOption(container, "Exit Focus")?.id,
+      );
+      pressEnter();
+      expect(workspace.toggleFocus).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("disables Focus current chat without an active thread", () => {
+    const workspace = makeWorkspaceActions();
+    renderWorkspacePalette({ activeThreadId: null, workspaceActions: workspace });
+    const focus = findOption(container, "Focus current chat")!;
+    expect(focus.disabled).toBe(true);
+    expect(focus.textContent).toContain("No thread");
+    act(() => focus.click());
+    expect(workspace.toggleFocus).not.toHaveBeenCalled();
+  });
+
+  it("opens another thread beside the current one by pointer without selecting it", () => {
+    const workspace = makeWorkspaceActions();
+    const mocks = renderWorkspacePalette({ workspaceActions: workspace });
+
+    const buttons = besideButtons();
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Open Beta renderer beside",
+    ]);
+    expect(buttons[0]!.closest('[role="option"]')).toBeNull();
+    expect(findOption(container, "Beta renderer")?.getAttribute("aria-keyshortcuts")).toBe(
+      "Shift+Enter",
+    );
+    expect(findOption(container, "Alpha parser")?.hasAttribute("aria-keyshortcuts")).toBe(false);
+
+    act(() => buttons[0]!.click());
+    expect(workspace.openBeside).toHaveBeenCalledWith("thread-beta");
+    expect(mocks.setCommandPaletteOpen).toHaveBeenCalledWith(false);
+    expect(mocks.selectThread).not.toHaveBeenCalled();
+  });
+
+  it("opens the highlighted search result beside with Shift+Enter while plain Enter still selects", () => {
+    vi.useFakeTimers();
+    try {
+      const workspace = makeWorkspaceActions();
+      const mocks = renderWorkspacePalette({ workspaceActions: workspace });
+
+      typeQuery("beta");
+      const beta = findOption(container, "Beta renderer")!;
+      act(() => {
+        beta.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      });
+      expect(input().getAttribute("aria-activedescendant")).toBe(beta.id);
+      expect(container.textContent).toContain("Open beside");
+
+      pressEnter({ shiftKey: true });
+      expect(workspace.openBeside).toHaveBeenCalledWith("thread-beta");
+      expect(mocks.selectThread).not.toHaveBeenCalled();
+      expect(input().value).toBe("beta");
+
+      pressEnter();
+      expect(mocks.selectThread).toHaveBeenCalledWith("thread-beta");
+      expect(workspace.openBeside).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the legacy palette when no workspace actions are provided", () => {
+    vi.useFakeTimers();
+    try {
+      const mocks = renderWorkspacePalette();
+      expect(container.querySelector('[role="group"][aria-label="Workspace"]')).toBeNull();
+      expect(besideButtons()).toEqual([]);
+
+      typeQuery("beta");
+      act(() => {
+        findOption(container, "Beta renderer")!.dispatchEvent(
+          new MouseEvent("mouseover", { bubbles: true }),
+        );
+      });
+      pressEnter({ shiftKey: true });
+      expect(mocks.selectThread).toHaveBeenCalledWith("thread-beta");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

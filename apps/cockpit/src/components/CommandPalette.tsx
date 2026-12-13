@@ -18,7 +18,10 @@ import {
   Undo2,
   Archive,
   ArchiveRestore,
+  ArrowLeft,
+  ArrowRight,
   Columns2,
+  Columns3,
   Command,
   Cpu,
   ExternalLink,
@@ -28,9 +31,12 @@ import {
   Keyboard,
   LayoutPanelLeft,
   ListTodo,
+  Maximize2,
+  Minimize2,
   Network,
   OctagonX,
   PanelRight,
+  PanelRightOpen,
   Plus,
   Radio,
   RefreshCw,
@@ -129,9 +135,19 @@ const DEFAULT_APPROVAL_DECISIONS: ReadonlyArray<WireProviderApprovalDecision> = 
   "decline",
 ];
 
+/** Pane-layout commands owned by the workspace; the palette closes before invoking each one. */
+export interface PaletteWorkspaceActions {
+  readonly focusMode: boolean;
+  readonly toggleFocus: () => void;
+  readonly setPaneCount: (count: 2 | 3) => void;
+  readonly cyclePane: (direction: 1 | -1) => void;
+  readonly openBeside: (threadId: string) => void;
+}
+
 export interface CommandPaletteProps {
   readonly onStartDraft: (projectId?: string | null) => void;
   readonly onOpenModelPicker?: (() => void) | undefined;
+  readonly workspaceActions?: PaletteWorkspaceActions | undefined;
 }
 
 type PaletteMode = "default" | "seats" | "approvals" | "context" | "verbs" | "waves" | "files";
@@ -624,7 +640,11 @@ function hasAltRun(entry: PaletteEntry | undefined): entry is SeatResultEntry & 
   return entry?.kind === "seat" && entry.altRun !== undefined;
 }
 
-export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPaletteProps) {
+export function CommandPalette({
+  onStartDraft,
+  onOpenModelPicker,
+  workspaceActions,
+}: CommandPaletteProps) {
   const shell = useCockpitStore((state) => state.shell);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const activeProjection = useCockpitStore((state) => state.activeThread.projection);
@@ -1212,6 +1232,77 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     setCommandPaletteOpen,
   ]);
 
+  const workspaceEntries = useMemo<ReadonlyArray<QuickActionEntry>>(() => {
+    if (workspaceActions === undefined) return [];
+    const thenClose = (run: () => void) => () => {
+      setCommandPaletteOpen(false);
+      run();
+    };
+    const { focusMode, toggleFocus, setPaneCount, cyclePane } = workspaceActions;
+    return [
+      focusMode
+        ? {
+            kind: "action",
+            id: "action:exit-focus",
+            label: "Exit Focus",
+            keywords: "focus restore panes layout unfocus leave zen",
+            icon: <Minimize2 className={ICON_CLASS} />,
+            run: thenClose(toggleFocus),
+          }
+        : {
+            kind: "action",
+            id: "action:focus-chat",
+            label: "Focus current chat",
+            keywords: "focus isolate single pane zen reading",
+            disabled: !hasActiveThread,
+            disabledReason: "No thread",
+            icon: <Maximize2 className={ICON_CLASS} />,
+            run: thenClose(toggleFocus),
+          },
+      {
+        kind: "action",
+        id: "action:panes-two",
+        label: "Show two panes",
+        keywords: "split side by side layout columns 2 panes workspace",
+        icon: <Columns2 className={ICON_CLASS} />,
+        run: thenClose(() => setPaneCount(2)),
+      },
+      {
+        kind: "action",
+        id: "action:panes-three",
+        label: "Show three panes",
+        keywords: "split side by side layout columns 3 panes workspace",
+        icon: <Columns3 className={ICON_CLASS} />,
+        run: thenClose(() => setPaneCount(3)),
+      },
+      {
+        kind: "action",
+        id: "action:pane-next",
+        label: "Next pane",
+        keywords: "cycle pane switch right activate workspace",
+        icon: <ArrowRight className={ICON_CLASS} />,
+        run: thenClose(() => cyclePane(1)),
+      },
+      {
+        kind: "action",
+        id: "action:pane-previous",
+        label: "Previous pane",
+        keywords: "cycle pane switch left activate workspace",
+        icon: <ArrowLeft className={ICON_CLASS} />,
+        run: thenClose(() => cyclePane(-1)),
+      },
+    ];
+  }, [hasActiveThread, setCommandPaletteOpen, workspaceActions]);
+
+  const canOpenBeside = (entry: PaletteEntry | undefined): entry is ThreadResultEntry =>
+    workspaceActions !== undefined && entry?.kind === "thread" && entry.threadId !== activeThreadId;
+
+  const openEntryBeside = (entry: ThreadResultEntry) => {
+    if (workspaceActions === undefined) return;
+    setCommandPaletteOpen(false);
+    workspaceActions.openBeside(entry.threadId);
+  };
+
   const trimmedQuery = query.trim();
   const isEmptyQuery = trimmedQuery.length === 0;
 
@@ -1221,8 +1312,8 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
       action.label.toLowerCase().includes(lower) ||
       action.keywords.toLowerCase().includes(lower) ||
       (action.shortcut?.toLowerCase().includes(lower) ?? false);
-    return [...threadActions, ...quickActions].filter(matches);
-  }, [quickActions, threadActions, trimmedQuery]);
+    return [...threadActions, ...workspaceEntries, ...quickActions].filter(matches);
+  }, [quickActions, threadActions, trimmedQuery, workspaceEntries]);
 
   const threadResults = useMemo<ReadonlyArray<ThreadResultEntry>>(() => {
     const trimmed = trimmedQuery.toLowerCase();
@@ -1789,6 +1880,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
                   entries: quickActions.slice(0, EMPTY_QUERY_PRIMARY_ACTION_COUNT),
                 },
                 { label: activeThread ? "This Thread" : "Draft", entries: threadActions },
+                { label: "Workspace", entries: workspaceEntries },
                 { label: "Live Seats", entries: seatEntries },
                 { label: "Recent Threads", entries: threadResults },
                 {
@@ -1823,6 +1915,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     threadResults,
     waveEntries,
     waveVerbEntries,
+    workspaceEntries,
   ]);
 
   const allEntries = useMemo(() => sections.flatMap((section) => section.entries), [sections]);
@@ -1984,6 +2077,10 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         entry.altRun();
         return;
       }
+      if (event.shiftKey && !event.altKey && canOpenBeside(entry)) {
+        openEntryBeside(entry);
+        return;
+      }
       executeEntry(entry);
     }
   };
@@ -2043,7 +2140,8 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
     const badgeClass = isActive
       ? "bg-[var(--surface-kbd)] text-[var(--ink-secondary)]"
       : "bg-[var(--surface-chip)] text-[var(--ink-secondary)]";
-    return (
+    const beside = canOpenBeside(entry);
+    const option = (
       <button
         key={entry.id}
         id={`${listboxId}-${flatIndex}`}
@@ -2051,6 +2149,7 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
         tabIndex={-1}
         role="option"
         aria-selected={isActive}
+        aria-keyshortcuts={beside ? "Shift+Enter" : undefined}
         onMouseEnter={() => setSelectedIndex(flatIndex)}
         onClick={() => executeEntry(entry)}
         className={`flex w-full cursor-pointer flex-col gap-0.5 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left transition-colors ${
@@ -2096,6 +2195,29 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
           </p>
         ) : null}
       </button>
+    );
+    if (!beside) return option;
+    // The secondary action sits beside the option, never inside it: an option may not own controls.
+    return (
+      <div key={entry.id} role="none" className="ghost-cmd-approval">
+        {option}
+        <span className="ghost-cmd-approval-acts">
+          <button
+            type="button"
+            className="ghost-cmd-act"
+            aria-label={`Open ${entry.title} beside`}
+            aria-keyshortcuts="Shift+Enter"
+            onMouseEnter={() => setSelectedIndex(flatIndex)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+            }}
+            onClick={() => openEntryBeside(entry)}
+          >
+            <PanelRightOpen className="h-3 w-3" aria-hidden="true" />
+            <kbd className="ghost-cmd-act-key">[ Shift+Enter ]</kbd> Open beside
+          </button>
+        </span>
+      </div>
     );
   };
 
@@ -2547,6 +2669,12 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
               <span className="inline-flex items-center gap-1">
                 <kbd className="cockpit-kbd">Alt+Enter</kbd>
                 <span>Worktree</span>
+              </span>
+            ) : null}
+            {canOpenBeside(highlighted) ? (
+              <span className="inline-flex items-center gap-1">
+                <kbd className="cockpit-kbd">Shift+Enter</kbd>
+                <span>Open beside</span>
               </span>
             ) : null}
             <span className="inline-flex items-center gap-1">
