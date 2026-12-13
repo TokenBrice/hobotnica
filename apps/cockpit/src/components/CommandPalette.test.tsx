@@ -1,19 +1,25 @@
 import type {
   WireOrchestrationProjectShell,
+  WireOrchestrationV2ApprovalRequestTurnItem,
+  WireOrchestrationV2RuntimeRequest,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
+  WireServerSettings,
   WireSubagentTelemetryEntry,
+  WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { CommandPalette } from "./CommandPalette.tsx";
+import { NEW_THREAD_DRAFT_KEY } from "../state/store/pendingLaunch.ts";
 import {
   T0 as FIXTURE_T0,
+  T0_MS,
   T1,
   makeProject as fixtureMakeProject,
   makeTelemetryEntry,
@@ -652,5 +658,445 @@ describe("CommandPalette Fleet toggle", () => {
       headerFleetBtn.click();
     });
     expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, true);
+  });
+});
+
+describe("CommandPalette GHOST//CMD operator verbs", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  const THREAD_ID = "thread-ops";
+  const NOW_MS = T0_MS + 60 * 60_000;
+
+  beforeEach(() => {
+    vi.setSystemTime(NOW_MS);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function operatorSpies() {
+    const spies = {
+      selectThread: vi.fn(),
+      setFleetRailOpen: vi.fn(),
+      inspectSubagent: vi.fn(),
+      setActiveLens: vi.fn(),
+      jumpToAttention: vi.fn(),
+      setCommandPaletteOpen: vi.fn(),
+      setSelectedWaveIdForThread: vi.fn(),
+      updateThreadDraft: vi.fn(),
+      openInEditor: vi.fn().mockResolvedValue(undefined),
+      dispatchCommand: vi.fn().mockResolvedValue({ sequence: 1 }),
+      stopSubagentWave: vi.fn().mockResolvedValue({ stopped: ["sub-a"], failed: [] }),
+      launchThread: vi.fn(async () => ({}) as never),
+    };
+    useCockpitStore.setState(spies);
+    return spies;
+  }
+
+  function seed(
+    options: {
+      readonly threads?: ReadonlyArray<WireOrchestrationV2ThreadShell>;
+      readonly telemetry?: ReadonlyArray<WireSubagentTelemetryEntry>;
+      readonly projection?: WireOrchestrationV2ThreadProjection | null;
+      readonly settings?: WireServerSettings | null;
+    } = {},
+  ) {
+    const threads = options.threads ?? [makeThreadShell(THREAD_ID, { title: "Ops mission" })];
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": fixtureMakeProject() },
+        threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+      },
+      activeThreadId: THREAD_ID,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: options.projection ?? null,
+      },
+      subagentTelemetryByKey: Object.fromEntries(
+        (options.telemetry ?? []).map((entry) => [entry.key, entry]),
+      ),
+      settings: options.settings ?? null,
+      selectedProjectFilterId: null,
+      commandPaletteOpen: true,
+    });
+  }
+
+  function mount(onStartDraft = vi.fn()) {
+    act(() => {
+      root.render(<CommandPalette onStartDraft={onStartDraft} />);
+    });
+    return onStartDraft;
+  }
+
+  const input = () =>
+    container.querySelector<HTMLInputElement>('input[aria-label="Search commands and threads"]')!;
+  const type = (value: string) => act(() => setNativeValue(input(), value));
+  const options = () => Array.from(container.querySelectorAll<HTMLElement>('[role="option"]'));
+  const press = (key: string, init: KeyboardEventInit = {}) =>
+    act(() => {
+      input().dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
+      );
+    });
+  const flush = () =>
+    act(async () => {
+      for (let tick = 0; tick < 6; tick += 1) await Promise.resolve();
+    });
+
+  function seat(
+    key: string,
+    overrides: Partial<Omit<WireSubagentTelemetryEntry, "supersedes">> = {},
+  ): WireSubagentTelemetryEntry {
+    return makeTelemetryEntry(
+      { key, subagentId: `sub-${key}`, owningThreadId: THREAD_ID, ...overrides },
+      NOW_MS - 60_000,
+    );
+  }
+
+  it("@ indexes live seats with phase stamps, tapes, and tokens, and Enter or Alt+Enter jump to the seat", () => {
+    const spies = operatorSpies();
+    seed({
+      telemetry: [
+        seat("a", {
+          title: "Auth reviewer",
+          phase: "tool_running",
+          activeToolName: "grep",
+          tokenUsage: { totalTokens: 12_400 },
+          cwd: "/work/seat-a",
+        }),
+        seat("b", {
+          title: "Gatekeeper",
+          pendingActions: [
+            {
+              kind: "approval",
+              summary: "Run tests",
+              targetThreadId: "sub-b",
+              audience: "operator",
+              awaitingSinceMs: T0_MS,
+            },
+          ],
+        }),
+        seat("c", { title: "Stalled scout", lastTurnActivityAtMs: NOW_MS - 5 * 60_000 }),
+      ],
+    });
+    mount();
+
+    // The empty palette keeps New thread first and adds a live seat section below.
+    expect(container.querySelector('[role="group"][aria-label="Live Seats"]')).not.toBeNull();
+    expect(input().getAttribute("aria-activedescendant")).toBe(
+      options().find((option) => option.textContent?.includes("New thread"))?.id,
+    );
+
+    type("@");
+    const rows = options();
+    expect(rows.map((row) => row.getAttribute("data-palette-kind"))).toEqual([
+      "seat",
+      "seat",
+      "seat",
+    ]);
+    const text = container.textContent ?? "";
+    expect(text).toContain("TOOL_RUN · grep");
+    expect(text).toContain("GATE");
+    expect(text).toContain("FLATLINE");
+    expect(text).toContain("12.4k tok");
+    expect(container.querySelectorAll('svg[aria-label*="activity tape"]')).toHaveLength(3);
+    expect(container.querySelector('svg[data-stalled="true"]')).not.toBeNull();
+
+    type("@auth");
+    expect(options()).toHaveLength(1);
+    press("Enter", { altKey: true });
+    expect(spies.openInEditor).toHaveBeenCalledWith(
+      expect.objectContaining({ cwd: "/work/seat-a" }),
+    );
+    expect(spies.inspectSubagent).not.toHaveBeenCalled();
+
+    press("Enter");
+    expect(spies.selectThread).toHaveBeenCalledWith(THREAD_ID);
+    expect(spies.inspectSubagent).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "a", owningThreadId: THREAD_ID, subagentId: "sub-a" }),
+    );
+    expect(spies.setCommandPaletteOpen).toHaveBeenCalledWith(false);
+  });
+
+  it("!ap lists approvals with hazard rails, inline-approves only verified plain requests, and routes secrets to Triage", async () => {
+    const spies = operatorSpies();
+    const request: WireOrchestrationV2RuntimeRequest = {
+      kind: "command",
+      id: "req-1",
+      createdAt: FIXTURE_T0,
+      status: "pending",
+      nodeId: "node-1",
+      providerTurnId: null,
+      nativeRequestRef: null,
+      responseCapability: { type: "live", providerSessionId: "session-1" },
+      resolvedAt: null,
+    };
+    const approvalItem = (warning?: string): WireOrchestrationV2ApprovalRequestTurnItem => ({
+      type: "approval_request",
+      id: "item-1",
+      runId: null,
+      status: "waiting",
+      startedAt: FIXTURE_T0,
+      updatedAt: FIXTURE_T0,
+      threadId: THREAD_ID,
+      title: "Run npm test",
+      requestId: "req-1",
+      nodeId: "node-1",
+      providerTurnId: null,
+      providerThreadId: null,
+      completedAt: null,
+      ordinal: 1,
+      nativeItemRef: null,
+      parentItemId: null,
+      requestKind: "command",
+      options: [
+        { decision: "accept", label: "Approve", ...(warning ? { warning } : {}) },
+        { decision: "decline", label: "Deny" },
+      ],
+    });
+    const threads = [
+      makeThreadShell(THREAD_ID, {
+        title: "Ops mission",
+        pendingRuntimeRequest: { kind: "command", id: "req-1", createdAt: FIXTURE_T0 },
+      }),
+      makeThreadShell("thread-other", {
+        title: "Other mission",
+        pendingRuntimeRequest: { kind: "command", id: "req-2", createdAt: T1 },
+      }),
+      makeThreadShell("thread-secret", {
+        title: "Vault mission",
+        pendingOperatorActionCount: 1,
+        pendingOperatorActions: [
+          { kind: "secret", id: "sec-1", summary: "Needs API token", createdAt: T1 },
+        ],
+      }),
+    ];
+    seed({
+      threads,
+      projection: makeProjection(THREAD_ID, {
+        runtimeRequests: [request],
+        turnItems: [approvalItem()],
+      }),
+    });
+    mount();
+
+    type("!ap");
+    const rows = options();
+    expect(rows).toHaveLength(3);
+    expect(rows.every((row) => row.className.includes("ghost-cmd-hazard"))).toBe(true);
+    const approveButtons = container.querySelectorAll('button[aria-label^="Approve "]');
+    expect(approveButtons).toHaveLength(1);
+    expect(rows[1]?.textContent).toContain("TRIAGE");
+    expect(rows.find((row) => row.textContent?.includes("Needs API token"))?.dataset.tone).toBe(
+      "critical",
+    );
+
+    await act(async () => {
+      (approveButtons[0] as HTMLButtonElement).click();
+      await Promise.resolve();
+    });
+    expect(spies.dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "runtime-request.respond",
+        threadId: THREAD_ID,
+        requestId: "req-1",
+        decision: "accept",
+      }),
+    );
+    expect(spies.setCommandPaletteOpen).not.toHaveBeenCalled();
+
+    type("!ap token");
+    expect(options()).toHaveLength(1);
+    press("Enter");
+    expect(spies.setActiveLens).toHaveBeenCalledWith("triage");
+    expect(spies.jumpToAttention).not.toHaveBeenCalled();
+
+    // A warned option never gets inline controls.
+    act(() => {
+      useCockpitStore.setState({
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: THREAD_ID,
+          projection: makeProjection(THREAD_ID, {
+            runtimeRequests: [request],
+            turnItems: [approvalItem("Runs with network access")],
+          }),
+        },
+      });
+    });
+    type("!");
+    expect(container.querySelectorAll('button[aria-label^="Approve "]')).toHaveLength(0);
+  });
+
+  it("ctx ranks threads with known context usage on an LED meter", () => {
+    operatorSpies();
+    seed({
+      projection: makeProjection(THREAD_ID, {
+        providerThreads: [
+          {
+            contextUsage: { usedTokens: 142_000, maxTokens: 200_000 },
+          } as unknown as WireOrchestrationV2ThreadProjection["providerThreads"][number],
+        ],
+      }),
+    });
+    mount();
+
+    type("ctx");
+    const rows = options();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain("142k/200k");
+    expect(rows[0]?.textContent).toContain("71%");
+    expect(rows[0]?.querySelector('[role="meter"]')).not.toBeNull();
+  });
+
+  it(">roster pins recently used rosters, prefills a mission draft, and dispatches inline prompts", async () => {
+    const spies = operatorSpies();
+    const rosters: ReadonlyArray<WireTeamRoster> = [
+      {
+        id: "review-squad",
+        name: "Review Squad",
+        keywords: ["review", "audit"],
+        seats: [{ id: "s1", count: 2 }, { id: "s2" }],
+      },
+      { id: "ship-crew", name: "Ship Crew", keywords: ["ship"], seats: [{ id: "s1" }] },
+    ];
+    seed({
+      telemetry: [seat("a", { rosterName: "Ship Crew" })],
+      settings: {
+        defaultRuntimeMode: "auto",
+        teamRosters: rosters,
+      } as unknown as WireServerSettings,
+    });
+    const onStartDraft = mount();
+
+    type(">roster");
+    const rows = options();
+    expect(rows.map((row) => row.getAttribute("data-palette-kind"))).toEqual(["roster", "roster"]);
+    expect(rows[0]?.textContent).toContain("Ship Crew");
+    expect(rows[0]?.textContent).toContain("RECENT");
+    expect(rows[1]?.textContent).toContain("3 seats");
+
+    act(() => rows[1]!.click());
+    expect(spies.updateThreadDraft).toHaveBeenCalledWith(
+      NEW_THREAD_DRAFT_KEY,
+      expect.any(Function),
+    );
+    const updater = spies.updateThreadDraft.mock.lastCall?.[1] as (draft: {
+      readonly text: string;
+    }) => { readonly text: string };
+    expect(updater({ text: "" }).text).toBe("review: ");
+    expect(onStartDraft).toHaveBeenCalledWith("proj-1");
+
+    type(">roster review: fix the auth flow");
+    expect(options()).toHaveLength(1);
+    expect(options()[0]?.textContent).toContain("Dispatch Review Squad");
+    press("Enter");
+    await flush();
+    expect(spies.launchThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-1",
+        workspaceStrategy: { type: "root" },
+        initialMessage: { text: "review: fix the auth flow", attachments: [] },
+      }),
+    );
+  });
+
+  it("/ indexes working-set files, flags multi-seat write collisions, and jumps to the live writer", () => {
+    const spies = operatorSpies();
+    seed({
+      telemetry: [
+        seat("a", {
+          cwd: "/repo",
+          workingSet: [
+            { path: "src/auth.ts", op: "edit", at: T0_MS + 1, source: "push" },
+            { path: "README.md", op: "read", at: T0_MS, source: "push" },
+          ],
+        }),
+        seat("b", {
+          cwd: "/repo",
+          workingSet: [{ path: "./src/auth.ts", op: "write", at: T0_MS + 2, source: "push" }],
+        }),
+      ],
+    });
+    mount();
+
+    type("/");
+    const rows = options();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("src/auth.ts");
+    expect(rows[0]?.textContent).toContain("COLLISION");
+    expect(rows[1]?.textContent).toContain("README.md");
+    expect(rows[1]?.textContent).not.toContain("COLLISION");
+
+    type("/auth");
+    press("Enter");
+    expect(spies.inspectSubagent).toHaveBeenCalledWith(expect.objectContaining({ key: "b" }));
+  });
+
+  it(">stop wave and >draft review act on the active thread's waves, and # jumps to a wave", () => {
+    const spies = operatorSpies();
+    seed({
+      telemetry: [seat("a", { title: "Seat A" }), seat("b", { title: "Seat B" })],
+      projection: makeProjection(THREAD_ID),
+    });
+    mount();
+
+    type(">stop wave");
+    const stop = options().find((row) => row.textContent?.includes("Stop wave"));
+    expect(stop).toBeDefined();
+    act(() => stop!.click());
+    expect(spies.stopSubagentWave).toHaveBeenCalledWith(
+      THREAD_ID,
+      expect.arrayContaining(["sub-a", "sub-b"]),
+    );
+
+    type(">draft review");
+    const review = options().find((row) => row.textContent?.includes("Draft review"));
+    act(() => review!.click());
+    expect(spies.updateThreadDraft).toHaveBeenCalledWith(THREAD_ID, expect.any(Function));
+    const updater = spies.updateThreadDraft.mock.lastCall?.[1] as (draft: {
+      readonly text: string;
+    }) => { readonly text: string };
+    expect(updater({ text: "" }).text).toMatch(/^Review wave /u);
+
+    type("#wave");
+    expect(options()).toHaveLength(1);
+    press("Enter");
+    expect(spies.setSelectedWaveIdForThread).toHaveBeenCalledWith(THREAD_ID, "run-1:wave-0");
+  });
+
+  it("navigates with J/K only while the input is empty and fills verbs from the hint bar", () => {
+    operatorSpies();
+    seed();
+    mount();
+
+    const first = input().getAttribute("aria-activedescendant");
+    press("j");
+    const second = input().getAttribute("aria-activedescendant");
+    expect(second).not.toBe(first);
+    press("k");
+    expect(input().getAttribute("aria-activedescendant")).toBe(first);
+
+    expect(container.textContent).toContain("GHOST//CMD");
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Filter by @seat"]')!.click();
+    });
+    expect(input().value).toBe("@");
+    expect(container.querySelector('[role="dialog"]')?.getAttribute("data-palette-mode")).toBe(
+      "seats",
+    );
+
+    // Once text is typed, j and k are ordinary characters again.
+    type("kill");
+    const typed = new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true });
+    act(() => {
+      input().dispatchEvent(typed);
+    });
+    expect(typed.defaultPrevented).toBe(false);
   });
 });
