@@ -45,6 +45,7 @@ import {
   type QuotaReadout,
   readQuota,
   settingsFailoverRank,
+  quotaFreshness,
   sourceFromKey,
 } from "./gridWorkload.ts";
 import { useQuotaClock, useQuotaProviders } from "./useQuotaProviders.ts";
@@ -87,14 +88,6 @@ interface EvaluatedCandidate {
   readonly chainRank: number;
   readonly originalIndex: number;
 }
-
-const BUCKET_RANK: Readonly<Record<AllowanceBucket, number>> = {
-  healthy: 0,
-  low: 1,
-  unknown: 2,
-  "refresh-failed": 3,
-  exhausted: 4,
-};
 
 function candidateHealthOf(provider: WireProviderStatus): CandidateHealth {
   if (!provider.enabled || provider.status === "disabled") return "disabled";
@@ -259,6 +252,7 @@ function allowanceBucketOf(provider: WireProviderStatus, quota: QuotaReadout): A
   if (provider.driver === "deepseek") {
     const balance = provider.dashboardBalance;
     if (balance === undefined) return "unknown";
+    if (balance.lastProbeFailed) return "refresh-failed";
     return balance.balance <= 0 ? "exhausted" : "healthy";
   }
   if (quota.state === "limited") return "exhausted";
@@ -492,13 +486,7 @@ export function RosterAlternatives({
       evaluated
         .filter((candidate) => candidate.eligible)
         .toSorted((left, right) => {
-          const rankDiff = BUCKET_RANK[left.bucket] - BUCKET_RANK[right.bucket];
-          if (rankDiff !== 0) return rankDiff;
-          if (left.bucket === "healthy" || left.bucket === "low") {
-            const leftPct = left.isCash ? 100 : (left.quota.tightest?.remainingPercent ?? 0);
-            const rightPct = right.isCash ? 100 : (right.quota.tightest?.remainingPercent ?? 0);
-            if (rightPct !== leftPct) return rightPct - leftPct;
-          }
+          // Use configured order, keeping targets stationary when an allowance or model changes.
           return left.chainRank - right.chainRank || left.originalIndex - right.originalIndex;
         }),
     [evaluated],
@@ -784,12 +772,14 @@ export function RosterAlternatives({
         ) : (
           eligibleCandidates.map((candidate, index) => {
             const checked = stagedProviderId === candidate.provider.instanceId;
-            const tabIndex = stagedProviderId === null ? (index === 0 ? 0 : -1) : checked ? 0 : -1;
+            const tabIndex = stagedCandidate === null ? (index === 0 ? 0 : -1) : checked ? 0 : -1;
             const age = formatAge(candidate.checkedAt, now);
             const account = candidate.provider.dashboardBalance;
             const isDashboard = candidate.isCash || candidate.quota.source === "dashboard";
             const probeFailed =
               Boolean(account?.lastProbeFailed) || candidate.quota.lastProbeFailed;
+            const fresh = quotaFreshness(candidate.checkedAt, connectionState, probeFailed, now);
+            const stale = fresh === "disconnected" || fresh === "aged" || fresh === "probe-failed";
             return (
               <button
                 key={candidate.provider.instanceId}
@@ -839,7 +829,7 @@ export function RosterAlternatives({
                             : t("Quota unknown")}
                       </Pill>
                     ) : null}
-                    {staleConnection && candidate.checkedAt !== null ? (
+                    {stale && candidate.checkedAt !== null ? (
                       <Pill tone="warn">{t("Stale")}</Pill>
                     ) : null}
                   </span>
@@ -908,10 +898,7 @@ export function RosterAlternatives({
                 )}
 
                 {candidate.checkedAt !== null ? (
-                  <div
-                    className="syn-alt-meta"
-                    data-alt-freshness={staleConnection ? "stale" : "live"}
-                  >
+                  <div className="syn-alt-meta" data-alt-freshness={stale ? "stale" : "live"}>
                     {staleConnection
                       ? t("Last known value · connection {state}", {
                           state: t(CONNECTION_META[connectionState].label).toLowerCase(),

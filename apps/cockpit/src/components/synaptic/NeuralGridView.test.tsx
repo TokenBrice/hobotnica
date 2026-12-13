@@ -2387,6 +2387,16 @@ describe("NeuralGridView", () => {
       expect(exhaustedWarning.dataset.warningProvider).toBe("claudeAgent");
       expect(exhaustedWarning.dataset.warningDiagnostics).toBe("provider-health");
       expect(exhaustedWarning.dataset.warningSettingsTab).toBe("providers");
+      const originalSettings = useCockpitStore.getState().settings;
+      click(exhaustedWarning.querySelector("button"));
+      expect(
+        container.querySelector("[data-roster-alternatives]")?.getAttribute("data-slot-id"),
+      ).toBe("writing");
+      expect(inspector().dataset.inspectorKey).toBe("writing");
+      expect(inspector().querySelector("[data-compare-slot]")?.getAttribute("aria-expanded")).toBe(
+        "true",
+      );
+      expect(useCockpitStore.getState().settings).toBe(originalSettings);
     } finally {
       vi.useRealTimers();
     }

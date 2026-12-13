@@ -584,6 +584,7 @@ export default {
   "API account": "API налог",
 
   // Roster alternatives
+  "{warning}. Compare alternatives for {slot}": "{warning}. Упоредите алтернативе за {slot}",
   "Compare alternatives": "Упореди алтернативе",
   "Close comparison": "Затвори поређење",
   "Planned seat to compare": "Планирано место за поређење",
@@ -598,7 +599,6 @@ export default {
   Stale: "Застарело",
   "Quota refresh failed": "Освежавање квоте неуспешно",
   "Zero balance": "Нулто стање",
-  "Top-up detected": "Уочена допуна",
   "No daily reading yet": "Још нема дневног очитавања",
   "~{spent} today": "~{spent} данас",
   "Family · {family}": "Породица · {family}",

@@ -2046,3 +2046,25 @@ button.syn-grid-work-title:hover {
     border: 1px solid CanvasText;
   }
 }
+
+.syn-grid-warning-link {
+  text-align: start;
+  color: inherit;
+  cursor: pointer;
+  min-height: 24px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.syn-grid-warning-link svg {
+  display: inline;
+  margin-inline-start: 4px;
+  vertical-align: middle;
+}
+.syn-grid-warning-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.syn-grid-warning-link:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 1px;
+}

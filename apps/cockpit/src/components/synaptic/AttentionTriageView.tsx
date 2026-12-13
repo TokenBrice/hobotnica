@@ -12,6 +12,7 @@ import {
   Lock,
   Network,
   ShieldCheck,
+  Undo2,
 } from "lucide-react";
 import {
   Fragment,
@@ -36,6 +37,7 @@ import {
   newClientId,
 } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore, type CockpitStoreState } from "../../state/cockpitStore.ts";
+import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { getContextMenuState } from "../../state/contextMenu.ts";
 import type { NeuralTape } from "../../state/neuralTape.ts";
 import {
@@ -507,6 +509,21 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const focusTarget = useCockpitStore((state) => state.focusNeedsYouTarget);
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
+  const point = useCockpitStore((state) => state.attentionReturnPoint);
+  const resume = useCockpitStore((state) => state.returnToInterruptedWork);
+  const returnLens = point?.compare ? "council" : point?.activeLens;
+  const resumeButton = point ? (
+    <button
+      type="button"
+      className="syn-triage-action syn-triage-return"
+      data-return-work=""
+      onClick={resume}
+    >
+      <Undo2 size={14} aria-hidden="true" />
+      {returnLens === "council" ? t("Return to Council") : t("Return to interrupted work")}
+      <kbd>{SHORTCUT.back}</kbd>
+    </button>
+  ) : null;
   const listRef = useRef<HTMLOListElement>(null);
   const deckRef = useRef<HTMLDivElement>(null);
 
@@ -1156,7 +1173,9 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
             <button
               type="button"
               className="syn-triage-action"
-              onClick={() => setActiveLens("constellation")}
+              onClick={() =>
+                returnLens === "constellation" ? resume() : setActiveLens("constellation")
+              }
             >
               <Network className="h-3.5 w-3.5" aria-hidden="true" />
               {t("Return to Constellation")}
@@ -1165,11 +1184,12 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
               type="button"
               className="syn-triage-action"
               data-variant="brand"
-              onClick={() => setActiveLens("synapse")}
+              onClick={() => (returnLens === "synapse" ? resume() : setActiveLens("synapse"))}
             >
               <Activity className="h-3.5 w-3.5" aria-hidden="true" />
               {t("Return to Synapse")}
             </button>
+            {returnLens !== "synapse" && returnLens !== "constellation" ? resumeButton : null}
           </div>
         </div>
       </div>
@@ -1258,6 +1278,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
               </span>
             ) : null}
           </div>
+          {resumeButton}
           <div role="tablist" aria-label={t("Triage filters")} className="syn-triage-tabs">
             {TRIAGE_CATEGORIES.map((id) => (
               <button

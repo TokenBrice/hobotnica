@@ -836,3 +836,17 @@
     border-color: Highlight;
   }
 }
+
+.syn-triage-queue > .syn-triage-return {
+  margin-inline: 12px;
+  margin-block-start: 8px;
+  align-self: flex-start;
+  flex-wrap: wrap;
+  text-align: start;
+  min-height: 28px;
+  font-size: 12px;
+}
+.syn-triage-return kbd {
+  color: var(--ink-secondary);
+  font: 11px var(--font-mono);
+}
