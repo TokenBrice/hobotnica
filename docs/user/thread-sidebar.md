@@ -8,11 +8,11 @@ Choose **Two** or **Three** on the bottom command strip to arrange independent c
 
 Each conversation keeps its own draft, attachments, model, permissions, queue and reading position. Click inside a pane or focus its composer to select it. The lit frame, pane number and destination above the message tell you which project will receive your next message. Shortcuts follow the selected pane. Closing a pane leaves its thread and any running work intact.
 
-- **Focus** isolates the selected conversation and reduces the visual effects. Choose **Exit focus** to restore your arrangement. This is separate from **Summarize routine tools** in the thread header or its actions menu.
+- **Focus** isolates the selected conversation and reduces the visual effects. Open **Fleet** (`Alt+3`) or inspect an agent to keep a single conversation beside its agents. In a very narrow desktop tile the panel opens over the conversation. `Escape` closes the panel first. Choose **Exit focus** to restore your arrangement. This is separate from **Summarize routine tools** in the thread header or its actions menu.
 - When the window narrows, use the numbered tabs to bring a hidden conversation back. Widen the window to see more of the same conversations at once. The palette also offers **Next pane** and **Previous pane**.
 - **Threads** (`Ctrl+B`) opens the searchable library. It can sit beside your conversations when they have room. In a narrow window it opens over the workspace.
 - Click **Command** at the lower left to open the fan, then choose Threads, Constellation, Neural Grid, Triage or Focus. You can also drag from the crest toward an action and release. Move back to the center to cancel. Use the arrow keys to move between commands and `Escape` to close.
-- Use `Alt+C` in a chat to compare subagents. `Alt+Shift+3` also opens Council when you need to find a comparison or prepare a review wave. See [Fleet and Council](./subagents.md#fleet-rail-live-child-inspector-and-council-compare).
+- Use `Alt+C` to compare subagents or open the Council picker. Press it again or use `Alt+W` to return to the workspace. See [Fleet and Council](./subagents.md#fleet-rail-live-child-inspector-and-council-compare).
 
 ## Start a thread
 

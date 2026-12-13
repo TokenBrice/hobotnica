@@ -7,11 +7,20 @@ Hobotnica tracks per-provider subscription quota windows (when reported by the p
 When a provider reports active allowance windows (such as 5-hour session, 7-day weekly, or 30-day monthly limits):
 
 - **Model Picker (`Alt+M`)**: Displays compact quota micro-bars (`5h`, `7d`, `30d`) with remaining percentage and a pace indicator tick.
-- **Composer warning**: When any quota window drops into the warning threshold, a low-quota indicator highlights the tightest window right in the composer.
+- **Neural Grid** (`Alt+E`) shows remaining quotas beside provider loads. Select a provider for individual windows, reset times and the age of the report.
 
-The picker shows the tightest session and weekly allowances for the highlighted model. The composer checks the selected model. For example, if Claude reports that Fable is out of weekly quota, Sonnet remains available while the shared limits have room. Automatic failover skips other versions and aliases that share the rejected allowance. A model limit that matches no catalog entry appears only in quota reports.
+The picker shows the tightest session and weekly allowances for the highlighted model. For example, if Claude reports that Fable is out of weekly quota, Sonnet remains available while the shared limits have room. Automatic failover skips other versions and aliases that share the rejected allowance. A model limit that matches no catalog entry appears only in quota reports.
 
 Pure API-key accounts generally do not report subscription quota windows.
+
+## Local dashboard readings
+
+If a provider has no applicable quota report, Neural Grid and Constellation can use your Caelestia dashboard's existing local cache at `~/.cache/ai-usage-widget/usage-state.json`. The Grid inspector identifies these readings as **Caelestia**. All percentages in the Grid are **remaining**, so 0% used on the dashboard means 100% left.
+
+- Antigravity has separate five-hour and weekly allowances for Gemini and for Claude/GPT. The inspector shows both families. The overview prefers Gemini and roster checks use the requested model family.
+- Grok reports its weekly allowance. GLM uses the Z.AI five-hour and weekly allowances.
+
+Readings are limited to the matching default local instances. A missing or invalid cache leaves the quota unknown. Each reading expires at its reset or, without a reset time, after the window duration. All readings expire within seven days. Hobotnica reads this file locally, makes no additional provider requests and never uses dashboard readings to choose an automatic failover.
 
 ## Usage-limit pauses and recovery
 
@@ -26,7 +35,7 @@ When Codex reports plan windows, Hobotnica uses those windows for delegation, fa
 
 ## Quotas and failover settings
 
-**Settings → Providers & Auth → Quotas & Failover** controls what happens when a thread hits a limit:
+**Settings → Providers & Auth → Limits & routing** controls what happens when a thread hits a limit:
 
 - **Automatic failover**: **Manual only** (the default), **Same provider driver**, or **Across eligible providers**. When enabled, a limited run continues on the next eligible instance from the **Failover chain** (`quotaFailoverChain` in `settings.json`). Hobotnica only picks a candidate that supports the run's permission mode, interaction mode, and workspace, and never retries the same exhausted quota under another instance name.
 - **Resume limited threads after reset**: continues automatically when the provider reports a reset time (`autoResumeLimitedThreads`).

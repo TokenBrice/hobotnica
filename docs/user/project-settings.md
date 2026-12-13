@@ -2,27 +2,29 @@
 
 Hobotnica separates **Cockpit UI preferences** (saved locally in browser storage, such as stream width, sidebar collapse, and raw delegation tool visibility) from **server settings** (stored on disk at `<hobotnica-home>/userdata/settings.json`, default `~/.local/share/hobotnica/userdata/settings.json`).
 
-Open **Settings** anytime with `Ctrl+,` (`Cmd+,` on macOS) or from the Navigation Rail footer.
+Open **Settings** anytime with `Ctrl+,` (`Cmd+,` on macOS) or from the gear on the command strip. Use the left rail to select a category and the row above the controls to select a section.
 
 ## Cockpit Settings tabs
 
-- **Providers & Auth**: Inspect binary version, authentication status, and model count for **Codex**, **Claude**, **Antigravity**, **GLM (Z.AI)**, **Grok**, **DeepSeek**, and any extra configured instances; sign in/out of Antigravity (Google OAuth or `agy` CLI import); configure local ACP command path/arguments and the DeepSeek API key; set **Quotas & Failover** (see [Usage and quotas](./usage.md#quotas-and-failover-settings)); and trigger **Refresh All**.
-- **General**:
-  - **Defaults**: Default model, permission mode (`Supervised`, `Auto-accept edits`, `Auto`, `Full access`), workspace mode (`Local` vs `Worktree`), and **New worktrees fetch latest remote ref**.
-  - **Projects & Storage**: Configure the **Clone / Add Project base directory**, inspect the worktrees directory, and manage registered projects (see [Remove a project](#remove-a-project)).
-  - **Timeline & Cockpit**:
-    - **Stream width**: `Comfortable` (744px), `Wide` (1152px), or `Full` (100%).
-    - **Auto-settle inactive threads after (days)**: Blank disables; whole number from `1` to `90` days settles idle threads automatically.
-    - **Auto-settle thread on PR merge**: Automatically settles a thread once its linked GitHub PR merges.
-    - **Show raw delegation tool calls in timeline**: Displays low-level subagent dispatch/status tool rows alongside delegation wave cards.
-  - **Integrations**: The ClaudeVille bridge (loopback target `127.0.0.1:4000`, protocol `hobotnica-telemetry.v1`, Hyprland window class, token path, live eligible subagent count, and a **Test Connection** button), **Show ClaudeVille agent portraits**, **Wayland / Hyprland presence** (status file for Waybar and desktop shell badges), and **Desktop notifications** (`Off` by default, `Needs you` for operator requests only, or `All` including run and wave completions).
-  - **Open settings.json in editor**: Opens `userdata/settings.json` directly in your configured editor for advanced server settings.
+- **Providers & Auth** groups setup and routing separately.
+  - **Connections** shows the binary, account and models for each provider. Jump to a provider, then expand **Configuration** to edit its settings. Sign in to Antigravity, choose a local ACP command or manage API keys here.
+  - **Limits & routing** shows quota reports and the [failover policy and chain](./usage.md#quotas-and-failover-settings).
+- **General** groups preferences by task.
+  - **Interface** sets the language, theme, HUD intensity, stream width (`Comfortable` at 744px, `Wide` at 1152px or `Full`) and **Show raw delegation tool calls in timeline**.
+  - **Defaults** sets the model, permission mode, workspace mode and **New worktrees fetch latest remote ref** for new threads.
+  - **Projects** shows registered projects, the worktree directory and the **Clone / Add Project base directory**. A blank auto-settle interval disables it. Enter 1 to 90 days to settle idle threads automatically. You can also settle a thread when its linked pull request merges.
+  - **Integrations** contains desktop notifications, Wayland and Hyprland presence, ClaudeVille portraits, the bridge status and **Test Connection**.
+  - **System** shows the running build and lets you open the server's `settings.json` in your editor.
 - **Teams & Rosters**: Create, edit, and delete [team rosters](./subagents.md#team-rosters), override rosters a repository shares in `hobotnica.json`, and set **Delegation guidance**, up to 1,000 characters of rules the orchestrating agent reads as `operatorGuidance`.
 - **Keybindings**: Read-only physical-key (`event.code`) shortcut reference.
 
+## Change the interface language
+
+Open **Settings → General → Interface** and choose **English** or **Српски (ћирилица)**. The change applies immediately and is saved in the local cockpit profile. To switch back, choose **Подешавања → Опште → Интерфејс → English**. Conversation content, project names, model identifiers, tool output and provider messages stay in their original language. The command palette accepts Serbian and English action names.
+
 ## Remove a project
 
-Remove a registered project with the trash icon on its row in **Settings → General → Projects & Storage**, or right-click the project in the Navigation Rail's project switcher and choose **Remove**. Both ask for confirmation first.
+Remove a registered project with the trash icon on its row in **Settings → General → Projects**, or right-click the project in the Navigation Rail's project switcher and choose **Remove**. Both ask for confirmation first.
 
 - Removing a project unregisters it from Hobotnica. The project folder on disk is kept.
 - If the project still has threads, the confirmation warns that every thread in it (including archived and older ones) and its history will be deleted and any running work will stop, and the button changes to **Remove project and threads**. Clean thread worktrees may be removed if worktree cleanup on delete is enabled.

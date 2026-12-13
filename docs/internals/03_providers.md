@@ -131,6 +131,10 @@ options cache binding carries a format version, so a cache written before this r
   Nothing an adapter emits during `openSession` is visible, because the session is not attached yet.
   Turn start republishes `runtime.providerSession`, so a phase that spans it must be on that record.
 
+## Local quota display
+
+The server projects a bounded, owner-checked subset of the local dashboard cache onto matching default instances in the config stream. The dashboard field is display-only. Keep it separate from provider usage limits in the registry, routing, quota enforcement and automatic recovery. The cockpit expires cached windows even while disconnected. See [local dashboard readings](../user/usage.md#local-dashboard-readings) for the supported allowances.
+
 ## Process, setup, and security boundaries
 
 - **Health checks must stay passive.** Background status and model probes must never open a session

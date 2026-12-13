@@ -90,6 +90,10 @@ The per-window layout stores IDs and requested width in panes. Draft content rem
   drafts and raises a reload banner ([`chunkReloadGuard.ts`](../../apps/cockpit/src/state/chunkReloadGuard.ts),
   [`chunkReloadGuard.test.ts`](../../apps/cockpit/src/state/chunkReloadGuard.test.ts)).
 
+## Interface language
+
+Localize interface copy at render time. Keep identifiers, drafts, agent content, command payloads, provider output and stored records unchanged. Pass dynamic data through named substitutions. The English text is the fallback. The Serbian Cyrillic catalog loads on demand, including during startup for profiles that selected it. Use stable data attributes for selectors that drive behavior or layout, since visible and accessible labels change while components stay mounted.
+
 ## CSS and markup rules
 
 [`cssAudit.test.ts`](../../apps/cockpit/src/styles/cssAudit.test.ts) scans every non-test cockpit

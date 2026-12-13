@@ -2,6 +2,8 @@
 
 Use the Cockpit composer (`Alt+2` to focus) to send prompts, attach images and files, pick models and reasoning options, invoke slash commands, and steer or queue follow-ups while an agent is working.
 
+The attachment control and the permission switch sit at the left of each composer's lower bar. Check the project, thread and access level before sending. **Full Access** has an amber striped indicator. Each pane keeps its own permission choice.
+
 ## Quote an answer into another chat
 
 With [multiple conversations open](./thread-sidebar.md#work-across-projects), choose **Quote into…** beside a completed assistant answer. You can select a passage first, choose the reply, or pick a fenced code block. Check the pane number, project, branch and thread title, then review the text and choose **Add to draft**. This appends a blockquote with its source. Your existing draft and attachments stay in place. You decide when to send.
@@ -34,7 +36,7 @@ Open the Model Picker from the composer toolbar or press `Alt+M`:
 - Pick across ready provider instances (**Claude**, **Codex**, **Antigravity**, and configured **ACP** agents), or press `Ctrl+1`–`Ctrl+9` to pick a numbered visible model directly.
 - Adjust provider-advertised options (such as reasoning effort or thinking level) and **Interaction mode** (`Default` vs `Plan`).
 - Switch providers mid-thread—Hobotnica hands off conversation context seamlessly.
-- When a provider reports subscription limits, quota micro-bars appear in the picker and a warning indicator appears in the composer when a window runs low (see [Usage and quotas](./usage.md)).
+- Check provider-reported limits in the picker or open **Neural Grid** with `Alt+E` for [usage and quotas](./usage.md). The context meter shows how much of the conversation fits in the current context window.
 
 ## Attach images and files
 
@@ -60,6 +62,10 @@ Type `/` at the start of the composer to filter built-in Cockpit commands and pr
 Provider-specific slash commands (such as `/compact` or Claude/Antigravity skills) also appear in the `/` menu when advertised by the active provider.
 
 > `/clear` resets provider conversation context and preserves repository files. Use `/fork` to continue from the latest stable run in a new thread.
+
+## Mission plan
+
+Click anywhere on the mission plan bar or press `Alt+T` to expand or collapse it. The numbered steps show progress and reported durations. When a long plan is open, the current objective stays visible as you scroll. Use the separate dismiss control to clear a completed plan.
 
 ## Goals
 
