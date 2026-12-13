@@ -670,6 +670,8 @@ export function paintOrbitCrestLayer(
 export interface OrbitLivePaintOptions extends OrbitPaintOptions {
   readonly selectedId: string | null;
   readonly trace: ReadonlySet<string>;
+  /** Unselected fleet at the current scale. Only its highlighted route changes on selection. */
+  readonly fleet?: CanvasImageSource | undefined;
   /** Cached crest layers; the crest is painted inline when absent. */
   readonly crest?: OrbitCrestImage | undefined;
 }
@@ -678,15 +680,13 @@ function curveOf(curve: OrbitCurve) {
   return [rel(curve.p0), rel(curve.p1), rel(curve.p2), rel(curve.p3)] as const;
 }
 
-/** Data layer: sectors, thread planes, seat emitters and the cephalopod crest. */
-export function paintOrbitLive(
+function drawFleet(
   ctx: CanvasRenderingContext2D,
   scene: OrbitScene,
   options: OrbitLivePaintOptions,
-): void {
-  begin(ctx, options.pixelScale);
+) {
   const pen = createPen(ctx, options, CREST_SEED);
-  const { depth, tilt, rand, pt, path, arc, dot, flare, line, curve, node, stroke } = pen;
+  const { depth, tilt, pt, path, arc, dot, flare, line, curve, node, stroke } = pen;
   const lift = depth ? ORBIT_LIFT : 0;
   const drop = depth ? ORBIT_DROP : 0;
   const { trace, selectedId } = options;
@@ -694,6 +694,7 @@ export function paintOrbitLive(
 
   ctx.globalCompositeOperation = "lighter";
   for (const project of scene.projects) {
+    if (options.fleet && !trace.has(project.id)) continue;
     const col = SEVERITY_COLOR[project.severity];
     const hot = trace.has(project.id);
     const a = project.angle;
@@ -742,6 +743,7 @@ export function paintOrbitLive(
   }
 
   for (const thread of scene.threads) {
+    if (options.fleet && !trace.has(thread.id)) continue;
     const project = scene.projects.find((mark) => mark.projectId === thread.projectId);
     if (project === undefined) continue;
     const col = SEVERITY_COLOR[project.severity];
@@ -755,6 +757,7 @@ export function paintOrbitLive(
     }
   }
   for (const aggregate of scene.threadAggregates) {
+    if (options.fleet && !trace.has(aggregate.id)) continue;
     const project = scene.projects.find((mark) => mark.projectId === aggregate.projectId);
     if (project === undefined) continue;
     ctx.setLineDash([4, 5]);
@@ -769,6 +772,7 @@ export function paintOrbitLive(
   }
 
   for (const seat of scene.seats) {
+    if (options.fleet && !trace.has(seat.id)) continue;
     const color = seatColor(seat);
     const active = seat.id === selectedId;
     const traced = trace.has(seat.id);
@@ -859,6 +863,7 @@ export function paintOrbitLive(
     }
   }
   for (const pathMark of scene.paths) {
+    if (options.fleet && !trace.has(pathMark.id)) continue;
     const target = rel(pathMark.point);
     ctx.setLineDash([2, 3]);
     for (const seatId of pathMark.visibleSeatIds) {
@@ -870,6 +875,7 @@ export function paintOrbitLive(
 
   ctx.globalCompositeOperation = "source-over";
   for (const thread of scene.threads) {
+    if (options.fleet && !trace.has(thread.id)) continue;
     const project = scene.projects.find((mark) => mark.projectId === thread.projectId);
     node(
       rel(thread.point),
@@ -882,12 +888,15 @@ export function paintOrbitLive(
     );
   }
   for (const aggregate of scene.threadAggregates) {
+    if (options.fleet && !trace.has(aggregate.id)) continue;
     node(rel(aggregate.point), 4, 10, SEVERITY_COLOR[aggregate.severity], trace.has(aggregate.id));
   }
   for (const pathMark of scene.paths) {
+    if (options.fleet && !trace.has(pathMark.id)) continue;
     node(rel(pathMark.point), 4, 7, A, trace.has(pathMark.id));
   }
   for (const project of scene.projects) {
+    if (options.fleet && !trace.has(project.id)) continue;
     node(rel(project.point), 6, 15, SEVERITY_COLOR[project.severity], trace.has(project.id));
   }
   ctx.globalCompositeOperation = "lighter";
@@ -899,10 +908,38 @@ export function paintOrbitLive(
     flare(point[0], point[1], 3, 57, col, 0.3);
   }
   ctx.globalCompositeOperation = "source-over";
+}
 
+const EMPTY_TRACE = new Set<string>();
+
+export function paintOrbitFleet(
+  ctx: CanvasRenderingContext2D,
+  scene: OrbitScene,
+  options: OrbitPaintOptions,
+) {
+  begin(ctx, options.pixelScale);
+  drawFleet(ctx, scene, { ...options, selectedId: null, trace: EMPTY_TRACE });
+}
+
+/** Data layer: sectors, thread planes, seat emitters and the cephalopod crest. */
+export function paintOrbitLive(
+  ctx: CanvasRenderingContext2D,
+  scene: OrbitScene,
+  options: OrbitLivePaintOptions,
+): void {
+  begin(ctx, options.pixelScale);
+  if (options.fleet) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = options.trace.size > 0 ? 0.58 : 1;
+    ctx.drawImage(options.fleet, 0, 0);
+    ctx.restore();
+  }
+  if (!options.fleet || options.trace.size > 0) drawFleet(ctx, scene, options);
   const crest = options.crest;
   if (crest === undefined) {
-    paintCrest(pen, scene.severity, options.rich, lift, rand);
+    const pen = createPen(ctx, options, CREST_SEED);
+    paintCrest(pen, scene.severity, options.rich, pen.depth ? ORBIT_LIFT : 0, pen.rand);
     return;
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);

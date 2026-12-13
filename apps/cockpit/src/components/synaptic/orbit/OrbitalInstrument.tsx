@@ -21,6 +21,7 @@ import {
   orbitCrestLayers,
   paintOrbitCrestLayer,
   paintOrbitLive,
+  paintOrbitFleet,
   paintOrbitShell,
   parseCssColor,
   resolveBackingScale,
@@ -205,13 +206,21 @@ interface OrbitPaintCache {
     readonly palette: OrbitPalette;
   } | null;
   shell: { readonly canvas: HTMLCanvasElement; readonly key: string } | null;
+  fleet: { readonly canvas: HTMLCanvasElement; readonly key: string } | null;
   live: { readonly canvas: HTMLCanvasElement; readonly key: string } | null;
   crest: { readonly key: string; readonly image: OrbitCrestImage | undefined } | null;
   readonly crestSurfaces: Map<OrbitCrestLayer, HTMLCanvasElement>;
 }
 
 function createPaintCache(): OrbitPaintCache {
-  return { tokens: null, shell: null, live: null, crest: null, crestSurfaces: new Map() };
+  return {
+    tokens: null,
+    shell: null,
+    fleet: null,
+    live: null,
+    crest: null,
+    crestSurfaces: new Map(),
+  };
 }
 
 function fitCanvas(canvas: HTMLCanvasElement, width: number, height: number): boolean {
@@ -276,8 +285,17 @@ function paintOrbitFrame(cache: OrbitPaintCache, request: OrbitPaintRequest): bo
   const liveKey = `${surfaceKey}:${painted.key}`;
   const liveResized = fitCanvas(live, width, height);
   if (liveResized || cache.live?.canvas !== live || cache.live.key !== liveKey) {
+    // Reuse a single unselected projection. Geometry, status or palette changes invalidate it.
+    const fleetKey = surfaceKey + orbitPaintKey(painted.scene, null, new Set());
+    const fleet = cache.fleet?.canvas ?? document.createElement("canvas");
+    const fleetCtx = fleet.getContext("2d");
+    if (fleetCtx && (fitCanvas(fleet, width, height) || cache.fleet?.key !== fleetKey)) {
+      paintOrbitFleet(fleetCtx, painted.scene, options);
+      cache.fleet = { canvas: fleet, key: fleetKey };
+    }
     paintOrbitLive(liveCtx, painted.scene, {
       ...options,
+      fleet: fleetCtx ? fleet : undefined,
       selectedId: painted.selectedId,
       trace: painted.trace,
       crest: crestImage(cache, options, tokenKey, painted.scene.severity),

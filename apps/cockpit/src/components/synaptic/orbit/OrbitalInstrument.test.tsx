@@ -22,7 +22,12 @@ import {
   useCockpitTestRoot,
 } from "../../../testUtils/cockpitFixtures.ts";
 import { OrbitalInstrument, type OrbitalInstrumentProps } from "./OrbitalInstrument.tsx";
-import { paintOrbitCrestLayer, paintOrbitLive, paintOrbitShell } from "./orbitPainter.ts";
+import {
+  paintOrbitCrestLayer,
+  paintOrbitFleet,
+  paintOrbitLive,
+  paintOrbitShell,
+} from "./orbitPainter.ts";
 import { buildOrbitScene, type OrbitSelection } from "./orbitScene.ts";
 
 vi.mock("./orbitPainter.ts", async (importOriginal) => {
@@ -31,6 +36,7 @@ vi.mock("./orbitPainter.ts", async (importOriginal) => {
     ...actual,
     paintOrbitShell: vi.fn(actual.paintOrbitShell),
     paintOrbitLive: vi.fn(actual.paintOrbitLive),
+    paintOrbitFleet: vi.fn(actual.paintOrbitFleet),
     paintOrbitCrestLayer: vi.fn(actual.paintOrbitCrestLayer),
   };
 });
@@ -285,9 +291,32 @@ describe("OrbitalInstrument", () => {
     flushFrames();
     expect(vi.mocked(paintOrbitLive)).toHaveBeenCalledTimes(2);
     expect(vi.mocked(paintOrbitLive).mock.calls.at(-1)![2].selectedId).toBe("project:proj-a");
-    // Selection does not touch the static material or the crest.
+    // Selection changes the highlights without repainting all unselected links.
+    expect(vi.mocked(paintOrbitFleet)).toHaveBeenCalledTimes(1);
+    const [firstPaint, selectedPaint] = vi.mocked(paintOrbitLive).mock.calls;
+    expect(firstPaint![2].fleet).toBeDefined();
+    expect(selectedPaint![2].fleet).toBe(firstPaint![2].fleet);
     expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(paintOrbitCrestLayer)).toHaveBeenCalledTimes(3);
+  });
+
+  it("reuses the projection buffer and repaints it on data changes", () => {
+    const props = render();
+    flushFrames();
+    act(() =>
+      root.render(
+        <OrbitalInstrument
+          {...props}
+          clusters={fleet([thread("new", "proj-a")], [seat("fresh", "new")])}
+        />,
+      ),
+    );
+    flushFrames();
+    const calls = vi.mocked(paintOrbitFleet).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[1]![0].canvas).toBe(calls[0]![0].canvas);
+    expect(calls[1]![1].seats[0]?.node.agent.key).toBe("fresh");
+    expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(1);
   });
 
   it("repaints on a same-length root token change", async () => {
