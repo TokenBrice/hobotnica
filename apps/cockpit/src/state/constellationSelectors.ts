@@ -125,6 +125,8 @@ export interface ConstellationFleetPulse {
   /** Unique active child seats in scope; root runs are separate. */
   readonly activeSeatCount: number;
   readonly pausedSeatCount: number;
+  readonly unreportedSeatCount: number;
+  readonly unownedSeatCount: number;
   readonly activeRootThreadCount: number;
   /** Roots with a current run. */
   readonly runningRootThreadCount: number;
@@ -326,6 +328,8 @@ export function selectConstellationFleetPulse(
   return {
     activeSeatCount: scope.counts.liveSeatCount,
     pausedSeatCount: scope.counts.pausedSeatCount,
+    unreportedSeatCount: scope.counts.unreportedSeatCount,
+    unownedSeatCount: scope.counts.unownedSeatCount,
     activeRootThreadCount: scope.counts.rootCount,
     runningRootThreadCount: scope.counts.runningRootCount,
     needsYouRootThreadCount: scope.counts.needsYouRootCount,

@@ -51,6 +51,7 @@ import {
   type FiberCurve,
 } from "../../state/constellationSelectors.ts";
 import { groupFleetAgentsByWave, selectThreadFleet } from "../../state/fleetReducer.ts";
+import { selectOlderSettledCursorForScope } from "../../state/shellReducer.ts";
 import { resolveStorage } from "../../state/localPersistence.ts";
 import { pickDefaultModelSelection } from "../../state/modelSelection.ts";
 import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
@@ -165,7 +166,7 @@ function openCollision(cluster: ConstellationCluster, collision: ConstellationCo
   const store = useCockpitStore.getState();
   store.selectThread(collision.threadId);
   store.setFleetRailOpen(collision.threadId, true);
-  const seat = cluster.agents.find((node) => node.agent.key === collision.seatKeys[0]);
+  const seat = cluster.agents.find((node) => node.taskId === collision.taskIds[0]);
   if (seat !== undefined) {
     const { agent } = seat;
     store.inspectSubagent({
@@ -211,9 +212,9 @@ function TentacleField({ satellites, collisions, slotCount }: TentacleFieldProps
   const coreY = height / 2;
   const w = TENTACLE_WIDTH;
   const maxTokens = Math.max(0, ...satellites.map((node) => node.totalTokens ?? 0));
-  const indexByKey = new Map(satellites.map((node, index) => [node.agent.key, index]));
+  const indexByKey = new Map(satellites.map((node, index) => [node.taskId, index]));
   const chords = collisions.flatMap((collision) => {
-    const indices = collision.seatKeys
+    const indices = collision.taskIds
       .map((key) => indexByKey.get(key))
       .filter((index): index is number => index !== undefined)
       .toSorted((left, right) => left - right);
@@ -252,7 +253,7 @@ function TentacleField({ satellites, collisions, slotCount }: TentacleFieldProps
         const strokeWidth = fiberStrokeWidth(node.totalTokens, maxTokens);
         return (
           <g
-            key={node.agent.key}
+            key={node.taskId}
             data-phase={phase}
             style={{ color, "--syn-fiber-w": `${strokeWidth}px` } as CSSProperties}
           >
@@ -432,7 +433,7 @@ const ConstellationClusterView = memo(function ConstellationClusterView({ cluste
             />
             <div className="syn-const-sats" role="list" aria-label="Active child agents">
               {visible.map((node) => (
-                <div key={node.agent.key} role="listitem" className="min-w-0">
+                <div key={node.taskId} role="listitem" className="min-w-0">
                   <SatelliteCard node={node} />
                 </div>
               ))}
@@ -854,6 +855,10 @@ function ProviderQuotaDial({
         <span className="truncate text-xs font-medium text-[var(--ink-primary)]">{pool.label}</span>
         <span className="font-mono text-[10px] text-[var(--ink-muted)]">
           {readout} · {pool.activeSeatCount} live · {pool.status}
+          {pool.rootRunCount > 0
+            ? ` · ${pool.rootRunCount} root${pool.rootRunCount === 1 ? "" : "s"}`
+            : null}
+          {pool.inferredSeatCount > 0 ? ` · ${pool.inferredSeatCount} inferred` : null}
         </span>
         {resets.length > 0 ? (
           <span className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
@@ -903,6 +908,23 @@ function FleetPulseHud({ pulse, onOpenProvider, sinceLastVisit, children }: Flee
           </div>
         ))}
       </dl>
+      {pulse.unreportedSeatCount > 0 ||
+      pulse.unownedSeatCount > 0 ||
+      pulse.pausedSeatCount > 0 ||
+      pulse.unattributedSeatCount > 0 ? (
+        <p className="my-2 text-xs text-[var(--ink-secondary)]">
+          {[
+            pulse.unreportedSeatCount > 0 ? `${pulse.unreportedSeatCount} not loaded` : null,
+            pulse.unownedSeatCount > 0 ? `${pulse.unownedSeatCount} without a known root` : null,
+            pulse.pausedSeatCount > 0 ? `${pulse.pausedSeatCount} paused` : null,
+            pulse.unattributedSeatCount > 0
+              ? `${pulse.unattributedSeatCount} outside enabled pools`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+      ) : null}
       {sinceLastVisit !== null ? (
         <p className="syn-const-since" data-slot="constellation-since-visit">
           Since your visit {sinceLastVisit.minutesAgo} min ago, {sinceLastVisit.added} new ·{" "}
@@ -1230,7 +1252,9 @@ export function ConstellationView({
   const heading = `${projectTitle}　/　${scopeLabel}`;
   const plotTitle =
     reviewState?.wave != null ? `${reviewState.wave.label} review` : "Orbital radar";
-  const partial = scope !== "live" && !inReview && shell.olderSettledCursor !== null;
+  const partial =
+    scope !== "live" && !inReview && selectOlderSettledCursorForScope(shell, projectId) !== null;
+  const loadOlder = useCockpitStore((state) => state.loadOlderSettledThreads);
   const showIndexRail = field.width === 0 || field.width - 276 >= 720;
   const seatStates = shownClusters.flatMap((cluster) =>
     cluster.agents.map((node) => classifySeat(node.agent)),
@@ -1420,6 +1444,18 @@ export function ConstellationView({
             </button>
           ) : null}
         </div>
+        {partial ? (
+          <button
+            type="button"
+            className="syn-const-chip"
+            disabled={shell.olderSettledLoading}
+            onClick={() =>
+              void loadOlder(projectId ? [projectId] : undefined).catch(() => undefined)
+            }
+          >
+            {shell.olderSettledLoading ? "Loading older threads…" : "Load older threads"}
+          </button>
+        ) : null}
         <button type="button" className="syn-const-cta" onClick={() => onStartDraft(projectId)}>
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           New thread

@@ -518,9 +518,14 @@ function SeatDetail({
         <dd>
           <ProviderMark
             driver={agent.providerDriver}
-            instanceId={agent.providerInstanceId}
+            instanceId={
+              seat.provider.kind === "inferred"
+                ? seat.provider.instanceId
+                : agent.providerInstanceId
+            }
             onOpenProvider={onOpenProvider}
           />
+          {seat.provider.kind === "inferred" ? " · inferred" : null}
         </dd>
         <dt>Model</dt>
         <dd>

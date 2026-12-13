@@ -53,6 +53,16 @@ For a single task, include the following guidance in the parent request. You can
 >
 > Follow `next` and grouped wakes. Fetch missing or truncated evidence before claiming a pass. Resume an eligible pause with `task_resume` using `taskId`, `expectedSourceRunId` from `pause.sourceRunId` and a new `clientRequestId`. Use a fresh `delegate_task` for independent review. Fix small issues yourself. Rerun affected checks and final gates on the integrated tree.
 
+## Follow a conversation in Constellation
+
+Open **Command → Constellation** or press `Alt+Shift+1`. In **Holo** each outer hexagon is a project, a diamond marks a thread, and the inner lights are agent seats. Select a mark to trace its owner and read the details. The crest returns to the overview. Use arrow keys to move around and between rings. **Flat** reduces the depth. Stealth, forced colors and devices without canvas support retain an SVG view.
+
+Use **Index** to search all loaded projects, threads, seats and shared paths, including seats grouped under a **+N** mark. The index is the initial view on small screens unless you chose another view. **Cards** shows a project overview. When viewing older work, use **Load older threads** if the list is partial.
+
+- Select a seat to inspect it, review an outstanding request or pin it for comparison. Selecting its provider opens **Neural Grid**.
+- Choose **Locate wave** in the execution stage to review completed results on the map. **Leave review** restores the previous scope. Fleet pulse and provider counts always describe live work.
+- **Shared edit path** means more than one agent reported writing the same path. Check their working directories before assuming a conflict. Separate worktrees may have files with identical names.
+
 ## Check provider load and plan a roster
 
 Open **Neural Grid** from Command or press `Alt+Shift+5`. Under **Live load**, select a provider to trace the conversations using it. Select a conversation to see its providers instead. Root runs and active child seats are counted separately. Paused work, missing data and seats without an identifiable provider have separate indicators. Use **Open beside** to bring a conversation into the workspace.
