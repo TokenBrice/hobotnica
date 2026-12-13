@@ -238,6 +238,7 @@ describe("cockpit crash containment", () => {
     faults.stream.mockImplementation((threadId) => {
       if (threadId === "broken-stream") throw new Error("Stream render failed");
     });
+    await import("./ChatPane.tsx");
     showThread("broken-stream", makeSettledProjection("broken-stream"));
     await act(async () => root.render(<App />));
 

@@ -36,8 +36,6 @@ export function resolveEffectiveFleetOpen(
 
 const NAV_TRACK = "224px";
 const STREAM_WITH_STAGE_TRACK = `minmax(${MIN_MAIN_WIDTH_PX}px, 1fr)`;
-// 25vw + 80px is 380px at 1200px and 440px at 1440px, where 48 dock + 224 nav + 440 Stage
-// leave the stream exactly 728px; the Stage then grows a quarter pixel per pixel up to 640px.
 const SYNAPSE_STAGE_TRACK = "clamp(380px, calc(25vw + 80px), 640px)";
 
 export interface SpatialLayoutInput {
@@ -69,6 +67,12 @@ export interface SpatialLayoutState {
 
 export type SpatialLayoutOutput = SpatialLayoutState;
 
+export function splitStageWidth(width: number, workspace: ChatWorkspace, navInline: boolean) {
+  const count = Math.min(workspace.count, workspace.order.length);
+  const remaining = width - (navInline ? 256 : 0) - count * (560 + 8) - 8;
+  return count > 1 && remaining >= 380 ? Math.min(remaining, 600) : 0;
+}
+
 export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayoutState {
   const ws = input.workspace;
   const multi = ws !== undefined && ws.order.length > 1;
@@ -82,8 +86,11 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
     !input.navOverlayOpen;
   const showNavOverlay = !showNavInline && input.navOverlayOpen;
   const isHalfTile = input.viewportWidth <= HALF_TILE_BREAKPOINT_PX;
-  const rightPanelAsOverlay =
-    multi || isHalfTile || (showNavInline && input.viewportWidth < SYNAPSE_STAGE_WITH_NAV_MIN_PX);
+  const pinnedWidth =
+    multi && ws.stagePinned ? splitStageWidth(input.viewportWidth, ws, showNavInline) : 0;
+  const rightPanelAsOverlay = multi
+    ? pinnedWidth === 0
+    : isHalfTile || (showNavInline && input.viewportWidth < SYNAPSE_STAGE_WITH_NAV_MIN_PX);
   const withNav = (tracks: string) =>
     showNavInline ? `${multi ? "256px" : NAV_TRACK} ${tracks}` : tracks;
   const base = { isHalfTile, showNavInline, showNavOverlay } as const;
@@ -127,7 +134,9 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
     showCompare: false,
     rightPanelAsOverlay,
     gridTemplateColumns: withNav(
-      stageInline ? `${STREAM_WITH_STAGE_TRACK} ${SYNAPSE_STAGE_TRACK}` : "minmax(0, 1fr)",
+      stageInline
+        ? `${STREAM_WITH_STAGE_TRACK} ${pinnedWidth > 0 ? `${pinnedWidth}px` : SYNAPSE_STAGE_TRACK}`
+        : "minmax(0, 1fr)",
     ),
   };
 }

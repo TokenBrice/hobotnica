@@ -135,6 +135,7 @@ import {
   resolveCompactMonitorVisible,
   resolveEffectiveFleetOpen,
   resolveSpatialGridPreset,
+  splitStageWidth,
   resolveSynapseRightPanels,
 } from "./state/workspaceLayout.ts";
 
@@ -1188,6 +1189,51 @@ function CockpitWorkspace() {
     synapsePanels,
   );
 
+  const stage =
+    activeThreadId && (showInlineSynapseStage || (showFleetOverlay && split)) ? (
+      <PanelErrorBoundary
+        panelName="Live Execution Stage"
+        placement="rail"
+        onDismiss={() => {
+          const state = useCockpitStore.getState();
+          state.setFleetRailOpen(activeThreadId, false);
+          state.inspectSubagent(null);
+        }}
+      >
+        <Suspense fallback={FLEET_RAIL_FALLBACK}>
+          <SynapseExecutionStage
+            threadId={activeThreadId}
+            pinned={workspace.stagePinned === true}
+            onTogglePin={
+              split && splitStageWidth(viewportWidth, workspace, layout.showNavInline) > 0
+                ? () => {
+                    useCockpitStore.setState((s) => ({
+                      workspace: {
+                        ...s.workspace,
+                        stagePinned: !s.workspace.stagePinned,
+                        fleetDrawer: true,
+                      },
+                    }));
+                  }
+                : undefined
+            }
+            onLocateWave={(threadId, waveId) => {
+              setLocateWave({ threadId, waveId });
+              setActiveLens("constellation");
+            }}
+            stageRef={fleetRailRef}
+            inspectorRef={inspectorRef}
+            onOpenImage={handleOpenImage}
+            onForwardedShortcut={handleForwardedShortcut}
+            onClose={() => {
+              const state = useCockpitStore.getState();
+              state.setFleetRailOpen(activeThreadId, false);
+              state.inspectSubagent(null);
+            }}
+          />
+        </Suspense>
+      </PanelErrorBoundary>
+    ) : null;
   return (
     <BoardFeedbackRoutingContext.Provider value={boardRouting}>
       <div
@@ -1479,36 +1525,7 @@ function CockpitWorkspace() {
                 </main>
               ) : null}
 
-              {showInlineSynapseStage && activeThreadId ? (
-                <PanelErrorBoundary
-                  panelName="Live Execution Stage"
-                  placement="rail"
-                  onDismiss={() => {
-                    const state = useCockpitStore.getState();
-                    state.setFleetRailOpen(activeThreadId, false);
-                    state.inspectSubagent(null);
-                  }}
-                >
-                  <Suspense fallback={FLEET_RAIL_FALLBACK}>
-                    <SynapseExecutionStage
-                      threadId={activeThreadId}
-                      onLocateWave={(threadId, waveId) => {
-                        setLocateWave({ threadId, waveId });
-                        setActiveLens("constellation");
-                      }}
-                      stageRef={fleetRailRef}
-                      inspectorRef={inspectorRef}
-                      onOpenImage={handleOpenImage}
-                      onForwardedShortcut={handleForwardedShortcut}
-                      onClose={() => {
-                        const state = useCockpitStore.getState();
-                        state.setFleetRailOpen(activeThreadId, false);
-                        state.inspectSubagent(null);
-                      }}
-                    />
-                  </Suspense>
-                </PanelErrorBoundary>
-              ) : null}
+              {showInlineSynapseStage ? stage : null}
             </div>
           )}
         </div>
@@ -1591,18 +1608,21 @@ function CockpitWorkspace() {
             role="dialog"
             aria-modal="true"
             aria-label="Fleet rail"
+            style={split ? { width: "min(94vw, 600px)" } : undefined}
             tabIndex={-1}
             className="flex h-full w-[min(92vw,380px)] flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface-rail)] shadow-[var(--shadow-dialog)] focus:outline-none"
           >
-            <PanelErrorBoundary
-              panelName="Fleet Rail"
-              placement="rail"
-              onDismiss={() => useCockpitStore.getState().setFleetRailOpen(activeThreadId, false)}
-            >
-              <Suspense fallback={null}>
-                <FleetRail threadId={activeThreadId} railRef={fleetRailRef} />
-              </Suspense>
-            </PanelErrorBoundary>
+            {stage ?? (
+              <PanelErrorBoundary
+                panelName="Fleet Rail"
+                placement="rail"
+                onDismiss={() => useCockpitStore.getState().setFleetRailOpen(activeThreadId, false)}
+              >
+                <Suspense fallback={null}>
+                  <FleetRail threadId={activeThreadId} railRef={fleetRailRef} />
+                </Suspense>
+              </PanelErrorBoundary>
+            )}
           </div>
         </div>
       ) : null}
@@ -1648,7 +1668,7 @@ function CockpitWorkspace() {
                   inspectorRef={inspectorRef}
                   showNavToggle={false}
                   onOpenNav={handleOpenNav}
-                  backLabel={fleetVisible ? "Fleet" : "Chat"}
+                  backLabel={(split ? workspace.fleetDrawer : fleetVisible) ? "Fleet" : "Chat"}
                   onBack={() => {
                     const state = useCockpitStore.getState();
                     state.inspectSubagent(null);

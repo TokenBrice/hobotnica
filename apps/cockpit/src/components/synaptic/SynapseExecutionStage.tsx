@@ -1,5 +1,14 @@
 import type { WirePublicMessageDispatchCommand } from "@hobotnica/contracts/cockpitWireTypes";
-import { ChevronsDownUp, ChevronsUpDown, Columns2, CornerDownLeft, Radar, X } from "lucide-react";
+import {
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Columns2,
+  CornerDownLeft,
+  Pin,
+  PinOff,
+  Radar,
+  X,
+} from "lucide-react";
 import {
   useId,
   useLayoutEffect,
@@ -43,6 +52,8 @@ export interface SynapseExecutionStageProps {
     | undefined;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
   readonly onClose: () => void;
+  readonly onTogglePin?: (() => void) | undefined;
+  readonly pinned?: boolean;
   /** Opens the named wave in Constellation; the Stage hides Locate when absent. */
   readonly onLocateWave?: ((threadId: string, waveId: string) => void) | undefined;
 }
@@ -395,6 +406,8 @@ function ThreadSynapseExecutionStage({
   onOpenImage,
   onForwardedShortcut,
   onClose,
+  onTogglePin,
+  pinned,
   onLocateWave,
 }: SynapseExecutionStageProps) {
   const allAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
@@ -555,6 +568,19 @@ function ThreadSynapseExecutionStage({
           <span>Compare{canCompare ? ` ${waveSeatKeys.length}` : ""}</span>
           <kbd className="syn-stage-kbd">Alt+C</kbd>
         </button>
+        {onTogglePin ? (
+          <button
+            className="syn-stage-btn"
+            type="button"
+            data-icon-only="true"
+            onClick={onTogglePin}
+            aria-pressed={pinned}
+            title={pinned ? "Unpin stage" : "Pin stage beside chats"}
+            aria-label={pinned ? "Unpin stage" : "Pin stage beside chats"}
+          >
+            {pinned ? <PinOff size={14} /> : <Pin size={14} />}
+          </button>
+        ) : null}
         <button
           type="button"
           data-icon-only="true"

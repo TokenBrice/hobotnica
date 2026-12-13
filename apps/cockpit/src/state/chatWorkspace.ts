@@ -8,6 +8,7 @@ export type PaneCount = 1 | 2 | 3;
 export interface ChatWorkspace {
   readonly libraryPinned?: boolean;
   readonly fleetDrawer?: boolean;
+  readonly stagePinned?: boolean;
   readonly order: readonly PaneId[];
   readonly recent: readonly PaneId[];
   readonly count: PaneCount;
@@ -121,6 +122,8 @@ export function choosePane(
     recent,
     count,
     libraryPinned: workspace.libraryPinned ?? false,
+    stagePinned: workspace.stagePinned ?? false,
+    fleetDrawer: workspace.stagePinned === true && workspace.fleetDrawer === true,
     focus: workspace.focus && !beside && to !== null,
     replacement: null,
   };
@@ -135,6 +138,8 @@ export function removePane(workspace: ChatWorkspace, id: PaneId): ChatWorkspace 
     recent,
     count: Math.min(order.length, workspace.count) as PaneCount,
     libraryPinned: workspace.libraryPinned ?? false,
+    stagePinned: workspace.stagePinned ?? false,
+    fleetDrawer: workspace.stagePinned === true && workspace.fleetDrawer === true,
     focus: false,
     replacement: null,
   };
