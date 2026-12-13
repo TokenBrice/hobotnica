@@ -8,7 +8,20 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import type { CockpitStoreState } from "./cockpitStore.ts";
-import { selectThreadFleet, type FleetAgentEntry } from "./fleetReducer.ts";
+import {
+  attributeProvider,
+  providerBucketKey,
+  resolveRootTone,
+  selectFleetIndex,
+  selectFleetScope,
+  type FleetIndexSourceState,
+  type FleetProviderAttribution,
+  type FleetRootSlice,
+  type FleetRootTone,
+  type FleetScope,
+  type FleetSharedEditPath,
+} from "./fleetIndex.ts";
+import type { FleetAgentEntry } from "./fleetReducer.ts";
 import { resolveLegacyPullRequestLink } from "./legacyPullRequestLink.ts";
 import {
   resolveProviderIdentityMeta,
@@ -16,25 +29,11 @@ import {
   type CanonicalProviderKey,
   type QuotaMicroBarWindow,
 } from "./providerOptions.ts";
-import {
-  indexChildNeedsYouCounts,
-  isListedOrchestratorThread,
-  isLiveShellThread,
-  isThreadSettled,
-  resolveThreadCardStatus,
-  selectChildPendingOperatorActionsForRoot,
-  type ResolveThreadCardStatusOptions,
-  type ThreadCardStatus,
-} from "./shellReducer.ts";
-import { detectWorkingSetCollisions } from "./subagentDetails.ts";
-import { resolveAgentCwd, resolveTotalTokens } from "./subagentFormat.ts";
+import type { ThreadCardStatus } from "./shellReducer.ts";
 import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
 import { parseIsoMs } from "./valueHelpers.ts";
 
-export type ConstellationSourceState = Pick<
-  CockpitStoreState,
-  "shell" | "activeThread" | "subagentTelemetryByKey" | "threadSubagentsByThreadId" | "providers"
->;
+export type ConstellationSourceState = FleetIndexSourceState;
 
 export interface ConstellationFilter {
   readonly projectId?: string | null | undefined;
@@ -44,20 +43,27 @@ export interface ConstellationFilter {
   readonly settledOnly?: boolean | undefined;
 }
 
-export type ConstellationThreadTone = "running" | "needs_you" | "failed" | "idle";
+export type ConstellationThreadTone = FleetRootTone;
 
 export interface ConstellationThreadNode {
   readonly thread: WireOrchestrationV2ThreadShell;
   readonly status: ThreadCardStatus;
   readonly tone: ConstellationThreadTone;
   readonly settled: boolean;
+  /** Active plus paused child tasks, nested delegates included. */
   readonly activeAgentCount: number;
   readonly updatedAtMs: number;
 }
 
 export interface ConstellationAgentNode {
   readonly agent: FleetAgentEntry;
+  /** The listed root the seat resolves to, even when a nested delegate reported it. */
   readonly owningThreadId: string;
+  /** Stable task identity (root plus subagent ID). */
+  readonly taskId: string;
+  /** 0 for direct children of the root, +1 per nested delegate thread. */
+  readonly depth: number;
+  readonly provider: FleetProviderAttribution;
   readonly cwd: string | null;
   readonly totalTokens: number | null;
   readonly colliding: boolean;
@@ -68,6 +74,9 @@ export interface ConstellationCollision {
   readonly path: string;
   readonly seatKeys: ReadonlyArray<string>;
   readonly seatTitles: ReadonlyArray<string>;
+  readonly taskIds: ReadonlyArray<string>;
+  readonly workingDirectories: ReadonlyArray<string | null>;
+  readonly directoryRelation: FleetSharedEditPath["directoryRelation"];
 }
 
 export interface ConstellationPullRequestBadge {
@@ -107,33 +116,27 @@ export interface ConstellationProviderPool {
   readonly windows: ReadonlyArray<QuotaMicroBarWindow>;
   /** Tightest remaining percent across the shown quota windows; null when the provider reports none. */
   readonly remainingPercent: number | null;
+  /** Active child seats attributed to this instance (exact or inferred); root runs excluded. */
   readonly activeSeatCount: number;
+  /** Scoped roots with a current run on this instance. */
+  readonly rootRunCount: number;
+  /** Of `activeSeatCount`, seats attributed from a driver-only report. */
+  readonly inferredSeatCount: number;
 }
 
 export interface ConstellationFleetPulse {
+  /** Unique active child seats in scope; root runs are separate. */
   readonly activeSeatCount: number;
+  readonly pausedSeatCount: number;
   readonly activeRootThreadCount: number;
+  /** Roots with a current run. */
   readonly runningRootThreadCount: number;
   readonly needsYouRootThreadCount: number;
   readonly activeWorktreeCount: number;
   readonly activeTokenTotal: number;
   readonly providerPools: ReadonlyArray<ConstellationProviderPool>;
-}
-
-const RUNNING_KINDS = new Set<ThreadCardStatus["kind"]>([
-  "working",
-  "goal",
-  "preparing",
-  "waiting",
-]);
-const NEEDS_YOU_KINDS = new Set<ThreadCardStatus["kind"]>(["approval", "input", "paused"]);
-const FAILED_KINDS = new Set<ThreadCardStatus["kind"]>(["failed", "limited"]);
-
-function toneOf(status: ThreadCardStatus): ConstellationThreadTone {
-  if (RUNNING_KINDS.has(status.kind)) return "running";
-  if (NEEDS_YOU_KINDS.has(status.kind)) return "needs_you";
-  if (FAILED_KINDS.has(status.kind)) return "failed";
-  return "idle";
+  /** Active seats outside every enabled pool (unknown, unconfigured or disabled instance). */
+  readonly unattributedSeatCount: number;
 }
 
 const TONE_RANK: Readonly<Record<ConstellationThreadTone, number>> = {
@@ -152,70 +155,19 @@ function compareThreadNodes(left: ConstellationThreadNode, right: ConstellationT
   );
 }
 
-function isConstellationAgent(agent: FleetAgentEntry): boolean {
-  return agent.isActive || agent.isPaused;
-}
-
 function normalizePath(path: string | null | undefined): string | null {
   const trimmed = path?.trim().replace(/[\\/]+$/u, "");
   return trimmed ? trimmed : null;
 }
 
-function selectRootThreads(
-  state: ConstellationSourceState,
-  filter: ConstellationFilter,
-): ReadonlyArray<WireOrchestrationV2ThreadShell> {
-  const settledOnly = filter.settledOnly === true;
-  const includeSettled = settledOnly || filter.includeSettled === true;
-  const projectId = filter.projectId ?? null;
-  return Object.values(state.shell.threadsById).filter((thread) => {
-    if (!isLiveShellThread(thread) || !isListedOrchestratorThread(thread)) return false;
-    if (projectId !== null && thread.projectId !== projectId) return false;
-    const settled = isThreadSettled(thread);
-    return settledOnly ? settled : includeSettled || !settled;
-  });
-}
-
-type ChildAttentionOptions = Pick<
-  ResolveThreadCardStatusOptions,
-  "childPendingCount" | "childNeedsApproval" | "childNeedsInput" | "childHasPausedTask"
->;
-
-/** Pending subagent approvals, questions, secrets, and paused tasks owned by a root thread. */
-function resolveChildAttention(
-  state: ConstellationSourceState,
-  threadId: string,
-): ChildAttentionOptions {
-  const childPendingCount = indexChildNeedsYouCounts(state.shell.threadsById).get(threadId) ?? 0;
-  if (childPendingCount === 0) return {};
-  // Paused tasks count toward the index but are not listed as child operator actions.
-  const actions = selectChildPendingOperatorActionsForRoot(state.shell, threadId);
+function buildThreadNode(root: FleetRootSlice): ConstellationThreadNode {
   return {
-    childPendingCount,
-    childNeedsApproval: actions.some(
-      (action) => action.kind === "approval" || action.kind === "secret",
-    ),
-    childNeedsInput: actions.some((action) => action.kind === "question"),
-    childHasPausedTask: childPendingCount > actions.length,
-  };
-}
-
-function buildThreadNode(
-  state: ConstellationSourceState,
-  thread: WireOrchestrationV2ThreadShell,
-  activeAgentCount: number,
-): ConstellationThreadNode {
-  const status = resolveThreadCardStatus(thread, {
-    activeChildCount: Math.max(activeAgentCount, thread.activeSubagentCount ?? 0),
-    ...resolveChildAttention(state, thread.id),
-  });
-  return {
-    thread,
-    status,
-    tone: toneOf(status),
-    settled: isThreadSettled(thread),
-    activeAgentCount,
-    updatedAtMs: parseIsoMs(thread.updatedAt) ?? 0,
+    thread: root.thread,
+    status: root.status,
+    tone: resolveRootTone(root.status),
+    settled: root.settled,
+    activeAgentCount: root.liveTasks.length,
+    updatedAtMs: parseIsoMs(root.thread.updatedAt) ?? 0,
   };
 }
 
@@ -238,89 +190,59 @@ function resolvePullRequestBadge(
   };
 }
 
-/** Collisions per owning thread: seats of one fleet editing the same path at once. */
-function collectCollisions(
-  threadId: string,
-  fleet: ReadonlyArray<FleetAgentEntry>,
-): ReadonlyArray<ConstellationCollision> {
-  const byAgentKey = detectWorkingSetCollisions(fleet);
-  if (byAgentKey.size === 0) return [];
-  const seatKeysByPath = new Map<string, Set<string>>();
-  for (const [agentKey, collisions] of byAgentKey) {
-    for (const collision of collisions) {
-      const keys = seatKeysByPath.get(collision.path) ?? new Set<string>();
-      keys.add(agentKey);
-      seatKeysByPath.set(collision.path, keys);
-    }
-  }
-  return [...seatKeysByPath.entries()]
-    .toSorted(([left], [right]) => left.localeCompare(right))
-    .map(([path, keys]) => {
-      const seats = fleet.filter((agent) => keys.has(agent.key));
-      return {
-        threadId,
-        path,
-        seatKeys: seats.map((agent) => agent.key),
-        seatTitles: seats.map((agent) => agent.title),
-      };
-    });
+function toCollision(shared: FleetSharedEditPath): ConstellationCollision {
+  return {
+    threadId: shared.rootThreadId,
+    path: shared.path,
+    seatKeys: shared.seatKeys,
+    seatTitles: shared.seatTitles,
+    taskIds: shared.taskIds,
+    workingDirectories: shared.workingDirectories,
+    directoryRelation: shared.directoryRelation,
+  };
 }
 
-interface ThreadFleetSlice {
-  readonly thread: WireOrchestrationV2ThreadShell;
-  readonly agents: ReadonlyArray<FleetAgentEntry>;
-  readonly collisions: ReadonlyArray<ConstellationCollision>;
+function buildAgentNodes(root: FleetRootSlice): ReadonlyArray<ConstellationAgentNode> {
+  const colliding = new Set(root.sharedEditPaths.flatMap((shared) => shared.taskIds));
+  return root.liveTasks.map((task) => ({
+    agent: task.agent,
+    owningThreadId: root.thread.id,
+    taskId: task.taskId,
+    depth: task.depth,
+    provider: task.provider,
+    cwd: task.cwd,
+    totalTokens: task.totalTokens,
+    colliding: colliding.has(task.taskId),
+  }));
 }
 
-function selectThreadFleetSlices(
+/** Scoped fleet for `filter`, sharing one reconciled index across every selector. */
+function selectConstellationScope(
   state: ConstellationSourceState,
-  threads: ReadonlyArray<WireOrchestrationV2ThreadShell>,
-): ReadonlyArray<ThreadFleetSlice> {
-  return threads.map((thread) => {
-    const fleet = selectThreadFleet(state, thread.id).filter(isConstellationAgent);
-    return { thread, agents: fleet, collisions: collectCollisions(thread.id, fleet) };
-  });
-}
-
-function buildAgentNodes(
-  state: ConstellationSourceState,
-  slices: ReadonlyArray<ThreadFleetSlice>,
-): ReadonlyArray<ConstellationAgentNode> {
-  return slices.flatMap(({ thread, agents, collisions }) => {
-    const colliding = new Set(collisions.flatMap((collision) => collision.seatKeys));
-    return agents.map((agent) => ({
-      agent,
-      owningThreadId: thread.id,
-      cwd: resolveAgentCwd(agent, state.subagentTelemetryByKey, state.shell.threadsById),
-      totalTokens: resolveTotalTokens(agent.tokenUsage),
-      colliding: colliding.has(agent.key),
-    }));
-  });
+  filter: ConstellationFilter = {},
+): FleetScope {
+  return selectFleetScope(selectFleetIndex(state), filter);
 }
 
 export function selectConstellationClusters(
   state: ConstellationSourceState,
   filter: ConstellationFilter = {},
 ): ReadonlyArray<ConstellationCluster> {
-  const slicesByProject = new Map<string, ThreadFleetSlice[]>();
-  for (const slice of selectThreadFleetSlices(state, selectRootThreads(state, filter))) {
-    const list = slicesByProject.get(slice.thread.projectId);
-    if (list === undefined) slicesByProject.set(slice.thread.projectId, [slice]);
-    else list.push(slice);
+  const rootsByProject = new Map<string, FleetRootSlice[]>();
+  for (const root of selectConstellationScope(state, filter).roots) {
+    const list = rootsByProject.get(root.thread.projectId);
+    if (list === undefined) rootsByProject.set(root.thread.projectId, [root]);
+    else list.push(root);
   }
 
   const clusters: ConstellationCluster[] = [];
-  for (const [projectId, slices] of slicesByProject) {
-    const threads = slices
-      .map(({ thread, agents }) => buildThreadNode(state, thread, agents.length))
-      .toSorted(compareThreadNodes);
+  for (const [projectId, roots] of rootsByProject) {
+    const threads = roots.map(buildThreadNode).toSorted(compareThreadNodes);
     const featured = threads[0];
     if (featured === undefined) continue;
-    const agents = buildAgentNodes(state, slices);
+    const agents = roots.flatMap(buildAgentNodes);
     const project = state.shell.projectsById[projectId] ?? null;
-    const prThread = [featured, ...threads].find(
-      (node) => resolvePullRequestBadge(node.thread) !== null,
-    );
+    const prThread = threads.find((node) => resolvePullRequestBadge(node.thread) !== null);
     clusters.push({
       projectId,
       project,
@@ -331,7 +253,7 @@ export function selectConstellationClusters(
       pullRequest: prThread === undefined ? null : resolvePullRequestBadge(prThread.thread),
       worktreeBranch: featured.thread.branch,
       worktreePath: normalizePath(featured.thread.worktreePath),
-      collisions: slices.flatMap((slice) => slice.collisions),
+      collisions: roots.flatMap((root) => root.sharedEditPaths.map(toCollision)),
       needsYouCount: threads.reduce(
         (total, node) => total + (node.tone === "needs_you" ? node.status.attentionCount : 0),
         0,
@@ -360,21 +282,14 @@ function resolveProviderHealth(
 
 function selectConstellationProviderPools(
   providers: ReadonlyArray<WireProviderStatus>,
-  agents: ReadonlyArray<Pick<FleetAgentEntry, "providerInstanceId">> = [],
+  scope: FleetScope,
 ): ReadonlyArray<ConstellationProviderPool> {
-  const seatsByInstance = new Map<string, number>();
-  for (const agent of agents) {
-    if (agent.providerInstanceId === null) continue;
-    seatsByInstance.set(
-      agent.providerInstanceId,
-      (seatsByInstance.get(agent.providerInstanceId) ?? 0) + 1,
-    );
-  }
   return providers
     .filter((provider) => provider.enabled)
     .map((provider) => {
       const identity = resolveProviderIdentityMeta(provider.driver, provider.instanceId);
       const windows = selectProviderQuotaWindows(provider);
+      const load = scope.providerLoad.get(provider.instanceId);
       return {
         instanceId: provider.instanceId,
         label: provider.displayName ?? identity.label,
@@ -385,7 +300,9 @@ function selectConstellationProviderPools(
         windows,
         remainingPercent:
           windows.length === 0 ? null : Math.min(...windows.map((win) => win.remainingPercent)),
-        activeSeatCount: seatsByInstance.get(provider.instanceId) ?? 0,
+        activeSeatCount: load?.liveSeatCount ?? 0,
+        rootRunCount: load?.rootRunCount ?? 0,
+        inferredSeatCount: load?.inferredSeatCount ?? 0,
       };
     });
 }
@@ -395,39 +312,30 @@ export function selectConstellationFleetPulse(
   state: ConstellationSourceState,
   filter: Pick<ConstellationFilter, "projectId"> = {},
 ): ConstellationFleetPulse {
-  const threads = selectRootThreads(state, { projectId: filter.projectId ?? null });
-  const slices = selectThreadFleetSlices(state, threads);
-  const agentNodes = buildAgentNodes(state, slices);
+  const scope = selectConstellationScope(state, { projectId: filter.projectId ?? null });
   const worktrees = new Set<string>();
-  let running = 0;
-  let needsYou = 0;
-  for (const { thread, agents } of slices) {
-    const tone = buildThreadNode(state, thread, agents.length).tone;
-    if (tone === "running") running += 1;
-    if (tone === "needs_you") needsYou += 1;
-    const path = normalizePath(thread.worktreePath);
+  for (const root of scope.roots) {
+    const path = normalizePath(root.thread.worktreePath);
     if (path !== null) worktrees.add(path);
   }
   let tokens = 0;
-  for (const node of agentNodes) {
-    const path = normalizePath(node.cwd);
+  for (const task of scope.liveTasks) {
+    const path = normalizePath(task.cwd);
     if (path !== null) worktrees.add(path);
-    tokens += node.totalTokens ?? 0;
+    tokens += task.totalTokens ?? 0;
   }
-  const seatAgents = agentNodes.map((node) => node.agent);
+  const providerPools = selectConstellationProviderPools(state.providers, scope);
+  const pooledSeats = providerPools.reduce((total, pool) => total + pool.activeSeatCount, 0);
   return {
-    activeSeatCount: seatAgents.filter((agent) => agent.isActive).length,
-    activeRootThreadCount: threads.length,
-    runningRootThreadCount: running,
-    needsYouRootThreadCount: needsYou,
+    activeSeatCount: scope.counts.liveSeatCount,
+    pausedSeatCount: scope.counts.pausedSeatCount,
+    activeRootThreadCount: scope.counts.rootCount,
+    runningRootThreadCount: scope.counts.runningRootCount,
+    needsYouRootThreadCount: scope.counts.needsYouRootCount,
     activeWorktreeCount: worktrees.size,
     activeTokenTotal: tokens,
-    providerPools: selectConstellationProviderPools(state.providers, [
-      ...seatAgents.filter((agent) => agent.isActive),
-      ...slices
-        .filter(({ thread }) => thread.activeRunId !== null)
-        .map(({ thread }) => ({ providerInstanceId: thread.providerInstanceId })),
-    ]),
+    providerPools,
+    unattributedSeatCount: scope.counts.liveSeatCount - pooledSeats,
   };
 }
 
@@ -608,4 +516,22 @@ export function isSeatOnProvider(
   return seat.providerInstanceId === null
     ? seat.providerDriver !== null && seat.providerDriver === provider.driver
     : seat.providerInstanceId === provider.instanceId;
+}
+
+/**
+ * Live seats per provider bucket, each seat exactly once: exact instance first, a driver-only
+ * seat only when one configured instance matches, else `UNKNOWN_PROVIDER_BUCKET`.
+ */
+export function groupLiveSeatsByProvider(
+  seats: ReadonlyArray<ProviderLiveSeat>,
+  providers: ReadonlyArray<Pick<WireProviderStatus, "instanceId" | "driver">>,
+): ReadonlyMap<string, ReadonlyArray<ProviderLiveSeat>> {
+  const grouped = new Map<string, ProviderLiveSeat[]>();
+  for (const seat of seats) {
+    const key = providerBucketKey(attributeProvider(seat, providers));
+    const list = grouped.get(key);
+    if (list === undefined) grouped.set(key, [seat]);
+    else list.push(seat);
+  }
+  return grouped;
 }

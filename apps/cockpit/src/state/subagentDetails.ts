@@ -81,12 +81,21 @@ export interface DetectWorkingSetCollisionsOptions {
   readonly includeCompleted?: boolean | undefined;
 }
 
-export function detectWorkingSetCollisions(
-  agents: ReadonlyArray<FleetAgentEntry>,
+export interface SharedEditPath<Agent> {
+  readonly path: string;
+  /** Distinct editors in input order; always two or more. */
+  readonly editors: ReadonlyArray<Agent>;
+}
+
+/** Normalized edit/write paths touched by two or more agents, by path; linear in working-set size. */
+export function groupSharedEditPaths<
+  Agent extends Pick<FleetAgentEntry, "isActive" | "workingSet">,
+>(
+  agents: ReadonlyArray<Agent>,
   options?: DetectWorkingSetCollisionsOptions,
-): ReadonlyMap<string, ReadonlyArray<WorkingSetCollision>> {
+): ReadonlyArray<SharedEditPath<Agent>> {
   const includeCompleted = options?.includeCompleted === true;
-  const editorsByPath = new Map<string, FleetAgentEntry[]>();
+  const editorsByPath = new Map<string, Agent[]>();
 
   for (const agent of agents) {
     if (!includeCompleted && !agent.isActive) continue;
@@ -105,12 +114,18 @@ export function detectWorkingSetCollisions(
     }
   }
 
-  const collisionsByAgentKey = new Map<string, WorkingSetCollision[]>();
-  const collidingPaths = [...editorsByPath.entries()]
+  return [...editorsByPath.entries()]
     .filter(([, editors]) => editors.length >= 2)
-    .toSorted(([left], [right]) => left.localeCompare(right));
+    .toSorted(([left], [right]) => left.localeCompare(right))
+    .map(([path, editors]) => ({ path, editors }));
+}
 
-  for (const [path, editors] of collidingPaths) {
+export function detectWorkingSetCollisions(
+  agents: ReadonlyArray<FleetAgentEntry>,
+  options?: DetectWorkingSetCollisionsOptions,
+): ReadonlyMap<string, ReadonlyArray<WorkingSetCollision>> {
+  const collisionsByAgentKey = new Map<string, WorkingSetCollision[]>();
+  for (const { path, editors } of groupSharedEditPaths(agents, options)) {
     for (const agent of editors) {
       const peerTitles = editors.filter((peer) => peer.key !== agent.key).map((peer) => peer.title);
       const existing = collisionsByAgentKey.get(agent.key);

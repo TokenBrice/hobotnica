@@ -201,6 +201,9 @@ describe("selectConstellationClusters", () => {
         path: "src/app.ts",
         seatKeys: ["seat-claude", "seat-codex"],
         seatTitles: ["Implementer", "Refactorer"],
+        taskIds: ["alpha-run/seat-claude", "alpha-run/seat-codex"],
+        workingDirectories: ["/wt/alpha-run", "/wt/seat-codex"],
+        directoryRelation: "different",
       },
     ]);
     expect(alpha!.agents.every((node) => node.colliding)).toBe(true);
@@ -329,14 +332,16 @@ describe("selectConstellationFleetPulse", () => {
       status: "ready",
       health: "strained",
       remainingPercent: 8,
-      // seat-claude plus alpha-run's own active run.
-      activeSeatCount: 2,
+      // seat-claude only; alpha-run's own active run is reported apart from child seats.
+      activeSeatCount: 1,
+      rootRunCount: 1,
     });
     expect(pools[1]).toMatchObject({
       identityKey: "codex",
       health: "down",
       remainingPercent: null,
       activeSeatCount: 2,
+      rootRunCount: 0,
     });
   });
 
