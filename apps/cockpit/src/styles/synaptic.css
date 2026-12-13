@@ -1,5 +1,243 @@
 /* Eager Synaptic shell chrome (command strip and Topbar). The fan and lens surfaces load lazily. */
 
+.syn-topbar {
+  border-bottom: 1px solid var(--hairline-subtle);
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--syn-cyan) 5%, var(--surface-rail)) 0%,
+    var(--surface-rail) 34%,
+    var(--surface-rail) 74%,
+    color-mix(in oklab, var(--accent-brand) 5%, var(--surface-rail)) 100%
+  );
+  box-shadow: var(--edge-light);
+}
+
+.syn-topbar-brand {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 3px;
+  border-radius: var(--radius-chip);
+  transition: filter 120ms ease;
+}
+
+.syn-topbar-brand:hover {
+  filter: drop-shadow(
+    0 0 calc(6px * var(--hud-glow-scale)) color-mix(in oklab, var(--accent-brand) 42%, transparent)
+  );
+}
+
+.syn-topbar-sep {
+  width: 1px;
+  height: 14px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    var(--hairline-strong) 24%,
+    var(--hairline-strong) 76%,
+    transparent
+  );
+}
+
+.syn-topbar-lens {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  line-height: 1.25;
+}
+
+.syn-topbar-lens-name {
+  flex-shrink: 0;
+  color: color-mix(in oklab, var(--posture-accent) 74%, var(--ink-primary));
+  font: 600 11px/1.2 var(--font-mono);
+  letter-spacing: 0.11em;
+  white-space: nowrap;
+}
+
+.syn-topbar-lens-sep {
+  flex-shrink: 0;
+  color: color-mix(in oklab, var(--posture-accent) 46%, var(--ink-faint));
+  font: 500 11px/1.2 var(--font-mono);
+  white-space: pre;
+}
+
+.syn-topbar-lens-detail {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-secondary);
+  font: 500 11.5px/1.2 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-topbar-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in oklab, var(--status-needs-you) 46%, transparent);
+  border-left: 2px solid var(--status-needs-you);
+  border-radius: var(--radius-chip);
+  background: color-mix(in oklab, var(--status-needs-you) 12%, var(--surface-panel));
+  box-shadow: 0 0 calc(8px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--status-needs-you) 18%, transparent);
+  color: var(--status-needs-you);
+  font: 600 11px/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.syn-topbar-alert:hover,
+.syn-topbar-alert[aria-current="page"] {
+  border-color: color-mix(in oklab, var(--status-needs-you) 76%, transparent);
+  border-left-color: var(--status-needs-you);
+  background: color-mix(in oklab, var(--status-needs-you) 20%, var(--surface-panel));
+}
+
+.syn-topbar-runtime-wrap {
+  --syn-runtime-tone: var(--status-failed);
+}
+
+.syn-topbar-runtime-wrap[data-connection="connected"] {
+  --syn-runtime-tone: var(--status-success);
+}
+
+.syn-topbar-runtime-wrap[data-connection="connecting"],
+.syn-topbar-runtime-wrap[data-connection="reconnecting"] {
+  --syn-runtime-tone: var(--status-needs-you);
+}
+
+.syn-topbar-runtime {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  color: var(--ink-secondary);
+  font: 500 11px/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.syn-topbar-runtime-wrap:not([data-connection="connected"]) .syn-topbar-runtime {
+  border-color: color-mix(in oklab, var(--syn-runtime-tone) 34%, transparent);
+  background: color-mix(in oklab, var(--syn-runtime-tone) 8%, transparent);
+}
+
+.syn-topbar-runtime:hover {
+  border-color: var(--hairline-strong);
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+.syn-topbar-runtime[aria-expanded="true"] {
+  border-color: var(--syn-cyan-border);
+  background: var(--surface-active);
+  color: var(--ink-primary);
+}
+
+.syn-topbar-led {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background-color: var(--syn-runtime-tone);
+  box-shadow: 0 0 calc(6px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--syn-runtime-tone) 62%, transparent);
+}
+
+.syn-topbar-host {
+  color: inherit;
+}
+
+.syn-runtime-popover {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: var(--z-popover);
+  width: 256px;
+  margin-top: 6px;
+  padding: 12px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-shell);
+  background: var(--surface-popover);
+  box-shadow:
+    var(--shadow-popover),
+    inset 0 1px 0 color-mix(in oklab, var(--syn-runtime-tone) 32%, transparent);
+}
+
+.syn-runtime-eyebrow {
+  color: var(--ink-muted);
+  font: 600 10.5px/1 var(--font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.syn-runtime-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--syn-runtime-tone);
+  font: 500 11px/1 var(--font-mono);
+}
+
+.syn-runtime-host {
+  margin-top: 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-chip);
+  background: var(--surface-code);
+  color: var(--ink-primary);
+  font: 500 12px/1.3 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.syn-runtime-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 30px;
+  margin-top: 10px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface-panel);
+  color: var(--ink-secondary);
+  font: 500 11px/1 var(--font-mono);
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.syn-runtime-link:hover {
+  border-color: var(--syn-cyan-border);
+  background: var(--syn-cyan-surface);
+  color: var(--ink-primary);
+}
+
 .syn-ribbon-line {
   background-image: linear-gradient(
     90deg,
@@ -8,6 +246,102 @@
     var(--syn-brand-border) 72%,
     transparent 100%
   );
+}
+
+[data-hud="stealth"] .syn-topbar,
+[data-chat-focus] .syn-topbar {
+  background: var(--surface-rail);
+  box-shadow: none;
+}
+
+[data-chat-focus] .syn-topbar {
+  background: var(--surface-canvas);
+}
+
+[data-hud="stealth"] .syn-ribbon-line {
+  display: none;
+}
+
+[data-hud="stealth"] .syn-topbar-brand:hover,
+[data-chat-focus] .syn-topbar-brand:hover {
+  filter: none;
+}
+
+[data-hud="stealth"] .syn-topbar-alert,
+[data-chat-focus] .syn-topbar-alert,
+[data-hud="stealth"] .syn-topbar-led,
+[data-chat-focus] .syn-topbar-led {
+  box-shadow: none;
+}
+
+[data-hud="stealth"] .syn-runtime-popover,
+[data-chat-focus] .syn-runtime-popover {
+  box-shadow: var(--shadow-popover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .syn-topbar-brand,
+  .syn-topbar-alert,
+  .syn-topbar-runtime,
+  .syn-runtime-link {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .syn-topbar {
+    border-bottom-color: CanvasText;
+    background: Canvas;
+    box-shadow: none;
+  }
+
+  .syn-ribbon-line {
+    display: none;
+  }
+
+  .syn-topbar-brand {
+    background-image: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: ButtonText;
+    filter: none;
+  }
+
+  .syn-topbar-sep {
+    background: CanvasText;
+  }
+
+  .syn-topbar-lens-name,
+  .syn-topbar-lens-sep,
+  .syn-topbar-lens-detail,
+  .syn-runtime-eyebrow,
+  .syn-runtime-state {
+    color: CanvasText;
+  }
+
+  .syn-topbar-alert,
+  .syn-topbar-runtime,
+  .syn-runtime-link {
+    border: 1px solid ButtonBorder;
+    background: ButtonFace;
+    color: ButtonText;
+    box-shadow: none;
+  }
+
+  .syn-topbar-led {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+    background-color: Highlight;
+    box-shadow: none;
+  }
+
+  .syn-runtime-popover,
+  .syn-runtime-host {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
 }
 
 .syn-strip {

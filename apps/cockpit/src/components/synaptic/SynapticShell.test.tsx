@@ -178,14 +178,18 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     expect(fused?.querySelector('button[aria-label="Toggle Fleet Rail (Alt+3)"]')).not.toBeNull();
     expect(container.querySelector("main header")).toBeNull();
 
-    // Quotas move into the runtime popover while the stream owns the bar.
+    // Topbar keeps runtime health in the popover without quota bars while the stream owns the bar.
     expect(topbar?.querySelector('[data-slot="synaptic-quota-chips"]')).toBeNull();
+    expect(topbar?.textContent).not.toContain("Ctrl+K");
     const runtimeTrigger = topbar!.querySelector<HTMLButtonElement>(
       '[data-slot="synaptic-runtime-trigger"]',
     )!;
     await settle(() => runtimeTrigger.click());
     const runtimePopover = topbar!.querySelector('[role="dialog"][aria-label="Runtime status"]');
-    expect(runtimePopover?.textContent).toContain("78%");
+    expect(runtimePopover?.textContent).toContain("LOCAL RUNTIME");
+    expect(runtimePopover?.textContent).toContain("Open Neural Grid");
+    expect(runtimePopover?.textContent).not.toContain("78%");
+    expect(runtimePopover?.querySelector('[data-slot="quota-micro-bars"]')).toBeNull();
     await settle(() => pressKey({ key: "Escape" }));
     expect(topbar!.querySelector('[aria-label="Runtime status"]')).toBeNull();
     expect(document.activeElement).toBe(runtimeTrigger);
@@ -657,7 +661,7 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     expect(state.attentionReturnPoint?.threadId).toBe("thread-1");
   });
 
-  it("counts active seats once, skips archived repos and disabled providers, and shows the tightest quota", async () => {
+  it("counts active seats once, skips archived repos, and omits search and quota displays from the topbar", async () => {
     await preloadLenses();
     seedWorkspace();
     const { shell } = useCockpitStore.getState();
@@ -711,10 +715,13 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
 
     const topbar = container.querySelector('[data-slot="synaptic-topbar"]');
     expect(topbar?.textContent).toContain("CONSTELLATION // 1 REPOS · 2 ACTIVE SEATS");
-    expect(topbar?.textContent).toContain("36%");
+    expect(topbar?.querySelector('[data-slot="synaptic-quota-chips"]')).toBeNull();
+    expect(topbar?.querySelector("[data-quota-chip]")).toBeNull();
+    expect(topbar?.textContent).not.toContain("36%");
     expect(topbar?.textContent).not.toContain("78%");
     expect(topbar?.textContent).not.toContain("51%");
-    expect(topbar?.textContent).toContain("Ctrl+K");
+    expect(topbar?.textContent).not.toContain("Ctrl+K");
+    expect(topbar?.querySelector('button[aria-label^="Search fleet"]')).toBeNull();
   });
 
   it("folds lone tool rows into a summary chip under narrative focus and the header chip shows all tools", async () => {
