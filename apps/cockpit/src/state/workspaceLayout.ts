@@ -95,8 +95,8 @@ export function splitStageWidth(width: number, workspace: ChatWorkspace, navInli
 
 export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayoutState {
   const ws = input.workspace;
-  const multi = ws !== undefined && ws.order.length > 1;
   const quiet = ws?.focus === true;
+  const multi = !quiet && ws !== undefined && ws.order.length > 1;
   const sidebarCollapsed = multi ? !ws.libraryPinned : input.sidebarCollapsed === true;
   const canShowNavInline = input.viewportWidth >= SIDEBAR_OVERLAY_BREAKPOINT_PX;
   const showNavInline =
@@ -132,13 +132,12 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
   // Half-tile Inspect mode trades the stream for the Inspector; wider drawers follow selection.
   const showInspector =
     input.hasActiveThread &&
-    !quiet &&
+    (!quiet || ws.focusStageOpen === true) &&
     input.hasInspectedChild &&
     (!isHalfTile || input.halfTileMode === "inspect");
   const showFleet =
     input.hasActiveThread &&
-    !quiet &&
-    (multi ? ws.fleetDrawer : input.fleetVisible) === true &&
+    (quiet ? ws.focusStageOpen : multi ? ws.fleetDrawer : input.fleetVisible) === true &&
     !(rightPanelAsOverlay && showInspector);
   const preset: SpatialPreset = showInspector ? "inspect" : showFleet ? "fleet" : "solo";
   const showRightColumn = showFleet || showInspector;

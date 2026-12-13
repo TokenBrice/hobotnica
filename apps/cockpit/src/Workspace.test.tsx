@@ -8,6 +8,7 @@ import { createInitialActiveThreadState } from "./state/threadSync.ts";
 import {
   makeClaudeProvider,
   makeProject,
+  makeTelemetryEntry,
   makeThreadShell,
   makeProjection,
   setNativeValue,
@@ -160,6 +161,78 @@ describe("independent conversation workspace", () => {
     expect(store.getState().workspace.fleetDrawer).toBe(false);
     store.getState().returnToInterruptedWork();
     expect(store.getState().workspace.fleetDrawer).toBe(true);
+  });
+  it("opens Fleet beside one focused chat and returns to that chat before restoring the split", async () => {
+    seed();
+    store.setState({
+      subagentTelemetryByKey: {
+        seat: makeTelemetryEntry({ key: "seat", subagentId: "seat", owningThreadId: "beta" }),
+      },
+    });
+    await import("./components/synaptic/SynapseExecutionStage.tsx");
+    await mount();
+    const key = (code: string) =>
+      act(() =>
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: code === "Escape" ? "Escape" : code.slice(-1),
+            code,
+            altKey: code !== "Escape",
+            cancelable: true,
+          }),
+        ),
+      );
+    act(() => button("Focus pane 2").click());
+    await act(async () => {
+      button("Toggle Fleet Rail (Alt+3)").click();
+      await vi.dynamicImportSettled();
+    });
+    expect(count()).toBe("1");
+    expect(store.getState().activeThreadId).toBe("beta");
+    expect(container.querySelector("[data-synapse-execution-stage]")).not.toBeNull();
+    expect(container.querySelector("[data-right-panel-overlay]")).toBeNull();
+    act(() => setWindowWidth(780));
+    expect(container.querySelector('[data-right-panel-overlay="fleet"]')).not.toBeNull();
+    key("Escape");
+    expect(count()).toBe("1");
+    expect(store.getState().workspace.focus).toBe(true);
+    expect(container.querySelector("[data-right-panel-overlay]")).toBeNull();
+    act(() => setWindowWidth(2006));
+    key("Digit3");
+    expect(container.querySelector("[data-synapse-execution-stage]")).not.toBeNull();
+    key("Escape");
+    expect(container.querySelector("[data-synapse-execution-stage]")).toBeNull();
+    expect(count()).toBe("1");
+    key("Escape");
+    expect(store.getState().workspace.order).toEqual(["alpha", "beta", "gamma"]);
+    expect(count()).toBe("3");
+    expect(store.getState().workspace.fleetDrawer).toBeFalsy();
+  });
+
+  it("uses one-hand lens keys including Cyrillic keyboard positions and preserves the selected pane", async () => {
+    seed();
+    await mount();
+    const key = async (key: string, code: string, ctrlKey = false) =>
+      act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key, code, ctrlKey, altKey: true, cancelable: true }),
+        );
+        await vi.dynamicImportSettled();
+      });
+    await key("q", "KeyQ");
+    expect(store.getState().activeLens).toBe("constellation");
+    await key("е", "KeyE");
+    expect(store.getState().activeLens).toBe("grid");
+    await key("a", "KeyA", true);
+    expect(store.getState().activeLens).toBe("grid");
+    await key("a", "KeyA");
+    expect(store.getState().activeLens).toBe("triage");
+    await key("c", "KeyC");
+    expect(store.getState().activeLens).toBe("council");
+    await key("w", "KeyW");
+    expect(store.getState().activeLens).toBe("synapse");
+    expect(store.getState().activeThreadId).toBe("alpha");
+    expect(count()).toBe("3");
   });
   it("retains the original three chats on cancelled replacement, then replaces only the explicitly chosen pane", async () => {
     seed();

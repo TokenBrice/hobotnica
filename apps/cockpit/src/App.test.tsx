@@ -138,6 +138,7 @@ describe("App spatial presets and keyboard shortcuts", () => {
         new KeyboardEvent("keydown", { code: "Digit4", key: "4", altKey: true, cancelable: true }),
       );
     });
+    expect(useCockpitStore.getState().workspace.focus).toBe(true);
     expect(getWorkspaceRoot()?.getAttribute("data-spatial-preset")).toBe("inspect");
     expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("child-1");
 
@@ -167,6 +168,7 @@ describe("App spatial presets and keyboard shortcuts", () => {
     expect(useCockpitStore.getState().commandPaletteOpen).toBe(false);
     expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("child-1");
 
+    act(() => useCockpitStore.getState().toggleFocus());
     // At 1250px (desktop inline > 980px), Ctrl+B collapses & expands the inline sidebar cleanly.
     act(() => {
       setWindowWidth(1250);
@@ -413,13 +415,19 @@ describe("App spatial presets and keyboard shortcuts", () => {
       await vi.dynamicImportSettled();
     });
 
-    // Alt+C does NOT open Compare when fewer than 2 candidates exist.
+    // Alt+C opens the Council picker when fewer than two candidates exist.
     act(() => {
       window.dispatchEvent(
         new KeyboardEvent("keydown", { code: "KeyC", key: "c", altKey: true, cancelable: true }),
       );
     });
-    expect(useCockpitStore.getState().compareOpen).toBe(false);
+    expect(useCockpitStore.getState().activeLens).toBe("council");
+    act(() =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "KeyC", key: "c", altKey: true, cancelable: true }),
+      ),
+    );
+    expect(useCockpitStore.getState().activeLens).toBe("synapse");
 
     // Wave 2C regression: Alt+] at 1250px with inspectedChild.target === null enters inspect without double-toggling back.
     expect(useCockpitStore.getState().inspectedChild.target).toBeNull();

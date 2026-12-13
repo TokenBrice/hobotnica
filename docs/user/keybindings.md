@@ -19,10 +19,14 @@ Open **Settings → Keybindings** (`Ctrl+,`) anytime to view the shortcut refere
 | `Alt+2`         | `Digit2`       | Focus the Composer (returning from Compare or Inspect mode on narrow tiles)                 |
 | `Alt+3`         | `Digit3`       | Toggle Fleet for the selected conversation                                                  |
 | `Alt+4`         | `Digit4`       | Focus or toggle the **Live Child Inspector**                                                |
+| `Alt+Q`         | `KeyQ`         | Open Constellation                                                                          |
+| `Alt+W`         | `KeyW`         | Return to the workspace                                                                     |
+| `Alt+E`         | `KeyE`         | Open Neural Grid                                                                            |
+| `Alt+A`         | `KeyA`         | Open Triage                                                                                 |
 | `Alt+Shift+1-5` | `Digit1`–`5`   | Switch **Synaptic OS lens** (Constellation, Synapse, Council, Triage, Neural Grid)          |
 | `Alt+T`         | `KeyT`         | Toggle the task list / run control bar                                                      |
 | `Alt+]`         | `BracketRight` | Toggle Half-tile Split between Orchestrate and Inspect views                                |
-| `Alt+C`         | `KeyC`         | Toggle **Council Compare** (when 2+ subagents are available)                                |
+| `Alt+C`         | `KeyC`         | Toggle **Council** (compare eligible seats or show the picker)                              |
 | `Alt+P`         | `KeyP`         | Pin or unpin the inspected subagent for Council Compare                                     |
 | `Alt+U`         | `KeyU`         | Jump to the oldest **Needs You** approval, question, or secret request                      |
 | `Alt+I`         | `KeyI`         | Open the **Attention Inbox**: every pending approval, question, and secret request          |

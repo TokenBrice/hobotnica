@@ -13,6 +13,8 @@ export interface ChatWorkspace {
   readonly recent: readonly PaneId[];
   readonly count: PaneCount;
   readonly focus: boolean;
+  /** Panels requested during Focus are independent of the saved split layout. */
+  readonly focusStageOpen?: boolean;
   readonly replacement: { readonly threadId: PaneId } | null;
 }
 
@@ -140,7 +142,8 @@ export function removePane(workspace: ChatWorkspace, id: PaneId): ChatWorkspace 
     libraryPinned: workspace.libraryPinned ?? false,
     stagePinned: workspace.stagePinned ?? false,
     fleetDrawer: workspace.stagePinned === true && workspace.fleetDrawer === true,
-    focus: false,
+    focus: workspace.focus && workspace.recent[0] !== id,
+    focusStageOpen: workspace.focusStageOpen === true && workspace.recent[0] !== id,
     replacement: null,
   };
 }

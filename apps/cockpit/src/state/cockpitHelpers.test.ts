@@ -276,6 +276,14 @@ describe("cockpitHelpers", () => {
 
     // All Stage 3 cockpit shortcuts must be forwarded from html_render iframes.
     const forwardedStage3Codes = [
+      ...["q", "w", "e", "a"].map((key) => ({
+        key,
+        code: "Key" + key.toUpperCase(),
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+      })),
       { key: "1", code: "Digit1", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
       { key: "2", code: "Digit2", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
       { key: "3", code: "Digit3", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },

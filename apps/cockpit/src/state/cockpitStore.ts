@@ -785,6 +785,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           activeThread: nextActiveThread,
         },
         highlightedWaveId: null,
+        ...(clearPending && current.workspace.focus
+          ? { workspace: { ...current.workspace, focusStageOpen: true } }
+          : {}),
         ...(clearPending && getViewportWidth() <= HALF_TILE_BREAKPOINT_PX
           ? { halfTileMode: "inspect" as const }
           : {}),
@@ -1388,11 +1391,16 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         });
       },
       dismissReplacement: () => updateWorkspace({ ...get().workspace, replacement: null }),
-      setPaneCount: (count) => updateWorkspace({ ...get().workspace, count, focus: false }),
+      setPaneCount: (count) =>
+        updateWorkspace({ ...get().workspace, count, focus: false, focusStageOpen: false }),
       toggleFocus: () => {
         const state = get();
         if (state.activeThreadId === null) return;
-        updateWorkspace({ ...state.workspace, focus: !state.workspace.focus });
+        updateWorkspace({
+          ...state.workspace,
+          focus: !state.workspace.focus,
+          focusStageOpen: false,
+        });
         if (state.navOverlayOpen) set({ navOverlayOpen: false });
       },
       loadOlderHistory: (signal, id = get().activeThreadId ?? undefined) =>
@@ -1465,7 +1473,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       inspectSubagent: (target) => {
-        if (target && get().workspace.focus) get().toggleFocus();
         inspectSubagentInternal(target, true);
         // Inspecting a seat from any lens (Triage, Council, Constellation) lands in Synapse.
         if (target !== null && (get().activeLens !== "synapse" || get().compareOpen)) {

@@ -928,7 +928,7 @@ export function CommandPalette({
         id: "action:lens-constellation",
         label: "Open Constellation (Spatial Mission Control)",
         keywords: "constellation overview home spatial missions graph map clusters",
-        shortcut: "Alt+Shift+1",
+        shortcut: "Alt+Q",
         icon: <Network className={ICON_CLASS} />,
         run: () => {
           close();
@@ -940,7 +940,7 @@ export function CommandPalette({
         id: "action:lens-synapse",
         label: "Open Synapse Workspace",
         keywords: "synapse thread workspace stream narrative execution",
-        shortcut: "Alt+Shift+2",
+        shortcut: "Alt+W",
         icon: <Activity className={ICON_CLASS} />,
         run: () => {
           close();
@@ -952,7 +952,7 @@ export function CommandPalette({
         id: "action:lens-council",
         label: "Open Council Verdict Matrix",
         keywords: "council matrix verdict synthesis compare arena",
-        shortcut: "Alt+Shift+3",
+        shortcut: "Alt+C",
         icon: <Columns2 className={ICON_CLASS} />,
         run: () => {
           close();
@@ -964,7 +964,7 @@ export function CommandPalette({
         id: "action:lens-triage",
         label: "Open Attention Triage & Secret Vault",
         keywords: "triage inbox approvals secrets questions blast radius",
-        shortcut: "Alt+Shift+4",
+        shortcut: "Alt+A",
         icon: <Bell className={ICON_CLASS} />,
         run: () => {
           close();
@@ -976,7 +976,7 @@ export function CommandPalette({
         id: "action:lens-grid",
         label: "Open Neural Grid (Providers, Failover & Rosters)",
         keywords: "neural grid providers quota failover rosters hobotnica.json runtime",
-        shortcut: "Alt+Shift+5",
+        shortcut: "Alt+E",
         icon: <Cpu className={ICON_CLASS} />,
         run: () => {
           close();

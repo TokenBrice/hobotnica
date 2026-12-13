@@ -266,7 +266,7 @@ export const SynapticDock = memo(function SynapticDock({
     {
       id: "constellation",
       label: "Constellation",
-      hint: "Alt+Shift+1",
+      hint: "Alt+Q",
       current: activeLens === "constellation",
       disabled: false,
       badge: null,
@@ -274,7 +274,7 @@ export const SynapticDock = memo(function SynapticDock({
     {
       id: "grid",
       label: "Neural Grid",
-      hint: "Alt+Shift+5",
+      hint: "Alt+E",
       current: activeLens === "grid",
       disabled: false,
       badge: null,
@@ -282,7 +282,7 @@ export const SynapticDock = memo(function SynapticDock({
     {
       id: "triage",
       label: "Triage",
-      hint: "Alt+Shift+4",
+      hint: "Alt+A",
       current: activeLens === "triage",
       disabled: false,
       badge: globalNeedsYouCount > 0 ? pendingLabel : null,
@@ -380,8 +380,8 @@ export const SynapticDock = memo(function SynapticDock({
             <button
               type="button"
               className="syn-strip-btn"
-              aria-label="Back to workspace (Alt+Shift+2)"
-              title="Back to workspace (Alt+Shift+2)"
+              aria-label="Back to workspace (Alt+W)"
+              title="Back to workspace (Alt+W)"
               onClick={() => setActiveLens("synapse")}
             >
               <MessagesSquare className="h-3.5 w-3.5" aria-hidden="true" />

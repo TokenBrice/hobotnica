@@ -34,6 +34,7 @@ import {
 import {
   isEditableElement,
   matchesLetterShortcut,
+  LENS_KEYS,
   resolvePreferredEditor,
   type ForwardedShortcutEvent,
   type LightboxImage,
@@ -325,7 +326,7 @@ function CockpitWorkspace() {
         : soloWorkspace(activeThreadId),
     [storedWorkspace, activeThreadId],
   );
-  const split = workspace.order.length > 1;
+  const split = workspace.order.length > 1 && !workspace.focus;
   const focusing = workspace.focus && activeLens === "synapse";
   const visible = visiblePanes(workspace, viewportWidth);
   const openBeside = useCallback((id: string | null) => {
@@ -624,6 +625,17 @@ function CockpitWorkspace() {
           return selected.length ? selected : agents;
         };
 
+        const lensShortcut = LENS_KEYS.find(({ key }) =>
+          matchesLetterShortcut(shortcut, key, "Key" + key.toUpperCase()),
+        );
+        if (lensShortcut) {
+          const lens = lensShortcut.lens;
+          currentState.setActiveLens(
+            lens === "council" && currentState.activeLens === "council" ? "synapse" : lens,
+          );
+          return true;
+        }
+
         if (matchesLetterShortcut(shortcut, "m", "KeyM")) {
           openModelPicker();
           return true;
@@ -686,8 +698,11 @@ function CockpitWorkspace() {
         if (shortcut.code === "Digit4") {
           pendingComposerFocusRef.current = null;
           if (currentState.inspectedChild.target !== null) {
-            if (currentState.workspace.focus) currentState.toggleFocus();
-            if (currentState.activeLens !== "synapse" || currentState.workspace.focus) {
+            const revealFocusStage =
+              currentState.workspace.focus && !currentState.workspace.focusStageOpen;
+            if (revealFocusStage && currentThreadId)
+              currentState.setFleetRailOpen(currentThreadId, true);
+            if (currentState.activeLens !== "synapse" || revealFocusStage) {
               currentState.setActiveLens("synapse");
               if (isHalfTileNow) {
                 currentState.setHalfTileMode("inspect");
@@ -738,24 +753,7 @@ function CockpitWorkspace() {
               currentState.inspectSubagent(target);
             }
           }
-          if (
-            nextMode === "inspect" &&
-            useCockpitStore.getState().workspace.focus &&
-            useCockpitStore.getState().inspectedChild.target
-          )
-            currentState.toggleFocus();
           currentState.setHalfTileMode(nextMode);
-          return true;
-        }
-
-        if (matchesLetterShortcut(shortcut, "c", "KeyC")) {
-          if (currentThreadId) {
-            if (currentState.compareOpen) {
-              currentState.setCompareOpen(false);
-            } else if (resolveCouncilSeatKeys(currentState, currentThreadId).length >= 2) {
-              currentState.setCompareOpen(true);
-            }
-          }
           return true;
         }
 
@@ -878,6 +876,11 @@ function CockpitWorkspace() {
         return false;
       }
       if (currentState.workspace.focus) {
+        if (currentState.workspace.focusStageOpen && currentState.activeThreadId !== null) {
+          if (currentState.inspectedChild.target !== null) currentState.inspectSubagent(null);
+          else currentState.setFleetRailOpen(currentState.activeThreadId, false);
+          return true;
+        }
         currentState.toggleFocus();
         return true;
       }
@@ -1695,7 +1698,17 @@ function CockpitWorkspace() {
                   inspectorRef={inspectorRef}
                   showNavToggle={false}
                   onOpenNav={handleOpenNav}
-                  backLabel={(split ? workspace.fleetDrawer : fleetVisible) ? "Fleet" : "Chat"}
+                  backLabel={
+                    (
+                      focusing
+                        ? workspace.focusStageOpen
+                        : split
+                          ? workspace.fleetDrawer
+                          : fleetVisible
+                    )
+                      ? "Fleet"
+                      : "Chat"
+                  }
                   onBack={() => {
                     const state = useCockpitStore.getState();
                     state.inspectSubagent(null);

@@ -1,6 +1,7 @@
 import {
   clampHtmlFrameHeight,
   matchesLetterShortcut,
+  LENS_KEYS,
   type ForwardedShortcutEvent,
   type LightboxImage,
 } from "./cockpitHelpers.ts";
@@ -144,7 +145,7 @@ export function isForwardedCockpitShortcut(ev: ForwardedShortcutEvent): boolean 
       ev.code === "Digit4" ||
       ev.code === "BracketRight" ||
       ev.key === "]" ||
-      matchesLetterShortcut(ev, "c", "KeyC") ||
+      LENS_KEYS.some(({ key }) => matchesLetterShortcut(ev, key, "Key" + key.toUpperCase())) ||
       matchesLetterShortcut(ev, "m", "KeyM") ||
       matchesLetterShortcut(ev, "p", "KeyP") ||
       matchesLetterShortcut(ev, "t", "KeyT") ||
@@ -329,7 +330,13 @@ export function buildCockpitHtmlRenderShortcutsMessage() {
         { key: "3", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
         { key: "4", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
         { key: "]", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
-        { key: "c", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
+        ...LENS_KEYS.map(({ key }) => ({
+          key,
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: true,
+        })),
         { key: "m", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
         { key: "p", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },
         { key: "t", metaKey: false, ctrlKey: false, shiftKey: false, altKey: true },

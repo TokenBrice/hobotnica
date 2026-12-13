@@ -206,20 +206,11 @@ export function createUiSlice(ctx: StoreContext) {
     // Fleet and the nav overlay never stack, and both drawers cover the runtime popover.
     setFleetRailOpen: (threadId, open) =>
       set((state) => ({
-        ...(state.workspace.order.length > 1
-          ? {
-              workspace: {
-                ...state.workspace,
-                fleetDrawer: open,
-                focus: open ? false : state.workspace.focus,
-              },
-            }
-          : {
-              fleetOpenByThreadId: { ...state.fleetOpenByThreadId, [threadId]: open },
-              ...(open && state.workspace.focus
-                ? { workspace: { ...state.workspace, focus: false } }
-                : {}),
-            }),
+        ...(state.workspace.focus
+          ? { workspace: { ...state.workspace, focusStageOpen: open } }
+          : state.workspace.order.length > 1
+            ? { workspace: { ...state.workspace, fleetDrawer: open } }
+            : { fleetOpenByThreadId: { ...state.fleetOpenByThreadId, [threadId]: open } }),
         ...(open ? { navOverlayOpen: false, runtimePopoverOpen: false } : {}),
       })),
 
@@ -367,9 +358,16 @@ export function createUiSlice(ctx: StoreContext) {
 
     // Half-tile Inspect mode shows the Inspector drawer, which never stacks over the nav overlay.
     setHalfTileMode: (halfTileMode) =>
-      set(
+      set((state) =>
         halfTileMode === "inspect"
-          ? { halfTileMode, navOverlayOpen: false, runtimePopoverOpen: false }
+          ? {
+              halfTileMode,
+              navOverlayOpen: false,
+              runtimePopoverOpen: false,
+              ...(state.workspace.focus && state.inspectedChild.target
+                ? { workspace: { ...state.workspace, focusStageOpen: true } }
+                : {}),
+            }
           : { halfTileMode },
       ),
 
