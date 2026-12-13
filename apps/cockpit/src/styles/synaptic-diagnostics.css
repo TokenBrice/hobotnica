@@ -1,0 +1,845 @@
+/*
+ * Neural Grid diagnostics control terminal (lazy: imported only by NeuralGridDiagnostics).
+ * Static Nightrunner instrument surface: token-derived colors via color-mix, no animation loops
+ * or blur filters. Glow scales with --hud-glow-scale; Stealth and Focus remain quiet.
+ */
+
+.syn-grid-diagnostics {
+  --diag-accent: var(--syn-cyan);
+  --diag-line: color-mix(in oklab, var(--hairline-strong) 72%, var(--syn-cyan) 12%);
+  --diag-bulkhead: color-mix(in oklab, var(--hairline-strong) 80%, var(--accent-brand) 12%);
+  --diag-well: color-mix(in oklab, var(--surface-code) 86%, var(--surface-rail));
+  position: relative;
+  min-width: 0;
+  overflow: clip;
+  border-radius: var(--radius-shell);
+  background-color: var(--surface-canvas);
+  background-image: linear-gradient(
+    114deg,
+    color-mix(
+      in oklab,
+      var(--syn-cyan) calc(5.5% * var(--hud-glow-scale, 1)),
+      var(--surface-panel)
+    ),
+    var(--surface-canvas) 38%,
+    color-mix(
+        in oklab,
+        var(--accent-brand) calc(6.5% * var(--hud-glow-scale, 1)),
+        var(--surface-rail)
+      )
+      100%
+  );
+  box-shadow:
+    inset 0 0 0 1px var(--diag-line),
+    inset 0 1px 0 color-mix(in oklab, var(--diag-accent) 34%, transparent);
+}
+
+.syn-grid-diagnostics[data-diag-posture="attention"] {
+  --diag-accent: var(--status-needs-you);
+}
+
+.syn-grid-diagnostics[data-diag-posture="fault"] {
+  --diag-accent: var(--status-failed);
+}
+
+/* Posture laser rail across the upper-left edge of the terminal chassis. */
+.syn-grid-diagnostics::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  width: clamp(96px, 28%, 260px);
+  height: 2px;
+  pointer-events: none;
+  background-image: linear-gradient(
+    90deg,
+    var(--diag-accent),
+    color-mix(in oklab, var(--accent-brand) 65%, transparent) 64%,
+    transparent
+  );
+  opacity: min(1, var(--hud-glow-scale, 1));
+}
+
+/* Machined L-corner ticks painted without extra DOM. */
+.syn-grid-diagnostics::after {
+  --diag-tick: color-mix(in oklab, var(--diag-accent) 56%, transparent);
+  --diag-tick-fill: linear-gradient(var(--diag-tick), var(--diag-tick)) no-repeat;
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: inherit;
+  background:
+    var(--diag-tick-fill) 0 0 / 12px 1px,
+    var(--diag-tick-fill) 0 0 / 1px 12px,
+    var(--diag-tick-fill) 100% 0 / 12px 1px,
+    var(--diag-tick-fill) 100% 0 / 1px 12px,
+    var(--diag-tick-fill) 0 100% / 12px 1px,
+    var(--diag-tick-fill) 0 100% / 1px 12px,
+    var(--diag-tick-fill) 100% 100% / 12px 1px,
+    var(--diag-tick-fill) 100% 100% / 1px 12px;
+}
+
+/* ---------------------------------------------------------------- summary strip */
+
+.syn-grid-diagnostics > summary {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  min-height: 46px;
+  padding: 9px 16px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease;
+}
+
+.syn-grid-diagnostics > summary::-webkit-details-marker {
+  display: none;
+}
+
+.syn-grid-diagnostics > summary:hover {
+  background-color: color-mix(in oklab, var(--diag-accent) 5%, transparent);
+}
+
+.syn-grid-diagnostics[open] > summary {
+  border-bottom: 1px solid var(--diag-bulkhead);
+  background-color: color-mix(in oklab, var(--surface-panel) 54%, transparent);
+}
+
+.syn-grid-diagnostics > summary:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: -2px;
+}
+
+.syn-diag-ident {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.syn-diag-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--diag-line);
+  background-color: var(--diag-well);
+  color: var(--diag-accent);
+  transition:
+    transform 140ms ease,
+    border-color 120ms ease;
+}
+
+.syn-grid-diagnostics[open] .syn-diag-chevron {
+  transform: rotate(90deg);
+  border-color: color-mix(in oklab, var(--diag-accent) 60%, transparent);
+}
+
+.syn-diag-title {
+  text-shadow: 0 0 calc(8px * var(--hud-glow-scale, 1))
+    color-mix(in oklab, var(--syn-cyan) 42%, transparent);
+}
+
+.syn-diag-posture-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--hairline-strong);
+  padding: 2px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ink-secondary);
+  background-color: var(--diag-well);
+}
+
+.syn-diag-posture-pill[data-tone="ok"] {
+  border-color: color-mix(in oklab, var(--status-success) 36%, transparent);
+  color: var(--status-success);
+  background-color: var(--status-success-surface);
+}
+
+.syn-diag-posture-pill[data-tone="warn"] {
+  border-color: color-mix(in oklab, var(--status-needs-you) 44%, transparent);
+  color: var(--status-needs-you);
+  background-color: var(--status-needs-you-surface);
+}
+
+.syn-diag-posture-pill[data-tone="fail"] {
+  border-color: color-mix(in oklab, var(--status-failed) 48%, transparent);
+  color: var(--status-failed);
+  background-color: var(--status-failed-surface);
+}
+
+.syn-diag-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 0;
+  min-width: 0;
+}
+
+.syn-diag-summary-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0 12px;
+  border-left: 1px solid var(--diag-line);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.syn-diag-summary-cell:first-child {
+  border-left: 0;
+  padding-left: 0;
+}
+
+.syn-diag-summary-cell:last-child {
+  padding-right: 0;
+}
+
+.syn-diag-summary-host {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-muted);
+}
+
+.syn-diag-summary-ratio {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.syn-diag-led-svg,
+.syn-diag-signal-svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* ---------------------------------------------------------------- expanded deck */
+
+.syn-grid-diag-body {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.syn-diag-deck {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    "guard"
+    "providers"
+    "release";
+  min-width: 0;
+}
+
+.syn-diag-bay-guard {
+  grid-area: guard;
+}
+
+.syn-diag-bay-providers {
+  grid-area: providers;
+  border-top: 1px solid var(--diag-bulkhead);
+}
+
+.syn-diag-bay-release {
+  grid-area: release;
+  border-top: 1px solid var(--diag-bulkhead);
+}
+
+.syn-grid-diag-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 16px 16px;
+}
+
+.syn-diag-bay-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.syn-diag-bay-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.syn-diag-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.syn-diag-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* ---------------------------------------------------------------- typed console rows */
+
+.syn-diag-console {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  border: 1px solid var(--diag-line);
+  border-radius: var(--radius-card);
+  background-color: var(--diag-well);
+  overflow: clip;
+}
+
+.syn-diag-group-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--hairline-subtle);
+  background-color: color-mix(in oklab, var(--syn-cyan) 6%, var(--surface-rail));
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--syn-cyan);
+}
+
+.syn-diag-group-bar[data-group="policy"] {
+  border-top: 1px solid var(--diag-bulkhead);
+  background-color: color-mix(in oklab, var(--accent-brand) 7%, var(--surface-rail));
+  color: var(--accent-brand);
+}
+
+.syn-guard-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px 12px;
+  padding: 9px 12px 9px 15px;
+  border-top: 1px solid var(--hairline-subtle);
+}
+
+.syn-guard-row[data-row-first="true"] {
+  border-top: 0;
+}
+
+.syn-guard-row::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  left: 0;
+  width: 2px;
+  background-color: var(--syn-cyan);
+  opacity: 0.6;
+}
+
+.syn-guard-row[data-row-kind="policy"]::before {
+  background-color: var(--accent-brand);
+  opacity: 0.52;
+}
+
+.syn-guard-row[data-row-tone="warn"]::before {
+  background-color: var(--status-needs-you);
+  opacity: 0.9;
+}
+
+.syn-guard-row[data-row-tone="fail"]::before {
+  background-color: var(--status-failed);
+  opacity: 0.95;
+}
+
+.syn-guard-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.syn-guard-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--ink-secondary);
+}
+
+.syn-guard-label svg {
+  color: var(--syn-cyan);
+  flex-shrink: 0;
+}
+
+.syn-guard-row[data-row-kind="policy"] .syn-guard-label svg {
+  color: var(--accent-brand);
+}
+
+.syn-diag-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-chip);
+  padding: 1px 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border: 1px solid var(--syn-cyan-border);
+  background-color: var(--syn-cyan-surface);
+  color: var(--syn-cyan);
+}
+
+.syn-diag-kind[data-kind="policy"] {
+  border-color: var(--syn-brand-border);
+  background-color: var(--syn-brand-surface);
+  color: var(--accent-brand);
+}
+
+.syn-guard-value {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-primary);
+}
+
+.syn-guard-action {
+  margin-left: auto;
+}
+
+.syn-guard-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+/* Measured optical LED vs static architectural policy mark. */
+.syn-guard-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background-color: var(--ink-muted);
+}
+
+.syn-guard-dot[data-tone="ok"] {
+  background-color: var(--status-success);
+  box-shadow: 0 0 calc(8px * var(--hud-glow-scale, 1)) var(--status-success-surface);
+}
+
+.syn-guard-dot[data-tone="warn"] {
+  background-color: var(--status-needs-you);
+  box-shadow: 0 0 calc(8px * var(--hud-glow-scale, 1)) var(--status-needs-you-surface);
+}
+
+.syn-guard-dot[data-tone="fail"] {
+  background-color: var(--status-failed);
+  box-shadow: 0 0 calc(8px * var(--hud-glow-scale, 1)) var(--status-failed-surface);
+}
+
+.syn-guard-dot[data-tone="cyan"] {
+  background-color: var(--syn-cyan);
+  box-shadow: 0 0 calc(8px * var(--hud-glow-scale, 1)) var(--syn-cyan-surface);
+}
+
+.syn-diag-policy-mark {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border: 1.5px solid var(--accent-brand);
+  transform: rotate(45deg);
+}
+
+/* ---------------------------------------------------------------- provider telemetry bay */
+
+.syn-diag-provider-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--diag-line);
+  border-radius: var(--radius-card);
+  background-color: var(--diag-well);
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--syn-cyan) calc(6% * var(--hud-glow-scale, 1)), transparent),
+    transparent 55%
+  );
+}
+
+.syn-diag-ratio-big {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ink-primary);
+}
+
+.syn-diag-ratio-big > span {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+.syn-diag-provider-summary {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.syn-diag-provider-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--diag-line);
+  border-radius: var(--radius-card);
+  background-color: var(--diag-well);
+  overflow: clip;
+}
+
+.syn-diag-provider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--hairline-subtle);
+}
+
+.syn-diag-provider-row:first-child {
+  border-top: 0;
+}
+
+.syn-diag-provider-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.syn-diag-provider-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.syn-diag-provider-ver {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.syn-diag-provider-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.syn-diag-provider-quota {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.syn-diag-provider-quota[data-tone="warn"] {
+  color: var(--status-needs-you);
+}
+
+.syn-diag-provider-quota[data-tone="fail"] {
+  color: var(--status-failed);
+}
+
+.syn-diag-provider-err {
+  margin: 0;
+  padding-left: 14px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--status-failed);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-diag-alert {
+  border: 1px solid color-mix(in oklab, var(--status-failed) 48%, transparent);
+  border-radius: var(--radius-control);
+  background-color: var(--status-failed-surface);
+  padding: 7px 10px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--status-failed);
+  overflow-wrap: anywhere;
+}
+
+.syn-diag-empty {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--diag-line);
+  border-radius: var(--radius-card);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+/* ---------------------------------------------------------------- service release bay */
+
+.syn-diag-release-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 10px 15px;
+  border: 1px solid var(--diag-line);
+  border-radius: var(--radius-card);
+  background-color: var(--diag-well);
+  overflow: clip;
+}
+
+.syn-diag-release-card::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  left: 0;
+  width: 2px;
+  background-color: var(--accent-brand);
+  opacity: 0.65;
+}
+
+.syn-diag-release-card[data-release-state="stale"],
+.syn-diag-release-card[data-release-state="staged"] {
+  border-color: color-mix(in oklab, var(--status-needs-you) 44%, var(--diag-line));
+}
+
+.syn-diag-release-card[data-release-state="stale"]::before,
+.syn-diag-release-card[data-release-state="staged"]::before {
+  background-color: var(--status-needs-you);
+  opacity: 0.95;
+}
+
+.syn-diag-release-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.syn-diag-version {
+  font-family: var(--font-mono);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
+.syn-diag-build-sha {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-diag-build-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.syn-diag-build-delta {
+  color: var(--status-needs-you);
+}
+
+.syn-diag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.syn-diag-actions .syn-grid-btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+}
+
+.syn-diag-btn-compact {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: 12px;
+}
+
+/* ---------------------------------------------------------------- container tiers */
+
+@container (min-width: 860px) {
+  .syn-diag-deck {
+    grid-template-columns: minmax(0, 1.32fr) minmax(300px, 1fr);
+    grid-template-rows: auto 1fr;
+    grid-template-areas:
+      "guard providers"
+      "guard release";
+    align-items: stretch;
+  }
+
+  .syn-diag-bay-providers {
+    border-top: 0;
+    border-left: 1px solid var(--diag-bulkhead);
+  }
+
+  .syn-diag-bay-release {
+    border-left: 1px solid var(--diag-bulkhead);
+  }
+}
+
+@container (min-width: 1480px) {
+  .syn-diag-deck {
+    grid-template-columns: minmax(0, 1.38fr) minmax(0, 1.08fr) minmax(280px, 0.86fr);
+    grid-template-rows: auto;
+    grid-template-areas: "guard providers release";
+  }
+
+  .syn-diag-bay-release {
+    border-top: 0;
+    border-left: 1px solid var(--diag-bulkhead);
+  }
+}
+
+/* ---------------------------------------------------------------- quiet modes and a11y */
+
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-grid-diagnostics,
+.syn-grid-diagnostics[data-focus-mode="true"] {
+  background-image: none;
+  background-color: var(--surface-panel);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-grid-diagnostics::before,
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-grid-diagnostics::after,
+.syn-grid-diagnostics[data-focus-mode="true"]::before,
+.syn-grid-diagnostics[data-focus-mode="true"]::after {
+  display: none;
+}
+
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-diag-title,
+.syn-grid-diagnostics[data-focus-mode="true"] .syn-diag-title {
+  text-shadow: none;
+}
+
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-guard-dot,
+.syn-grid-diagnostics[data-focus-mode="true"] .syn-guard-dot {
+  box-shadow: none;
+}
+
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-diag-provider-hero,
+.syn-grid-diagnostics[data-focus-mode="true"] .syn-diag-provider-hero {
+  background-image: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .syn-grid-diagnostics > summary,
+  .syn-diag-chevron {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .syn-grid-diagnostics {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+    background-image: none;
+    background-color: Canvas;
+  }
+
+  .syn-grid-diagnostics::before,
+  .syn-grid-diagnostics::after,
+  .syn-guard-row::before,
+  .syn-diag-release-card::before {
+    display: none;
+  }
+
+  .syn-diag-console,
+  .syn-diag-provider-hero,
+  .syn-diag-provider-list,
+  .syn-diag-release-card,
+  .syn-diag-chevron,
+  .syn-diag-posture-pill,
+  .syn-diag-kind {
+    border-color: CanvasText;
+    background-color: Canvas;
+    background-image: none;
+  }
+
+  .syn-guard-dot {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+    background-color: CanvasText;
+    box-shadow: none;
+  }
+
+  .syn-guard-dot[data-tone="warn"],
+  .syn-guard-dot[data-tone="fail"] {
+    background-color: Highlight;
+    border-color: Highlight;
+  }
+
+  .syn-diag-policy-mark {
+    border-color: CanvasText;
+  }
+
+  .syn-grid-diagnostics > summary:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

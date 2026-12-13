@@ -1460,78 +1460,7 @@ button.syn-grid-work-title:hover {
   min-width: 0;
 }
 
-/* ---------------------------------------------------------------- diagnostics */
-
-.syn-grid-diagnostics {
-  border-radius: var(--radius-shell);
-  background-color: var(--surface-panel);
-  box-shadow: inset 0 0 0 1px var(--grid-line);
-}
-
-.syn-grid-diagnostics summary {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 40px;
-  padding: 8px 16px;
-  cursor: pointer;
-}
-
-.syn-grid-diag-body {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
-  gap: 16px;
-  padding: 4px 16px 16px;
-}
-
-.syn-grid-diag-block {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-.syn-guard-row {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 9px 0;
-  border-top: 1px solid var(--hairline-subtle);
-}
-
-.syn-guard-row:first-child {
-  border-top: 0;
-}
-
-.syn-guard-label {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.12em;
-  color: var(--ink-muted);
-}
-
-.syn-guard-dot {
-  width: 7px;
-  height: 7px;
-  flex-shrink: 0;
-  border-radius: 999px;
-  background-color: var(--ink-muted);
-}
-
-.syn-guard-dot[data-tone="ok"] {
-  background-color: var(--status-success);
-  box-shadow: 0 0 0 3px var(--status-success-surface);
-}
-
-.syn-guard-dot[data-tone="warn"] {
-  background-color: var(--status-needs-you);
-  box-shadow: 0 0 0 3px var(--status-needs-you-surface);
-}
-
-.syn-guard-dot[data-tone="fail"] {
-  background-color: var(--status-failed);
-  box-shadow: 0 0 0 3px var(--status-failed-surface);
-}
+/* Diagnostics control terminal styles live in synaptic-diagnostics.css (imported by NeuralGridDiagnostics). */
 
 /* ---------------------------------------------------------------- responsive */
 
