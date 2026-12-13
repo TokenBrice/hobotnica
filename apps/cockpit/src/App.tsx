@@ -611,7 +611,10 @@ function CockpitWorkspace() {
         const currentThreadId = currentState.activeThreadId;
         const resolveCurrentAgents = () => {
           if (!currentThreadId) return [];
-          return selectThreadFleet(currentState, currentThreadId);
+          const agents = selectThreadFleet(currentState, currentThreadId);
+          const waveId = currentState.selectedWaveIdByThreadId[currentThreadId];
+          const selected = waveId ? agents.filter((agent) => agent.waveId === waveId) : [];
+          return selected.length ? selected : agents;
         };
 
         if (matchesLetterShortcut(shortcut, "m", "KeyM")) {

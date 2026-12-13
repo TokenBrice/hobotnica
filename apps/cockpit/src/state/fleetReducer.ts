@@ -1,3 +1,4 @@
+import { rootSession } from "./chatWorkspace.ts";
 import type {
   WireDelegatedTaskPause,
   WireDelegatedVerdict,
@@ -573,8 +574,7 @@ export function selectThreadFleet(
           threadId,
           telemetryByKey: state.subagentTelemetryByKey,
           summaries: state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_FLEET_INPUT,
-          projection:
-            state.rootThreadsById?.[threadId]?.projection ?? state.activeThread.projection,
+          projection: rootSession(state, threadId).projection,
         }),
         state.shell?.threadsById,
       );

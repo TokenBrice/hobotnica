@@ -19,7 +19,7 @@ export interface ChatWorkspace {
 const EMPTY_THREAD = createInitialActiveThreadState();
 const SESSION_KEY = "hobotnica.cockpit.v1.panes";
 type Sessions = Pick<CockpitStoreState, "activeThread"> & {
-  readonly rootThreadsById?: Readonly<Record<string, ActiveThreadState>>;
+  readonly rootThreadsById?: Readonly<Record<string, ActiveThreadState>> | undefined;
 };
 
 // The foreground slot stays authoritative for the existing single-thread consumers.

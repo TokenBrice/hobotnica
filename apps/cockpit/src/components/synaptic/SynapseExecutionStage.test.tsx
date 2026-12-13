@@ -29,7 +29,7 @@ import {
 } from "../../testUtils/cockpitFixtures.ts";
 import { mockResizeObserver } from "../../testUtils/mockResizeObserver.ts";
 import { CockpitRpcError } from "../../wire/rpcClient.ts";
-import { buildWaveReport, describeWaveReport } from "./StageWaveReport.tsx";
+import { buildWaveReport } from "./StageWaveReport.tsx";
 import { SynapseExecutionStage } from "./SynapseExecutionStage.tsx";
 import { SynapticPlanStrip } from "./SynapticPlanStrip.tsx";
 import { SynapticWaveGraph } from "./SynapticWaveGraph.tsx";
@@ -1420,7 +1420,7 @@ describe("SynapseExecutionStage", () => {
     expect(report.seats[0]!.outcome).toBe("Owner missing");
     expect(report.blockingVerdicts).toBe(1);
     expect(report.missingReports).toBe(19);
-    expect(describeWaveReport(report)).toBe(
+    expect(report.summary).toBe(
       "All 20 seats returned · 1 blocking verdict · 19 without a report.",
     );
 

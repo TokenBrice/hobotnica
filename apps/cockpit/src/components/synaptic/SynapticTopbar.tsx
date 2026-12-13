@@ -9,7 +9,7 @@ import {
   selectProviderQuotaWindows,
   type QuotaMicroBarWindow,
 } from "../../state/providerOptions.ts";
-import { isLiveShellThread } from "../../state/shellReducer.ts";
+import { selectFleetIndex, selectFleetScope } from "../../state/fleetIndex.ts";
 import { QuotaMicroBars } from "../QuotaMicroBars.tsx";
 import { HudLedMeter, type HudMeterTone } from "./SynapticMeters.tsx";
 
@@ -97,22 +97,21 @@ export const SynapticTopbar = memo(function SynapticTopbar({
     if (active === null || active === globalThis.document?.body) runtimeTriggerRef.current?.focus();
   }, [runtimeOpen]);
 
-  const fleetSummary = useMemo(() => {
-    let repoCount = 0;
-    for (const project of Object.values(projectsById)) {
-      if (project.archivedAt == null) repoCount += 1;
-    }
-    // Root threads already count their live child seats; child threads would count them twice.
-    let activeSeats = 0;
-    for (const thread of Object.values(threadsById)) {
-      if (!isLiveShellThread(thread) || thread.lineage.relationshipToParent === "subagent") {
-        continue;
-      }
-      if (projectsById[thread.projectId]?.archivedAt != null) continue;
-      activeSeats += thread.activeSubagentCount ?? 0;
-    }
-    return { repoCount, activeSeats };
-  }, [projectsById, threadsById]);
+  const activeSeats = useCockpitStore((state) =>
+    state.activeLens === "constellation"
+      ? selectFleetScope(selectFleetIndex(state), { projectId: state.selectedProjectFilterId })
+          .counts.liveSeatCount
+      : 0,
+  );
+  const projectFilter = useCockpitStore((state) => state.selectedProjectFilterId);
+  const repoCount = useMemo(
+    () =>
+      Object.values(projectsById).filter(
+        (project) =>
+          project.archivedAt == null && (projectFilter === null || project.id === projectFilter),
+      ).length,
+    [projectsById, projectFilter],
+  );
 
   const activeThread = activeThreadId ? (threadsById[activeThreadId] ?? null) : null;
   const activeProject = activeThread ? (projectsById[activeThread.projectId] ?? null) : null;
@@ -155,7 +154,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
   const breadcrumb = useMemo(() => {
     switch (activeLens) {
       case "constellation":
-        return `CONSTELLATION // ${fleetSummary.repoCount} REPOS · ${fleetSummary.activeSeats} ACTIVE SEATS`;
+        return `CONSTELLATION // ${repoCount} REPOS · ${activeSeats} ACTIVE SEATS`;
       case "synapse":
         if (activeThread) {
           const projectPrefix = activeProject ? `${activeProject.title} / ` : "";
@@ -169,9 +168,9 @@ export const SynapticTopbar = memo(function SynapticTopbar({
       case "triage":
         return `ATTENTION TRIAGE // ${globalNeedsYouCount} PENDING`;
       case "grid":
-        return "NEURAL GRID // PROVIDERS, FAILOVER & ROSTERS";
+        return "NEURAL GRID // PROVIDERS & ROSTERS";
     }
-  }, [activeLens, activeProject, activeThread, fleetSummary, globalNeedsYouCount]);
+  }, [activeLens, activeProject, activeThread, activeSeats, repoCount, globalNeedsYouCount]);
 
   const hostLabel =
     typeof globalThis.window !== "undefined" && globalThis.window.location?.host

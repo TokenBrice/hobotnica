@@ -3,7 +3,7 @@
 export type FanItemId = "threads" | "constellation" | "grid" | "triage" | "focus";
 
 /** Fixed order from upward to rightward. */
-export const FAN_ITEM_IDS: ReadonlyArray<FanItemId> = [
+const FAN_ITEM_IDS: ReadonlyArray<FanItemId> = [
   "threads",
   "constellation",
   "grid",
@@ -14,7 +14,7 @@ export const FAN_ITEM_IDS: ReadonlyArray<FanItemId> = [
 /** Degrees clockwise from straight up, one per item. */
 export const FAN_ANGLES: ReadonlyArray<number> = [6, 25, 44, 63, 82];
 
-export const FAN_CANCEL_RADIUS_PX = 24;
+const FAN_CANCEL_RADIUS_PX = 24;
 export const FAN_DRAG_THRESHOLD_PX = 6;
 const FAN_ANGLE_TOLERANCE_DEG = 18;
 

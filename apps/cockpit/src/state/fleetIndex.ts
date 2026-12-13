@@ -3,7 +3,6 @@ import type {
   WireProviderStatus,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-import { rootSession } from "./chatWorkspace.ts";
 import type { CockpitStoreState } from "./cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "./fleetReducer.ts";
 import {
@@ -241,23 +240,6 @@ function collectFleetOwners(state: FleetIndexSourceState): ReadonlySet<string> {
   return owners;
 }
 
-/** Reads each owner's own mounted session; the foreground slot wins over a stale root copy. */
-function selectOwnerFleet(
-  state: FleetIndexSourceState,
-  sessions: Parameters<typeof rootSession>[0],
-  threadId: string,
-): ReadonlyArray<FleetAgentEntry> {
-  return selectThreadFleet(
-    {
-      shell: state.shell,
-      subagentTelemetryByKey: state.subagentTelemetryByKey,
-      threadSubagentsByThreadId: state.threadSubagentsByThreadId,
-      activeThread: rootSession(sessions, threadId),
-    },
-    threadId,
-  );
-}
-
 function ownRequestCount(thread: WireOrchestrationV2ThreadShell): number {
   const actions = thread.pendingOperatorActions;
   if (Array.isArray(actions) && actions.length > 0) {
@@ -308,10 +290,6 @@ function buildFleetIndex(state: FleetIndexSourceState): FleetIndex {
   const { shell, providers, subagentTelemetryByKey: telemetry } = state;
   const threadsById = shell.threadsById;
   const owners = collectFleetOwners(state);
-  const sessions =
-    state.rootThreadsById === undefined
-      ? { activeThread: state.activeThread }
-      : { activeThread: state.activeThread, rootThreadsById: state.rootThreadsById };
   const attention = indexChildAttention(shell);
 
   const toTask = (
@@ -347,7 +325,7 @@ function buildFleetIndex(state: FleetIndexSourceState): FleetIndex {
   // Direct fleets first so a seat also reported by a nested delegate keeps the root's view.
   for (const thread of rootThreads) {
     if (!owners.has(thread.id)) continue;
-    for (const agent of selectOwnerFleet(state, sessions, thread.id)) {
+    for (const agent of selectThreadFleet(state, thread.id)) {
       addTask(thread.id, toTask(agent, thread.id, thread.projectId, 0));
     }
   }
@@ -360,7 +338,7 @@ function buildFleetIndex(state: FleetIndexSourceState): FleetIndex {
     }
     const resolution = resolveOwnerRoot(threadsById, ownerId);
     if (resolution.kind === "hidden") continue;
-    const fleet = selectOwnerFleet(state, sessions, ownerId);
+    const fleet = selectThreadFleet(state, ownerId);
     if (resolution.kind === "root") {
       const projectId = threadsById[resolution.rootThreadId]?.projectId ?? null;
       for (const agent of fleet) {

@@ -23,6 +23,7 @@ export interface WaveReportSeat {
 }
 
 export interface WaveReport {
+  readonly summary: string;
   readonly live: boolean;
   readonly seats: ReadonlyArray<WaveReportSeat>;
   readonly total: number;
@@ -118,7 +119,7 @@ export function buildWaveReport(
     .map(({ seat }) => seat);
   const count = (tone: ReportTone) => ordered.filter((seat) => seat.tone === tone).length;
   const fileScope = [...new Set(ordered.flatMap((seat) => seat.changedPaths))].toSorted();
-  return {
+  const report = {
     live: ordered.some((seat) => seat.status.isActive || seat.agent.isPaused),
     seats: ordered,
     total: ordered.length,
@@ -137,13 +138,14 @@ export function buildWaveReport(
     ).length,
     fileScope,
   };
+  return { ...report, summary: describeWaveReport(report) };
 }
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-export function describeWaveReport(report: WaveReport): string {
+function describeWaveReport(report: Omit<WaveReport, "summary">): string {
   const parts: string[] = [];
   if (report.live) {
     if (report.needsYou > 0) parts.push(`${report.needsYou} need you`);
@@ -261,7 +263,7 @@ export function StageWaveReport({
         </div>
         <ReportBars report={report} />
         <p data-report-summary="" className="syn-report-summary">
-          {describeWaveReport(report)}
+          {report.summary}
         </p>
       </header>
 
