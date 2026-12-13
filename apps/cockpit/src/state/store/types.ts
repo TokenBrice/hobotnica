@@ -123,7 +123,7 @@ export type FocusNeedsYouInput = Pick<FocusNeedsYouTarget, "sourceAction"> &
 export type InspectorTab = "all" | "tools" | "final";
 
 export interface AttentionReturnPoint {
-  readonly triageVisit?: boolean;
+  readonly detour?: "triage" | "council-inspector";
   readonly seatOrigins?: Readonly<Record<string, string>>;
   readonly workspace?: ChatWorkspace;
   readonly threadId: string | null;

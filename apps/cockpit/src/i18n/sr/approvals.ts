@@ -193,7 +193,6 @@ export default {
   "No approvals, secrets, questions or paused seats are waiting on you.":
     "Ниједно одобрење, тајна, питање ни паузирано место не чека на вас.",
   "Return to Constellation": "Назад на Сазвежђе",
-  "Return to Council": "Назад у Савет",
   "Return to interrupted work": "Настави прекинути рад",
   "Return to Synapse": "Назад на Синапсу",
   "CONFIRM APPROVE {count}": "ПОТВРДИ ОДОБРЕЊЕ {count}",

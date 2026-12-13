@@ -20,6 +20,7 @@ function focusOrigin(node: HTMLElement | null, state: CockpitStoreState) {
   const length = composer ? composer.value.length : null;
   const topic = node.dataset.topicKey;
   const seat = node.dataset.seatKey;
+  const report = node.dataset.reportSeat;
   const lens = state.activeLens;
   // Keep no DOM subtree or prompt text alive across a long detour.
   return (s: CockpitStoreState) => {
@@ -34,18 +35,24 @@ function focusOrigin(node: HTMLElement | null, state: CockpitStoreState) {
       if (range)
         target = root?.querySelector<HTMLTextAreaElement>("[data-composer-card] textarea") ?? null;
     }
-    if (!target && lens === "council" && (topic || seat)) {
+    if (!target && lens === "council" && (topic || seat || report)) {
       target =
         Array.from(
           document.querySelectorAll<HTMLElement>(
-            "[data-compare-max-columns] :is([data-topic-key],[data-seat-key])",
+            "[data-compare-max-columns] :is([data-topic-key],[data-seat-key],[data-report-seat])",
           ),
-        ).find((el) => (topic ? el.dataset.topicKey === topic : el.dataset.seatKey === seat)) ??
-        null;
+        ).find((el) =>
+          topic
+            ? el.dataset.topicKey === topic
+            : report
+              ? el.dataset.reportSeat === report
+              : el.dataset.seatKey === seat,
+        ) ?? null;
     }
     if (!target) {
       if (range) return !!s.activeThread.error || s.activeThread.unavailable;
-      if (topic || seat) return document.querySelector("[data-compare-max-columns]") !== null;
+      if (topic || seat || report)
+        return document.querySelector("[data-compare-max-columns]") !== null;
       return true;
     }
     if (target.matches(":disabled")) return true;

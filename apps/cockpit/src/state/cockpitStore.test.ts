@@ -6437,6 +6437,51 @@ describe("cockpitStore narrow overlays, Council wave continuity, and the runtime
     store.getState().reset();
   });
 
+  it.each(["triage", "council"] as const)(
+    "returns to the exact cross-wave comparison after an inspection and %s",
+    async (lens) => {
+      const { createStore, initialize } = makeStoreHarness({ getViewportWidth: () => 1440 });
+      const store = createStore();
+      const ws = await initialize(store);
+      const state = store.getState;
+      const owner = "thread-1";
+      state().selectThread(owner);
+      store.setState((s) => ({
+        shell: { ...s.shell, threadsById: { [owner]: makeThreadShell(owner) } },
+      }));
+      const request = ws
+        .findRequests("orchestration.subscribeThread")
+        .find((r) => r.payload.threadId === owner)!;
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId: request.id,
+        values: [
+          {
+            kind: "snapshot",
+            snapshotSequence: 1,
+            projection: {
+              ...makeCommandProjection(owner),
+              subagents: ["x", "y", "z"].map(projectionSeat),
+            },
+          },
+        ],
+      });
+      state().togglePinForCompare(owner, "z");
+      state().openCompareWithKeys(owner, ["x", "y"]);
+      state().inspectSubagent({ ...inspectTarget("y"), subagentId: "seat-y" });
+      expect(state().activeLens).toBe("synapse");
+      expect(state().attentionReturnPoint?.compare?.seatKeys).toEqual(["x", "y"]);
+      state().setActiveLens(lens);
+      if (lens === "triage") state().returnToInterruptedWork();
+      expect(state().activeLens).toBe("council");
+      expect(state().compareSeatKeysByThreadId[owner]).toEqual(["x", "y"]);
+      expect(state().pinnedCompareKeysByThreadId[owner]).toEqual(["z"]);
+      expect(state().attentionReturnPoint).toBeNull();
+      expect(state().inspectedChild.target).toBeNull();
+      state().reset();
+    },
+  );
+
   it("keeps the selected wave's exact seats across Alt+C, inspecting a seat, and returning to Council", async () => {
     const { createStore, initialize } = makeStoreHarness({ getViewportWidth: () => 1440 });
     const store = createStore();

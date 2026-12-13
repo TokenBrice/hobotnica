@@ -70,6 +70,7 @@ import {
 } from "./shellReducer.ts";
 import {
   createAttentionSlice,
+  isCouncilInspection,
   restoreSeatKeys,
   restorableInspection,
 } from "./store/attentionSlice.ts";
@@ -1297,8 +1298,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       ...ui.actions,
       setActiveLens: (lens) => {
+        if (lens === "council" && isCouncilInspection(get())) {
+          get().returnToInterruptedWork();
+          return;
+        }
         if (lens === "triage" && get().activeLens !== "triage")
-          captureAttentionReturnPoint(undefined, true);
+          captureAttentionReturnPoint(undefined, "triage");
         ui.actions.setActiveLens(lens);
       },
       ...drafts.actions,
@@ -1525,6 +1530,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       inspectSubagent: (target) => {
+        if (target && get().activeLens === "council" && get().compareOpen)
+          captureAttentionReturnPoint(undefined, "council-inspector");
         inspectSubagentInternal(target, true);
         // Inspecting a seat from any lens (Triage, Council, Constellation) lands in Synapse.
         if (target !== null && (get().activeLens !== "synapse" || get().compareOpen)) {

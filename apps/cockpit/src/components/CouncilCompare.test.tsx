@@ -2182,7 +2182,7 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
       compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-a", "seat-b"] },
       draftsByThreadId: {
         [THREAD_ID]: {
-          text: "Existing operator notes",
+          text: "Existing operator notes  \n",
           attachments: [],
           updatedAtMs: T0_MS,
         },
@@ -2210,7 +2210,7 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
       "Existing operator notes",
     );
     expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toBe(
-      "Existing operator notes",
+      "Existing operator notes  \n",
     );
     expect(useCockpitStore.getState().compareOpen).toBe(true);
 
@@ -2221,15 +2221,55 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
     expect(container.querySelector("[data-draft-handoff-preview]")).toBeNull();
     expect(useCockpitStore.getState().compareOpen).toBe(true);
     expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toBe(
-      "Existing operator notes",
+      "Existing operator notes  \n",
     );
 
     // Re-open preview and confirm -> preserves existing text verbatim, appends digest, never auto-sends.
     act(() => findButtonByText(container, "Insert Digest (2 seats)")!.click());
     act(() => confirmDraftHandoff(container));
     const draftText = useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text ?? "";
-    expect(draftText.startsWith("Existing operator notes\n\n## Council Compare Digest")).toBe(true);
+    expect(draftText.startsWith("Existing operator notes  \n\n\n## Council Compare Digest")).toBe(
+      true,
+    );
     expect(dispatchCommand).not.toHaveBeenCalled();
+  });
+
+  it("requires another review when a report changes under a draft confirmation", async () => {
+    const seat = (message: string) => ({
+      ...makeSubagent("seat-a", message),
+      seatIndex: 1,
+      updatedAt: message === "first" ? T0 : new Date(T0_MS + 2000).toISOString(),
+    });
+    const project = (message: string) => {
+      const projection = makeRoundProjection([
+        seat(message),
+        makeSubagent("seat-b", seatMarkdown("seat-b")),
+      ]);
+      return {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: { ...projection, thread: { ...projection.thread, branch: "topic/review" } },
+      };
+    };
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      activeLens: "council",
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-a", "seat-b"] },
+      activeThread: project("first"),
+    });
+    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    act(() => findButtonByText(container, "Insert Digest")!.click());
+    expect(container.querySelector("[data-handoff-destination]")?.textContent).toContain(
+      "topic/review",
+    );
+    expect(container.querySelector("[data-draft-handoff-confirm]")).not.toBeNull();
+    act(() => useCockpitStore.setState({ activeThread: project("replacement") }));
+    expect(container.querySelector("[data-draft-handoff-confirm]")).toBeNull();
+    expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]).toBeUndefined();
+    act(() => container.querySelector<HTMLButtonElement>("[data-review-changes]")!.click());
+    act(() => confirmDraftHandoff(container));
+    expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toContain("replacement");
   });
 
   it("reaches blockers 22, 31, and 38 directly via Next blocker in a 40-seat Raw Columns view and remembers columns/view across remounts", async () => {

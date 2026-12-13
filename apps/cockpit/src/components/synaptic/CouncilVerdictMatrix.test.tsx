@@ -299,7 +299,10 @@ describe("CouncilVerdictMatrix", () => {
       "Check both aliases",
     );
 
-    click(digestPreview.querySelector('[data-draft-handoff-cancel="true"]'));
+    expect(document.activeElement).toBe(digestPreview.querySelector("[data-draft-handoff-cancel]"));
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
     expect(props.onInsertDigest).not.toHaveBeenCalled();
     expect(container.querySelector("[data-draft-handoff-preview]")).toBeNull();
 

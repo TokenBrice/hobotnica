@@ -727,6 +727,7 @@ function EvidenceDrawer({
                     <button
                       type="button"
                       className="syn-council-link-btn"
+                      data-report-seat={seat.subagentId}
                       aria-label={t("Open {seat} report", { seat: seat.title })}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -853,6 +854,7 @@ function SynthesisFunnel({
 }
 
 function SynthesisBuffer({
+  threadId,
   picks,
   seats,
   threadTitle,
@@ -869,6 +871,7 @@ function SynthesisBuffer({
   onRemove,
   onClear,
 }: {
+  readonly threadId: string;
   readonly picks: ReadonlyArray<CouncilPickedFinding>;
   readonly seats: ReadonlyArray<CouncilMatrixSeat>;
   readonly threadTitle: string | null | undefined;
@@ -975,6 +978,7 @@ function SynthesisBuffer({
         </p>
         {pendingHandoff !== null && hasPicks ? (
           <CouncilDraftHandoffPreview
+            threadId={threadId}
             kind={pendingHandoff}
             threadTitle={threadTitle}
             paneNumber={paneNumber}
@@ -990,6 +994,7 @@ function SynthesisBuffer({
               type="button"
               className="syn-council-btn syn-council-btn-primary"
               disabled={!hasPicks}
+              data-handoff-trigger="remediation"
               onClick={() => onRequestHandoff("remediation")}
             >
               <Waves size={ICON_SIZE} aria-hidden="true" />
@@ -999,6 +1004,7 @@ function SynthesisBuffer({
               type="button"
               className="syn-council-btn syn-council-btn-rim"
               disabled={!hasPicks}
+              data-handoff-trigger="digest"
               onClick={() => onRequestHandoff("digest")}
             >
               <ArrowDownToLine size={ICON_SIZE} aria-hidden="true" />
@@ -1572,6 +1578,7 @@ export function CouncilVerdictMatrix({
           />
         </div>
         <SynthesisBuffer
+          threadId={threadId}
           picks={picks}
           seats={matrix.seats}
           threadTitle={threadTitle}

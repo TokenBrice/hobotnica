@@ -239,6 +239,9 @@ export function createUiSlice(ctx: StoreContext) {
       set((state) => ({
         // Without a thread the Council lens shows its picker instead of an empty compare.
         compareOpen: open && state.activeThreadId !== null,
+        ...(open && state.attentionReturnPoint?.detour === "council-inspector"
+          ? { attentionReturnPoint: null }
+          : {}),
         compareSeatKeysByThreadId: open ? councilSeatKeysOnOpen(state, state.activeThreadId) : {},
         activeLens: open
           ? "council"
@@ -261,6 +264,9 @@ export function createUiSlice(ctx: StoreContext) {
       }
       set((state) => ({
         compareSeatKeysByThreadId: { ...state.compareSeatKeysByThreadId, [threadId]: exactKeys },
+        ...(state.attentionReturnPoint?.detour === "council-inspector"
+          ? { attentionReturnPoint: null }
+          : {}),
         compareOpen: true,
         activeLens: "council",
       }));
@@ -274,10 +280,13 @@ export function createUiSlice(ctx: StoreContext) {
         // An explicit lens choice cancels a pending snapshot-driven Council restore.
         pendingSeatOrigins: null,
         ...(lens !== "council" ? { compareSeatKeysByThreadId: {} } : {}),
-        ...(state.activeLens === "triage" &&
-        lens !== "triage" &&
-        state.attentionReturnPoint?.triageVisit &&
-        state.attentionReturnPoint.threadId === state.activeThreadId
+        ...((state.activeLens === "triage" &&
+          lens !== "triage" &&
+          state.attentionReturnPoint?.detour === "triage" &&
+          state.attentionReturnPoint.threadId === state.activeThreadId) ||
+        (state.attentionReturnPoint?.detour === "council-inspector" &&
+          lens !== "triage" &&
+          lens !== "synapse")
           ? { attentionReturnPoint: null }
           : {}),
         ...(lens === "council" && state.activeLens !== "council"

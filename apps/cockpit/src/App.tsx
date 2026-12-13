@@ -1,3 +1,4 @@
+import { isCouncilInspection } from "./state/store/attentionSlice.ts";
 import { useInterruptedFocus } from "./state/useInterruptedFocus.ts";
 import { ReadingSuspended } from "./components/ReadingVisibility.ts";
 import { workspaceCommand, shortcutLens } from "./state/workspaceShortcuts.ts";
@@ -263,6 +264,7 @@ function CockpitWorkspace() {
     state.activeThreadId === null ? undefined : state.fleetOpenByThreadId[state.activeThreadId],
   );
   const compareOpen = useCockpitStore((state) => state.compareOpen);
+  const councilInspection = useCockpitStore(isCouncilInspection);
   const activeLens = useCockpitStore((state) => state.activeLens);
   const shellPosture = useCockpitStore(deriveShellPosture);
   const activeThreadCompareCount = useCockpitStore((state) =>
@@ -915,6 +917,13 @@ function CockpitWorkspace() {
           return true;
         }
       }
+      if (
+        isCouncilInspection(currentState) &&
+        resolveCurrentSynapsePanels(currentState, readViewportWidth()).layout.showInspector
+      ) {
+        currentState.returnToInterruptedWork();
+        return true;
+      }
       if (currentState.workspace.focus) {
         if (!dismissFocusPanel(currentState)) currentState.toggleFocus();
         return true;
@@ -1045,9 +1054,9 @@ function CockpitWorkspace() {
 
   const handleInsertCompareDigest = useCallback(
     (digestMarkdown: string) => {
-      if (!activeThreadId) return;
+      if (!activeThreadId || useCockpitStore.getState().activeThreadId !== activeThreadId) return;
       updateThreadDraft(activeThreadId, (current) => {
-        const existing = current.text.trimEnd();
+        const existing = current.text;
         const nextText = existing.length > 0 ? `${existing}\n\n${digestMarkdown}` : digestMarkdown;
         return { ...current, text: nextText };
       });
@@ -1701,6 +1710,7 @@ function CockpitWorkspace() {
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) {
               const state = useCockpitStore.getState();
+              if (isCouncilInspection(state)) return state.returnToInterruptedWork();
               state.inspectSubagent(null);
               if (state.halfTileMode === "inspect") {
                 state.setHalfTileMode("orchestrate");
@@ -1733,18 +1743,21 @@ function CockpitWorkspace() {
                   showNavToggle={false}
                   onOpenNav={handleOpenNav}
                   backLabel={
-                    (
-                      focusing
-                        ? workspace.focusFleetOpen
-                        : split
-                          ? workspace.fleetDrawer
-                          : fleetVisible
-                    )
-                      ? t("Fleet")
-                      : t("Chat")
+                    councilInspection
+                      ? t("Council")
+                      : (
+                            focusing
+                              ? workspace.focusFleetOpen
+                              : split
+                                ? workspace.fleetDrawer
+                                : fleetVisible
+                          )
+                        ? t("Fleet")
+                        : t("Chat")
                   }
                   onBack={() => {
                     const state = useCockpitStore.getState();
+                    if (isCouncilInspection(state)) return state.returnToInterruptedWork();
                     state.inspectSubagent(null);
                     if (state.halfTileMode === "inspect") {
                       state.setHalfTileMode("orchestrate");

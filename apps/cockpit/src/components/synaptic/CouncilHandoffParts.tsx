@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from "react";
+import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { ArrowDownToLine, ArrowRight, X } from "lucide-react";
 
 import { useT } from "../../i18n/index.ts";
@@ -351,6 +353,7 @@ export function CouncilChangeNotices({
  * to an unsent operator draft. Preserves existing operator text and never auto-sends.
  */
 export function CouncilDraftHandoffPreview({
+  threadId,
   kind,
   threadTitle,
   paneNumber,
@@ -360,6 +363,7 @@ export function CouncilDraftHandoffPreview({
   onConfirm,
   onCancel,
 }: {
+  readonly threadId: string;
   readonly kind: "digest" | "remediation";
   readonly threadTitle: string | null | undefined;
   readonly paneNumber: number | null;
@@ -370,6 +374,49 @@ export function CouncilDraftHandoffPreview({
   readonly onCancel: () => void;
 }) {
   const t = useT("council");
+  const location = useCockpitStore((state) => {
+    const thread =
+      (state.activeThread.threadId === threadId ? state.activeThread.projection?.thread : null) ??
+      state.shell.threadsById[threadId];
+    if (!thread) return "";
+    return [state.shell.projectsById[thread.projectId]?.title, thread.branch]
+      .filter(Boolean)
+      .join(" / ");
+  });
+  const [reviewed, setReviewed] = useState(payload);
+  const hasChanged = reviewed !== payload;
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const cancelReview = () => {
+    const region = cancelRef.current?.closest("[data-compare-max-columns], [data-thread-id]");
+    onCancel();
+    queueMicrotask(() =>
+      region
+        ?.querySelector<HTMLElement>(`[data-handoff-trigger="${kind}"]`)
+        ?.focus({ preventScroll: true }),
+    );
+  };
+  useEffect(() => {
+    cancelRef.current?.focus();
+    const escape = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.isComposing ||
+        event.repeat ||
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.metaKey
+      )
+        return;
+      if (!cancelRef.current || cancelRef.current.closest('[inert],[aria-hidden="true"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelRef.current.click();
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, []);
   const destinationName = threadTitle ?? t("This thread");
   const destinationLabel =
     paneNumber !== null
@@ -393,7 +440,10 @@ export function CouncilDraftHandoffPreview({
       <dl className="syn-council-handoff-meta">
         <div>
           <dt className="syn-council-mono">{t("Destination")}</dt>
-          <dd data-handoff-destination="">{destinationLabel}</dd>
+          <dd data-handoff-destination="">
+            {destinationLabel}
+            {location ? <div className="syn-council-mono">{location}</div> : null}
+          </dd>
         </div>
         <div>
           <dt className="syn-council-mono">{t("Source")}</dt>
@@ -419,21 +469,33 @@ export function CouncilDraftHandoffPreview({
       </p>
 
       <div className="syn-council-handoff-actions">
+        {hasChanged ? (
+          <button
+            type="button"
+            className="syn-council-btn syn-council-btn-rim"
+            data-review-changes=""
+            onClick={() => setReviewed(payload)}
+          >
+            {t("Findings changed. Review updated draft")}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="syn-council-btn syn-council-btn-primary"
+            data-draft-handoff-confirm="true"
+            disabled={payload.trim().length === 0}
+            onClick={onConfirm}
+          >
+            <ArrowDownToLine size={14} aria-hidden="true" />
+            {t("Confirm & add to draft")}
+          </button>
+        )}
         <button
-          type="button"
-          className="syn-council-btn syn-council-btn-primary"
-          data-draft-handoff-confirm="true"
-          disabled={payload.trim().length === 0}
-          onClick={onConfirm}
-        >
-          <ArrowDownToLine size={14} aria-hidden="true" />
-          {t("Confirm & add to draft")}
-        </button>
-        <button
+          ref={cancelRef}
           type="button"
           className="syn-council-ghost-btn"
           data-draft-handoff-cancel="true"
-          onClick={onCancel}
+          onClick={cancelReview}
         >
           {t("Cancel")}
         </button>

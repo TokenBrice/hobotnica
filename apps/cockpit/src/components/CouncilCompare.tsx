@@ -485,7 +485,9 @@ export function CouncilCompare({
   const t = useT("council");
   const threadTitle = useCockpitStore(
     (state) =>
-      state.activeThread.projection?.thread.title ??
+      (state.activeThread.threadId === threadId
+        ? state.activeThread.projection?.thread.title
+        : null) ??
       state.shell.threadsById[threadId]?.title ??
       null,
   );
@@ -729,8 +731,6 @@ export function CouncilCompare({
   const latestSeatsRef = useRef(seats);
   const hydrationQueueRef = useRef<ReadonlyArray<ResolvedCouncilSeat>>([]);
 
-  const hasPendingDigestHandoff = pendingDigestHandoff !== null;
-
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
@@ -746,11 +746,6 @@ export function CouncilCompare({
       ) {
         return;
       }
-      if (hasPendingDigestHandoff) {
-        event.preventDefault();
-        setPendingDigestHandoff(null);
-        return;
-      }
       event.preventDefault();
       setCompareOpen(false);
     };
@@ -758,7 +753,7 @@ export function CouncilCompare({
     return () => {
       globalThis.window?.removeEventListener("keydown", handleKeyDown);
     };
-  }, [hasPendingDigestHandoff, setCompareOpen]);
+  }, [setCompareOpen]);
 
   const maxColumns = resolveMaxColumnsForWidth(containerWidth);
 
@@ -1197,7 +1192,6 @@ export function CouncilCompare({
     if (seat) {
       recordRawPassage(seat);
     }
-    setCompareOpen(false);
     inspectSubagent({
       key: entry.key,
       owningThreadId: entry.owningThreadId,
@@ -1205,6 +1199,7 @@ export function CouncilCompare({
       childThreadId: entry.childThreadId,
       origin: entry.origin,
     });
+    setCompareOpen(false);
   };
 
   const handleCopyDigest = () => {
@@ -1221,10 +1216,7 @@ export function CouncilCompare({
         } else {
           updateThreadDraft(threadId, (current) => ({
             ...current,
-            text:
-              current.text.trim().length > 0
-                ? `${current.text.trimEnd()}\n\n${markdown}`
-                : markdown,
+            text: current.text.length > 0 ? `${current.text}\n\n${markdown}` : markdown,
             updatedAtMs: Date.now(),
           }));
         }
@@ -1236,6 +1228,7 @@ export function CouncilCompare({
 
   const activeDigestHandoffOpen =
     pendingDigestHandoff !== null &&
+    !isMatrixView &&
     pendingDigestHandoff.threadId === threadId &&
     pendingDigestHandoff.scopeKey === scopeKey;
 
@@ -1414,6 +1407,7 @@ export function CouncilCompare({
               <button
                 type="button"
                 disabled={roundSeatCount === 0}
+                data-handoff-trigger="digest"
                 onClick={handleRequestInsertDigest}
                 title={t("Insert digest into composer")}
                 aria-label={
@@ -1466,6 +1460,7 @@ export function CouncilCompare({
             {activeDigestHandoffOpen ? (
               <CouncilDraftHandoffPreview
                 kind="digest"
+                threadId={threadId}
                 threadTitle={threadTitle}
                 paneNumber={paneNumber}
                 sourceLabel={sourceScopeLabel}
@@ -1810,6 +1805,7 @@ export function CouncilCompare({
 
                       <button
                         type="button"
+                        data-seat-key={seat.entry.key}
                         aria-label={t("Inspect {title}", { title: seat.entry.title })}
                         onClick={() => handleInspectSeat(seat.entry)}
                         className={COLUMN_ICON_BUTTON_CLASS}

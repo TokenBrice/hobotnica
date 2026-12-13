@@ -262,6 +262,7 @@ export default {
     "Додаје се након постојећег непослатог нацрта. Ништа се не шаље аутоматски.",
   "Added to the unsent draft only. Nothing is sent automatically.":
     "Додаје се само у непослати нацрт. Ништа се не шаље аутоматски.",
+  "Findings changed. Review updated draft": "Налази су измењени. Прегледај ажурирани нацрт",
   "Confirm & add to draft": "Потврди и додај у нацрт",
   "Show findings only": "Прикажи само налазе",
   "Show all {count} seats": {

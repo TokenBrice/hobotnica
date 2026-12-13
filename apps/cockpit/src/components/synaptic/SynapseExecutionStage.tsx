@@ -1,3 +1,4 @@
+import { isCouncilInspection } from "../../state/store/attentionSlice.ts";
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { rosterTargetForWave } from "../../state/teamRosters.ts";
 import type { WirePublicMessageDispatchCommand } from "@hobotnica/contracts/cockpitWireTypes";
@@ -462,6 +463,7 @@ function ThreadSynapseExecutionStage({
   );
   const setSelectedWaveIdForThread = useCockpitStore((state) => state.setSelectedWaveIdForThread);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
+  const fromCouncil = useCockpitStore(isCouncilInspection);
   const openCompareWithKeys = useCockpitStore((state) => state.openCompareWithKeys);
   const openSaveRosterDialog = useCockpitStore((state) => state.openSaveRosterDialog);
   const pinnedKeys = useCockpitStore(
@@ -795,8 +797,12 @@ function ThreadSynapseExecutionStage({
                 <LiveChildInspector
                   inspectorRef={inspectorRef}
                   showNavToggle={false}
-                  backLabel={t("Stage")}
-                  onBack={() => inspectSubagent(null)}
+                  backLabel={fromCouncil ? t("Council") : t("Stage")}
+                  onBack={() =>
+                    fromCouncil
+                      ? useCockpitStore.getState().returnToInterruptedWork()
+                      : inspectSubagent(null)
+                  }
                   onOpenImage={onOpenImage}
                   onForwardedShortcut={onForwardedShortcut}
                 />

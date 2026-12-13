@@ -22,6 +22,7 @@ export default {
   "Command Palette": "Палета команди",
   Fleet: "Флота",
   Council: "Веће",
+  "Return to Council": "Повратак у Веће",
   Compare: "Упореди",
   Constellation: "Сазвежђе",
   "Neural Grid": "Неуронска мрежа",

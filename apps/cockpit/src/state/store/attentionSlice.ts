@@ -25,6 +25,15 @@ type AttentionActionKeys =
   | "requestFocusNeedsYou"
   | "clearFocusNeedsYou";
 
+export function isCouncilInspection(state: CockpitStoreState) {
+  return (
+    state.activeLens === "synapse" &&
+    state.inspectedChild.target !== null &&
+    state.attentionReturnPoint?.detour === "council-inspector" &&
+    state.attentionReturnPoint.threadId === state.activeThreadId
+  );
+}
+
 /** A later task may reuse a child thread key. Only restore the task the operator compared. */
 export function restoreSeatKeys(
   state: CockpitStoreState,
@@ -70,7 +79,10 @@ export function createAttentionSlice(
 ) {
   const { set, get } = ctx;
 
-  function captureAttentionReturnPoint(activeLensOverride?: SynapticLens, triageVisit = false) {
+  function captureAttentionReturnPoint(
+    activeLensOverride?: SynapticLens,
+    detour?: AttentionReturnPoint["detour"],
+  ) {
     const state = get();
     if (state.attentionReturnPoint) return;
     const origin = state.activeThreadId;
@@ -87,7 +99,7 @@ export function createAttentionSlice(
     set({
       attentionReturnPoint: {
         threadId: origin,
-        ...(triageVisit ? { triageVisit: true } : {}),
+        ...(detour ? { detour } : {}),
         ...(origin && compare
           ? {
               seatOrigins: Object.fromEntries(

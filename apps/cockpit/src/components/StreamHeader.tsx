@@ -201,6 +201,7 @@ export const StreamHeader = memo(function StreamHeader({
   const returnLabel = useCockpitStore((state) => {
     const point = state.activeThreadId === activeThreadId ? state.attentionReturnPoint : null;
     if (point === null) return null;
+    if (point.compare) return t("Return to Council");
     if (point.threadId === null) return t("Return to draft");
     const title = state.shell.threadsById[point.threadId]?.title;
     return title ? t("Return to {title}", { title }) : t("Return to interrupted thread");
