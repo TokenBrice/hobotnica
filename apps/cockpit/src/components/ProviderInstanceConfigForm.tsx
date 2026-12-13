@@ -7,40 +7,89 @@ import type {
 import { CheckCircle2, ExternalLink, KeyRound, LogOut } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 
+import { useT, type Translator } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { CanonicalProviderKey } from "../state/providerOptions.ts";
 import { errorMessageOf } from "../state/valueHelpers.ts";
 
+type FeedbackRenderer = (t: Translator) => string;
+
 interface ConfigFeedback {
   readonly kind: "ok" | "warning" | "error";
-  readonly text: string;
+  readonly render: FeedbackRenderer;
   /** The input the error belongs to, so editing that input clears it. */
   readonly field?: "apiKey" | "sessions" | "path" | "maxTokens" | "maxTurns" | "concurrency";
+}
+
+function renderWithSlot(template: string, slot: ReactNode) {
+  const [before, after = ""] = template.split("\0");
+  return (
+    <>
+      {before}
+      {slot}
+      {after}
+    </>
+  );
+}
+
+function renderWithTwoSlots(template: string, first: ReactNode, second: ReactNode) {
+  const firstIndex = template.indexOf("\u0001");
+  const secondIndex = template.indexOf("\u0002");
+  if (firstIndex === -1 || secondIndex === -1) return template;
+  if (firstIndex < secondIndex) {
+    return (
+      <>
+        {template.slice(0, firstIndex)}
+        {first}
+        {template.slice(firstIndex + 1, secondIndex)}
+        {second}
+        {template.slice(secondIndex + 1)}
+      </>
+    );
+  }
+  return (
+    <>
+      {template.slice(0, secondIndex)}
+      {second}
+      {template.slice(secondIndex + 1, firstIndex)}
+      {first}
+      {template.slice(firstIndex + 1)}
+    </>
+  );
 }
 
 /** What an enabled provider's refreshed status says beyond a clean check, or null. */
 function providerRefreshProblem(
   provider: WireProviderStatus,
   modelRefreshError: string | undefined,
-): Pick<ConfigFeedback, "kind" | "text"> | null {
+): Pick<ConfigFeedback, "kind" | "render"> | null {
   const refreshError = (modelRefreshError ?? provider.modelRefreshError ?? "").trim();
   const detail = [provider.unavailableReason, provider.message]
     .map((text) => text?.trim() ?? "")
     .find((text) => text.length > 0);
   if (provider.status === "error") {
+    const resolvedDetail = detail ?? refreshError;
     return {
       kind: "error",
-      text: `Saved, but the provider check failed: ${detail ?? (refreshError || "the provider reported an error.")}`,
+      render: resolvedDetail
+        ? (t) => t("Saved, but the provider check failed: {detail}", { detail: resolvedDetail })
+        : (t) => t("Saved, but the provider check failed: the provider reported an error."),
     };
   }
   if (refreshError.length > 0) {
     return {
       kind: "error",
-      text: `Saved, but the provider check failed: model refresh failed: ${refreshError}`,
+      render: (t) =>
+        t("Saved, but the provider check failed: model refresh failed: {error}", {
+          error: refreshError,
+        }),
     };
   }
   if (provider.status === "warning" && detail !== undefined) {
-    return { kind: "warning", text: `Saved, with provider warning: ${detail}` };
+    return {
+      kind: "warning",
+      render: (t) => t("Saved, with provider warning: {detail}", { detail }),
+    };
   }
   return null;
 }
@@ -57,7 +106,7 @@ function useProviderInstanceSave() {
 
   const save = async (
     mutation: WireProviderInstanceMutation,
-    okText: string,
+    okRender: FeedbackRenderer,
     options?: { readonly skipCheckOnWarningOrError?: boolean },
   ): Promise<boolean> => {
     setSaving(true);
@@ -65,7 +114,8 @@ function useProviderInstanceSave() {
     try {
       await updateSettings({ patch: {}, providerInstanceMutation: mutation });
     } catch (error) {
-      setFeedback({ kind: "error", text: errorMessageOf(error) });
+      const message = errorMessageOf(error);
+      setFeedback({ kind: "error", render: () => message });
       setSaving(false);
       return false;
     }
@@ -78,7 +128,7 @@ function useProviderInstanceSave() {
       if (mutation.operation !== "remove" && !mutation.instance.enabled) {
         setFeedback({
           kind: "ok",
-          text: "Settings saved (provider is disabled; live check skipped).",
+          render: (t) => t("Settings saved (provider is disabled; live check skipped)."),
         });
         return true;
       }
@@ -87,7 +137,8 @@ function useProviderInstanceSave() {
         provider === undefined
           ? {
               kind: "warning" as const,
-              text: "Settings saved, but the provider did not report a status yet.",
+              render: (t: Translator) =>
+                t("Settings saved, but the provider did not report a status yet."),
             }
           : options?.skipCheckOnWarningOrError === true
             ? null
@@ -95,11 +146,13 @@ function useProviderInstanceSave() {
                 provider,
                 useCockpitStore.getState().modelRefreshErrors[mutation.instanceId],
               );
-      setFeedback(problem ?? { kind: "ok", text: okText });
+      setFeedback(problem ?? { kind: "ok", render: okRender });
     } catch (error) {
+      const message = errorMessageOf(error);
       setFeedback({
         kind: "error",
-        text: `Settings saved, but refreshing the provider failed: ${errorMessageOf(error)}`,
+        render: (t) =>
+          t("Settings saved, but refreshing the provider failed: {error}", { error: message }),
       });
     } finally {
       setSaving(false);
@@ -118,6 +171,7 @@ function ProviderInstanceConfigForm({
   readonly feedback: ConfigFeedback | null;
   readonly children: ReactNode;
 }) {
+  const t = useT("projects");
   return (
     <div className="mt-2.5 space-y-2 border-t border-[var(--hairline-subtle)] pt-2.5">
       {children}
@@ -133,7 +187,7 @@ function ProviderInstanceConfigForm({
                 : "border-[var(--status-success)]/35 bg-[var(--status-success-surface)] text-[var(--status-success)]"
           }`}
         >
-          {feedback.text}
+          {feedback.render(t)}
         </p>
       ) : null}
     </div>
@@ -162,9 +216,6 @@ const DEEPSEEK_INSTALL_COMMAND = "npm i -g @deepseek-ai/dsh";
 const DEEPSEEK_DEFAULT_MAX_SESSIONS = 32;
 
 const REDACTED_SECRET_MARKER = /^\u2022+$/u;
-
-const GLM_API_KEY_HINT =
-  "Paste Z_AI_API_KEY above, or set Z_AI_API_KEY (or ZAI_API_KEY) in the Hobotnica systemd user environment.";
 
 const GLM_API_KEY_ENV = "Z_AI_API_KEY";
 const GLM_API_KEY_ALIAS_ENV = "ZAI_API_KEY";
@@ -318,6 +369,7 @@ export function AntigravityAuthControls({
   provider,
   authState,
 }: AntigravityAuthControlsProps) {
+  const t = useT("projects");
   const startProviderAuth = useCockpitStore((state) => state.startProviderAuth);
   const respondProviderAuth = useCockpitStore((state) => state.respondProviderAuth);
   const cancelProviderAuth = useCockpitStore((state) => state.cancelProviderAuth);
@@ -328,7 +380,9 @@ export function AntigravityAuthControls({
 
   const [codeInput, setCodeInput] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<
+    { readonly kind: "unsafe-url" } | { readonly kind: "external"; readonly message: string } | null
+  >(null);
 
   const phase = authState?.phase ?? "idle";
   const isInFlight = phase === "starting" || phase === "waiting" || phase === "verifying";
@@ -371,7 +425,7 @@ export function AntigravityAuthControls({
       }
       await startProviderAuth({ instanceId, methodId });
     } catch (error) {
-      setLocalError(errorMessageOf(error));
+      setLocalError({ kind: "external", message: errorMessageOf(error) });
     } finally {
       setBusyAction(null);
     }
@@ -381,7 +435,7 @@ export function AntigravityAuthControls({
     if (!interactionUrl) return;
     const trimmedUrl = interactionUrl.trim();
     if (!isSafeHttpsAuthUrl(trimmedUrl)) {
-      setLocalError("Sign-in link rejected: only https:// URLs are allowed.");
+      setLocalError({ kind: "unsafe-url" });
       return;
     }
     setLocalError(null);
@@ -414,7 +468,7 @@ export function AntigravityAuthControls({
       });
       setCodeInput("");
     } catch (error) {
-      setLocalError(errorMessageOf(error));
+      setLocalError({ kind: "external", message: errorMessageOf(error) });
     } finally {
       setBusyAction(null);
     }
@@ -428,7 +482,7 @@ export function AntigravityAuthControls({
       await cancelProviderAuth({ instanceId, flowId: authState.flowId });
       setCodeInput("");
     } catch (error) {
-      setLocalError(errorMessageOf(error));
+      setLocalError({ kind: "external", message: errorMessageOf(error) });
     } finally {
       setBusyAction(null);
     }
@@ -441,15 +495,22 @@ export function AntigravityAuthControls({
     try {
       await logoutProviderAuth(instanceId);
     } catch (error) {
-      setLocalError(errorMessageOf(error));
+      setLocalError({ kind: "external", message: errorMessageOf(error) });
     } finally {
       setBusyAction(null);
     }
   };
 
-  const errorBannerText =
-    localError ??
-    (phase === "failed" ? (authState?.message ?? "Antigravity sign-in failed.") : null);
+  const errorBannerRender: FeedbackRenderer | null =
+    localError !== null
+      ? localError.kind === "unsafe-url"
+        ? (translate) => translate("Sign-in link rejected: only https:// URLs are allowed.")
+        : () => localError.message
+      : phase === "failed"
+        ? authState?.message
+          ? () => authState.message!
+          : (translate) => translate("Antigravity sign-in failed.")
+        : null;
 
   const agyCliEmail = agyCliImportMethod?.accountEmail?.trim().toLowerCase() ?? null;
   const providerEmail = provider.auth.email?.trim().toLowerCase() ?? null;
@@ -458,15 +519,15 @@ export function AntigravityAuthControls({
 
   return (
     <ProviderInstanceConfigForm
-      feedback={errorBannerText === null ? null : { kind: "error", text: errorBannerText }}
+      feedback={errorBannerRender === null ? null : { kind: "error", render: errorBannerRender }}
     >
       {phase === "starting" || phase === "verifying" ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-2xs">
           <div className="min-w-0 space-y-0.5">
             <div className="font-medium text-[var(--ink-primary)]">
               {phase === "starting"
-                ? "Connecting to Antigravity..."
-                : "Verifying sign-in & loading models..."}
+                ? t("Connecting to Antigravity...")
+                : t("Verifying sign-in & loading models...")}
             </div>
             {authState?.message ? (
               <div className="text-2xs text-[var(--ink-secondary)]">{authState.message}</div>
@@ -479,7 +540,7 @@ export function AntigravityAuthControls({
               onClick={() => void handleCancel()}
               className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)] disabled:opacity-50"
             >
-              Cancel
+              {t("Cancel")}
             </button>
           ) : null}
         </div>
@@ -490,7 +551,7 @@ export function AntigravityAuthControls({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[var(--ink-secondary)]">
               {authState?.message ??
-                "Open Google sign-in, then paste the authorization code below."}
+                t("Open Google sign-in, then paste the authorization code below.")}
             </span>
             <div className="flex shrink-0 items-center gap-1.5">
               {interactionUrl ? (
@@ -500,7 +561,7 @@ export function AntigravityAuthControls({
                   className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--provider-gemini)]/55 bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] hover:border-[var(--provider-gemini)]"
                 >
                   <ExternalLink className="h-3 w-3" />
-                  Open Google sign-in
+                  {t("Open Google sign-in")}
                 </button>
               ) : null}
               {authState?.flowId ? (
@@ -510,7 +571,7 @@ export function AntigravityAuthControls({
                   onClick={() => void handleCancel()}
                   className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                 >
-                  Cancel
+                  {t("Cancel")}
                 </button>
               ) : null}
             </div>
@@ -526,8 +587,8 @@ export function AntigravityAuthControls({
               spellCheck={false}
               value={codeInput}
               onChange={(event) => setCodeInput(event.target.value)}
-              placeholder={credentialField?.label ?? "Paste authorization code or redirect URL"}
-              aria-label="Antigravity authorization code"
+              placeholder={credentialField?.label ?? t("Paste authorization code or redirect URL")}
+              aria-label={t("Antigravity authorization code")}
               className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
             />
             <button
@@ -535,7 +596,7 @@ export function AntigravityAuthControls({
               disabled={busyAction !== null || codeInput.trim().length === 0 || !authState?.flowId}
               className="shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1.5 text-2xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {busyAction === "submit-code" ? "Submitting..." : "Submit code"}
+              {busyAction === "submit-code" ? t("Submitting...") : t("Submit code")}
             </button>
           </form>
         </div>
@@ -551,7 +612,9 @@ export function AntigravityAuthControls({
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--provider-gemini)]/50 bg-[var(--provider-gemini)]/10 px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--provider-gemini)] hover:bg-[var(--provider-gemini)]/18 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <KeyRound className="h-3 w-3 text-[var(--provider-gemini)]" />
-              <span>{isAuthenticated ? "Switch to agy CLI sign-in" : "Use agy CLI sign-in"}</span>
+              <span>
+                {isAuthenticated ? t("Switch to agy CLI sign-in") : t("Use agy CLI sign-in")}
+              </span>
               {agyCliImportMethod.accountEmail ? (
                 <span className="font-mono text-2xs font-normal text-[var(--ink-secondary)]">
                   ({agyCliImportMethod.accountEmail})
@@ -567,7 +630,7 @@ export function AntigravityAuthControls({
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <ExternalLink className="h-3 w-3 text-[var(--ink-secondary)]" />
-            Sign in with Google
+            {t("Sign in with Google")}
           </button>
 
           {isAuthenticated ? (
@@ -578,7 +641,7 @@ export function AntigravityAuthControls({
               className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2.5 py-1 text-2xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <LogOut className="h-3 w-3" />
-              {busyAction === "logout" ? "Signing out..." : "Sign out"}
+              {busyAction === "logout" ? t("Signing out...") : t("Sign out")}
             </button>
           ) : null}
         </div>
@@ -651,6 +714,7 @@ export function GlmConfigControls({
   pending,
   onPendingChange,
 }: GlmConfigControlsProps) {
+  const t = useT("projects");
   const { saving, feedback, setFeedback, save } = useProviderInstanceSave();
   const saved = extractLocalAcpConfig(existingInstance);
   const environment = existingInstance?.environment ?? [];
@@ -695,7 +759,7 @@ export function GlmConfigControls({
   const persist = async (
     config: Readonly<Record<string, unknown>>,
     nextEnvironment: InstanceEnvironment,
-    okText: string,
+    okRender: FeedbackRenderer,
     resetDrafts: "all" | "apiKey",
   ) => {
     onPendingChange(true);
@@ -714,7 +778,7 @@ export function GlmConfigControls({
             : { environment: nextEnvironment }),
         },
       },
-      okText,
+      okRender,
       { skipCheckOnWarningOrError: resetDrafts === "apiKey" },
     );
     onPendingChange(false);
@@ -732,28 +796,34 @@ export function GlmConfigControls({
   const handleSaveAndTest = async (event: FormEvent) => {
     event.preventDefault();
     if (blocked) return;
-    const fail = (field: NonNullable<ConfigFeedback["field"]>, text: string) =>
-      setFeedback({ kind: "error", field, text });
+    const fail = (field: NonNullable<ConfigFeedback["field"]>, render: FeedbackRenderer) =>
+      setFeedback({ kind: "error", field, render });
     const trimmedPath = commandPathValue.trim();
     if (trimmedPath.length === 0 && !runsRegistryAgent) {
-      return fail("path", "Executable path is required.");
+      return fail("path", (translate) => translate("Executable path is required."));
     }
     const apiKey = apiKeyDraft.trim();
     if (REDACTED_SECRET_MARKER.test(apiKey)) {
-      return fail("apiKey", "Paste the actual API key, not the saved key placeholder.");
+      return fail("apiKey", (translate) =>
+        translate("Paste the actual API key, not the saved key placeholder."),
+      );
     }
     // Only edited fields are validated, so a hand-edited saved value never blocks other saves.
     const maxTokens = parseBoundedInteger(maxTokensValue, 1_024, 262_144);
     if (maxTokensDraft !== null && maxTokens === undefined) {
-      return fail("maxTokens", "Max output tokens must be a whole number 1024-262144.");
+      return fail("maxTokens", (translate) =>
+        translate("Max output tokens must be a whole number 1024-262144."),
+      );
     }
     const maxTurns = parseBoundedInteger(maxTurnsValue, 1, 1_000);
     if (maxTurnsDraft !== null && maxTurns === undefined) {
-      return fail("maxTurns", "Max turns must be a whole number 1-1000.");
+      return fail("maxTurns", (translate) => translate("Max turns must be a whole number 1-1000."));
     }
     const concurrency = parseBoundedInteger(concurrencyValue, 1, 64);
     if (concurrencyDraft !== null && concurrency === undefined) {
-      return fail("concurrency", "Max concurrent subagents must be a whole number 1-64.");
+      return fail("concurrency", (translate) =>
+        translate("Max concurrent subagents must be a whole number 1-64."),
+      );
     }
 
     const argsTouched = argsDraft !== null;
@@ -805,7 +875,7 @@ export function GlmConfigControls({
     await persist(
       config,
       nextEnvironment,
-      "Configuration saved and provider check started.",
+      (translate) => translate("Configuration saved and provider check started."),
       "all",
     );
   };
@@ -815,7 +885,7 @@ export function GlmConfigControls({
     void persist(
       saved.rawConfig,
       environment.filter((variable) => !isGlmApiKeyVariable(variable)),
-      "GLM API key removed.",
+      (translate) => translate("GLM API key removed."),
       "apiKey",
     );
   };
@@ -836,8 +906,8 @@ export function GlmConfigControls({
                 setApiKeyDraft(event.target.value);
                 clearFieldError("apiKey");
               }}
-              placeholder={hasSavedKey ? "Saved; enter a new key to replace" : "Z.AI API key"}
-              aria-label="GLM API key"
+              placeholder={hasSavedKey ? t("Saved; enter a new key to replace") : t("Z.AI API key")}
+              aria-label={t("GLM API key")}
               aria-invalid={feedback?.field === "apiKey" || undefined}
               className={SETTINGS_INPUT_CLASS}
             />
@@ -849,14 +919,14 @@ export function GlmConfigControls({
               onClick={handleRemoveKey}
               className={SETTINGS_BUTTON_CLASS}
             >
-              Remove key
+              {t("Remove key")}
             </button>
           ) : null}
         </div>
 
         <div className="grid grid-cols-3 gap-2 max-sm:grid-cols-1">
           <label className="flex min-w-0 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>Max output tokens</span>
+            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Max output tokens")}</span>
             <input
               type="text"
               inputMode="numeric"
@@ -867,16 +937,18 @@ export function GlmConfigControls({
                 clearFieldError("maxTokens");
               }}
               placeholder="32768"
-              aria-label="GLM max output tokens"
+              aria-label={t("GLM max output tokens")}
               aria-invalid={feedback?.field === "maxTokens" || undefined}
               className={SETTINGS_INPUT_CLASS}
             />
             <span className={GLM_FIELD_HINT_CLASS}>
-              65536-98304 recommended for GLM-5.3/5.4; keep 32768 for glm-5-turbo (128K context).
+              {t(
+                "65536-98304 recommended for GLM-5.3/5.4; keep 32768 for glm-5-turbo (128K context).",
+              )}
             </span>
           </label>
           <label className="flex min-w-0 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>Max turns per prompt</span>
+            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Max turns per prompt")}</span>
             <input
               type="text"
               inputMode="numeric"
@@ -887,14 +959,14 @@ export function GlmConfigControls({
                 clearFieldError("maxTurns");
               }}
               placeholder="100"
-              aria-label="GLM max turns per prompt"
+              aria-label={t("GLM max turns per prompt")}
               aria-invalid={feedback?.field === "maxTurns" || undefined}
               className={SETTINGS_INPUT_CLASS}
             />
-            <span className={GLM_FIELD_HINT_CLASS}>250 recommended for deep tasks.</span>
+            <span className={GLM_FIELD_HINT_CLASS}>{t("250 recommended for deep tasks.")}</span>
           </label>
           <label className="flex min-w-0 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>Max concurrent subagents</span>
+            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Max concurrent subagents")}</span>
             <input
               type="text"
               inputMode="numeric"
@@ -905,19 +977,19 @@ export function GlmConfigControls({
                 clearFieldError("concurrency");
               }}
               placeholder="3"
-              aria-label="GLM max concurrent subagents"
+              aria-label={t("GLM max concurrent subagents")}
               aria-invalid={feedback?.field === "concurrency" || undefined}
               className={SETTINGS_INPUT_CLASS}
             />
             <span className={GLM_FIELD_HINT_CLASS}>
-              Default 3; adjust to match your GLM Coding Plan concurrency (for example 3-6).
+              {t("Default 3; adjust to match your GLM Coding Plan concurrency (for example 3-6).")}
             </span>
           </label>
         </div>
 
         <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,180px)_auto] items-end gap-2 max-sm:grid-cols-1">
           <label className="flex min-w-0 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>Executable path</span>
+            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Executable path")}</span>
             <input
               type="text"
               disabled={blocked}
@@ -926,28 +998,28 @@ export function GlmConfigControls({
                 setPathDraft(event.target.value);
                 clearFieldError("path");
               }}
-              placeholder={runsRegistryAgent ? "ACP Registry agent" : DEFAULT_GLM_COMMAND_PATH}
-              aria-label="GLM executable path"
+              placeholder={runsRegistryAgent ? t("ACP Registry agent") : DEFAULT_GLM_COMMAND_PATH}
+              aria-label={t("GLM executable path")}
               aria-invalid={feedback?.field === "path" || undefined}
               className={SETTINGS_INPUT_CLASS}
             />
           </label>
 
           <label className="flex min-w-0 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>Extra args (optional)</span>
+            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Extra args (optional)")}</span>
             <input
               type="text"
               disabled={blocked}
               value={commandArgsValue}
               onChange={(event) => setArgsDraft(event.target.value)}
               placeholder="--max-turns 250"
-              aria-label="GLM extra args"
+              aria-label={t("GLM extra args")}
               className={SETTINGS_INPUT_CLASS}
             />
           </label>
 
           <button type="submit" disabled={blocked} className={SETTINGS_BUTTON_CLASS}>
-            {saving ? "Testing..." : "Save & Test"}
+            {saving ? t("Testing...") : t("Save & Test")}
           </button>
         </div>
       </form>
@@ -958,15 +1030,22 @@ export function GlmConfigControls({
           data-glm-conflict="true"
           className="rounded-[var(--radius-control)] bg-[var(--status-needs-you-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-needs-you)]"
         >
-          Instance ID <code className="font-mono">{glmId}</code> already belongs to the{" "}
-          <code className="font-mono">{conflictDriver}</code> driver. Rename or remove that instance
-          to configure GLM here.
+          {renderWithTwoSlots(
+            t(
+              "Instance ID {id} already belongs to the {driver} driver. Rename or remove that instance to configure GLM here.",
+              { id: "\u0001", driver: "\u0002" },
+            ),
+            <code className="font-mono">{glmId}</code>,
+            <code className="font-mono">{conflictDriver}</code>,
+          )}
         </p>
       ) : null}
 
       {!hasSavedKey && conflictDriver === null && shouldShowGlmApiKeyHint(provider) ? (
         <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-2xs text-[var(--ink-secondary)]">
-          {GLM_API_KEY_HINT}
+          {t(
+            "Paste Z_AI_API_KEY above, or set Z_AI_API_KEY (or ZAI_API_KEY) in the Hobotnica systemd user environment.",
+          )}
         </p>
       ) : null}
     </ProviderInstanceConfigForm>
@@ -996,6 +1075,7 @@ export function DeepSeekConfigControls({
   pending,
   onPendingChange,
 }: DeepSeekConfigControlsProps) {
+  const t = useT("projects");
   const { saving, feedback, setFeedback, save } = useProviderInstanceSave();
   const rawConfig = readProviderConfig(existingInstance?.config);
   const savedString = (key: string) => {
@@ -1033,7 +1113,7 @@ export function DeepSeekConfigControls({
   const persist = async (
     config: Readonly<Record<string, unknown>>,
     nextEnvironment: NonNullable<WireProviderInstanceConfig["environment"]>,
-    okText: string,
+    okRender: FeedbackRenderer,
     resetDrafts: "all" | "apiKey",
   ) => {
     onPendingChange(true);
@@ -1050,7 +1130,7 @@ export function DeepSeekConfigControls({
           environment: nextEnvironment,
         },
       },
-      okText,
+      okRender,
       { skipCheckOnWarningOrError: resetDrafts === "apiKey" },
     );
     onPendingChange(false);
@@ -1076,7 +1156,7 @@ export function DeepSeekConfigControls({
       setFeedback({
         kind: "error",
         field: "sessions",
-        text: "Sessions per process must be a whole number 1-128.",
+        render: (translate) => translate("Sessions per process must be a whole number 1-128."),
       });
       return;
     }
@@ -1085,7 +1165,8 @@ export function DeepSeekConfigControls({
       setFeedback({
         kind: "error",
         field: "apiKey",
-        text: "Paste the actual API key, not the saved key placeholder.",
+        render: (translate) =>
+          translate("Paste the actual API key, not the saved key placeholder."),
       });
       return;
     }
@@ -1108,7 +1189,7 @@ export function DeepSeekConfigControls({
     await persist(
       config,
       nextEnvironment,
-      "DeepSeek settings saved and provider refreshed.",
+      (translate) => translate("DeepSeek settings saved and provider refreshed."),
       "all",
     );
   };
@@ -1118,7 +1199,7 @@ export function DeepSeekConfigControls({
     void persist(
       rawConfig,
       environment.filter((variable) => !isDeepSeekApiKeyVariable(variable)),
-      "DeepSeek API key removed.",
+      (translate) => translate("DeepSeek API key removed."),
       "apiKey",
     );
   };
@@ -1139,8 +1220,8 @@ export function DeepSeekConfigControls({
                 setApiKeyDraft(event.target.value);
                 if (feedback?.field === "apiKey") setFeedback(null);
               }}
-              placeholder={hasSavedKey ? "Saved; enter a new key to replace" : "sk-..."}
-              aria-label="DeepSeek API key"
+              placeholder={hasSavedKey ? t("Saved; enter a new key to replace") : "sk-..."}
+              aria-label={t("DeepSeek API key")}
               aria-invalid={feedback?.field === "apiKey" || undefined}
               className={SETTINGS_INPUT_CLASS}
             />
@@ -1152,37 +1233,37 @@ export function DeepSeekConfigControls({
               onClick={handleRemoveKey}
               className={SETTINGS_BUTTON_CLASS}
             >
-              Remove key
+              {t("Remove key")}
             </button>
           ) : null}
         </div>
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>Binary path</span>
+            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Binary path")}</span>
             <input
               type="text"
               disabled={blocked}
               value={binaryPathValue}
               onChange={(event) => setBinaryPathDraft(event.target.value)}
               placeholder={DEFAULT_PROVIDER_BINARY.deepseek}
-              aria-label="DeepSeek binary path"
+              aria-label={t("DeepSeek binary path")}
               className={SETTINGS_INPUT_CLASS}
             />
           </label>
           <label className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>DeepSeek home (optional)</span>
+            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("DeepSeek home (optional)")}</span>
             <input
               type="text"
               disabled={blocked}
               value={homePathValue}
               onChange={(event) => setHomePathDraft(event.target.value)}
-              placeholder="Private per-instance default"
-              aria-label="DeepSeek home directory"
+              placeholder={t("Private per-instance default")}
+              aria-label={t("DeepSeek home directory")}
               className={SETTINGS_INPUT_CLASS}
             />
           </label>
           <label className="flex w-24 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>Sessions/proc</span>
+            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Sessions/proc")}</span>
             <input
               type="text"
               disabled={blocked}
@@ -1193,7 +1274,7 @@ export function DeepSeekConfigControls({
                 if (feedback?.field === "sessions") setFeedback(null);
               }}
               placeholder={String(DEEPSEEK_DEFAULT_MAX_SESSIONS)}
-              aria-label="DeepSeek sessions per process"
+              aria-label={t("DeepSeek sessions per process")}
               aria-invalid={feedback?.field === "sessions" || undefined}
               className={SETTINGS_INPUT_CLASS}
             />
@@ -1206,13 +1287,13 @@ export function DeepSeekConfigControls({
               disabled={blocked}
               checked={usagePatchValue}
               onChange={(event) => setUsagePatchDraft(event.target.checked)}
-              aria-label="Enable DeepSeek usage patch plugin"
+              aria-label={t("Enable DeepSeek usage patch plugin")}
               className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent-primary)]"
             />
-            <span>Usage patch plugin (opt-in exact token accounting)</span>
+            <span>{t("Usage patch plugin (opt-in exact token accounting)")}</span>
           </label>
           <button type="submit" disabled={blocked} className={SETTINGS_BUTTON_CLASS}>
-            {saving ? "Saving..." : "Save"}
+            {saving ? t("Saving...") : t("Save")}
           </button>
         </div>
       </form>
@@ -1223,16 +1304,23 @@ export function DeepSeekConfigControls({
           data-deepseek-conflict="true"
           className="rounded-[var(--radius-control)] bg-[var(--status-needs-you-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-needs-you)]"
         >
-          Instance ID <code className="font-mono">{deepseekId}</code> already belongs to the{" "}
-          <code className="font-mono">{conflictDriver}</code> driver. Rename or remove that instance
-          to configure DeepSeek here.
+          {renderWithTwoSlots(
+            t(
+              "Instance ID {id} already belongs to the {driver} driver. Rename or remove that instance to configure DeepSeek here.",
+              { id: "\u0001", driver: "\u0002" },
+            ),
+            <code className="font-mono">{deepseekId}</code>,
+            <code className="font-mono">{conflictDriver}</code>,
+          )}
         </p>
       ) : null}
 
       {showInstallHint ? (
         <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-2xs text-[var(--ink-secondary)]">
-          Install the DeepSeek CLI:{" "}
-          <code className="font-mono text-[var(--ink-primary)]">{DEEPSEEK_INSTALL_COMMAND}</code>
+          {renderWithSlot(
+            t("Install the DeepSeek CLI: {command}", { command: "\0" }),
+            <code className="font-mono text-[var(--ink-primary)]">{DEEPSEEK_INSTALL_COMMAND}</code>,
+          )}
         </p>
       ) : null}
     </ProviderInstanceConfigForm>

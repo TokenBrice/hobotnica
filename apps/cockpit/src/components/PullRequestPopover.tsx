@@ -31,6 +31,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 
+import { getT, useT, type Translator } from "../i18n/index.ts";
 import { isGitHobotnicaAvailable } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { useViewportClampX } from "../state/useViewportClampX.ts";
@@ -58,15 +59,7 @@ export interface PullRequestPopoverProps {
   readonly onPrimarySnapshot?: (snapshot: PullRequestPrimarySnapshotUpdate) => void;
 }
 
-const MERGE_METHOD_OPTIONS: ReadonlyArray<{
-  readonly id: WirePullRequestMergeMethod;
-  readonly shortLabel: string;
-  readonly label: string;
-}> = [
-  { id: "squash", shortLabel: "Squash", label: "Squash" },
-  { id: "merge", shortLabel: "Merge", label: "Merge" },
-  { id: "rebase", shortLabel: "Rebase", label: "Rebase" },
-];
+const MERGE_METHOD_IDS: ReadonlyArray<WirePullRequestMergeMethod> = ["squash", "merge", "rebase"];
 
 function CheckStatusIcon({ status }: { readonly status: WirePullRequestCheckStatus }) {
   switch (status) {
@@ -84,42 +77,43 @@ function CheckStatusIcon({ status }: { readonly status: WirePullRequestCheckStat
   }
 }
 
-function mergeMethodLabel(method: WirePullRequestMergeMethod): string {
+function mergeMethodLabel(method: WirePullRequestMergeMethod, t: Translator): string {
   switch (method) {
     case "squash":
-      return "Squash";
+      return t("Squash");
     case "merge":
-      return "Merge";
+      return t("Merge");
     case "rebase":
-      return "Rebase";
+      return t("Rebase");
     case "fast-forward":
-      return "Fast-forward";
+      return t("Fast-forward");
   }
 }
 
-function formatReviewDecisionLabel(decision: WirePullRequestReviewDecision): string {
+function formatReviewDecisionLabel(decision: WirePullRequestReviewDecision, t: Translator): string {
   switch (decision) {
     case "approved":
-      return "Approved";
+      return t("Approved");
     case "changes-requested":
-      return "Changes requested";
+      return t("Changes requested");
     case "review-required":
-      return "Review required";
+      return t("Review required");
   }
 }
 
-function formatMergeabilityLabel(mergeability: WirePullRequestMergeability): string {
+function formatMergeabilityLabel(mergeability: WirePullRequestMergeability, t: Translator): string {
   switch (mergeability) {
     case "mergeable":
-      return "Mergeable";
+      return t("Mergeable");
     case "conflicting":
-      return "Conflicting";
+      return t("Conflicting");
     case "unknown":
-      return "Unknown";
+      return t("Unknown");
   }
 }
 
 export function formatOpenPullRequestLabel(url: string): string {
+  const t = getT("projects");
   try {
     const hostname = new URL(url).hostname.toLowerCase();
     if (
@@ -127,19 +121,19 @@ export function formatOpenPullRequestLabel(url: string): string {
       hostname.endsWith(".github.com") ||
       hostname.includes("github")
     ) {
-      return "Open on GitHub";
+      return t("Open on GitHub");
     }
     if (
       hostname === "gitlab.com" ||
       hostname.endsWith(".gitlab.com") ||
       hostname.includes("gitlab")
     ) {
-      return "Open on GitLab";
+      return t("Open on GitLab");
     }
   } catch {
     // Fallback below for malformed URLs.
   }
-  return "Open PR";
+  return t("Open PR");
 }
 
 interface PendingMergeConfirmation {
@@ -162,6 +156,7 @@ export function PullRequestPopover({
   onClose,
   onPrimarySnapshot,
 }: PullRequestPopoverProps) {
+  const t = useT("projects");
   const getPullRequestSummary = useCockpitStore((state) => state.getPullRequestSummary);
   const getPullRequestChecks = useCockpitStore((state) => state.getPullRequestChecks);
   const runPullRequestAction = useCockpitStore((state) => state.runPullRequestAction);
@@ -309,7 +304,9 @@ export function PullRequestPopover({
     activeSummary?.state ?? selectedLink.snapshot?.state ?? "open";
   const detailIsDraft = Boolean(activeSummary?.isDraft ?? selectedLink.snapshot?.isDraft);
   const detailTitle =
-    activeSummary?.title ?? selectedLink.snapshot?.title ?? `Pull Request #${selectedLink.number}`;
+    activeSummary?.title ??
+    selectedLink.snapshot?.title ??
+    t("Pull Request #{number}", { number: selectedLink.number });
   const detailUrl = activeSummary?.url ?? selectedLink.url;
   const detailHeadBranch = activeSummary?.headBranch ?? selectedLink.snapshot?.headBranch ?? null;
   const detailBaseBranch = activeSummary?.baseBranch ?? selectedLink.snapshot?.baseBranch ?? null;
@@ -414,28 +411,28 @@ export function PullRequestPopover({
     if (busyAction !== null) return;
     let nextIndex: number | null = null;
     if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-      nextIndex = (currentIndex + 1) % MERGE_METHOD_OPTIONS.length;
+      nextIndex = (currentIndex + 1) % MERGE_METHOD_IDS.length;
     } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      nextIndex = (currentIndex - 1 + MERGE_METHOD_OPTIONS.length) % MERGE_METHOD_OPTIONS.length;
+      nextIndex = (currentIndex - 1 + MERGE_METHOD_IDS.length) % MERGE_METHOD_IDS.length;
     } else if (event.key === "Home") {
       nextIndex = 0;
     } else if (event.key === "End") {
-      nextIndex = MERGE_METHOD_OPTIONS.length - 1;
+      nextIndex = MERGE_METHOD_IDS.length - 1;
     }
     if (nextIndex === null) return;
-    const nextOption = MERGE_METHOD_OPTIONS[nextIndex];
-    if (!nextOption) return;
+    const nextMethod = MERGE_METHOD_IDS[nextIndex];
+    if (!nextMethod) return;
     event.preventDefault();
-    setMergeMethod(nextOption.id);
+    setMergeMethod(nextMethod);
     setConfirmingMerge(null);
-    mergeMethodRefs.current.get(nextOption.id)?.focus();
+    mergeMethodRefs.current.get(nextMethod)?.focus();
   };
 
   return (
     <div
       ref={popoverRef}
       role="dialog"
-      aria-label={`Pull request #${selectedLink.number} details`}
+      aria-label={t("Pull request #{number} details", { number: selectedLink.number })}
       style={shiftX !== 0 ? { transform: `translateX(${shiftX}px)` } : undefined}
       className="absolute top-full left-0 z-[var(--z-popover)] mt-1.5 w-[380px] max-w-[92vw] overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-popover)]"
     >
@@ -486,7 +483,7 @@ export function PullRequestPopover({
             onClick={() =>
               void loadPullRequestData(buildPullRequestRef(projectId, selectedLink), activePrKey)
             }
-            aria-label="Refresh pull request"
+            aria-label={t("Refresh pull request")}
             className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -497,7 +494,7 @@ export function PullRequestPopover({
               setConfirmingMerge(null);
               onClose({ restoreFocus: true });
             }}
-            aria-label="Close pull request popover"
+            aria-label={t("Close pull request popover")}
             className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -522,7 +519,11 @@ export function PullRequestPopover({
               {" / "}
               <span className="text-[var(--status-failed)]">-{detailDeletions ?? 0}</span>
               {detailChangedFiles !== undefined
-                ? ` · ${detailChangedFiles} ${detailChangedFiles === 1 ? "file" : "files"}`
+                ? ` · ${
+                    detailChangedFiles === 1
+                      ? t("{count} file", { count: detailChangedFiles })
+                      : t("{count} files", { count: detailChangedFiles })
+                  }`
                 : ""}
             </span>
           ) : null}
@@ -537,7 +538,7 @@ export function PullRequestPopover({
                     : "bg-[var(--surface-subtle)] text-[var(--ink-secondary)]"
               }`}
             >
-              {formatReviewDecisionLabel(detailReviewDecision)}
+              {formatReviewDecisionLabel(detailReviewDecision, t)}
             </span>
           ) : null}
 
@@ -549,7 +550,7 @@ export function PullRequestPopover({
                   : "bg-[var(--surface-subtle)] text-[var(--ink-secondary)]"
               }`}
             >
-              {formatMergeabilityLabel(detailMergeability)}
+              {formatMergeabilityLabel(detailMergeability, t)}
             </span>
           ) : null}
         </div>
@@ -562,9 +563,9 @@ export function PullRequestPopover({
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-2xs text-[var(--ink-muted)]">
-            <span className="font-medium tracking-wider uppercase">Checks</span>
+            <span className="font-medium tracking-wider uppercase">{t("Checks")}</span>
             <span className="tabular-nums font-mono">
-              {loading ? "Loading..." : activeChecks ? `${activeChecks.checks.length}` : "0"}
+              {loading ? t("Loading...") : activeChecks ? `${activeChecks.checks.length}` : "0"}
             </span>
           </div>
           {activeChecks && activeChecks.checks.length > 0 ? (
@@ -583,7 +584,7 @@ export function PullRequestPopover({
                         </span>
                         {check.required ? (
                           <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 text-2xs text-[var(--ink-muted)]">
-                            required
+                            {t("required")}
                           </span>
                         ) : null}
                       </div>
@@ -598,7 +599,7 @@ export function PullRequestPopover({
                     <button
                       type="button"
                       onClick={() => void openExternal(check.url!).catch(() => undefined)}
-                      aria-label={`Open check ${check.name}`}
+                      aria-label={t("Open check {name}", { name: check.name })}
                       className="shrink-0 cursor-pointer rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
                     >
                       <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -610,7 +611,7 @@ export function PullRequestPopover({
           ) : !loading ? (
             <div className="flex items-center gap-1.5 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] px-2.5 py-2 text-2xs text-[var(--ink-muted)]">
               <CircleDot className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>No checks reported.</span>
+              <span>{t("No checks reported.")}</span>
             </div>
           ) : null}
         </div>
@@ -651,7 +652,7 @@ export function PullRequestPopover({
                   className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <FolderGit2 className="h-3 w-3" aria-hidden="true" />
-                  Open in GitHobotnica
+                  {t("Open in GitHobotnica")}
                 </button>
               ) : null}
             </div>
@@ -663,7 +664,7 @@ export function PullRequestPopover({
                 onClick={() => void runAction("ready")}
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-2.5 text-2xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
               >
-                {busyAction === "ready" ? "Marking ready..." : "Mark ready"}
+                {busyAction === "ready" ? t("Marking ready...") : t("Mark ready")}
               </button>
             ) : null}
 
@@ -676,7 +677,7 @@ export function PullRequestPopover({
                 onClick={() => void runAction("update-branch")}
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--surface-elevated)] px-2.5 text-2xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-active)] disabled:opacity-40"
               >
-                {busyAction === "update-branch" ? "Updating..." : "Update branch"}
+                {busyAction === "update-branch" ? t("Updating...") : t("Update branch")}
               </button>
             ) : null}
           </div>
@@ -685,29 +686,30 @@ export function PullRequestPopover({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-2">
               <div
                 role="radiogroup"
-                aria-label="Merge method"
+                aria-label={t("Merge method")}
                 className="inline-flex items-center gap-0.5 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-0.5"
               >
-                {MERGE_METHOD_OPTIONS.map((option, index) => {
-                  const selected = mergeMethod === option.id;
+                {MERGE_METHOD_IDS.map((methodId, index) => {
+                  const selected = mergeMethod === methodId;
+                  const label = mergeMethodLabel(methodId, t);
                   return (
                     <button
-                      key={option.id}
+                      key={methodId}
                       ref={(node) => {
                         if (node) {
-                          mergeMethodRefs.current.set(option.id, node);
+                          mergeMethodRefs.current.set(methodId, node);
                         } else {
-                          mergeMethodRefs.current.delete(option.id);
+                          mergeMethodRefs.current.delete(methodId);
                         }
                       }}
                       type="button"
                       role="radio"
                       tabIndex={selected ? 0 : -1}
                       aria-checked={selected}
-                      aria-label={option.label}
+                      aria-label={label}
                       disabled={busyAction !== null}
                       onClick={() => {
-                        setMergeMethod(option.id);
+                        setMergeMethod(methodId);
                         setConfirmingMerge(null);
                       }}
                       onKeyDown={(event) => handleMergeMethodKeyDown(event, index)}
@@ -717,7 +719,7 @@ export function PullRequestPopover({
                           : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
-                      {option.shortLabel}
+                      {label}
                     </button>
                   );
                 })}
@@ -731,7 +733,7 @@ export function PullRequestPopover({
                     onClick={() => setConfirmingMerge(null)}
                     className="h-7 cursor-pointer rounded-[var(--radius-control)] px-2 text-2xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                   >
-                    Cancel
+                    {t("Cancel")}
                   </button>
                   <button
                     type="button"
@@ -740,8 +742,8 @@ export function PullRequestPopover({
                     className="h-7 cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-2.5 text-2xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
                   >
                     {busyAction === "merge"
-                      ? "Merging..."
-                      : `Confirm ${mergeMethodLabel(mergeMethod)}`}
+                      ? t("Merging...")
+                      : t("Confirm {method}", { method: mergeMethodLabel(mergeMethod, t) })}
                   </button>
                 </div>
               ) : (
@@ -754,9 +756,9 @@ export function PullRequestPopover({
                   <GitMerge className="h-3 w-3" aria-hidden="true" />
                   {headSha === null
                     ? loading
-                      ? "Loading head SHA..."
-                      : "Head SHA unavailable"
-                    : `Merge (${mergeMethodLabel(mergeMethod)})`}
+                      ? t("Loading head SHA...")
+                      : t("Head SHA unavailable")
+                    : t("Merge ({method})", { method: mergeMethodLabel(mergeMethod, t) })}
                 </button>
               )}
             </div>

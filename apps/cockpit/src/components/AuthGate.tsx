@@ -1,5 +1,6 @@
 import { Suspense, useEffect, type ReactNode } from "react";
 
+import { useT } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { consumeLaunchFragment } from "../wire/httpClient.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
@@ -13,6 +14,7 @@ export interface AuthGateProps {
 }
 
 export function AuthGate({ children }: AuthGateProps) {
+  const t = useT("projects");
   const authStatus = useCockpitStore((state) => state.authStatus);
   const initialize = useCockpitStore((state) => state.initialize);
 
@@ -44,7 +46,7 @@ export function AuthGate({ children }: AuthGateProps) {
                 Хоботница
               </h1>
               <p className="text-xs text-[var(--ink-secondary)]">
-                Connecting to local orchestration server...
+                {t("Connecting to local orchestration server...")}
               </p>
             </div>
           </div>
@@ -54,7 +56,7 @@ export function AuthGate({ children }: AuthGateProps) {
   }
 
   return (
-    <PanelErrorBoundary panelName="Authentication" placement="main">
+    <PanelErrorBoundary panelName={t("Authentication")} placement="main">
       <Suspense
         fallback={<div className="h-full w-full bg-[var(--surface-canvas)]" aria-busy="true" />}
       >

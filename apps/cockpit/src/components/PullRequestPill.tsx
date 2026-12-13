@@ -11,6 +11,7 @@ import type {
 import { GitMerge, GitPullRequest } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { getT, useT, type Translator } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { resolveLegacyPullRequestLink } from "../state/legacyPullRequestLink.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
@@ -53,88 +54,112 @@ interface PullRequestCircuitInput {
   readonly setup: WireWorktreeSetupSnapshot | null;
 }
 
-const CIRCUIT_LABEL: Readonly<Record<PullRequestCircuitStage, string>> = {
-  checkout: "Checkout",
-  setup: "Setup",
-  checks: "Checks",
-  review: "Review",
-  merge: "Merge",
-};
-
-function resolveCheckoutNode(input: PullRequestCircuitInput): PullRequestCircuitNode {
-  const stage = input.setup?.stages.find((candidate) => candidate.id === "checkout");
-  if (stage?.status === "failed") return { stage: "checkout", state: "fail", detail: "failed" };
-  if (stage?.status === "running" || stage?.status === "pending") {
-    return { stage: "checkout", state: "pending", detail: "checking out" };
+function circuitStageLabel(stage: PullRequestCircuitStage, t: Translator): string {
+  switch (stage) {
+    case "checkout":
+      return t("Checkout");
+    case "setup":
+      return t("Setup");
+    case "checks":
+      return t("Checks");
+    case "review":
+      return t("Review");
+    case "merge":
+      return t("Merge");
   }
-  if (input.checkoutDrift) return { stage: "checkout", state: "conflict", detail: "drifted" };
-  return { stage: "checkout", state: "pass", detail: "on branch" };
 }
 
-function resolveSetupNode(setup: WireWorktreeSetupSnapshot | null): PullRequestCircuitNode {
+function resolveCheckoutNode(
+  input: PullRequestCircuitInput,
+  t: Translator,
+): PullRequestCircuitNode {
+  const stage = input.setup?.stages.find((candidate) => candidate.id === "checkout");
+  if (stage?.status === "failed") return { stage: "checkout", state: "fail", detail: t("failed") };
+  if (stage?.status === "running" || stage?.status === "pending") {
+    return { stage: "checkout", state: "pending", detail: t("checking out") };
+  }
+  if (input.checkoutDrift) return { stage: "checkout", state: "conflict", detail: t("drifted") };
+  return { stage: "checkout", state: "pass", detail: t("on branch") };
+}
+
+function resolveSetupNode(
+  setup: WireWorktreeSetupSnapshot | null,
+  t: Translator,
+): PullRequestCircuitNode {
   // A linked PR proves the work was pushed, so a missing setup snapshot is not a blocker.
   if (setup === null || setup.phase === "done") {
     const warned = setup?.stages.some((stage) => stage.status === "warning") === true;
-    return { stage: "setup", state: "pass", detail: warned ? "done with warnings" : "ready" };
+    return {
+      stage: "setup",
+      state: "pass",
+      detail: warned ? t("done with warnings") : t("ready"),
+    };
   }
-  if (setup.phase === "running") return { stage: "setup", state: "pending", detail: "running" };
+  if (setup.phase === "running") return { stage: "setup", state: "pending", detail: t("running") };
+  if (setup.phase === "failed") return { stage: "setup", state: "fail", detail: t("failed") };
+  if (setup.phase === "cancelled") {
+    return { stage: "setup", state: "fail", detail: t("cancelled") };
+  }
   return { stage: "setup", state: "fail", detail: setup.phase };
 }
 
-function resolveChecksNode(input: PullRequestCircuitInput): PullRequestCircuitNode {
+function resolveChecksNode(input: PullRequestCircuitInput, t: Translator): PullRequestCircuitNode {
   const watch = input.link.watch;
   if (input.checksState === "failing" || (watch?.failedChecks.length ?? 0) > 0) {
-    return { stage: "checks", state: "fail", detail: "failing" };
+    return { stage: "checks", state: "fail", detail: t("failing") };
   }
   if (input.checksState === "pending" || watch?.checksPending === true) {
-    return { stage: "checks", state: "pending", detail: "pending" };
+    return { stage: "checks", state: "pending", detail: t("pending") };
   }
-  if (input.checksState === "passing") return { stage: "checks", state: "pass", detail: "passing" };
-  return { stage: "checks", state: "unknown", detail: "not reported" };
+  if (input.checksState === "passing") {
+    return { stage: "checks", state: "pass", detail: t("passing") };
+  }
+  return { stage: "checks", state: "unknown", detail: t("not reported") };
 }
 
-function resolveReviewNode(input: PullRequestCircuitInput): PullRequestCircuitNode {
-  if (input.state === "merged") return { stage: "review", state: "pass", detail: "merged" };
-  if (input.isDraft) return { stage: "review", state: "pending", detail: "draft" };
+function resolveReviewNode(input: PullRequestCircuitInput, t: Translator): PullRequestCircuitNode {
+  if (input.state === "merged") return { stage: "review", state: "pass", detail: t("merged") };
+  if (input.isDraft) return { stage: "review", state: "pending", detail: t("draft") };
   switch (input.link.snapshot?.reviewDecision) {
     case "approved":
-      return { stage: "review", state: "pass", detail: "approved" };
+      return { stage: "review", state: "pass", detail: t("approved") };
     case "changes-requested":
-      return { stage: "review", state: "fail", detail: "changes requested" };
+      return { stage: "review", state: "fail", detail: t("changes requested") };
     case "review-required":
-      return { stage: "review", state: "pending", detail: "review required" };
+      return { stage: "review", state: "pending", detail: t("review required") };
     default:
-      return { stage: "review", state: "unknown", detail: "no decision" };
+      return { stage: "review", state: "unknown", detail: t("no decision") };
   }
 }
 
-function resolveMergeNode(input: PullRequestCircuitInput): PullRequestCircuitNode {
-  if (input.state === "merged") return { stage: "merge", state: "pass", detail: "merged" };
-  if (input.state === "closed") return { stage: "merge", state: "fail", detail: "closed" };
+function resolveMergeNode(input: PullRequestCircuitInput, t: Translator): PullRequestCircuitNode {
+  if (input.state === "merged") return { stage: "merge", state: "pass", detail: t("merged") };
+  if (input.state === "closed") return { stage: "merge", state: "fail", detail: t("closed") };
   const snapshot = input.link.snapshot;
   const watch = input.link.watch;
   if (snapshot?.mergeability === "conflicting" || watch?.conflicting === true) {
-    return { stage: "merge", state: "conflict", detail: "conflicts" };
+    return { stage: "merge", state: "conflict", detail: t("conflicts") };
   }
   if (snapshot?.rebaseRequired === true || watch?.rebaseRequired === true) {
-    return { stage: "merge", state: "conflict", detail: "rebase required" };
+    return { stage: "merge", state: "conflict", detail: t("rebase required") };
   }
   if (snapshot?.mergeability === "mergeable") {
-    return { stage: "merge", state: "pending", detail: "mergeable" };
+    return { stage: "merge", state: "pending", detail: t("mergeable") };
   }
-  return { stage: "merge", state: "unknown", detail: "mergeability unknown" };
+  return { stage: "merge", state: "unknown", detail: t("mergeability unknown") };
 }
 
 /** Five-node delivery circuit read from the PR snapshot, its watch, and the worktree setup stream. */
 function derivePullRequestCircuit(
   input: PullRequestCircuitInput,
+  t: Translator,
 ): ReadonlyArray<PullRequestCircuitNode> {
   return [
-    resolveCheckoutNode(input),
-    resolveSetupNode(input.setup),
-    resolveChecksNode(input),
-    resolveReviewNode(input),
-    resolveMergeNode(input),
+    resolveCheckoutNode(input, t),
+    resolveSetupNode(input.setup, t),
+    resolveChecksNode(input, t),
+    resolveReviewNode(input, t),
+    resolveMergeNode(input, t),
   ];
 }
 
@@ -160,6 +185,7 @@ const CIRCUIT_COLOR: Readonly<Record<PullRequestCircuitState, string>> = {
 };
 
 function PullRequestCircuit({ nodes }: { readonly nodes: ReadonlyArray<PullRequestCircuitNode> }) {
+  const t = useT("projects");
   const pitch = CIRCUIT_NODE_SIZE + CIRCUIT_LINK;
   const width = nodes.length * pitch - CIRCUIT_LINK;
   const top = (CIRCUIT_HEIGHT - CIRCUIT_NODE_SIZE) / 2;
@@ -206,7 +232,7 @@ function PullRequestCircuit({ nodes }: { readonly nodes: ReadonlyArray<PullReque
               d={`M${cx} ${cy - r}L${cx + r} ${cy}L${cx} ${cy + r}L${cx - r} ${cy}Z`}
               fill={color}
             >
-              <title>{`${CIRCUIT_LABEL[node.stage]}: ${node.detail}`}</title>
+              <title>{`${circuitStageLabel(node.stage, t)}: ${node.detail}`}</title>
             </path>
           );
         }
@@ -223,7 +249,7 @@ function PullRequestCircuit({ nodes }: { readonly nodes: ReadonlyArray<PullReque
             stroke={hollow ? color : undefined}
             strokeDasharray={node.state === "unknown" ? "1 1" : undefined}
           >
-            <title>{`${CIRCUIT_LABEL[node.stage]}: ${node.detail}`}</title>
+            <title>{`${circuitStageLabel(node.stage, t)}: ${node.detail}`}</title>
           </rect>
         );
       })}
@@ -270,8 +296,16 @@ export function stateTextColor(state: WirePullRequestState, isDraft: boolean): s
 }
 
 export function stateLabel(state: WirePullRequestState, isDraft: boolean): string {
-  if (state === "open" && isDraft) return "draft";
-  return state;
+  const t = getT("projects");
+  if (state === "open" && isDraft) return t("draft");
+  switch (state) {
+    case "open":
+      return t("open");
+    case "merged":
+      return t("merged");
+    case "closed":
+      return t("closed");
+  }
 }
 
 export function deriveChecksStateFromList(
@@ -330,6 +364,7 @@ export function aggregateOpenChecksState(
 }
 
 export function PullRequestPill({ thread, checkoutDrift = false }: PullRequestPillProps) {
+  const t = useT("projects");
   const links = useMemo(() => resolveThreadPullRequests(thread), [thread]);
   const setup = useCockpitStore((state) =>
     thread.id === undefined ? null : (state.worktreeSetupByThreadId[thread.id] ?? null),
@@ -385,16 +420,31 @@ export function PullRequestPill({ thread, checkoutDrift = false }: PullRequestPi
   );
   const pillChecksState = aggregateOpenChecksState(thread.projectId, links, livePrimary);
   const pillColor = stateTextColor(pillState, pillIsDraft);
-  const circuit = derivePullRequestCircuit({
-    link: primaryLink,
-    state: pillState,
-    isDraft: pillIsDraft,
-    checksState: pillChecksState,
-    checkoutDrift,
-    setup,
-  });
+  const circuit = derivePullRequestCircuit(
+    {
+      link: primaryLink,
+      state: pillState,
+      isDraft: pillIsDraft,
+      checksState: pillChecksState,
+      checkoutDrift,
+      setup,
+    },
+    t,
+  );
   const blocked = resolveBlockedCircuitStage(circuit, pillState);
-  const blockedText = blocked === null ? "" : `, ${CIRCUIT_LABEL[blocked.stage]} ${blocked.detail}`;
+  const pillStateText = stateLabel(pillState, pillIsDraft);
+  const triggerAriaLabel =
+    blocked === null
+      ? t("Pull request #{number} ({state})", {
+          number: primaryLink.number,
+          state: pillStateText,
+        })
+      : t("Pull request #{number} ({state}), {stage} {detail}", {
+          number: primaryLink.number,
+          state: pillStateText,
+          stage: circuitStageLabel(blocked.stage, t),
+          detail: blocked.detail,
+        });
 
   return (
     <div
@@ -408,8 +458,10 @@ export function PullRequestPill({ thread, checkoutDrift = false }: PullRequestPi
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={`Pull request #${primaryLink.number} (${stateLabel(pillState, pillIsDraft)})${blockedText}`}
-        title={circuit.map((node) => `${CIRCUIT_LABEL[node.stage]}: ${node.detail}`).join(" ▸ ")}
+        aria-label={triggerAriaLabel}
+        title={circuit
+          .map((node) => `${circuitStageLabel(node.stage, t)}: ${node.detail}`)
+          .join(" ▸ ")}
         className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 font-mono text-xs ${
           open
             ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
@@ -423,7 +475,7 @@ export function PullRequestPill({ thread, checkoutDrift = false }: PullRequestPi
         )}
         <span className="tabular-nums text-[var(--ink-primary)]">#{primaryLink.number}</span>
         <span className="hidden @[520px]/header:inline" style={{ color: pillColor }}>
-          {stateLabel(pillState, pillIsDraft)}
+          {pillStateText}
         </span>
         <PullRequestCircuit nodes={circuit} />
         {links.length > 1 ? (
@@ -434,7 +486,11 @@ export function PullRequestPill({ thread, checkoutDrift = false }: PullRequestPi
       </button>
 
       {open ? (
-        <PanelErrorBoundary panelName="Pull Request Details" inline={true} onDismiss={handleClose}>
+        <PanelErrorBoundary
+          panelName={t("Pull Request Details")}
+          inline={true}
+          onDismiss={handleClose}
+        >
           <Suspense fallback={null}>
             <PullRequestPopover
               projectId={thread.projectId}

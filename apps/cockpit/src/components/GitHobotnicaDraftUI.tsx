@@ -1,6 +1,34 @@
 import { GitBranch, X } from "lucide-react";
+import type { ReactNode } from "react";
 
+import { useT } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+
+function renderWithTwoSlots(template: string, first: ReactNode, second: ReactNode) {
+  const firstIndex = template.indexOf("\u0001");
+  const secondIndex = template.indexOf("\u0002");
+  if (firstIndex === -1 || secondIndex === -1) return template;
+  if (firstIndex < secondIndex) {
+    return (
+      <>
+        {template.slice(0, firstIndex)}
+        {first}
+        {template.slice(firstIndex + 1, secondIndex)}
+        {second}
+        {template.slice(secondIndex + 1)}
+      </>
+    );
+  }
+  return (
+    <>
+      {template.slice(0, secondIndex)}
+      {second}
+      {template.slice(secondIndex + 1, firstIndex)}
+      {first}
+      {template.slice(firstIndex + 1)}
+    </>
+  );
+}
 
 export interface GitHobotnicaDraftStripProps {
   readonly threadId: string;
@@ -8,6 +36,7 @@ export interface GitHobotnicaDraftStripProps {
 }
 
 export function GitHobotnicaDraftStrip({ threadId, onInserted }: GitHobotnicaDraftStripProps) {
+  const t = useT("projects");
   const pendingDrafts = useCockpitStore((state) => state.pendingGitHobotnicaDrafts);
   const insertGitHobotnicaDraft = useCockpitStore((state) => state.insertGitHobotnicaDraft);
   const dismissGitHobotnicaDraft = useCockpitStore((state) => state.dismissGitHobotnicaDraft);
@@ -18,7 +47,7 @@ export function GitHobotnicaDraftStrip({ threadId, onInserted }: GitHobotnicaDra
   return (
     <div
       role="region"
-      aria-label="Draft snippets from GitHobotnica"
+      aria-label={t("Draft snippets from GitHobotnica")}
       className="mb-1.5 space-y-1 px-1"
     >
       {matchingDrafts.map((draft) => (
@@ -30,11 +59,11 @@ export function GitHobotnicaDraftStrip({ threadId, onInserted }: GitHobotnicaDra
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <GitBranch className="h-3 w-3 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
             <span className="truncate font-medium text-[var(--ink-primary)]">
-              From GitHobotnica: {draft.title}
+              {t("From GitHobotnica: {title}", { title: draft.title })}
             </span>
             {draft.untrustedExternal ? (
               <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 font-mono text-2xs text-[var(--status-needs-you)]">
-                External
+                {t("External")}
               </span>
             ) : null}
           </div>
@@ -48,12 +77,12 @@ export function GitHobotnicaDraftStrip({ threadId, onInserted }: GitHobotnicaDra
               }}
               className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--surface-elevated)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-active)]"
             >
-              Insert into draft
+              {t("Insert into draft")}
             </button>
             <button
               type="button"
               onClick={() => dismissGitHobotnicaDraft(draft.id)}
-              aria-label={`Dismiss GitHobotnica draft ${draft.title}`}
+              aria-label={t("Dismiss GitHobotnica draft {title}", { title: draft.title })}
               className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3 w-3" aria-hidden="true" />
@@ -66,6 +95,7 @@ export function GitHobotnicaDraftStrip({ threadId, onInserted }: GitHobotnicaDra
 }
 
 export function GitHobotnicaDraftBanner() {
+  const t = useT("projects");
   const pendingDrafts = useCockpitStore((state) => state.pendingGitHobotnicaDrafts);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
@@ -92,7 +122,7 @@ export function GitHobotnicaDraftBanner() {
         <div
           key={draft.id}
           role="region"
-          aria-label="Choose thread for GitHobotnica draft"
+          aria-label={t("Choose thread for GitHobotnica draft")}
           data-githobotnica-draft-chooser={draft.id}
           className="flex flex-wrap items-center justify-between gap-2"
         >
@@ -102,10 +132,10 @@ export function GitHobotnicaDraftBanner() {
               aria-hidden="true"
             />
             <span className="font-medium text-[var(--ink-primary)]">
-              From GitHobotnica: {draft.title}
+              {t("From GitHobotnica: {title}", { title: draft.title })}
             </span>
             <span className="text-2xs text-[var(--ink-muted)]">
-              Choose a thread to receive this draft:
+              {t("Choose a thread to receive this draft:")}
             </span>
             <div className="flex flex-wrap items-center gap-1">
               {draft.candidateThreadIds.map((candidateId) => {
@@ -132,7 +162,7 @@ export function GitHobotnicaDraftBanner() {
           <button
             type="button"
             onClick={() => dismissGitHobotnicaDraft(draft.id)}
-            aria-label={`Dismiss GitHobotnica draft ${draft.title}`}
+            aria-label={t("Dismiss GitHobotnica draft {title}", { title: draft.title })}
             className="shrink-0 cursor-pointer rounded-[var(--radius-chip)] p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -156,9 +186,14 @@ export function GitHobotnicaDraftBanner() {
                 aria-hidden="true"
               />
               <span className="truncate text-[var(--ink-secondary)]">
-                From GitHobotnica:{" "}
-                <span className="font-medium text-[var(--ink-primary)]">{draft.title}</span> ready
-                in <span className="font-medium text-[var(--ink-primary)]">{targetTitle}</span>
+                {renderWithTwoSlots(
+                  t("From GitHobotnica: {title} ready in {thread}", {
+                    title: "\u0001",
+                    thread: "\u0002",
+                  }),
+                  <span className="font-medium text-[var(--ink-primary)]">{draft.title}</span>,
+                  <span className="font-medium text-[var(--ink-primary)]">{targetTitle}</span>,
+                )}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1">
@@ -167,12 +202,12 @@ export function GitHobotnicaDraftBanner() {
                 onClick={() => selectThread(targetId)}
                 className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--surface-elevated)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-active)]"
               >
-                Open thread
+                {t("Open thread")}
               </button>
               <button
                 type="button"
                 onClick={() => dismissGitHobotnicaDraft(draft.id)}
-                aria-label={`Dismiss GitHobotnica draft ${draft.title}`}
+                aria-label={t("Dismiss GitHobotnica draft {title}", { title: draft.title })}
                 className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-3 w-3" aria-hidden="true" />

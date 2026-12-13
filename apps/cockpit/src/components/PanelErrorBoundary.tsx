@@ -15,6 +15,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { useT } from "../i18n/index.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 
 export const PanelErrorReloadContext = createContext<(() => void) | null>(null);
@@ -57,6 +58,7 @@ interface OverlayErrorShellProps {
 }
 
 function OverlayErrorShell({ panelName, onDismiss, children }: OverlayErrorShellProps) {
+  const t = useT("projects");
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useRestoreFocus(true, dialogRef);
@@ -98,12 +100,115 @@ function OverlayErrorShell({ panelName, onDismiss, children }: OverlayErrorShell
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label={`${panelName} error`}
+        aria-label={t("{panelName} error", { panelName })}
         tabIndex={-1}
         className="w-full max-w-md focus:outline-none"
       >
         {children}
       </div>
+    </div>
+  );
+}
+
+interface PanelErrorFallbackProps {
+  readonly panelName: string;
+  readonly errorMessage: string;
+  readonly overlay?: boolean | undefined;
+  readonly inline?: boolean | undefined;
+  readonly placement?: "rail" | "left-rail" | "main" | undefined;
+  readonly onDismiss?: (() => void) | undefined;
+  readonly onRetry: () => void;
+  readonly onReloadApp: () => void;
+}
+
+function PanelErrorFallback({
+  panelName,
+  errorMessage,
+  overlay,
+  inline,
+  placement,
+  onDismiss,
+  onRetry,
+  onReloadApp,
+}: PanelErrorFallbackProps) {
+  const t = useT("projects");
+  const wasUpdated = CHUNK_LOAD_ERROR.test(errorMessage);
+  const retry = { label: t("Retry"), onClick: onRetry };
+  const reload = { label: t("Reload app"), onClick: onReloadApp };
+  const [primary, secondary] = wasUpdated ? [reload, retry] : [retry, reload];
+  const cardRadius = inline
+    ? "rounded-[var(--radius-card)]"
+    : "rounded-[var(--radius-shell)] shadow-[var(--shadow-dialog)]";
+  const card = (
+    <div
+      role="alert"
+      className={`flex flex-col gap-2.5 border border-[var(--status-failed)]/35 bg-[var(--surface-panel)] p-3.5 text-xs text-[var(--ink-primary)] ${cardRadius}`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 space-y-0.5">
+          <p className="font-semibold text-[var(--status-failed)]">
+            {wasUpdated ? t("Hobotnica was updated") : t("Panel failed to load")}
+          </p>
+          <p className="text-2xs break-words text-[var(--ink-secondary)]">
+            {panelName}: {errorMessage || t("Unexpected error")}
+          </p>
+        </div>
+        {onDismiss ? (
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label={t("Close {panelName}", { panelName })}
+            className="cursor-pointer rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={primary.onClick}
+          className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)]"
+        >
+          {primary.label}
+        </button>
+        <button
+          type="button"
+          onClick={secondary.onClick}
+          className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1 text-2xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink-primary)]"
+        >
+          {secondary.label}
+        </button>
+      </div>
+    </div>
+  );
+
+  if (overlay) {
+    return (
+      <OverlayErrorShell panelName={panelName} onDismiss={onDismiss}>
+        {card}
+      </OverlayErrorShell>
+    );
+  }
+
+  if (inline) {
+    return <div className="w-full p-2">{card}</div>;
+  }
+
+  if (placement === "rail" || placement === "left-rail") {
+    const border = placement === "left-rail" ? "border-r" : "border-l";
+    return (
+      <div
+        className={`flex h-full min-h-0 items-start justify-center ${border} border-[var(--hairline-subtle)] bg-[var(--surface-rail)] p-3`}
+      >
+        <div className="w-full">{card}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 items-start justify-center bg-[var(--surface-canvas)] p-4">
+      <div className="w-full max-w-lg">{card}</div>
     </div>
   );
 }
@@ -171,84 +276,17 @@ export class PanelErrorBoundary extends Component<
 
   override render() {
     if (this.state.error !== null) {
-      const wasUpdated = CHUNK_LOAD_ERROR.test(this.state.error.message);
-      const retry = { label: "Retry", onClick: this.handleRetry };
-      const reload = { label: "Reload app", onClick: this.handleReloadApp };
-      const [primary, secondary] = wasUpdated ? [reload, retry] : [retry, reload];
-      const cardRadius = this.props.inline
-        ? "rounded-[var(--radius-card)]"
-        : "rounded-[var(--radius-shell)] shadow-[var(--shadow-dialog)]";
-      const card = (
-        <div
-          role="alert"
-          className={`flex flex-col gap-2.5 border border-[var(--status-failed)]/35 bg-[var(--surface-panel)] p-3.5 text-xs text-[var(--ink-primary)] ${cardRadius}`}
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0 space-y-0.5">
-              <p className="font-semibold text-[var(--status-failed)]">
-                {wasUpdated ? "Hobotnica was updated" : "Panel failed to load"}
-              </p>
-              <p className="text-2xs break-words text-[var(--ink-secondary)]">
-                {this.props.panelName}: {this.state.error.message || "Unexpected error"}
-              </p>
-            </div>
-            {this.props.onDismiss ? (
-              <button
-                type="button"
-                onClick={this.props.onDismiss}
-                aria-label={`Close ${this.props.panelName}`}
-                className="cursor-pointer rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={primary.onClick}
-              className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)]"
-            >
-              {primary.label}
-            </button>
-            <button
-              type="button"
-              onClick={secondary.onClick}
-              className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1 text-2xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink-primary)]"
-            >
-              {secondary.label}
-            </button>
-          </div>
-        </div>
-      );
-
-      if (this.props.overlay) {
-        return (
-          <OverlayErrorShell panelName={this.props.panelName} onDismiss={this.props.onDismiss}>
-            {card}
-          </OverlayErrorShell>
-        );
-      }
-
-      if (this.props.inline) {
-        return <div className="w-full p-2">{card}</div>;
-      }
-
-      if (this.props.placement === "rail" || this.props.placement === "left-rail") {
-        const border = this.props.placement === "left-rail" ? "border-r" : "border-l";
-        return (
-          <div
-            className={`flex h-full min-h-0 items-start justify-center ${border} border-[var(--hairline-subtle)] bg-[var(--surface-rail)] p-3`}
-          >
-            <div className="w-full">{card}</div>
-          </div>
-        );
-      }
-
       return (
-        <div className="flex h-full min-h-0 flex-1 items-start justify-center bg-[var(--surface-canvas)] p-4">
-          <div className="w-full max-w-lg">{card}</div>
-        </div>
+        <PanelErrorFallback
+          panelName={this.props.panelName}
+          errorMessage={this.state.error.message}
+          overlay={this.props.overlay}
+          inline={this.props.inline}
+          placement={this.props.placement}
+          onDismiss={this.props.onDismiss}
+          onRetry={this.handleRetry}
+          onReloadApp={this.handleReloadApp}
+        />
       );
     }
 

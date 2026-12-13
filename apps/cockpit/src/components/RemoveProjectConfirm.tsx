@@ -1,7 +1,8 @@
 import { AlertTriangle } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import { useT } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { hasKnownProjectThreads, isProjectNotEmptyError } from "../state/projectRemoval.ts";
@@ -14,10 +15,25 @@ export interface RemovableProject {
   readonly workspaceRoot: string;
 }
 
-function readErrorMessage(error: unknown): string {
+type RemoveErrorState =
+  | { readonly kind: "fallback" }
+  | { readonly kind: "external"; readonly message: string };
+
+function readErrorState(error: unknown): RemoveErrorState {
   return error instanceof Error && error.message.trim().length > 0
-    ? error.message
-    : "Failed to remove project.";
+    ? { kind: "external", message: error.message }
+    : { kind: "fallback" };
+}
+
+function renderWithSlot(template: string, slot: ReactNode) {
+  const [before, after = ""] = template.split("\0");
+  return (
+    <>
+      {before}
+      {slot}
+      {after}
+    </>
+  );
 }
 
 export interface RemoveProjectConfirmProps {
@@ -31,9 +47,6 @@ export interface RemoveProjectConfirmProps {
   readonly className?: string;
 }
 
-const FORCE_REMOVE_WARNING =
-  "All threads in this project (including archived and older threads) will be deleted and any running work will stop. Your project folder on disk is kept (clean thread worktrees may be cleaned up if worktree cleanup on delete is enabled).";
-
 export function RemoveProjectConfirm({
   project,
   onCancel,
@@ -42,12 +55,13 @@ export function RemoveProjectConfirm({
   returnFocusTo,
   className,
 }: RemoveProjectConfirmProps) {
+  const t = useT("projects");
   const deleteProject = useCockpitStore((state) => state.deleteProject);
   // Loaded lists omit older settled threads and idle subagent children, so no count is shown.
   const knownThreads = useCockpitStore((state) => hasKnownProjectThreads(state.shell, project.id));
   const [serverReportedThreads, setServerReportedThreads] = useState(false);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RemoveErrorState | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const needsForce = knownThreads || serverReportedThreads;
 
@@ -80,40 +94,47 @@ export function RemoveProjectConfirm({
         setServerReportedThreads(true);
         return;
       }
-      setError(readErrorMessage(cause));
+      setError(readErrorState(cause));
     }
   };
+
+  const hasWorkspaceRoot = project.workspaceRoot.trim().length > 0;
 
   return (
     <div
       role="alertdialog"
-      aria-label={`Remove project ${project.title}`}
+      aria-label={t("Remove project {title}", { title: project.title })}
       aria-busy={pending}
       className={`space-y-2 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--surface-panel)] px-3 py-2.5 text-2xs text-[var(--ink-secondary)] ${className ?? ""}`}
     >
       <p className="text-xs font-medium text-[var(--ink-primary)]">
-        Remove <span className="break-all">{project.title}</span> from Hobotnica?
+        {renderWithSlot(
+          t("Remove {title} from Hobotnica?", { title: "\0" }),
+          <span className="break-all">{project.title}</span>,
+        )}
       </p>
       <p>
-        Only the registration is removed from Hobotnica
-        {project.workspaceRoot.trim().length > 0 ? (
-          <>
-            {" ("}
-            <span className="break-all font-mono">{shortenHomePath(project.workspaceRoot)}</span>
-            {")"}
-          </>
-        ) : null}
-        .{needsForce ? null : " Your project folder on disk is kept."}
+        {hasWorkspaceRoot
+          ? renderWithSlot(
+              t("Only the registration is removed from Hobotnica ({path}).", { path: "\0" }),
+              <span className="break-all font-mono">{shortenHomePath(project.workspaceRoot)}</span>,
+            )
+          : t("Only the registration is removed from Hobotnica.")}
+        {needsForce ? null : ` ${t("Your project folder on disk is kept.")}`}
       </p>
       {needsForce ? (
         <p className="flex items-start gap-1.5 text-[var(--status-failed)]">
           <AlertTriangle className="mt-px h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{FORCE_REMOVE_WARNING}</span>
+          <span>
+            {t(
+              "All threads in this project (including archived and older threads) will be deleted and any running work will stop. Your project folder on disk is kept (clean thread worktrees may be cleaned up if worktree cleanup on delete is enabled).",
+            )}
+          </span>
         </p>
       ) : null}
       {error !== null ? (
         <p role="alert" className="break-words text-[var(--status-failed)]">
-          {error}
+          {error.kind === "fallback" ? t("Failed to remove project.") : error.message}
         </p>
       ) : null}
       <div className="flex items-center justify-end gap-1.5">
@@ -124,7 +145,7 @@ export function RemoveProjectConfirm({
           onClick={() => onCancel(project.id)}
           className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          Cancel
+          {t("Cancel")}
         </button>
         <button
           type="button"
@@ -132,7 +153,11 @@ export function RemoveProjectConfirm({
           onClick={() => void handleRemove()}
           className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 font-medium text-[var(--status-failed)] hover:bg-[var(--status-failed-surface)] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {pending ? "Removing..." : needsForce ? "Remove project and threads" : "Remove project"}
+          {pending
+            ? t("Removing...")
+            : needsForce
+              ? t("Remove project and threads")
+              : t("Remove project")}
         </button>
       </div>
     </div>
@@ -145,6 +170,7 @@ export interface RemoveProjectDialogProps {
 }
 
 export function RemoveProjectDialog({ project, onClose }: RemoveProjectDialogProps) {
+  const t = useT("projects");
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const pendingRef = useRef(false);
   useRestoreFocus(true);
@@ -164,7 +190,7 @@ export function RemoveProjectDialog({ project, onClose }: RemoveProjectDialogPro
   if (!body) return null;
   return createPortal(
     <ModalShell
-      label="Remove project"
+      label={t("Remove project")}
       dialogRef={dialogRef}
       onDismiss={() => {
         if (!pendingRef.current) onClose();

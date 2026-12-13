@@ -27,6 +27,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { getT, useT, type Translator } from "../i18n/index.ts";
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
@@ -71,7 +72,10 @@ const CLONE_PROTOCOL_OPTIONS: ReadonlyArray<{
   { id: "https", label: "HTTPS" },
 ];
 
-export function detectAddProjectInput(raw: string): SmartSourceMatch | null {
+export function detectAddProjectInput(
+  raw: string,
+  t: Translator = getT("projects"),
+): SmartSourceMatch | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
   if (
@@ -81,13 +85,13 @@ export function detectAddProjectInput(raw: string): SmartSourceMatch | null {
     trimmed.startsWith("~\\") ||
     WINDOWS_DRIVE_PATTERN.test(trimmed)
   ) {
-    return { view: "local", value: trimmed, label: "Local folder" };
+    return { view: "local", value: trimmed, label: t("Local folder") };
   }
   if (GIT_URL_PATTERN.test(trimmed)) {
     return { view: "git-url", value: trimmed, label: "Git URL" };
   }
   if (GITHUB_SHORTHAND_PATTERN.test(trimmed)) {
-    return { view: "github", value: trimmed, label: "GitHub repository" };
+    return { view: "github", value: trimmed, label: t("GitHub repository") };
   }
   return null;
 }
@@ -237,19 +241,73 @@ function inferRepoNameFromRemote(remote: string): string {
   return lastSegment.replace(/\.git$/i, "");
 }
 
-function cloneStageLabel(stage: WireProjectCloneSnapshot["stage"]): string {
+function cloneStageLabel(stage: WireProjectCloneSnapshot["stage"], t: Translator): string {
   switch (stage) {
     case "connecting":
-      return "Connecting";
+      return t("Connecting");
     case "counting":
-      return "Counting objects";
+      return t("Counting objects");
     case "receiving":
-      return "Receiving objects";
+      return t("Receiving objects");
     case "resolving":
-      return "Resolving deltas";
+      return t("Resolving deltas");
     case "checkout":
-      return "Checking out files";
+      return t("Checking out files");
   }
+}
+
+function clonePhaseLabel(phase: WireProjectCloneSnapshot["phase"] | string, t: Translator): string {
+  switch (phase) {
+    case "running":
+      return t("running");
+    case "done":
+      return t("done");
+    case "completed":
+      return t("completed");
+    case "failed":
+      return t("failed");
+    case "cancelled":
+      return t("cancelled");
+    default:
+      return phase;
+  }
+}
+
+function renderWithSlot(template: string, slot: ReactNode) {
+  const [before, after = ""] = template.split("\0");
+  return (
+    <>
+      {before}
+      {slot}
+      {after}
+    </>
+  );
+}
+
+function renderWithTwoSlots(template: string, first: ReactNode, second: ReactNode) {
+  const firstIndex = template.indexOf("\u0001");
+  const secondIndex = template.indexOf("\u0002");
+  if (firstIndex === -1 || secondIndex === -1) return template;
+  if (firstIndex < secondIndex) {
+    return (
+      <>
+        {template.slice(0, firstIndex)}
+        {first}
+        {template.slice(firstIndex + 1, secondIndex)}
+        {second}
+        {template.slice(secondIndex + 1)}
+      </>
+    );
+  }
+  return (
+    <>
+      {template.slice(0, secondIndex)}
+      {second}
+      {template.slice(secondIndex + 1, firstIndex)}
+      {first}
+      {template.slice(firstIndex + 1)}
+    </>
+  );
 }
 
 function isCloneDonePhase(phase: WireProjectCloneSnapshot["phase"] | string): boolean {
@@ -269,36 +327,44 @@ function clonePhaseBadgeClass(phase: WireProjectCloneSnapshot["phase"] | string)
   return "bg-[var(--surface-chip)] text-[var(--ink-secondary)]";
 }
 
-const SOURCE_OPTIONS: ReadonlyArray<SourceOption> = [
-  {
-    id: "new",
-    title: "New project",
-    description: "Start a new Git repository from a name",
-    keywords: "create init git repo blank",
-    icon: <FolderGit2 className="h-4 w-4 shrink-0 text-[var(--ink-secondary)]" />,
-  },
-  {
-    id: "local",
-    title: "Local folder",
-    description: "Browse a folder on disk",
-    keywords: "open directory disk filesystem browse path",
-    icon: <Folder className="h-4 w-4 shrink-0 text-[var(--ink-secondary)]" />,
-  },
-  {
-    id: "git-url",
-    title: "Git URL",
-    description: "Clone from a remote URL",
-    keywords: "clone remote ssh https url",
-    icon: <GitLogoIcon size={16} />,
-  },
-  {
-    id: "github",
-    title: "GitHub repository",
-    description: "Clone owner/repo from GitHub",
-    keywords: "gh github clone repository owner",
-    icon: <GitHubLogoIcon size={16} colored />,
-  },
-];
+function buildSourceOptions(t: Translator): ReadonlyArray<SourceOption> {
+  return [
+    {
+      id: "new",
+      title: t("New project"),
+      description: t("Start a new Git repository from a name"),
+      keywords: "create init git repo blank нови пројекат репозиторијум направи",
+      icon: <FolderGit2 className="h-4 w-4 shrink-0 text-[var(--ink-secondary)]" />,
+    },
+    {
+      id: "local",
+      title: t("Local folder"),
+      description: t("Browse a folder on disk"),
+      keywords:
+        "open directory disk filesystem browse path локална фасцикла директоријум диск путања",
+      icon: <Folder className="h-4 w-4 shrink-0 text-[var(--ink-secondary)]" />,
+    },
+    {
+      id: "git-url",
+      title: "Git URL",
+      description: t("Clone from a remote URL"),
+      keywords: "clone remote ssh https url клонирај удаљени",
+      icon: <GitLogoIcon size={16} />,
+    },
+    {
+      id: "github",
+      title: t("GitHub repository"),
+      description: t("Clone owner/repo from GitHub"),
+      keywords: "gh github clone repository owner репозиторијум клонирај",
+      icon: <GitHubLogoIcon size={16} colored />,
+    },
+  ];
+}
+
+type CloneErrorState =
+  | { readonly kind: "missing-dest" }
+  | { readonly kind: "missing-url" }
+  | { readonly kind: "external"; readonly message: string };
 
 interface AddProjectModalDialogProps {
   readonly onClose: () => void;
@@ -326,11 +392,12 @@ function CloseAddProjectButton({
   readonly onClose: () => void;
   readonly shrink?: boolean;
 }) {
+  const t = useT("projects");
   return (
     <button
       type="button"
       onClick={onClose}
-      aria-label="Close add project dialog"
+      aria-label={t("Close add project dialog")}
       className={`${shrink ? "shrink-0 " : ""}cursor-pointer rounded-[var(--radius-control)] border border-transparent p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]`}
     >
       <X className="h-4 w-4" />
@@ -348,17 +415,18 @@ function AddProjectStepHeader({
   readonly onClose: () => void;
   readonly children: ReactNode;
 }) {
+  const t = useT("projects");
   return (
     <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
       <div className="flex items-center gap-2">
         <button
           type="button"
           onClick={onBack}
-          aria-label="Back to sources"
+          aria-label={t("Back to sources")}
           className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          <span>Sources</span>
+          <span>{t("Sources")}</span>
         </button>
         <span className="text-[var(--ink-muted)]">/</span>
         {children}
@@ -375,6 +443,7 @@ function AddProjectStepActions({
   readonly onBack: () => void;
   readonly children: ReactNode;
 }) {
+  const t = useT("projects");
   return (
     <div className="flex justify-end gap-2 pt-1">
       <button
@@ -382,7 +451,7 @@ function AddProjectStepActions({
         onClick={onBack}
         className="cursor-pointer rounded-[var(--radius-control)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
       >
-        Back
+        {t("Back")}
       </button>
       {children}
     </div>
@@ -390,6 +459,7 @@ function AddProjectStepActions({
 }
 
 function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDialogProps) {
+  const t = useT("projects");
   const serverConfig = useCockpitStore((state) => state.serverConfig.config);
   const settings = useCockpitStore((state) => state.settings);
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
@@ -449,7 +519,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const [cloneProtocol, setCloneProtocol] = useState<WireSourceControlCloneProtocol>("auto");
   const [startingClone, setStartingClone] = useState(false);
   const [cancellingClone, setCancellingClone] = useState(false);
-  const [cloneError, setCloneError] = useState<string | null>(null);
+  const [cloneError, setCloneError] = useState<CloneErrorState | null>(null);
   const [activeCloneId, setActiveCloneId] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -655,18 +725,19 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     [defaultNewParent, deriveDestinationForRepo, newProjectParent.length],
   );
 
-  const smartMatch = useMemo(() => detectAddProjectInput(sourcesQuery), [sourcesQuery]);
+  const sourceOptions = useMemo(() => buildSourceOptions(t), [t]);
+  const smartMatch = useMemo(() => detectAddProjectInput(sourcesQuery, t), [sourcesQuery, t]);
 
   const filteredSources = useMemo(() => {
     const lower = sourcesQuery.trim().toLowerCase();
-    if (lower.length === 0 || smartMatch !== null) return SOURCE_OPTIONS;
-    return SOURCE_OPTIONS.filter(
+    if (lower.length === 0 || smartMatch !== null) return sourceOptions;
+    return sourceOptions.filter(
       (option) =>
         option.title.toLowerCase().includes(lower) ||
         option.description.toLowerCase().includes(lower) ||
         option.keywords.includes(lower),
     );
-  }, [smartMatch, sourcesQuery]);
+  }, [smartMatch, sourceOptions, sourcesQuery]);
 
   const clampedSourceIndex =
     filteredSources.length === 0 ? 0 : Math.min(sourceIndex, filteredSources.length - 1);
@@ -924,7 +995,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
         return;
       }
       setResolvedRepo(null);
-      setCloneError(errorMessageOf(error));
+      setCloneError({ kind: "external", message: errorMessageOf(error) });
     } finally {
       if (lookupSeqRef.current === seq) {
         setLookingUpRepo(false);
@@ -936,11 +1007,11 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     if (startingClone) return;
     const trimmedDest = cloneDestInput.trim();
     if (trimmedDest.length === 0) {
-      setCloneError("Choose a destination directory.");
+      setCloneError({ kind: "missing-dest" });
       return;
     }
     if (mode === "git-url" && remoteUrlInput.trim().length === 0) {
-      setCloneError("Enter a Git remote URL.");
+      setCloneError({ kind: "missing-url" });
       return;
     }
     const matchedGithubRepo =
@@ -989,7 +1060,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             });
       setActiveCloneId(result.projectId);
     } catch (error: unknown) {
-      setCloneError(errorMessageOf(error));
+      setCloneError({ kind: "external", message: errorMessageOf(error) });
     } finally {
       startingCloneRef.current = false;
       setStartingClone(false);
@@ -1003,11 +1074,20 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     try {
       await cancelProjectClone(targetCloneId);
     } catch (error: unknown) {
-      setCloneError(errorMessageOf(error));
+      setCloneError({ kind: "external", message: errorMessageOf(error) });
     } finally {
       setCancellingClone(false);
     }
   };
+
+  const cloneErrorMessage =
+    cloneError === null
+      ? null
+      : cloneError.kind === "missing-dest"
+        ? t("Choose a destination directory.")
+        : cloneError.kind === "missing-url"
+          ? t("Enter a Git remote URL.")
+          : cloneError.message;
 
   const backgroundRunningClone = useMemo(() => {
     if (activeCloneSnapshot?.phase === "running") return null;
@@ -1029,8 +1109,8 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     const isFailed = snapshot.phase === "failed";
     const isCancelled = snapshot.phase === "cancelled";
     const percent = snapshot.percent;
-    const stageText = `${cloneStageLabel(snapshot.stage)}${
-      snapshot.stalled ? " · Stalled" : snapshot.detail ? ` · ${snapshot.detail}` : ""
+    const stageText = `${cloneStageLabel(snapshot.stage, t)}${
+      snapshot.stalled ? ` · ${t("Stalled")}` : snapshot.detail ? ` · ${snapshot.detail}` : ""
     }`;
 
     return (
@@ -1048,7 +1128,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             <span
               className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-2xs font-medium ${clonePhaseBadgeClass(snapshot.phase)}`}
             >
-              {snapshot.phase}
+              {clonePhaseLabel(snapshot.phase, t)}
             </span>
           </div>
 
@@ -1062,7 +1142,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   </span>
                 ) : (
                   <span className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
-                    In progress
+                    {t("In progress")}
                   </span>
                 )}
               </div>
@@ -1075,7 +1155,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 </div>
               ) : (
                 <div
-                  aria-label="Clone in progress"
+                  aria-label={t("Clone in progress")}
                   className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-chip)]"
                 >
                   <div className="mx-auto h-full w-1/3 rounded-full bg-[var(--hairline-strong)]" />
@@ -1083,7 +1163,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
               )}
               <div className="flex items-center justify-between gap-2 pt-1">
                 <span className="text-2xs text-[var(--ink-muted)]">
-                  Closing keeps this clone running in the background.
+                  {t("Closing keeps this clone running in the background.")}
                 </span>
                 <button
                   type="button"
@@ -1091,7 +1171,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   onClick={() => void handleCancelClone()}
                   className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                 >
-                  Cancel
+                  {t("Cancel")}
                 </button>
               </div>
             </div>
@@ -1104,7 +1184,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 className="flex items-start gap-2 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-2 text-xs text-[var(--status-failed)]"
               >
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{snapshot.error || "Clone failed."}</span>
+                <span>{snapshot.error || t("Clone failed.")}</span>
               </div>
               <div className="flex items-center justify-end gap-2">
                 <button
@@ -1112,14 +1192,14 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   onClick={() => setActiveCloneId(null)}
                   className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
-                  Edit
+                  {t("Edit")}
                 </button>
                 <button
                   type="button"
                   onClick={handleRetryClone}
                   className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
                 >
-                  Retry
+                  {t("Retry")}
                 </button>
               </div>
             </div>
@@ -1127,21 +1207,21 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
           {isCancelled ? (
             <div className="mt-3 flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
-              <span>Clone cancelled.</span>
+              <span>{t("Clone cancelled.")}</span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setActiveCloneId(null)}
                   className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
-                  Edit
+                  {t("Edit")}
                 </button>
                 <button
                   type="button"
                   onClick={handleRetryClone}
                   className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
                 >
-                  Retry
+                  {t("Retry")}
                 </button>
               </div>
             </div>
@@ -1154,7 +1234,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const renderProtocolToggle = () => (
     <div className="space-y-1">
       <span className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
-        Protocol
+        {t("Protocol")}
       </span>
       <div className="inline-flex rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-0.5">
         {CLONE_PROTOCOL_OPTIONS.map((option) => {
@@ -1171,7 +1251,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               }`}
             >
-              {option.label}
+              {option.id === "auto" ? t("Auto") : option.label}
             </button>
           );
         })}
@@ -1182,38 +1262,38 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const footerHints: ReadonlyArray<{ readonly keycap: string; readonly label: string }> =
     view === "sources"
       ? [
-          { keycap: "↑↓", label: "Navigate" },
-          { keycap: "Enter", label: "Select" },
-          { keycap: "Esc", label: "Close" },
+          { keycap: "↑↓", label: t("Navigate") },
+          { keycap: "Enter", label: t("Select") },
+          { keycap: "Esc", label: t("Close") },
         ]
       : view === "local"
         ? [
-            { keycap: "↑↓", label: "Navigate" },
-            { keycap: "Enter", label: "Open" },
-            { keycap: "Backspace", label: "Up" },
-            { keycap: "Ctrl+Enter", label: "Add" },
-            { keycap: "Esc", label: "Close" },
+            { keycap: "↑↓", label: t("Navigate") },
+            { keycap: "Enter", label: t("Open") },
+            { keycap: "Backspace", label: t("Up") },
+            { keycap: "Ctrl+Enter", label: t("Add") },
+            { keycap: "Esc", label: t("Close") },
           ]
         : view === "new"
           ? [
-              { keycap: "Ctrl+Enter", label: "Create" },
-              { keycap: "Esc", label: "Close" },
+              { keycap: "Ctrl+Enter", label: t("Create") },
+              { keycap: "Esc", label: t("Close") },
             ]
           : activeCloneSnapshot !== null
-            ? [{ keycap: "Esc", label: "Close" }]
+            ? [{ keycap: "Esc", label: t("Close") }]
             : view === "github" && activeResolvedRepo === null
               ? [
-                  { keycap: "Enter", label: "Look up" },
-                  { keycap: "Esc", label: "Close" },
+                  { keycap: "Enter", label: t("Look up") },
+                  { keycap: "Esc", label: t("Close") },
                 ]
               : [
-                  { keycap: "Ctrl+Enter", label: "Clone" },
-                  { keycap: "Esc", label: "Close" },
+                  { keycap: "Ctrl+Enter", label: t("Clone") },
+                  { keycap: "Esc", label: t("Close") },
                 ];
 
   return (
     <ModalShell
-      label="Add project"
+      label={t("Add project")}
       dialogRef={dialogRef}
       onDismiss={onClose}
       focusable
@@ -1225,13 +1305,20 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
           className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4 py-2 text-2xs text-[var(--ink-secondary)]"
         >
           <span className="min-w-0 truncate">
-            Cloning{" "}
-            <span className="font-mono text-[var(--ink-primary)]">
-              {backgroundRunningClone.repository?.nameWithOwner ?? backgroundRunningClone.remoteUrl}
-            </span>{" "}
-            ({cloneStageLabel(backgroundRunningClone.stage)}
-            {backgroundRunningClone.percent !== null ? ` · ${backgroundRunningClone.percent}%` : ""}
-            )
+            {renderWithSlot(
+              t("Cloning {repo} ({stage})", {
+                repo: "\0",
+                stage: `${cloneStageLabel(backgroundRunningClone.stage, t)}${
+                  backgroundRunningClone.percent !== null
+                    ? ` · ${backgroundRunningClone.percent}%`
+                    : ""
+                }`,
+              }),
+              <span className="font-mono text-[var(--ink-primary)]">
+                {backgroundRunningClone.repository?.nameWithOwner ??
+                  backgroundRunningClone.remoteUrl}
+              </span>,
+            )}
           </span>
           <button
             type="button"
@@ -1239,7 +1326,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             onClick={() => void handleCancelClone(backgroundRunningClone.projectId)}
             className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
           >
-            Cancel
+            {t("Cancel")}
           </button>
         </div>
       ) : null}
@@ -1248,7 +1335,9 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-4 py-3">
             <div className="flex items-center gap-2">
               <FolderPlus className="h-4 w-4 text-[var(--ink-secondary)]" />
-              <h2 className="text-sm font-semibold text-[var(--ink-primary)]">Add project</h2>
+              <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
+                {t("Add project")}
+              </h2>
             </div>
             <CloseAddProjectButton onClose={onClose} />
           </div>
@@ -1264,8 +1353,8 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 setSourceIndex(0);
               }}
               onPaste={handleSourcesPaste}
-              placeholder="Filter sources or paste path / URL / owner/repo..."
-              aria-label="Filter sources or paste path, URL, or owner/repo"
+              placeholder={t("Filter sources or paste path / URL / owner/repo...")}
+              aria-label={t("Filter sources or paste path, URL, or owner/repo")}
               className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
             />
           </div>
@@ -1278,8 +1367,11 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--surface-active)] px-2.5 py-1.5 text-left text-xs text-[var(--ink-primary)]"
               >
                 <span className="truncate">
-                  Open <span className="font-mono">{smartMatch.value}</span> in{" "}
-                  <span className="font-medium">{smartMatch.label}</span>
+                  {renderWithTwoSlots(
+                    t("Open {value} in {source}", { value: "\u0001", source: "\u0002" }),
+                    <span className="font-mono">{smartMatch.value}</span>,
+                    <span className="font-medium">{smartMatch.label}</span>,
+                  )}
                 </span>
                 <kbd className="cockpit-kbd shrink-0">Enter</kbd>
               </button>
@@ -1288,12 +1380,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
           <div
             role="listbox"
-            aria-label="Project sources"
+            aria-label={t("Project sources")}
             className="min-h-0 flex-1 space-y-1 overflow-x-hidden overflow-y-auto p-2"
           >
             {filteredSources.length === 0 ? (
               <p className="px-3 py-6 text-center text-xs text-[var(--ink-muted)]">
-                No matching sources.
+                {t("No matching sources.")}
               </p>
             ) : (
               filteredSources.map((option, index) => {
@@ -1357,7 +1449,9 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
           }}
         >
           <AddProjectStepHeader onBack={() => setView("sources")} onClose={onClose}>
-            <span className="text-sm font-semibold text-[var(--ink-primary)]">New project</span>
+            <span className="text-sm font-semibold text-[var(--ink-primary)]">
+              {t("New project")}
+            </span>
           </AddProjectStepHeader>
 
           {newProjectWarning !== null ? (
@@ -1369,11 +1463,14 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-needs-you)]" />
                 <div className="min-w-0 space-y-1">
                   <p className="font-medium text-[var(--ink-primary)]">
-                    Project created at{" "}
-                    <span className="font-mono">
-                      {shortenHomePath(newProjectWarning.workspaceRoot)}
-                    </span>
-                    , but the initial Git commit failed.
+                    {renderWithSlot(
+                      t("Project created at {path}, but the initial Git commit failed.", {
+                        path: "\0",
+                      }),
+                      <span className="font-mono">
+                        {shortenHomePath(newProjectWarning.workspaceRoot)}
+                      </span>,
+                    )}
                   </p>
                   <p className="text-2xs text-[var(--ink-secondary)]">
                     {newProjectWarning.commitError}
@@ -1389,7 +1486,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   }}
                   className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
                 >
-                  Done
+                  {t("Done")}
                 </button>
               </div>
             </div>
@@ -1403,7 +1500,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   htmlFor="add-project-new-name"
                   className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                 >
-                  Project name
+                  {t("Project name")}
                 </label>
                 <input
                   id="add-project-new-name"
@@ -1421,7 +1518,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   htmlFor="add-project-new-parent"
                   className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                 >
-                  Parent directory
+                  {t("Parent directory")}
                 </label>
                 <input
                   id="add-project-new-parent"
@@ -1434,9 +1531,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
               </div>
 
               <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 text-2xs text-[var(--ink-secondary)]">
-                Creates{" "}
-                <span className="font-mono text-[var(--ink-primary)]">{newProjectDestPreview}</span>{" "}
-                with README &amp; initial Git commit
+                {renderWithSlot(
+                  t("Creates {path} with README & initial Git commit", { path: "\0" }),
+                  <span className="font-mono text-[var(--ink-primary)]">
+                    {newProjectDestPreview}
+                  </span>,
+                )}
               </p>
 
               {newProjectError ? (
@@ -1454,7 +1554,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   disabled={newProjectName.trim().length === 0 || creatingNew}
                   className={STEP_CTA_CLASS}
                 >
-                  {creatingNew ? "Creating..." : "Create project"}
+                  {creatingNew ? t("Creating...") : t("Create project")}
                 </button>
               </AddProjectStepActions>
             </form>
@@ -1469,14 +1569,14 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
               <button
                 type="button"
                 onClick={() => setView("sources")}
-                aria-label="Back to sources"
+                aria-label={t("Back to sources")}
                 className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-transparent px-2 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                <span>Back</span>
+                <span>{t("Back")}</span>
               </button>
               <nav
-                aria-label="Current directory path"
+                aria-label={t("Current directory path")}
                 className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overflow-y-hidden font-mono text-2xs"
               >
                 {breadcrumbs.map((segment, index) => {
@@ -1514,8 +1614,8 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 setLocalFilterText(event.target.value);
                 setLocalSelectedIndex(0);
               }}
-              placeholder="Filter folders or paste path..."
-              aria-label="Filter folders or paste path"
+              placeholder={t("Filter folders or paste path...")}
+              aria-label={t("Filter folders or paste path")}
               className="min-w-0 flex-1 bg-transparent font-mono text-xs text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:outline-none"
             />
             <button
@@ -1531,7 +1631,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   : "bg-[var(--surface-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
               }`}
             >
-              .hidden
+              {t(".hidden")}
             </button>
           </div>
 
@@ -1546,18 +1646,18 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
           <div
             role="listbox"
-            aria-label="Folders"
+            aria-label={t("Folders")}
             className="h-[280px] min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto p-1.5"
           >
             {browseLoading && visibleEntries.length === 0 ? (
               <p className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
-                Loading folders...
+                {t("Loading folders...")}
               </p>
             ) : visibleEntries.length === 0 ? (
               <p className="px-3 py-8 text-center text-xs text-[var(--ink-muted)]">
                 {trimmedLocalFilter.length > 0
-                  ? "No matching folders."
-                  : "No subfolders in this directory."}
+                  ? t("No matching folders.")
+                  : t("No subfolders in this directory.")}
               </p>
             ) : (
               visibleEntries.map((entry, index) => {
@@ -1593,7 +1693,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                               : "bg-[var(--surface-chip)] text-[var(--ink-muted)]"
                           }`}
                         >
-                          Already added
+                          {t("Already added")}
                         </span>
                       ) : null}
                     </span>
@@ -1606,7 +1706,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
           {matchingBrowseResult?.truncated === true ? (
             <div className="shrink-0 border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-1.5 text-2xs text-[var(--ink-muted)]">
-              Showing first 500 folders. Type to filter.
+              {t("Showing first 500 folders. Type to filter.")}
             </div>
           ) : null}
 
@@ -1619,7 +1719,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
-                  <span>Open in Files</span>
+                  <span>{t("Open in Files")}</span>
                 </button>
               ) : null}
               <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
@@ -1632,7 +1732,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
               onClick={() => void handleAddLocalDirectory()}
               className="inline-flex shrink-0 cursor-pointer items-center rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
             >
-              {addingLocal ? "Adding..." : "Add"}
+              {addingLocal ? t("Adding...") : t("Add")}
             </button>
           </div>
         </div>
@@ -1686,7 +1786,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   htmlFor="add-project-git-url"
                   className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                 >
-                  Remote URL
+                  {t("Remote URL")}
                 </label>
                 <input
                   id="add-project-git-url"
@@ -1703,7 +1803,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                       );
                     }
                   }}
-                  placeholder="https://github.com/org/repo.git or git@github.com:org/repo.git"
+                  placeholder={t("https://github.com/org/repo.git or git@github.com:org/repo.git")}
                   className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
                 />
               </div>
@@ -1713,7 +1813,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   htmlFor="add-project-git-dest"
                   className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                 >
-                  Destination directory
+                  {t("Destination directory")}
                 </label>
                 <input
                   id="add-project-git-dest"
@@ -1730,12 +1830,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
 
               {renderProtocolToggle()}
 
-              {cloneError ? (
+              {cloneErrorMessage ? (
                 <p
                   role="alert"
                   className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
                 >
-                  {cloneError}
+                  {cloneErrorMessage}
                 </p>
               ) : null}
 
@@ -1749,7 +1849,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   }
                   className={STEP_CTA_CLASS}
                 >
-                  {startingClone ? "Starting clone..." : "Clone"}
+                  {startingClone ? t("Starting clone...") : t("Clone")}
                 </button>
               </AddProjectStepActions>
             </form>
@@ -1794,7 +1894,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
           >
             <GitHubLogoIcon size={14} colored />
             <span className="text-sm font-semibold text-[var(--ink-primary)]">
-              GitHub repository
+              {t("GitHub repository")}
             </span>
           </AddProjectStepHeader>
 
@@ -1817,7 +1917,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                   htmlFor="add-project-github-repo"
                   className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                 >
-                  Repository
+                  {t("Repository")}
                 </label>
                 <div className="flex items-center gap-2">
                   <input
@@ -1849,7 +1949,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                     onClick={() => void handleLookupGithub()}
                     className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:opacity-40"
                   >
-                    {lookingUpRepo ? "Looking up..." : "Look up"}
+                    {lookingUpRepo ? t("Looking up...") : t("Look up")}
                   </button>
                 </div>
               </div>
@@ -1878,7 +1978,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                       htmlFor="add-project-github-dest"
                       className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
                     >
-                      Destination directory
+                      {t("Destination directory")}
                     </label>
                     <input
                       id="add-project-github-dest"
@@ -1897,12 +1997,12 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 </div>
               ) : null}
 
-              {cloneError ? (
+              {cloneErrorMessage ? (
                 <p
                   role="alert"
                   className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
                 >
-                  {cloneError}
+                  {cloneErrorMessage}
                 </p>
               ) : null}
 
@@ -1918,7 +2018,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                     disabled={startingClone || cloneDestInput.trim().length === 0}
                     className={STEP_CTA_CLASS}
                   >
-                    {startingClone ? "Starting clone..." : "Clone"}
+                    {startingClone ? t("Starting clone...") : t("Clone")}
                   </button>
                 ) : null}
               </AddProjectStepActions>

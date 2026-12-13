@@ -2,9 +2,11 @@ import { Check, Copy, Eye, EyeOff, KeyRound, RefreshCw, Terminal } from "lucide-
 import { useState, type FormEvent } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
 
+import { useT } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 
 export function AuthTokenForm() {
+  const t = useT("projects");
   const lastError = useCockpitStore((state) => state.lastError);
   const initialize = useCockpitStore((state) => state.initialize);
   const signInWithToken = useCockpitStore((state) => state.signInWithToken);
@@ -56,7 +58,7 @@ export function AuthTokenForm() {
                 Хоботница
               </h1>
               <p className="text-xs text-[var(--ink-secondary)]">
-                Authenticate with your local server session
+                {t("Authenticate with your local server session")}
               </p>
             </div>
           </div>
@@ -68,7 +70,7 @@ export function AuthTokenForm() {
                 className="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]"
               >
                 <KeyRound className="h-3.5 w-3.5" />
-                Local owner token
+                {t("Local owner token")}
               </label>
               <div className="flex items-center rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] transition-colors focus-within:border-[var(--ring-focus)]">
                 <input
@@ -79,14 +81,14 @@ export function AuthTokenForm() {
                   spellCheck={false}
                   value={tokenInput}
                   onChange={(event) => setTokenInput(event.target.value)}
-                  placeholder="Paste local owner token"
+                  placeholder={t("Paste local owner token")}
                   aria-describedby="cockpit-owner-token-hint"
                   className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => setShowToken((prev) => !prev)}
-                  aria-label={showToken ? "Hide token" : "Show token"}
+                  aria-label={showToken ? t("Hide token") : t("Show token")}
                   aria-pressed={showToken}
                   className="mr-1.5 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
@@ -94,8 +96,9 @@ export function AuthTokenForm() {
                 </button>
               </div>
               <p id="cockpit-owner-token-hint" className="text-xs text-[var(--ink-secondary)]">
-                Use the base64url-encoded contents of secrets/owner-token.bin in your Hobotnica data
-                directory.
+                {t(
+                  "Use the base64url-encoded contents of secrets/owner-token.bin in your Hobotnica data directory.",
+                )}
               </p>
             </div>
 
@@ -113,7 +116,7 @@ export function AuthTokenForm() {
                     className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-1 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:opacity-50"
                   >
                     <RefreshCw className="h-3 w-3" />
-                    {retrying ? "Retrying..." : "Retry connection"}
+                    {retrying ? t("Retrying...") : t("Retry connection")}
                   </button>
                 ) : null}
               </div>
@@ -124,25 +127,25 @@ export function AuthTokenForm() {
               disabled={submitting || tokenInput.trim().length === 0}
               className="w-full cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-2 text-xs font-semibold text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {submitting ? "Signing in..." : "Sign in"}
+              {submitting ? t("Signing in...") : t("Sign in")}
             </button>
           </form>
 
           <div className="mt-5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] p-3">
             <p className="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
               <Terminal className="h-3.5 w-3.5" />
-              Close and reopen Hobotnica Desktop or sign in from your terminal.
+              {t("Close and reopen Hobotnica Desktop or sign in from your terminal.")}
             </p>
             <div className="mt-2 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5">
               <code className="font-mono text-xs text-[var(--ink-primary)]">hobotnica open</code>
               <button
                 type="button"
                 onClick={() => copy("hobotnica open")}
-                aria-label="Copy hobotnica open command"
+                aria-label={t("Copy hobotnica open command")}
                 className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-2xs text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
               >
                 {copiedCmd ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                {copiedCmd ? "Copied" : "Copy"}
+                {copiedCmd ? t("Copied") : t("Copy")}
               </button>
             </div>
           </div>
