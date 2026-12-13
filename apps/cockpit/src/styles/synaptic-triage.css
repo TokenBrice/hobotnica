@@ -20,13 +20,6 @@
   min-width: 0;
 }
 
-@media (max-width: 880px) {
-  .syn-triage {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 40%) minmax(0, 1fr);
-  }
-}
-
 .syn-triage-queue {
   display: flex;
   flex-direction: column;
@@ -34,6 +27,18 @@
   min-width: 0;
   background-color: color-mix(in oklab, var(--surface-rail) 82%, transparent);
   border-right: 1px solid var(--hairline-subtle);
+}
+
+@media (max-width: 880px) {
+  .syn-triage {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 40%) minmax(0, 1fr);
+  }
+
+  .syn-triage-queue {
+    border-right: 0;
+    border-bottom: 1px solid var(--hairline-subtle);
+  }
 }
 
 .syn-triage-heading {
@@ -115,7 +120,7 @@
   border-color: color-mix(in oklab, var(--tone) 48%, transparent);
   box-shadow:
     inset 0 1px 0 color-mix(in oklab, var(--tone) 24%, transparent),
-    0 0 22px -10px var(--tone);
+    0 0 22px -10px color-mix(in oklab, var(--tone) 70%, transparent);
 }
 
 .syn-triage-card:focus-visible,
@@ -236,14 +241,8 @@
 
 .syn-triage-telemetry {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 10px;
-}
-
-@media (max-width: 1180px) {
-  .syn-triage-telemetry {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .syn-triage-metric {
@@ -296,7 +295,7 @@
     linear-gradient(180deg, color-mix(in oklab, var(--triage-uv) 6%, transparent), transparent);
   box-shadow:
     inset 0 1px 0 color-mix(in oklab, var(--triage-uv) 30%, transparent),
-    0 0 36px -16px var(--triage-uv);
+    0 0 36px -16px color-mix(in oklab, var(--triage-uv) 72%, transparent);
 }
 
 .syn-triage-vault-lock {
@@ -310,22 +309,33 @@
   border-radius: var(--radius-card);
   background-color: var(--syn-brand-surface);
   color: var(--status-input);
-  box-shadow: 0 0 18px -6px var(--triage-uv);
+  box-shadow: 0 0 18px -6px color-mix(in oklab, var(--triage-uv) 64%, transparent);
 }
 
+/* The tray centers itself on the 744px stream measure; inside the deck it spans the stage instead. */
 .syn-triage-deck {
+  --stream-measure: 100%;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 8px;
   min-height: 0;
+  min-width: 0;
   padding: 10px 0 0;
   border-top: 1px solid var(--hairline-subtle);
 }
 
 .syn-triage-deck section[aria-label="Needs You action tray"] {
+  width: 100%;
+  min-width: 0;
   padding-left: 0;
   padding-right: 0;
   background-color: transparent;
+}
+
+.syn-triage-deck section[aria-label="Needs You action tray"] > div {
+  max-width: none;
+  margin-inline: 0;
 }
 
 .syn-triage-zero {
@@ -354,7 +364,7 @@
     color-mix(in oklab, var(--triage-cyan) 8%, transparent) 55%,
     transparent 72%
   );
-  box-shadow: 0 0 48px -12px var(--triage-mint);
+  box-shadow: 0 0 48px -12px color-mix(in oklab, var(--triage-mint) 60%, transparent);
 }
 
 .syn-triage-zero-title {

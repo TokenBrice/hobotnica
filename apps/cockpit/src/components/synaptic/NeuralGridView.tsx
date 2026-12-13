@@ -5,8 +5,10 @@ import type {
   WireTeamRosterSeat,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
+  FileCode2,
   Keyboard,
   KeyRound,
   Lock,
@@ -20,7 +22,16 @@ import {
   SlidersHorizontal,
   Users,
 } from "lucide-react";
-import { type CSSProperties, type ReactNode, useId, useMemo, useState } from "react";
+import {
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import "../../styles/synaptic.css";
 import "../../styles/synaptic-grid.css";
@@ -155,12 +166,26 @@ interface MeshEntry {
   readonly health: MeshHealth;
   readonly quota: QuotaMicroBarWindow | null;
   readonly chainRank: number | null;
+  readonly inFailoverChain: boolean;
+  readonly refreshError: string | null;
+}
+
+function tightestQuotaWindow(provider: WireProviderStatus): QuotaMicroBarWindow | null {
+  let tightest: QuotaMicroBarWindow | null = null;
+  for (const window of selectProviderQuotaWindows(provider)) {
+    if (tightest === null || window.remainingPercent < tightest.remainingPercent) tightest = window;
+  }
+  return tightest;
 }
 
 function buildMeshEntries(
   providers: ReadonlyArray<WireProviderStatus>,
   settings: WireServerSettings | null,
+  modelRefreshErrors: Readonly<Record<string, string>>,
 ): ReadonlyArray<MeshEntry> {
+  const failoverChain = new Set(
+    (settings?.quotaFailoverChain ?? []).map((selection) => selection.instanceId),
+  );
   const chainRanks = new Map<string, number>();
   const chain = [
     settings?.defaultModelSelection?.instanceId,
@@ -177,8 +202,10 @@ function buildMeshEntries(
       provider,
       index,
       health: meshHealthOf(provider),
-      quota: selectProviderQuotaWindows(provider)[0] ?? null,
+      quota: tightestQuotaWindow(provider),
       chainRank: chainRanks.get(provider.instanceId) ?? null,
+      inFailoverChain: failoverChain.has(provider.instanceId),
+      refreshError: modelRefreshErrors[provider.instanceId] ?? provider.modelRefreshError ?? null,
     }))
     .sort(
       (a, b) =>
@@ -287,8 +314,27 @@ function FailoverConduit({ title }: { readonly title: string }) {
   );
 }
 
+// Mirrors QuotaRoutingService: a 429 hands off only to a later quotaFailoverChain entry, and
+// same-driver mode skips chain entries whose driver differs from the exhausted provider.
+function isFailoverLinked(
+  from: MeshEntry,
+  to: MeshEntry,
+  mode: WireServerSettings["quotaFailoverMode"],
+): boolean {
+  return (
+    mode !== "manual" &&
+    from.health === "ok" &&
+    to.health === "ok" &&
+    from.chainRank !== null &&
+    to.chainRank !== null &&
+    to.chainRank > from.chainRank &&
+    to.inFailoverChain &&
+    (mode !== "same-driver" || from.provider.driver === to.provider.driver)
+  );
+}
+
 function ProviderMeshCard({ entry }: { readonly entry: MeshEntry }) {
-  const { provider, health, quota, chainRank } = entry;
+  const { provider, health, quota, chainRank, refreshError } = entry;
   const meta = resolveProviderIdentityMeta(provider.driver, provider.instanceId);
   const displayName =
     provider.displayName ?? (meta.key === "custom" ? provider.instanceId : meta.label);
@@ -338,6 +384,12 @@ function ProviderMeshCard({ entry }: { readonly entry: MeshEntry }) {
           </Pill>
         </div>
       ) : null}
+      {refreshError !== null ? (
+        <p className="syn-mesh-refresh-error" data-model-refresh-error="" title={refreshError}>
+          <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 truncate">Model refresh failed: {refreshError}</span>
+        </p>
+      ) : null}
     </article>
   );
 }
@@ -345,15 +397,19 @@ function ProviderMeshCard({ entry }: { readonly entry: MeshEntry }) {
 function ProviderMeshPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
   const providers = useCockpitStore((state) => state.providers);
   const settings = useCockpitStore((state) => state.settings);
+  const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
   const connectionState = useCockpitStore((state) => state.connectionState);
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
-  const entries = useMemo(() => buildMeshEntries(providers, settings), [providers, settings]);
+  const entries = useMemo(
+    () => buildMeshEntries(providers, settings, modelRefreshErrors),
+    [providers, settings, modelRefreshErrors],
+  );
   const readyCount = entries.filter((entry) => entry.health === "ok").length;
+  const refreshErrorCount = entries.filter((entry) => entry.refreshError !== null).length;
   const failoverMode = settings?.quotaFailoverMode ?? "manual";
-  const conduitsLive = failoverMode !== "manual" || readyCount >= 2;
   const conduitTitle = `${FAILOVER_MODE_LABEL[failoverMode]} · hand off on HTTP 429 quota exhaustion`;
 
   const handleRefresh = async () => {
@@ -376,6 +432,9 @@ function ProviderMeshPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab 
         title={
           <span className="tabular-nums">
             {readyCount}/{entries.length} ready · {FAILOVER_MODE_LABEL[failoverMode]}
+            {refreshErrorCount > 0
+              ? ` · ${refreshErrorCount} model ${refreshErrorCount === 1 ? "refresh" : "refreshes"} failed`
+              : ""}
           </span>
         }
         actions={
@@ -427,8 +486,7 @@ function ProviderMeshPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab 
         <div className="syn-mesh-track" data-provider-mesh="">
           {entries.map((entry, index) => {
             const next = entries[index + 1];
-            const linked =
-              next !== undefined && conduitsLive && entry.health === "ok" && next.health === "ok";
+            const linked = next !== undefined && isFailoverLinked(entry, next, failoverMode);
             return (
               <div key={entry.provider.instanceId} className="contents">
                 <ProviderMeshCard entry={entry} />
@@ -604,12 +662,14 @@ function SeatCard({ seat, index }: { readonly seat: SeatView; readonly index: nu
       </div>
       <div className="syn-seat-pills">
         <Pill tone={seat.effortLabel === null ? "neutral" : "brand"}>
-          {seat.effortLabel ?? "Default effort"}
+          <span className="truncate">{seat.effortLabel ?? "Default effort"}</span>
         </Pill>
         <Pill tone={seat.runtime.tone} title={seat.runtime.title}>
-          {seat.runtime.label}
+          <span className="truncate">{seat.runtime.label}</span>
         </Pill>
-        <Pill tone={seat.isolation.tone}>{seat.isolation.label}</Pill>
+        <Pill tone={seat.isolation.tone}>
+          <span className="truncate">{seat.isolation.label}</span>
+        </Pill>
       </div>
     </article>
   );
@@ -617,9 +677,11 @@ function SeatCard({ seat, index }: { readonly seat: SeatView; readonly index: nu
 
 function WaveSpecHub({
   roster,
+  source,
   onEdit,
 }: {
   readonly roster: WireTeamRoster;
+  readonly source: RosterSource;
   readonly onEdit: () => void;
 }) {
   const shownKeywords = roster.keywords.slice(0, 3);
@@ -651,79 +713,179 @@ function WaveSpecHub({
         ))}
         {hiddenKeywords > 0 ? <Pill>+{hiddenKeywords}</Pill> : null}
       </div>
-      <button type="button" className="syn-grid-btn mt-3" onClick={onEdit}>
-        <Pencil className="h-3 w-3" aria-hidden="true" />
-        Edit Roster
-      </button>
+      {source.kind === "repo" ? (
+        <div className="mt-3" data-roster-read-only="">
+          <Pill tone="cyan" title={`Defined in ${source.projectTitle} hobotnica.json (read-only)`}>
+            <FileCode2 className="h-2.5 w-2.5" aria-hidden="true" />
+            hobotnica.json · read-only
+          </Pill>
+        </div>
+      ) : (
+        <button type="button" className="syn-grid-btn mt-3" onClick={onEdit}>
+          <Pencil className="h-3 w-3" aria-hidden="true" />
+          Edit Roster
+        </button>
+      )}
     </div>
   );
 }
 
 function RosterBlueprint({
-  roster,
+  entry,
   providers,
   onEdit,
 }: {
-  readonly roster: WireTeamRoster;
+  readonly entry: RosterEntry;
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly onEdit: () => void;
 }) {
+  const { roster, source } = entry;
   const seats = roster.seats.map((seat, index) => describeSeat(seat, index, providers));
   return (
-    <div className="syn-blueprint" data-roster-blueprint={roster.id}>
-      <WaveSpecHub roster={roster} onEdit={onEdit} />
-      {seats.length > 0 ? <TentacleColumn seats={seats} /> : <span aria-hidden="true" />}
-      <div className="syn-blueprint-seats">
-        {seats.map((seat, index) => (
-          <SeatCard key={seat.id} seat={seat} index={index} />
-        ))}
+    <div className="syn-blueprint-wrap">
+      <div className="syn-blueprint" data-roster-blueprint={roster.id}>
+        <WaveSpecHub roster={roster} source={source} onEdit={onEdit} />
+        {seats.length > 0 ? <TentacleColumn seats={seats} /> : <span aria-hidden="true" />}
+        <div className="syn-blueprint-seats">
+          {seats.map((seat, index) => (
+            <SeatCard key={seat.id} seat={seat} index={index} />
+          ))}
+        </div>
       </div>
     </div>
   );
 }
 
+type RosterSource =
+  | { readonly kind: "local" }
+  | { readonly kind: "repo"; readonly projectTitle: string };
+
+interface RosterEntry {
+  readonly key: string;
+  readonly roster: WireTeamRoster;
+  readonly source: RosterSource;
+}
+
+const LOCAL_SOURCE: RosterSource = { kind: "local" };
+
 interface EditingState {
   readonly originalId: string | null;
+  readonly initialDraft: RosterDraft;
   readonly draft: RosterDraft;
+}
+
+// Saves against the latest rosters: an edit whose original was deleted meanwhile is re-added.
+function upsertRoster(
+  current: ReadonlyArray<WireTeamRoster>,
+  originalId: string | null,
+  roster: WireTeamRoster,
+): ReadonlyArray<WireTeamRoster> {
+  const matchId =
+    originalId !== null && current.some((entry) => entry.id === originalId)
+      ? originalId
+      : roster.id;
+  return current.some((entry) => entry.id === matchId)
+    ? current.map((entry) => (entry.id === matchId ? roster : entry))
+    : [...current, roster];
 }
 
 function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
   const rosters = useCockpitStore((state) => state.settings?.teamRosters ?? EMPTY_ROSTERS);
   const settingsLoaded = useCockpitStore((state) => state.settings !== null);
+  const projectsById = useCockpitStore((state) => state.shell.projectsById);
   const providers = useCockpitStore((state) => state.providers);
   const updateSettings = useCockpitStore((state) => state.updateSettings);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [editorOpen, setEditorOpen] = useState(true);
+  const [discardPromptOpen, setDiscardPromptOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const keepEditingRef = useRef<HTMLButtonElement>(null);
   const idBase = useId();
 
-  const selected = rosters.find((roster) => roster.id === selectedId) ?? rosters[0] ?? null;
+  const entries = useMemo<ReadonlyArray<RosterEntry>>(
+    () => [
+      ...rosters.map((roster) => ({ key: `local:${roster.id}`, roster, source: LOCAL_SOURCE })),
+      ...Object.values(projectsById)
+        .filter((project) => project.archivedAt == null)
+        .flatMap((project) =>
+          (project.repoTeamRosters ?? EMPTY_ROSTERS).map((roster) => ({
+            key: `repo:${project.id}:${roster.id}`,
+            roster,
+            source: { kind: "repo", projectTitle: project.title } as const,
+          })),
+        ),
+    ],
+    [rosters, projectsById],
+  );
+  const repoRosterCount = entries.length - rosters.length;
+  const selectedIndex = Math.max(
+    0,
+    entries.findIndex((entry) => entry.key === selectedKey),
+  );
+  const selected = entries[selectedIndex] ?? null;
   const otherRosters =
     editing === null ? rosters : rosters.filter((roster) => roster.id !== editing.originalId);
   const validationError =
     editing === null ? null : validateRosterDraft(editing.draft, otherRosters);
+  const dirty =
+    editing !== null && JSON.stringify(editing.draft) !== JSON.stringify(editing.initialDraft);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- moves DOM focus to the safe choice when the discard prompt appears
+  useEffect(() => {
+    if (discardPromptOpen) keepEditingRef.current?.focus();
+  }, [discardPromptOpen]);
 
   const startEditing = (originalId: string | null, draft: RosterDraft) => {
     setSaveError(null);
+    setDiscardPromptOpen(false);
     setEditorOpen(true);
-    setEditing({ originalId, draft });
+    setEditing({ originalId, initialDraft: draft, draft });
+  };
+
+  const discardEdits = () => {
+    setDiscardPromptOpen(false);
+    setSaveError(null);
+    setEditing(null);
+  };
+
+  const requestCancel = () => {
+    if (dirty) setDiscardPromptOpen(true);
+    else discardEdits();
+  };
+
+  // Layer-local Escape: consumed here so the App arbiter does not also leave the Grid lens.
+  const handleEditorKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (discardPromptOpen) setDiscardPromptOpen(false);
+    else requestCancel();
   };
 
   const handleSave = async () => {
     if (editing === null || validationError !== null || !settingsLoaded || saving) return;
     const roster = rosterFromDraft(editing.draft);
-    const next =
-      editing.originalId === null
-        ? [...rosters, roster]
-        : rosters.map((entry) => (entry.id === editing.originalId ? roster : entry));
+    const latest = useCockpitStore.getState().settings?.teamRosters ?? EMPTY_ROSTERS;
+    const next = upsertRoster(latest, editing.originalId, roster);
     setSaving(true);
     setSaveError(null);
     try {
       await updateSettings({ patch: { teamRosters: next } });
+      setDiscardPromptOpen(false);
       setEditing(null);
-      setSelectedId(roster.id);
+      setSelectedKey(`local:${roster.id}`);
     } catch (error) {
       setSaveError(errorMessageOf(error));
     } finally {
@@ -744,8 +906,9 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
         eyebrow="ROSTER ARCHITECT"
         title={
           <span className="tabular-nums">
-            {rosters.length} saved {rosters.length === 1 ? "roster" : "rosters"} · cephalopod wave
-            blueprints
+            {rosters.length} saved {rosters.length === 1 ? "roster" : "rosters"}
+            {repoRosterCount > 0 ? ` · ${repoRosterCount} from hobotnica.json` : ""} · cephalopod
+            wave blueprints
           </span>
         }
         actions={
@@ -767,30 +930,39 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
         }
       />
 
-      {rosters.length > 0 ? (
+      {entries.length > 0 ? (
         <div
           role="tablist"
           aria-label="Saved rosters"
           className="mb-3 flex gap-1.5 overflow-x-auto pb-1"
         >
-          {rosters.map((roster) => {
-            const isSelected = selected?.id === roster.id;
+          {entries.map((entry, index) => {
+            const isSelected = index === selectedIndex;
             return (
               <button
-                key={roster.id}
-                id={`${idBase}-tab-${roster.id}`}
+                key={entry.key}
+                id={`${idBase}-tab-${index}`}
                 type="button"
                 role="tab"
                 aria-selected={isSelected}
                 aria-controls={`${idBase}-panel`}
-                data-roster-tab={roster.id}
+                data-roster-tab={entry.roster.id}
+                data-roster-source={entry.source.kind}
                 className="syn-roster-tab"
-                onClick={() => setSelectedId(roster.id)}
+                title={
+                  entry.source.kind === "repo"
+                    ? `${entry.source.projectTitle} · hobotnica.json (read-only)`
+                    : undefined
+                }
+                onClick={() => setSelectedKey(entry.key)}
               >
-                <span className="truncate">{roster.name}</span>
+                <span className="truncate">{entry.roster.name}</span>
                 <span className="font-mono text-[var(--ink-muted)] tabular-nums">
-                  {rosterSeatCount(roster)}
+                  {rosterSeatCount(entry.roster)}
                 </span>
+                {entry.source.kind === "repo" ? (
+                  <span className="syn-roster-source-badge">hobotnica.json</span>
+                ) : null}
               </button>
             );
           })}
@@ -801,12 +973,12 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
         <div
           id={`${idBase}-panel`}
           role="tabpanel"
-          aria-labelledby={`${idBase}-tab-${selected.id}`}
+          aria-labelledby={`${idBase}-tab-${selectedIndex}`}
         >
           <RosterBlueprint
-            roster={selected}
+            entry={selected}
             providers={providers}
-            onEdit={() => startEditing(selected.id, draftFromRoster(selected))}
+            onEdit={() => startEditing(selected.roster.id, draftFromRoster(selected.roster))}
           />
         </div>
       ) : editing === null ? (
@@ -833,7 +1005,12 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
       ) : null}
 
       {editing !== null ? (
-        <div className="syn-roster-editor mt-3" data-roster-inline-editor="">
+        <div
+          className="syn-roster-editor mt-3"
+          data-roster-inline-editor=""
+          data-dirty={dirty ? "" : undefined}
+          onKeyDown={handleEditorKeyDown}
+        >
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
@@ -850,7 +1027,7 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
               <span className="truncate">{editorTitle}</span>
             </button>
             <div className="flex shrink-0 items-center gap-1.5">
-              <button type="button" className="syn-grid-btn" onClick={() => setEditing(null)}>
+              <button type="button" className="syn-grid-btn" onClick={requestCancel}>
                 Cancel
               </button>
               <button
@@ -864,6 +1041,33 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
               </button>
             </div>
           </div>
+          {discardPromptOpen ? (
+            <div
+              role="alertdialog"
+              aria-label="Discard unsaved roster edits"
+              className="syn-roster-discard mt-2"
+            >
+              <span>Discard unsaved roster edits?</span>
+              <span className="flex items-center gap-1.5">
+                <button
+                  ref={keepEditingRef}
+                  type="button"
+                  className="syn-grid-btn"
+                  onClick={() => setDiscardPromptOpen(false)}
+                >
+                  Keep editing
+                </button>
+                <button
+                  type="button"
+                  className="syn-grid-btn"
+                  data-tone="fail"
+                  onClick={discardEdits}
+                >
+                  Discard
+                </button>
+              </span>
+            </div>
+          ) : null}
           {editorOpen ? (
             <div id={`${idBase}-editor`} className="mt-3">
               <RosterEditor
@@ -926,9 +1130,8 @@ function RuntimeGuardCard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }
   );
   const bridgeSeats = useCockpitStore(
     (state) =>
-      Object.values(state.subagentTelemetryByKey).filter(
-        (entry) => entry.origin !== "provider_native",
-      ).length,
+      Object.values(state.subagentTelemetryByKey).filter((entry) => entry.origin === "app_owned")
+        .length,
   );
   const connection = CONNECTION_META[connectionState];
   const iconClass = "h-3 w-3";
@@ -992,6 +1195,7 @@ function RuntimeGuardCard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }
 
 function ServiceReleaseCard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
   const bundleBuildInfo = useCockpitStore((state) => state.bundleBuildInfo);
+  const reloadUi = useCockpitStore((state) => state.reloadUi);
   const liveBuildInfo = useCockpitStore((state) => state.serverConfig.config?.buildInfo ?? null);
   const serverVersion = useCockpitStore(
     (state) =>
@@ -1023,7 +1227,19 @@ function ServiceReleaseCard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab
           {serverVersion !== null ? `v${serverVersion}` : "Version pending"}
         </span>
         {staged ? <Pill tone="warn">Update staged</Pill> : null}
-        {bundleStale ? <Pill tone="warn">Reload for new bundle</Pill> : null}
+        {bundleStale ? (
+          <button
+            type="button"
+            className="syn-grid-pill syn-grid-pill-action"
+            data-tone="warn"
+            data-reload-bundle=""
+            title="A newer cockpit bundle is live on the server"
+            onClick={() => reloadUi()}
+          >
+            <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
+            Reload for new bundle
+          </button>
+        ) : null}
       </div>
       <div className="mt-1 truncate font-mono text-2xs text-[var(--ink-muted)]">
         {build !== null

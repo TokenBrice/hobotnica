@@ -120,7 +120,6 @@ function DeckPlaceholder() {
 
 export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) {
   const shell = useCockpitStore((state) => state.shell);
-  const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const listRef = useRef<HTMLOListElement>(null);
 
@@ -183,12 +182,6 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       ) {
         return;
       }
-      if (event.key === "Escape") {
-        if (event.shiftKey) return;
-        event.preventDefault();
-        state.setActiveLens(state.activeThreadId === null ? "constellation" : "synapse");
-        return;
-      }
       let next: number | null = null;
       if (event.key === "j" || event.key === "ArrowDown") {
         next = Math.min(selectedIndex + 1, filtered.length - 1);
@@ -207,6 +200,18 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [filtered, listRef, selectedIndex]);
+
+  // The deck mounts only once the destination's projection has streamed in (or the thread is
+  // known unavailable), so NeedsYouTray never renders a blank card for the previous thread.
+  const deckDestination = selectedRow?.destination ?? null;
+  const hydrated = useCockpitStore(
+    (state) =>
+      deckDestination !== null &&
+      state.activeThreadId === deckDestination &&
+      state.activeThread.threadId === deckDestination &&
+      (state.activeThread.projection?.thread.id === deckDestination ||
+        state.activeThread.unavailable),
+  );
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates the selected item's destination thread in the shared store and points NeedsYouTray at its exact card
   useEffect(() => {
@@ -260,17 +265,13 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const summary = selectedRow ? deriveTriageBlastRadius(selectedRow, shell) : null;
   const selectedMeta = selectedRow ? metaOf(selectedRow) : OVERFLOW_META;
   const isSecret = selectedRow?.action?.kind === "secret";
-  const hydrated = selectedRow !== null && activeThreadId === selectedRow.destination;
 
   const openInSynapse = () => {
     if (!selectedRow) return;
-    if (onOpenThread) {
-      onOpenThread(selectedRow.destination);
-      return;
-    }
-    const state = useCockpitStore.getState();
-    state.selectThread(selectedRow.destination);
-    state.requestFocusNeedsYou(selectedRow.focus);
+    if (onOpenThread) onOpenThread(selectedRow.destination);
+    else useCockpitStore.getState().selectThread(selectedRow.destination);
+    // Selecting a different root thread clears the focus target, so it is re-requested afterwards.
+    useCockpitStore.getState().requestFocusNeedsYou(selectedRow.focus);
   };
 
   return (

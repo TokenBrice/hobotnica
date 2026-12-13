@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit component test with static stylesheet checks.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
@@ -10,6 +13,7 @@ import {
   findButtonByText,
   makeChildShell,
   makeProject,
+  makeProjection,
   makeThreadShell,
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
@@ -20,6 +24,11 @@ vi.mock("../NeedsYouTray.tsx", () => ({
     <div data-testid="needs-you-tray">{threadId}</div>
   ),
 }));
+
+const TRIAGE_CSS = NodeFS.readFileSync(
+  NodePath.join(import.meta.dirname, "../../styles/synaptic-triage.css"),
+  "utf8",
+);
 
 type Pending = NonNullable<WireOrchestrationV2ThreadShell["pendingOperatorActions"]>[number];
 
@@ -65,9 +74,28 @@ function seedShell(threads: ReadonlyArray<WireOrchestrationV2ThreadShell>) {
   });
 }
 
-function press(key: string, target: EventTarget = window) {
+function press(key: string, target: EventTarget = window): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
   act(() => {
-    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    target.dispatchEvent(event);
+  });
+  return event;
+}
+
+function streamActiveThread(patch: {
+  readonly projectionThreadId?: string;
+  readonly unavailable?: boolean;
+}) {
+  act(() => {
+    useCockpitStore.setState((state) => ({
+      activeThread: {
+        ...state.activeThread,
+        ...(patch.projectionThreadId === undefined
+          ? {}
+          : { projection: makeProjection(patch.projectionThreadId) }),
+        ...(patch.unavailable === undefined ? {} : { unavailable: patch.unavailable }),
+      },
+    }));
   });
 }
 
@@ -167,13 +195,38 @@ describe("AttentionTriageView", () => {
     expect(useCockpitStore.getState().activeLens).toBe("triage");
   });
 
-  it("mounts the real resolution deck for the hydrated destination", async () => {
+  it("holds the deck placeholder until the destination projection has streamed in", async () => {
     seedShell([ROOT, SEAT]);
     render();
+    const deck = () => container.querySelector('[aria-label="Resolution deck"]');
+    const tray = () => container.querySelector('[data-testid="needs-you-tray"]');
     await act(async () => {
       await vi.dynamicImportSettled();
     });
-    expect(container.querySelector('[data-testid="needs-you-tray"]')?.textContent).toBe("thread-1");
+    expect(useCockpitStore.getState().activeThread.threadId).toBe("thread-1");
+    expect(tray()).toBeNull();
+    expect(deck()?.textContent).toContain("Hydrating thread context");
+
+    streamActiveThread({ projectionThreadId: "thread-1" });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    expect(tray()?.textContent).toBe("thread-1");
+
+    // Switching to a seat resets the projection; a stale root projection never mounts the deck.
+    press("4");
+    expect(useCockpitStore.getState().activeThread.threadId).toBe("child-1");
+    expect(tray()).toBeNull();
+    streamActiveThread({ projectionThreadId: "thread-1" });
+    expect(tray()).toBeNull();
+    expect(deck()?.textContent).toContain("Hydrating thread context");
+
+    // A destination the server reports as unavailable still mounts the deck so it can explain why.
+    streamActiveThread({ unavailable: true });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    expect(tray()?.textContent).toBe("child-1");
   });
 
   it("shows blast radius telemetry and zero-leak vault seals for a seat secret", () => {
@@ -200,24 +253,44 @@ describe("AttentionTriageView", () => {
     ).toEqual(["DELIVERY: 0600 TMPFS FILE", "REDACTED FROM LOGS & EVENTS", "THREAD-BOUND HMAC"]);
   });
 
-  it("opens the selected destination in Synapse", () => {
+  it("opens the selected destination in Synapse and keeps its exact card focused", () => {
     seedShell([ROOT, SEAT]);
-    const onOpenThread = vi.fn();
+    const onOpenThread = vi.fn((threadId: string) => {
+      // A root switch clears the focus target, so the view must request it after opening.
+      useCockpitStore.getState().requestFocusNeedsYou();
+      useCockpitStore.getState().selectThread(threadId);
+    });
     render({ onOpenThread });
+    press("4");
     act(() => findButtonByText(container, "Open in Synapse")?.click());
-    expect(onOpenThread).toHaveBeenCalledWith("thread-1");
+    expect(onOpenThread).toHaveBeenCalledWith("child-1");
+    expect(useCockpitStore.getState().activeLens).toBe("synapse");
+    expect(useCockpitStore.getState().activeThreadId).toBe("child-1");
+    expect(useCockpitStore.getState().focusNeedsYouTarget).toMatchObject({
+      pausedSubagentId: "pause-1",
+    });
 
+    act(() => useCockpitStore.setState({ activeLens: "triage" }));
     render();
+    press("2");
+    act(() => useCockpitStore.getState().requestFocusNeedsYou());
+    expect(useCockpitStore.getState().focusNeedsYouTarget.requestId).toBeNull();
     act(() => findButtonByText(container, "Open in Synapse")?.click());
     expect(useCockpitStore.getState().activeLens).toBe("synapse");
     expect(useCockpitStore.getState().activeThreadId).toBe("thread-1");
+    expect(useCockpitStore.getState().focusNeedsYouTarget).toMatchObject({
+      requestId: "req-question",
+    });
   });
 
-  it("returns to Synapse on Escape", () => {
+  it("leaves Escape to the App arbiter instead of switching lenses itself", () => {
     seedShell([ROOT, SEAT]);
     render();
-    press("Escape");
-    expect(useCockpitStore.getState().activeLens).toBe("synapse");
+    const event = press("Escape");
+    expect(event.defaultPrevented).toBe(false);
+    expect(useCockpitStore.getState().activeLens).toBe("triage");
+    press("j");
+    expect(selectedText()).toContain("Which layout?");
   });
 
   it("renders the inbox zero state when nothing is pending", () => {
@@ -230,5 +303,19 @@ describe("AttentionTriageView", () => {
     expect(useCockpitStore.getState().activeLens).toBe("constellation");
     act(() => findButtonByText(container, "Return to Synapse")?.click());
     expect(useCockpitStore.getState().activeLens).toBe("synapse");
+  });
+  it("lays the deck, telemetry and stacked queue out without centering or early collapse", () => {
+    const rule = (selector: string) => TRIAGE_CSS.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
+    expect(rule(".syn-triage-telemetry")).toContain(
+      "grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));",
+    );
+    expect(TRIAGE_CSS).not.toContain("max-width: 1180px");
+    expect(rule(".syn-triage-deck")).toContain("--stream-measure: 100%;");
+    expect(rule('.syn-triage-deck section[aria-label="Needs You action tray"] > div')).toContain(
+      "margin-inline: 0;",
+    );
+    const stacked = TRIAGE_CSS.split("@media (max-width: 880px) {")[1]?.split("\n}")[0] ?? "";
+    expect(stacked).toMatch(/\.syn-triage-queue \{\s*border-right: 0;\s*border-bottom: 1px solid/);
+    expect(TRIAGE_CSS).not.toMatch(/rgba\(|0 0 \d+px -\d+px var\(/);
   });
 });
