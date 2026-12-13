@@ -172,7 +172,10 @@ function measurePaneComposerBudget(
       if (Number.isFinite(minH) && minH > 0) reservedSiblings += minH;
       continue;
     }
-    reservedSiblings += elementBoxHeight(child);
+    reservedSiblings +=
+      elementBoxHeight(child) +
+      (Number.parseFloat(style.marginTop) || 0) +
+      (Number.parseFloat(style.marginBottom) || 0);
   }
 
   const shellStyle = globalThis.getComputedStyle(shell);
@@ -247,7 +250,9 @@ function syncComposerLayoutHeight(
       shell.style.removeProperty("--hud-composer-input-max");
     }
     if (needsScroll) {
+      const firstClip = !shell.hasAttribute("data-composer-scroll");
       shell.setAttribute("data-composer-scroll", "true");
+      if (firstClip && card?.hasAttribute("data-run-change")) shell.scrollTop = shell.scrollHeight;
     } else {
       shell.removeAttribute("data-composer-scroll");
     }
@@ -694,6 +699,70 @@ function PermChevronGlyph({ className }: { readonly className?: string }) {
   );
 }
 
+// Scrolling is allowed on very short panes. Keep popups in the same DOM subtree for
+// keyboard routing, but outside those scroll clips in WebKit's top layer.
+function useComposerPopup(
+  menuRef: RefObject<HTMLDivElement | null>,
+  anchorRef: RefObject<HTMLElement | null>,
+  kind: "permissions" | "slash" | "roster" | "seats" | null,
+) {
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- syncs the native popover and its fixed bounds with the composer while it is open
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const anchor = anchorRef.current;
+    if (kind === null || !menu || !anchor || typeof menu.showPopover !== "function") return;
+    const shell = anchor.closest<HTMLElement>("[data-composer-shell]");
+    if (!shell) return;
+    menu.setAttribute("popover", "manual");
+    try {
+      menu.showPopover();
+    } catch {
+      menu.removeAttribute("popover");
+      return;
+    }
+    const place = () => {
+      const box = anchor.getBoundingClientRect();
+      const frame = shell.getBoundingClientRect();
+      const edge = 8;
+      const available = Math.max(0, window.innerWidth - edge * 2);
+      const isPermission = kind === "permissions";
+      const width = Math.min(available, isPermission ? Math.min(314, frame.width) : box.width);
+      const x = menu.dataset.align === "right" ? box.right - width : box.left;
+      const left = Math.max(
+        edge,
+        Math.min(x, frame.right - width - edge, window.innerWidth - width - edge),
+      );
+      const top = Math.max(frame.top, box.top);
+      const above = top - edge * 2;
+      const below = window.innerHeight - box.bottom - edge * 2;
+      const opensBelow = above < 200 && below > above;
+      menu.style.width = width + "px";
+      menu.style.left = left + "px";
+      menu.style.top = opensBelow ? box.bottom + edge + "px" : "auto";
+      menu.style.bottom = opensBelow ? "auto" : window.innerHeight - top + edge + "px";
+      menu.style.maxHeight =
+        Math.max(0, Math.min(isPermission ? 460 : 224, opensBelow ? below : above)) + "px";
+    };
+    place();
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && !menu.contains(event.target)) place();
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    observer?.observe(shell);
+    observer?.observe(anchor);
+    window.addEventListener("resize", place);
+    document.addEventListener("scroll", onScroll, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+      document.removeEventListener("scroll", onScroll, true);
+      if (menu.isConnected) menu.hidePopover();
+      menu.removeAttribute("popover");
+      menu.removeAttribute("style");
+    };
+  }, [anchorRef, kind, menuRef]);
+}
+
 function PermissionsPill({
   runtimeMode,
   align = "left",
@@ -707,6 +776,8 @@ function PermissionsPill({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const permMenuId = useId();
+  const permMenuRef = useRef<HTMLDivElement | null>(null);
+  useComposerPopup(permMenuRef, triggerRef, menuOpen ? "permissions" : null);
 
   const activeIndex = Math.max(
     0,
@@ -747,7 +818,11 @@ function PermissionsPill({
       }
     };
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape" && !event.isComposing) {
+      if (
+        event.key === "Escape" &&
+        !event.isComposing &&
+        !containerRef.current?.closest("[inert]")
+      ) {
         event.preventDefault();
         event.stopPropagation();
         setMenuOpen(false);
@@ -874,6 +949,7 @@ function PermissionsPill({
 
       {menuOpen ? (
         <div
+          ref={permMenuRef}
           id={permMenuId}
           role="menu"
           aria-label={t("Permissions mode")}
@@ -1233,6 +1309,16 @@ export const Composer = memo(function Composer({
         );
   const showSlashMenu = slashQuery !== null && !dismissedSlash && slashCommands.length > 0;
   const showRosterMenu = rosterOptions.length > 0;
+  useComposerPopup(
+    slashMenuRef,
+    innerRef,
+    showSlashMenu ? "slash" : showRosterMenu ? "roster" : null,
+  );
+  useComposerPopup(
+    rosterPopoverRef,
+    innerRef,
+    rosterPopoverOpen && !showSlashMenu && !showRosterMenu ? "seats" : null,
+  );
   const menuLength = showSlashMenu ? slashCommands.length : rosterOptions.length;
   const clampedSlashIndex = Math.min(slashIndex, Math.max(0, menuLength - 1));
 
@@ -1271,28 +1357,57 @@ export const Composer = memo(function Composer({
       shell?.parentElement?.hasAttribute("data-chat-pane") === true ? shell.parentElement : null;
     let lastWidth = el.clientWidth;
     let lastPaneHeight = pane?.clientHeight ?? 0;
+    let lastShellHeight = shell?.clientHeight ?? 0;
     let lastBarHeight = bar ? elementBoxHeight(bar) : 0;
 
+    let resizeFrame: number | null = null;
     let resizeObserver: ResizeObserver | null = null;
     if (typeof globalThis.ResizeObserver === "function") {
       resizeObserver = new globalThis.ResizeObserver(() => {
         const nextWidth = el.clientWidth;
         const nextPaneHeight = pane?.clientHeight ?? 0;
+        const nextShellHeight = shell?.clientHeight ?? 0;
         const nextBarHeight = bar ? elementBoxHeight(bar) : 0;
         if (
           nextWidth === lastWidth &&
           nextPaneHeight === lastPaneHeight &&
+          nextShellHeight === lastShellHeight &&
           nextBarHeight === lastBarHeight
         ) {
           return;
         }
+        // Lazy trays can take space after the warning is mounted. Follow its lower edge
+        // only inside the composer, and only if the operator hasn't scrolled away.
+        const keepReview =
+          shell &&
+          reviewRef.current &&
+          nextShellHeight < lastShellHeight &&
+          shell.scrollHeight - shell.scrollTop - lastShellHeight <= 16;
         lastWidth = nextWidth;
         lastPaneHeight = nextPaneHeight;
+        lastShellHeight = nextShellHeight;
         lastBarHeight = nextBarHeight;
-        syncComposerLayoutHeight(shellRef.current, innerRef.current, cardRef.current, el);
+        if (!pane || typeof requestAnimationFrame === "undefined") {
+          syncComposerLayoutHeight(shellRef.current, innerRef.current, cardRef.current, el);
+          return;
+        }
+        // A resized textarea can resize the shell itself. Write only after this observer
+        // delivery so WebKit never drops notifications from a recursing resize.
+        if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+        resizeFrame = requestAnimationFrame(() => {
+          resizeFrame = null;
+          const scrolls = syncComposerLayoutHeight(
+            shellRef.current,
+            innerRef.current,
+            cardRef.current,
+            el,
+          );
+          if (shell && scrolls && keepReview) shell.scrollTop = shell.scrollHeight;
+        });
       });
       resizeObserver.observe(el);
       if (pane) resizeObserver.observe(pane);
+      if (shell && pane) resizeObserver.observe(shell);
       if (bar) resizeObserver.observe(bar);
     }
 
@@ -1305,6 +1420,7 @@ export const Composer = memo(function Composer({
     }
 
     return () => {
+      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
     };
@@ -1648,9 +1764,11 @@ export const Composer = memo(function Composer({
 
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (runChangeReview !== null || hasBlockingAttachments || hasBlockingDraftUploads(draftKey)) {
+      if (runChangeReview !== null) {
+        reviewRef.current?.scrollIntoView?.({ block: "nearest" });
         return;
       }
+      if (hasBlockingAttachments || hasBlockingDraftUploads(draftKey)) return;
       const intent = resolveComposerSendIntent({
         activeAction: hasActiveRun ? activeAction : null,
         ctrlOrMeta: event.ctrlKey || event.metaKey,

@@ -2490,6 +2490,7 @@ export function NeedsYouTray({
 
         {!collapsed ? (
           <div
+            data-tray-cards=""
             className={
               showAll
                 ? "max-h-[clamp(224px,52vh,580px)] min-h-0 space-y-2 overflow-x-hidden overflow-y-auto pr-0.5 [@media(max-height:640px)]:min-h-[120px]"

@@ -227,6 +227,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
 
   return (
     <section
+      data-queue-tray=""
       aria-label={t("Queued messages")}
       className="flex min-h-0 shrink flex-col bg-[var(--surface-canvas)] px-4 pb-1.5"
     >
@@ -377,7 +378,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                     </div>
 
                     <div className="flex shrink-0 items-center gap-0.5">
-                      <div className="hidden items-center gap-0.5 group-hover:inline-flex group-focus-within:inline-flex [@media(hover:none)]:inline-flex">
+                      <div className="inline-flex items-center gap-0.5">
                         <button
                           type="button"
                           disabled={isBusy || prevRun === null}

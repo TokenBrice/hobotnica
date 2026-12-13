@@ -17,9 +17,47 @@
   min-height: 0;
 }
 
-.hud-composer-shell[data-composer-scroll="true"] {
+[data-chat-pane]:has(> [data-composer-scroll="true"]) {
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.hud-composer-shell[data-composer-scroll="true"] {
+  min-height: min(124px, 14dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Short desktop windows can hold a decision, a queue, and a changed-run warning at once. */
+[data-chat-pane] > [data-thread-timeline]:has(~ :is([data-attention-tray], [data-queue-tray])) {
+  min-height: clamp(80px, calc(100dvh - 480px), 160px);
+}
+
+[data-chat-pane] > :is([data-attention-tray], [data-queue-tray]) {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+[data-chat-pane] > [data-queue-tray]:has(li + li) {
+  min-height: 76px;
+}
+
+[data-chat-pane] > [data-queue-tray] ul {
+  min-height: 42px;
+}
+
+[data-queue-tray] li button {
+  min-width: 24px;
+  min-height: 24px;
+}
+
+[data-chat-pane] > [data-attention-tray]:has([data-tray-collapse][aria-expanded="true"]) {
+  min-height: 110px;
+}
+
+[data-chat-pane] > [data-attention-tray] [data-tray-cards] {
+  min-height: 64px;
 }
 
 .hud-composer-inner,
@@ -953,6 +991,17 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
 .hud-feedback-dismiss:focus-visible {
   outline: 2px solid var(--ring-focus);
   outline-offset: 1px;
+}
+
+:is(.hud-composer-inner > div, .hud-perm-menu)[popover="manual"] {
+  position: fixed;
+  margin: 0;
+  right: auto;
+  color: var(--ink-primary);
+}
+
+[inert] [data-composer-shell] [popover="manual"] {
+  display: none;
 }
 
 /* Permissions clearance popover menu. */

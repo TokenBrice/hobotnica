@@ -512,7 +512,7 @@ describe("tactical composer instruments", () => {
     });
   }
 
-  function renderComposer() {
+  function renderComposer(onChangeRuntimeMode?: () => void) {
     act(() => {
       root.render(
         <Composer
@@ -521,6 +521,7 @@ describe("tactical composer instruments", () => {
           providers={[quotaProvider]}
           modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
           runtimeMode="auto"
+          onChangeRuntimeMode={onChangeRuntimeMode}
           interactionMode="default"
           hasActiveRun={false}
           textareaRef={createRef<HTMLTextAreaElement>()}
@@ -531,6 +532,49 @@ describe("tactical composer instruments", () => {
       );
     });
   }
+
+  it("keeps the permissions menu above the scroll clip and tracks its button without moving focus", () => {
+    seedThread(20_000);
+    renderComposer(vi.fn());
+    const trigger = container.querySelector<HTMLButtonElement>("button.hud-perm")!;
+    const shell = trigger.closest<HTMLElement>("[data-composer-shell]")!;
+    shell.dataset.composerScroll = "true";
+    const show = vi.fn();
+    const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover");
+    Object.defineProperty(HTMLElement.prototype, "showPopover", {
+      configurable: true,
+      value: show,
+    });
+    let top = 428;
+    vi.spyOn(shell, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(500, 378, 470, 120),
+    );
+    vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(574, top, 94, 34),
+    );
+    try {
+      act(() => trigger.click());
+      const menu = container.querySelector<HTMLElement>(".hud-perm-menu")!;
+      expect(show.mock.contexts).toEqual([menu]);
+      expect(menu.getAttribute("popover")).toBe("manual");
+      expect(menu.style.left).toBe("574px");
+      expect(menu.style.bottom).toBe(`${window.innerHeight - top + 8}px`);
+      expect(document.activeElement?.getAttribute("data-option-mode")).toBe("auto");
+      top = 460;
+      act(() => {
+        shell.dispatchEvent(new Event("scroll"));
+      });
+      expect(menu.style.bottom).toBe(`${window.innerHeight - top + 8}px`);
+      act(() => {
+        menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(document.activeElement).toBe(trigger);
+      expect(menu.isConnected).toBe(false);
+    } finally {
+      if (previous) Object.defineProperty(HTMLElement.prototype, "showPopover", previous);
+      else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+    }
+  });
 
   it("frames the card, keys the footer chips, omits provider quota meters, and styles custom attach feedback", () => {
     seedThread(20_000);

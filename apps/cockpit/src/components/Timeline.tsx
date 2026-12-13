@@ -1778,7 +1778,10 @@ export const Timeline = memo(function Timeline({
 
   return (
     <QuoteIntoContext.Provider value={quoteContext}>
-      <div className="relative flex min-h-[min(160px,28vh)] flex-1 flex-col">
+      <div
+        data-thread-timeline=""
+        className="relative flex min-h-[min(160px,28vh)] flex-1 flex-col"
+      >
         {shouldMountRunControlBar ? (
           <PanelErrorBoundary panelName={t("Run controls")} inline={true}>
             <Suspense fallback={null}>

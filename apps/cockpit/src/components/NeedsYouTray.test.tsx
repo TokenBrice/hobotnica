@@ -407,6 +407,7 @@ describe("NeedsYouTray question box", () => {
     });
 
     const timeline = container.firstElementChild!.firstElementChild as HTMLElement;
+    expect(timeline.hasAttribute("data-thread-timeline")).toBe(true);
     expect(timeline.className).toContain("min-h-[min(160px,28vh)]");
     expect(timeline.className).not.toContain("min-h-[160px]");
 
@@ -427,6 +428,7 @@ describe("NeedsYouTray question box", () => {
     )!;
     const scrollBody = visibleCard.parentElement!;
     expect(scrollBody.className).toContain("overflow-y-auto");
+    expect(scrollBody.hasAttribute("data-tray-cards")).toBe(true);
     expect(scrollBody.className).toContain("[@media(max-height:640px)]:min-h-[120px]");
     expect(scrollBody.className.split(" ")).not.toContain("shrink-0");
     const submit = Array.from(visibleCard.querySelectorAll("button")).find(

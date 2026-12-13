@@ -525,6 +525,12 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         root.render(<QueueTray threadId="thread-1" />);
       });
 
+      const queue = container.querySelector("[data-queue-tray]")!;
+      const edit = queue.querySelector<HTMLButtonElement>('[aria-label="Edit queued message"]')!;
+      expect(edit.closest(".hidden,[hidden]")).toBeNull();
+      act(() => edit.focus());
+      expect(document.activeElement).toBe(edit);
+
       // Initially only the first 2 queued items are rendered.
       expect(container.querySelectorAll("li")).toHaveLength(2);
       expect(container.textContent).toContain("Queued task #1");
