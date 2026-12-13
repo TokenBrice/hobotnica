@@ -166,11 +166,29 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
       await vi.dynamicImportSettled();
     });
 
-    // Topbar shows brand wordmark, provider quota chip, and live Needs You pill.
-    const topbar = container.querySelector('[data-slot="synaptic-topbar"]');
+    // Synapse fuses the stream header into the 44px topbar beside the brand and Needs You pill.
+    const topbar = container.querySelector<HTMLElement>('[data-slot="synaptic-topbar"]');
+    expect(topbar?.className).toContain("h-11");
+    expect(topbar?.getAttribute("data-fused-stream")).toBe("true");
     expect(topbar?.textContent).toContain("Хоботница");
-    expect(topbar?.textContent).toContain("78%");
     expect(topbar?.textContent).toContain("1 NEEDS YOU");
+    const fused = topbar?.querySelector('[data-fused-stream-header="true"]');
+    expect(fused?.getAttribute("aria-label")).toBe("Mission controls");
+    expect(fused?.querySelector('button[aria-label^="Thread title:"]')).not.toBeNull();
+    expect(fused?.querySelector('button[aria-label="Toggle Fleet Rail (Alt+3)"]')).not.toBeNull();
+    expect(container.querySelector("main header")).toBeNull();
+
+    // Quotas move into the runtime popover while the stream owns the bar.
+    expect(topbar?.querySelector('[data-slot="synaptic-quota-chips"]')).toBeNull();
+    const runtimeTrigger = topbar!.querySelector<HTMLButtonElement>(
+      '[data-slot="synaptic-runtime-trigger"]',
+    )!;
+    await settle(() => runtimeTrigger.click());
+    const runtimePopover = topbar!.querySelector('[role="dialog"][aria-label="Runtime status"]');
+    expect(runtimePopover?.textContent).toContain("78%");
+    await settle(() => pressKey({ key: "Escape" }));
+    expect(topbar!.querySelector('[aria-label="Runtime status"]')).toBeNull();
+    expect(document.activeElement).toBe(runtimeTrigger);
 
     // Inline Synapse Execution Stage is active for the multi-seat thread.
     expect(container.querySelector("[data-synapse-execution-stage]")).not.toBeNull();
@@ -281,7 +299,7 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     const grid = () => container.querySelector<HTMLElement>("[data-spatial-preset]");
     expect(container.querySelector("[data-synapse-execution-stage]")).toBeNull();
     expect(container.querySelector('[data-right-panel-overlay="fleet"]')).not.toBeNull();
-    expect(grid()?.style.gridTemplateColumns).toBe("minmax(224px, 252px) minmax(0, 1fr)");
+    expect(grid()?.style.gridTemplateColumns).toBe("224px minmax(0, 1fr)");
 
     await settle(() => pressKey({ key: "Escape" }));
     expect(useCockpitStore.getState().fleetOpenByThreadId["thread-1"]).toBe(false);
@@ -293,7 +311,7 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     expect(container.querySelector("[data-synapse-execution-stage]")).not.toBeNull();
     expect(container.querySelector("[data-right-panel-overlay]")).toBeNull();
     expect(grid()?.style.gridTemplateColumns).toBe(
-      "minmax(224px, 252px) minmax(440px, 1.15fr) minmax(380px, 0.95fr)",
+      "224px minmax(480px, 1fr) clamp(380px, calc(25vw + 80px), 640px)",
     );
 
     // The header Fleet toggle closes the whole Stage (Fleet and Inspector) in one action.
@@ -313,6 +331,107 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     expect(useCockpitStore.getState().fleetOpenByThreadId["thread-1"]).toBe(false);
     expect(useCockpitStore.getState().inspectedChild.target).toBeNull();
     expect(container.querySelector("[data-synapse-execution-stage]")).toBeNull();
+  });
+
+  it("derives one shell posture that re-tints the root, the document, and the dock crest together", async () => {
+    await preloadLenses();
+    seedWorkspace();
+    await renderApp();
+
+    const shellRoot = () => container.querySelector<HTMLElement>("[data-synaptic-lens]");
+    const crest = () =>
+      container.querySelector<SVGElement>('[data-slot="synaptic-dock"] svg[data-posture]');
+    expect(shellRoot()?.dataset.posture).toBe("hazard");
+    expect(document.documentElement.dataset.posture).toBe("hazard");
+    expect(crest()?.getAttribute("data-posture")).toBe("hazard");
+
+    // Approvals cleared: live seats keep the shell in working posture.
+    await settle(() => useCockpitStore.setState({ globalNeedsYouCount: 0 }));
+    expect(shellRoot()?.dataset.posture).toBe("working");
+    expect(document.documentElement.dataset.posture).toBe("working");
+    expect(crest()?.getAttribute("data-posture")).toBe("working");
+
+    // Two live seats writing one path in the same checkout escalate to collision.
+    const { subagentTelemetryByKey } = useCockpitStore.getState();
+    const write = {
+      path: "src/scheduler.ts",
+      op: "edit" as const,
+      at: 1_700_000_009_000,
+      source: "push" as const,
+    };
+    await settle(() =>
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          "child-1": { ...subagentTelemetryByKey["child-1"]!, cwd: "/repo", workingSet: [write] },
+          "child-2": { ...subagentTelemetryByKey["child-2"]!, cwd: "/repo", workingSet: [write] },
+        },
+      }),
+    );
+    expect(shellRoot()?.dataset.posture).toBe("collision");
+    expect(document.documentElement.dataset.posture).toBe("collision");
+    expect(crest()?.getAttribute("data-posture")).toBe("collision");
+
+    await settle(() => root.render(<></>));
+    expect(document.documentElement.dataset.posture).toBeUndefined();
+  });
+
+  it("keeps the 990px half-tile stream spacious and swaps the closed Stage for a compact live monitor", async () => {
+    await preloadLenses();
+    setWindowWidth(990);
+    seedWorkspace();
+    useCockpitStore.setState({
+      fleetOpenByThreadId: {},
+      subagentTelemetryByKey: {
+        ...useCockpitStore.getState().subagentTelemetryByKey,
+        "child-1": {
+          ...useCockpitStore.getState().subagentTelemetryByKey["child-1"]!,
+          phase: "tool_running",
+          activeToolName: "vp test run",
+        },
+      },
+    });
+    await renderApp();
+
+    const grid = container.querySelector<HTMLElement>("[data-spatial-preset]");
+    expect(grid?.getAttribute("data-half-tile")).toBe("true");
+    expect(grid?.style.gridTemplateColumns).toBe("minmax(0, 1fr)");
+
+    // The compact topbar folds the host into its runtime trigger and still fuses the stream.
+    const topbar = container.querySelector<HTMLElement>('[data-slot="synaptic-topbar"]');
+    expect(topbar?.getAttribute("data-compact")).toBe("true");
+    expect(topbar?.getAttribute("data-fused-stream")).toBe("true");
+    expect(
+      topbar?.querySelector('[data-slot="synaptic-runtime-trigger"]')?.textContent?.trim(),
+    ).toBe("");
+    expect(topbar?.textContent).not.toContain("Хоботница");
+
+    const monitor = container.querySelector<HTMLElement>('[data-compact-live-monitor="true"]');
+    expect(monitor).not.toBeNull();
+    expect(monitor?.textContent).toContain("2 LIVE SEATS");
+    const pills = Array.from(monitor!.querySelectorAll<HTMLElement>(".hud-monitor-pill"));
+    expect(pills.map((pill) => pill.getAttribute("data-phase"))).toEqual([
+      "tool_running",
+      "thinking",
+    ]);
+    expect(pills[0]?.textContent).toContain("vp test run");
+    expect(pills[1]?.textContent).toContain("thinking");
+
+    await settle(() =>
+      monitor!.querySelector<HTMLButtonElement>('button[aria-label="Open Synapse Stage"]')!.click(),
+    );
+    expect(useCockpitStore.getState().fleetOpenByThreadId["thread-1"]).toBe(true);
+    expect(container.querySelector('[data-right-panel-overlay="fleet"]')).not.toBeNull();
+    expect(container.querySelector('[data-compact-live-monitor="true"]')).toBeNull();
+
+    // Closing the drawer brings the monitor back; the wide inline Stage replaces it at 1440px.
+    await settle(() => pressKey({ key: "Escape" }));
+    expect(container.querySelector('[data-compact-live-monitor="true"]')).not.toBeNull();
+    await settle(() => {
+      useCockpitStore.getState().setFleetRailOpen("thread-1", true);
+      setWindowWidth(1440);
+    });
+    expect(container.querySelector("[data-synapse-execution-stage]")).not.toBeNull();
+    expect(container.querySelector('[data-compact-live-monitor="true"]')).toBeNull();
   });
 
   it("shows the Council picker with completed multi-seat waves and opens a clean matrix topbar", async () => {

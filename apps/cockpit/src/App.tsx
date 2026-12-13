@@ -150,11 +150,12 @@ import {
 import {
   HALF_TILE_BREAKPOINT_PX,
   SIDEBAR_OVERLAY_BREAKPOINT_PX,
-  SYNAPSE_STAGE_WITH_NAV_MIN_PX,
+  TOPBAR_COMPACT_BREAKPOINT_PX,
   readViewportWidth,
+  resolveCompactMonitorVisible,
   resolveEffectiveFleetOpen,
   resolveSpatialGridPreset,
-  type SpatialLayoutState,
+  resolveSynapseRightPanels,
 } from "./state/workspaceLayout.ts";
 
 interface LightboxState {
@@ -215,42 +216,6 @@ function pickDefaultInspectTarget(
   };
 }
 
-// The 48px SynapticDock plus inline nav leave too little room for Stream and Stage below this width.
-// On 993-1199px with inline nav, SYNAPSE_STAGE_WITH_NAV_MIN_PX overlays the right panel so the stage never clips.
-const SYNAPSE_NAV_TRACK = "minmax(224px, 252px)";
-
-interface SynapseRightPanels {
-  readonly inlineStage: boolean;
-  readonly overlayFleet: boolean;
-  readonly overlayInspector: boolean;
-}
-
-const NO_SYNAPSE_PANELS: SynapseRightPanels = {
-  inlineStage: false,
-  overlayFleet: false,
-  overlayInspector: false,
-};
-
-/** Fleet and Inspector belong to the Synapse lens: inline as one Stage when it fits, else a drawer. */
-function resolveSynapseRightPanels(
-  layout: SpatialLayoutState,
-  viewportWidth: number,
-  onSynapseWithThread: boolean,
-): SynapseRightPanels {
-  if (!onSynapseWithThread || !(layout.showFleet || layout.showInspector)) {
-    return NO_SYNAPSE_PANELS;
-  }
-  const asOverlay =
-    layout.rightPanelAsOverlay ||
-    (layout.showNavInline && viewportWidth < SYNAPSE_STAGE_WITH_NAV_MIN_PX);
-  if (!asOverlay) return { inlineStage: true, overlayFleet: false, overlayInspector: false };
-  return {
-    inlineStage: false,
-    overlayFleet: layout.showFleet && !layout.showInspector,
-    overlayInspector: layout.showInspector,
-  };
-}
-
 function resolveCurrentSynapsePanels(state: CockpitStoreState, viewportWidth: number) {
   const threadId = state.activeThreadId;
   const fleetVisible =
@@ -272,7 +237,6 @@ function resolveCurrentSynapsePanels(state: CockpitStoreState, viewportWidth: nu
   });
   const panels = resolveSynapseRightPanels(
     layout,
-    viewportWidth,
     state.activeLens === "synapse" && threadId !== null,
   );
   return { layout, fleetVisible, panels };
@@ -354,6 +318,7 @@ function CockpitWorkspace() {
   const clearFocusNeedsYou = useCockpitStore((state) => state.clearFocusNeedsYou);
 
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
+  const [topbarStreamSlot, setTopbarStreamSlot] = useState<HTMLDivElement | null>(null);
   const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
   const [draftSelectionNonce, setDraftSelectionNonce] = useState(0);
   const [modelPickerOpenNonce, setModelPickerOpenNonce] = useState(0);
@@ -418,6 +383,16 @@ function CockpitWorkspace() {
     }
   }, [activeThreadId]);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mirrors the shell posture onto the document root so portaled drawers and popovers share the alert tint
+  useEffect(() => {
+    const documentRoot = globalThis.document?.documentElement;
+    if (!documentRoot) return;
+    documentRoot.dataset.posture = shellPosture;
+    return () => {
+      delete documentRoot.dataset.posture;
+    };
+  }, [shellPosture]);
+
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- syncs persisted stream width preference onto document root data attribute for CSS custom property
   useEffect(() => {
     if (typeof globalThis.document === "undefined") return;
@@ -470,7 +445,6 @@ function CockpitWorkspace() {
     viewportWidth >= SIDEBAR_OVERLAY_BREAKPOINT_PX && sidebarCollapsed;
   const synapsePanels = resolveSynapseRightPanels(
     layout,
-    viewportWidth,
     activeLens === "synapse" && activeThreadId !== null,
   );
   const showInlineSynapseStage = synapsePanels.inlineStage;
@@ -1190,6 +1164,13 @@ function CockpitWorkspace() {
 
   const handleCloseNav = useCallback(() => setNavOverlayOpen(false), [setNavOverlayOpen]);
 
+  const handleOpenStage = useCallback(() => {
+    const state = useCockpitStore.getState();
+    if (state.activeThreadId === null) return;
+    state.setFleetRailOpen(state.activeThreadId, true);
+    focusPanelWhenMounted(fleetRailRef);
+  }, []);
+
   const handleWorkspaceContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (
       event.defaultPrevented ||
@@ -1253,13 +1234,6 @@ function CockpitWorkspace() {
     </>
   );
 
-  const synapseGridColumns = showInlineSynapseStage
-    ? layout.showNavInline
-      ? `${SYNAPSE_NAV_TRACK} minmax(440px, 1.15fr) minmax(380px, 0.95fr)`
-      : "minmax(440px, 1.05fr) minmax(380px, 0.95fr)"
-    : activeLens === "synapse" && hasRightPanelOverlay && !layout.rightPanelAsOverlay
-      ? `${layout.showNavInline ? `${SYNAPSE_NAV_TRACK} ` : ""}minmax(0, 1fr)`
-      : layout.gridTemplateColumns;
   const showCouncilPicker =
     activeLens === "council" &&
     (activeThreadId === null ||
@@ -1275,6 +1249,20 @@ function CockpitWorkspace() {
     selectThread(threadId, { keepLens: true });
     setCompareOpen(true);
   };
+  // Synapse fuses the stream header into the shell topbar whenever the live stream column renders.
+  const streamColumnReady =
+    !isFullLensActive &&
+    layout.showStream &&
+    activeThreadId !== null &&
+    thread !== null &&
+    !unavailable &&
+    !reconnectingThread;
+  const streamFused = activeLens === "synapse" && streamColumnReady;
+  const showCompactMonitor = resolveCompactMonitorVisible(
+    viewportWidth,
+    streamFused,
+    synapsePanels,
+  );
 
   return (
     <BoardFeedbackRoutingContext.Provider value={boardRouting}>
@@ -1290,10 +1278,15 @@ function CockpitWorkspace() {
           onStartDraft={() => handleStartDraft()}
           onToggleNav={handleToggleNavFromDock}
           navOpen={activeLens === "synapse" && (layout.showNavInline || layout.showNavOverlay)}
+          posture={shellPosture}
         />
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <SynapticTopbar />
+          <SynapticTopbar
+            fusedStream={streamFused}
+            streamSlotRef={setTopbarStreamSlot}
+            compact={viewportWidth < TOPBAR_COMPACT_BREAKPOINT_PX}
+          />
 
           {isFullLensActive ? (
             <div
@@ -1357,7 +1350,7 @@ function CockpitWorkspace() {
               data-half-tile={layout.isHalfTile ? "true" : "false"}
               inert={isWorkspaceInert}
               aria-hidden={isWorkspaceInert || undefined}
-              style={{ gridTemplateColumns: synapseGridColumns }}
+              style={{ gridTemplateColumns: layout.gridTemplateColumns }}
               className="relative grid min-h-0 flex-1 overflow-hidden bg-[var(--surface-canvas)]"
             >
               {layout.showNavInline ? (
@@ -1426,7 +1419,9 @@ function CockpitWorkspace() {
                             showNavToggle: !layout.showNavInline,
                             isSidebarCollapsed: isDesktopSidebarCollapsed,
                             onOpenNav: handleOpenNav,
+                            topbarSlot: streamFused ? topbarStreamSlot : undefined,
                           }}
+                          onOpenCompactStage={showCompactMonitor ? handleOpenStage : undefined}
                           rightColumnVisible={layout.showRightColumn}
                           onOpenImage={handleOpenImage}
                           onForwardedShortcut={handleForwardedShortcut}

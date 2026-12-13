@@ -1,9 +1,13 @@
 import type { WireRunLedgerRollup } from "@hobotnica/contracts/cockpitWireTypes";
 import { useEffect, useRef, type RefObject } from "react";
 
+import "../styles/hud-header.css";
+import { formatCompactTokens } from "../state/cockpitHelpers.ts";
+import { formatDurationMs } from "../state/elapsedTimer.ts";
 import { formatRunLedger } from "../state/subagentFormat.ts";
 import type { ThreadContextWindowUsage } from "../state/threadSync.ts";
 import { useViewportClampX } from "../state/useViewportClampX.ts";
+import { useSharedClock } from "./QuotaMicroBars.tsx";
 
 export interface ContextBreakdownPopoverProps {
   readonly usage: ThreadContextWindowUsage;
@@ -12,9 +16,121 @@ export interface ContextBreakdownPopoverProps {
   readonly onClose: (options?: { readonly restoreFocus?: boolean }) => void;
 }
 
+type ContextSegment = "input" | "cached" | "output" | "used";
+
+const STRIP_CELLS = 32;
+const STRIP_WIDTH = 256;
+const STRIP_HEIGHT = 12;
+const CACHE_AMBER_MS = 60_000;
+
+const SEGMENT_FILL: Readonly<Record<ContextSegment, string>> = {
+  input: "var(--syn-cyan)",
+  cached: "var(--accent-brand)",
+  output: "var(--status-success)",
+  used: "var(--syn-cyan)",
+};
+
 function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.min(100, Math.max(0, value));
+}
+
+function finiteOrNull(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function shareOf(part: number | null, whole: number | null): string | null {
+  if (part === null || whole === null || whole <= 0) return null;
+  return `${Math.round(clampPercent((part / whole) * 100))}%`;
+}
+
+/** Splits the strip into cells per share; any non-zero share keeps at least one cell. */
+function allocateCells(
+  shares: ReadonlyArray<{ readonly segment: ContextSegment; readonly percent: number }>,
+): ReadonlyArray<ContextSegment> {
+  const cells: ContextSegment[] = [];
+  for (const { segment, percent } of shares) {
+    if (percent <= 0) continue;
+    const count = Math.max(1, Math.round((percent / 100) * STRIP_CELLS));
+    for (let index = 0; index < count && cells.length < STRIP_CELLS; index += 1) {
+      cells.push(segment);
+    }
+  }
+  return cells;
+}
+
+function formatCacheCountdown(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1_000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function formatCost(cost: number): string {
+  return `$${cost.toFixed(cost < 1 ? 3 : 2)}`;
+}
+
+function ContextStrip({
+  cells,
+  thresholdPct,
+}: {
+  readonly cells: ReadonlyArray<ContextSegment>;
+  readonly thresholdPct: number | null;
+}) {
+  const edge = (index: number) => Math.round((index * (STRIP_WIDTH + 1)) / STRIP_CELLS);
+  return (
+    <svg
+      aria-hidden="true"
+      data-context-strip="true"
+      className="hud-ctx-strip"
+      width={STRIP_WIDTH}
+      height={STRIP_HEIGHT + 4}
+      viewBox={`0 0 ${STRIP_WIDTH} ${STRIP_HEIGHT + 4}`}
+      shapeRendering="crispEdges"
+    >
+      {Array.from({ length: STRIP_CELLS }, (_, index) => {
+        const x = edge(index);
+        const cellWidth = Math.max(1, edge(index + 1) - 1 - x);
+        const segment = cells[index];
+        if (segment === undefined) {
+          return (
+            <rect
+              key={index}
+              x={x + 0.5}
+              y={2.5}
+              width={Math.max(0, cellWidth - 1)}
+              height={STRIP_HEIGHT - 1}
+              fill="none"
+              stroke="var(--ink-faint)"
+              strokeOpacity={0.55}
+            />
+          );
+        }
+        return (
+          <rect
+            key={index}
+            data-context-segment={segment}
+            x={x}
+            y={2}
+            width={cellWidth}
+            height={STRIP_HEIGHT}
+            fill={SEGMENT_FILL[segment]}
+            fillOpacity={segment === "cached" ? 0.72 : 1}
+          />
+        );
+      })}
+      {thresholdPct === null ? null : (
+        <rect
+          data-context-threshold-tick="true"
+          x={Math.min(STRIP_WIDTH - 1, Math.round((thresholdPct / 100) * STRIP_WIDTH))}
+          y={0}
+          width={1}
+          height={STRIP_HEIGHT + 4}
+          fill="var(--status-needs-you)"
+        />
+      )}
+    </svg>
+  );
 }
 
 export function ContextBreakdownPopover({
@@ -31,6 +147,16 @@ export function ContextBreakdownPopover({
     8,
     `${usage.usedTokens}:${usage.maxTokens ?? "none"}`,
   );
+
+  const cacheExpiresMs = usage.promptCacheExpiresAt
+    ? Date.parse(usage.promptCacheExpiresAt)
+    : Number.NaN;
+  const cacheTracked = Number.isFinite(cacheExpiresMs);
+  // An unsubscribed read gives this render's time bucket; the shared tick then runs only while
+  // this popover is mounted and the cache is still warm.
+  const renderNowMs = useSharedClock(false);
+  const cacheWarm = cacheTracked && cacheExpiresMs > renderNowMs;
+  const nowMs = useSharedClock(cacheWarm);
 
   useEffect(() => {
     const handleMouseDown = (event: MouseEvent) => {
@@ -59,11 +185,10 @@ export function ContextBreakdownPopover({
   const isWarn =
     (usage.percent !== null && usage.percent >= 80) ||
     (usage.autoCompactThreshold !== undefined && usage.usedTokens >= usage.autoCompactThreshold);
+  const tone = isCritical ? "critical" : isWarn ? "warn" : "default";
 
-  const denominator =
-    usage.maxTokens !== null && usage.maxTokens > 0
-      ? usage.maxTokens
-      : Math.max(1, usage.usedTokens);
+  const maxTokens = usage.maxTokens !== null && usage.maxTokens > 0 ? usage.maxTokens : null;
+  const denominator = maxTokens ?? Math.max(1, usage.usedTokens);
 
   const hasBreakdown =
     usage.inputTokens !== undefined ||
@@ -83,20 +208,63 @@ export function ContextBreakdownPopover({
   const outputPct = hasBreakdown
     ? Math.min(100 - inputPct - cachedPct, clampPercent((rawOutput / denominator) * 100))
     : 0;
-  const fallbackUsedPct = clampPercent(
-    usage.percent ?? (usage.maxTokens ? (usage.usedTokens / denominator) * 100 : 100),
+  // Without a known window there is no honest fill, so the strip stays hollow.
+  const fallbackUsedPct = maxTokens === null ? 0 : clampPercent(usage.percent ?? 0);
+
+  const cells = allocateCells(
+    hasBreakdown
+      ? [
+          { segment: "input", percent: inputPct },
+          { segment: "cached", percent: cachedPct },
+          { segment: "output", percent: outputPct },
+        ]
+      : [{ segment: "used", percent: fallbackUsedPct }],
   );
 
   const thresholdPct =
-    usage.autoCompactThreshold !== undefined && usage.maxTokens !== null && usage.maxTokens > 0
-      ? clampPercent((usage.autoCompactThreshold / usage.maxTokens) * 100)
+    usage.autoCompactThreshold !== undefined && maxTokens !== null
+      ? clampPercent((usage.autoCompactThreshold / maxTokens) * 100)
       : null;
 
-  const badgeClass = isCritical
-    ? "bg-[var(--status-failed-surface)] text-[var(--status-failed)]"
-    : isWarn
-      ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]"
-      : "bg-[var(--surface-chip)] text-[var(--ink-secondary)]";
+  const headroomTokens = maxTokens === null ? null : Math.max(0, maxTokens - usage.usedTokens);
+  const toCompactTokens =
+    usage.autoCompactThreshold === undefined ? null : usage.autoCompactThreshold - usage.usedTokens;
+
+  const cacheReadShare = shareOf(
+    finiteOrNull(usage.cachedInputTokens),
+    finiteOrNull(usage.inputTokens),
+  );
+  const cacheWriteShare = shareOf(
+    finiteOrNull(usage.cacheWriteTokens),
+    finiteOrNull(usage.inputTokens),
+  );
+  const reasoningShare = shareOf(
+    finiteOrNull(usage.reasoningTokens),
+    finiteOrNull(usage.outputTokens),
+  );
+  const lastTurnDurationMs = finiteOrNull(usage.lastTurnDurationMs);
+  const cost = finiteOrNull(usage.cost);
+  const cacheRemainingMs = cacheTracked ? (cacheWarm ? cacheExpiresMs - nowMs : 0) : null;
+
+  const turnReadouts: ReadonlyArray<{
+    readonly key: string;
+    readonly label: string;
+    readonly value: string;
+  }> = [
+    ...(cacheReadShare === null
+      ? []
+      : [{ key: "cache-read", label: "Cache read", value: cacheReadShare }]),
+    ...(cacheWriteShare === null
+      ? []
+      : [{ key: "cache-write", label: "Cache write", value: cacheWriteShare }]),
+    ...(reasoningShare === null
+      ? []
+      : [{ key: "reasoning", label: "Reasoning", value: reasoningShare }]),
+    ...(lastTurnDurationMs === null
+      ? []
+      : [{ key: "duration", label: "Turn", value: formatDurationMs(lastTurnDurationMs) }]),
+    ...(cost === null ? [] : [{ key: "cost", label: "Cost", value: formatCost(cost) }]),
+  ];
 
   const rows: ReadonlyArray<{
     readonly label: string;
@@ -110,7 +278,7 @@ export function ContextBreakdownPopover({
           {
             label: "Input",
             value: usage.inputTokens.toLocaleString(),
-            dotColor: "var(--status-working)",
+            dotColor: SEGMENT_FILL.input,
           },
         ]
       : []),
@@ -119,7 +287,7 @@ export function ContextBreakdownPopover({
           {
             label: "Cached",
             value: usage.cachedInputTokens.toLocaleString(),
-            dotColor: "var(--accent-brand)",
+            dotColor: SEGMENT_FILL.cached,
           },
         ]
       : []),
@@ -128,7 +296,7 @@ export function ContextBreakdownPopover({
           {
             label: "Output",
             value: usage.outputTokens.toLocaleString(),
-            dotColor: "var(--status-success)",
+            dotColor: SEGMENT_FILL.output,
           },
         ]
       : []),
@@ -149,112 +317,102 @@ export function ContextBreakdownPopover({
       role="dialog"
       aria-label="Context window breakdown"
       data-context-breakdown-popover="true"
+      data-tone={tone}
       style={shiftX !== 0 ? { transform: `translateX(${shiftX}px)` } : undefined}
-      className="absolute top-full right-0 z-[var(--z-popover)] mt-1.5 w-[264px] rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-3 shadow-[var(--shadow-popover)]"
+      className="hud-ctx-popover"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-[var(--ink-primary)]">Context window</span>
+      <div className="hud-ctx-head">
+        <span className="hud-ctx-title">Context window</span>
         {roundedPercent !== null ? (
-          <span
-            className={`tabular-nums rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-2xs font-medium ${badgeClass}`}
-          >
+          <span className="hud-ctx-badge" data-tone={tone}>
             {roundedPercent}%
           </span>
         ) : null}
       </div>
 
-      <div className="relative mt-2.5 h-2 w-full rounded-full bg-[var(--surface-active)]">
-        <div className="flex h-full w-full overflow-hidden rounded-full">
-          {hasBreakdown ? (
-            <>
-              {inputPct > 0 ? (
-                <span
-                  data-context-segment="input"
-                  className="h-full shrink-0"
-                  style={{
-                    width: `${inputPct}%`,
-                    backgroundColor: "var(--status-working)",
-                  }}
-                />
-              ) : null}
-              {cachedPct > 0 ? (
-                <span
-                  data-context-segment="cached"
-                  className="h-full shrink-0"
-                  style={{
-                    width: `${cachedPct}%`,
-                    backgroundColor: "var(--accent-brand)",
-                  }}
-                />
-              ) : null}
-              {outputPct > 0 ? (
-                <span
-                  data-context-segment="output"
-                  className="h-full shrink-0"
-                  style={{
-                    width: `${outputPct}%`,
-                    backgroundColor: "var(--status-success)",
-                  }}
-                />
-              ) : null}
-            </>
-          ) : (
-            <span
-              data-context-segment="used"
-              className="h-full shrink-0"
-              style={{
-                width: `${fallbackUsedPct}%`,
-                backgroundColor: isCritical
-                  ? "var(--status-failed)"
-                  : isWarn
-                    ? "var(--status-needs-you)"
-                    : "var(--ink-secondary)",
-              }}
-            />
-          )}
+      <ContextStrip cells={cells} thresholdPct={thresholdPct} />
+
+      <div className="hud-ctx-readouts" data-context-readouts="true">
+        <div className="hud-ctx-readout">
+          <span className="hud-ctx-eyebrow">Occupancy</span>
+          <span className="hud-ctx-value" data-context-occupancy="true">
+            {roundedPercent !== null ? `${roundedPercent}%` : formatCompactTokens(usage.usedTokens)}
+          </span>
         </div>
-        {thresholdPct !== null ? (
+        <div className="hud-ctx-readout">
+          <span className="hud-ctx-eyebrow">Headroom</span>
+          <span className="hud-ctx-value" data-context-headroom="true">
+            {headroomTokens === null ? "--" : formatCompactTokens(headroomTokens)}
+          </span>
+        </div>
+        {toCompactTokens === null ? null : (
           <span
-            data-context-threshold-tick="true"
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 h-3.5 w-px -translate-y-1/2 bg-[var(--status-needs-you)]"
-            style={{ left: `${thresholdPct}%` }}
-          />
-        ) : null}
+            className="hud-ctx-compact"
+            data-context-to-compact="true"
+            data-due={toCompactTokens <= 0 ? "true" : "false"}
+          >
+            {toCompactTokens > 0
+              ? `▸ ${formatCompactTokens(toCompactTokens)} to compact`
+              : "▸ compact due"}
+          </span>
+        )}
       </div>
 
-      <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1.5 text-2xs">
+      <dl className="hud-ctx-grid">
         {rows.map((row) => (
-          <div key={row.label} className="flex items-center justify-between gap-2">
-            <dt className="flex min-w-0 items-center gap-1.5 text-[var(--ink-muted)]">
+          <div key={row.label} className="hud-ctx-row">
+            <dt className="hud-ctx-row-label">
               {row.dotColor ? (
                 <span
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  className="hud-ctx-dot"
                   style={{ backgroundColor: row.dotColor }}
                 />
               ) : null}
               <span className="truncate">{row.label}</span>
             </dt>
-            <dd className="tabular-nums shrink-0 font-mono text-[var(--ink-primary)]">
-              {row.value}
-            </dd>
+            <dd className="hud-ctx-row-value">{row.value}</dd>
           </div>
         ))}
       </dl>
 
+      {turnReadouts.length > 0 || cacheRemainingMs !== null ? (
+        <section aria-label="Last turn" className="hud-ctx-turn" data-context-last-turn="true">
+          <span className="hud-ctx-eyebrow">Last turn</span>
+          <div className="hud-ctx-turn-chips">
+            {turnReadouts.map((readout) => (
+              <span key={readout.key} className="hud-ctx-chip" data-turn-readout={readout.key}>
+                <span className="hud-ctx-chip-label">{readout.label}</span>
+                <span className="hud-ctx-chip-value">{readout.value}</span>
+              </span>
+            ))}
+            {cacheRemainingMs === null ? null : (
+              <span
+                className="hud-ctx-cache"
+                data-cache-state={
+                  cacheRemainingMs <= 0
+                    ? "cold"
+                    : cacheRemainingMs < CACHE_AMBER_MS
+                      ? "cooling"
+                      : "hot"
+                }
+              >
+                {cacheRemainingMs > 0
+                  ? `CACHE HOT · ${formatCacheCountdown(cacheRemainingMs)}`
+                  : "CACHE COLD"}
+              </span>
+            )}
+          </div>
+        </section>
+      ) : null}
+
       {ledgerText !== null ? (
-        <p
-          data-run-ledger="true"
-          className="tabular-nums mt-2.5 font-mono text-2xs text-[var(--ink-muted)]"
-        >
+        <p data-run-ledger="true" className="hud-ctx-ledger">
           {ledgerText}
         </p>
       ) : null}
 
-      <p className="mt-3 border-t border-[var(--hairline-subtle)] pt-2 text-2xs text-[var(--ink-muted)]">
-        Type /clear in composer for fresh context.
-      </p>
+      <p className="hud-ctx-foot">Type /clear in composer for fresh context.</p>
     </div>
   );
 }

@@ -1,0 +1,389 @@
+/*
+ * Fused Synapse instrument header, context diagnostics, and the compact live monitor.
+ * Only lazy chunks (StreamColumn, StreamHeader, ContextBreakdownPopover) import this file, so it
+ * adds zero entry CSS. Colors derive from tokens through color-mix; no animation or blur.
+ */
+
+/* Stream controls portaled into the 44px shell topbar; @container/header keeps the row's queries. */
+.hud-hdr-fused {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+}
+
+/*
+ * Four corner ticks as background images only, so Tailwind background-color states (active,
+ * hover, warn) still paint underneath. Focus rings are outlines, never clipped.
+ */
+.hud-hdr-bracket {
+  --hud-hdr-tick: 5px;
+  --hud-hdr-tick-c: color-mix(in oklab, var(--posture-accent) 58%, transparent);
+  --hud-hdr-tick-g: linear-gradient(var(--hud-hdr-tick-c), var(--hud-hdr-tick-c));
+  background-image:
+    var(--hud-hdr-tick-g), var(--hud-hdr-tick-g), var(--hud-hdr-tick-g), var(--hud-hdr-tick-g),
+    var(--hud-hdr-tick-g), var(--hud-hdr-tick-g), var(--hud-hdr-tick-g), var(--hud-hdr-tick-g);
+  background-repeat: no-repeat;
+  background-size:
+    var(--hud-hdr-tick) 1px,
+    1px var(--hud-hdr-tick),
+    var(--hud-hdr-tick) 1px,
+    1px var(--hud-hdr-tick),
+    var(--hud-hdr-tick) 1px,
+    1px var(--hud-hdr-tick),
+    var(--hud-hdr-tick) 1px,
+    1px var(--hud-hdr-tick);
+  background-position:
+    0 0,
+    0 0,
+    100% 0,
+    100% 0,
+    0 100%,
+    0 100%,
+    100% 100%,
+    100% 100%;
+}
+
+.hud-hdr-bracket:hover,
+.hud-hdr-bracket[aria-pressed="true"],
+.hud-hdr-bracket[aria-expanded="true"] {
+  --hud-hdr-tick-c: color-mix(in oklab, var(--posture-accent) 92%, transparent);
+}
+
+.hud-hdr-bracket:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
+}
+
+[data-hud="stealth"] .hud-hdr-bracket {
+  --hud-hdr-tick-c: color-mix(in oklab, var(--ink-faint) 60%, transparent);
+}
+
+.hud-hdr-urgent {
+  --hud-hdr-tick-c: color-mix(in oklab, var(--status-failed) 85%, transparent);
+  box-shadow: 0 0 calc(8px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--status-failed) 35%, transparent);
+}
+
+.hud-hdr-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+/* Context breakdown instrument. */
+.hud-ctx-popover {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: var(--z-popover);
+  width: 288px;
+  margin-top: 6px;
+  padding: 12px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-shell);
+  background-color: var(--surface-popover);
+  box-shadow:
+    var(--shadow-popover),
+    inset 0 1px 0 color-mix(in oklab, var(--posture-accent) 16%, transparent);
+  color: var(--ink-primary);
+}
+
+.hud-ctx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hud-ctx-title {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.hud-ctx-badge {
+  --hud-ctx-badge-c: var(--syn-cyan);
+  padding: 0 6px;
+  border: 1px solid color-mix(in oklab, var(--hud-ctx-badge-c) 45%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--hud-ctx-badge-c) 12%, transparent);
+  color: var(--hud-ctx-badge-c);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}
+
+.hud-ctx-badge[data-tone="warn"] {
+  --hud-ctx-badge-c: var(--status-needs-you);
+}
+
+.hud-ctx-badge[data-tone="critical"] {
+  --hud-ctx-badge-c: var(--status-failed);
+}
+
+.hud-ctx-strip {
+  display: block;
+  margin-top: 10px;
+}
+
+.hud-ctx-readouts {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.hud-ctx-readout {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hud-ctx-eyebrow {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.hud-ctx-value {
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 calc(6px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--syn-cyan) 40%, transparent);
+}
+
+.hud-ctx-compact {
+  margin-left: auto;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-ctx-compact[data-due="true"] {
+  color: var(--status-needs-you);
+}
+
+.hud-ctx-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  margin-top: 12px;
+  font-size: 11px;
+}
+
+.hud-ctx-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hud-ctx-row-label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-muted);
+}
+
+.hud-ctx-row-value {
+  flex-shrink: 0;
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-ctx-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 1px;
+}
+
+.hud-ctx-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline-subtle);
+}
+
+.hud-ctx-turn-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.hud-ctx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-chip);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 18px;
+}
+
+.hud-ctx-chip-label {
+  color: var(--ink-muted);
+}
+
+.hud-ctx-chip-value {
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-ctx-cache {
+  --hud-ctx-cache-c: var(--syn-cyan);
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border: 1px solid color-mix(in oklab, var(--hud-ctx-cache-c) 50%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--hud-ctx-cache-c) 10%, transparent);
+  color: var(--hud-ctx-cache-c);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  line-height: 18px;
+}
+
+.hud-ctx-cache[data-cache-state="cooling"] {
+  --hud-ctx-cache-c: var(--status-needs-you);
+}
+
+.hud-ctx-cache[data-cache-state="cold"] {
+  --hud-ctx-cache-c: var(--ink-muted);
+}
+
+.hud-ctx-ledger {
+  margin-top: 10px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-ctx-foot {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline-subtle);
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+/* Compact live monitor: stands in for the Stage on narrow and half-tile Synapse. */
+.hud-monitor {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  padding: 0 14px;
+  border-top: 1px solid color-mix(in oklab, var(--syn-cyan) 22%, var(--hairline-subtle));
+  background-color: color-mix(in oklab, var(--syn-cyan) 4%, var(--surface-canvas));
+}
+
+.hud-monitor-count {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--syn-cyan);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.14em;
+}
+
+.hud-monitor-led {
+  width: 6px;
+  height: 6px;
+  background-color: var(--syn-cyan);
+  box-shadow: 0 0 calc(6px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--syn-cyan) 60%, transparent);
+}
+
+.hud-monitor-pills {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.hud-monitor-pill {
+  --hud-monitor-pill-c: var(--syn-cyan);
+  display: inline-flex;
+  min-width: 0;
+  max-width: 200px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in oklab, var(--hud-monitor-pill-c) 35%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--hud-monitor-pill-c) 8%, transparent);
+  font-size: 11px;
+  line-height: 22px;
+}
+
+.hud-monitor-pill[data-phase="awaiting_approval"] {
+  --hud-monitor-pill-c: var(--status-needs-you);
+}
+
+.hud-monitor-pill[data-phase="tool_running"] {
+  --hud-monitor-pill-c: var(--accent-brand);
+}
+
+.hud-monitor-pill-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hud-monitor-pill-tool {
+  flex-shrink: 0;
+  color: var(--hud-monitor-pill-c);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.hud-monitor-more {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.hud-monitor-open {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  background-color: color-mix(in oklab, var(--syn-cyan) 10%, transparent);
+  color: var(--syn-cyan);
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.hud-monitor-open:hover {
+  background-color: color-mix(in oklab, var(--syn-cyan) 18%, transparent);
+}

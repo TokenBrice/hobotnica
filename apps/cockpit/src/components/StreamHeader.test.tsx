@@ -15,6 +15,8 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { closeContextMenu, useContextMenuState } from "../state/contextMenu.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
+import type { ThreadContextWindowUsage } from "../state/threadSync.ts";
+import { ContextBreakdownPopover } from "./ContextBreakdownPopover.tsx";
 import { ContextMenu } from "./ContextMenu.tsx";
 import { StreamHeader } from "./StreamHeader.tsx";
 import {
@@ -769,10 +771,16 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     expect(contextBtn).not.toBeNull();
     expect(contextBtn.getAttribute("aria-haspopup")).toBe("dialog");
     expect(contextBtn.getAttribute("aria-expanded")).toBe("false");
-    // Compact warning badge visible at all widths when >= 80%, and critical >= 92% uses failed bar token.
+    // Compact warning readout when >= 80%; critical >= 92% drives the segmented LED meter tone.
     expect(contextBtn.querySelector('[data-context-warn-badge="true"]')?.textContent).toBe("94%");
-    const meterBar = contextBtn.querySelector<HTMLElement>('[data-context-meter-bar="true"]');
-    expect(meterBar?.style.backgroundColor).toBe("var(--status-failed)");
+    const fullMeter = contextBtn.querySelector<SVGElement>(
+      '[data-context-instrument="full"] svg[role="meter"]',
+    );
+    expect(fullMeter?.getAttribute("data-tone")).toBe("critical");
+    expect(fullMeter?.getAttribute("aria-valuenow")).toBe("94");
+    expect(fullMeter?.querySelectorAll("rect[data-cell]")).toHaveLength(24);
+    expect(fullMeter?.querySelectorAll('rect[data-cell="cached"]')).toHaveLength(11);
+    expect(fullMeter?.querySelector("[data-threshold]")?.getAttribute("data-threshold")).toBe("80");
 
     await act(async () => {
       contextBtn.click();
@@ -1145,9 +1153,12 @@ describe("StreamHeader lastError and overlay drawers", () => {
       await Promise.resolve();
     });
 
-    // 1. Error banner renders BELOW StreamHeader with role="alert", status-failed-surface, and click-to-expand.
+    // 1. Error banner renders BELOW the fused topbar header with role="alert", status-failed-surface, and click-to-expand.
     const main = container.querySelector("main")!;
-    const header = main.querySelector("header")!;
+    expect(main.querySelector("header")).toBeNull();
+    const header = container.querySelector<HTMLElement>(
+      '[data-slot="synaptic-topbar"] [data-fused-stream-header="true"]',
+    )!;
     const alert = main.querySelector<HTMLElement>('[role="alert"]')!;
     expect(header).not.toBeNull();
     expect(alert).not.toBeNull();
@@ -1329,5 +1340,292 @@ describe("StreamHeader destination and checkout drift", () => {
     });
     root = createRoot(container);
     expect(await renderHeader(nonGit, { branch: null })).toBeNull();
+  });
+});
+
+describe("StreamHeader fused instrument header and context instrument", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function seedHeader(
+    threadId: string,
+    contextUsage: NonNullable<
+      WireOrchestrationV2ThreadProjection["providerThreads"][number]["contextUsage"]
+    >,
+  ): void {
+    const base = makeHeaderProjection(threadId);
+    useCockpitStore.setState({
+      connectionState: "connected",
+      activeThreadId: threadId,
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-1": makeProject() },
+        threadsById: { [threadId]: makeHeaderThread(threadId) },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeHeaderProjection(threadId, {
+          providerThreads: [{ ...base.providerThreads[0]!, contextUsage }],
+        }),
+      },
+    });
+  }
+
+  function instrumentMeter(variant: "full" | "micro"): SVGElement | null {
+    return container.querySelector<SVGElement>(
+      `button[aria-label^="Context window"] [data-context-instrument="${variant}"] svg[role="meter"]`,
+    );
+  }
+
+  it("portals the controls into the topbar slot when fused and waits while the slot is unmounted", () => {
+    const threadId = "thread-fused-1";
+    seedHeader(threadId, { usedTokens: 35_000, maxTokens: 475_000 });
+    const slot = document.createElement("div");
+    document.body.append(slot);
+    try {
+      act(() => {
+        root.render(<StreamHeader topbarSlot={slot} />);
+      });
+      // No standalone 40px header remains; the controls live in the topbar's 44px slot.
+      expect(container.querySelector("header")).toBeNull();
+      expect(container.childElementCount).toBe(0);
+      const fused = slot.querySelector<HTMLElement>('[data-fused-stream-header="true"]');
+      expect(fused?.getAttribute("role")).toBe("group");
+      expect(fused?.getAttribute("aria-label")).toBe("Mission controls");
+      expect(fused?.className).toContain("@container/header");
+      expect(fused?.textContent).toContain("Implement single-row stream header");
+      expect(fused?.querySelector('button[aria-label^="Context window"]')).not.toBeNull();
+      // Action triggers keep their accessible names under the HUD bracket styling.
+      const actionsBtn = fused?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Thread actions"]',
+      );
+      expect(actionsBtn?.className).toContain("hud-hdr-bracket");
+
+      act(() => {
+        root.render(<StreamHeader topbarSlot={null} />);
+      });
+      expect(slot.childElementCount).toBe(0);
+      expect(container.childElementCount).toBe(0);
+
+      act(() => {
+        root.render(<StreamHeader />);
+      });
+      expect(container.querySelector("header")?.className).toContain("@container/header");
+      expect(slot.childElementCount).toBe(0);
+    } finally {
+      slot.remove();
+    }
+  });
+
+  it("always shows the segmented LED gauge with honest tones, cached cells, and a hollow track for unknown windows", () => {
+    const threadId = "thread-led-1";
+    seedHeader(threadId, {
+      usedTokens: 35_000,
+      maxTokens: 475_000,
+      inputTokens: 30_000,
+      outputTokens: 5_000,
+      cachedInputTokens: 12_000,
+    });
+    act(() => {
+      root.render(<StreamHeader />);
+    });
+
+    // Healthy context still renders both gauges: 24 cells at 96x12, and a micro meter below 760px.
+    const full = instrumentMeter("full");
+    expect(full?.getAttribute("width")).toBe("96");
+    expect(full?.getAttribute("height")).toBe("12");
+    expect(full?.querySelectorAll("rect[data-cell]")).toHaveLength(24);
+    expect(full?.getAttribute("data-tone")).toBe("default");
+    expect(full?.getAttribute("aria-valuenow")).toBe("7");
+    expect(full?.querySelectorAll('rect[data-cell="cached"]')).toHaveLength(1);
+    expect(full?.querySelector("[data-threshold]")).toBeNull();
+    const micro = instrumentMeter("micro");
+    expect(micro?.querySelectorAll("rect[data-cell]")).toHaveLength(10);
+    expect(micro?.parentElement?.className).toContain("@[760px]/header:hidden");
+    expect(micro?.parentElement?.className).not.toMatch(/(^| )hidden/);
+    expect(container.querySelector('[data-context-instrument="micro"]')?.textContent?.trim()).toBe(
+      "7%",
+    );
+
+    // At or above the auto-compact threshold warns even below 80%.
+    seedHeader(threadId, {
+      usedTokens: 300_000,
+      maxTokens: 475_000,
+      autoCompactThreshold: 285_000,
+    });
+    act(() => {
+      root.render(<StreamHeader />);
+    });
+    expect(instrumentMeter("full")?.getAttribute("data-tone")).toBe("warn");
+    expect(
+      instrumentMeter("full")?.querySelector("[data-threshold]")?.getAttribute("data-threshold"),
+    ).toBe("60");
+    expect(
+      container
+        .querySelector('button[aria-label^="Context window"]')
+        ?.getAttribute("data-context-instrument-tone"),
+    ).toBe("warn");
+
+    // 80% warns, 92% goes critical.
+    seedHeader(threadId, { usedTokens: 160_000, maxTokens: 200_000 });
+    act(() => {
+      root.render(<StreamHeader />);
+    });
+    expect(instrumentMeter("full")?.getAttribute("data-tone")).toBe("warn");
+    seedHeader(threadId, { usedTokens: 184_000, maxTokens: 200_000 });
+    act(() => {
+      root.render(<StreamHeader />);
+    });
+    expect(instrumentMeter("micro")?.getAttribute("data-tone")).toBe("critical");
+
+    // Unknown max: no fabricated fill, the raw count stands in.
+    seedHeader(threadId, { usedTokens: 42_000 });
+    act(() => {
+      root.render(<StreamHeader />);
+    });
+    const hollow = instrumentMeter("full");
+    expect(hollow?.getAttribute("aria-valuetext")).toBe("No data");
+    expect(hollow?.hasAttribute("aria-valuenow")).toBe(false);
+    expect(hollow?.querySelectorAll('rect[data-cell="lit"]')).toHaveLength(0);
+    expect(hollow?.querySelectorAll('rect[data-cell="unlit"]')).toHaveLength(24);
+    expect(container.querySelector('[data-context-instrument="micro"]')?.textContent?.trim()).toBe(
+      "42.0k",
+    );
+  });
+});
+
+describe("ContextBreakdownPopover diagnostics", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const NOW = Date.parse("2026-12-01T09:00:00.000Z");
+
+  function usage(overrides: Partial<ThreadContextWindowUsage> = {}): ThreadContextWindowUsage {
+    return {
+      usedTokens: 120_000,
+      maxTokens: 200_000,
+      percent: 60,
+      inputTokens: 100_000,
+      outputTokens: 20_000,
+      cachedInputTokens: 60_000,
+      autoCompactThreshold: 160_000,
+      cacheWriteTokens: 8_000,
+      reasoningTokens: 5_000,
+      lastTurnDurationMs: 4_200,
+      cost: 0.4321,
+      promptCacheExpiresAt: new Date(NOW + 65_000).toISOString(),
+      ...overrides,
+    };
+  }
+
+  it("reads out the 32-cell strip, headroom, compact distance, and last-turn diagnostics", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(NOW);
+    act(() => {
+      root.render(<ContextBreakdownPopover usage={usage()} onClose={vi.fn()} />);
+    });
+
+    const popover = container.querySelector<HTMLElement>(
+      '[data-context-breakdown-popover="true"]',
+    )!;
+    expect(popover.getAttribute("data-tone")).toBe("default");
+    const strip = popover.querySelector('[data-context-strip="true"]')!;
+    expect(strip.querySelectorAll("rect:not([data-context-threshold-tick])")).toHaveLength(32);
+    // 40k uncached input, 60k cached, 20k output out of 200k: 6 + 10 + 3 cells.
+    expect(strip.querySelectorAll('[data-context-segment="input"]')).toHaveLength(6);
+    expect(strip.querySelectorAll('[data-context-segment="cached"]')).toHaveLength(10);
+    expect(strip.querySelectorAll('[data-context-segment="output"]')).toHaveLength(3);
+    expect(strip.querySelector('[data-context-threshold-tick="true"]')).not.toBeNull();
+
+    expect(popover.querySelector("[data-context-occupancy]")?.textContent).toBe("60%");
+    expect(popover.querySelector("[data-context-headroom]")?.textContent).toBe("80.0k");
+    const toCompact = popover.querySelector("[data-context-to-compact]");
+    expect(toCompact?.textContent).toBe("▸ 40.0k to compact");
+    expect(toCompact?.getAttribute("data-due")).toBe("false");
+
+    const readout = (key: string) =>
+      popover.querySelector(`[data-turn-readout="${key}"]`)?.textContent ?? null;
+    expect(readout("cache-read")).toBe("Cache read60%");
+    expect(readout("cache-write")).toBe("Cache write8%");
+    expect(readout("reasoning")).toBe("Reasoning25%");
+    expect(readout("duration")).toContain("4");
+    expect(readout("cost")).toBe("Cost$0.432");
+    const cache = popover.querySelector("[data-cache-state]");
+    expect(cache?.getAttribute("data-cache-state")).toBe("hot");
+    expect(cache?.textContent).toBe("CACHE HOT · 01:05");
+
+    // Over the threshold the strip flags a due compaction.
+    act(() => {
+      root.render(
+        <ContextBreakdownPopover
+          usage={usage({ usedTokens: 170_000, percent: 85 })}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    expect(popover.getAttribute("data-tone")).toBe("warn");
+    expect(popover.querySelector("[data-context-to-compact]")?.textContent).toBe("▸ compact due");
+    expect(popover.querySelector("[data-context-to-compact]")?.getAttribute("data-due")).toBe(
+      "true",
+    );
+  });
+
+  it("counts the prompt cache down on a shared tick that stops once cold or closed", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(NOW);
+    act(() => {
+      root.render(<ContextBreakdownPopover usage={usage()} onClose={vi.fn()} />);
+    });
+    const cache = () => container.querySelector("[data-cache-state]");
+    expect(vi.getTimerCount()).toBe(1);
+    expect(cache()?.textContent).toBe("CACHE HOT · 01:05");
+
+    act(() => {
+      vi.advanceTimersByTime(6_000);
+    });
+    expect(cache()?.textContent).toBe("CACHE HOT · 00:59");
+    expect(cache()?.getAttribute("data-cache-state")).toBe("cooling");
+
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(cache()?.textContent).toBe("CACHE COLD");
+    expect(cache()?.getAttribute("data-cache-state")).toBe("cold");
+    expect(vi.getTimerCount()).toBe(0);
+
+    // A warm cache ticks while open, and closing the popover releases the shared interval.
+    act(() => {
+      root.render(
+        <ContextBreakdownPopover
+          usage={usage({ promptCacheExpiresAt: new Date(NOW + 66_000 + 120_000).toISOString() })}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => {
+      root.render(<></>);
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    // No cache expiry reported: no chip, no tick.
+    act(() => {
+      root.render(
+        <ContextBreakdownPopover usage={usage({ promptCacheExpiresAt: null })} onClose={vi.fn()} />,
+      );
+    });
+    expect(cache()).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

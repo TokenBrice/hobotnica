@@ -14,13 +14,15 @@ import { memo } from "react";
 import "../../styles/synaptic.css";
 import { IS_MAC } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore, type SynapticLens } from "../../state/cockpitStore.ts";
-import { deriveShellPosture } from "../../state/neuralTape.ts";
+import type { ShellPosture } from "../../state/neuralTape.ts";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 
 export interface SynapticDockProps {
   readonly onStartDraft: () => void;
   readonly onToggleNav: () => void;
   readonly navOpen: boolean;
+  /** Derived once by the shell so the dock crest and topbar ribbon re-tint in the same commit. */
+  readonly posture?: ShellPosture | undefined;
 }
 
 const MOD_PREFIX = IS_MAC ? "⌘" : "Ctrl+";
@@ -62,11 +64,11 @@ export const SynapticDock = memo(function SynapticDock({
   onStartDraft,
   onToggleNav,
   navOpen,
+  posture = "nominal",
 }: SynapticDockProps) {
   const activeLens = useCockpitStore((state) => state.activeLens);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const globalNeedsYouCount = useCockpitStore((state) => state.globalNeedsYouCount);
-  const posture = useCockpitStore(deriveShellPosture);
   const providers = useCockpitStore((state) => state.providers);
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const setCommandPaletteOpen = useCockpitStore((state) => state.setCommandPaletteOpen);

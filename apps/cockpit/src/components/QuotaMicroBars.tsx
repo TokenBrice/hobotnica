@@ -1,23 +1,85 @@
-import type { QuotaMicroBarWindow } from "../state/providerOptions.ts";
+import { useSyncExternalStore } from "react";
+
+import { formatResetCountdown, type QuotaMicroBarWindow } from "../state/providerOptions.ts";
+import { HudLedMeter, type HudMeterTone } from "./synaptic/SynapticMeters.tsx";
+
+const CLOCK_TICK_MS = 1_000;
+const clockListeners = new Set<() => void>();
+let clockIntervalId: ReturnType<typeof setInterval> | null = null;
+
+function subscribeClock(listener: () => void): () => void {
+  clockListeners.add(listener);
+  clockIntervalId ??= setInterval(() => {
+    for (const notify of clockListeners) notify();
+  }, CLOCK_TICK_MS);
+  return () => {
+    clockListeners.delete(listener);
+    if (clockListeners.size === 0 && clockIntervalId !== null) {
+      clearInterval(clockIntervalId);
+      clockIntervalId = null;
+    }
+  };
+}
+
+const subscribeNever = () => () => undefined;
+
+/**
+ * One shared 1s interval for every live countdown; it runs only while a subscriber is enabled.
+ * Re-renders happen only when the time crosses a `granularityMs` bucket.
+ */
+export function useSharedClock(enabled: boolean, granularityMs = CLOCK_TICK_MS): number {
+  const readBucket = () => Math.floor(Date.now() / granularityMs) * granularityMs;
+  return useSyncExternalStore(enabled ? subscribeClock : subscribeNever, readBucket, readBucket);
+}
+
+/** Compact reset readout for a micro bar: `1h42`, `42m`, `3d4h`, or `now`. */
+function formatCompactReset(resetsInMs: number): string {
+  if (!Number.isFinite(resetsInMs) || resetsInMs <= 0) return "now";
+  const totalMinutes = Math.floor(resetsInMs / 60_000);
+  if (totalMinutes < 1) return "<1m";
+  const days = Math.floor(totalMinutes / 1_440);
+  const hours = Math.floor((totalMinutes % 1_440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) return hours > 0 ? `${days}d${hours}h` : `${days}d`;
+  if (hours > 0) return `${hours}h${String(minutes).padStart(2, "0")}`;
+  return `${minutes}m`;
+}
+
+type QuotaMicroBarInput = Pick<
+  QuotaMicroBarWindow,
+  | "id"
+  | "label"
+  | "shortLabel"
+  | "remainingPercent"
+  | "resetCountdown"
+  | "isWarning"
+  | "paceTickRatio"
+> &
+  Partial<Pick<QuotaMicroBarWindow, "resetsAt">>;
 
 export interface QuotaMicroBarsProps {
-  readonly windows: ReadonlyArray<
-    Pick<
-      QuotaMicroBarWindow,
-      | "id"
-      | "label"
-      | "shortLabel"
-      | "remainingPercent"
-      | "resetCountdown"
-      | "isWarning"
-      | "paceTickRatio"
-    >
-  >;
+  readonly windows: ReadonlyArray<QuotaMicroBarInput>;
   readonly layout?: "inline" | "stacked" | undefined;
   readonly className?: string | undefined;
 }
 
+function resolveTone(win: QuotaMicroBarInput): HudMeterTone {
+  if (win.remainingPercent < 10) return "critical";
+  return win.isWarning ? "warn" : "default";
+}
+
+const TONE_INK: Readonly<Record<HudMeterTone, string>> = {
+  default: "var(--ink-muted)",
+  success: "var(--status-success)",
+  warn: "var(--status-needs-you)",
+  critical: "var(--status-failed)",
+};
+
 export function QuotaMicroBars({ windows, layout = "inline", className }: QuotaMicroBarsProps) {
+  const live = windows.some((win) => typeof win.resetsAt === "string");
+  // Minute buckets: the readout never shows seconds, so the shared tick re-renders once a minute.
+  const nowMs = useSharedClock(live, 60_000);
+
   if (windows.length === 0) return null;
 
   const isStacked = layout === "stacked";
@@ -29,16 +91,27 @@ export function QuotaMicroBars({ windows, layout = "inline", className }: QuotaM
     <div data-slot="quota-micro-bars" className={containerClass}>
       {windows.map((win) => {
         const remainingRounded = Math.round(win.remainingPercent);
-        const barColor = win.isWarning ? "var(--status-needs-you)" : "var(--ink-secondary)";
+        const tone = resolveTone(win);
+        const resetMs = win.resetsAt ? Date.parse(win.resetsAt) : Number.NaN;
+        const liveReset = Number.isFinite(resetMs);
+        const resetCountdown = liveReset
+          ? formatResetCountdown(win.resetsAt ?? undefined, nowMs)
+          : win.resetCountdown;
         const ariaLabel = `${win.label}: ${remainingRounded}% remaining${
-          win.resetCountdown ? `, resets in ${win.resetCountdown}` : ""
+          resetCountdown ? `, resets in ${resetCountdown}` : ""
         }`;
+        const resetGlyph = liveReset
+          ? `↻ ${formatCompactReset(resetMs - nowMs)}`
+          : win.resetCountdown
+            ? `↻ ${win.resetCountdown}`
+            : null;
         return (
           <div
             key={win.id}
             role="img"
             aria-label={ariaLabel}
             title={!isStacked ? ariaLabel : undefined}
+            data-quota-window={win.id}
             className={`flex items-center gap-2 text-2xs ${isStacked ? "w-full" : ""}`}
           >
             <span
@@ -46,35 +119,32 @@ export function QuotaMicroBars({ windows, layout = "inline", className }: QuotaM
             >
               {win.shortLabel}
             </span>
-            <div
-              className={`relative h-[3px] rounded-full bg-[var(--surface-active)] ${
-                isStacked ? "min-w-0 flex-1" : "w-11 shrink-0"
-              }`}
+            <span
+              aria-hidden="true"
+              className={`inline-flex items-center ${isStacked ? "min-w-0 flex-1" : "shrink-0"}`}
             >
-              <div
-                className="h-full rounded-full"
-                style={{
-                  width: `${remainingRounded}%`,
-                  backgroundColor: barColor,
-                }}
+              <HudLedMeter
+                percent={remainingRounded}
+                thresholdPercent={win.paceTickRatio === null ? null : win.paceTickRatio * 100}
+                segments={isStacked ? 16 : 10}
+                width={isStacked ? 96 : 40}
+                height={isStacked ? 8 : 6}
+                tone={tone}
+                ariaLabel={`${win.label} remaining`}
               />
-              {win.paceTickRatio !== null ? (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute top-1/2 h-[7px] w-px -translate-y-1/2 bg-[var(--ink-primary)]/55"
-                  style={{ left: `${Math.round(win.paceTickRatio * 100)}%` }}
-                />
-              ) : null}
-            </div>
+            </span>
             <span
               className={`tabular-nums shrink-0 font-mono ${isStacked ? "w-7 text-right" : ""}`}
-              style={{ color: win.isWarning ? "var(--status-needs-you)" : "var(--ink-muted)" }}
+              style={{ color: TONE_INK[tone] }}
             >
               {remainingRounded}%
             </span>
-            {isStacked && win.resetCountdown ? (
-              <span className="tabular-nums shrink-0 font-mono text-[var(--ink-muted)]">
-                {win.resetCountdown}
+            {isStacked && resetGlyph !== null ? (
+              <span
+                data-quota-reset={win.id}
+                className="tabular-nums shrink-0 font-mono text-[var(--ink-muted)]"
+              >
+                {resetGlyph}
               </span>
             ) : null}
           </div>

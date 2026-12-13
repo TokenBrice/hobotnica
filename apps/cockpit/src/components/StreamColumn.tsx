@@ -1,6 +1,16 @@
-import { Suspense, useEffect, useLayoutEffect, type ReactNode, type RefObject } from "react";
+import type { WireSubagentActivityPhase } from "@hobotnica/contracts/cockpitWireTypes";
+import {
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
+import "../styles/hud-header.css";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { selectThreadFleet } from "../state/fleetReducer.ts";
 import { Composer, type ComposerProps } from "./Composer.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { StreamHeader, type StreamHeaderProps } from "./StreamHeader.tsx";
@@ -32,6 +42,71 @@ interface StreamColumnProps extends TimelineProps {
   readonly pendingComposerFocusRef: RefObject<string | null>;
   readonly header: Omit<StreamHeaderProps, "fleetVisible">;
   readonly composer: Omit<ComposerProps, "draftKey" | "threadId">;
+  /** Present when the Stage has no room inline and is closed; shows the compact live monitor. */
+  readonly onOpenCompactStage?: (() => void) | undefined;
+}
+
+const MONITOR_PILL_LIMIT = 3;
+
+const PHASE_LABEL: Readonly<Record<WireSubagentActivityPhase, string>> = {
+  awaiting_approval: "needs you",
+  completed: "done",
+  failed: "failed",
+  interrupted: "stopped",
+  starting: "starting",
+  thinking: "thinking",
+  tool_running: "tool",
+};
+
+/** Narrow Synapse stand-in for the Stage: live seat count, what each seat runs, one click to open. */
+function CompactLiveMonitor({
+  threadId,
+  onOpenStage,
+}: {
+  readonly threadId: string;
+  readonly onOpenStage: () => void;
+}) {
+  const fleet = useCockpitStore((state) => selectThreadFleet(state, threadId));
+  const liveSeats = useMemo(() => fleet.filter((agent) => agent.isActive), [fleet]);
+  if (liveSeats.length === 0) return null;
+  const overflow = liveSeats.length - MONITOR_PILL_LIMIT;
+  return (
+    <section
+      aria-label="Live seats monitor"
+      data-compact-live-monitor="true"
+      className="hud-monitor"
+    >
+      <span className="hud-monitor-count" data-live-seat-count={liveSeats.length}>
+        <span aria-hidden="true" className="hud-monitor-led" />
+        {liveSeats.length} LIVE {liveSeats.length === 1 ? "SEAT" : "SEATS"}
+      </span>
+      <ul className="hud-monitor-pills">
+        {liveSeats.slice(0, MONITOR_PILL_LIMIT).map((agent) => {
+          const activity = agent.activeToolName ?? PHASE_LABEL[agent.phase];
+          return (
+            <li
+              key={agent.key}
+              className="hud-monitor-pill"
+              data-phase={agent.phase}
+              title={`${agent.title}: ${agent.currentActivityLabel ?? activity}`}
+            >
+              <span className="hud-monitor-pill-name">{agent.title}</span>
+              <span className="hud-monitor-pill-tool">{activity}</span>
+            </li>
+          );
+        })}
+        {overflow > 0 ? <li className="hud-monitor-more">+{overflow}</li> : null}
+      </ul>
+      <button
+        type="button"
+        onClick={onOpenStage}
+        aria-label="Open Synapse Stage"
+        className="hud-monitor-open hud-hdr-bracket"
+      >
+        Open Stage
+      </button>
+    </section>
+  );
 }
 
 export function StreamColumn({
@@ -43,6 +118,7 @@ export function StreamColumn({
   pendingComposerFocusRef,
   header,
   composer,
+  onOpenCompactStage,
   ...timeline
 }: StreamColumnProps) {
   const snapshot = useCockpitStore((state) => state.worktreeSetupByThreadId[threadId]);
@@ -134,6 +210,9 @@ export function StreamColumn({
             <QueueTray threadId={threadId} />
           </Suspense>
         </PanelErrorBoundary>
+      ) : null}
+      {onOpenCompactStage ? (
+        <CompactLiveMonitor threadId={threadId} onOpenStage={onOpenCompactStage} />
       ) : null}
       <Composer
         key={`composer:${threadId}`}

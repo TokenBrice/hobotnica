@@ -1,6 +1,9 @@
 import type {
   WirePullRequestChecks,
   WirePullRequestSummary,
+  WireThreadPullRequestLink,
+  WireThreadPullRequestWatch,
+  WireWorktreeSetupSnapshot,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
@@ -427,8 +430,10 @@ describe("PullRequestPill lazy popover split and focus restoration", () => {
     expect(countBadge?.className).toContain("hidden");
     expect(countBadge?.className).toContain("@[520px]/header:inline");
 
-    const checksDot = trigger?.querySelector<HTMLSpanElement>('[aria-label="Checks failing"]');
-    expect(checksDot?.style.backgroundColor).toBe("var(--status-failed)");
+    // The aggregated worst open checks state lights the Checks node of the circuit.
+    const checksNode = trigger?.querySelector('[data-circuit-node="checks"]');
+    expect(checksNode?.getAttribute("data-state")).toBe("fail");
+    expect(trigger?.getAttribute("aria-label")).toContain("Checks failing");
   });
 
   it("humanizes PR badges, derives host open label, clamps popover width, and supports segmented merge method toggle", async () => {
@@ -1057,5 +1062,219 @@ describe("PullRequestPill checks and merge confirmation", () => {
     } finally {
       window.removeEventListener("keydown", bubbleEscapeListener);
     }
+  });
+});
+
+describe("PullRequestPill delivery circuit", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  const baseLink = makePrThread().pullRequests![0]!;
+  const CIRCUIT_THREAD_ID = "thread-pr-circuit";
+
+  function withSnapshot(
+    patch: Partial<NonNullable<WireThreadPullRequestLink["snapshot"]>>,
+  ): WireThreadPullRequestLink {
+    return { ...baseLink, snapshot: { ...baseLink.snapshot!, ...patch } };
+  }
+
+  function watch(patch: Partial<WireThreadPullRequestWatch>): WireThreadPullRequestWatch {
+    return {
+      headSha: "abc",
+      startedAt: T0,
+      conflicting: false,
+      failedChecks: [],
+      remarkIds: [],
+      passed: false,
+      remarksThrough: T0,
+      wakes: 0,
+      passedChecks: [],
+      ...patch,
+    };
+  }
+
+  function setupSnapshot(
+    phase: WireWorktreeSetupSnapshot["phase"],
+    checkoutStatus: WireWorktreeSetupSnapshot["stages"][number]["status"],
+  ): WireWorktreeSetupSnapshot {
+    return {
+      threadId: CIRCUIT_THREAD_ID,
+      phase,
+      startedAt: T0,
+      endedAt: null,
+      branch: "feat/lazy-popover",
+      baseRef: "main",
+      worktreePath: "/repo/wt",
+      setupScript: null,
+      stages: [
+        {
+          id: "checkout",
+          status: checkoutStatus,
+          startedAt: T0,
+          endedAt: null,
+          percent: null,
+          detail: null,
+          tail: [],
+        },
+      ],
+      error: null,
+      sequence: 1,
+    };
+  }
+
+  function renderCircuit(
+    link: WireThreadPullRequestLink,
+    options: {
+      readonly drift?: boolean;
+      readonly setup?: WireWorktreeSetupSnapshot;
+    } = {},
+  ): { readonly nodes: ReadonlyArray<string>; readonly blocked: string | null } {
+    useCockpitStore.setState({
+      worktreeSetupByThreadId:
+        options.setup === undefined ? {} : { [CIRCUIT_THREAD_ID]: options.setup },
+    });
+    act(() => {
+      root.render(
+        <PullRequestPill
+          thread={{ ...makePrThread(), id: CIRCUIT_THREAD_ID, pullRequests: [link] }}
+          checkoutDrift={options.drift === true}
+        />,
+      );
+    });
+    const nodes = Array.from(container.querySelectorAll("[data-circuit-node]")).map(
+      (node) => `${node.getAttribute("data-circuit-node")}:${node.getAttribute("data-state")}`,
+    );
+    const blocked =
+      container.querySelector("[data-blocked-stage]")?.getAttribute("data-blocked-stage") ?? null;
+    return { nodes, blocked };
+  }
+
+  it("derives passing, pending, failing, conflict, rebase, and unknown stages", () => {
+    expect(
+      renderCircuit(withSnapshot({ reviewDecision: "approved", mergeability: "mergeable" })),
+    ).toEqual({
+      nodes: ["checkout:pass", "setup:pass", "checks:pass", "review:pass", "merge:pending"],
+      blocked: "merge",
+    });
+
+    // Unreported checks, no review decision, and unknown mergeability stay distinct from failure.
+    expect(renderCircuit(withSnapshot({ checksState: null })).nodes).toEqual([
+      "checkout:pass",
+      "setup:pass",
+      "checks:unknown",
+      "review:unknown",
+      "merge:unknown",
+    ]);
+
+    expect(
+      renderCircuit(
+        withSnapshot({ checksState: "pending", isDraft: true, mergeability: "conflicting" }),
+      ),
+    ).toEqual({
+      nodes: ["checkout:pass", "setup:pass", "checks:pending", "review:pending", "merge:conflict"],
+      blocked: "checks",
+    });
+
+    // The PR watch can report failures and rebases ahead of the snapshot.
+    expect(
+      renderCircuit({
+        ...withSnapshot({ reviewDecision: "changes-requested" }),
+        watch: watch({ failedChecks: ["ci / test"], rebaseRequired: true }),
+      }),
+    ).toEqual({
+      nodes: ["checkout:pass", "setup:pass", "checks:fail", "review:fail", "merge:conflict"],
+      blocked: "checks",
+    });
+    const trigger = container.querySelector<HTMLButtonElement>("button[aria-haspopup]")!;
+    expect(trigger.getAttribute("aria-label")).toBe("Pull request #77 (open), Checks failing");
+    expect(trigger.title).toBe(
+      "Checkout: on branch ▸ Setup: ready ▸ Checks: failing ▸ Review: changes requested ▸ Merge: rebase required",
+    );
+
+    // Checkout drift and worktree setup progress drive the first two nodes.
+    expect(renderCircuit(baseLink, { drift: true }).nodes.slice(0, 2)).toEqual([
+      "checkout:conflict",
+      "setup:pass",
+    ]);
+    expect(
+      renderCircuit(baseLink, { setup: setupSnapshot("running", "running") }).nodes.slice(0, 2),
+    ).toEqual(["checkout:pending", "setup:pending"]);
+    expect(
+      renderCircuit(baseLink, { setup: setupSnapshot("failed", "failed") }).nodes.slice(0, 2),
+    ).toEqual(["checkout:fail", "setup:fail"]);
+
+    // Merged PRs light Merge and report no blocked stage; closed ones fail Merge.
+    const merged = renderCircuit(withSnapshot({ state: "merged", checksState: null }));
+    expect(merged.nodes.at(-1)).toBe("merge:pass");
+    expect(merged.blocked).toBe("none");
+    expect(renderCircuit(withSnapshot({ state: "closed" })).nodes.at(-1)).toBe("merge:fail");
+  });
+
+  it("renders the five-node circuit in the pill and names the blocked stage", async () => {
+    useCockpitStore.setState({
+      getPullRequestSummary: vi.fn().mockReturnValue(new Promise<never>(() => {})),
+      getPullRequestChecks: vi.fn().mockReturnValue(new Promise<never>(() => {})),
+      prRefreshGeneration: 0,
+    });
+    const thread: PullRequestPillProps["thread"] = {
+      ...makePrThread(),
+      pullRequests: [
+        withSnapshot({
+          checksState: "passing",
+          reviewDecision: "approved",
+          mergeability: "conflicting",
+        }),
+      ],
+    };
+
+    act(() => {
+      root.render(<PullRequestPill thread={thread} checkoutDrift={false} />);
+    });
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Pull request #77"]',
+    )!;
+    expect(trigger.getAttribute("aria-label")).toBe("Pull request #77 (open), Merge conflicts");
+    expect(trigger.title).toBe(
+      "Checkout: on branch ▸ Setup: ready ▸ Checks: passing ▸ Review: approved ▸ Merge: conflicts",
+    );
+    const nodes = Array.from(trigger.querySelectorAll("[data-circuit-node]"));
+    expect(nodes.map((node) => node.getAttribute("data-circuit-node"))).toEqual([
+      "checkout",
+      "setup",
+      "checks",
+      "review",
+      "merge",
+    ]);
+    expect(nodes.map((node) => node.getAttribute("data-state"))).toEqual([
+      "pass",
+      "pass",
+      "pass",
+      "pass",
+      "conflict",
+    ]);
+    // Conflicts render as a diamond so the state never depends on hue alone.
+    expect(nodes[4]?.tagName.toLowerCase()).toBe("path");
+    expect(
+      container.querySelector("[data-blocked-stage]")?.getAttribute("data-blocked-stage"),
+    ).toBe("merge");
+
+    act(() => {
+      root.render(<PullRequestPill thread={thread} checkoutDrift={true} />);
+    });
+    expect(trigger.getAttribute("aria-label")).toBe("Pull request #77 (open), Checkout drifted");
+    expect(
+      container.querySelector("[data-blocked-stage]")?.getAttribute("data-blocked-stage"),
+    ).toBe("checkout");
+
+    // Clicking the circuit opens the existing PR popover.
+    await act(async () => {
+      trigger.click();
+    });
+    await flushLazyPopover();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
   });
 });

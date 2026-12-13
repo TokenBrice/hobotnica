@@ -1,5 +1,5 @@
 import { AlertTriangle, Search } from "lucide-react";
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import "../../styles/synaptic.css";
 import { IS_MAC } from "../../state/cockpitHelpers.ts";
@@ -10,6 +10,8 @@ import {
   type QuotaMicroBarWindow,
 } from "../../state/providerOptions.ts";
 import { isLiveShellThread } from "../../state/shellReducer.ts";
+import { QuotaMicroBars } from "../QuotaMicroBars.tsx";
+import { HudLedMeter, type HudMeterTone } from "./SynapticMeters.tsx";
 
 const PROVIDER_ABBR: Readonly<Record<string, string>> = {
   claude: "CL",
@@ -22,7 +24,39 @@ const PROVIDER_ABBR: Readonly<Record<string, string>> = {
 
 const PALETTE_SHORTCUT = IS_MAC ? "⌘K" : "Ctrl+K";
 
-export const SynapticTopbar = memo(function SynapticTopbar() {
+export interface SynapticTopbarProps {
+  /** Synapse hands the bar's middle to the live stream header, which portals into the slot. */
+  readonly fusedStream?: boolean | undefined;
+  readonly streamSlotRef?: ((element: HTMLDivElement | null) => void) | undefined;
+  /** Narrow and half-tile widths fold host and secondary quotas into the runtime popover. */
+  readonly compact?: boolean | undefined;
+}
+
+interface QuotaChip {
+  readonly id: string;
+  readonly abbr: string;
+  readonly label: string;
+  readonly remaining: number;
+  readonly tone: HudMeterTone;
+}
+
+const QUOTA_TONE_INK: Readonly<Record<HudMeterTone, string>> = {
+  default: "var(--ink-secondary)",
+  success: "var(--status-success)",
+  warn: "var(--status-needs-you)",
+  critical: "var(--status-failed)",
+};
+
+function quotaChipTone(window: QuotaMicroBarWindow): HudMeterTone {
+  if (window.remainingPercent < 10) return "critical";
+  return window.isWarning ? "warn" : "default";
+}
+
+export const SynapticTopbar = memo(function SynapticTopbar({
+  fusedStream = false,
+  streamSlotRef,
+  compact = false,
+}: SynapticTopbarProps = {}) {
   const activeLens = useCockpitStore((state) => state.activeLens);
   const connectionState = useCockpitStore((state) => state.connectionState);
   const globalNeedsYouCount = useCockpitStore((state) => state.globalNeedsYouCount);
@@ -32,6 +66,31 @@ export const SynapticTopbar = memo(function SynapticTopbar() {
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const setCommandPaletteOpen = useCockpitStore((state) => state.setCommandPaletteOpen);
+
+  const [runtimeOpen, setRuntimeOpen] = useState(false);
+  const runtimeContainerRef = useRef<HTMLDivElement | null>(null);
+  const runtimeTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!runtimeOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (runtimeContainerRef.current?.contains(event.target as Node)) return;
+      setRuntimeOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setRuntimeOpen(false);
+      runtimeTriggerRef.current?.focus();
+    };
+    globalThis.document?.addEventListener("mousedown", handlePointerDown);
+    globalThis.window?.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      globalThis.document?.removeEventListener("mousedown", handlePointerDown);
+      globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [runtimeOpen]);
 
   const fleetSummary = useMemo(() => {
     let repoCount = 0;
@@ -53,37 +112,40 @@ export const SynapticTopbar = memo(function SynapticTopbar() {
   const activeThread = activeThreadId ? (threadsById[activeThreadId] ?? null) : null;
   const activeProject = activeThread ? (projectsById[activeThread.projectId] ?? null) : null;
 
-  const quotaChips = useMemo(() => {
-    const items: Array<{
-      readonly id: string;
-      readonly abbr: string;
-      readonly label: string;
-      readonly remaining: number;
-      readonly color: string;
-      readonly isWarning: boolean;
-    }> = [];
-    for (const provider of providers) {
-      if (!provider.enabled || provider.status === "disabled") continue;
-      const tightest = selectProviderQuotaWindows(provider).reduce<QuotaMicroBarWindow | null>(
-        (lowest, window) =>
-          lowest === null || window.remainingPercent < lowest.remainingPercent ? window : lowest,
-        null,
-      );
-      if (tightest === null) continue;
-      const identity = resolveProviderIdentityMeta(provider.driver, provider.instanceId);
-      const displayName = provider.displayName ?? provider.instanceId;
-      items.push({
-        id: provider.instanceId,
-        abbr: PROVIDER_ABBR[identity.key] ?? displayName.slice(0, 2).toUpperCase(),
-        label: `${displayName}: ${Math.round(tightest.remainingPercent)}% remaining`,
-        remaining: Math.round(tightest.remainingPercent),
-        color: identity.colorVar,
-        isWarning: tightest.isWarning,
-      });
-      if (items.length >= 3) break;
-    }
-    return items;
-  }, [providers]);
+  const quotaProviders = useMemo(
+    () =>
+      providers.flatMap((provider) => {
+        if (!provider.enabled || provider.status === "disabled") return [];
+        const windows = selectProviderQuotaWindows(provider);
+        if (windows.length === 0) return [];
+        return [
+          {
+            provider,
+            windows,
+            displayName: provider.displayName ?? provider.instanceId,
+          },
+        ];
+      }),
+    [providers],
+  );
+
+  const quotaChips = useMemo<ReadonlyArray<QuotaChip>>(
+    () =>
+      quotaProviders.slice(0, 3).map(({ provider, windows, displayName }) => {
+        const tightest = windows.reduce((lowest, window) =>
+          window.remainingPercent < lowest.remainingPercent ? window : lowest,
+        );
+        const identity = resolveProviderIdentityMeta(provider.driver, provider.instanceId);
+        return {
+          id: provider.instanceId,
+          abbr: PROVIDER_ABBR[identity.key] ?? displayName.slice(0, 2).toUpperCase(),
+          label: `${displayName}: ${Math.round(tightest.remainingPercent)}% remaining`,
+          remaining: Math.round(tightest.remainingPercent),
+          tone: quotaChipTone(tightest),
+        };
+      }),
+    [quotaProviders],
+  );
 
   const breadcrumb = useMemo(() => {
     switch (activeLens) {
@@ -118,57 +180,93 @@ export const SynapticTopbar = memo(function SynapticTopbar() {
         ? "var(--status-needs-you)"
         : "var(--status-failed)";
 
+  const showQuotaChips = !fusedStream && !compact && quotaChips.length > 0;
+  const showHostInline = !fusedStream && !compact;
+  const needsYouLabel =
+    globalNeedsYouCount > 0
+      ? compact
+        ? String(globalNeedsYouCount)
+        : `${globalNeedsYouCount} NEEDS YOU`
+      : "0 PENDING";
+
   return (
     <header
       data-slot="synaptic-topbar"
-      className="relative flex h-9 shrink-0 items-center justify-between gap-3 border-b border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-3 select-none"
+      data-fused-stream={fusedStream ? "true" : "false"}
+      data-compact={compact ? "true" : "false"}
+      className="relative flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-3 select-none"
     >
-      <div className="flex min-w-0 items-center gap-2.5">
-        <button
-          type="button"
-          onClick={() => setActiveLens("constellation")}
-          className="cockpit-brand-wordmark shrink-0 cursor-pointer text-sm leading-none font-bold tracking-[-0.02em]"
-        >
-          Хоботница
-        </button>
-        <span className="h-3.5 w-px shrink-0 bg-[var(--hairline-strong)]" aria-hidden="true" />
-        <span className="truncate font-mono text-[10.5px] tracking-wider text-[var(--ink-secondary)]">
-          {breadcrumb}
-        </span>
+      <div className={`flex min-w-0 items-center gap-2.5 ${fusedStream ? "h-full flex-1" : ""}`}>
+        {compact && fusedStream ? null : (
+          <>
+            <button
+              type="button"
+              onClick={() => setActiveLens("constellation")}
+              className="cockpit-brand-wordmark shrink-0 cursor-pointer text-sm leading-none font-bold tracking-[-0.02em]"
+            >
+              Хоботница
+            </button>
+            <span className="h-3.5 w-px shrink-0 bg-[var(--hairline-strong)]" aria-hidden="true" />
+          </>
+        )}
+        {fusedStream ? (
+          <div
+            ref={streamSlotRef}
+            id="synaptic-topbar-stream-slot"
+            data-slot="synaptic-topbar-stream-slot"
+            className="flex h-full min-w-0 flex-1 items-center"
+          />
+        ) : (
+          <span
+            data-slot="synaptic-topbar-lens"
+            className="truncate font-mono text-[10.5px] tracking-wider text-[var(--ink-secondary)]"
+          >
+            {breadcrumb}
+          </span>
+        )}
       </div>
 
-      <button
-        type="button"
-        onClick={() => setCommandPaletteOpen(true)}
-        aria-label="Search fleet, threads, or spawn wave"
-        className="hidden h-7 w-full max-w-xs cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-2.5 text-2xs text-[var(--ink-muted)] transition-colors hover:border-[var(--syn-cyan-border)] hover:text-[var(--ink-primary)] md:flex"
-      >
-        <span className="flex min-w-0 items-center gap-1.5 truncate">
-          <Search className="h-3 w-3 shrink-0 text-[var(--syn-cyan)]" aria-hidden="true" />
-          <span className="truncate">Search fleet, threads, or spawn wave...</span>
-        </span>
-        <kbd className="cockpit-kbd shrink-0">{PALETTE_SHORTCUT}</kbd>
-      </button>
+      {fusedStream ? null : (
+        <button
+          type="button"
+          onClick={() => setCommandPaletteOpen(true)}
+          aria-label="Search fleet, threads, or spawn wave"
+          className="hidden h-7 w-full max-w-xs cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-2.5 text-2xs text-[var(--ink-muted)] transition-colors hover:border-[var(--syn-cyan-border)] hover:text-[var(--ink-primary)] md:flex"
+        >
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <Search className="h-3 w-3 shrink-0 text-[var(--syn-cyan)]" aria-hidden="true" />
+            <span className="truncate">Search fleet, threads, or spawn wave...</span>
+          </span>
+          <kbd className="cockpit-kbd shrink-0">{PALETTE_SHORTCUT}</kbd>
+        </button>
+      )}
 
       <div className="flex shrink-0 items-center gap-2">
-        {quotaChips.length > 0 ? (
+        {showQuotaChips ? (
           <button
             type="button"
             onClick={() => setActiveLens("grid")}
             title="View provider quota & failover mesh"
-            className="hidden cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-2 py-1 transition-colors hover:border-[var(--syn-cyan-border)] lg:inline-flex"
+            data-slot="synaptic-quota-chips"
+            className="inline-flex cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-2 py-1 transition-colors hover:border-[var(--syn-cyan-border)]"
           >
             {quotaChips.map((chip) => (
               <span
                 key={chip.id}
                 title={chip.label}
+                data-quota-chip={chip.id}
                 className="inline-flex items-center gap-1 font-mono text-[10px] tabular-nums"
               >
                 <span className="text-[var(--ink-muted)]">{chip.abbr}</span>
-                <span
-                  className="font-semibold"
-                  style={{ color: chip.isWarning ? "var(--status-needs-you)" : chip.color }}
-                >
+                <HudLedMeter
+                  percent={chip.remaining}
+                  segments={8}
+                  width={32}
+                  height={8}
+                  tone={chip.tone}
+                  ariaLabel={chip.label}
+                />
+                <span className="font-semibold" style={{ color: QUOTA_TONE_INK[chip.tone] }}>
                   {chip.remaining}%
                 </span>
               </span>
@@ -176,33 +274,97 @@ export const SynapticTopbar = memo(function SynapticTopbar() {
           </button>
         ) : null}
 
-        <button
-          type="button"
-          onClick={() => setActiveLens("triage")}
-          aria-label={`Open Attention Triage (${globalNeedsYouCount} pending)`}
-          className={`inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border px-2 font-mono text-[10px] font-semibold tabular-nums transition-colors ${
-            globalNeedsYouCount > 0
-              ? "border-[var(--status-needs-you)]/45 bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:brightness-110"
-              : "border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-          }`}
-        >
-          <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{globalNeedsYouCount > 0 ? `${globalNeedsYouCount} NEEDS YOU` : "0 PENDING"}</span>
-        </button>
+        {fusedStream && globalNeedsYouCount === 0 ? null : (
+          <button
+            type="button"
+            onClick={() => setActiveLens("triage")}
+            aria-label={`Open Attention Triage (${globalNeedsYouCount} pending)`}
+            className={`inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border px-2 font-mono text-[10px] font-semibold tabular-nums transition-colors ${
+              globalNeedsYouCount > 0
+                ? "border-[var(--status-needs-you)]/45 bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:brightness-110"
+                : "border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{needsYouLabel}</span>
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => setActiveLens("grid")}
-          title={`Local runtime: ${hostLabel} (${connectionState})`}
-          className="hidden cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] sm:inline-flex"
-        >
-          <span
-            aria-hidden="true"
-            className="h-1.5 w-1.5 rounded-full"
-            style={{ backgroundColor: connectionColor }}
-          />
-          <span>{hostLabel}</span>
-        </button>
+        <div ref={runtimeContainerRef} className="relative shrink-0">
+          <button
+            ref={runtimeTriggerRef}
+            type="button"
+            onClick={() => setRuntimeOpen((open) => !open)}
+            aria-haspopup="dialog"
+            aria-expanded={runtimeOpen}
+            aria-label={`Local runtime ${hostLabel} (${connectionState})`}
+            title={`Local runtime: ${hostLabel} (${connectionState})`}
+            data-slot="synaptic-runtime-trigger"
+            className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 font-mono text-[10px] transition-colors ${
+              runtimeOpen
+                ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: connectionColor }}
+            />
+            {showHostInline ? <span>{hostLabel}</span> : null}
+          </button>
+
+          {runtimeOpen ? (
+            <div
+              role="dialog"
+              aria-label="Runtime status"
+              data-slot="synaptic-runtime-popover"
+              className="absolute top-full right-0 z-[var(--z-popover)] mt-1.5 w-[264px] rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-3 shadow-[var(--shadow-popover)]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] tracking-wider text-[var(--ink-secondary)]">
+                  LOCAL RUNTIME
+                </span>
+                <span
+                  className="inline-flex items-center gap-1.5 font-mono text-2xs"
+                  style={{ color: connectionColor }}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: connectionColor }}
+                  />
+                  {connectionState}
+                </span>
+              </div>
+              <p className="tabular-nums mt-2 font-mono text-xs text-[var(--ink-primary)]">
+                {hostLabel}
+              </p>
+              {quotaProviders.length > 0 ? (
+                <div className="mt-3 flex flex-col gap-1.5 border-t border-[var(--hairline-subtle)] pt-2">
+                  {quotaProviders.map(({ provider, windows, displayName }) => (
+                    <div key={provider.instanceId} className="space-y-1">
+                      <p className="break-words text-2xs text-[var(--ink-secondary)]">
+                        {displayName}
+                      </p>
+                      <QuotaMicroBars windows={windows} layout="stacked" />
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => {
+                  setRuntimeOpen(false);
+                  setActiveLens("grid");
+                }}
+                className="mt-3 inline-flex h-7 w-full cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] font-mono text-2xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--syn-cyan-border)] hover:text-[var(--ink-primary)]"
+              >
+                Open Neural Grid
+              </button>
+            </div>
+          ) : null}
+        </div>
       </div>
 
       <span
