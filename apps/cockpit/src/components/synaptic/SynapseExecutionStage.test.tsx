@@ -1343,7 +1343,7 @@ describe("SynapseExecutionStage", () => {
     ]);
   });
 
-  it("orders a live wave's summary blockers first with activity and the latest event", () => {
+  it("keeps stable seat order while marking blockers with activity and the latest event", () => {
     seedStore([
       seat("runner", {
         currentActivityLabel: "Editing src/Orbit.tsx",
@@ -1376,15 +1376,17 @@ describe("SynapseExecutionStage", () => {
     expect(report.dataset.reportState).toBe("live");
     const rows = Array.from(report.querySelectorAll<HTMLElement>("[data-report-seat]"));
     expect(rows.map((row) => [row.dataset.reportSeat, row.dataset.blocking])).toEqual([
+      ["runner", undefined],
       ["gated", "true"],
       ["broken", "true"],
-      ["runner", undefined],
     ]);
-    expect(rows[1]!.querySelector("[data-report-outcome]")?.textContent).toBe("Tests exploded");
-    expect(rows[2]!.querySelector("[data-report-activity]")?.textContent).toBe(
+    expect(rows[0]!.querySelector("[data-report-activity]")?.textContent).toBe(
       "Editing src/Orbit.tsx",
     );
-    expect(rows[2]!.querySelector("[data-report-latest]")?.textContent).toBe("Angles fixed.");
+    expect(rows[0]!.querySelector("[data-report-latest]")?.textContent).toBe("Angles fixed.");
+    expect(rows[1]!.dataset.exception).toBe("needs-you");
+    expect(rows[2]!.dataset.exception).toBe("failed");
+    expect(rows[2]!.querySelector("[data-report-outcome]")?.textContent).toBe("Tests exploded");
     expect(report.querySelector("[data-report-summary]")?.textContent).toBe(
       "1 need you · 1 failed · 1 running.",
     );
@@ -1426,17 +1428,17 @@ describe("SynapseExecutionStage", () => {
       });
       expect(summary()).toBe("1 чека на вас · 1 неуспео · 1 у току.");
       expect(rows().map((row) => [row.dataset.reportSeat, row.dataset.tone])).toEqual([
+        ["runner", "working"],
         ["gated", "needs"],
         ["broken", "failed"],
-        ["runner", "working"],
       ]);
-      expect(rows()[0]!.querySelector("[data-report-status]")?.textContent).toBe(
-        "Потребно одобрење",
-      );
-      expect(rows()[1]!.querySelector("[data-report-outcome]")?.textContent).toBe("Tests exploded");
-      expect(rows()[2]!.querySelector("[data-report-activity]")?.textContent).toBe(
+      expect(rows()[0]!.querySelector("[data-report-activity]")?.textContent).toBe(
         "Editing src/Orbit.tsx",
       );
+      expect(rows()[1]!.querySelector("[data-report-status]")?.textContent).toBe(
+        "Потребно одобрење",
+      );
+      expect(rows()[2]!.querySelector("[data-report-outcome]")?.textContent).toBe("Tests exploded");
       expect(container.querySelector("[data-stage-thread-total]")?.textContent).toBe(
         "укупно у нити: 3",
       );
@@ -1446,12 +1448,12 @@ describe("SynapseExecutionStage", () => {
       });
     }
     expect(summary()).toBe("1 need you · 1 failed · 1 running.");
-    expect(rows()[0]!.querySelector("[data-report-status]")?.textContent).toBe("Needs approval");
+    expect(rows()[1]!.querySelector("[data-report-status]")?.textContent).toBe("Needs approval");
   });
 
-  it("counts verdicts and aggregates bars for large waves in the pure report", () => {
+  it("counts verdicts in stable order, renders per-seat marks up to 48, and aggregates larger waves", () => {
     seedStore(
-      Array.from({ length: 20 }, (_, index) =>
+      Array.from({ length: 50 }, (_, index) =>
         seat(`s${index}`, {
           startedAtMs: T0_MS + 60_000 + index,
           phase: "completed",
@@ -1473,18 +1475,358 @@ describe("SynapseExecutionStage", () => {
         : agent,
     );
     const report = buildWaveReport({ ...wave!, agents });
-    expect(report.seats[0]!.agent.key).toBe(agents[3]!.key);
-    expect(report.seats[0]!.outcome).toBe("Owner missing");
+    // Exception priority never re-sorts the report list; seat 3 stays at position 3.
+    expect(report.seats[3]!.agent.key).toBe(agents[3]!.key);
+    expect(report.seats[3]!.outcome).toBe("Owner missing");
+    expect(report.seats[3]!.exception).toBe("blocking_verdict");
     expect(report.blockingVerdicts).toBe(1);
-    expect(report.missingReports).toBe(19);
+    expect(report.missingReports).toBe(49);
     expect(report.summary).toBe(
-      "All 20 seats returned · 1 blocking verdict · 19 without a report.",
+      "All 50 seats returned · 1 blocking verdict · 49 without a report.",
     );
 
     act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
     const bars = container.querySelector<HTMLElement>(".syn-report-bars")!;
     expect(bars.dataset.aggregated).toBe("true");
     expect(bars.querySelectorAll("i")).toHaveLength(1);
+  });
+
+  it("keeps durable zero-based seatIndex, distinct exception shapes, and direct blocker jumps in a 40-seat wave", async () => {
+    const verdicts: Readonly<Record<number, { title: string; summary: string }>> = {
+      22: { title: "Portrait cache", summary: "Duplicate aliases win" },
+      31: { title: "Importer", summary: "Missing metadata" },
+      38: { title: "Release archive", summary: "Checksum mismatch" },
+    };
+    const telemetry = Array.from({ length: 40 }, (_, index) =>
+      seat(`seat-${String(index).padStart(2, "0")}`, {
+        seatIndex: index,
+        title: verdicts[index]?.title ?? `Reviewer ${index}`,
+        startedAtMs: T0_MS + 60_000 + index,
+        phase: index === 39 ? "thinking" : "completed",
+        completedAtMs: index === 39 ? null : T0_MS + 90_000,
+      }),
+    );
+    const turnItems = Array.from({ length: 40 }, (_, index) => ({
+      id: `item-${index}`,
+      threadId: THREAD_ID,
+      runId: "run-1",
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: index + 1,
+      type: "subagent" as const,
+      subagentId: `seat-${String(index).padStart(2, "0")}`,
+      childThreadId: null,
+      origin: "app_owned" as const,
+      driver: "codex" as const,
+      providerInstanceId: "codex",
+      title: verdicts[index]?.title ?? `Reviewer ${index}`,
+      prompt: "Review",
+      result: index === 39 ? null : verdicts[index] ? verdicts[index]!.summary : "Clean review.",
+      status: index === 39 ? ("running" as const) : ("completed" as const),
+      startedAt: "2026-11-27T10:01:00.000Z",
+      updatedAt: "2026-11-27T10:01:30.000Z",
+      completedAt: index === 39 ? null : "2026-11-27T10:01:30.000Z",
+      ...(verdicts[index]
+        ? {
+            structuredVerdict: {
+              verdict: "block" as const,
+              summary: verdicts[index]!.summary,
+              blockersCount: 1,
+            },
+          }
+        : {}),
+    }));
+    seedStore(telemetry, makeThreadProjection({ turnItems }));
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+
+    const stage = container.querySelector<HTMLElement>("[data-synapse-execution-stage]")!;
+    expect(stage.querySelector("[data-stage-blocking-verdicts]")?.textContent).toBe(
+      "3 blocking verdicts",
+    );
+
+    // Report header draws one mark per seat for all 40 seats: chevrons for blockers, hollow for pending, ticks for completed.
+    const marks = Array.from(stage.querySelectorAll<HTMLElement>("[data-report-mark]"));
+    expect(marks).toHaveLength(40);
+    expect(marks[0]!.dataset.seatIndex).toBe("0");
+    expect(marks[0]!.dataset.markShape).toBe("tick");
+    expect(marks[22]!.dataset.seatIndex).toBe("22");
+    expect(marks[22]!.dataset.markShape).toBe("chevron");
+    expect(marks[31]!.dataset.markShape).toBe("chevron");
+    expect(marks[38]!.dataset.markShape).toBe("chevron");
+    expect(marks[39]!.dataset.markShape).toBe("hollow");
+
+    // Capped graph (12) and capped report (16) include blockers 22, 31, 38 via exception priority without re-sorting.
+    const graphSeats = () =>
+      Array.from(stage.querySelectorAll<HTMLElement>("li[data-seat-key]")).map(
+        (li) => li.dataset.seatIndex,
+      );
+    expect(graphSeats()).toEqual(["0", "1", "2", "3", "4", "5", "6", "7", "22", "31", "38", "39"]);
+    expect(stage.querySelector('li[data-seat-index="0"] [data-seat-badge]')?.textContent).toBe(
+      "00",
+    );
+    expect(stage.querySelector('li[data-seat-index="22"] [data-seat-status]')?.textContent).toBe(
+      "BLOCKING",
+    );
+    expect(
+      stage.querySelector('li[data-seat-index="22"] [data-exception-shape="chevron"]'),
+    ).not.toBeNull();
+    expect(stage.querySelector('g[data-seat-index="22"] [data-fiber-blocker]')).not.toBeNull();
+
+    const reportRows = Array.from(stage.querySelectorAll<HTMLElement>("[data-report-seat]"));
+    expect(reportRows.map((row) => row.dataset.seatIndex)).toEqual([
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "22",
+      "31",
+      "38",
+    ]);
+    expect(reportRows[0]!.querySelector("[data-seat-badge]")?.textContent).toBe("00");
+    expect(reportRows[13]!.querySelector("[data-seat-badge]")?.textContent).toBe("22");
+    expect(reportRows[13]!.dataset.exception).toBe("blocking-verdict");
+    expect(reportRows[13]!.querySelector("[data-report-verdict]")?.textContent).toContain(
+      "Blocking verdict",
+    );
+
+    // First/Next blocker steps directly through 22 -> 31 -> 38 -> 22 even while inspecting.
+    const reportBlockerBtn = stage.querySelector<HTMLButtonElement>("[data-report-next-blocker]")!;
+    expect(reportBlockerBtn.textContent).toContain("First blocker");
+    await act(async () => reportBlockerBtn.click());
+    await flushMicrotasks();
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("seat-22");
+
+    const graphBlockerBtn = () =>
+      stage.querySelector<HTMLButtonElement>("[data-graph-next-blocker]")!;
+    expect(graphBlockerBtn().textContent).toContain("Next blocker");
+    await act(async () => graphBlockerBtn().click());
+    await flushMicrotasks();
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("seat-31");
+
+    await act(async () => graphBlockerBtn().click());
+    await flushMicrotasks();
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("seat-38");
+
+    // Serbian Cyrillic translates blocker labels while preserving dynamic reviewer titles verbatim.
+    try {
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+      expect(graphBlockerBtn().textContent).toContain("Следећи блокатор");
+      expect(stage.querySelector('li[data-seat-index="22"] .syn-seat-title')?.textContent).toBe(
+        "Portrait cache",
+      );
+      expect(stage.querySelector('li[data-seat-index="22"] [data-seat-status]')?.textContent).toBe(
+        "БЛОКИРА",
+      );
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+    }
+  });
+
+  it("reveals an omitted blocker below the 12-seat graph cap when stepping Next blocker and never renumbers on late verdicts", async () => {
+    // 14 failed seats (0..13) fill the 12-seat graph cap; blocking verdicts sit at 22, 31, 38.
+    const telemetry = Array.from({ length: 40 }, (_, index) =>
+      seat(`seat-${String(index).padStart(2, "0")}`, {
+        seatIndex: index,
+        title: `Seat ${index}`,
+        startedAtMs: T0_MS + 60_000 + index,
+        phase: index < 14 ? "failed" : "completed",
+        completedAtMs: T0_MS + 90_000,
+      }),
+    );
+    const turnItems = [22, 31, 38].map((index, position) => ({
+      id: `item-${index}`,
+      threadId: THREAD_ID,
+      runId: "run-1",
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: position + 1,
+      type: "subagent" as const,
+      subagentId: `seat-${String(index).padStart(2, "0")}`,
+      childThreadId: null,
+      origin: "app_owned" as const,
+      driver: "codex" as const,
+      providerInstanceId: "codex",
+      title: `Seat ${index}`,
+      prompt: "Review",
+      result: `Finding on ${index}`,
+      status: "completed" as const,
+      startedAt: "2026-11-27T10:01:00.000Z",
+      updatedAt: "2026-11-27T10:01:30.000Z",
+      completedAt: "2026-11-27T10:01:30.000Z",
+      structuredVerdict: {
+        verdict: "block" as const,
+        summary: `Blocker ${index}`,
+        blockersCount: 1,
+      },
+    }));
+    seedStore(telemetry, makeThreadProjection({ turnItems }));
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+
+    const stage = container.querySelector<HTMLElement>("[data-synapse-execution-stage]")!;
+    // Initially seat 22 is omitted under the 12-seat cap because 0..13 failed first.
+    expect(stage.querySelector('li[data-seat-index="22"]')).toBeNull();
+
+    // Jump straight from seat 13 to seat 22 via Next blocker: seat 22 is revealed in place without renumbering.
+    act(() =>
+      useCockpitStore.getState().inspectSubagent({
+        key: "seat-13",
+        owningThreadId: THREAD_ID,
+        subagentId: "seat-13",
+        childThreadId: null,
+        origin: "app_owned",
+      }),
+    );
+    const nextBtn = () => stage.querySelector<HTMLButtonElement>("[data-graph-next-blocker]")!;
+    expect(nextBtn().getAttribute("aria-label")).toContain("Seat 22");
+    await act(async () => nextBtn().click());
+    await flushMicrotasks();
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("seat-22");
+    expect(stage.querySelector('li[data-seat-index="22"]')).not.toBeNull();
+    expect(stage.querySelector('li[data-seat-index="0"] [data-seat-badge]')?.textContent).toBe(
+      "00",
+    );
+    expect(stage.querySelector('li[data-seat-index="22"] [data-seat-badge]')?.textContent).toBe(
+      "22",
+    );
+  });
+
+  it("folds repetitive healthy running activity in Focus while keeping exceptions, outcomes, and changed files accessible", () => {
+    seedStore([
+      seat("healthy-1", {
+        seatIndex: 0,
+        title: "Healthy worker A",
+        currentActivityLabel: "Running grep",
+        workingSet: [edit("src/alpha.ts")],
+      }),
+      seat("healthy-2", {
+        seatIndex: 1,
+        title: "Healthy worker B",
+        startedAtMs: T0_MS + 60_001,
+        currentActivityLabel: "Reading docs",
+      }),
+      seat("done-outcome", {
+        seatIndex: 2,
+        title: "Finished reviewer",
+        startedAtMs: T0_MS + 60_002,
+        phase: "completed",
+        completedAtMs: T0_MS + 70_000,
+      }),
+      seat("broken", {
+        seatIndex: 3,
+        title: "Broken check",
+        startedAtMs: T0_MS + 60_003,
+        phase: "failed",
+        completedAtMs: T0_MS + 70_000,
+        failureSummary: "Lint failed",
+      }),
+    ]);
+    useCockpitStore.setState((state) => ({
+      workspace: { ...state.workspace, focus: true },
+      threadSubagentsByThreadId: {
+        [THREAD_ID]: {
+          entries: [
+            makeSubagentSummary({
+              key: "done-outcome",
+              subagentId: "done-outcome",
+              threadId: THREAD_ID,
+              waveId: WAVE_NEW,
+              title: "Finished reviewer",
+              resultPreview: "All routes verified.",
+            }),
+          ],
+          nextCursor: null,
+          loading: false,
+          loaded: true,
+        },
+      },
+    }));
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+
+    const stage = container.querySelector<HTMLElement>("[data-synapse-execution-stage]")!;
+    expect(stage.dataset.focusMode).toBe("true");
+    expect(stage.querySelector<HTMLElement>("[data-stage-top-layer]")?.dataset.compact).toBe(
+      "true",
+    );
+
+    const report = stage.querySelector<HTMLElement>("[data-stage-wave-report]")!;
+    const visibleKeys = () =>
+      Array.from(report.querySelectorAll<HTMLElement>("[data-report-seat]")).map(
+        (row) => row.dataset.reportSeat,
+      );
+    // Healthy running seats are folded out of the report; outcomes, changed files, and exceptions stay visible.
+    expect(visibleKeys()).toEqual(["done-outcome", "broken"]);
+    expect(report.querySelector("[data-report-scope]")?.textContent).toContain("src/alpha.ts");
+
+    const foldToggle = report.querySelector<HTMLButtonElement>("[data-report-folded-healthy]")!;
+    expect(foldToggle.dataset.reportFoldedHealthy).toBe("2");
+    expect(foldToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(foldToggle.textContent).toContain("2 healthy seats folded");
+
+    act(() => foldToggle.click());
+    expect(foldToggle.getAttribute("aria-expanded")).toBe("true");
+    // Unfolding restores them in their original stable wave order.
+    expect(visibleKeys()).toEqual(["healthy-1", "healthy-2", "done-outcome", "broken"]);
+  });
+
+  it("keeps unnumbered older seats free of fabricated indices and avoids identity collisions on follow-up seats", () => {
+    seedStore([
+      seat("follow-1", {
+        subagentId: "task-1",
+        childThreadId: "child-shared",
+        title: "First pass",
+        startedAtMs: T0_MS + 60_000,
+        phase: "completed",
+        completedAtMs: T0_MS + 70_000,
+      }),
+      seat("follow-2", {
+        subagentId: "task-2",
+        childThreadId: "child-shared",
+        title: "Follow-up pass",
+        startedAtMs: T0_MS + 60_001,
+        phase: "thinking",
+      }),
+    ]);
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+
+    const stage = container.querySelector<HTMLElement>("[data-synapse-execution-stage]")!;
+    const reportRows = Array.from(stage.querySelectorAll<HTMLElement>("[data-report-seat]"));
+    expect(reportRows).toHaveLength(2);
+    expect(reportRows[0]!.dataset.seatIndex).toBeUndefined();
+    expect(reportRows[1]!.dataset.seatIndex).toBeUndefined();
+    expect(reportRows[0]!.querySelector('[data-seat-badge="unnumbered"]')).not.toBeNull();
+    expect(reportRows[0]!.dataset.seatIdentity).not.toBe(reportRows[1]!.dataset.seatIdentity);
+
+    // Inspecting task-1 selects only task-1 even though task-2 shares childThreadId.
+    act(() =>
+      useCockpitStore.getState().inspectSubagent({
+        key: "child-shared",
+        owningThreadId: THREAD_ID,
+        subagentId: "task-1",
+        childThreadId: "child-shared",
+        origin: "app_owned",
+      }),
+    );
+    const cards = Array.from(stage.querySelectorAll<HTMLElement>("li[data-seat-key]"));
+    expect(cards.map((card) => card.dataset.selected)).toEqual(["true", undefined]);
   });
 
   it("renders a quiet empty state when the thread has no subagents", () => {

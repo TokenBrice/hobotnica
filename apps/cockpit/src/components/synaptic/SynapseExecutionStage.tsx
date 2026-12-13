@@ -24,6 +24,7 @@ import {
 
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-stage.css";
+import "../../styles/wave-seat.css";
 import {
   buildMessageDispatch,
   type ForwardedShortcutEvent,
@@ -46,6 +47,7 @@ import { PanelErrorBoundary } from "../PanelErrorBoundary.tsx";
 import { StageWaveReport, buildWaveReport } from "./StageWaveReport.tsx";
 import { SynapticWaveGraph } from "./SynapticWaveGraph.tsx";
 import { WorkingSetMatrix, countWorkingSetCollisionFiles } from "./WorkingSetMatrix.tsx";
+import { matchesInspectedTarget, stableSeatId } from "./waveSeatHelpers.ts";
 
 export interface SynapseExecutionStageProps {
   readonly threadId: string;
@@ -453,6 +455,7 @@ function ThreadSynapseExecutionStage({
   const t = useT("fleet");
   const allAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
+  const focusMode = useCockpitStore((state) => state.workspace.focus);
   const inspectedTarget = useCockpitStore((state) => state.inspectedChild.target);
   const selectedWaveId = useCockpitStore(
     (state) => state.selectedWaveIdByThreadId[threadId] ?? null,
@@ -477,10 +480,12 @@ function ThreadSynapseExecutionStage({
     () => groupFleetAgentsByWave(allAgents, "all", threadsById),
     [allAgents, threadsById],
   );
-  const inspectedWaveId =
-    inspectedKey === null
+  const inspectedAgent =
+    inspectedTarget === null
       ? null
-      : (allAgents.find((agent) => agent.key === inspectedKey)?.waveId ?? null);
+      : (allAgents.find((agent) => matchesInspectedTarget(agent, inspectedTarget)) ?? null);
+  const inspectedSeatId = inspectedAgent === null ? null : stableSeatId(inspectedAgent);
+  const inspectedWaveId = inspectedAgent?.waveId ?? null;
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- an inspect from any lens (Constellation, Fleet rail) moves the persisted wave selection to that seat's wave before paint, and closing the inspector keeps it
   useLayoutEffect(() => {
     if (inspectedWaveId !== null) setSelectedWaveIdForThread(threadId, inspectedWaveId);
@@ -500,11 +505,12 @@ function ThreadSynapseExecutionStage({
   const narrow = useNarrowTopLayer(topRef, waves.length > 0);
   const collisionCount = useMemo(() => countWorkingSetCollisionFiles(waveAgents), [waveAgents]);
   const inspecting = inspectedTarget !== null;
-  const compact = densityOverride === null ? inspecting : densityOverride === "compact";
+  const compact =
+    densityOverride === null ? inspecting || focusMode : densityOverride === "compact";
 
   const handleSelectSeat = (agent: FleetAgentEntry) => {
     setSelectedWaveId(agent.waveId);
-    if (agent.key === inspectedKey) return;
+    if (matchesInspectedTarget(agent, inspectedTarget)) return;
     inspectSubagent({
       key: agent.key,
       owningThreadId: agent.owningThreadId,
@@ -571,6 +577,7 @@ function ThreadSynapseExecutionStage({
       aria-label={t("Live execution stage")}
       data-synapse-execution-stage=""
       data-inspecting={inspecting ? "true" : undefined}
+      data-focus-mode={focusMode ? "true" : undefined}
       data-top-density={densityOverride ?? undefined}
       className="syn-stage syn-topo-canvas focus:outline-none"
     >
@@ -611,6 +618,16 @@ function ThreadSynapseExecutionStage({
           {counts.failed > 0 ? (
             <span className="text-[var(--status-failed)]">
               {t("{count} failed", { count: counts.failed })}
+            </span>
+          ) : null}
+          {report !== null && report.blockingVerdicts > 0 ? (
+            <span
+              data-stage-blocking-verdicts={report.blockingVerdicts}
+              className="text-[var(--status-failed)]"
+            >
+              {report.blockingVerdicts === 1
+                ? t("{count} blocking verdict", { count: 1 })
+                : t("{count} blocking verdicts", { count: report.blockingVerdicts })}
             </span>
           ) : null}
           <span data-stage-thread-total="" className="syn-stage-counts-total">
@@ -751,6 +768,7 @@ function ThreadSynapseExecutionStage({
                       waves={waves}
                       selectedWaveId={wave?.waveId ?? null}
                       inspectedKey={inspectedKey}
+                      inspectedSeatId={inspectedSeatId}
                       onSelectWave={setSelectedWaveId}
                       onSelectSeat={handleSelectSeat}
                     />
@@ -788,6 +806,8 @@ function ThreadSynapseExecutionStage({
                 key={wave.waveId}
                 wave={wave}
                 report={report}
+                focusMode={focusMode}
+                threadsById={threadsById}
                 pinnedCompare={pinnedCompare}
                 onInspect={handleSelectSeat}
                 onComparePinned={(keys) => openCompareWithKeys(threadId, keys)}

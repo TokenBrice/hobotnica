@@ -363,8 +363,9 @@
 
 .syn-report-row {
   display: flex;
-  align-items: baseline;
-  gap: 0.75rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
 }
 
 .syn-report-k {
@@ -386,14 +387,53 @@
 
 .syn-report-bars {
   display: flex;
-  gap: 3px;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 2px;
   margin: 0.625rem 0;
+  overflow-x: auto;
 }
 
-.syn-report-bars > i {
+.syn-report-bars[data-aggregated="true"] > i {
   flex: 1;
   height: 4px;
   background: var(--report-bar, var(--ink-faint));
+}
+
+.syn-report-mark {
+  display: inline-flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 9px;
+  max-width: 22px;
+  font-style: normal;
+  color: var(--report-bar, var(--ink-faint));
+}
+
+.syn-report-mark[data-exception="blocking-verdict"] {
+  color: var(--status-failed);
+}
+
+.syn-report-mark[data-mark-shape="hollow"][data-tone="success"] {
+  color: var(--ink-faint);
+}
+
+.syn-report-mark-svg {
+  display: block;
+  width: 10px;
+  height: 14px;
+}
+
+.syn-report-mark-num {
+  font: 600 0.5625rem / 1 var(--font-mono);
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.syn-report-mark[data-exception] .syn-report-mark-num {
+  color: var(--ink-primary);
 }
 
 .syn-report [data-tone="success"] {
@@ -408,7 +448,9 @@
   --report-bar: var(--status-needs-you);
 }
 
-.syn-report [data-tone="failed"] {
+.syn-report [data-tone="failed"],
+.syn-report [data-tone="blocking"],
+.syn-report [data-exception="blocking-verdict"] {
   --report-bar: var(--status-failed);
 }
 
@@ -448,9 +490,44 @@
   border-left-color: var(--report-bar, var(--status-needs-you));
 }
 
+.syn-report-seat[data-exception="blocking-verdict"] {
+  border-left-color: var(--status-failed);
+}
+
 .syn-report-index {
-  font: 0.6875rem / 1.5 var(--font-mono);
+  font: 600 0.6875rem / 1.5 var(--font-mono);
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.syn-report-index-unnumbered {
   color: var(--ink-faint);
+}
+
+.syn-report-fold-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  align-self: flex-start;
+  min-height: 24px;
+  margin-top: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  font: 500 0.6875rem / 1.2 var(--font-sans);
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.syn-report-fold-toggle:hover {
+  color: var(--ink-primary);
+  background: var(--surface-hover);
+}
+
+.syn-report-fold-toggle:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
 }
 
 .syn-report-main {
@@ -831,12 +908,17 @@
   --syn-seat-laser: var(--status-needs-you);
 }
 
-.syn-seat[data-phase-tone="failed"] {
+.syn-seat[data-phase-tone="failed"],
+.syn-seat[data-phase-tone="blocking"] {
   --syn-seat-laser: var(--status-failed);
 }
 
 .syn-seat[data-phase-tone="done"] {
   --syn-seat-laser: var(--status-success);
+}
+
+.syn-seat[data-exception="blocking-verdict"]:not([data-selected="true"]) {
+  border-color: color-mix(in oklab, var(--status-failed) 42%, transparent);
 }
 
 .syn-seat:hover {
@@ -924,6 +1006,7 @@
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
+  gap: 0.25rem;
   max-width: 8.5rem;
   padding: 0 0.375rem;
   overflow: hidden;
@@ -951,7 +1034,8 @@
   --syn-stamp-c: var(--status-needs-you);
 }
 
-.syn-seat-stamp[data-tone="failed"] {
+.syn-seat-stamp[data-tone="failed"],
+.syn-seat-stamp[data-tone="blocking"] {
   --syn-stamp-c: var(--status-failed);
 }
 
@@ -1316,4 +1400,43 @@ button.syn-matrix-file:hover .syn-matrix-file-name {
   text-align: center;
   font-size: 0.75rem;
   color: var(--ink-muted);
+}
+
+/* Quiet Focus / Stealth, reduced motion, and forced-colors discipline. */
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-stage-header {
+  background: transparent;
+}
+
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-report::before,
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-graph-body[data-graph-frame="live"],
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-seat::after {
+  box-shadow: none;
+}
+
+:is([data-hud="stealth"], [data-focus-mode="true"]) .syn-seat-stamp {
+  text-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .syn-stage-btn,
+  .syn-report-seat,
+  .syn-seat {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .syn-report-mark {
+    color: CanvasText;
+  }
+
+  .syn-report-seat[data-blocking="true"] {
+    border-left-color: Highlight;
+  }
+
+  .syn-report-fold-toggle {
+    border-color: ButtonText;
+    background: Canvas;
+    color: CanvasText;
+  }
 }

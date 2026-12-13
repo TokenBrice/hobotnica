@@ -5,6 +5,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertTriangle,
+  ArrowRight,
   ArrowUpRight,
   Check,
   ChevronDown,
@@ -32,6 +33,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
+import "../styles/wave-seat.css";
 import { useT } from "../i18n/index.ts";
 import { reviewFleetAgent } from "../state/attentionInbox.ts";
 
@@ -43,7 +45,6 @@ import {
 import { useCockpitStore, type StopWaveResult } from "../state/cockpitStore.ts";
 import {
   countFleetAttentionAgents,
-  doesFleetAgentNeedAttention,
   groupFleetAgentsByWave,
   resolveCompareCandidateKeys,
   selectThreadFleet,
@@ -70,7 +71,22 @@ import { formatSeatWaitState, resolveSeatWaitState } from "../state/triageBlastR
 import { AgentRow, AgentRowPortrait, resolveAgentCompletedAtMs } from "./AgentRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { TurnProgress } from "./PausedTaskContinue.tsx";
+import { SeatExceptionGlyph } from "./synaptic/SeatExceptionGlyph.tsx";
 import { DiffTapeBar, NeuralTapeSpark } from "./synaptic/SynapticMeters.tsx";
+import {
+  collectWaveBlockers,
+  exceptionDataValue,
+  formatBlockerJumpAriaLabel,
+  formatSeatReference,
+  isBlockingVerdict,
+  matchesInspectedTarget,
+  resolveAgentChildShell,
+  resolveNextBlocker,
+  resolveSeatException,
+  resolveSeatIdentity,
+  stableSeatId,
+  windowWaveSeats,
+} from "./synaptic/waveSeatHelpers.ts";
 import { useTimedFeedback } from "./useTimedFeedback.ts";
 
 export interface FleetRailProps {
@@ -183,23 +199,6 @@ function SeatUnderBars({
   );
 }
 
-function windowFleetRows(
-  agents: readonly FleetAgentEntry[],
-  inspectedKey: string | null,
-  threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
-) {
-  // Portraits fetch on mount. Prioritize inspection and requests, then preserve seat order.
-  const inspected = agents.filter((agent) => agent.key === inspectedKey);
-  const requests = agents.filter((agent) => {
-    const shell = agent.childThreadId ? threadsById[agent.childThreadId] : null;
-    return !agent.isFailed && doesFleetAgentNeedAttention(agent, shell);
-  });
-  const failed = agents.filter((agent) => agent.isFailed);
-  const priority = new Set([...inspected, ...requests, ...failed, ...agents]);
-  const selected = new Set([...priority].slice(0, FLEET_WAVE_ROW_WINDOW));
-  return agents.filter((agent) => selected.has(agent));
-}
-
 interface WaveStopFailureBanner {
   readonly stoppedCount: number;
   readonly totalCount: number;
@@ -230,6 +229,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
   waveMaxTokens,
   nowMs,
   onInspect,
+  onFocusSeat,
   onOpenFullThread,
   onReview,
   onTogglePin,
@@ -246,6 +246,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
   readonly isPinned: boolean;
   readonly resolvedRunId: string | null;
   readonly onInspect: (agent: FleetAgentEntry) => void;
+  readonly onFocusSeat: (seatId: string) => void;
   readonly onOpenFullThread: (childThreadId: string) => void;
   readonly onReview: (agent: FleetAgentEntry) => void;
   readonly onTogglePin: (key: string) => void;
@@ -288,7 +289,9 @@ const FleetAgentRow = memo(function FleetAgentRow({
     };
   }, [menuOpen]);
 
+  const identity = resolveSeatIdentity(agent);
   const status = describeAgentStatus(agent, childShell);
+  const exception = resolveSeatException(agent, status);
   const modelEffort = formatCompactModelEffort(agent.model, agent.effort, true);
   const totalTokens = resolveTotalTokens(agent.tokenUsage);
   const effectiveCompletedAtMs = resolveAgentCompletedAtMs(agent, status);
@@ -364,18 +367,27 @@ const FleetAgentRow = memo(function FleetAgentRow({
     }
   };
 
+  const exceptionAttr = exceptionDataValue(exception);
+  const blockingVerdictSummary =
+    exception === "blocking_verdict" ? (agent.structuredVerdict?.summary ?? status.detail) : null;
+
   return (
     <AgentRow
       variant="fleet"
       agent={agent}
       isInspected={isInspected}
-      rowAttributes={{ "data-fleet-agent-key": agent.key }}
+      rowAttributes={{
+        "data-fleet-agent-key": agent.key,
+        "data-seat-identity": identity.id,
+        ...(identity.seatIndex !== null ? { "data-seat-index": String(identity.seatIndex) } : {}),
+        ...(exceptionAttr !== undefined ? { "data-exception": exceptionAttr } : {}),
+      }}
       status={status}
       flatlined={waitState?.kind === "flatline"}
       waitState={waitState}
       hideTelemetry={true}
       footer={
-        /* Tier 4: Live detail / Operator Needs You / Failure / Completed preview / Collisions */
+        /* Tier 4: Live detail / Operator Needs You / Failure / Blocking verdict / Completed preview / Collisions */
         <>
           <div className="space-y-1 pl-8 empty:hidden">
             {status.needsOperatorAttention ? (
@@ -421,6 +433,10 @@ const FleetAgentRow = memo(function FleetAgentRow({
               </div>
             ) : status.kind === "failed" && status.detail && status.detail !== status.label ? (
               <p className="line-clamp-2 text-xs text-[var(--status-failed)]">{status.detail}</p>
+            ) : exception === "blocking_verdict" && blockingVerdictSummary ? (
+              <p className="line-clamp-2 text-xs text-[var(--ink-secondary)]">
+                {blockingVerdictSummary}
+              </p>
             ) : status.kind === "done" && status.detail ? (
               <p className="truncate text-xs text-[var(--ink-muted)]">{status.detail}</p>
             ) : null}
@@ -498,12 +514,19 @@ const FleetAgentRow = memo(function FleetAgentRow({
           type="button"
           data-fleet-agent-row-trigger="true"
           data-agent-key={agent.key}
-          title={[agent.title, modelEffort].filter(Boolean).join(" · ")}
+          data-seat-identity={identity.id}
+          title={[formatSeatReference(agent, t), modelEffort].filter(Boolean).join(" · ")}
           data-fleet-focus={`inspect:${agent.key}`}
+          onFocus={() => onFocusSeat(identity.id)}
           onClick={() => onInspect(agent)}
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-control)] text-left"
         >
           <AgentRowPortrait variant="fleet" agent={agent} status={status} />
+          {identity.numberLabel !== null ? (
+            <span data-seat-badge="" className="hud-seat-index">
+              {identity.numberLabel}
+            </span>
+          ) : null}
           <span className="min-w-0 flex-1 truncate text-ui font-medium text-[var(--ink-primary)]/90">
             {agent.title}
           </span>
@@ -515,7 +538,16 @@ const FleetAgentRow = memo(function FleetAgentRow({
           ) : null}
         </button>
 
-        {status.kind === "done" ? (
+        {exception === "blocking_verdict" ? (
+          <span
+            data-fleet-blocking-verdict=""
+            title={t("Blocking verdict")}
+            className="wave-exception-badge"
+          >
+            <SeatExceptionGlyph kind="blocking_verdict" size={9} />
+            <span>{t("Blocking verdict")}</span>
+          </span>
+        ) : status.kind === "done" ? (
           <Check
             role="img"
             aria-label={t("Done")}
@@ -723,8 +755,9 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   });
   const shellThreadsById = useCockpitStore((state) => state.shell.threadsById);
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
+  const focusMode = useCockpitStore((state) => state.workspace.focus);
   const shellThread = shellThreadsById[threadId] ?? null;
-  const inspectedKey = useCockpitStore((state) => state.inspectedChild.target?.key ?? null);
+  const inspectedTarget = useCockpitStore((state) => state.inspectedChild.target);
   const highlightedWaveId = useCockpitStore((state) => state.highlightedWaveId);
   const pinnedKeys = useCockpitStore(
     (state) => state.pinnedCompareKeysByThreadId[threadId] ?? EMPTY_STRINGS,
@@ -747,6 +780,10 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   const [unwindowedWaveIds, setUnwindowedWaveIds] = useState<Readonly<Record<string, boolean>>>(
     savedView?.unwindowed ?? {},
   );
+  const [revealedSeatIdsByWave, setRevealedSeatIdsByWave] = useState<
+    Readonly<Record<string, ReadonlyArray<string>>>
+  >({});
+  const [focusedSeatId, setFocusedSeatId] = useState<string | null>(null);
   const [stoppingWaveIds, setStoppingWaveIds] = useState<Readonly<Record<string, boolean>>>({});
   const [confirmWaveId, setConfirmWaveId] = useState<string | null>(null);
   const [waveFailuresById, setWaveFailuresById] = useState<
@@ -1027,6 +1064,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
         ref={railRef}
         tabIndex={-1}
         aria-label={t("Fleet waves rail")}
+        data-focus-mode={focusMode ? "true" : undefined}
         className="flex h-full min-h-0 flex-col border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)] focus:outline-none"
       >
         <div className="flex h-[var(--topbar-height)] shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)]/60 px-3">
@@ -1100,6 +1138,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
       ref={railRef}
       tabIndex={-1}
       aria-label={t("Fleet waves rail")}
+      data-focus-mode={focusMode ? "true" : undefined}
       onKeyDown={handleRailKeyDown}
       className="flex h-full min-h-0 flex-col border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)] focus:outline-none"
     >
@@ -1218,6 +1257,27 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
             const wholeWave = wavesById.get(wave.waveId) ?? wave;
             const counts = summarizeFleet(wholeWave.agents, shellThreadsById);
             const needsYou = counts.needsYou - wholeWave.pausedCount;
+            const waveBlockers = collectWaveBlockers(wholeWave.agents, shellThreadsById);
+            const waveBlockingVerdicts = wholeWave.agents.filter((agent) =>
+              isBlockingVerdict(agent.structuredVerdict),
+            ).length;
+            const inspectedInWave =
+              wholeWave.agents.find((agent) => matchesInspectedTarget(agent, inspectedTarget)) ??
+              null;
+            const nextBlocker = resolveNextBlocker(
+              waveBlockers,
+              inspectedInWave === null ? null : stableSeatId(inspectedInWave),
+            );
+            const nextBlockerException =
+              nextBlocker === null
+                ? null
+                : resolveSeatException(
+                    nextBlocker.target,
+                    describeAgentStatus(
+                      nextBlocker.target,
+                      resolveAgentChildShell(nextBlocker.target, shellThreadsById),
+                    ),
+                  );
             const isHighlighted = highlighted === wave.waveId;
             const isExpanded =
               expandedOverrides[wave.waveId] ??
@@ -1226,15 +1286,24 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                 counts.running > 0 ||
                 counts.needsYou > 0 ||
                 counts.failed > 0 ||
-                wave.agents.some((agent) => agent.key === inspectedKey));
+                waveBlockingVerdicts > 0 ||
+                wave.agents.some((agent) => matchesInspectedTarget(agent, inspectedTarget)));
             const failureBanner = waveFailuresById[wave.waveId] ?? null;
             const isStoppingWave = stoppingWaveIds[wave.waveId] === true;
             const showsEveryRow =
               unwindowedWaveIds[wave.waveId] === true ||
               wave.agents.length <= FLEET_WAVE_ROW_WINDOW;
+            const pinnedIds = new Set(revealedSeatIdsByWave[wave.waveId] ?? EMPTY_STRINGS);
+            if (focusedSeatId !== null) pinnedIds.add(focusedSeatId);
             const visibleAgents = showsEveryRow
               ? wave.agents
-              : windowFleetRows(wave.agents, inspectedKey, shellThreadsById);
+              : windowWaveSeats({
+                  agents: wave.agents,
+                  limit: FLEET_WAVE_ROW_WINDOW,
+                  threadsById: shellThreadsById,
+                  pinnedSeatIds: pinnedIds,
+                  isPinned: (agent) => matchesInspectedTarget(agent, inspectedTarget),
+                });
             const hiddenRowCount = wave.agents.length - visibleAgents.length;
             const waveDisplayLabel = deriveWaveDisplayLabel(wholeWave);
             const waveLabel = formatWaveLabel(wave);
@@ -1333,6 +1402,16 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                       {counts.failed > 0 ? (
                         <span className="text-[var(--status-failed)]">
                           {t("{count} failed", { count: counts.failed })}
+                        </span>
+                      ) : null}
+                      {waveBlockingVerdicts > 0 ? (
+                        <span
+                          data-wave-blocking-verdicts={waveBlockingVerdicts}
+                          className="font-medium text-[var(--status-failed)]"
+                        >
+                          {waveBlockingVerdicts === 1
+                            ? t("{count} blocking verdict", { count: 1 })
+                            : t("{count} blocking verdicts", { count: waveBlockingVerdicts })}
                         </span>
                       ) : null}
                       {counts.running > 0 ? (
@@ -1461,9 +1540,48 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                   </div>
                 ) : null}
 
+                {nextBlocker !== null ? (
+                  <div className="fleet-blocker-bar">
+                    <button
+                      type="button"
+                      data-fleet-next-blocker={wave.waveId}
+                      data-fleet-focus={`blocker:${wave.waveId}`}
+                      aria-label={formatBlockerJumpAriaLabel(nextBlocker, t)}
+                      onClick={() => {
+                        const target = nextBlocker.target;
+                        const targetId = stableSeatId(target);
+                        setExpandedOverrides((prev) => ({ ...prev, [wave.waveId]: true }));
+                        if (!wave.agents.some((agent) => stableSeatId(agent) === targetId)) {
+                          setFilter("all");
+                        }
+                        setRevealedSeatIdsByWave((prev) => {
+                          const current = prev[wave.waveId] ?? EMPTY_STRINGS;
+                          if (current.includes(targetId)) return prev;
+                          return { ...prev, [wave.waveId]: [...current, targetId] };
+                        });
+                        handleInspect(target);
+                      }}
+                      className="wave-blocker-jump"
+                    >
+                      <SeatExceptionGlyph
+                        kind={nextBlockerException ?? "blocking_verdict"}
+                        size={10}
+                      />
+                      <span>{nextBlocker.isFirst ? t("First blocker") : t("Next blocker")}</span>
+                      <span className="wave-blocker-jump-count">
+                        {nextBlocker.isFirst
+                          ? String(nextBlocker.total)
+                          : `${nextBlocker.index + 1}/${nextBlocker.total}`}
+                      </span>
+                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : null}
+
                 {isExpanded ? (
                   <div className="space-y-0.5 pt-0.5">
                     {visibleAgents.map((agent) => {
+                      const seatId = stableSeatId(agent);
                       const childShell =
                         agent.childThreadId !== null
                           ? (shellThreadsById[agent.childThreadId] ?? null)
@@ -1472,19 +1590,20 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                       const hasSeparateWorktree = Boolean(agentCwd && cwd && agentCwd !== cwd);
                       return (
                         <FleetAgentRow
-                          key={agent.key}
+                          key={seatId}
                           threadId={threadId}
                           agent={agent}
                           childShell={childShell}
                           sharedModel={Boolean(commonModel)}
                           hasSeparateWorktree={hasSeparateWorktree}
                           collisions={collisionsByAgentKey.get(agent.key) ?? EMPTY_COLLISIONS}
-                          isInspected={inspectedKey === agent.key}
+                          isInspected={matchesInspectedTarget(agent, inspectedTarget)}
                           isPinned={pinnedSet.has(agent.key)}
                           resolvedRunId={resolveSubagentRunId(agent, projectedRunId, shellThread)}
                           waveMaxTokens={waveMaxTokens}
                           nowMs={nowMs}
                           onInspect={handleInspect}
+                          onFocusSeat={setFocusedSeatId}
                           onOpenFullThread={handleOpenFullThread}
                           onReview={handleReview}
                           onTogglePin={handleTogglePin}

@@ -532,4 +532,43 @@ export default {
   "▫ read · search": "▫ читање · претрага",
   "◆◇ live collision": "◆◇ активан сукоб",
   "faded · older touch": "бледо · старији приступ",
+  "Seat {index} · {title}": "Место {index} · {title}",
+  "Inspect Seat {index}, {title}, {status}": "Испитај место {index}, {title}, {status}",
+  "Blocking verdict": "Блокирајућа оцена",
+  BLOCKING: "БЛОКИРА",
+  "First blocker": "Први блокатор",
+  "Next blocker": "Следећи блокатор",
+  "Jump to first blocker: {seat}": "Скочи на први блокатор: {seat}",
+  "Jump to next blocker ({current} of {total}): {seat}":
+    "Скочи на следећи блокатор ({current} од {total}): {seat}",
+  "Show {count} more seat": {
+    one: "Прикажи још {count} место",
+    few: "Прикажи још {count} места",
+    other: "Прикажи још {count} места",
+  },
+  "Show {count} more seats": {
+    one: "Прикажи још {count} место",
+    few: "Прикажи још {count} места",
+    other: "Прикажи још {count} места",
+  },
+  "{count} healthy seat folded": {
+    one: "Скупљено {count} уредно место",
+    few: "Скупљена {count} уредна места",
+    other: "Скупљено {count} уредних места",
+  },
+  "{count} healthy seats folded": {
+    one: "Скупљено {count} уредно место",
+    few: "Скупљена {count} уредна места",
+    other: "Скупљено {count} уредних места",
+  },
+  "Hide {count} healthy seat": {
+    one: "Сакриј {count} уредно место",
+    few: "Сакриј {count} уредна места",
+    other: "Сакриј {count} уредних места",
+  },
+  "Hide {count} healthy seats": {
+    one: "Сакриј {count} уредно место",
+    few: "Сакриј {count} уредна места",
+    other: "Сакриј {count} уредних места",
+  },
 } satisfies Messages;

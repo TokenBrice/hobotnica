@@ -1,6 +1,6 @@
 import { HudSelect } from "../HudSelect.tsx";
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
-import { Pin, Square, X } from "lucide-react";
+import { ArrowRight, Pin, Square, X } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -44,8 +44,23 @@ import {
   type AgentStatusDescription,
 } from "../../state/subagentFormat.ts";
 import { ProviderIcon } from "../ProviderIcons.tsx";
+import { SeatExceptionGlyph } from "./SeatExceptionGlyph.tsx";
 import { DiffTapeBar, NeuralTapeSpark } from "./SynapticMeters.tsx";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
+import {
+  collectWaveBlockers,
+  exceptionDataValue,
+  formatBlockerJumpAriaLabel,
+  formatSeatReference,
+  matchesInspectedSeat,
+  resolveAgentChildShell,
+  resolveNextBlocker,
+  resolveSeatException,
+  resolveSeatIdentity,
+  stableSeatId,
+  windowWaveSeats,
+  type SeatExceptionKind,
+} from "./waveSeatHelpers.ts";
 
 type SynapticGraphFilter = "all" | "active" | "attention";
 
@@ -55,6 +70,8 @@ export interface SynapticWaveGraphProps {
   readonly waves: ReadonlyArray<FleetWaveGroup>;
   readonly selectedWaveId: string | null;
   readonly inspectedKey: string | null;
+  /** Collision-free seat identity for exact inspection matching across follow-ups. */
+  readonly inspectedSeatId?: string | null | undefined;
   readonly onSelectWave: (waveId: string) => void;
   readonly onSelectSeat: (agent: FleetAgentEntry) => void;
 }
@@ -71,7 +88,7 @@ const TOOL_NAME_MAX = 16;
 /** Flatline verdicts move in minutes, so a coarse tick is plenty. */
 const SEAT_CLOCK_TICK_MS = 15_000;
 
-type PhaseTone = "tool" | "thinking" | "gate" | "failed" | "done" | "idle";
+type PhaseTone = "tool" | "thinking" | "gate" | "failed" | "blocking" | "done" | "idle";
 
 interface PhaseStamp {
   readonly label: string;
@@ -113,13 +130,6 @@ export function seatColorStyle(colorVar: string): CSSProperties {
   return { "--syn-seat-color": colorVar } as CSSProperties;
 }
 
-function childShellOf(
-  agent: FleetAgentEntry,
-  threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
-): WireOrchestrationV2ThreadShell | null {
-  return agent.childThreadId !== null ? (threadsById[agent.childThreadId] ?? null) : null;
-}
-
 function matchesFilter(
   agent: FleetAgentEntry,
   filter: SynapticGraphFilter,
@@ -127,25 +137,9 @@ function matchesFilter(
 ): boolean {
   if (filter === "active") return agent.isActive;
   if (filter === "attention") {
-    return doesFleetAgentNeedAttention(agent, childShellOf(agent, threadsById));
+    return doesFleetAgentNeedAttention(agent, resolveAgentChildShell(agent, threadsById));
   }
   return true;
-}
-
-function windowSeats(
-  agents: ReadonlyArray<FleetAgentEntry>,
-  inspectedKey: string | null,
-  threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
-): ReadonlyArray<FleetAgentEntry> {
-  if (agents.length <= GRAPH_SEAT_WINDOW) return agents;
-  const priority = new Set([
-    ...agents.filter((agent) => agent.key === inspectedKey),
-    ...agents.filter((agent) => matchesFilter(agent, "attention", threadsById)),
-    ...agents.filter((agent) => agent.isActive),
-    ...agents,
-  ]);
-  const kept = new Set([...priority].slice(0, GRAPH_SEAT_WINDOW));
-  return agents.filter((agent) => kept.has(agent));
 }
 
 function fiberCurve(index: number, count: number): FiberCurve {
@@ -213,10 +207,14 @@ export function FiberTelemetryMarks({
 
 function WaveFibers({
   seats,
+  threadsById,
   inspectedKey,
+  inspectedSeatId,
 }: {
   readonly seats: ReadonlyArray<FleetAgentEntry>;
+  readonly threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>;
   readonly inspectedKey: string | null;
+  readonly inspectedSeatId: string | null | undefined;
 }) {
   const count = seats.length;
   const total = count * SEAT_H + (count - 1) * SEAT_GAP;
@@ -233,18 +231,26 @@ function WaveFibers({
       }}
     >
       {seats.map((agent, index) => {
+        const identity = resolveSeatIdentity(agent);
         const curve = fiberCurve(index, count);
         const d = fiberCurvePath(curve);
         const live = agent.isActive || agent.isPaused;
         const phase = live || agent.isFailed ? resolveFiberPhase(agent) : "idle";
+        const status = describeAgentStatus(agent, resolveAgentChildShell(agent, threadsById));
+        const exception = resolveSeatException(agent, status);
         const width = fiberStrokeWidth(resolveTotalTokens(agent.tokenUsage), maxTokens);
+        const selected = matchesInspectedSeat(agent, inspectedSeatId, inspectedKey);
+        const blockerMark = exception === "blocking_verdict" ? cubicBezierPoint(0.5, curve) : null;
         return (
           <g
-            key={agent.key}
+            key={identity.id}
             data-fiber={agent.key}
-            data-selected={agent.key === inspectedKey ? "true" : undefined}
+            data-seat-identity={identity.id}
+            data-seat-index={identity.seatIndex !== null ? String(identity.seatIndex) : undefined}
+            data-selected={selected ? "true" : undefined}
             data-state={live ? "live" : "idle"}
             data-phase={phase}
+            data-exception={exceptionDataValue(exception)}
             data-stroke-width={width}
             className="syn-fiber"
             style={
@@ -257,6 +263,16 @@ function WaveFibers({
             <path d={d} vectorEffect="non-scaling-stroke" className="syn-fiber-glow" />
             <path d={d} vectorEffect="non-scaling-stroke" className="syn-fiber-core" />
             <FiberTelemetryMarks phase={phase} toolCount={agent.toolCount} curve={curve} />
+            {blockerMark !== null ? (
+              <polygon
+                data-fiber-blocker=""
+                points={`${blockerMark.x - 3.6},${blockerMark.y + 3} ${blockerMark.x},${blockerMark.y - 3.2} ${blockerMark.x + 3.6},${blockerMark.y + 3} ${blockerMark.x},${blockerMark.y + 0.8}`}
+                fill="var(--surface-canvas)"
+                stroke="var(--status-failed)"
+                strokeWidth={1.3}
+                vectorEffect="non-scaling-stroke"
+              />
+            ) : null}
           </g>
         );
       })}
@@ -289,6 +305,7 @@ function resolvePhaseStamp(
   agent: FleetAgentEntry,
   status: AgentStatusDescription,
   waitState: SeatWaitState | null,
+  exception: SeatExceptionKind | null,
 ): PhaseStamp {
   const t = getT("fleet");
   // FLATLINE means silent past the shared threshold; a failed seat is a FAULT.
@@ -297,6 +314,7 @@ function resolvePhaseStamp(
   if (agent.phase === "awaiting_approval" || status.needsOperatorAttention) {
     return { label: status.tone === "input" ? t("GATE · input") : t("GATE"), tone: "gate" };
   }
+  if (exception === "blocking_verdict") return { label: t("BLOCKING"), tone: "blocking" };
   if (waitState?.kind === "flatline") {
     return { label: formatSeatWaitState(waitState), tone: "failed" };
   }
@@ -366,6 +384,7 @@ const SeatCard = memo(function SeatCard({
   selected,
   pinned,
   onSelect,
+  onFocusSeat,
   onTogglePin,
 }: {
   readonly agent: FleetAgentEntry;
@@ -374,13 +393,16 @@ const SeatCard = memo(function SeatCard({
   readonly selected: boolean;
   readonly pinned: boolean;
   readonly onSelect: (agent: FleetAgentEntry) => void;
+  readonly onFocusSeat: (seatId: string) => void;
   readonly onTogglePin: (key: string) => void;
 }) {
   const t = useT("fleet");
   const tape = useCockpitStore((state) => state.neuralTapeBySeatKey[agent.key] ?? EMPTY_TAPE);
+  const identity = resolveSeatIdentity(agent);
   const status = describeAgentStatus(agent, childShell);
+  const exception = resolveSeatException(agent, status);
   const waitState = resolveGraphSeatWaitState(agent, status, nowMs);
-  const stamp = resolvePhaseStamp(agent, status, waitState);
+  const stamp = resolvePhaseStamp(agent, status, waitState, exception);
   const waitLabel = waitState === null ? null : formatSeatWaitState(waitState);
   const provider = resolveProviderVisualMeta(agent.providerDriver ?? agent.providerInstanceId);
   const modelEffort = formatCompactModelEffort(agent.model, agent.effort, true);
@@ -388,12 +410,21 @@ const SeatCard = memo(function SeatCard({
   const role = agent.role && agent.role !== agent.title ? agent.role : null;
   const workspace = agent.workspace?.status === "ready" ? agent.workspace : null;
   const diffStat = workspace === null ? null : parseWorkspaceDiffStat(workspace.diffStat);
+  const statusAria =
+    exception === "blocking_verdict"
+      ? t("Blocking verdict")
+      : waitLabel === null
+        ? status.label
+        : `${status.label}, ${waitLabel}`;
 
   return (
     <li
       data-seat-key={agent.key}
+      data-seat-identity={identity.id}
+      data-seat-index={identity.seatIndex !== null ? String(identity.seatIndex) : undefined}
       data-selected={selected ? "true" : undefined}
       data-attention={status.needsOperatorAttention ? "true" : undefined}
+      data-exception={exceptionDataValue(exception)}
       data-phase-tone={stamp.tone}
       data-seat-wait={waitState?.kind}
       className="syn-seat"
@@ -403,7 +434,15 @@ const SeatCard = memo(function SeatCard({
         type="button"
         data-seat-select={agent.key}
         aria-current={selected ? "true" : undefined}
-        title={[agent.title, provider.label, modelEffort, status.label].filter(Boolean).join(" · ")}
+        title={[
+          formatSeatReference(agent, t),
+          provider.label,
+          modelEffort,
+          exception === "blocking_verdict" ? t("Blocking verdict") : status.label,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+        onFocus={() => onFocusSeat(identity.id)}
         onClick={() => onSelect(agent)}
         className="syn-seat-main"
       >
@@ -411,14 +450,26 @@ const SeatCard = memo(function SeatCard({
           <span title={provider.label} data-provider-badge={provider.key} className="inline-flex">
             <ProviderIcon provider={agent.providerDriver ?? agent.providerInstanceId} size={12} />
           </span>
+          {identity.numberLabel !== null ? (
+            <span data-seat-badge="" className="syn-seat-index">
+              {identity.numberLabel}
+            </span>
+          ) : null}
           <span className="syn-seat-title">{agent.title}</span>
           <span
             data-seat-status={status.kind}
-            aria-label={waitLabel === null ? status.label : `${status.label}, ${waitLabel}`}
-            title={waitLabel === null ? status.label : `${status.label} · ${waitLabel}`}
+            aria-label={statusAria}
+            title={
+              exception === "blocking_verdict"
+                ? t("Blocking verdict")
+                : waitLabel === null
+                  ? status.label
+                  : `${status.label} · ${waitLabel}`
+            }
             className="syn-seat-stamp"
             data-tone={stamp.tone}
           >
+            {exception !== null ? <SeatExceptionGlyph kind={exception} size={9} /> : null}
             {stamp.label}
           </span>
         </span>
@@ -488,6 +539,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   waves,
   selectedWaveId,
   inspectedKey,
+  inspectedSeatId,
   onSelectWave,
   onSelectSeat,
 }: SynapticWaveGraphProps) {
@@ -501,6 +553,10 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
 
   const [filter, setFilter] = useState<SynapticGraphFilter>("all");
   const [showAll, setShowAll] = useState(false);
+  const [revealedIdsByWave, setRevealedIdsByWave] = useState<
+    Readonly<Record<string, ReadonlyArray<string>>>
+  >({});
+  const [focusedSeatId, setFocusedSeatId] = useState<string | null>(null);
   const [confirmWaveId, setConfirmWaveId] = useState<string | null>(null);
   const [stoppingWaveId, setStoppingWaveId] = useState<string | null>(null);
   const [stopError, setStopError] = useState<{
@@ -530,14 +586,56 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
     attention: wave.agents.filter((agent) => matchesFilter(agent, "attention", threadsById)).length,
   };
   const filtered = wave.agents.filter((agent) => matchesFilter(agent, filter, threadsById));
-  const seats = showAll ? filtered : windowSeats(filtered, inspectedKey, threadsById);
+  const revealedIds = new Set(revealedIdsByWave[wave.waveId] ?? EMPTY_KEYS);
+  if (focusedSeatId !== null) revealedIds.add(focusedSeatId);
+  const seats = showAll
+    ? filtered
+    : windowWaveSeats({
+        agents: filtered,
+        limit: GRAPH_SEAT_WINDOW,
+        threadsById,
+        pinnedSeatIds: revealedIds,
+        isPinned: (agent) => matchesInspectedSeat(agent, inspectedSeatId, inspectedKey),
+        activeFirst: true,
+      });
   const hiddenSeats = filtered.length - seats.length;
+  const waveBlockers = collectWaveBlockers(wave.agents, threadsById);
+  const activeInspectedAgent =
+    wave.agents.find((agent) => matchesInspectedSeat(agent, inspectedSeatId, inspectedKey)) ?? null;
+  const nextBlocker = resolveNextBlocker(
+    waveBlockers,
+    activeInspectedAgent === null ? null : stableSeatId(activeInspectedAgent),
+  );
+  const nextBlockerException =
+    nextBlocker === null
+      ? null
+      : resolveSeatException(
+          nextBlocker.target,
+          describeAgentStatus(
+            nextBlocker.target,
+            resolveAgentChildShell(nextBlocker.target, threadsById),
+          ),
+        );
   const displayLabel = deriveWaveDisplayLabel(wave);
   const waveLabel = formatWaveLabel(wave);
   const waveTokens = sumWaveTokens(wave.agents);
   const stopCount = wave.activeCount + wave.pausedCount;
   const confirming = confirmWaveId === wave.waveId && stopCount > 0;
   const handleTogglePin = (key: string) => togglePinForCompare(threadId, key);
+
+  const handleJumpBlocker = () => {
+    if (nextBlocker === null) return;
+    const targetId = stableSeatId(nextBlocker.target);
+    if (filter !== "all" && !matchesFilter(nextBlocker.target, filter, threadsById)) {
+      setFilter("all");
+    }
+    setRevealedIdsByWave((prev) => {
+      const current = prev[wave.waveId] ?? EMPTY_KEYS;
+      if (current.includes(targetId)) return prev;
+      return { ...prev, [wave.waveId]: [...current, targetId] };
+    });
+    onSelectSeat(nextBlocker.target);
+  };
 
   const cancelStop = () => {
     setConfirmWaveId(null);
@@ -676,6 +774,24 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
           ))}
         </div>
         <span className="flex-1" />
+        {nextBlocker !== null ? (
+          <button
+            type="button"
+            data-graph-next-blocker=""
+            aria-label={formatBlockerJumpAriaLabel(nextBlocker, t)}
+            onClick={handleJumpBlocker}
+            className="wave-blocker-jump"
+          >
+            <SeatExceptionGlyph kind={nextBlockerException ?? "blocking_verdict"} size={10} />
+            <span>{nextBlocker.isFirst ? t("First blocker") : t("Next blocker")}</span>
+            <span className="wave-blocker-jump-count">
+              {nextBlocker.isFirst
+                ? String(nextBlocker.total)
+                : `${nextBlocker.index + 1}/${nextBlocker.total}`}
+            </span>
+            <ArrowRight className="h-3 w-3" aria-hidden="true" />
+          </button>
+        ) : null}
         {stopCount > 0 ? (
           <button
             ref={stopButtonRef}
@@ -773,20 +889,29 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
                 : t("{count} seats", { count: wave.totalCount })}
             </span>
           </div>
-          <WaveFibers seats={seats} inspectedKey={inspectedKey} />
+          <WaveFibers
+            seats={seats}
+            threadsById={threadsById}
+            inspectedKey={inspectedKey}
+            inspectedSeatId={inspectedSeatId}
+          />
           <ol aria-label={t("{wave} seats", { wave: waveLabel })} className="syn-graph-seats">
-            {seats.map((agent) => (
-              <SeatCard
-                key={agent.key}
-                agent={agent}
-                childShell={childShellOf(agent, threadsById)}
-                nowMs={nowMs}
-                selected={agent.key === inspectedKey}
-                pinned={pinnedSet.has(agent.key)}
-                onSelect={onSelectSeat}
-                onTogglePin={handleTogglePin}
-              />
-            ))}
+            {seats.map((agent) => {
+              const seatId = stableSeatId(agent);
+              return (
+                <SeatCard
+                  key={seatId}
+                  agent={agent}
+                  childShell={resolveAgentChildShell(agent, threadsById)}
+                  nowMs={nowMs}
+                  selected={matchesInspectedSeat(agent, inspectedSeatId, inspectedKey)}
+                  pinned={pinnedSet.has(agent.key)}
+                  onSelect={onSelectSeat}
+                  onFocusSeat={setFocusedSeatId}
+                  onTogglePin={handleTogglePin}
+                />
+              );
+            })}
           </ol>
         </div>
       )}
