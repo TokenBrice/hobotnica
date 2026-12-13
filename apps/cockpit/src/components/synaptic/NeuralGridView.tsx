@@ -1,4 +1,9 @@
-import { formatQuotaWindowLabel } from "../../state/quotaDisplay.ts";
+import {
+  formatQuotaWindowLabel,
+  formatDashboardMoney,
+  balanceSummary,
+} from "../../state/quotaDisplay.ts";
+import { BalanceMark } from "./BalanceMark.tsx";
 import { HudSelect } from "../HudSelect.tsx";
 import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
 import { ArrowUpRight, Columns2, Plus, SlidersHorizontal } from "lucide-react";
@@ -215,6 +220,8 @@ function instanceCaption(
 }
 
 function quotaCaption(provider: WireProviderStatus | null, t: Translator): string {
+  if (provider?.dashboardBalance) return balanceSummary(provider.dashboardBalance, t);
+  if (provider?.driver === "deepseek") return t("Balance unavailable");
   const quota = readQuota(provider);
   if (quota.state === "reported" || quota.state === "limited") {
     const tightest = quota.tightest!;
@@ -472,15 +479,50 @@ function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
   const t = useT("grid");
   const connectionState = useCockpitStore((state) => state.connectionState);
   const quota = readQuota(source.provider);
+  const account = source.provider?.dashboardBalance;
+  const cash = source.provider?.driver === "deepseek";
+  const checkedAt = cash ? (account?.checkedAt ?? null) : quota.checkedAt;
+  const dashboard = cash || quota.source === "dashboard";
   const now = useQuotaClock(
-    quota.checkedAt,
+    checkedAt,
     quota.windows.some((w) => w.resetsAt !== null),
   );
-  const age = formatAge(quota.checkedAt, now);
+  const age = formatAge(checkedAt, now);
   const stale = connectionState !== "connected";
   return (
-    <div className="syn-grid-quota" data-quota-state={quota.state} data-quota-source={quota.source}>
-      {quota.windows.length === 0 ? (
+    <div
+      className="syn-grid-quota"
+      data-quota-state={cash ? "account" : quota.state}
+      data-quota-source={dashboard ? "dashboard" : "provider"}
+    >
+      {account ? (
+        <dl className="syn-balance" data-account-balance="">
+          <div>
+            <dt>{t("Balance")}</dt>
+            <dd>{formatDashboardMoney(account.balance)}</dd>
+          </div>
+          <div>
+            <dt>{t("Spent today")}</dt>
+            <dd>
+              {account.spentToday !== undefined
+                ? formatDashboardMoney(account.spentToday)
+                : t("Unavailable")}
+            </dd>
+          </div>
+          <div className="syn-balance-note">
+            <dt>{t("Estimate")}</dt>
+            <dd>
+              {account.topUp
+                ? t("Top-up detected. Today's spend cannot be estimated.")
+                : account.spentToday !== undefined
+                  ? t("Based on balance changes since the first sample today.")
+                  : t("Waiting for comparable readings today.")}
+            </dd>
+          </div>
+        </dl>
+      ) : cash ? (
+        <p className="syn-grid-fine">{t("Balance unavailable")}</p>
+      ) : quota.windows.length === 0 ? (
         <p className="text-xs text-[var(--ink-secondary)]">
           {quota.state === "unauthenticated"
             ? t("Not authenticated. Sign in before adding seats.")
@@ -493,7 +535,7 @@ function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
       ) : (
         quota.windows.map((window) => <QuotaScale key={window.id} window={window} now={now} />)
       )}
-      {quota.checkedAt !== null ? (
+      {checkedAt !== null ? (
         <span className="syn-grid-fine" data-quota-freshness={stale ? "stale" : "live"}>
           {stale
             ? t("Last known value · connection {state}", {
@@ -501,10 +543,12 @@ function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
               })
             : t("Checked {age} · {source}", {
                 age: age ?? t("at an unknown time"),
-                source: quota.source === "dashboard" ? "Caelestia" : t("provider report"),
+                source: dashboard ? "Caelestia" : t("provider report"),
               })}
-          {stale && quota.source === "dashboard" ? " · Caelestia" : ""}
-          {quota.lastProbeFailed ? ` · ${t("latest refresh failed")}` : ""}
+          {stale && dashboard ? " · Caelestia" : ""}
+          {account?.lastProbeFailed || quota.lastProbeFailed
+            ? ` · ${t("latest refresh failed")}`
+            : ""}
         </span>
       ) : null}
     </div>
@@ -560,7 +604,11 @@ function SourceInspector({
   return (
     <section data-grid-inspector="source" data-inspector-key={source.key}>
       <div className="syn-grid-k" style={{ color: source.colorVar }}>
-        {source.kind === "instance" ? t("Quota remaining") : t("Attribution")}
+        {source.provider?.driver === "deepseek"
+          ? t("API account")
+          : source.kind === "instance"
+            ? t("Quota remaining")
+            : t("Attribution")}
       </div>
       <h2 className="syn-grid-plate-title">
         {source.label}
@@ -926,7 +974,11 @@ function PlanSourceInspector({
   return (
     <section data-grid-inspector="plan-source" data-inspector-key={source.key}>
       <div className="syn-grid-k" style={{ color: source.colorVar }}>
-        {entry !== null ? t("Quota remaining") : t("Target")}
+        {entry?.provider.driver === "deepseek"
+          ? t("API account")
+          : entry !== null
+            ? t("Quota remaining")
+            : t("Target")}
       </div>
       <h2 className="syn-grid-plate-title">{source.label}</h2>
       {entry !== null ? <QuotaReadoutBlock source={source} /> : null}
@@ -1281,11 +1333,21 @@ export function NeuralGridView({
           "data-health": entry?.health,
         }}
       >
-        {entry !== null ? <QuotaDial entry={entry} /> : <SourceGlyph source={source} />}
+        {entry?.provider.driver === "deepseek" ? (
+          <BalanceMark available={!!entry.provider.dashboardBalance} />
+        ) : entry !== null ? (
+          <QuotaDial entry={entry} />
+        ) : (
+          <SourceGlyph source={source} />
+        )}
         <span className="syn-grid-port-text">
           <ProviderName source={source} />
           {caption !== null ? <span className="syn-grid-minor">{caption}</span> : null}
-          <span className="syn-grid-minor" data-quota-caption="">
+          <span
+            className="syn-grid-minor"
+            data-quota-caption=""
+            data-balance-caption={entry?.provider.dashboardBalance ? "" : undefined}
+          >
             {entry !== null
               ? entry.health === "ok"
                 ? quotaCaption(entry.provider, t)

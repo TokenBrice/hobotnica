@@ -153,7 +153,6 @@ export function QuotaDial({ entry }: { readonly entry: MeshEntry }) {
   const { quota, primary, secondary, health } = entry;
   const state =
     quota !== null ? "quota" : health === "ok" ? "ready" : health === "auth" ? "auth" : "off";
-  // Same polarity and thresholds as the topbar chips: fuel left, amber once the tightest window warns.
   const dialTone: HudMeterTone =
     quota !== null
       ? quota.remainingPercent < 10

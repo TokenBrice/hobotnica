@@ -683,7 +683,7 @@ export function planRoster(
               window: formatQuotaWindowLabel(quota.tightest.label, t),
             }),
           );
-        } else if (quota.tightest === null) {
+        } else if (quota.tightest === null && provider.driver !== "deepseek") {
           warn("quota-unknown", t("{provider} has no reported quota", { provider: name }), "note");
         }
       }

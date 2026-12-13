@@ -484,4 +484,16 @@ export default {
   "Local tracing on": "Локално праћење укључено",
   "Local tracing off": "Локално праћење искључено",
   "OTLP active": "OTLP активан",
+  "Balance {amount}": "Стање {amount}",
+  "{amount} · ~{spent} today": "{amount} · данас ~{spent}",
+  "Balance unavailable": "Стање није доступно",
+  Balance: "Стање",
+  "Spent today": "Потрошено данас",
+  Estimate: "Процена",
+  "Top-up detected. Today's spend cannot be estimated.":
+    "Уочена је допуна рачуна. Данашњу потрошњу није могуће проценити.",
+  "Based on balance changes since the first sample today.":
+    "На основу промене стања од првог данашњег очитавања.",
+  "Waiting for comparable readings today.": "Чекају се упоредива данашња очитавања.",
+  "API account": "API налог",
 } satisfies Messages;

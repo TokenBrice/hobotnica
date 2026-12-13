@@ -22,7 +22,7 @@ let translations: Readonly<Record<string, Messages>> = {};
 const functions = new Map<string, Translator>();
 let plurals: Intl.PluralRules | undefined;
 
-function getLanguage(): Language {
+export function getLanguage(): Language {
   return language;
 }
 export function useLanguage(): Language {

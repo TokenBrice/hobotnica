@@ -1,3 +1,5 @@
+import { BalanceMark } from "./BalanceMark.tsx";
+import { balanceSummary } from "../../state/quotaDisplay.ts";
 import { useQuotaProviders, useQuotaClock } from "./useQuotaProviders.ts";
 import { formatQuotaWindowLabel, formatResetDuration } from "../../state/quotaDisplay.ts";
 import { HudSelect } from "../HudSelect.tsx";
@@ -520,7 +522,7 @@ function splitPoolWindows(pool: ConstellationProviderPool) {
   return { primary, secondary };
 }
 
-/** Same polarity and thresholds as the topbar chips and QuotaMicroBars: fuel left, amber on warning. */
+/** Same polarity and thresholds as QuotaMicroBars: fuel left, amber on warning. */
 function quotaWindowTone(window: QuotaMicroBarWindow): HudMeterTone {
   if (window.remainingPercent < 10) return "critical";
   return window.isWarning ? "warn" : "default";
@@ -549,8 +551,11 @@ function ProviderQuotaDial({
   const t = useT("constellation");
   const remaining = pool.remainingPercent;
   const { primary, secondary } = splitPoolWindows(pool);
-  const readout =
-    remaining === null ? t("n/a") : t("{percent}% left", { percent: Math.round(remaining) });
+  const readout = pool.balance
+    ? balanceSummary(pool.balance)
+    : remaining === null
+      ? t("n/a")
+      : t("{percent}% left", { percent: Math.round(remaining) });
   const statusLabel = t(PROVIDER_STATUS_LABEL[pool.status]);
   const tone = poolDialTone(pool);
   const resets = [primary, secondary].flatMap((window) => {
@@ -570,35 +575,41 @@ function ProviderQuotaDial({
       onClick={() => onOpenProvider(pool.instanceId)}
       data-quota-tone={tone}
       aria-label={
-        remaining === null
-          ? t("{label} quota unreported · {status}", { label: pool.label, status: statusLabel })
-          : t("{label} quota {percent}% remaining · {status}", {
-              label: pool.label,
-              percent: Math.round(remaining),
-              status: statusLabel,
-            })
+        pool.balance
+          ? `${pool.label} · ${readout} · ${statusLabel}`
+          : remaining === null
+            ? t("{label} quota unreported · {status}", { label: pool.label, status: statusLabel })
+            : t("{label} quota {percent}% remaining · {status}", {
+                label: pool.label,
+                percent: Math.round(remaining),
+                status: statusLabel,
+              })
       }
     >
-      <DualTrackQuotaDial
-        primaryWindow={{
-          percent: primary?.remainingPercent ?? null,
-          label: t("{label} left", {
-            label: primary ? formatQuotaWindowLabel(primary.shortLabel) : t("Quota"),
-          }),
-        }}
-        secondaryWindow={
-          secondary === undefined
-            ? null
-            : {
-                percent: secondary.remainingPercent,
-                label: t("{label} left", { label: formatQuotaWindowLabel(secondary.shortLabel) }),
-              }
-        }
-        tone={tone}
-        size={40}
-        ariaLabel={t("{label} quota dial", { label: pool.label })}
-        className="syn-const-dial"
-      />
+      {pool.identityKey === "deepseek" ? (
+        <BalanceMark available={!!pool.balance} size={40} />
+      ) : (
+        <DualTrackQuotaDial
+          primaryWindow={{
+            percent: primary?.remainingPercent ?? null,
+            label: t("{label} left", {
+              label: primary ? formatQuotaWindowLabel(primary.shortLabel) : t("Quota"),
+            }),
+          }}
+          secondaryWindow={
+            secondary === undefined
+              ? null
+              : {
+                  percent: secondary.remainingPercent,
+                  label: t("{label} left", { label: formatQuotaWindowLabel(secondary.shortLabel) }),
+                }
+          }
+          tone={tone}
+          size={40}
+          ariaLabel={t("{label} quota dial", { label: pool.label })}
+          className="syn-const-dial"
+        />
+      )}
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-xs font-medium text-[var(--ink-primary)]">{pool.label}</span>
         <span className="font-mono text-[10px] text-[var(--ink-muted)]">

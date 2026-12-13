@@ -104,6 +104,7 @@ export interface ConstellationCluster {
 export type ConstellationProviderHealth = "healthy" | "strained" | "down";
 
 export interface ConstellationProviderPool {
+  readonly balance?: WireProviderStatus["dashboardBalance"];
   readonly instanceId: string;
   readonly label: string;
   readonly identityKey: CanonicalProviderKey | "custom";
@@ -302,6 +303,7 @@ function selectConstellationProviderPools(
         instanceId: provider.instanceId,
         label: provider.displayName ?? identity.label,
         identityKey: identity.key,
+        balance: provider.dashboardBalance,
         colorVar: identity.colorVar,
         status: provider.status,
         health: resolveProviderHealth(provider, windows),

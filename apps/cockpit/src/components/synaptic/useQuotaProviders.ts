@@ -10,7 +10,8 @@ export function useQuotaProviders(reported: ReadonlyArray<WireProviderStatus>) {
   );
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- expire cached dashboard windows at their actual deadlines and on resuming a hidden lens
   useEffect(() => {
-    if (!reported.some((provider) => provider.dashboardUsageLimits)) return;
+    if (!reported.some((provider) => provider.dashboardUsageLimits || provider.dashboardBalance))
+      return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
       clearTimeout(timer);

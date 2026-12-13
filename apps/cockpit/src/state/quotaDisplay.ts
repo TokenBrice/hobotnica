@@ -1,6 +1,9 @@
-import { getT, type Translator } from "../i18n/index.ts";
+import { getLanguage, getT, type Translator } from "../i18n/index.ts";
 import { parseIsoMs } from "./valueHelpers.ts";
-import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireProviderStatus,
+  WireServerProviderDashboardBalance,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import {
   evaluateQuotaWindow,
   resolveQuotaShortLabel,
@@ -8,12 +11,59 @@ import {
   type QuotaMicroBarWindow,
 } from "./providerOptions.ts";
 const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+const USD = {
+  en: new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }),
+  "sr-Cyrl": new Intl.NumberFormat("sr-Cyrl", { style: "currency", currency: "USD" }),
+};
+
+export function formatDashboardMoney(amount: number): string {
+  return USD[getLanguage()].format(amount);
+}
+
+export function balanceSummary(
+  reading: WireServerProviderDashboardBalance,
+  t: Translator = getT("grid"),
+) {
+  const amount = formatDashboardMoney(reading.balance);
+  return reading.spentToday === undefined
+    ? t("Balance {amount}", { amount })
+    : t("{amount} · ~{spent} today", { amount, spent: formatDashboardMoney(reading.spentToday) });
+}
 
 // A dashboard reading may outlive the socket that delivered it. Match the local cache's
 // expiry even if the dashboard stops updating or the app is disconnected.
 export function dashboardSnapshot(providers: ReadonlyArray<WireProviderStatus>, now: number) {
   let deadline = Infinity;
   const currentProviders = providers.map<WireProviderStatus>((provider) => {
+    const balance = provider.dashboardBalance;
+    if (balance) {
+      const checked = Date.parse(balance.checkedAt);
+      const expiry = checked + MAX_AGE_MS;
+      if (
+        !(expiry > now) ||
+        checked > now + 5 * 60_000 ||
+        !Number.isFinite(balance.balance) ||
+        balance.currency !== "USD"
+      ) {
+        const { dashboardBalance: _expired, ...rest } = provider;
+        return rest;
+      }
+      deadline = Math.min(deadline, expiry);
+      // Caelestia estimates spend from same-day samples, using the desktop's local midnight.
+      const day = new Date(now);
+      const start = day.setHours(0, 0, 0, 0);
+      const next = day.setHours(24, 0, 0, 0);
+      const since = parseIsoMs(balance.since ?? null);
+      const { spentToday, topUp, since: _since, ...account } = balance;
+      if (since === null || since < start || since >= next || checked < start || checked >= next) {
+        return { ...provider, dashboardBalance: account };
+      }
+      deadline = Math.min(deadline, next);
+      if (topUp || spentToday === undefined || !Number.isFinite(spentToday) || spentToday < 0) {
+        return { ...provider, dashboardBalance: topUp ? { ...account, topUp: true } : account };
+      }
+      return provider;
+    }
     const limits = provider.dashboardUsageLimits;
     if (!limits) return provider;
     const checked = Date.parse(limits.checkedAt);

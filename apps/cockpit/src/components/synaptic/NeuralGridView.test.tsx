@@ -738,6 +738,74 @@ describe("NeuralGridView", () => {
     }
   });
 
+  it("shows a cash balance, keeps a genuine zero spend and retires today's sample at local midnight", () => {
+    vi.useFakeTimers();
+    const midnight = new Date(2026, 11, 14).getTime();
+    vi.setSystemTime(midnight - 60_000);
+    const reading = {
+      checkedAt: new Date(midnight - 60_000).toISOString(),
+      balance: 34.73,
+      currency: "USD",
+      since: new Date(midnight - 3_600_000).toISOString(),
+      spentToday: 0,
+    };
+    const deepseek = makeProvider({
+      driver: "deepseek",
+      instanceId: "deepseek",
+      displayName: "DeepSeek",
+      dashboardBalance: reading,
+    });
+    seedStore(
+      makeSettings({
+        teamRosters: [
+          {
+            id: "one",
+            name: "One",
+            keywords: ["one"],
+            seats: [{ id: "cash", target: { providerInstanceId: "deepseek" } }],
+          },
+        ],
+      }),
+    );
+    useCockpitStore.setState({ connectionState: "connected", providers: [deepseek] });
+    render();
+    expect(port("deepseek").textContent).toContain("$34.73");
+    expect(port("deepseek").textContent).toContain("$0.00");
+    expect(port("deepseek").querySelector("[data-quota-ring]")).toBeNull();
+    expect(inspector().textContent).toContain("Caelestia");
+    expect(inspector().textContent).not.toContain("Quota unreported");
+    preview();
+    expect(inspector().textContent).toContain("$0.00");
+    expect(container.querySelector('[data-warning="quota-unknown"]')).toBeNull();
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(inspector().textContent).not.toContain("$0.00");
+    expect(port("deepseek").textContent).toContain("$34.73");
+    expect(port("deepseek").textContent).not.toContain("$0.00");
+    expect(useCockpitStore.getState().providers[0]?.dashboardBalance?.spentToday).toBe(0);
+    act(() =>
+      useCockpitStore.setState({
+        providers: [
+          {
+            ...deepseek,
+            dashboardBalance: {
+              ...reading,
+              checkedAt: new Date(midnight).toISOString(),
+              since: new Date(midnight).toISOString(),
+              topUp: true,
+              lastProbeFailed: true,
+            },
+          },
+        ],
+      }),
+    );
+    expect(inspector().textContent).toContain("Top-up");
+    expect(inspector().textContent).not.toContain("$0.00");
+    expect(inspector().textContent).toContain("latest refresh failed");
+    act(() => vi.advanceTimersByTime(7 * 86_400_000));
+    expect(port("deepseek").textContent).not.toContain("$34.73");
+    expect(inspector().textContent).toContain("Balance unavailable");
+  });
+
   it("updates the remaining time by the minute even when the dashboard report is hours old", () => {
     vi.useFakeTimers();
     vi.setSystemTime(T0_MS + 2 * 3_600_000);

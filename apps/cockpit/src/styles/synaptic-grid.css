@@ -793,6 +793,66 @@
   gap: 8px;
 }
 
+[data-balance-caption] {
+  white-space: normal;
+  line-height: 1.25;
+}
+
+.syn-balance {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  border: 1px solid var(--grid-line);
+  border-inline-start: 2px solid var(--provider-deepseek);
+  background: linear-gradient(
+    115deg,
+    color-mix(in oklab, var(--provider-deepseek) 11%, var(--surface-code)),
+    var(--surface-code)
+  );
+}
+
+.syn-balance > div {
+  padding: 12px;
+  min-width: 0;
+}
+.syn-balance > div:nth-child(2) {
+  border-inline-start: 1px solid var(--grid-line);
+}
+.syn-balance dt {
+  color: var(--ink-secondary);
+  font: 500 11px/1.3 var(--font-mono);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.syn-balance dd {
+  font: 600 clamp(16px, 1.4cqi, 23px)/1.4 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+  margin: 4px 0 0;
+}
+
+.syn-balance > div:first-child dd {
+  color: var(--syn-cyan);
+}
+.syn-balance .syn-balance-note {
+  grid-column: 1/-1;
+  border-top: 1px solid var(--grid-line);
+  padding-block: 8px;
+  color: var(--ink-secondary);
+}
+.syn-balance-note dt {
+  display: inline;
+  color: var(--accent-brand);
+  margin-right: 8px;
+}
+.syn-balance-note dd {
+  display: inline;
+  font: 12px/1.5 var(--font-sans);
+  color: inherit;
+}
+
 .syn-grid-scale {
   display: grid;
   grid-template-columns: auto minmax(40px, 1fr) auto;
