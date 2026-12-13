@@ -1291,7 +1291,7 @@ function SlotInspector({
   readonly workload: GridWorkload;
   readonly now: number;
   readonly onOpenTab: OpenSettingsTab;
-  readonly onCompare: (slotId: string) => void;
+  readonly onCompare: ((slotId: string) => void) | undefined;
   readonly comparing: boolean;
 }) {
   const t = useT("grid");
@@ -1405,7 +1405,8 @@ function SlotInspector({
         className="syn-grid-btn"
         data-tone="brand"
         data-compare-slot={slot.slotId}
-        onClick={() => onCompare(slot.slotId)}
+        disabled={!onCompare}
+        onClick={() => onCompare?.(slot.slotId)}
         aria-expanded={comparing}
       >
         <ArrowUpRight size={14} aria-hidden="true" />
@@ -1738,7 +1739,7 @@ export function NeuralGridView({
     mode === "live" ? setLiveSelection(next) : setPlanSelection(next);
 
   const compareSlot = (slotId: string) => {
-    if (!slotIndex.has(slotId)) return;
+    if (workbench.saving || !slotIndex.has(slotId)) return;
     setPlanSelection({ kind: "slot", id: slotId });
     workbench.compareSeat(slotId);
   };
@@ -2337,7 +2338,7 @@ export function NeuralGridView({
         sourceByKey.get(slot.source.key) ?? sourceFromKey(slot.source.key, providers);
       inspector = (
         <SlotInspector
-          onCompare={compareSlot}
+          onCompare={workbench.saving ? undefined : compareSlot}
           comparing={workbench.comparingSlotId === slot.slotId}
           slot={slot}
           plan={plan}
@@ -2604,7 +2605,7 @@ export function NeuralGridView({
               onStartDraft={onStartDraft}
               readiness={
                 <PlanReadiness
-                  onCompare={compareSlot}
+                  onCompare={workbench.saving ? undefined : compareSlot}
                   plan={plan}
                   checks={checks}
                   notes={notes}
@@ -2856,7 +2857,7 @@ function PlanReadiness({
   readinessBlocked,
 }: {
   readonly plan: RosterPlan | null;
-  readonly onCompare: (slotId: string) => void;
+  readonly onCompare: ((slotId: string) => void) | undefined;
   readonly checks: RosterPlan["warnings"];
   readonly notes: RosterPlan["warnings"];
   readonly changes: ReturnType<typeof diffPlans>;
@@ -2897,7 +2898,8 @@ function PlanReadiness({
                   type="button"
                   data-compare-warning={warning.slotId}
                   className="syn-grid-warning-link"
-                  onClick={() => onCompare(warning.slotId)}
+                  disabled={!onCompare}
+                  onClick={() => onCompare?.(warning.slotId)}
                   title={t("Compare alternatives")}
                   aria-label={t("{warning}. Compare alternatives for {slot}", {
                     warning: warning.message,

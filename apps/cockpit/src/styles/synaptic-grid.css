@@ -2060,7 +2060,13 @@ button.syn-grid-work-title:hover {
   margin-inline-start: 4px;
   vertical-align: middle;
 }
-.syn-grid-warning-link:hover {
+.syn-grid-warning-link:disabled {
+  cursor: default;
+}
+.syn-grid-warning-link:disabled svg {
+  opacity: 0.4;
+}
+.syn-grid-warning-link:enabled:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }

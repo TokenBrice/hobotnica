@@ -1289,6 +1289,46 @@ describe("NeuralGridView", () => {
     expect(updateSettings).not.toHaveBeenCalled();
   });
 
+  it("locks comparison entry points during save without redirecting the slot inspector", async () => {
+    const settings = makeSettings({ teamRosters: [REVIEW_COUNCIL] });
+    const update = seedStore(settings);
+    const saving = Promise.withResolvers<WireServerSettings>();
+    update.mockReturnValueOnce(saving.promise);
+    useCockpitStore.setState({
+      providers: [
+        makeProvider({ availability: "unavailable", unavailableReason: "binary missing" }),
+        makeClaudeProvider(),
+      ],
+    });
+    render();
+    preview();
+    click(findButtonByText(container, "Edit Roster"));
+    const editor = container.querySelector("[data-roster-inline-editor]")!;
+    act(() =>
+      setNativeValue(
+        editor.querySelector<HTMLInputElement>('input[aria-label="Roster name"]')!,
+        "Draft team",
+      ),
+    );
+    click(container.querySelector('[data-roster-seat-card="seat-2"]'));
+    const warning = () => container.querySelector<HTMLButtonElement>("[data-compare-warning]")!;
+    const inspect = () => container.querySelector<HTMLButtonElement>("[data-compare-slot]")!;
+    expect(warning().disabled).toBe(false);
+    expect(inspect().dataset.compareSlot).toBe("seat-2");
+    click(findButtonByText(editor, "Save roster"));
+    expect(update).toHaveBeenCalledOnce();
+    expect(warning().disabled).toBe(true);
+    expect(inspect().disabled).toBe(true);
+    click(warning());
+    expect(inspect().dataset.compareSlot).toBe("seat-2");
+    expect(container.querySelector("[data-roster-alternatives]")).toBeNull();
+    await act(async () => {
+      saving.resolve(settings);
+      await saving.promise;
+    });
+    expect(warning().disabled).toBe(false);
+  });
+
   it("flags every slot on an unusable provider while listing the shared check once", () => {
     const pair: WireTeamRoster = {
       id: "pair",
