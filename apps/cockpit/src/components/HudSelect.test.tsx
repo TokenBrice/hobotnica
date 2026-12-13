@@ -1,4 +1,4 @@
-import { act, useState, type ChangeEvent } from "react";
+import { Activity, act, useState, type ChangeEvent } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -239,6 +239,54 @@ describe("HudSelect", () => {
     act(() => container.querySelector<HTMLButtonElement>("button:not([role])")!.focus());
     expect(listbox()).toBeNull();
     expect(onPick).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the transient list when a lens is hidden without committing a pending choice", () => {
+    const onPick = vi.fn();
+    const render = (mode: "hidden" | "visible") =>
+      act(() =>
+        root.render(
+          <Activity mode={mode}>
+            <Harness onPick={onPick} />
+          </Activity>,
+        ),
+      );
+    render("visible");
+    act(() => trigger().click());
+    press("End");
+    expect(activeLabel()).toBe("Charlie");
+    render("hidden");
+    render("visible");
+    expect(listbox()).toBeNull();
+    expect(trigger().getAttribute("aria-expanded")).toBe("false");
+    expect(trigger().textContent).toBe("Alpha");
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it("tracks a live option by its value and cancels an option that disappears", () => {
+    const change = vi.fn();
+    const render = (values: string[]) =>
+      act(() =>
+        root.render(
+          <HudSelect aria-label="Wave" value="A" onChange={change}>
+            {values.map((id) => (
+              <option key={id} value={id}>
+                {id}
+              </option>
+            ))}
+          </HudSelect>,
+        ),
+      );
+    render(["A", "B", "C"]);
+    act(() => trigger().click());
+    press("ArrowDown");
+    expect(activeLabel()).toBe("B");
+    render(["D", "A", "B", "C"]);
+    expect(activeLabel()).toBe("B");
+    render(["D", "A", "C"]);
+    expect(listbox()).toBeNull();
+    expect(change).not.toHaveBeenCalled();
+    expect(select().value).toBe("A");
   });
 
   it("never opens while disabled and stays closed once re-enabled", () => {

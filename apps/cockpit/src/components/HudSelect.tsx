@@ -83,27 +83,26 @@ export function HudSelect({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLSpanElement | null>(null);
   const typeaheadRef = useRef<HudSelectTypeahead | null>(null);
-  const [open, setOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(-1);
+  const [activeValue, setActiveValue] = useState<string | null>(null);
 
   const { items, groups } = collectHudSelectOptions(children);
   const selectedIndex = resolveSelectedIndex(items, String(value));
   const canOpen = !disabled && items.length > 0;
-  // Drop a stale open flag during render so re-enabling never pops the list back open.
-  if (open && !canOpen) setOpen(false);
-  const isOpen = open && canOpen;
-  const active = isOpen ? Math.min(activeIndex, items.length - 1) : -1;
+  // Live wave, project and model lists may reorder while a keyboard choice is pending.
+  const active = activeValue === null ? -1 : items.findIndex((item) => item.value === activeValue);
+  const isOpen = canOpen && active !== -1;
+  if (activeValue !== null && !isOpen) setActiveValue(null);
+  const highlight = (index: number) => setActiveValue(items[index]?.value ?? null);
 
   const openList = (index: number) => {
     if (!canOpen) return;
-    setActiveIndex(index >= 0 ? index : moveActiveIndex(items, -1, "first"));
-    setOpen(true);
+    highlight(index >= 0 ? index : moveActiveIndex(items, -1, "first"));
   };
 
   const commit = (index: number) => {
     const item = items[index];
     if (item !== undefined && item.disabled) return;
-    setOpen(false);
+    setActiveValue(null);
     const select = selectRef.current;
     if (item === undefined || select === null || select.value === item.value) return;
     // Same path as a native pick: the hidden select changes, then input and change bubble from it.
@@ -139,7 +138,7 @@ export function HudSelect({
     if (key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      setOpen(false);
+      setActiveValue(null);
       return;
     }
     if (key === "Tab") {
@@ -158,11 +157,11 @@ export function HudSelect({
     const move = MOVE_KEYS.get(key);
     if (move !== undefined) {
       event.preventDefault();
-      setActiveIndex(moveActiveIndex(items, active, move));
+      highlight(moveActiveIndex(items, active, move));
     } else if (printable) {
       event.preventDefault();
       const match = typeahead(active, key, timeStamp);
-      if (match !== -1) setActiveIndex(match);
+      if (match !== -1) highlight(match);
     }
   };
 
@@ -170,7 +169,7 @@ export function HudSelect({
     if (!isOpen) return;
     const handlePointerDown = (event: Event) => {
       if (!(event.target instanceof Node) || !rootRef.current?.contains(event.target)) {
-        setOpen(false);
+        setActiveValue(null);
       }
     };
     globalThis.document?.addEventListener("pointerdown", handlePointerDown, true);
@@ -182,7 +181,6 @@ export function HudSelect({
     const panel = panelRef.current;
     const trigger = triggerRef.current;
     if (!isOpen || panel === null || trigger === null) return;
-    // The panel mounts with isOpen, so it is always hidden here.
     if (panel.hasAttribute("popover")) panel.showPopover();
     const place = () => {
       const anchor = trigger.getBoundingClientRect();
@@ -207,10 +205,14 @@ export function HudSelect({
     globalThis.window?.addEventListener("resize", place);
     globalThis.document?.addEventListener("scroll", handleScroll, true);
     return () => {
+      // Activity preserves the component when switching lenses, but the open menu belongs to this visit.
+      if (panel.isConnected) panel.hidePopover?.();
+      setActiveValue(null);
+      typeaheadRef.current = null;
       globalThis.window?.removeEventListener("resize", place);
       globalThis.document?.removeEventListener("scroll", handleScroll, true);
     };
-  }, [isOpen]);
+  }, [isOpen, typeaheadRef]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps the active option inside the scrolled listbox without scrolling any ancestor
   useLayoutEffect(() => {
@@ -230,7 +232,7 @@ export function HudSelect({
     const selected = index === selectedIndex;
     return (
       <span
-        key={index}
+        key={item.value}
         id={optionId(index)}
         role="option"
         aria-selected={selected}
@@ -239,7 +241,7 @@ export function HudSelect({
         data-active={index === active ? "" : undefined}
         className="hud-select-option"
         onMouseMove={() => {
-          if (!item.disabled && index !== active) setActiveIndex(index);
+          if (!item.disabled && index !== active) highlight(index);
         }}
         onClick={() => commit(index)}
       >
@@ -295,7 +297,7 @@ export function HudSelect({
         className="hud-select-trigger"
         onClick={(event) => {
           if (isOpen) {
-            setOpen(false);
+            setActiveValue(null);
             return;
           }
           event.currentTarget.focus({ preventScroll: true });
@@ -306,7 +308,7 @@ export function HudSelect({
           // Firefox activates buttons on Space keyup even after keydown was handled.
           if (event.key === " ") event.preventDefault();
         }}
-        onBlur={() => setOpen(false)}
+        onBlur={() => setActiveValue(null)}
       >
         {icon ? (
           <span className="hud-select-icon" aria-hidden="true">
