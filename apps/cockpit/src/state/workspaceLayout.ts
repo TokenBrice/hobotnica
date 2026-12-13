@@ -1,4 +1,4 @@
-import { canPinLibrary, type ChatWorkspace } from "./chatWorkspace.ts";
+import type { ChatWorkspace, PaneId } from "./chatWorkspace.ts";
 export type SpatialPreset = "solo" | "fleet" | "inspect" | "compare";
 
 export type HalfTileMode = "orchestrate" | "inspect";
@@ -7,7 +7,7 @@ export const MIN_MAIN_WIDTH_PX = 480;
 export const RIGHT_PANEL_OVERLAY_BREAKPOINT_PX = 992;
 export const HALF_TILE_BREAKPOINT_PX = 992;
 /** Half-tile widths overlay the nav rail by default so the stream keeps the whole workspace. */
-export const SIDEBAR_OVERLAY_BREAKPOINT_PX = HALF_TILE_BREAKPOINT_PX + 1;
+const SIDEBAR_OVERLAY_BREAKPOINT_PX = HALF_TILE_BREAKPOINT_PX + 1;
 /** Below this width an inline nav rail plus the Stage would squeeze the stream, so the Stage overlays. */
 export const SYNAPSE_STAGE_WITH_NAV_MIN_PX = 1200;
 /** Below this width the 44px topbar folds host and secondary quotas into its runtime popover. */
@@ -67,9 +67,29 @@ export interface SpatialLayoutState {
 
 export type SpatialLayoutOutput = SpatialLayoutState;
 
+export const PANE_GAP_PX = 8;
+const PINNED_LIBRARY_PX = 256;
+
+function paneGridWidth(count: number, minWidth = MIN_MAIN_WIDTH_PX) {
+  return count * minWidth + (count + 1) * PANE_GAP_PX;
+}
+
+export function visiblePanes(workspace: ChatWorkspace, width: number): readonly PaneId[] {
+  const capacity = width >= paneGridWidth(3) ? 3 : width >= paneGridWidth(2) ? 2 : 1;
+  const limit = workspace.focus ? 1 : Math.min(workspace.count, capacity);
+  const shown = workspace.recent.slice(0, limit);
+  return workspace.order.filter((id) => shown.includes(id));
+}
+
+export function canPinLibrary(width: number, workspace: ChatWorkspace) {
+  if (workspace.focus || width < SIDEBAR_OVERLAY_BREAKPOINT_PX) return false;
+  const count = Math.min(workspace.order.length, workspace.count);
+  return count < 2 || width >= PINNED_LIBRARY_PX + paneGridWidth(count);
+}
+
 export function splitStageWidth(width: number, workspace: ChatWorkspace, navInline: boolean) {
   const count = Math.min(workspace.count, workspace.order.length);
-  const remaining = width - (navInline ? 256 : 0) - count * (560 + 8) - 8;
+  const remaining = width - (navInline ? PINNED_LIBRARY_PX : 0) - paneGridWidth(count, 560);
   return count > 1 && remaining >= 380 ? Math.min(remaining, 600) : 0;
 }
 
@@ -92,7 +112,7 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
     ? pinnedWidth === 0
     : isHalfTile || (showNavInline && input.viewportWidth < SYNAPSE_STAGE_WITH_NAV_MIN_PX);
   const withNav = (tracks: string) =>
-    showNavInline ? `${multi ? "256px" : NAV_TRACK} ${tracks}` : tracks;
+    showNavInline ? `${multi ? `${PINNED_LIBRARY_PX}px` : NAV_TRACK} ${tracks}` : tracks;
   const base = { isHalfTile, showNavInline, showNavOverlay } as const;
 
   if (input.compareOpen && input.hasActiveThread) {

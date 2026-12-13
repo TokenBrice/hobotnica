@@ -145,20 +145,6 @@ export function removePane(workspace: ChatWorkspace, id: PaneId): ChatWorkspace 
   };
 }
 
-export function visiblePanes(workspace: ChatWorkspace, width: number): readonly PaneId[] {
-  const limit = workspace.focus
-    ? 1
-    : Math.min(workspace.count, width >= 1472 ? 3 : width >= 984 ? 2 : 1);
-  const shown = workspace.recent.slice(0, limit);
-  return workspace.order.filter((id) => shown.includes(id));
-}
-
-export function canPinLibrary(width: number, workspace: ChatWorkspace) {
-  if (workspace.focus) return false;
-  const count = Math.min(workspace.order.length, workspace.count);
-  return width > 992 && (count < 2 || width >= 256 + (count === 2 ? 984 : 1472));
-}
-
 export function filterPanes(
   workspace: ChatWorkspace,
   keep: (id: PaneId) => boolean,

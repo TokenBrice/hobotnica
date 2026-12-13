@@ -3,7 +3,7 @@ import {
   toggleThreadLibrary,
   toggleFleetPanel,
 } from "./state/workspaceCommands.ts";
-import { canPinLibrary, soloWorkspace, visiblePanes } from "./state/chatWorkspace.ts";
+import { soloWorkspace } from "./state/chatWorkspace.ts";
 import { PaneSwitcher, ReplacePaneDialog } from "./components/PaneSwitcher.tsx";
 import { BoardFeedbackRoutingContext } from "./state/boardFeedbackRouting.ts";
 import { useThreadDispatch, reportCommandFailure } from "./state/useThreadDispatch.ts";
@@ -135,6 +135,9 @@ import {
 } from "./state/contextMenu.ts";
 import {
   HALF_TILE_BREAKPOINT_PX,
+  PANE_GAP_PX,
+  canPinLibrary,
+  visiblePanes,
   TOPBAR_COMPACT_BREAKPOINT_PX,
   readViewportWidth,
   resolveCompactMonitorVisible,
@@ -1387,7 +1390,7 @@ function CockpitWorkspace() {
                     style={{
                       gridTemplateColumns: `repeat(${visible.length}, minmax(0,1fr))`,
                       gridTemplateRows: "minmax(0,1fr)",
-                      ...(visible.length > 1 ? { padding: 8, gap: 8 } : {}),
+                      ...(visible.length > 1 ? { padding: PANE_GAP_PX, gap: PANE_GAP_PX } : {}),
                     }}
                   >
                     {workspace.order.map((id, index) => {

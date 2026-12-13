@@ -1,7 +1,7 @@
-import { canPinLibrary } from "./chatWorkspace.ts";
 import { useCockpitStore, type CockpitStoreState } from "./cockpitStore.ts";
 import { selectThreadFleet } from "./fleetReducer.ts";
 import {
+  canPinLibrary,
   readViewportWidth,
   resolveEffectiveFleetOpen,
   resolveSpatialGridPreset,

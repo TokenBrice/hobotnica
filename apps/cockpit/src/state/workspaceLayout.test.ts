@@ -1,10 +1,11 @@
+import { soloWorkspace } from "./chatWorkspace.ts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   HALF_TILE_BREAKPOINT_PX,
   MIN_MAIN_WIDTH_PX,
   RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
-  SIDEBAR_OVERLAY_BREAKPOINT_PX,
+  canPinLibrary,
   SYNAPSE_STAGE_WITH_NAV_MIN_PX,
   TOPBAR_COMPACT_BREAKPOINT_PX,
   readViewportWidth,
@@ -99,13 +100,6 @@ function splitTopLevelArgs(body: string): string[] {
   return parts;
 }
 
-// The fixed Synaptic dock column sits outside the workspace grid.
-const SYNAPTIC_DOCK_WIDTH_PX = 48;
-
-function workspaceWidth(viewportWidth: number): number {
-  return viewportWidth - SYNAPTIC_DOCK_WIDTH_PX;
-}
-
 function resolveTrackWidthsPx(layout: SpatialLayoutState, viewportWidth: number): number[] {
   const tracks = splitCssGridTracks(layout.gridTemplateColumns);
   const parsed = tracks.map((track) => {
@@ -124,7 +118,7 @@ function resolveTrackWidthsPx(layout: SpatialLayoutState, viewportWidth: number)
 
   // CSS Grid track sizing: start at min, grow non-fr tracks up to max within free space, then give remainder to 1fr.
   const sizes = parsed.map((t) => t.min);
-  let remaining = Math.max(0, workspaceWidth(viewportWidth) - sizes.reduce((sum, v) => sum + v, 0));
+  let remaining = Math.max(0, viewportWidth - sizes.reduce((sum, v) => sum + v, 0));
 
   const growable = parsed
     .map((track, idx) => ({ track, idx }))
@@ -183,16 +177,17 @@ describe("workspaceLayout", () => {
     navOverlayOpen: false,
   };
 
-  it("exports dock-aware breakpoints where half-tile widths overlay both the nav rail and the Stage", () => {
+  it("uses drawers for both Threads and Stage at half-tile widths", () => {
     expect(MIN_MAIN_WIDTH_PX).toBe(480);
     expect(RIGHT_PANEL_OVERLAY_BREAKPOINT_PX).toBe(992);
     expect(HALF_TILE_BREAKPOINT_PX).toBe(992);
-    expect(SIDEBAR_OVERLAY_BREAKPOINT_PX).toBe(993);
+    expect(canPinLibrary(992, soloWorkspace("a"))).toBe(false);
+    expect(canPinLibrary(993, soloWorkspace("a"))).toBe(true);
     expect(SYNAPSE_STAGE_WITH_NAV_MIN_PX).toBe(1200);
     expect(TOPBAR_COMPACT_BREAKPOINT_PX).toBe(1100);
   });
 
-  it("splits 1440px into 48 dock, 224 nav, 728 stream, and a 440 Stage", () => {
+  it("splits the full 1440px into 224 nav, 776 stream, and a 440 Stage", () => {
     const layout = resolveSpatialGridPreset({ ...base, fleetVisible: true });
     expect(layout.preset).toBe("fleet");
     expect(layout.rightPanelAsOverlay).toBe(false);
@@ -200,16 +195,16 @@ describe("workspaceLayout", () => {
       "224px minmax(480px, 1fr) clamp(380px, calc(25vw + 80px), 640px)",
     );
     const [nav, stream, stage] = resolveTrackWidthsPx(layout, 1440);
-    expect([SYNAPTIC_DOCK_WIDTH_PX, nav, stream, stage]).toEqual([48, 224, 728, 440]);
-    expect(SYNAPTIC_DOCK_WIDTH_PX + nav! + stream! + stage!).toBe(1440);
+    expect([nav, stream, stage]).toEqual([224, 776, 440]);
+    expect(nav! + stream! + stage!).toBe(1440);
 
-    // At 1200px the Stage bottoms out at 380px and the stream still keeps 548px.
+    // At 1200px the Stage bottoms out at 380px and the stream still keeps 596px.
     expect(
       resolveTrackWidthsPx(
         resolveSpatialGridPreset({ ...base, viewportWidth: 1200, fleetVisible: true }),
         1200,
       ),
-    ).toEqual([224, 548, 380]);
+    ).toEqual([224, 596, 380]);
     // Wide screens grow the Stage to its 640px cap.
     expect(
       resolveTrackWidthsPx(
@@ -234,7 +229,7 @@ describe("workspaceLayout", () => {
       rightPanelAsOverlay: true,
       gridTemplateColumns: "minmax(0, 1fr)",
     });
-    expect(resolveMainStreamWidthPx(solo, 990)).toBe(990 - SYNAPTIC_DOCK_WIDTH_PX);
+    expect(resolveMainStreamWidthPx(solo, 990)).toBe(990);
 
     const navOpened = resolveSpatialGridPreset({
       ...base,
@@ -368,7 +363,7 @@ describe("workspaceLayout", () => {
     );
   });
 
-  it("guarantees mainWidth >= 480px and zero horizontal overflow after the 48px dock across desktop widths", () => {
+  it("guarantees mainWidth >= 480px and zero horizontal overflow across desktop widths", () => {
     const widths = [993, 1080, 1120, 1199, 1200, 1280, 1440, 1600, 1680, 1920, 2508];
     const booleans = [false, true];
     for (const viewportWidth of widths) {
@@ -385,7 +380,7 @@ describe("workspaceLayout", () => {
             const mainWidth = resolveMainStreamWidthPx(layout, viewportWidth);
             expect(mainWidth).toBeGreaterThanOrEqual(MIN_MAIN_WIDTH_PX);
             expect(resolveTotalGridWidthPx(layout, viewportWidth)).toBeLessThanOrEqual(
-              workspaceWidth(viewportWidth),
+              viewportWidth,
             );
             expect(layout.showRightColumn).toBe(layout.showFleet || layout.showInspector);
           }

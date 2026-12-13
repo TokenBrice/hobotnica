@@ -1,4 +1,4 @@
-import { canPinLibrary, rootSession } from "../state/chatWorkspace.ts";
+import { rootSession } from "../state/chatWorkspace.ts";
 import { newClientId, resolvePreferredEditor } from "../state/cockpitHelpers.ts";
 import { stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -10,7 +10,7 @@ import type {
 import { isThreadSettled } from "../state/shellReducer.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
 import { toggleThreadLibrary } from "../state/workspaceCommands.ts";
-import { readViewportWidth } from "../state/workspaceLayout.ts";
+import { canPinLibrary, readViewportWidth } from "../state/workspaceLayout.ts";
 import { getCodeBlockSourceText } from "./MarkdownContent.tsx";
 
 function copyTextToClipboard(text: string): void {
