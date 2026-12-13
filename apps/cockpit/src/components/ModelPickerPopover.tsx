@@ -401,6 +401,7 @@ export function ModelPickerPopover({
     globalThis.document?.addEventListener("scroll", handleScroll, true);
     return () => {
       observer?.disconnect();
+      if (panel.isConnected && panel.hasAttribute("popover")) panel.hidePopover?.();
       globalThis.window?.removeEventListener("resize", place);
       globalThis.document?.removeEventListener("scroll", handleScroll, true);
     };

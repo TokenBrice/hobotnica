@@ -422,6 +422,44 @@ describe("independent conversation workspace", () => {
     expect(store.getState().activeLens).toBe("grid");
   });
 
+  it("releases picker digits before keyboard focus moves to a sibling or its composer", async () => {
+    const dispatch = seed();
+    await mount();
+    const pickers = () => container.querySelectorAll("[data-model-picker-popover]");
+    await pressCtrl("g", "KeyG");
+    expect(pickers()).toHaveLength(1);
+    act(() => input("beta").focus());
+    expect(pickers()).toHaveLength(0);
+    await pressCtrl("g", "KeyG");
+    expect(pickers()).toHaveLength(1);
+    dispatch.mockClear();
+    await pressCtrl("1", "Digit1");
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: "beta", modelSelection: expect.anything() }),
+    );
+    await pressCtrl("g", "KeyG");
+    await pressCtrl(" ", "Space");
+    expect(document.activeElement).toBe(input("beta"));
+    expect(pickers()).toHaveLength(0);
+    await pressCtrl("3", "Digit3");
+    expect(store.getState().activeLens).toBe("council");
+  });
+
+  it("never revives an open model picker after navigating to a different lens", async () => {
+    seed();
+    await mount();
+    await pressCtrl("g", "KeyG");
+    expect(container.querySelector("[data-model-picker-popover]")).not.toBeNull();
+    await pressCtrl("e", "KeyE", { ctrlKey: false, altKey: true });
+    expect(store.getState().activeLens).toBe("grid");
+    await pressCtrl("2", "Digit2");
+    expect(store.getState().activeLens).toBe("synapse");
+    expect(container.querySelector("[data-model-picker-popover]")).toBeNull();
+    await pressCtrl("5", "Digit5");
+    expect(store.getState().activeLens).toBe("grid");
+  });
+
   it("uses the Ctrl number row in the selected pane and gives plain editing keys to the composer", async () => {
     seed();
     await mount();

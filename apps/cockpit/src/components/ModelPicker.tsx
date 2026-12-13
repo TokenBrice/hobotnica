@@ -122,9 +122,22 @@ export function ModelPicker({
     [onChangeModelSelection, onSelectModel],
   );
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- subscribe while open to release the picker on navigation, even when Activity hides the pane before its next render
   useEffect(() => {
     if (!isOpen) return;
-    const handleMouseDown = (event: MouseEvent) => {
+    const unsubscribe = useCockpitStore.subscribe((state, previous) => {
+      if (
+        state.activeLens !== previous.activeLens ||
+        state.activeThreadId !== previous.activeThreadId ||
+        state.navOverlayOpen !== previous.navOverlayOpen ||
+        state.workspace.focus !== previous.workspace.focus ||
+        state.attentionInboxOpen !== previous.attentionInboxOpen ||
+        state.saveRosterTarget !== previous.saveRosterTarget ||
+        state.workspace.replacement !== previous.workspace.replacement
+      )
+        handleClose();
+    });
+    const handleOutside = (event: MouseEvent | FocusEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         handleClose();
       }
@@ -144,10 +157,13 @@ export function ModelPicker({
       event.stopPropagation();
       handleClose({ restoreFocus: true });
     };
-    globalThis.document?.addEventListener("mousedown", handleMouseDown);
+    globalThis.document?.addEventListener("mousedown", handleOutside);
+    globalThis.document?.addEventListener("focusin", handleOutside);
     globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => {
-      globalThis.document?.removeEventListener("mousedown", handleMouseDown);
+      unsubscribe();
+      globalThis.document?.removeEventListener("mousedown", handleOutside);
+      globalThis.document?.removeEventListener("focusin", handleOutside);
       globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [handleClose, isOpen]);
