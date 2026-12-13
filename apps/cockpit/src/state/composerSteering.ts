@@ -57,7 +57,6 @@ export function shouldBindOrUpgradeAnchor(
   return anchor === null || (anchor.phase === "active_unknown" && current.phase === "active");
 }
 
-/** Detects a run lifecycle transition while composing so old steering never hits a new run. */
 export function evaluateRunChange(
   anchor: RunIdentity | null,
   current: RunIdentity,
