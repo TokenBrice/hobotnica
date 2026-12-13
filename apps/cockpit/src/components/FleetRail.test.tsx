@@ -323,6 +323,153 @@ describe("FleetRail wave header layout", () => {
     }
     expect(toggle.textContent).toBe("Show 44 more");
   });
+
+  it("includes blocking verdicts 22/31/38 under the 16-row cap in stable seatIndex order and reaches omitted blockers via Next blocker", () => {
+    const verdicts: Readonly<Record<number, { title: string; summary: string }>> = {
+      22: { title: "Portrait cache", summary: "Duplicate aliases win" },
+      31: { title: "Importer", summary: "Missing metadata" },
+      38: { title: "Release archive", summary: "Checksum mismatch" },
+    };
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {};
+    for (let index = 0; index < 40; index++) {
+      const key = `seat-${String(index).padStart(2, "0")}`;
+      telemetryByKey[key] = makeTelemetry(key, {
+        seatIndex: index,
+        title: verdicts[index]?.title ?? `Reviewer ${index}`,
+        startedAtMs: T0_MS + index,
+      });
+    }
+    const turnItems = [22, 31, 38].map((index, position) => ({
+      id: `item-${index}`,
+      threadId: THREAD_ID,
+      runId: "run-3",
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: position + 1,
+      type: "subagent" as const,
+      subagentId: `seat-${String(index).padStart(2, "0")}`,
+      childThreadId: null,
+      origin: "app_owned" as const,
+      driver: "codex" as const,
+      providerInstanceId: "codex",
+      title: verdicts[index]!.title,
+      prompt: "Review",
+      result: verdicts[index]!.summary,
+      status: "completed" as const,
+      startedAt: T0,
+      updatedAt: T0,
+      completedAt: T0,
+      structuredVerdict: {
+        verdict: "block" as const,
+        summary: verdicts[index]!.summary,
+        blockersCount: 1,
+      },
+    }));
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeCodexProjection(
+          THREAD_ID,
+          { runs: [makeActiveRun(THREAD_ID, "run-3")], turnItems },
+          { title: "40-seat fleet" },
+        ),
+      },
+      subagentTelemetryByKey: telemetryByKey,
+      threadSubagentsByThreadId: {
+        [THREAD_ID]: { entries: [], nextCursor: null, loading: false, loaded: true },
+      },
+    });
+    act(() => root.render(<FleetRail threadId={THREAD_ID} />));
+
+    const section = container.querySelector<HTMLElement>(`section[data-wave-id="${WAVE_ID}"]`)!;
+    expect(section.querySelector("[data-wave-blocking-verdicts]")?.textContent).toBe(
+      "3 blocking verdicts",
+    );
+    const rows = Array.from(section.querySelectorAll<HTMLElement>("[data-fleet-agent-key]"));
+    expect(rows).toHaveLength(16);
+    expect(rows.map((row) => row.dataset.seatIndex)).toEqual([
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "22",
+      "31",
+      "38",
+    ]);
+    expect(rows[0]!.querySelector("[data-seat-badge]")?.textContent).toBe("00");
+    // Blocking verdict row shows chevron badge and summary, never an approval Review button.
+    const row22 = rows[13]!;
+    expect(row22.dataset.exception).toBe("blocking-verdict");
+    expect(row22.querySelector("[data-seat-badge]")?.textContent).toBe("22");
+    expect(row22.querySelector("[data-fleet-blocking-verdict]")?.textContent).toBe(
+      "Blocking verdict",
+    );
+    expect(row22.querySelector('[data-exception-shape="chevron"]')).not.toBeNull();
+    expect(findButtonByText(row22, "Review")).toBeUndefined();
+
+    // First/Next blocker steps 22 -> 31 -> 38 -> 22.
+    const blockerBtn = () =>
+      section.querySelector<HTMLButtonElement>(`[data-fleet-next-blocker="${WAVE_ID}"]`)!;
+    expect(blockerBtn().textContent).toContain("First blocker");
+    act(() => blockerBtn().click());
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("seat-22");
+    expect(blockerBtn().textContent).toContain("Next blocker");
+    act(() => blockerBtn().click());
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("seat-31");
+    act(() => blockerBtn().click());
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("seat-38");
+
+    // Even when 16 failed seats fill the cap, stepping to an unrevealed blocker (seat 38) reveals it inside the 16-row window.
+    act(() => root.render(<div />));
+    const overloadedTelemetry = { ...telemetryByKey };
+    for (let index = 0; index < 16; index++) {
+      const key = `seat-${String(index).padStart(2, "0")}`;
+      overloadedTelemetry[key] = makeTelemetry(key, {
+        seatIndex: index,
+        phase: "failed",
+        startedAtMs: T0_MS + index,
+      });
+    }
+    useCockpitStore.setState({
+      subagentTelemetryByKey: overloadedTelemetry,
+      inspectedChild: {
+        ...useCockpitStore.getState().inspectedChild,
+        target: {
+          key: "seat-31",
+          owningThreadId: THREAD_ID,
+          subagentId: "seat-31",
+          childThreadId: null,
+          origin: "app_owned",
+        },
+      },
+    });
+    act(() => root.render(<FleetRail threadId={THREAD_ID} />));
+    const overloadedSection = container.querySelector<HTMLElement>(
+      `section[data-wave-id="${WAVE_ID}"]`,
+    )!;
+    expect(overloadedSection.querySelector('[data-seat-index="38"]')).toBeNull();
+    act(() =>
+      overloadedSection
+        .querySelector<HTMLButtonElement>(`[data-fleet-next-blocker="${WAVE_ID}"]`)!
+        .click(),
+    );
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("seat-38");
+    expect(overloadedSection.querySelector('[data-seat-index="38"]')).not.toBeNull();
+  });
 });
 
 describe("FleetRail waves, filters, and attention", () => {
