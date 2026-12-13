@@ -582,6 +582,67 @@ describe("independent conversation workspace", () => {
     expect(store.getState().attentionReturnPoint).toBeNull();
     expect(store.getState().lastError).toContain("no longer available");
   });
+  it("returns from Triage to the exact composer and caret after a cross-project interruption", async () => {
+    const dispatch = seed();
+    await mount();
+    act(() => input("beta").focus());
+    act(() => setNativeValue(input("beta"), "Keep these words intact"));
+    input("beta").setSelectionRange(5, 10, "backward");
+    const ctrl = async (key: string, code: string, shiftKey = false) => {
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key,
+            code,
+            ctrlKey: true,
+            shiftKey,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        await vi.dynamicImportSettled();
+      });
+    };
+    await ctrl("4", "Digit4");
+    expect(store.getState().activeLens).toBe("triage");
+    expect(store.getState().attentionReturnPoint?.threadId).toBe("beta");
+    act(() => store.getState().jumpToAttention("alpha"));
+    act(() => input("alpha").focus());
+    await ctrl("S", "KeyS", true);
+    expect(store.getState().activeThreadId).toBe("beta");
+    expect(document.activeElement).toBe(input("beta"));
+    expect(input("beta").value).toBe("Keep these words intact");
+    expect([
+      input("beta").selectionStart,
+      input("beta").selectionEnd,
+      input("beta").selectionDirection,
+    ]).toEqual([5, 10, "backward"]);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("restores the exact Council seats on a direct Triage detour and drops an abandoned visit", async () => {
+    seed();
+    const seats = ["seat-a", "seat-b", "seat-c"].map((key, index) =>
+      makeTelemetryEntry({
+        key,
+        subagentId: key,
+        owningThreadId: "alpha",
+        waveId: "wave-name",
+        seatIndex: index,
+      }),
+    );
+    store.setState({ subagentTelemetryByKey: Object.fromEntries(seats.map((s) => [s.key, s])) });
+    const keys = ["seat-b", "seat-c"];
+    store.getState().openCompareWithKeys("alpha", keys);
+    store.getState().setActiveLens("triage");
+    store.getState().returnToInterruptedWork();
+    expect(store.getState().activeLens).toBe("council");
+    expect(store.getState().compareOpen).toBe(true);
+    expect(store.getState().compareSeatKeysByThreadId.alpha).toEqual(keys);
+    store.getState().setActiveLens("triage");
+    store.getState().setActiveLens("grid");
+    expect(store.getState().attentionReturnPoint).toBeNull();
+  });
   it("uses the same drawer policy for the palette and physical shortcuts in a split", async () => {
     seed();
     await import("./components/CommandPalette.tsx");

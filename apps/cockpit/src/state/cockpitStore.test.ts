@@ -4428,69 +4428,76 @@ describe("cockpitStore", () => {
     });
   });
 
-  it("restores Compare with projection-only seats after the origin snapshot arrives", async () => {
-    const socket = new FakeWebSocket();
-    const store = createCockpitStore({
-      storage: makeMemoryStorage(),
-      bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
-      fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
-      createRpcClient: socketRpcClient(() => socket),
-    });
-    await store.getState().initialize();
-    socket.open();
-    store.setState((state) => ({
-      shell: {
-        ...state.shell,
-        threadsById: { origin: makeThreadShell("origin"), review: makeThreadShell("review") },
-      },
-    }));
-    const seatKeys = ["child-a", "child-b"];
-    const projection: WireOrchestrationV2ThreadProjection = {
-      ...makeCommandProjection("origin"),
-      subagents: seatKeys.map((childThreadId) => ({
-        id: `seat-${childThreadId}`,
-        threadId: "origin",
-        runId: "run-1",
-        parentNodeId: "node-1",
-        origin: "app_owned",
-        createdBy: "agent",
-        driver: "codex",
-        providerInstanceId: "codex",
-        providerThreadId: null,
-        childThreadId,
-        nativeTaskRef: null,
-        prompt: "Review",
-        title: childThreadId,
-        model: "gpt-6.1-sol",
-        status: "running",
-        result: null,
-        startedAt: T0,
-        completedAt: null,
-        updatedAt: T0,
-      })),
-    };
-    const sendOriginSnapshot = () => {
-      const request = socket
-        .findRequests("orchestration.subscribeThread")
-        .findLast(({ payload }) => payload.threadId === "origin")!;
-      socket.receiveJson({
-        _tag: "Chunk",
-        requestId: request.id,
-        values: [{ kind: "snapshot", snapshotSequence: 10, projection }],
+  it.each([false, true])(
+    "restores Compare after the snapshot only while that return is still wanted (abandoned %s)",
+    async (abandon) => {
+      const socket = new FakeWebSocket();
+      const store = createCockpitStore({
+        storage: makeMemoryStorage(),
+        bootstrapLocalAuth: async () => ({ authenticated: true, mode: "local" }),
+        fetchAuthSession: async () => ({ authenticated: true, mode: "local" }),
+        createRpcClient: socketRpcClient(() => socket),
       });
-    };
-    store.getState().selectThread("origin");
-    sendOriginSnapshot();
-    store.getState().openCompareWithKeys("origin", seatKeys);
-    store.getState().jumpToAttention("review");
-    store.getState().returnToInterruptedWork();
-    expect(store.getState().activeThread.projection).toBeNull();
-    expect(store.getState().compareOpen).toBe(false);
-    sendOriginSnapshot();
-    expect(store.getState().compareOpen).toBe(true);
-    expect(store.getState().compareSeatKeysByThreadId.origin).toEqual(seatKeys);
-    store.getState().reset();
-  });
+      await store.getState().initialize();
+      socket.open();
+      store.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: { origin: makeThreadShell("origin"), review: makeThreadShell("review") },
+        },
+      }));
+      const seatKeys = ["child-a", "child-b"];
+      const projection: WireOrchestrationV2ThreadProjection = {
+        ...makeCommandProjection("origin"),
+        subagents: seatKeys.map((childThreadId) => ({
+          id: `seat-${childThreadId}`,
+          threadId: "origin",
+          runId: "run-1",
+          parentNodeId: "node-1",
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: "codex",
+          providerInstanceId: "codex",
+          providerThreadId: null,
+          childThreadId,
+          nativeTaskRef: null,
+          prompt: "Review",
+          title: childThreadId,
+          model: "gpt-6.1-sol",
+          status: "running",
+          result: null,
+          startedAt: T0,
+          completedAt: null,
+          updatedAt: T0,
+        })),
+      };
+      const sendOriginSnapshot = () => {
+        const request = socket
+          .findRequests("orchestration.subscribeThread")
+          .findLast(({ payload }) => payload.threadId === "origin")!;
+        socket.receiveJson({
+          _tag: "Chunk",
+          requestId: request.id,
+          values: [{ kind: "snapshot", snapshotSequence: 10, projection }],
+        });
+      };
+      store.getState().selectThread("origin");
+      sendOriginSnapshot();
+      store.getState().openCompareWithKeys("origin", seatKeys);
+      store.getState().jumpToAttention("review");
+      store.getState().returnToInterruptedWork();
+      expect(store.getState().activeThread.projection).toBeNull();
+      expect(store.getState().compareOpen).toBe(false);
+      if (abandon) store.getState().setActiveLens("grid");
+      sendOriginSnapshot();
+      expect(store.getState().activeLens).toBe(abandon ? "grid" : "council");
+      expect(store.getState().compareOpen).toBe(!abandon);
+      expect(store.getState().compareSeatKeysByThreadId.origin).toEqual(
+        abandon ? undefined : seatKeys,
+      );
+      store.getState().reset();
+    },
+  );
 
   it.each(["origin", "sibling"] as const)(
     "never restores a deleted %s between command acceptance and the shell event",

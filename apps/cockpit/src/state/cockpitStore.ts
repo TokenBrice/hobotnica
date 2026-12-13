@@ -27,7 +27,6 @@ import { CockpitRpcClient } from "../wire/rpcClient.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { refreshClaudeVillePortraitStatus } from "./claudevillePortraitCache.ts";
 import { newClientId } from "./cockpitHelpers.ts";
-import { selectThreadFleet } from "./fleetReducer.ts";
 import {
   MAX_PENDING_GITHOBOTNICA_DRAFTS,
   type PendingGitHobotnicaDraft,
@@ -69,7 +68,11 @@ import {
   selectOlderSettledCursorForScope,
   type ShellState,
 } from "./shellReducer.ts";
-import { createAttentionSlice, restorableInspection } from "./store/attentionSlice.ts";
+import {
+  createAttentionSlice,
+  restoreSeatKeys,
+  restorableInspection,
+} from "./store/attentionSlice.ts";
 import type { StoreContext, StoreRuntime } from "./store/context.ts";
 import { createDraftsSlice } from "./store/draftsSlice.ts";
 import { createLaunchSlice } from "./store/launchSlice.ts";
@@ -355,11 +358,14 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             activeThread.projection !== null
               ? state.compareSeatKeysByThreadId[threadId]
               : undefined;
-          const compareKeys = pendingCompareKeys?.filter((key) =>
-            selectThreadFleet({ ...state, activeThread }, threadId).some(
-              (agent) => agent.key === key,
-            ),
-          );
+          const compareKeys = pendingCompareKeys
+            ? restoreSeatKeys(
+                { ...state, activeThread },
+                threadId,
+                pendingCompareKeys,
+                state.pendingSeatOrigins,
+              )
+            : undefined;
           return {
             fleetOpenByThreadId:
               activeThread.projection !== null && activeThread.projection.subagents.length > 0
@@ -373,6 +379,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             ...(compareKeys === undefined
               ? {}
               : {
+                  pendingSeatOrigins: null,
                   compareOpen: compareKeys.length >= 2,
                   compareSeatKeysByThreadId:
                     compareKeys.length >= 2 ? { [threadId]: compareKeys } : {},
@@ -1289,6 +1296,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       chunkReloadRequired: null,
 
       ...ui.actions,
+      setActiveLens: (lens) => {
+        if (lens === "triage" && get().activeLens !== "triage")
+          captureAttentionReturnPoint(undefined, true);
+        ui.actions.setActiveLens(lens);
+      },
       ...drafts.actions,
       ...serverSettings.actions,
       ...outputs.actions,

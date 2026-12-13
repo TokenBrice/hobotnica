@@ -123,6 +123,8 @@ export type FocusNeedsYouInput = Pick<FocusNeedsYouTarget, "sourceAction"> &
 export type InspectorTab = "all" | "tools" | "final";
 
 export interface AttentionReturnPoint {
+  readonly triageVisit?: boolean;
+  readonly seatOrigins?: Readonly<Record<string, string>>;
   readonly workspace?: ChatWorkspace;
   readonly threadId: string | null;
   readonly draftKey: string;
@@ -304,6 +306,7 @@ export interface CockpitStoreState {
   readonly pinnedCompareKeysByThreadId: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly compareSeatKeysByThreadId: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly compareOpen: boolean;
+  readonly pendingSeatOrigins: Readonly<Record<string, string>> | null;
   readonly activeLens: SynapticLens;
   readonly synapseNarrativeFocus: boolean;
   /** Mission continuity, keyed by thread id and bounded; cleared on session reset. */
@@ -325,6 +328,7 @@ export interface CockpitStoreState {
   readonly runtimePopoverOpen: boolean;
   readonly attentionInboxOpen: boolean;
   readonly attentionReturnPoint: AttentionReturnPoint | null;
+  readonly attentionReturnSerial: number;
   readonly attentionScrollRestores: Partial<
     Record<AttentionPane, AttentionScrollRestore | undefined>
   >;

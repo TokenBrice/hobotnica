@@ -1,3 +1,4 @@
+import { useInterruptedFocus } from "./state/useInterruptedFocus.ts";
 import { ReadingSuspended } from "./components/ReadingVisibility.ts";
 import { workspaceCommand, shortcutLens } from "./state/workspaceShortcuts.ts";
 import { hudSelectOwnsEscape } from "./components/hudSelectModel.ts";
@@ -237,6 +238,7 @@ function VisitedLens({
 }
 
 function CockpitWorkspace() {
+  useInterruptedFocus();
   const t = useT("shell");
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const shellThread = useCockpitStore((state) =>

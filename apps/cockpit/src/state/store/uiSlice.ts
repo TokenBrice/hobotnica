@@ -271,8 +271,14 @@ export function createUiSlice(ctx: StoreContext) {
         activeLens: lens,
         compareOpen: lens === "council" && state.activeThreadId !== null,
         navOverlayOpen: false,
-        ...(state.activeLens === "council" && lens !== "council"
-          ? { compareSeatKeysByThreadId: {} }
+        // An explicit lens choice cancels a pending snapshot-driven Council restore.
+        pendingSeatOrigins: null,
+        ...(lens !== "council" ? { compareSeatKeysByThreadId: {} } : {}),
+        ...(state.activeLens === "triage" &&
+        lens !== "triage" &&
+        state.attentionReturnPoint?.triageVisit &&
+        state.attentionReturnPoint.threadId === state.activeThreadId
+          ? { attentionReturnPoint: null }
           : {}),
         ...(lens === "council" && state.activeLens !== "council"
           ? { compareSeatKeysByThreadId: councilSeatKeysOnOpen(state, state.activeThreadId) }

@@ -1,6 +1,7 @@
 import { filterPanes, rootSession, type ChatWorkspace } from "../chatWorkspace.ts";
 import { readAttentionScroll } from "../attentionScroll.ts";
-import { resolveCompareCandidateKeys, selectThreadFleet } from "../fleetReducer.ts";
+import { resolveCouncilSeatKeys } from "./uiSlice.ts";
+import { selectThreadFleet } from "../fleetReducer.ts";
 import { isLiveShellThread } from "../shellReducer.ts";
 import {
   RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
@@ -23,6 +24,24 @@ type AttentionActionKeys =
   | "returnToInterruptedWork"
   | "requestFocusNeedsYou"
   | "clearFocusNeedsYou";
+
+/** A later task may reuse a child thread key. Only restore the task the operator compared. */
+export function restoreSeatKeys(
+  state: CockpitStoreState,
+  threadId: string,
+  keys: readonly string[],
+  origins?: Readonly<Record<string, string>> | null,
+) {
+  const fleet = selectThreadFleet(state, threadId);
+  return keys.flatMap((key) => {
+    const task = origins?.[key];
+    const match =
+      task === undefined
+        ? fleet.find((agent) => agent.key === key)
+        : fleet.find((agent) => agent.subagentId === task);
+    return match ? [match.key] : [];
+  });
+}
 
 /** A saved inspection whose child is still live, refreshed to the current subagent record. */
 export function restorableInspection(
@@ -51,7 +70,7 @@ export function createAttentionSlice(
 ) {
   const { set, get } = ctx;
 
-  function captureAttentionReturnPoint(activeLensOverride?: SynapticLens) {
+  function captureAttentionReturnPoint(activeLensOverride?: SynapticLens, triageVisit = false) {
     const state = get();
     if (state.attentionReturnPoint) return;
     const origin = state.activeThreadId;
@@ -62,16 +81,22 @@ export function createAttentionSlice(
         ? {
             kind: "fleet",
             seatKeys:
-              state.compareSeatKeysByThreadId[origin] ??
-              resolveCompareCandidateKeys(
-                selectThreadFleet(state, origin),
-                state.pinnedCompareKeysByThreadId[origin] ?? [],
-              ),
+              state.compareSeatKeysByThreadId[origin] ?? resolveCouncilSeatKeys(state, origin),
           }
         : null;
     set({
       attentionReturnPoint: {
         threadId: origin,
+        ...(triageVisit ? { triageVisit: true } : {}),
+        ...(origin && compare
+          ? {
+              seatOrigins: Object.fromEntries(
+                selectThreadFleet(state, origin)
+                  .filter((seat) => compare.seatKeys.includes(seat.key))
+                  .map((seat) => [seat.key, seat.subagentId]),
+              ),
+            }
+          : {}),
         ...(state.workspace.focus || state.workspace.order.length > 1
           ? { workspace: { ...state.workspace, replacement: null } }
           : {}),
@@ -181,12 +206,13 @@ export function createAttentionSlice(
         compare?.kind === "fleet" && threadId !== null
           ? awaitingSnapshot
             ? compare.seatKeys
-            : compare.seatKeys.filter((key) =>
-                selectThreadFleet(current, threadId).some((agent) => agent.key === key),
-              )
+            : restoreSeatKeys(current, threadId, compare.seatKeys, point.seatOrigins)
           : [];
       set({
         ...focusPanels,
+        attentionReturnSerial: current.attentionReturnSerial + 1,
+        pendingSeatOrigins:
+          awaitingSnapshot && seatKeys.length >= 2 ? (point.seatOrigins ?? null) : null,
         attentionReturnPoint: null,
         attentionInboxOpen: false,
         fleetOpenByThreadId,
