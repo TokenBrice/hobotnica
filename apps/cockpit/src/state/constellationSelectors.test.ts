@@ -234,6 +234,34 @@ describe("selectConstellationClusters", () => {
     expect(settledOnly[0]!.featured.thread.id).toBe("beta-done");
   });
 
+  it("counts a subagent's pending approval toward its parent cluster", () => {
+    const askingChild = makeThreadShell("seat-asking", {
+      projectId: "proj-a",
+      status: "running",
+      lineage: {
+        parentThreadId: "alpha-run",
+        relationshipToParent: "subagent",
+        rootThreadId: "alpha-run",
+      },
+      pendingOperatorActionCount: 1,
+      pendingOperatorActions: [
+        { kind: "approval", id: "child-req", summary: "Approve migration", createdAt: T0 },
+      ],
+    });
+    const source = buildSource([...ALL_THREADS, askingChild], ALL_SEATS);
+    const [alpha] = selectConstellationClusters(source);
+
+    expect(alpha!.projectId).toBe("proj-a");
+    expect(alpha!.featured.thread.id).toBe("alpha-run");
+    expect(alpha!.featured.tone).toBe("needs_you");
+    expect(alpha!.featured.status).toMatchObject({ kind: "approval", attentionCount: 1 });
+    expect(alpha!.needsYouCount).toBe(1);
+    expect(selectConstellationFleetPulse(source).needsYouRootThreadCount).toBe(2);
+
+    const [baseline] = selectConstellationClusters(buildSource(ALL_THREADS, ALL_SEATS));
+    expect(baseline!.needsYouCount).toBe(0);
+  });
+
   it("returns no clusters when every root thread is settled or archived", () => {
     const archived = { ...alphaRunning, archivedAt: LATER };
     expect(selectConstellationClusters(buildSource([archived, betaSettled], []))).toEqual([]);

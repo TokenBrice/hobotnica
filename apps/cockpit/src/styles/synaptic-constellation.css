@@ -102,16 +102,26 @@
   opacity: 0.55;
 }
 
+/* Positioning context for the docks, below the filter bar so a wrapped bar never slides under them. */
+.syn-const-body {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Bottom padding clears the ~245px attention dock so collision banners scroll fully into view. */
 .syn-const-field {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 24px calc(var(--syn-const-hud-w) + 40px) 196px 24px;
+  padding: 24px calc(var(--syn-const-hud-w) + 40px) 260px 24px;
 }
 
 .syn-const-clusters {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 600px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr));
   gap: 28px;
   align-items: start;
 }
@@ -204,7 +214,7 @@
   stroke: var(--syn-const-rose);
   stroke-width: 2;
   stroke-dasharray: 4 3;
-  filter: drop-shadow(0 0 4px var(--syn-const-amber));
+  filter: drop-shadow(0 0 4px color-mix(in oklab, var(--syn-const-amber) 70%, transparent));
 }
 
 .syn-const-sats {
@@ -222,8 +232,10 @@
   justify-content: center;
   gap: 4px;
   box-sizing: border-box;
+  width: 100%;
   height: var(--syn-const-sat-h);
   min-width: 0;
+  overflow: hidden;
   padding: 7px 10px;
   border: 1px solid var(--hairline-subtle);
   border-left: 2px solid var(--syn-seat-color, var(--syn-cyan));
@@ -322,7 +334,7 @@
     color-mix(in oklab, var(--syn-const-rose) 20%, transparent),
     color-mix(in oklab, var(--syn-const-amber) 14%, transparent)
   );
-  color: color-mix(in oklab, var(--syn-const-amber) 78%, white);
+  color: color-mix(in oklab, var(--syn-const-amber) 78%, var(--ink-primary));
   font-family: var(--font-mono);
   font-size: 11px;
   text-align: left;
@@ -371,7 +383,7 @@
 }
 
 .syn-const-hud {
-  top: 64px;
+  top: 16px;
   right: 16px;
   bottom: 16px;
   width: var(--syn-const-hud-w);
@@ -461,6 +473,10 @@
 @media (max-width: 1180px) {
   .syn-const-root {
     overflow-y: auto;
+  }
+
+  .syn-const-body {
+    flex: none;
   }
 
   .syn-const-field {

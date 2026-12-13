@@ -34,6 +34,7 @@ import {
   type ConstellationThreadNode,
 } from "../../state/constellationSelectors.ts";
 import { pickDefaultModelSelection } from "../../state/modelSelection.ts";
+import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
 import {
   resolveEffectiveDefaultRuntimeMode,
   resolveProviderIdentityMeta,
@@ -544,30 +545,56 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
     return { type: "worktree", baseRef: baseRef || "main", startFromOrigin };
   };
 
+  const resolveDirective = (trimmed: string, repoRosters: ReadonlyArray<WireTeamRoster>) => {
+    const keyword = roster?.keywords[0];
+    const rosterMatched =
+      roster === null ||
+      matchRosters(trimmed, localRosters, repoRosters).some((matched) => matched.id === roster.id);
+    return rosterMatched || keyword === undefined ? trimmed : `${keyword}: ${trimmed}`;
+  };
+
+  // The draft composer replaces this lens, so typed text must move into the new-thread draft.
+  const continueInDraft = (projectId: string | null, directive: string) => {
+    if (directive.length > 0) {
+      useCockpitStore.getState().updateThreadDraft(NEW_THREAD_DRAFT_KEY, (current) => ({
+        ...current,
+        text:
+          current.text.trim().length === 0
+            ? directive
+            : `${current.text.trimEnd()}\n\n${directive}`,
+      }));
+      setText("");
+      setRosterId("");
+    }
+    onStartDraft(projectId);
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
     const trimmed = text.trim();
-    if (project === null) {
-      onStartDraft(null);
+    if (trimmed.length > 0 && settings === null) {
+      setError("Settings are still loading. Your directive is kept; launch again in a moment.");
       return;
     }
+    if (project === null) {
+      continueInDraft(null, trimmed.length === 0 ? "" : resolveDirective(trimmed, EMPTY_ROSTERS));
+      return;
+    }
+    if (trimmed.length === 0) {
+      onStartDraft(project.id);
+      return;
+    }
+    const message = resolveDirective(trimmed, project.repoTeamRosters ?? EMPTY_ROSTERS);
     const modelSelection = pickDefaultModelSelection(
       providers,
       settings,
       overrides?.defaultModelSelection ?? project.defaultModelSelection,
     );
-    if (trimmed.length === 0 || modelSelection === null) {
-      onStartDraft(project.id);
+    if (modelSelection === null) {
+      continueInDraft(project.id, message);
       return;
     }
-    const keyword = roster?.keywords[0];
-    const rosterMatched =
-      roster === null ||
-      matchRosters(trimmed, localRosters, project.repoTeamRosters ?? EMPTY_ROSTERS).some(
-        (matched) => matched.id === roster.id,
-      );
-    const message = rosterMatched || keyword === undefined ? trimmed : `${keyword}: ${trimmed}`;
     const firstLine = trimmed.split("\n")[0]?.trim() ?? "";
     setSubmitting(true);
     setError(null);
@@ -885,30 +912,32 @@ export function ConstellationView({ onStartDraft }: ConstellationViewProps) {
         </button>
       </div>
 
-      <div className="syn-const-field">
-        {clusters.length === 0 ? (
-          <EmptyConstellation
-            hasProjects={projects.length > 0}
-            scope={scope}
-            onNewMission={() => onStartDraft(projectId)}
-          />
-        ) : (
-          <div className="syn-const-clusters">
-            {clusters.map((cluster) => (
-              <ConstellationClusterView key={cluster.projectId} cluster={cluster} />
-            ))}
-          </div>
-        )}
-      </div>
+      <div className="syn-const-body" data-slot="constellation-body">
+        <div className="syn-const-field">
+          {clusters.length === 0 ? (
+            <EmptyConstellation
+              hasProjects={projects.length > 0}
+              scope={scope}
+              onNewMission={() => onStartDraft(projectId)}
+            />
+          ) : (
+            <div className="syn-const-clusters">
+              {clusters.map((cluster) => (
+                <ConstellationClusterView key={cluster.projectId} cluster={cluster} />
+              ))}
+            </div>
+          )}
+        </div>
 
-      <div className="syn-const-dock-layer">
-        <AttentionStream rows={attentionRows} />
-        <OmniLauncher
-          projects={projects}
-          preferredProjectId={launchProjectId}
-          onStartDraft={onStartDraft}
-        />
-        <FleetPulseHud pulse={pulse} />
+        <div className="syn-const-dock-layer">
+          <AttentionStream rows={attentionRows} />
+          <OmniLauncher
+            projects={projects}
+            preferredProjectId={launchProjectId}
+            onStartDraft={onStartDraft}
+          />
+          <FleetPulseHud pulse={pulse} />
+        </div>
       </div>
     </section>
   );

@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
+import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
 import {
   T0,
   T0_MS,
@@ -471,5 +472,71 @@ describe("ConstellationView", () => {
 
     expect(spies.launchThread).not.toHaveBeenCalled();
     expect(onStartDraft).toHaveBeenCalledWith("proj-b");
+    expect(useCockpitStore.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]?.text).toBe(
+      "Plan beta",
+    );
+  });
+
+  it("keeps typed text inline while settings are still loading", async () => {
+    seed();
+    useCockpitStore.setState({ settings: null });
+    const spies = spyStore();
+    const onStartDraft = render();
+
+    const launcher = container.querySelector<HTMLFormElement>(
+      '[data-slot="constellation-launcher"]',
+    )!;
+    const input = launcher.querySelector("input")!;
+    act(() => setNativeValue(input, "Audit the alpha auth flow"));
+    await act(async () => findButtonByText(launcher, "Launch")!.click());
+    await flushMicrotasks();
+
+    expect(spies.launchThread).not.toHaveBeenCalled();
+    expect(onStartDraft).not.toHaveBeenCalled();
+    expect(input.value).toBe("Audit the alpha auth flow");
+    expect(launcher.querySelector('[role="alert"]')?.textContent).toContain(
+      "Settings are still loading",
+    );
+    expect(useCockpitStore.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]).toBeUndefined();
+  });
+
+  it("appends typed text to an existing new-thread draft when no model is selected", async () => {
+    seed({ providers: [] });
+    useCockpitStore.getState().updateThreadDraft(NEW_THREAD_DRAFT_KEY, (current) => ({
+      ...current,
+      text: "Earlier notes",
+    }));
+    const spies = spyStore();
+    const onStartDraft = render();
+
+    const launcher = container.querySelector<HTMLFormElement>(
+      '[data-slot="constellation-launcher"]',
+    )!;
+    act(() =>
+      setSelectValue(
+        launcher.querySelector<HTMLSelectElement>('select[aria-label="Mission project"]')!,
+        "proj-b",
+      ),
+    );
+    act(() => setNativeValue(launcher.querySelector("input")!, "Plan beta"));
+    await act(async () => findButtonByText(launcher, "Launch")!.click());
+
+    expect(spies.launchThread).not.toHaveBeenCalled();
+    expect(onStartDraft).toHaveBeenCalledWith("proj-b");
+    expect(useCockpitStore.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]?.text).toBe(
+      "Earlier notes\n\nPlan beta",
+    );
+  });
+
+  it("docks the HUD and launcher below the filter bar", () => {
+    seed();
+    render();
+
+    const filterbar = container.querySelector('[role="toolbar"]')!;
+    const body = filterbar.nextElementSibling as HTMLElement;
+    expect(body.dataset.slot).toBe("constellation-body");
+    expect(body.querySelector('[data-slot="constellation-hud"]')).not.toBeNull();
+    expect(body.querySelector('[data-slot="constellation-launcher"]')).not.toBeNull();
+    expect(body.querySelector('[data-slot="constellation-attention"]')).not.toBeNull();
   });
 });
