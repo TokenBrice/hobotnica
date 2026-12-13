@@ -6,6 +6,7 @@
   --triage-cyan: var(--syn-cyan);
   --triage-amber: color-mix(in oklab, var(--status-needs-you) 64%, var(--status-failed));
   --triage-mint: var(--status-success);
+  --triage-rose: var(--status-failed);
   height: 100%;
   min-height: 0;
   min-width: 0;
@@ -150,6 +151,104 @@
   --tone: var(--triage-mint);
 }
 
+.syn-triage-root [data-tone="rose"] {
+  --tone: var(--triage-rose);
+}
+
+/* Queue rows: approvals carry a batch-select checkbox beside the card. */
+.syn-triage-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.syn-triage-row[data-checkable="true"] {
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+}
+
+.syn-triage-check {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  margin-top: 12px;
+  border: 1px solid color-mix(in oklab, var(--triage-gold) 55%, var(--hairline-strong));
+  background-color: var(--surface-panel);
+  cursor: pointer;
+}
+
+.syn-triage-check[aria-checked="true"] {
+  border-color: var(--triage-gold);
+  background-color: color-mix(in oklab, var(--triage-gold) 24%, transparent);
+}
+
+.syn-triage-check[aria-checked="true"]::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 5px;
+  height: 9px;
+  border: solid var(--triage-gold);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.syn-triage-check:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+}
+
+/* Batch strikes: grouped command approvals and the multi-select bar. */
+.syn-triage-batches {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--hairline-subtle);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--triage-gold) 6%, transparent) 0 6px,
+    transparent 6px 12px
+  );
+}
+
+.syn-triage-batch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.syn-triage-batch-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: var(--triage-gold);
+}
+
+.syn-triage-notice {
+  padding: 6px 10px;
+  border: 1px solid color-mix(in oklab, var(--triage-gold) 40%, transparent);
+  background-color: color-mix(in oklab, var(--triage-gold) 8%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-primary);
+}
+
+.hud-strike-btn .syn-triage-kbd {
+  min-width: 16px;
+  height: 16px;
+  font-size: 9px;
+}
+
 .syn-triage-kbd {
   display: inline-flex;
   align-items: center;
@@ -237,6 +336,56 @@
   border-color: var(--syn-brand-border);
   background-color: var(--syn-brand-surface);
   color: var(--status-input);
+}
+
+/* Blast radius radar sits beside the telemetry cards and lights the breached perimeter. */
+.syn-triage-blast {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+
+@media (max-width: 880px) {
+  .syn-triage-blast {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.syn-triage-radar {
+  --tone: var(--triage-mint);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 112px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in oklab, var(--tone) 32%, var(--hairline-subtle));
+  border-radius: var(--radius-card);
+  background-color: var(--surface-panel);
+  background-image: radial-gradient(
+    circle at 50% 42%,
+    color-mix(in oklab, var(--tone) 14%, transparent),
+    transparent 62%
+  );
+}
+
+.syn-triage-radar[data-scope="main"] {
+  --tone: var(--triage-gold);
+}
+
+.syn-triage-radar[data-scope="full-access"] {
+  --tone: var(--triage-rose);
+}
+
+.syn-triage-radar-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-align: center;
+  color: var(--tone);
 }
 
 .syn-triage-telemetry {
@@ -373,4 +522,37 @@
   font-weight: 600;
   letter-spacing: 0.18em;
   color: var(--triage-mint);
+}
+
+/* Flatline hazard card for a stalled seat, with one-key operator recovery. */
+.syn-triage-flatline {
+  --tone: var(--triage-rose);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in oklab, var(--tone) 42%, transparent);
+  background-color: var(--surface-panel);
+  background-image:
+    repeating-linear-gradient(
+      -45deg,
+      color-mix(in oklab, var(--tone) 7%, transparent) 0 8px,
+      transparent 8px 16px
+    ),
+    linear-gradient(180deg, color-mix(in oklab, var(--tone) 8%, transparent), transparent 70%);
+}
+
+.syn-triage-flatline-stamp {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in oklab, var(--tone) 72%, transparent);
+  background-color: var(--surface-canvas);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: var(--tone);
+  text-shadow: 0 0 calc(8px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--tone) 55%, transparent);
 }

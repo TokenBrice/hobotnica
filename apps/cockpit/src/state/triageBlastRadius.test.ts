@@ -1,13 +1,35 @@
-import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireOrchestrationV2ApprovalRequestTurnItem,
+  WireOrchestrationV2ThreadShell,
+  WireSubagentTelemetryEntry,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
-import { T0, makeChildShell, makeProject, makeThreadShell } from "../testUtils/cockpitFixtures.ts";
+import {
+  T0,
+  T0_MS,
+  makeChildShell,
+  makeProject,
+  makeTelemetryEntry,
+  makeThreadShell,
+} from "../testUtils/cockpitFixtures.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { createInitialShellState, type ShellState } from "./shellReducer.ts";
 import {
+  FLATLINE_THRESHOLD_MS,
+  classifyApprovalStrike,
   countTriageCategories,
+  deriveStalledSeats,
+  deriveTrayProvenance,
   deriveTriageBlastRadius,
+  formatFlatlineDuration,
+  formatSeatWaitState,
+  groupCommandApprovalBatches,
   matchesTriageCategory,
+  normalizeCommandPrefix,
+  requiresBatchConfirm,
+  resolveSeatWaitState,
+  type ApprovalStrikeCandidate,
 } from "./triageBlastRadius.ts";
 
 type PendingKind = NonNullable<WireOrchestrationV2ThreadShell["pendingOperatorActions"]>[number];
@@ -162,13 +184,287 @@ describe("matchesTriageCategory", () => {
     expect(deriveTriageBlastRadius(rows[0]!, shell).policyLabel).toBe("OPERATOR QUEUE");
   });
 
-  it("counts rows per category", () => {
+  it("counts rows per category and folds stalled seats into all", () => {
     expect(countTriageCategories(ROWS)).toEqual({
       all: 4,
       approval: 1,
       secret: 1,
       question: 1,
       paused_task: 1,
+      stalled: 0,
     });
+    expect(countTriageCategories(ROWS, 2)).toMatchObject({ all: 6, stalled: 2 });
+  });
+
+  it("never matches an inbox row under the stalled category", () => {
+    expect(ROWS.filter((row) => matchesTriageCategory(row, "stalled"))).toEqual([]);
+  });
+});
+
+describe("blast scope and tray provenance", () => {
+  it("lights the perimeter the seat can actually reach", () => {
+    expect(deriveTriageBlastRadius(rowOf("approval"), SHELL).blastScope).toBe("full-access");
+    const guarded = makeShell([
+      makeThreadShell("thread-1", { ...ROOT, runtimeMode: "approval-required" }),
+      makeChildShell("child-1", { ...SEAT, runtimeMode: "auto" }),
+    ]);
+    const rows = deriveAttentionInbox(guarded);
+    const scopeOf = (kind: PendingKind["kind"]) =>
+      deriveTriageBlastRadius(
+        rows.find((row) => row.action?.kind === kind)!,
+        guarded,
+      ).blastScope;
+    expect(scopeOf("approval")).toBe("main");
+    expect(scopeOf("secret")).toBe("worktree");
+  });
+
+  it("derives a compact project, seat and checkout line for a tray card", () => {
+    expect(deriveTrayProvenance(SHELL, "child-1", "secret", "req-secret", T0)).toEqual({
+      project: "Hobotnica",
+      seat: "Seat · Audit",
+      checkout: "ISOLATED WORKTREE",
+    });
+    expect(deriveTrayProvenance(SHELL, "thread-1", "approval", "req-approval", T0)).toEqual({
+      project: "Hobotnica",
+      seat: "ROOT",
+      checkout: "MAIN CHECKOUT",
+    });
+    expect(deriveTrayProvenance(SHELL, "missing", "approval", "req", T0)).toBeNull();
+  });
+});
+
+describe("seat wait state", () => {
+  const NOW = T0_MS + 10 * 60_000;
+
+  it("explains silence with background tasks or a thread wait before calling a flatline", () => {
+    const silent = { lastTurnActivityAtMs: NOW - 9 * 60_000 };
+    expect(
+      resolveSeatWaitState(
+        { ...silent, pendingBackgroundTasks: 2, blockedOnThreadWait: true },
+        true,
+        NOW,
+      ),
+    ).toEqual({ kind: "background", count: 2 });
+    expect(resolveSeatWaitState({ ...silent, blockedOnThreadWait: true }, true, NOW)).toEqual({
+      kind: "thread_wait",
+    });
+    expect(resolveSeatWaitState(silent, true, NOW)).toEqual({
+      kind: "flatline",
+      flatlineMs: 9 * 60_000,
+    });
+    expect(resolveSeatWaitState(silent, false, NOW)).toBeNull();
+  });
+
+  it("flatlines exactly at the three-minute threshold and not before", () => {
+    const at = (silentMs: number) =>
+      resolveSeatWaitState({ lastTurnActivityAtMs: NOW - silentMs }, true, NOW);
+    expect(at(FLATLINE_THRESHOLD_MS - 1)).toBeNull();
+    expect(at(FLATLINE_THRESHOLD_MS)).toEqual({ kind: "flatline", flatlineMs: 180_000 });
+    expect(resolveSeatWaitState({ lastTurnActivityAtMs: null }, true, NOW)).toBeNull();
+  });
+
+  it("formats stamps for operators", () => {
+    expect(formatSeatWaitState({ kind: "background", count: 1 })).toBe("⧗ WAITING · 1 BG TASK");
+    expect(formatSeatWaitState({ kind: "background", count: 3 })).toBe("⧗ WAITING · 3 BG TASKS");
+    expect(formatSeatWaitState({ kind: "thread_wait" })).toBe("⧗ THREAD WAIT");
+    expect(formatSeatWaitState({ kind: "flatline", flatlineMs: 4 * 60_000 + 59_000 })).toBe(
+      "FLATLINE 4m",
+    );
+    expect(formatFlatlineDuration(125 * 60_000)).toBe("2h 05m");
+  });
+});
+
+describe("deriveStalledSeats", () => {
+  const NOW = T0_MS + 30 * 60_000;
+  const seat = (key: string, overrides: Partial<WireSubagentTelemetryEntry> = {}) =>
+    makeTelemetryEntry({
+      key,
+      subagentId: `sub-${key}`,
+      owningThreadId: "thread-1",
+      childThreadId: key,
+      lastTurnActivityAtMs: NOW - 5 * 60_000,
+      ...overrides,
+    });
+
+  it("surfaces running seats silent past the threshold and skips waiting, gated or settled seats", () => {
+    const telemetryByKey = Object.fromEntries(
+      [
+        seat("hung", { title: "Hung seat", lastTurnActivityAtMs: NOW - 6 * 60_000 }),
+        seat("hung-later", { title: "Later hung" }),
+        seat("fresh", { lastTurnActivityAtMs: NOW - 60_000 }),
+        seat("bg"),
+        seat("waiting"),
+        seat("gated", { phase: "awaiting_approval" }),
+        seat("asking", {
+          pendingActions: [
+            {
+              kind: "approval",
+              summary: "Approve",
+              targetThreadId: "asking",
+              audience: "operator",
+              awaitingSinceMs: NOW,
+            },
+          ],
+        }),
+        seat("done", { phase: "completed", completedAtMs: NOW - 60_000 }),
+        seat("paused", { workState: "paused" }),
+        (({ lastTurnActivityAtMs: _omitted, ...entry }) => entry)(seat("silent-forever")),
+        seat("root", { origin: "root" }),
+      ].map((entry) => [entry.key, entry]),
+    );
+    const threadsById = {
+      bg: makeChildShell("bg", {
+        pendingBackgroundTasks: [{ kind: "background_task", taskId: "bg-1", command: "vp test" }],
+      }),
+      waiting: makeChildShell("waiting", { blockedOnThreadWait: true }),
+    };
+    const stalled = deriveStalledSeats({ telemetryByKey, threadsById, nowMs: NOW });
+    expect(stalled.map((entry) => [entry.key, entry.title, entry.flatlineMs])).toEqual([
+      ["hung", "Hung seat", 6 * 60_000],
+      ["hung-later", "Later hung", 5 * 60_000],
+    ]);
+  });
+});
+
+function approvalItem(
+  requestId: string,
+  overrides: Partial<WireOrchestrationV2ApprovalRequestTurnItem> = {},
+): WireOrchestrationV2ApprovalRequestTurnItem {
+  return {
+    id: `item-${requestId}`,
+    type: "approval_request",
+    threadId: "thread-1",
+    runId: "run-1",
+    nodeId: "node-1",
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "waiting",
+    title: "Run command",
+    startedAt: T0,
+    completedAt: null,
+    updatedAt: T0,
+    requestId,
+    requestKind: "command",
+    prompt: "vp test run apps/cockpit",
+    ...overrides,
+  };
+}
+
+function candidate(
+  requestId: string,
+  overrides: Partial<WireOrchestrationV2ApprovalRequestTurnItem> | null = {},
+): ApprovalStrikeCandidate {
+  return {
+    key: `row:${requestId}`,
+    threadId: "thread-1",
+    requestId,
+    item: overrides === null ? null : approvalItem(requestId, overrides),
+  };
+}
+
+describe("approval strike safety", () => {
+  it("only lets a loaded, unescalated, warning-free single-turn approval through", () => {
+    expect(classifyApprovalStrike(candidate("req-1"))).toEqual({
+      safe: true,
+      requestId: "req-1",
+      command: "vp test run apps/cockpit",
+    });
+    expect(classifyApprovalStrike(candidate("req-1", null))).toEqual({
+      safe: false,
+      reason: "unverified",
+    });
+    expect(
+      classifyApprovalStrike({ ...candidate("req-1"), item: approvalItem("req-other") }),
+    ).toEqual({ safe: false, reason: "unverified" });
+    expect(
+      classifyApprovalStrike({
+        ...candidate("turn-item:runtime-request:req-1"),
+        item: approvalItem("turn-item:runtime-request:req-1"),
+      }),
+    ).toEqual({ safe: false, reason: "unverified" });
+    expect(classifyApprovalStrike(candidate("req-1", { status: "completed" }))).toEqual({
+      safe: false,
+      reason: "resolved",
+    });
+    expect(classifyApprovalStrike(candidate("req-1", { fullAccessOverride: "ask_rule" }))).toEqual({
+      safe: false,
+      reason: "escalated",
+    });
+    expect(
+      classifyApprovalStrike(
+        candidate("req-1", { pushHooks: { branch: "main", files: [], commands: [] } }),
+      ),
+    ).toEqual({ safe: false, reason: "escalated" });
+    expect(
+      classifyApprovalStrike(
+        candidate("req-1", {
+          options: [
+            { decision: "accept", label: "Approve" },
+            { decision: "acceptForSession", label: "Session", warning: "Grants every command" },
+          ],
+        }),
+      ),
+    ).toEqual({ safe: false, reason: "warned" });
+    expect(
+      classifyApprovalStrike(
+        candidate("req-1", {
+          options: [
+            { decision: "acceptAlways", label: "Always" },
+            { decision: "decline", label: "Deny" },
+          ],
+        }),
+      ),
+    ).toEqual({ safe: false, reason: "no_accept" });
+  });
+
+  it("normalizes command prefixes past env assignments and a cd hop", () => {
+    expect(normalizeCommandPrefix("  vp   test run x.ts ")).toBe("vp test");
+    expect(normalizeCommandPrefix("CI=1 TMPDIR=/tmp vp test run")).toBe("vp test");
+    expect(normalizeCommandPrefix("cd apps/cockpit && pnpm lint --fix")).toBe("pnpm lint");
+    expect(normalizeCommandPrefix("ls")).toBe("ls");
+    expect(normalizeCommandPrefix("   ")).toBeNull();
+  });
+
+  it("groups safe command approvals by prefix and never batches escalations, warnings or other kinds", () => {
+    const batches = groupCommandApprovalBatches([
+      candidate("req-a", { prompt: "vp test run a.test.ts" }),
+      candidate("req-b", { prompt: "vp test run b.test.ts" }),
+      candidate("req-c", { prompt: "CI=1 vp test run c.test.ts" }),
+      candidate("req-d", { prompt: "vp test" }),
+      candidate("req-warned", {
+        prompt: "vp test run d.test.ts",
+        options: [{ decision: "accept", label: "Approve", warning: "Touches main" }],
+      }),
+      candidate("req-full", { prompt: "vp test run e.test.ts", fullAccessOverride: "ask_rule" }),
+      candidate("req-hooks", {
+        prompt: "vp test run f.test.ts",
+        pushHooks: { branch: "main", files: [], commands: [] },
+      }),
+      candidate("req-always", {
+        prompt: "vp test run g.test.ts",
+        options: [{ decision: "acceptAlways", label: "Always" }],
+      }),
+      candidate("req-unloaded", null),
+      candidate("req-edit", { requestKind: "file-change", prompt: "vp test run h.test.ts" }),
+      candidate("req-lone", { prompt: "git status" }),
+      { ...candidate("req-a", { prompt: "vp test run a.test.ts" }), key: "row:dup" },
+    ]);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]!.prefix).toBe("vp test");
+    expect(batches[0]!.label).toBe("▣ 4× EXEC · vp test …");
+    expect(batches[0]!.strikes.map((strike) => strike.requestId)).toEqual([
+      "req-a",
+      "req-b",
+      "req-c",
+      "req-d",
+    ]);
+  });
+
+  it("asks for a second confirmation only above five strikes", () => {
+    expect(requiresBatchConfirm(5)).toBe(false);
+    expect(requiresBatchConfirm(6)).toBe(true);
   });
 });

@@ -1,0 +1,481 @@
+/*
+ * Nightrunner rail kit: Hazard Strike cards (Needs You), fleet laser under-bars, the worktree
+ * diff ledger, and flatline/wait stamps. Only lazy chunks (NeedsYouTray, FleetRail,
+ * LiveChildInspector) import it, so it adds zero entry CSS. Colors derive from tokens through
+ * color-mix and nothing here moves or blurs.
+ */
+
+/* Hazard Strike card: the request kind picks --strike-c; escalations switch the rail to rose. */
+.hud-strike-card {
+  --strike-c: var(--status-needs-you);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 0 14px 12px 21px;
+  border: 1px solid color-mix(in oklab, var(--strike-c) 32%, var(--hairline-strong));
+  background-color: var(--surface-panel);
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--strike-c) 7%, transparent),
+    transparent 46%
+  );
+  box-shadow: var(--edge-light);
+  overflow: hidden;
+}
+
+.hud-strike-card[data-strike-kind="file-change"],
+.hud-strike-card[data-strike-kind="mcp-elicitation"],
+.hud-strike-card[data-strike-kind="secret"] {
+  --strike-c: var(--accent-brand);
+}
+
+.hud-strike-card[data-strike-kind="file-read"] {
+  --strike-c: var(--syn-cyan);
+}
+
+.hud-strike-card[data-strike-kind="question"] {
+  --strike-c: var(--status-input);
+}
+
+.hud-strike-card[data-critical="true"] {
+  --strike-c: var(--status-failed);
+}
+
+/* 7px diagonal hazard rail on the left edge; overrides the kit's thin top rail. */
+.hud-strike-card > .hud-strike-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 7px;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--strike-c) 86%, transparent) 0 4px,
+    color-mix(in oklab, var(--strike-c) 12%, transparent) 4px 8px
+  );
+  border-right: 1px solid color-mix(in oklab, var(--strike-c) 58%, transparent);
+  pointer-events: none;
+}
+
+/* Crisp mono header strip: kind label on the left, request meta on the right. */
+.hud-strike-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-right: -14px;
+  padding: 6px 14px 5px 0;
+  border-bottom: 1px dashed color-mix(in oklab, var(--strike-c) 38%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: var(--strike-c);
+}
+
+.hud-strike-label {
+  white-space: nowrap;
+  text-shadow: 0 0 calc(6px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--strike-c) 45%, transparent);
+}
+
+.hud-strike-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink-muted);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+
+/* Full-width rose/amber band for escalated requests, with solid stamps for legibility. */
+.hud-strike-card > .hud-strike-band {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 -14px 0 -21px;
+  padding: 5px 14px 5px 21px;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--status-failed) 62%, transparent) 0 6px,
+    color-mix(in oklab, var(--status-needs-you) 38%, transparent) 6px 12px
+  );
+  border-bottom: 1px solid color-mix(in oklab, var(--status-failed) 60%, transparent);
+}
+
+.hud-strike-band-stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in oklab, var(--status-failed) 72%, transparent);
+  background-color: var(--surface-canvas);
+  color: var(--status-failed);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: 0.16em;
+}
+
+.hud-strike-band-stamp[data-stamp="push-hook"],
+.hud-strike-band-stamp[data-stamp="warning"] {
+  border-color: color-mix(in oklab, var(--status-needs-you) 72%, transparent);
+  color: var(--status-needs-you);
+}
+
+/* Compact provenance: project · seat · checkout · wait. */
+.hud-strike-prov {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+
+.hud-strike-prov > span + span::before {
+  content: "·";
+  margin-right: 6px;
+  color: color-mix(in oklab, var(--strike-c) 60%, transparent);
+}
+
+.hud-strike-prov-checkout {
+  color: color-mix(in oklab, var(--strike-c) 80%, var(--ink-secondary));
+}
+
+/* Subagent provenance strip inside a strike card. */
+.hud-strike-seat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--hairline-subtle);
+  background-color: var(--surface-subtle);
+}
+
+.hud-strike-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Bracketed action buttons. The brackets are border boxes, so they never enter accessible names. */
+.hud-strike-btn {
+  --btn-c: var(--ink-secondary);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 16px;
+  border: 1px solid color-mix(in oklab, var(--btn-c) 58%, transparent);
+  border-radius: 0;
+  background-color: color-mix(in oklab, var(--btn-c) 10%, transparent);
+  color: var(--btn-c);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.hud-strike-btn::before,
+.hud-strike-btn::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 4px;
+  border: 1.5px solid currentColor;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.hud-strike-btn::before {
+  left: 5px;
+  border-right: 0;
+}
+
+.hud-strike-btn::after {
+  right: 5px;
+  border-left: 0;
+}
+
+.hud-strike-btn:hover:not(:disabled) {
+  background-color: color-mix(in oklab, var(--btn-c) 20%, transparent);
+  border-color: color-mix(in oklab, var(--btn-c) 80%, transparent);
+}
+
+.hud-strike-btn:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+}
+
+.hud-strike-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.hud-strike-btn[data-size="sm"] {
+  min-height: 22px;
+  padding: 2px 12px;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+}
+
+.hud-strike-btn[data-size="sm"]::before,
+.hud-strike-btn[data-size="sm"]::after {
+  top: 3px;
+  bottom: 3px;
+  width: 3px;
+}
+
+.hud-strike-btn[data-size="sm"]::before {
+  left: 4px;
+}
+
+.hud-strike-btn[data-size="sm"]::after {
+  right: 4px;
+}
+
+.hud-strike-btn[data-variant="approve"] {
+  --btn-c: var(--status-success);
+  border-color: var(--status-success);
+  background-color: var(--status-success);
+  color: var(--status-success-foreground);
+  box-shadow: 0 0 calc(10px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--status-success) 36%, transparent);
+}
+
+.hud-strike-btn[data-variant="approve"]:hover:not(:disabled) {
+  background-color: color-mix(in oklab, var(--status-success) 86%, var(--ink-primary));
+  border-color: color-mix(in oklab, var(--status-success) 86%, var(--ink-primary));
+}
+
+.hud-strike-btn[data-variant="session"] {
+  --btn-c: var(--status-needs-you);
+  background-color: transparent;
+  color: var(--ink-primary);
+}
+
+.hud-strike-btn[data-variant="session"][data-warned="true"] {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--status-needs-you) 24%, transparent) 0 5px,
+    transparent 5px 10px
+  );
+}
+
+.hud-strike-btn[data-variant="deny"] {
+  --btn-c: var(--status-failed);
+  background-color: color-mix(in oklab, var(--status-failed) 8%, transparent);
+}
+
+.hud-strike-btn[data-variant="submit"] {
+  --btn-c: var(--accent-primary);
+  border-color: var(--accent-primary);
+  background-color: var(--accent-primary);
+  color: var(--accent-primary-foreground);
+}
+
+.hud-strike-btn[data-variant="submit"]:hover:not(:disabled) {
+  background-color: var(--accent-primary-hover);
+}
+
+.hud-strike-btn[data-variant="ghost"] {
+  border-color: transparent;
+  background-color: transparent;
+}
+
+.hud-strike-btn[data-variant="ghost"]::before,
+.hud-strike-btn[data-variant="ghost"]::after {
+  opacity: 0.45;
+}
+
+.hud-strike-btn[data-variant="cyan"] {
+  --btn-c: var(--syn-cyan);
+}
+
+/* Fleet seat under-bars: plan ticks, token burn, and the execution-timeout fuse. */
+.hud-rail-bars {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 1px 0 0 32px;
+}
+
+.hud-rail-ticks {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 2px;
+  height: 2px;
+}
+
+.hud-rail-tick {
+  background-color: color-mix(in oklab, var(--ink-secondary) 20%, transparent);
+}
+
+.hud-rail-tick[data-status="completed"],
+.hud-rail-tick[data-status="skipped"] {
+  background-color: color-mix(in oklab, var(--status-success) 88%, transparent);
+}
+
+.hud-rail-tick[data-status="running"] {
+  background-color: var(--syn-cyan);
+  box-shadow: 0 0 calc(5px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--syn-cyan) 60%, transparent);
+}
+
+.hud-rail-tick[data-status="failed"] {
+  background-color: color-mix(in oklab, var(--status-failed) 88%, transparent);
+}
+
+.hud-rail-fuse {
+  --fuse-c: var(--syn-cyan);
+  position: relative;
+  height: 2px;
+  overflow: hidden;
+  background-color: color-mix(in oklab, var(--ink-secondary) 14%, transparent);
+}
+
+.hud-rail-fuse > span {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: var(--hud-fill, 0%);
+  background-color: color-mix(in oklab, var(--fuse-c) 88%, transparent);
+  box-shadow: 0 0 calc(5px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--fuse-c) 50%, transparent);
+}
+
+.hud-rail-fuse[data-tone="warn"] {
+  --fuse-c: var(--status-needs-you);
+}
+
+.hud-rail-fuse[data-tone="critical"] {
+  --fuse-c: var(--status-failed);
+}
+
+/* Seat telemetry line: neural tape, wait/flatline stamps, diff ledger. */
+.hud-rail-signal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.hud-stamp.hud-flatline-stamp {
+  --hud-stamp-c: var(--status-failed);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--status-failed) 18%, transparent) 0 4px,
+    transparent 4px 8px
+  );
+  font-weight: 700;
+}
+
+.hud-stamp.hud-wait-stamp {
+  --hud-stamp-c: var(--syn-cyan);
+}
+
+.hud-stamp.hud-cv-stamp {
+  --hud-stamp-c: var(--accent-brand);
+  letter-spacing: 0.1em;
+  text-transform: none;
+}
+
+/* Worktree diff ledger in the inspector. */
+.hud-diff-ledger {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in oklab, var(--syn-cyan) 22%, var(--hairline-subtle));
+  background-color: var(--surface-panel);
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--syn-cyan) 6%, transparent),
+    transparent 60%
+  );
+}
+
+.hud-diff-ledger-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--ink-secondary);
+}
+
+.hud-diff-ledger-title {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: var(--syn-cyan);
+}
+
+/* Last working-set paths with one-letter op glyphs (R E W X S). */
+.hud-ws-tail {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.hud-ws-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.hud-op-glyph {
+  --op-c: var(--syn-cyan);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  border: 1px solid color-mix(in oklab, var(--op-c) 58%, transparent);
+  background-color: color-mix(in oklab, var(--op-c) 12%, transparent);
+  color: var(--op-c);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.hud-op-glyph[data-op="edit"],
+.hud-op-glyph[data-op="write"] {
+  --op-c: var(--accent-brand);
+}
+
+.hud-op-glyph[data-op="exec"] {
+  --op-c: var(--status-needs-you);
+}

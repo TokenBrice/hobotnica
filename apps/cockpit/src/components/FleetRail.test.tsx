@@ -22,6 +22,7 @@ import {
   makeCodexProjection,
   makeFleetTelemetry,
   makePause,
+  makeSubagentRecord,
   makeThreadShell,
   useCockpitTestRoot,
   setWindowWidth,
@@ -1157,5 +1158,164 @@ describe("FleetRail overlay Review", () => {
     expect(container.textContent).toContain("1 hidden by filter");
     await act(async () => findButtonByText(container, "Stop 2 agents")!.click());
     expect(stopSubagentWave).toHaveBeenCalledWith(THREAD_ID, ["paused", "running"]);
+  });
+});
+
+describe("FleetRail laser bars and seat signals", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  const NOW = FIXTURE_T0_MS + 60 * 60_000;
+  const OWNER = "thread-laser";
+  const row = (key: string) => container.querySelector(`[data-fleet-agent-key="${key}"]`);
+
+  function seat(key: string, overrides: Partial<WireSubagentTelemetryEntry>) {
+    return makeFleetTelemetry({
+      key,
+      subagentId: `sub-${key}`,
+      owningThreadId: OWNER,
+      childThreadId: key,
+      title: `Seat ${key}`,
+      startedAtMs: NOW - 2 * 60_000,
+      updatedAtMs: NOW,
+      lastTurnActivityAtMs: NOW - 30_000,
+      ...overrides,
+    });
+  }
+
+  function renderFleet() {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    useCockpitStore.setState({
+      activeThreadId: OWNER,
+      shell: {
+        ...useCockpitStore.getState().shell,
+        threadsById: {
+          "seat-bg": makeChildShell("seat-bg", {
+            pendingBackgroundTasks: [
+              { kind: "background_task", taskId: "bg-1" },
+              { kind: "background_task", taskId: "bg-2" },
+            ],
+          }),
+          "seat-wait": makeChildShell("seat-wait", { blockedOnThreadWait: true }),
+        },
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: OWNER,
+        projection: makeCodexProjection(OWNER, {
+          subagents: [
+            makeSubagentRecord({
+              id: "sub-seat-fresh",
+              threadId: OWNER,
+              childThreadId: "seat-fresh",
+              runId: "run-1",
+              waveId: "run-1:wave-0",
+              status: "running",
+              completedAt: null,
+              workspace: {
+                status: "ready",
+                branch: "seat/fresh",
+                worktreePath: "/repo/.worktrees/fresh",
+                baseCommitSha: "abc1234",
+                headCommitSha: "def5678",
+                commitCount: 3,
+                dirtyFileCount: 2,
+                diffStat: " 7 files changed, 412 insertions(+), 88 deletions(-)",
+              },
+            }),
+          ],
+        }),
+      },
+      subagentTelemetryByKey: {
+        "seat-flat": seat("seat-flat", {
+          lastTurnActivityAtMs: NOW - 4 * 60_000,
+          startedAtMs: NOW - 8 * 60_000,
+          executionTimeoutMs: 10 * 60_000,
+          tokenUsage: { totalTokens: 50_000 },
+          planProgress: {
+            completed: 1,
+            currentStep: "Wire bars",
+            total: 3,
+            steps: [
+              { text: "Read", status: "completed" },
+              { text: "Wire bars", status: "running" },
+              { text: "Test", status: "pending" },
+            ],
+          },
+        }),
+        "seat-bg": seat("seat-bg", {
+          lastTurnActivityAtMs: NOW - 20 * 60_000,
+          startedAtMs: NOW - 9.5 * 60_000,
+          executionTimeoutMs: 10 * 60_000,
+          tokenUsage: { totalTokens: 100_000 },
+          planProgress: { completed: 2, currentStep: null, total: 4 },
+        }),
+        "seat-wait": seat("seat-wait", { lastTurnActivityAtMs: NOW - 20 * 60_000 }),
+        "seat-fresh": seat("seat-fresh", {}),
+      },
+      neuralTapeBySeatKey: {
+        "seat-fresh": [
+          { kind: "read", intensity: 0.4, atMs: NOW - 20_000 },
+          { kind: "edit", intensity: 0.8, atMs: NOW - 10_000 },
+        ],
+      },
+    });
+    act(() => {
+      root.render(<FleetRail threadId={OWNER} />);
+    });
+  }
+
+  it("draws plan ticks, token burn against the wave peak and a timeout fuse under each seat", () => {
+    renderFleet();
+    const flat = row("seat-flat")?.querySelector("[data-seat-bars]");
+    expect(
+      [...(flat?.querySelectorAll(".hud-rail-tick") ?? [])].map((tick) =>
+        tick.getAttribute("data-status"),
+      ),
+    ).toEqual(["completed", "running", "pending"]);
+    expect(flat?.querySelector('[data-bar="plan"]')?.getAttribute("aria-label")).toBe(
+      "Plan 1 of 3 steps done",
+    );
+    expect(flat?.querySelector('[data-bar="burn"]')?.getAttribute("aria-valuenow")).toBe("50");
+    const flatFuse = flat?.querySelector('[data-bar="fuse"]');
+    expect(flatFuse?.getAttribute("aria-valuenow")).toBe("80");
+    expect(flatFuse?.getAttribute("data-tone")).toBe("warn");
+
+    const bg = row("seat-bg")?.querySelector("[data-seat-bars]");
+    expect(
+      [...(bg?.querySelectorAll(".hud-rail-tick") ?? [])].map((tick) =>
+        tick.getAttribute("data-status"),
+      ),
+    ).toEqual(["completed", "completed", "running", "pending"]);
+    expect(bg?.querySelector('[data-bar="burn"]')?.getAttribute("aria-valuenow")).toBe("100");
+    expect(bg?.querySelector('[data-bar="fuse"]')?.getAttribute("data-tone")).toBe("critical");
+
+    expect(row("seat-fresh")?.querySelector("[data-seat-bars]")).toBeNull();
+  });
+
+  it("stamps flatlined seats and keeps waiting seats calm", () => {
+    renderFleet();
+    const stamp = (key: string) => row(key)?.querySelector("[data-seat-wait]");
+    expect(stamp("seat-flat")?.getAttribute("data-seat-wait")).toBe("flatline");
+    expect(stamp("seat-flat")?.textContent).toBe("FLATLINE 4m");
+    expect(stamp("seat-flat")?.classList.contains("hud-flatline-stamp")).toBe(true);
+    expect(stamp("seat-bg")?.getAttribute("data-seat-wait")).toBe("background");
+    expect(stamp("seat-bg")?.textContent).toBe("⧗ WAITING · 2 BG TASKS");
+    expect(stamp("seat-bg")?.classList.contains("hud-wait-stamp")).toBe(true);
+    expect(stamp("seat-wait")?.textContent).toBe("⧗ THREAD WAIT");
+    expect(stamp("seat-fresh")).toBeNull();
+  });
+
+  it("renders the diff tape and neural tape for a seat with a ready workspace", () => {
+    renderFleet();
+    const signal = row("seat-fresh")?.querySelector("[data-seat-signal]");
+    expect(signal?.querySelector('[data-slot="diff-tape"]')?.getAttribute("aria-label")).toBe(
+      "+412 -88, 3c, 2 dirty",
+    );
+    expect(signal?.querySelector('svg[aria-label="Seat seat-fresh activity tape"]')).not.toBeNull();
+    expect(row("seat-flat")?.querySelector('[data-slot="diff-tape"]')).toBeNull();
   });
 });
