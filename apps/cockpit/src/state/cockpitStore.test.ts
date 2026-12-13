@@ -1679,6 +1679,118 @@ describe("cockpitStore", () => {
     store.getState().reset();
   });
 
+  function recordPlacement(store: ReturnType<ReturnType<typeof makeLaunchHarness>["createStore"]>) {
+    const placed: string[] = [];
+    store.setState({
+      completeDraftLaunch: (id) => void placed.push(`draft:${id}`),
+      openThreadBeside: (id) => void placed.push(`beside:${id}`),
+      selectThread: (id) => void placed.push(`select:${id}`),
+    });
+    return placed;
+  }
+
+  async function replayAfterReconnect(
+    sockets: FakeWebSocket[],
+    ws: FakeWebSocket,
+    rejected: Promise<unknown>,
+  ) {
+    ws.dropConnection();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await rejected;
+    const next = sockets.at(-1)!;
+    next.open();
+    syncLaunchShell(next);
+    return next;
+  }
+
+  it.each(["submit", "replay"])(
+    "binds a draft launch to the draft slot after focus moves mid-launch (%s)",
+    async (mode) => {
+      const { createStore, initialize, sockets } = makeLaunchHarness();
+      const store = createStore();
+      let ws = await initialize(store);
+      syncLaunchShell(ws);
+      store.getState().setNewThreadDraftProjectId(launchInput.projectId);
+      store.getState().updateThreadDraft("__draft__", () => launchInput.initialMessage);
+      const launch = store.getState().launchThread(launchInput);
+      const threadId = store.getState().pendingLaunch!.input.threadId;
+      store.getState().openThreadBeside("live");
+      expect(store.getState().workspace.order).toEqual([null, "live"]);
+      const placed = recordPlacement(store);
+      if (mode === "replay") {
+        ws = await replayAfterReconnect(
+          sockets,
+          ws,
+          expect(launch).rejects.toMatchObject({ kind: "timeout" }),
+        );
+        finishLaunch(ws, true);
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        finishLaunch(ws, false);
+        await launch;
+      }
+      expect(placed).toEqual([`draft:${threadId}`]);
+      expect(store.getState().activeThreadId).toBe("live");
+      expect(store.getState().draftsByThreadId["__draft__"]).toBeUndefined();
+      expect(store.getState().pendingLaunch).toBeNull();
+      store.getState().reset();
+    },
+  );
+
+  it("opens beside a draft slot that holds newer edits instead of replacing it", async () => {
+    const { createStore, initialize } = makeLaunchHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    syncLaunchShell(ws);
+    store.getState().setNewThreadDraftProjectId(launchInput.projectId);
+    store.getState().updateThreadDraft("__draft__", () => launchInput.initialMessage);
+    const launch = store.getState().launchThread(launchInput);
+    const threadId = store.getState().pendingLaunch!.input.threadId;
+    store.getState().updateThreadDraft("__draft__", () => ({ text: "Next idea", attachments: [] }));
+    const placed = recordPlacement(store);
+    finishLaunch(ws, false);
+    await launch;
+    expect(placed).toEqual([`beside:${threadId}`]);
+    expect(store.getState().draftsByThreadId["__draft__"]?.text).toBe("Next idea");
+    store.getState().reset();
+  });
+
+  it.each([
+    { mode: "replay", panes: ["live"], expected: "beside" },
+    { mode: "submit", panes: ["live", "other"], expected: "beside" },
+    { mode: "submit", panes: ["live"], expected: "select" },
+    { mode: "replay", panes: [null], expected: "draft" },
+  ] as const)(
+    "never overwrites a live pane for a launch outside the draft ($mode in $panes)",
+    async ({ mode, panes, expected }) => {
+      const { createStore, initialize, sockets } = makeLaunchHarness();
+      const store = createStore();
+      let ws = await initialize(store);
+      syncLaunchShell(ws);
+      store.getState().selectThread(panes[0]);
+      for (const pane of panes.slice(1)) store.getState().openThreadBeside(pane);
+      store.getState().selectThread(panes[0]);
+      const launch = store.getState().launchThread(launchInput);
+      const threadId = store.getState().pendingLaunch!.input.threadId;
+      const placed = recordPlacement(store);
+      if (mode === "replay") {
+        ws = await replayAfterReconnect(
+          sockets,
+          ws,
+          expect(launch).rejects.toMatchObject({ kind: "timeout" }),
+        );
+        finishLaunch(ws, true);
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        finishLaunch(ws, false);
+        await launch;
+      }
+      expect(placed).toEqual([`${expected}:${threadId}`]);
+      expect(store.getState().pendingLaunch).toBeNull();
+      store.getState().reset();
+    },
+  );
+
   it.each([false, true])(
     "isolates per-thread draft writes when reversing flush order: %s",
     (reverse) => {

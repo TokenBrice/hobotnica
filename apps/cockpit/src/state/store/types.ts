@@ -233,6 +233,7 @@ export interface PendingLaunch {
   readonly fingerprint: string;
   readonly mayHaveCommitted: boolean;
   readonly edited?: boolean;
+  /** Set only for a launch submitted from the new-thread draft slot, which binds its result to that slot. */
   readonly draft?: Pick<ClearSubmittedDraftExpected, "text" | "attachmentIds">;
 }
 
@@ -269,6 +270,8 @@ export interface CockpitStoreState {
   readonly workspace: ChatWorkspace;
   readonly completeDraftLaunch: (threadId: string) => void;
   readonly openThreadBeside: (threadId: PaneId) => void;
+  /** Fills the draft (null) pane with a launched thread in place, keeping focus where it is; opens beside when no draft pane is open. */
+  readonly completeDraftLaunch: (threadId: string) => void;
   readonly closePane: (threadId: PaneId) => void;
   readonly replacePane: (target: PaneId) => void;
   readonly dismissReplacement: () => void;

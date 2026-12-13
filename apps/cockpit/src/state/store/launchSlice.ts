@@ -36,15 +36,47 @@ export function createLaunchSlice(
     set({ pendingLaunch: pending ?? latestPendingLaunch() });
   };
 
+  const draftSlotHasWork = () => {
+    const { draftsByThreadId, pendingUploadsByDraftKey } = get();
+    const draft = draftsByThreadId[NEW_THREAD_DRAFT_KEY];
+    return (
+      (draft !== undefined && (draft.text.trim() !== "" || draft.attachments.length > 0)) ||
+      (pendingUploadsByDraftKey[NEW_THREAD_DRAFT_KEY]?.length ?? 0) > 0
+    );
+  };
+
+  // Never overwrite a live pane and never move focus the user placed elsewhere mid-launch.
+  const openLaunched = (
+    threadId: string,
+    origin: { readonly fromDraft: boolean; readonly sourcePane: string | null | undefined },
+  ) => {
+    const state = get();
+    const { workspace, activeThreadId } = state;
+    if (workspace.order.includes(threadId)) {
+      if (activeThreadId === origin.sourcePane) state.selectThread(threadId);
+      return;
+    }
+    if (!draftSlotHasWork() && (origin.fromDraft || activeThreadId === null)) {
+      state.completeDraftLaunch(threadId);
+    } else if (
+      !origin.fromDraft &&
+      activeThreadId !== null &&
+      activeThreadId === origin.sourcePane &&
+      workspace.order.length === 1
+    ) {
+      state.selectThread(threadId);
+    } else {
+      state.openThreadBeside(threadId);
+    }
+  };
+
   const executePendingLaunch = async (pending: PendingLaunch, replay = false) => {
     const { input } = pending;
     const epoch = ctx.runtime.epoch;
-    const sourcePane = get().activeThreadId;
-    const openResult = (threadId: string) => {
-      const state = get();
-      if (state.activeThreadId === sourcePane) state.selectThread(threadId);
-      else state.openThreadBeside(threadId);
-    };
+    const fromDraft = pending.draft !== undefined;
+    // A replay has no live gesture: `undefined` never matches a pane, so it cannot claim focus.
+    const sourcePane = replay ? undefined : get().activeThreadId;
+    const openResult = (threadId: string) => openLaunched(threadId, { fromDraft, sourcePane });
     let current = pending;
     const markMayHaveCommitted = () => {
       if (epoch !== ctx.runtime.epoch || current.mayHaveCommitted) return;
@@ -136,7 +168,10 @@ export function createLaunchSlice(
           Object.hasOwn(shell.archivedThreadsById, threadId)
         ) {
           rememberPendingLaunch(input.projectId, null);
-          get().selectThread(threadId);
+          openLaunched(threadId, {
+            fromDraft: submittedDraft !== undefined,
+            sourcePane: get().activeThreadId,
+          });
           set({ lastError: EARLIER_LAUNCH_NOTICE });
           throw new Error(EARLIER_LAUNCH_NOTICE);
         }
