@@ -972,5 +972,10 @@ describe("tactical composer CTA stylesheet", () => {
     );
     expect(composerCss).toContain(".hud-composer-feedback");
     expect(composerCss).toContain("--pane-signal");
+    // Short-pane height safety: shrinkable composer shell, bounded attachments, reserved bar, scroll fallback.
+    expect(composerCss).toContain(".hud-composer-shell");
+    expect(composerCss).toContain('.hud-composer-shell[data-composer-scroll="true"]');
+    expect(composerCss).toContain(".hud-composer-attachments");
+    expect(composerCss).toContain("--hud-composer-input-max");
   });
 });

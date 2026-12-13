@@ -103,15 +103,162 @@ import { GitHobotnicaDraftStrip } from "./GitHobotnicaDraftUI.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { HudLedMeter } from "./synaptic/SynapticMeters.tsx";
 
-const SUPPORTS_FIELD_SIZING_CONTENT =
-  typeof globalThis.CSS !== "undefined" &&
-  typeof globalThis.CSS.supports === "function" &&
-  globalThis.CSS.supports("field-sizing", "content");
+function supportsFieldSizingContent(): boolean {
+  return (
+    typeof globalThis.CSS !== "undefined" &&
+    typeof globalThis.CSS.supports === "function" &&
+    globalThis.CSS.supports("field-sizing", "content")
+  );
+}
 
-function measureFallbackTextareaHeight(el: HTMLTextAreaElement): void {
+const DEFAULT_TEXTAREA_MIN_HEIGHT = 48;
+const DEFAULT_TEXTAREA_MAX_HEIGHT = 220;
+
+interface ComposerHeightBudget {
+  readonly maxTextareaHeight: number;
+  readonly needsScrollFallback: boolean;
+}
+
+function computeComposerHeightBudget(input: {
+  readonly availableComposerHeight: number | null;
+  readonly composerChromeHeight: number;
+  readonly minTextareaHeight: number;
+}): ComposerHeightBudget {
+  if (input.availableComposerHeight === null) {
+    return { maxTextareaHeight: DEFAULT_TEXTAREA_MAX_HEIGHT, needsScrollFallback: false };
+  }
+  const remaining = Math.floor(input.availableComposerHeight - input.composerChromeHeight);
+  if (remaining < input.minTextareaHeight) {
+    return { maxTextareaHeight: input.minTextareaHeight, needsScrollFallback: true };
+  }
+  return {
+    maxTextareaHeight: Math.min(DEFAULT_TEXTAREA_MAX_HEIGHT, remaining),
+    needsScrollFallback: false,
+  };
+}
+
+function elementBoxHeight(el: HTMLElement): number {
+  const offset = el.offsetHeight;
+  if (offset > 0) return offset;
+  return el.getBoundingClientRect().height;
+}
+
+function resolveTextareaMinHeight(el: HTMLTextAreaElement): number {
+  const computed = Number.parseFloat(globalThis.getComputedStyle(el).minHeight);
+  return Number.isFinite(computed) && computed > 0 ? computed : DEFAULT_TEXTAREA_MIN_HEIGHT;
+}
+
+function measurePaneComposerBudget(
+  shell: HTMLElement,
+  inner: HTMLElement,
+  card: HTMLElement,
+  textarea: HTMLTextAreaElement,
+): ComposerHeightBudget {
+  const pane = shell.parentElement;
+  if (pane === null || !pane.hasAttribute("data-chat-pane") || pane.clientHeight <= 0) {
+    return { maxTextareaHeight: DEFAULT_TEXTAREA_MAX_HEIGHT, needsScrollFallback: false };
+  }
+  const minTextareaHeight = resolveTextareaMinHeight(textarea);
+
+  let reservedSiblings = 0;
+  for (const child of Array.from(pane.children)) {
+    if (!(child instanceof HTMLElement) || child === shell) continue;
+    const style = globalThis.getComputedStyle(child);
+    if (style.position === "absolute" || style.position === "fixed" || style.display === "none") {
+      continue;
+    }
+    if (Number.parseFloat(style.flexGrow) > 0) {
+      const minH = Number.parseFloat(style.minHeight);
+      if (Number.isFinite(minH) && minH > 0) reservedSiblings += minH;
+      continue;
+    }
+    reservedSiblings += elementBoxHeight(child);
+  }
+
+  const shellStyle = globalThis.getComputedStyle(shell);
+  const shellPadY =
+    (Number.parseFloat(shellStyle.paddingTop) || 0) +
+    (Number.parseFloat(shellStyle.paddingBottom) || 0);
+  let innerExtras = 0;
+  for (const child of Array.from(inner.children)) {
+    if (!(child instanceof HTMLElement) || child === card) continue;
+    const style = globalThis.getComputedStyle(child);
+    if (style.position === "absolute" || style.position === "fixed" || style.display === "none") {
+      continue;
+    }
+    innerExtras += elementBoxHeight(child);
+  }
+  const cardStyle = globalThis.getComputedStyle(card);
+  const cardOverhead =
+    (Number.parseFloat(cardStyle.borderTopWidth) || 0) +
+    (Number.parseFloat(cardStyle.borderBottomWidth) || 0) +
+    (Number.parseFloat(cardStyle.paddingTop) || 0) +
+    (Number.parseFloat(cardStyle.paddingBottom) || 0);
+  let cardExtras = 0;
+  for (const child of Array.from(card.children)) {
+    if (!(child instanceof HTMLElement) || child === textarea) continue;
+    const style = globalThis.getComputedStyle(child);
+    if (style.position === "absolute" || style.position === "fixed" || style.display === "none") {
+      continue;
+    }
+    cardExtras += elementBoxHeight(child);
+  }
+
+  return computeComposerHeightBudget({
+    availableComposerHeight: Math.max(0, pane.clientHeight - reservedSiblings),
+    composerChromeHeight: Math.ceil(shellPadY + innerExtras + cardOverhead + cardExtras),
+    minTextareaHeight,
+  });
+}
+
+function measureFallbackTextareaHeight(
+  el: HTMLTextAreaElement,
+  maxHeight = DEFAULT_TEXTAREA_MAX_HEIGHT,
+  minHeight = DEFAULT_TEXTAREA_MIN_HEIGHT,
+): void {
   el.style.height = "auto";
-  const nextHeight = Math.min(220, Math.max(48, el.scrollHeight));
+  const nextHeight = Math.min(maxHeight, Math.max(minHeight, el.scrollHeight));
   el.style.height = `${nextHeight}px`;
+}
+
+function syncComposerLayoutHeight(
+  shell: HTMLElement | null,
+  inner: HTMLElement | null,
+  card: HTMLElement | null,
+  textarea: HTMLTextAreaElement | null,
+): boolean {
+  if (!textarea) return false;
+  let maxHeight = DEFAULT_TEXTAREA_MAX_HEIGHT;
+  let needsScroll = false;
+  let constrained = false;
+  if (shell && inner && card) {
+    const pane = shell.parentElement;
+    if (pane !== null && pane.hasAttribute("data-chat-pane") && pane.clientHeight > 0) {
+      const budget = measurePaneComposerBudget(shell, inner, card, textarea);
+      maxHeight = budget.maxTextareaHeight;
+      needsScroll = budget.needsScrollFallback;
+      constrained = true;
+    }
+  }
+  if (shell) {
+    if (constrained) {
+      shell.style.setProperty("--hud-composer-input-max", `${maxHeight}px`);
+    } else {
+      shell.style.removeProperty("--hud-composer-input-max");
+    }
+    if (needsScroll) {
+      shell.setAttribute("data-composer-scroll", "true");
+    } else {
+      shell.removeAttribute("data-composer-scroll");
+    }
+  }
+  if (textarea.value.length === 0) {
+    textarea.style.height = "";
+    return needsScroll;
+  }
+  if (supportsFieldSizingContent()) return needsScroll;
+  measureFallbackTextareaHeight(textarea, maxHeight, resolveTextareaMinHeight(textarea));
+  return needsScroll;
 }
 
 interface ComposerContextAlert {
@@ -208,6 +355,7 @@ const KNOWN_DELIVERY_RECEIPTS: ReadonlySet<string> = new Set([
   "Message delivery failed",
   "Message cancelled. Delivery unconfirmed.",
   "Queued turn started",
+  "Starting as a new turn",
   "Sent as a new turn",
   "Steer pending. Waiting for provider.",
   "Run failed after restart request",
@@ -866,6 +1014,11 @@ export const Composer = memo(function Composer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const slashMenuRef = useRef<HTMLDivElement | null>(null);
   const rosterPopoverRef = useRef<HTMLDivElement | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const innerRef = useRef<HTMLDivElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const reviewRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef(0);
   const composerId = useId();
   const menuId = `${composerId}-menu`;
@@ -966,6 +1119,7 @@ export const Composer = memo(function Composer({
     hasActiveRun,
     activeRun?.id ?? null,
     shellThread?.activeRunId ?? null,
+    activeRun?.activeAttemptId ?? null,
   );
   const runChangeReview = hasDraftContent
     ? evaluateRunChange(anchoredRun, currentRunIdentity)
@@ -1090,38 +1244,70 @@ export const Composer = memo(function Composer({
       ?.scrollIntoView?.({ block: "nearest" });
   }, [clampedSlashIndex, showRosterMenu, showSlashMenu]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- resets inline textarea height on empty draft and resizes smoothly when CSS field-sizing: content is unsupported
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    if (storedDraft.text.length === 0) {
-      el.style.height = "";
-      return;
-    }
-    if (SUPPORTS_FIELD_SIZING_CONTENT) return;
-    measureFallbackTextareaHeight(el);
-  }, [storedDraft.text, textareaRef]);
+  const wasReviewOpenRef = useRef(false);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-measures fallback textarea height when container width changes due to resize, zoom, or panel toggle
-  useEffect(() => {
-    if (SUPPORTS_FIELD_SIZING_CONTENT || typeof globalThis.ResizeObserver !== "function") {
-      return;
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- caps textarea and fallback inline height against available pane height so deck and review stay reachable
+  useLayoutEffect(() => {
+    const needsScroll = syncComposerLayoutHeight(
+      shellRef.current,
+      innerRef.current,
+      cardRef.current,
+      textareaRef.current,
+    );
+    const hasReview = runChangeReview !== null;
+    if (needsScroll && hasReview && !wasReviewOpenRef.current) {
+      reviewRef.current?.scrollIntoView?.({ block: "nearest" });
     }
+    wasReviewOpenRef.current = hasReview;
+  });
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-measures composer height budget when pane height, bar height, textarea width, or sibling trays change
+  useEffect(() => {
     const el = textareaRef.current;
+    const shell = shellRef.current;
+    const bar = barRef.current;
     if (!el) return;
+    const pane =
+      shell?.parentElement?.hasAttribute("data-chat-pane") === true ? shell.parentElement : null;
     let lastWidth = el.clientWidth;
-    const observer = new globalThis.ResizeObserver(() => {
-      const nextWidth = el.clientWidth;
-      if (nextWidth === lastWidth) return;
-      lastWidth = nextWidth;
-      if (el.value.length === 0) {
-        el.style.height = "";
-        return;
-      }
-      measureFallbackTextareaHeight(el);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
+    let lastPaneHeight = pane?.clientHeight ?? 0;
+    let lastBarHeight = bar ? elementBoxHeight(bar) : 0;
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof globalThis.ResizeObserver === "function") {
+      resizeObserver = new globalThis.ResizeObserver(() => {
+        const nextWidth = el.clientWidth;
+        const nextPaneHeight = pane?.clientHeight ?? 0;
+        const nextBarHeight = bar ? elementBoxHeight(bar) : 0;
+        if (
+          nextWidth === lastWidth &&
+          nextPaneHeight === lastPaneHeight &&
+          nextBarHeight === lastBarHeight
+        ) {
+          return;
+        }
+        lastWidth = nextWidth;
+        lastPaneHeight = nextPaneHeight;
+        lastBarHeight = nextBarHeight;
+        syncComposerLayoutHeight(shellRef.current, innerRef.current, cardRef.current, el);
+      });
+      resizeObserver.observe(el);
+      if (pane) resizeObserver.observe(pane);
+      if (bar) resizeObserver.observe(bar);
+    }
+
+    let mutationObserver: MutationObserver | null = null;
+    if (pane && typeof globalThis.MutationObserver === "function") {
+      mutationObserver = new globalThis.MutationObserver(() => {
+        syncComposerLayoutHeight(shellRef.current, innerRef.current, cardRef.current, el);
+      });
+      mutationObserver.observe(pane, { childList: true });
+    }
+
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
   }, [textareaRef]);
 
   const ultrathinkEnabled =
@@ -1342,6 +1528,7 @@ export const Composer = memo(function Composer({
             liveRun !== null,
             liveRun?.id ?? null,
             liveState.shell.threadsById[threadId]?.activeRunId ?? null,
+            liveRun?.activeAttemptId ?? null,
           )
         : null;
     if (
@@ -1578,11 +1765,16 @@ export const Composer = memo(function Composer({
 
   return (
     <div
-      className={`shrink-0 bg-[var(--surface-canvas)] px-4 pt-1 ${
+      ref={shellRef}
+      data-composer-shell="true"
+      className={`hud-composer-shell bg-[var(--surface-canvas)] px-4 pt-1 ${
         compactBottomSpacing ? "pb-1" : "pb-3.5"
       }`}
     >
-      <div className="relative mx-auto w-full max-w-[var(--stream-measure)]">
+      <div
+        ref={innerRef}
+        className="hud-composer-inner relative mx-auto w-full max-w-[var(--stream-measure)]"
+      >
         {showSlashMenu ? (
           <div
             ref={slashMenuRef}
@@ -1776,6 +1968,7 @@ export const Composer = memo(function Composer({
         ) : null}
 
         <div
+          ref={cardRef}
           data-composer-card="true"
           data-drag-over={isDragOver ? "true" : undefined}
           data-ultrathink={ultrathinkEnabled ? "true" : undefined}
@@ -1802,7 +1995,10 @@ export const Composer = memo(function Composer({
           ) : null}
 
           {showAttachmentStrip ? (
-            <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 pb-0.5">
+            <div
+              data-composer-attachments="true"
+              className="hud-composer-attachments flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 pb-0.5"
+            >
               {pendingFreshContext !== undefined ? (
                 <span className="inline-flex items-center gap-1 rounded-[var(--radius-card)] bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-primary)]">
                   <span>{t("/clear · fresh context")}</span>
@@ -2020,10 +2216,10 @@ export const Composer = memo(function Composer({
             aria-activedescendant={
               showSlashMenu || showRosterMenu ? `${menuId}-${clampedSlashIndex}` : undefined
             }
-            className="hud-composer-input block max-h-[220px] min-h-[48px] min-w-0 w-full resize-none overflow-x-hidden overflow-y-auto break-words bg-transparent px-4 pt-3.5 pb-2 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+            className="hud-composer-input block min-h-[48px] min-w-0 w-full resize-none overflow-x-hidden overflow-y-auto break-words bg-transparent px-4 pt-3.5 pb-2 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
 
-          <div className="hud-composer-bar">
+          <div ref={barRef} className="hud-composer-bar">
             {hasTelemetry ? (
               <div className="hud-composer-telemetry" data-composer-telemetry="true">
                 {shellThread?.worktreePath ? (
@@ -2274,6 +2470,7 @@ export const Composer = memo(function Composer({
 
             {runChangeReview !== null && reviewCopy !== null && reviewMessage !== null ? (
               <div
+                ref={reviewRef}
                 role="status"
                 aria-live="polite"
                 aria-atomic="true"

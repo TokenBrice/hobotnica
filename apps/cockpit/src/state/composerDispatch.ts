@@ -131,7 +131,23 @@ export function deliveryReceipt(
   if (item.inputIntent === "queued_turn") {
     return run?.startedAt ? "Queued turn started" : "Message queued";
   }
-  if (item.inputIntent === "turn_start") return "Sent as a new turn";
+  if (item.inputIntent === "turn_start") {
+    const turnRun =
+      run ??
+      (item.runId !== null
+        ? projection?.runs.findLast((entry) => entry.id === item.runId)
+        : undefined);
+    if (turnRun?.status === "failed" && turnRun.startedAt === null) {
+      return "Run failed before it started";
+    }
+    const turnStarted =
+      turnRun !== undefined
+        ? turnRun.startedAt !== null &&
+          turnRun.status !== "preparing" &&
+          turnRun.status !== "starting"
+        : item.providerTurnId !== null;
+    return turnStarted ? "Sent as a new turn" : "Starting as a new turn";
+  }
   if (item.status === "pending") return "Steer pending. Waiting for provider.";
   // A restart appends the steer before the replacement provider turn exists.
   if (item.providerTurnId === null) {
