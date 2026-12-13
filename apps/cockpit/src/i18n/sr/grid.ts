@@ -631,6 +631,10 @@ export default {
   "Moves all {count} seats in this slot.": "Премешта свих {count} места у овом слоту.",
   "Model kept: {model}": "Модел задржан: {model}",
   "Model selected: {model}": "Изабран модел: {model}",
+  "Model unavailable: {model}": "Модел недоступан: {model}",
+  "{model} (unavailable)": "{model} (недоступно)",
+  "Model {model} is no longer listed for {provider}. Choose an available model or provider default.":
+    "Модел {model} више није на листи за {provider}. Изаберите доступан модел или подразумевани за провајдера.",
   "Model reset to provider default": "Модел враћен на подразумевани за провајдера",
   "Options kept: {options}": "Опције задржане: {options}",
   "Options mapped: {options}": "Опције пренете: {options}",

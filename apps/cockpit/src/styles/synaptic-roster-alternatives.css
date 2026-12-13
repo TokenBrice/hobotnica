@@ -374,6 +374,13 @@
   flex: 1 1 150px;
 }
 
+.syn-alt-card:disabled,
+.syn-alt-close:disabled,
+.syn-alt-scope-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .syn-alt-card:focus-visible,
 .syn-alt-close:focus-visible,
 .syn-alt-scope-btn:focus-visible {
