@@ -1,0 +1,670 @@
+import { Activity, act, useImperativeHandle, type ReactNode, type RefObject } from "react";
+import type { Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
+import {
+  useFollowBottom,
+  type PassageAnchor,
+  type PersistedScrollPosition,
+  type UseFollowBottomOptions,
+  type UseFollowBottomResult,
+} from "./useFollowBottom.ts";
+
+interface LayoutGeometry {
+  viewportTop: number;
+  viewportHeight: number;
+  contentWidth: number;
+  scrollHeight: number;
+  boxes: Map<string, { top: number; height: number }>;
+}
+
+function makeRect(top: number, height: number, width: number): DOMRect {
+  return {
+    top,
+    bottom: top + height,
+    left: 0,
+    right: width,
+    width,
+    height,
+    x: 0,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+function mockResizeObserver() {
+  const original = globalThis.ResizeObserver;
+  let callback: (() => void) | null = null;
+  globalThis.ResizeObserver = class MockResizeObserver {
+    constructor(cb: ResizeObserverCallback) {
+      callback = () => cb([], this as unknown as ResizeObserver);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  return {
+    trigger: () => {
+      act(() => {
+        callback?.();
+      });
+    },
+    restore: () => {
+      globalThis.ResizeObserver = original;
+    },
+  };
+}
+
+function installGeometryMock(
+  scroller: HTMLDivElement,
+  content: HTMLDivElement,
+  geo: LayoutGeometry,
+) {
+  let scrollTop = 0;
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (value: number) => {
+      const maxTop = Math.max(0, geo.scrollHeight - geo.viewportHeight);
+      scrollTop = Math.max(0, Math.min(value, maxTop));
+    },
+    configurable: true,
+  });
+  Object.defineProperty(scroller, "scrollHeight", {
+    get: () => geo.scrollHeight,
+    configurable: true,
+  });
+  Object.defineProperty(scroller, "clientHeight", {
+    get: () => geo.viewportHeight,
+    configurable: true,
+  });
+  Object.defineProperty(scroller, "clientWidth", {
+    get: () => geo.contentWidth,
+    configurable: true,
+  });
+
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this === scroller) return makeRect(geo.viewportTop, geo.viewportHeight, geo.contentWidth);
+    if (this === content) {
+      return makeRect(geo.viewportTop - scrollTop, geo.scrollHeight, geo.contentWidth);
+    }
+    const id = this.getAttribute("data-layout-id");
+    if (id !== null) {
+      const box = geo.boxes.get(id);
+      if (box) return makeRect(geo.viewportTop + box.top - scrollTop, box.height, geo.contentWidth);
+    }
+    return makeRect(0, 0, 0);
+  });
+
+  return {
+    getScrollTop: () => scrollTop,
+    setScrollTopRaw: (value: number) => {
+      scrollTop = value;
+    },
+  };
+}
+
+interface HarnessProps {
+  readonly options: UseFollowBottomOptions;
+  readonly apiRef: RefObject<UseFollowBottomResult | null>;
+  readonly children: ReactNode;
+}
+
+function FollowBottomHarness({ options, apiRef, children }: HarnessProps) {
+  const {
+    scrollerRef,
+    contentRef,
+    showJumpLatest,
+    hasNewActivity,
+    handleScroll,
+    handleKeyDown,
+    jumpToLatest,
+    capturePassage,
+    restorePassage,
+    flushPendingScrollPersist,
+    captureScrollBaseline,
+    releaseFollow,
+  } = useFollowBottom(options);
+  useImperativeHandle(
+    apiRef,
+    () => ({
+      scrollerRef,
+      contentRef,
+      showJumpLatest,
+      hasNewActivity,
+      handleScroll,
+      handleKeyDown,
+      jumpToLatest,
+      capturePassage,
+      restorePassage,
+      flushPendingScrollPersist,
+      captureScrollBaseline,
+      releaseFollow,
+    }),
+    [
+      capturePassage,
+      captureScrollBaseline,
+      contentRef,
+      flushPendingScrollPersist,
+      handleKeyDown,
+      handleScroll,
+      hasNewActivity,
+      jumpToLatest,
+      releaseFollow,
+      restorePassage,
+      scrollerRef,
+      showJumpLatest,
+    ],
+  );
+  return (
+    <div
+      ref={scrollerRef}
+      onScroll={handleScroll}
+      onKeyDown={handleKeyDown}
+      tabIndex={0}
+      data-testid="scroller"
+    >
+      <div ref={contentRef} data-testid="content">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+describe("useFollowBottom passage anchoring", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("captures and restores a passage across jumpToLatest, width resize, incoming media, tool expansion, sending a message, and cancels on user gesture", () => {
+    const observer = mockResizeObserver();
+    try {
+      const apiRef: RefObject<UseFollowBottomResult | null> = { current: null };
+      const api = () => apiRef.current!;
+      const persisted: PersistedScrollPosition[] = [];
+      const geo: LayoutGeometry = {
+        viewportTop: 100,
+        viewportHeight: 400,
+        contentWidth: 571,
+        scrollHeight: 2600,
+        boxes: new Map([
+          ["m1", { top: 0, height: 300 }],
+          ["m2", { top: 320, height: 1400 }],
+          ["m2-p1", { top: 320, height: 240 }],
+          ["m2-code", { top: 580, height: 1000 }],
+          ["m2-code-body", { top: 608, height: 960 }],
+          ["m3", { top: 1740, height: 860 }],
+        ]),
+      };
+      const codeLines = Array.from({ length: 48 }, (_, i) => `fn line_${i}() -> usize { ${i} }`);
+
+      const renderView = (contentSignature: string, extraMessage = false) => {
+        act(() => {
+          root.render(
+            <FollowBottomHarness
+              options={{
+                scopeKey: "thread-1",
+                contentSignature,
+                onPersistScroll: (_scope, pos) => persisted.push(pos),
+              }}
+              apiRef={apiRef}
+            >
+              <div data-scroll-anchor="t:m1" data-layout-id="m1">
+                <p>Earlier message</p>
+              </div>
+              <div data-scroll-anchor="t:m2" data-layout-id="m2">
+                <p data-layout-id="m2-p1">Diagnosis paragraph before code</p>
+                <div data-code-block="true" data-layout-id="m2-code">
+                  <div>rust 48 lines</div>
+                  <div className="relative">
+                    <pre>
+                      <code data-layout-id="m2-code-body">{codeLines.join("\n")}</code>
+                    </pre>
+                  </div>
+                </div>
+                <button type="button" data-testid="inline-btn">
+                  Copy
+                </button>
+              </div>
+              <div data-scroll-anchor="t:m3" data-layout-id="m3">
+                <p>Latest reply</p>
+              </div>
+              {extraMessage ? (
+                <div data-scroll-anchor="t:m4" data-layout-id="m4">
+                  <p>Sent follow-up</p>
+                </div>
+              ) : null}
+            </FollowBottomHarness>,
+          );
+        });
+      };
+
+      renderView("sig-1");
+      const scroller = api().scrollerRef.current!;
+      const content = api().contentRef.current!;
+      const mock = installGeometryMock(scroller, content, geo);
+
+      // Start at bottom, then user scrolls up to line 25 of m2's code block:
+      // code starts at y=608, line height = 960/48 = 20px -> line 25 top = 608 + 500 = 1108.
+      // Scroll to 1112 (4px into line 25).
+      act(() => {
+        scroller.scrollTop = 1112;
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+      expect(api().showJumpLatest).toBe(true);
+
+      const saved = api().capturePassage();
+      expect(saved).not.toBeNull();
+      expect(saved!.itemKey).toBe("t:m2");
+      expect(saved!.block?.tag).toBe("code");
+      expect(saved!.block?.codeLineIndex).toBe(25);
+      expect(saved!.block?.codeLineOffsetPx).toBe(-4);
+
+      // User jumps to latest.
+      act(() => api().jumpToLatest());
+      expect(mock.getScrollTop()).toBe(2200);
+      expect(api().showJumpLatest).toBe(false);
+
+      // Switch to Focus (1239px): m1 shrinks by 120px, m2-p1 shrinks by 100px!
+      // code body now starts at y = 608 - 220 = 388; line 25 is at 388 + 500 = 888.
+      geo.contentWidth = 1239;
+      geo.scrollHeight = 2380;
+      geo.boxes.set("m1", { top: 0, height: 180 });
+      geo.boxes.set("m2", { top: 200, height: 1300 });
+      geo.boxes.set("m2-p1", { top: 200, height: 140 });
+      geo.boxes.set("m2-code", { top: 360, height: 1000 });
+      geo.boxes.set("m2-code-body", { top: 388, height: 960 });
+      geo.boxes.set("m3", { top: 1520, height: 860 });
+
+      // Click Back -> restorePassage(saved) restores line 25 at y = 888 + 4 = 892!
+      let restored = false;
+      act(() => {
+        restored = api().restorePassage(saved!);
+      });
+      expect(restored).toBe(true);
+      expect(mock.getScrollTop()).toBe(892);
+      expect(api().showJumpLatest).toBe(true);
+
+      // Programmatic scroll echo must NOT release the held passage anchor.
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+
+      // Clicking a button inside content (e.g. Copy / line numbers) must NOT release the held anchor.
+      const inlineBtn = container.querySelector<HTMLButtonElement>('[data-testid="inline-btn"]')!;
+      act(() => {
+        inlineBtn.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      });
+
+      // Incoming media loads in m1 (+300px) -> ResizeObserver shifts scrollTop by +300 (892 -> 1192).
+      geo.scrollHeight = 2680;
+      geo.boxes.set("m1", { top: 0, height: 480 });
+      geo.boxes.set("m2", { top: 500, height: 1300 });
+      geo.boxes.set("m2-p1", { top: 500, height: 140 });
+      geo.boxes.set("m2-code", { top: 660, height: 1000 });
+      geo.boxes.set("m2-code-body", { top: 688, height: 960 });
+      geo.boxes.set("m3", { top: 1820, height: 860 });
+      observer.trigger();
+      expect(mock.getScrollTop()).toBe(1192);
+
+      // Tool expansion above in m1 (+150px) -> scrollTop shifts to 1342, keeping line 25 pinned.
+      geo.scrollHeight = 2830;
+      geo.boxes.set("m1", { top: 0, height: 630 });
+      geo.boxes.set("m2", { top: 650, height: 1300 });
+      geo.boxes.set("m2-p1", { top: 650, height: 140 });
+      geo.boxes.set("m2-code", { top: 810, height: 1000 });
+      geo.boxes.set("m2-code-body", { top: 838, height: 960 });
+      geo.boxes.set("m3", { top: 1970, height: 860 });
+      observer.trigger();
+      expect(mock.getScrollTop()).toBe(1342);
+
+      // Sending a message appends m4 at bottom -> stays pinned at 1342 and raises hasNewActivity.
+      geo.scrollHeight = 3030;
+      geo.boxes.set("m4", { top: 2830, height: 200 });
+      renderView("sig-2", true);
+      expect(mock.getScrollTop()).toBe(1342);
+      expect(api().hasNewActivity).toBe(true);
+
+      // User wheel gesture cancels the held anchor cleanly.
+      act(() => {
+        scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 40, bubbles: true }));
+      });
+      geo.scrollHeight = 3230;
+      geo.boxes.set("m1", { top: 0, height: 830 });
+      geo.boxes.set("m2", { top: 850, height: 1300 });
+      geo.boxes.set("m2-code", { top: 1010, height: 1000 });
+      geo.boxes.set("m2-code-body", { top: 1038, height: 960 });
+      observer.trigger();
+      expect(mock.getScrollTop()).toBe(1342);
+    } finally {
+      observer.restore();
+    }
+  });
+
+  it("returns false and does not move or disengage follow when restorePassage targets a missing itemKey", () => {
+    const apiRef: RefObject<UseFollowBottomResult | null> = { current: null };
+    const api = () => apiRef.current!;
+    const geo: LayoutGeometry = {
+      viewportTop: 100,
+      viewportHeight: 400,
+      contentWidth: 744,
+      scrollHeight: 1400,
+      boxes: new Map([["m1", { top: 0, height: 1400 }]]),
+    };
+    act(() => {
+      root.render(
+        <FollowBottomHarness
+          options={{ scopeKey: "thread-missing", contentSignature: "sig-1" }}
+          apiRef={apiRef}
+        >
+          <div data-scroll-anchor="t:m1" data-layout-id="m1">
+            <p>Only loaded message</p>
+          </div>
+        </FollowBottomHarness>,
+      );
+    });
+    const scroller = api().scrollerRef.current!;
+    const content = api().contentRef.current!;
+    const mock = installGeometryMock(scroller, content, geo);
+    act(() => api().jumpToLatest());
+    expect(mock.getScrollTop()).toBe(1000);
+
+    const missing: PassageAnchor = { itemKey: "t:unloaded-earlier", offsetPx: -20 };
+    let ok = true;
+    act(() => {
+      ok = api().restorePassage(missing);
+    });
+    expect(ok).toBe(false);
+    expect(mock.getScrollTop()).toBe(1000);
+    expect(api().showJumpLatest).toBe(false);
+  });
+
+  it("avoids anchor scanning when following bottom and preserves normal reading across width changes and media growth", () => {
+    const observer = mockResizeObserver();
+    try {
+      const apiRef: RefObject<UseFollowBottomResult | null> = { current: null };
+      const api = () => apiRef.current!;
+      const geo: LayoutGeometry = {
+        viewportTop: 100,
+        viewportHeight: 400,
+        contentWidth: 571,
+        scrollHeight: 2000,
+        boxes: new Map([
+          ["m1", { top: 0, height: 400 }],
+          ["m2", { top: 420, height: 900 }],
+          ["m2-p1", { top: 420, height: 300 }],
+          ["m2-p2", { top: 740, height: 240 }],
+          ["m3", { top: 1340, height: 660 }],
+        ]),
+      };
+      const renderView = (sig: string) => {
+        act(() => {
+          root.render(
+            <FollowBottomHarness
+              options={{ scopeKey: "thread-normal", contentSignature: sig }}
+              apiRef={apiRef}
+            >
+              <div data-scroll-anchor="t:m1" data-layout-id="m1">
+                <p>First</p>
+              </div>
+              <div data-scroll-anchor="t:m2" data-layout-id="m2">
+                <p data-layout-id="m2-p1">Upper prose</p>
+                <p data-layout-id="m2-p2">Target paragraph in normal reading</p>
+              </div>
+              <div data-scroll-anchor="t:m3" data-layout-id="m3">
+                <p>Streaming tail</p>
+              </div>
+            </FollowBottomHarness>,
+          );
+        });
+      };
+
+      renderView("s1");
+      const scroller = api().scrollerRef.current!;
+      const content = api().contentRef.current!;
+      const mock = installGeometryMock(scroller, content, geo);
+      act(() => api().jumpToLatest());
+
+      // While following bottom, streaming deltas and ResizeObserver perform zero querySelectorAll scans.
+      const qsaSpy = vi.spyOn(Element.prototype, "querySelectorAll");
+      geo.scrollHeight = 2200;
+      renderView("s2");
+      observer.trigger();
+      geo.scrollHeight = 2400;
+      renderView("s3");
+      observer.trigger();
+      expect(mock.getScrollTop()).toBe(2000);
+      expect(qsaSpy).not.toHaveBeenCalled();
+
+      // User scrolls up to 60px into m2-p2 (y=740, height=240 -> 25% progress -> scrollTop=800).
+      act(() => {
+        scroller.scrollTop = 800;
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+
+      // Focus/split width change 571 -> 1239px shrinks m1, m2-p1, and m2-p2 (240 -> 120px at y=360).
+      geo.contentWidth = 1239;
+      geo.scrollHeight = 1800;
+      geo.boxes.set("m1", { top: 0, height: 200 });
+      geo.boxes.set("m2", { top: 220, height: 600 });
+      geo.boxes.set("m2-p1", { top: 220, height: 120 });
+      geo.boxes.set("m2-p2", { top: 360, height: 120 });
+      geo.boxes.set("m3", { top: 840, height: 960 });
+      observer.trigger();
+      // 25% of 120px = 30px into m2-p2 at y=360 -> scrollTop = 390!
+      expect(mock.getScrollTop()).toBe(390);
+
+      // Browser echoes programmatic scroll -> must keep reading anchor alive for next media load.
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+
+      // Incoming media loads in m1 (+250px) -> scrollTop shifts from 390 -> 640.
+      geo.scrollHeight = 2050;
+      geo.boxes.set("m1", { top: 0, height: 450 });
+      geo.boxes.set("m2", { top: 470, height: 600 });
+      geo.boxes.set("m2-p1", { top: 470, height: 120 });
+      geo.boxes.set("m2-p2", { top: 610, height: 120 });
+      geo.boxes.set("m3", { top: 1090, height: 960 });
+      observer.trigger();
+      expect(mock.getScrollTop()).toBe(640);
+    } finally {
+      observer.restore();
+    }
+  });
+
+  it("restores both reading passage and bottom-follow across React Activity hide/reveal cycles", () => {
+    const apiRef: RefObject<UseFollowBottomResult | null> = { current: null };
+    const api = () => apiRef.current!;
+    const geo: LayoutGeometry = {
+      viewportTop: 100,
+      viewportHeight: 400,
+      contentWidth: 571,
+      scrollHeight: 2000,
+      boxes: new Map([
+        ["m1", { top: 0, height: 500 }],
+        ["m2", { top: 520, height: 700 }],
+        ["m2-p1", { top: 520, height: 220 }],
+        ["m2-p2", { top: 760, height: 200 }],
+        ["m3", { top: 1240, height: 760 }],
+      ]),
+    };
+
+    const renderMode = (mode: "visible" | "hidden", sig: string) => {
+      act(() => {
+        root.render(
+          <Activity mode={mode}>
+            <FollowBottomHarness
+              options={{ scopeKey: "thread-activity", contentSignature: sig }}
+              apiRef={apiRef}
+            >
+              <div data-scroll-anchor="t:m1" data-layout-id="m1">
+                <p>Intro</p>
+              </div>
+              <div data-scroll-anchor="t:m2" data-layout-id="m2">
+                <p data-layout-id="m2-p1">Paragraph 1</p>
+                <p data-layout-id="m2-p2">Paragraph 2 under Activity</p>
+              </div>
+              <div data-scroll-anchor="t:m3" data-layout-id="m3">
+                <p>Latest</p>
+              </div>
+            </FollowBottomHarness>
+          </Activity>,
+        );
+      });
+    };
+
+    renderMode("visible", "a1");
+    const scroller = api().scrollerRef.current!;
+    const content = api().contentRef.current!;
+    const mock = installGeometryMock(scroller, content, geo);
+
+    // 1. Reading earlier passage -> hide -> browser resets scrollTop to 0 & width changes -> reveal.
+    act(() => {
+      scroller.scrollTop = 810; // 50px into m2-p2 (y=760, h=200 -> 25%)
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    renderMode("hidden", "a1");
+    mock.setScrollTopRaw(0); // Simulate WebKitGTK losing scrollTop under display:none.
+
+    // While hidden, pane resizes to 744px and a new reply arrives.
+    geo.contentWidth = 744;
+    geo.scrollHeight = 1900;
+    geo.boxes.set("m1", { top: 0, height: 350 });
+    geo.boxes.set("m2", { top: 370, height: 500 });
+    geo.boxes.set("m2-p1", { top: 370, height: 150 });
+    geo.boxes.set("m2-p2", { top: 540, height: 120 });
+    geo.boxes.set("m3", { top: 890, height: 1010 });
+
+    renderMode("visible", "a2");
+    // 25% into 120px m2-p2 at y=540 -> scrollTop = 570, and hasNewActivity turns true!
+    expect(mock.getScrollTop()).toBe(570);
+    expect(api().hasNewActivity).toBe(true);
+
+    // 2. Following bottom -> hide -> browser resets scrollTop to 0 with NO new content -> reveal.
+    act(() => api().jumpToLatest());
+    expect(mock.getScrollTop()).toBe(1500);
+    renderMode("hidden", "a2");
+    mock.setScrollTopRaw(0);
+    renderMode("visible", "a2");
+    expect(mock.getScrollTop()).toBe(1500);
+
+    // 3. Explicit restorePassage survives an Activity hide/reveal + width change,
+    //    and capturePassage while hidden preserves the reading anchor instead of returning garbage.
+    const target: PassageAnchor = {
+      itemKey: "t:m2",
+      offsetPx: -170,
+      contentWidthPx: 744,
+      block: {
+        index: 1,
+        tag: "p",
+        offsetPx: -20,
+        progress: 20 / 120,
+        heightPx: 120,
+        textFingerprint: "Paragraph 2 under Activity",
+      },
+    };
+    let restored = false;
+    act(() => {
+      restored = api().restorePassage(target);
+    });
+    expect(restored).toBe(true);
+    expect(mock.getScrollTop()).toBe(560);
+
+    const hiddenApi = api();
+    renderMode("hidden", "a2");
+    mock.setScrollTopRaw(0);
+    // While hidden under React Activity, refs are detached; capturePassage retains the active passage
+    // and restorePassage refuses to claim success against an unmounted DOM.
+    expect(hiddenApi.capturePassage()?.itemKey).toBe("t:m2");
+    expect(hiddenApi.restorePassage(target)).toBe(false);
+
+    // Reveal again: the restored passage is immediately re-applied in layout.
+    renderMode("visible", "a2");
+    expect(mock.getScrollTop()).toBe(560);
+  });
+
+  it.each(["scrollbar", "keydown", "touchstart"] as const)(
+    "cancels a restored passage anchor on %s gesture",
+    (gesture) => {
+      const observer = mockResizeObserver();
+      try {
+        const apiRef: RefObject<UseFollowBottomResult | null> = { current: null };
+        const api = () => apiRef.current!;
+        const geo: LayoutGeometry = {
+          viewportTop: 100,
+          viewportHeight: 400,
+          contentWidth: 744,
+          scrollHeight: 2000,
+          boxes: new Map([
+            ["m1", { top: 0, height: 400 }],
+            ["m2", { top: 420, height: 600 }],
+            ["m2-p1", { top: 420, height: 180 }],
+          ]),
+        };
+        act(() => {
+          root.render(
+            <FollowBottomHarness
+              options={{ scopeKey: `thread-${gesture}`, contentSignature: "s1" }}
+              apiRef={apiRef}
+            >
+              <div data-scroll-anchor="t:m1" data-layout-id="m1">
+                <p>Above</p>
+              </div>
+              <div data-scroll-anchor="t:m2" data-layout-id="m2">
+                <p data-layout-id="m2-p1">Anchor paragraph</p>
+              </div>
+            </FollowBottomHarness>,
+          );
+        });
+        const scroller = api().scrollerRef.current!;
+        const content = api().contentRef.current!;
+        const mock = installGeometryMock(scroller, content, geo);
+
+        act(() => {
+          api().restorePassage({
+            itemKey: "t:m2",
+            offsetPx: -10,
+            contentWidthPx: 744,
+            block: {
+              index: 0,
+              tag: "p",
+              offsetPx: -10,
+              progress: 10 / 180,
+              heightPx: 180,
+              textFingerprint: "Anchor paragraph",
+            },
+          });
+        });
+        expect(mock.getScrollTop()).toBe(430);
+
+        act(() => {
+          if (gesture === "scrollbar") {
+            scroller.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+          } else if (gesture === "keydown") {
+            scroller.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }),
+            );
+          } else {
+            scroller.dispatchEvent(new Event("touchstart", { bubbles: true }));
+          }
+        });
+
+        // After user gesture, layout growth above must NOT pull scrollTop back to the old anchor.
+        geo.scrollHeight = 2300;
+        geo.boxes.set("m1", { top: 0, height: 700 });
+        geo.boxes.set("m2", { top: 720, height: 600 });
+        geo.boxes.set("m2-p1", { top: 720, height: 180 });
+        observer.trigger();
+        expect(mock.getScrollTop()).toBe(430);
+      } finally {
+        observer.restore();
+      }
+    },
+  );
+});
