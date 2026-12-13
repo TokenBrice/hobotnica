@@ -3,10 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   FOUR_ZONE_INSPECT_BREAKPOINT_PX,
   HALF_TILE_BREAKPOINT_PX,
-  INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX,
   MIN_MAIN_WIDTH_PX,
   RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
   SIDEBAR_OVERLAY_BREAKPOINT_PX,
+  SYNAPSE_STAGE_WITH_NAV_MIN_PX,
   readViewportWidth,
   resolveEffectiveFleetOpen,
   resolveSpatialGridPreset,
@@ -161,7 +161,7 @@ describe("workspaceLayout", () => {
     expect(SIDEBAR_OVERLAY_BREAKPOINT_PX).toBe(768);
     expect(RIGHT_PANEL_OVERLAY_BREAKPOINT_PX).toBe(992);
     expect(HALF_TILE_BREAKPOINT_PX).toBe(992);
-    expect(INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX).toBe(1120);
+    expect(SYNAPSE_STAGE_WITH_NAV_MIN_PX).toBe(1200);
     expect(FOUR_ZONE_INSPECT_BREAKPOINT_PX).toBe(1680);
   });
 

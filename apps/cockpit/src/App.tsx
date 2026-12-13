@@ -611,7 +611,10 @@ function CockpitWorkspace() {
     if (currentState.navOverlayOpen) {
       currentState.setNavOverlayOpen(false);
     }
-    const { panels: currentPanels } = resolveCurrentSynapsePanels(currentState, viewportWidthNow);
+    const { panels: currentPanels } = resolveCurrentSynapsePanels(
+      useCockpitStore.getState(),
+      viewportWidthNow,
+    );
     if (isHalfTileNow || currentPanels.overlayFleet || currentPanels.overlayInspector) {
       if (currentState.halfTileMode === "inspect") {
         currentState.setHalfTileMode("orchestrate");
@@ -760,7 +763,7 @@ function CockpitWorkspace() {
             currentState.setNavOverlayOpen(false);
           }
           const { panels: currentPanels } = resolveCurrentSynapsePanels(
-            currentState,
+            useCockpitStore.getState(),
             viewportWidthNow,
           );
           if (isHalfTileNow || currentPanels.overlayFleet || currentPanels.overlayInspector) {

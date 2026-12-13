@@ -277,12 +277,22 @@ export function CommandPalette({ onStartDraft, onOpenModelPicker }: CommandPalet
             const inlineStageCapable =
               width > RIGHT_PANEL_OVERLAY_BREAKPOINT_PX &&
               (!showNavInline || width >= SYNAPSE_STAGE_WITH_NAV_MIN_PX);
+            const inspectorOverlayVisible =
+              !inlineStageCapable &&
+              state.inspectedChild.target !== null &&
+              (width > RIGHT_PANEL_OVERLAY_BREAKPOINT_PX || state.halfTileMode === "inspect");
             if (state.activeLens !== "synapse") {
               state.setActiveLens("synapse");
               setFleetRailOpen(state.activeThreadId, true);
             } else if (inlineStageCapable && (visible || state.inspectedChild.target !== null)) {
               setFleetRailOpen(state.activeThreadId, false);
               inspectSubagent(null);
+            } else if (inspectorOverlayVisible) {
+              inspectSubagent(null);
+              if (state.halfTileMode === "inspect") {
+                setHalfTileMode("orchestrate");
+              }
+              setFleetRailOpen(state.activeThreadId, true);
             } else {
               setFleetRailOpen(state.activeThreadId, !visible);
             }

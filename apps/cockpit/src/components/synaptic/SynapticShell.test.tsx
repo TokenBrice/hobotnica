@@ -561,7 +561,7 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
 
     setWindowWidth(1050);
     useCockpitStore.setState({
-      activeLens: "synapse",
+      activeLens: "constellation",
       fleetOpenByThreadId: { "thread-1": true },
       inspectedChild: {
         ...useCockpitStore.getState().inspectedChild,

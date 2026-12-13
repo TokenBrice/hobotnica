@@ -873,8 +873,13 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
 
   const requestCancel = () => {
     setPendingEditTarget(null);
-    if (dirty) setDiscardPromptOpen(true);
-    else discardEdits();
+    if (dirty) {
+      setDiscardPromptOpen(true);
+      return;
+    }
+    setDiscardPromptOpen(false);
+    setSaveError(null);
+    setEditing(null);
   };
 
   // Capture Escape anywhere in Grid while the inline roster editor is open (unless a top-level modal owns Escape).
@@ -898,6 +903,7 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
         state.addProjectModalOpen ||
         state.commandPaletteOpen ||
         state.attentionInboxOpen ||
+        state.navOverlayOpen ||
         state.saveRosterTarget !== null
       ) {
         return;
@@ -956,6 +962,7 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
     try {
       await updateSettings({ patch: { teamRosters: next } });
       setDiscardPromptOpen(false);
+      setPendingEditTarget(null);
       setEditing(null);
       setSelectedKey(`local:${roster.id}`);
     } catch (error) {
@@ -1125,7 +1132,10 @@ function RosterArchitectPanel({ onOpenTab }: { readonly onOpenTab: OpenSettingsT
                   ref={keepEditingRef}
                   type="button"
                   className="syn-grid-btn"
-                  onClick={() => setDiscardPromptOpen(false)}
+                  onClick={() => {
+                    setDiscardPromptOpen(false);
+                    setPendingEditTarget(null);
+                  }}
                 >
                   Keep editing
                 </button>
