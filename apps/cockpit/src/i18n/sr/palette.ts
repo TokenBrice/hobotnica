@@ -138,6 +138,8 @@ export default {
   "Stop {count} seat": STOP_SEATS,
   "Stop {count} seats": STOP_SEATS,
   "Launching {roster} mission...": "Покретање мисије {roster}...",
+  "Approval list changed. Navigate to select a request before deciding.":
+    "Листа одобрења се променила. Изаберите захтев пре одлуке.",
   "Remote thread search failed: {error}": "Удаљена претрага нити није успела: {error}",
   "Retry search": "Понови претрагу",
   "Continue search": "Настави претрагу",
