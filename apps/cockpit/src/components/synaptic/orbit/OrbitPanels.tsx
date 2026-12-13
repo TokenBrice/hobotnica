@@ -1,3 +1,4 @@
+import { usePinnedSeatKeys } from "../../../state/usePinnedSeatKeys.ts";
 import type { WireSubagentWorkingSetOp } from "@hobotnica/contracts/cockpitWireTypes";
 import { useState, type CSSProperties, type ReactNode } from "react";
 
@@ -38,7 +39,6 @@ import {
 } from "./orbitScene.ts";
 
 const EMPTY_TAPE: ReadonlyArray<never> = [];
-const EMPTY_KEYS: ReadonlyArray<string> = [];
 
 export type PaneSlotNumber = 1 | 2 | 3;
 
@@ -732,9 +732,7 @@ function SeatDetail({
     nested ? (state.shell.threadsById[ownerThreadId] ?? null) : thread.thread,
   );
   const tape = useCockpitStore((state) => state.neuralTapeBySeatKey[agent.key] ?? EMPTY_TAPE);
-  const pinned = useCockpitStore((state) =>
-    (state.pinnedCompareKeysByThreadId[ownerThreadId] ?? EMPTY_KEYS).includes(agent.key),
-  );
+  const pinned = usePinnedSeatKeys(ownerThreadId).includes(agent.key);
   const { paneNumber, allPanesOccupied, hasDraft } = useDestinationPane(ownerThreadId);
   const status = describeAgentStatus(agent, childShell);
   const state = classifySeat(agent);

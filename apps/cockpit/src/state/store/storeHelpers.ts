@@ -21,7 +21,7 @@ export const INITIAL_ATTENTION_STATE = {
   attentionInboxOpen: false,
   attentionReturnPoint: null,
   attentionReturnSerial: 0,
-  pendingSeatOrigins: null,
+  compareOrigin: null,
   attentionScrollRestores: {},
   inspectorTab: "all",
 } as const;

@@ -222,6 +222,7 @@ export function resolveCouncilScopeKey(input: {
   readonly allAgents?: ReadonlyArray<FleetAgentEntry> | undefined;
   readonly unresolvedSeatKeys?: ReadonlyArray<string> | undefined;
   readonly isHydrating?: boolean | undefined;
+  readonly originalWaveId?: string | null | undefined;
 }): CouncilScopeResolution | null {
   const { threadId, candidateEntries, allAgents, unresolvedSeatKeys = [], isHydrating } = input;
   if (candidateEntries.length === 0 || isHydrating === true) return null;
@@ -234,12 +235,15 @@ export function resolveCouncilScopeKey(input: {
   ].toSorted();
 
   const waveIds = new Set(candidateEntries.map((entry) => entry.waveId));
-  if (waveIds.size === 1 && unresolvedSeatKeys.length === 0) {
-    const waveId = candidateEntries[0]!.waveId;
+  if (
+    input.originalWaveId !== null &&
+    (input.originalWaveId !== undefined || (waveIds.size === 1 && unresolvedSeatKeys.length === 0))
+  ) {
+    const waveId = input.originalWaveId ?? candidateEntries[0]!.waveId;
     const isPartialSubset =
       allAgents !== undefined &&
       allAgents.filter((agent) => agent.waveId === waveId).length > candidateEntries.length;
-    if (!isPartialSubset) {
+    if (input.originalWaveId !== undefined || !isPartialSubset) {
       return {
         key: `wave:${encodeURIComponent(threadId)}:${encodeURIComponent(waveId)}`,
         kind: "wave",

@@ -149,6 +149,7 @@ function createSessionResetState() {
     fleetViewByThreadId: {},
     highlightedWaveId: null,
     pinnedCompareKeysByThreadId: {},
+    pinnedTaskIds: {},
     compareSeatKeysByThreadId: {},
     compareOpen: false,
     activeLens: "synapse" as const,
@@ -364,7 +365,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                 { ...state, activeThread },
                 threadId,
                 pendingCompareKeys,
-                state.pendingSeatOrigins,
+                state.compareOrigin,
               )
             : undefined;
           return {
@@ -380,7 +381,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             ...(compareKeys === undefined
               ? {}
               : {
-                  pendingSeatOrigins: null,
+                  compareOrigin: compareKeys.length >= 2 ? state.compareOrigin : null,
                   compareOpen: compareKeys.length >= 2,
                   compareSeatKeysByThreadId:
                     compareKeys.length >= 2 ? { [threadId]: compareKeys } : {},
@@ -969,7 +970,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       ) {
         if (before.workspace.replacement) get().dismissReplacement();
         if (!keepLens && before.activeLens !== "synapse") {
-          set({ activeLens: "synapse", compareOpen: false, compareSeatKeysByThreadId: {} });
+          set({
+            activeLens: "synapse",
+            compareOpen: false,
+            compareOrigin: null,
+            compareSeatKeysByThreadId: {},
+          });
         } else if (keepLens) {
           const compareOpen = before.activeLens === "council";
           if (before.compareOpen !== compareOpen) set({ compareOpen });
@@ -1029,7 +1035,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         return {
           activeThreadId: threadId,
           ...(!keepLens
-            ? { activeLens: "synapse" as const, compareOpen: false, compareSeatKeysByThreadId: {} }
+            ? {
+                activeLens: "synapse" as const,
+                compareOpen: false,
+                compareOrigin: null,
+                compareSeatKeysByThreadId: {},
+              }
             : { compareOpen: state.activeLens === "council" && threadId !== null }),
           workspace,
           activeThread,
@@ -1048,6 +1059,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                 inspectorTab: "all",
                 attentionScrollRestores: {},
                 compareOpen: keepLens && state.activeLens === "council" && threadId !== null,
+                compareOrigin: null,
                 compareSeatKeysByThreadId: {},
                 highlightedWaveId: null,
                 consumedFocusNeedsYouNonce: Math.max(
@@ -1178,6 +1190,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       set((state) => ({
         fleetOpenByThreadId: { ...state.fleetOpenByThreadId, [command.threadId]: true },
         compareOpen: false,
+        compareOrigin: null,
         compareSeatKeysByThreadId: {},
         navOverlayOpen: false,
       }));
@@ -1535,7 +1548,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         inspectSubagentInternal(target, true);
         // Inspecting a seat from any lens (Triage, Council, Constellation) lands in Synapse.
         if (target !== null && (get().activeLens !== "synapse" || get().compareOpen)) {
-          set({ activeLens: "synapse", compareOpen: false, compareSeatKeysByThreadId: {} });
+          set({
+            activeLens: "synapse",
+            compareOpen: false,
+            compareOrigin: null,
+            compareSeatKeysByThreadId: {},
+          });
         }
         // The Inspector opens as a drawer at narrow widths: it never stacks over the nav overlay
         // and covers the runtime popover.

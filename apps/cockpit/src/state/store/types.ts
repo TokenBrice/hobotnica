@@ -122,9 +122,14 @@ export type FocusNeedsYouInput = Pick<FocusNeedsYouTarget, "sourceAction"> &
 
 export type InspectorTab = "all" | "tools" | "final";
 
+export interface CouncilOrigin {
+  readonly threadId: string;
+  readonly tasks: Readonly<Record<string, string>>;
+  readonly waveId?: string | null;
+}
 export interface AttentionReturnPoint {
   readonly detour?: "triage" | "council-inspector";
-  readonly seatOrigins?: Readonly<Record<string, string>>;
+  readonly seatOrigins?: CouncilOrigin;
   readonly workspace?: ChatWorkspace;
   readonly threadId: string | null;
   readonly draftKey: string;
@@ -306,7 +311,8 @@ export interface CockpitStoreState {
   readonly pinnedCompareKeysByThreadId: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly compareSeatKeysByThreadId: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly compareOpen: boolean;
-  readonly pendingSeatOrigins: Readonly<Record<string, string>> | null;
+  readonly compareOrigin: CouncilOrigin | null;
+  readonly pinnedTaskIds: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly activeLens: SynapticLens;
   readonly synapseNarrativeFocus: boolean;
   /** Mission continuity, keyed by thread id and bounded; cleared on session reset. */

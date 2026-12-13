@@ -1,3 +1,4 @@
+import { usePinnedSeatKeys } from "../../state/usePinnedSeatKeys.ts";
 import { isCouncilInspection } from "../../state/store/attentionSlice.ts";
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { rosterTargetForWave } from "../../state/teamRosters.ts";
@@ -64,8 +65,6 @@ export interface SynapseExecutionStageProps {
   /** Opens the named wave in Constellation; the Stage hides Locate when absent. */
   readonly onLocateWave?: ((threadId: string, waveId: string) => void) | undefined;
 }
-
-const EMPTY_KEYS: ReadonlyArray<string> = [];
 
 // Below this top-layer width the graph and matrix columns stop fitting side by side.
 const NARROW_TOP_WIDTH_PX = 680;
@@ -466,9 +465,7 @@ function ThreadSynapseExecutionStage({
   const fromCouncil = useCockpitStore(isCouncilInspection);
   const openCompareWithKeys = useCockpitStore((state) => state.openCompareWithKeys);
   const openSaveRosterDialog = useCockpitStore((state) => state.openSaveRosterDialog);
-  const pinnedKeys = useCockpitStore(
-    (state) => state.pinnedCompareKeysByThreadId[threadId] ?? EMPTY_KEYS,
-  );
+  const pinnedKeys = usePinnedSeatKeys(threadId);
 
   const inspectedKey = inspectedTarget?.key ?? null;
   const setSelectedWaveId = (waveId: string | null) => setSelectedWaveIdForThread(threadId, waveId);

@@ -1,3 +1,4 @@
+import { usePinnedSeatKeys } from "../state/usePinnedSeatKeys.ts";
 import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import { reviewFleetAgent } from "../state/attentionInbox.ts";
 import type {
@@ -126,7 +127,6 @@ type InspectorDisplayEntry =
       readonly rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
     };
 
-const EMPTY_STRINGS: ReadonlyArray<string> = [];
 const CV_FEEDBACK_DURATION_MS = 2_400;
 const BRIEF_COLLAPSE_CHAR_THRESHOLD = 300;
 const BRIEF_COLLAPSE_LINE_THRESHOLD = 4;
@@ -454,7 +454,7 @@ function LiveChildInspectorBody({
   const shell = useCockpitStore((state) => state.shell);
   const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
   const halfTileMode = useCockpitStore((state) => state.halfTileMode);
-  const pinnedCompareKeysByThreadId = useCockpitStore((state) => state.pinnedCompareKeysByThreadId);
+  const pinnedKeys = usePinnedSeatKeys(inspectedChild.target?.owningThreadId ?? null);
   const inspectorSteerDraftsByChildKey = useCockpitStore(
     (state) => state.inspectorSteerDraftsByChildKey,
   );
@@ -764,8 +764,7 @@ function LiveChildInspectorBody({
     matchedEntry?.completedAtMs ??
     (!isActive && matchedEntry && matchedEntry.updatedAtMs > 0 ? matchedEntry.updatedAtMs : null);
   const totalTokens = resolveTotalTokens(matchedEntry?.tokenUsage);
-  const pinnedKeys = pinnedCompareKeysByThreadId[target.owningThreadId] ?? EMPTY_STRINGS;
-  const isPinned = pinnedKeys.includes(target.key);
+  const isPinned = pinnedKeys.includes(target.key) || pinnedKeys.includes(target.subagentId);
 
   const showBackButton = onBack !== undefined || (isHalfTileViewport && halfTileMode === "inspect");
   const handleBack = onBack ?? (() => setHalfTileMode("orchestrate"));

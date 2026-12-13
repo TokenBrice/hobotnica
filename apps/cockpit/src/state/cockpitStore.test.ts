@@ -4428,9 +4428,13 @@ describe("cockpitStore", () => {
     });
   });
 
-  it.each([false, true])(
-    "restores Compare after the snapshot only while that return is still wanted (abandoned %s)",
-    async (abandon) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+  ] as const)(
+    "restores exact Compare scope after the snapshot (abandoned %s, missing task %s)",
+    async (abandon, missing) => {
       const socket = new FakeWebSocket();
       const store = createCockpitStore({
         storage: makeMemoryStorage(),
@@ -4446,7 +4450,7 @@ describe("cockpitStore", () => {
           threadsById: { origin: makeThreadShell("origin"), review: makeThreadShell("review") },
         },
       }));
-      const seatKeys = ["child-a", "child-b"];
+      const seatKeys = missing ? ["child-a", "child-b", "child-c"] : ["child-a", "child-b"];
       const projection: WireOrchestrationV2ThreadProjection = {
         ...makeCommandProjection("origin"),
         subagents: seatKeys.map((childThreadId) => ({
@@ -4471,14 +4475,23 @@ describe("cockpitStore", () => {
           updatedAt: T0,
         })),
       };
-      const sendOriginSnapshot = () => {
+      const sendOriginSnapshot = (returning = false) => {
         const request = socket
           .findRequests("orchestration.subscribeThread")
           .findLast(({ payload }) => payload.threadId === "origin")!;
         socket.receiveJson({
           _tag: "Chunk",
           requestId: request.id,
-          values: [{ kind: "snapshot", snapshotSequence: 10, projection }],
+          values: [
+            {
+              kind: "snapshot",
+              snapshotSequence: 10,
+              projection:
+                returning && missing
+                  ? { ...projection, subagents: projection.subagents.slice(0, 2) }
+                  : projection,
+            },
+          ],
         });
       };
       store.getState().selectThread("origin");
@@ -4489,7 +4502,8 @@ describe("cockpitStore", () => {
       expect(store.getState().activeThread.projection).toBeNull();
       expect(store.getState().compareOpen).toBe(false);
       if (abandon) store.getState().setActiveLens("grid");
-      sendOriginSnapshot();
+      sendOriginSnapshot(true);
+      if (missing) expect(store.getState().compareOrigin?.tasks["child-c"]).toBe("seat-child-c");
       expect(store.getState().activeLens).toBe(abandon ? "grid" : "council");
       expect(store.getState().compareOpen).toBe(!abandon);
       expect(store.getState().compareSeatKeysByThreadId.origin).toEqual(

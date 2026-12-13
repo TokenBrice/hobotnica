@@ -1,3 +1,4 @@
+import { usePinnedSeatKeys } from "../state/usePinnedSeatKeys.ts";
 import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import type {
   WireClaudeVilleFocusStatus,
@@ -759,9 +760,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   const shellThread = shellThreadsById[threadId] ?? null;
   const inspectedTarget = useCockpitStore((state) => state.inspectedChild.target);
   const highlightedWaveId = useCockpitStore((state) => state.highlightedWaveId);
-  const pinnedKeys = useCockpitStore(
-    (state) => state.pinnedCompareKeysByThreadId[threadId] ?? EMPTY_STRINGS,
-  );
+  const pinnedKeys = usePinnedSeatKeys(threadId);
 
   const setFleetRailOpen = useCockpitStore((state) => state.setFleetRailOpen);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);

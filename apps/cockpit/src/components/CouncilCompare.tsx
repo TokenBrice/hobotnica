@@ -1,3 +1,4 @@
+import { usePinnedSeatKeys } from "../state/usePinnedSeatKeys.ts";
 import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import { formatWaveLabel } from "../state/fleetWaveLabel.ts";
 import type {
@@ -526,8 +527,9 @@ function CouncilSession({
   const compareSeatKeys = useCockpitStore(
     (state) => state.compareSeatKeysByThreadId[threadId] ?? EMPTY_STRINGS,
   );
-  const pinnedKeys = useCockpitStore(
-    (state) => state.pinnedCompareKeysByThreadId[threadId] ?? EMPTY_STRINGS,
+  const pinnedKeys = usePinnedSeatKeys(threadId);
+  const comparison = useCockpitStore((state) =>
+    state.compareOrigin?.threadId === threadId ? state.compareOrigin : null,
   );
   const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
   const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
@@ -596,9 +598,12 @@ function CouncilSession({
       const unresolved: string[] = [];
       const seenSubagentIds = new Set<string>();
       for (const key of compareSeatKeys) {
-        const entry = byKey.get(key) ?? bySubagentId.get(key);
+        const task =
+          comparison && Object.hasOwn(comparison.tasks, key) ? comparison.tasks[key] : undefined;
+        const entry =
+          task !== undefined ? bySubagentId.get(task) : (byKey.get(key) ?? bySubagentId.get(key));
         if (entry === undefined) {
-          unresolved.push(key);
+          unresolved.push(task ?? key);
         } else if (!seenSubagentIds.has(entry.subagentId)) {
           seenSubagentIds.add(entry.subagentId);
           resolved.push(entry);
@@ -616,7 +621,7 @@ function CouncilSession({
         .filter((entry): entry is FleetAgentEntry => entry !== undefined),
       unresolvedSeatKeys: EMPTY_STRINGS,
     };
-  }, [allAgents, compareSeatKeys, pinnedKeys]);
+  }, [allAgents, compareSeatKeys, pinnedKeys, comparison]);
 
   // Keep scope key unset while explicitly requested keys are still hydrating from snapshot/pages.
   const isHydratingScope =
@@ -629,8 +634,16 @@ function CouncilSession({
         allAgents,
         unresolvedSeatKeys,
         isHydrating: isHydratingScope,
+        originalWaveId: comparison?.waveId,
       }),
-    [allAgents, candidateEntries, isHydratingScope, threadId, unresolvedSeatKeys],
+    [
+      allAgents,
+      candidateEntries,
+      isHydratingScope,
+      threadId,
+      unresolvedSeatKeys,
+      comparison?.waveId,
+    ],
   );
   const scopeKey = scopeResolution?.key ?? null;
 

@@ -790,7 +790,8 @@ function CockpitWorkspace() {
 
       if (command === "pin") {
         if (currentThreadId && currentState.inspectedChild.target !== null) {
-          currentState.togglePinForCompare(currentThreadId, currentState.inspectedChild.target.key);
+          const target = currentState.inspectedChild.target;
+          currentState.togglePinForCompare(target.owningThreadId, target.key);
         }
         return true;
       }

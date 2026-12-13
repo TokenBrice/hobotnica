@@ -25,7 +25,7 @@ function focusOrigin(node: HTMLElement | null, state: CockpitStoreState) {
   // Keep no DOM subtree or prompt text alive across a long detour.
   return (s: CockpitStoreState) => {
     if (s.activeThreadId !== owner) return true;
-    if (s.activeLens !== lens) return !(lens === "council" && s.pendingSeatOrigins !== null);
+    if (s.activeLens !== lens) return !(lens === "council" && s.compareOrigin !== null);
     const original = control.deref();
     let target = original?.isConnected ? original : null;
     if (!target && inPane) {

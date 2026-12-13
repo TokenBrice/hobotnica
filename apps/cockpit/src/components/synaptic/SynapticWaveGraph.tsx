@@ -1,3 +1,4 @@
+import { usePinnedSeatKeys } from "../../state/usePinnedSeatKeys.ts";
 import { HudSelect } from "../HudSelect.tsx";
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 import { ArrowRight, Pin, Square, X } from "lucide-react";
@@ -545,9 +546,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
 }: SynapticWaveGraphProps) {
   const t = useT("fleet");
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
-  const pinnedKeys = useCockpitStore(
-    (state) => state.pinnedCompareKeysByThreadId[threadId] ?? EMPTY_KEYS,
-  );
+  const pinnedKeys = usePinnedSeatKeys(threadId);
   const togglePinForCompare = useCockpitStore((state) => state.togglePinForCompare);
   const stopSubagentWave = useCockpitStore((state) => state.stopSubagentWave);
 

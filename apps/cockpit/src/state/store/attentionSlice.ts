@@ -1,3 +1,4 @@
+import { captureCouncilOrigin } from "./councilKeys.ts";
 import { filterPanes, rootSession, type ChatWorkspace } from "../chatWorkspace.ts";
 import { readAttentionScroll } from "../attentionScroll.ts";
 import { resolveCouncilSeatKeys } from "./uiSlice.ts";
@@ -39,17 +40,17 @@ export function restoreSeatKeys(
   state: CockpitStoreState,
   threadId: string,
   keys: readonly string[],
-  origins?: Readonly<Record<string, string>> | null,
+  origins?: AttentionReturnPoint["seatOrigins"] | null,
 ) {
   const fleet = selectThreadFleet(state, threadId);
-  return keys.flatMap((key) => {
-    const task = origins?.[key];
-    const match =
-      task === undefined
-        ? fleet.find((agent) => agent.key === key)
-        : fleet.find((agent) => agent.subagentId === task);
-    return match ? [match.key] : [];
-  });
+  const tasks = origins?.tasks;
+  const surviving = keys.filter((key) =>
+    tasks && Object.hasOwn(tasks, key)
+      ? fleet.some((agent) => agent.subagentId === tasks[key])
+      : fleet.some((agent) => agent.key === key),
+  );
+  // Retain missing IDs so a partial return cannot inherit another comparison's picks.
+  return surviving.length >= 2 ? keys : [];
 }
 
 /** A saved inspection whose child is still live, refreshed to the current subagent record. */
@@ -102,11 +103,10 @@ export function createAttentionSlice(
         ...(detour ? { detour } : {}),
         ...(origin && compare
           ? {
-              seatOrigins: Object.fromEntries(
-                selectThreadFleet(state, origin)
-                  .filter((seat) => compare.seatKeys.includes(seat.key))
-                  .map((seat) => [seat.key, seat.subagentId]),
-              ),
+              seatOrigins:
+                state.compareOrigin?.threadId === origin
+                  ? state.compareOrigin
+                  : captureCouncilOrigin(state, origin, compare.seatKeys),
             }
           : {}),
         ...(state.workspace.focus || state.workspace.order.length > 1
@@ -146,6 +146,7 @@ export function createAttentionSlice(
     set((state) => ({
       compareOpen: false,
       compareSeatKeysByThreadId: {},
+      compareOrigin: null,
       activeLens: "synapse",
       navOverlayOpen: false,
       ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
@@ -223,8 +224,7 @@ export function createAttentionSlice(
       set({
         ...focusPanels,
         attentionReturnSerial: current.attentionReturnSerial + 1,
-        pendingSeatOrigins:
-          awaitingSnapshot && seatKeys.length >= 2 ? (point.seatOrigins ?? null) : null,
+        compareOrigin: seatKeys.length >= 2 ? (point.seatOrigins ?? null) : null,
         attentionReturnPoint: null,
         attentionInboxOpen: false,
         fleetOpenByThreadId,
@@ -279,6 +279,7 @@ export function createAttentionSlice(
           },
           compareOpen: false,
           compareSeatKeysByThreadId: {},
+          compareOrigin: null,
           navOverlayOpen: false,
           ...(state.halfTileMode === "inspect" ? { halfTileMode: "orchestrate" as const } : {}),
           ...(state.workspace.focus

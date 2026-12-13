@@ -1,3 +1,4 @@
+import { pinnedSeatKeys, captureCouncilOrigin } from "./councilKeys.ts";
 import {
   isHudIntensity,
   pruneBoardOperatorNotesLru,
@@ -76,7 +77,6 @@ type UiActionKeys =
 type EntryField =
   | "fleetOpenByThreadId"
   | "fleetViewByThreadId"
-  | "pinnedCompareKeysByThreadId"
   | "runControlBarExpandedByThreadId"
   | "dismissedCompletedPlanKeyByThreadId"
   | "waveExpandedOverrideByKey";
@@ -106,6 +106,7 @@ type CouncilSeatState = Pick<
   | "shell"
   | "selectedWaveIdByThreadId"
   | "pinnedCompareKeysByThreadId"
+  | "pinnedTaskIds"
 >;
 
 /** The seats of the wave selected in Synapse, when that wave has enough seats to compare. */
@@ -130,20 +131,19 @@ export function resolveCouncilSeatKeys(
 ): ReadonlyArray<string> {
   return (
     selectedWaveSeatKeys(state, threadId) ??
-    resolveCompareCandidateKeys(
-      selectThreadFleet(state, threadId),
-      state.pinnedCompareKeysByThreadId[threadId] ?? [],
-    )
+    resolveCompareCandidateKeys(selectThreadFleet(state, threadId), pinnedSeatKeys(state, threadId))
   );
 }
 
 /** Pins the selected wave's seats so reopening Council keeps comparing it; otherwise Council resolves live. */
-function councilSeatKeysOnOpen(
-  state: CouncilSeatState,
-  threadId: string | null,
-): CockpitStoreState["compareSeatKeysByThreadId"] {
+function councilSeatKeysOnOpen(state: CouncilSeatState, threadId: string | null) {
   const keys = threadId === null ? null : selectedWaveSeatKeys(state, threadId);
-  return threadId === null || keys === null ? {} : { [threadId]: keys };
+  return threadId === null || keys === null
+    ? { compareSeatKeysByThreadId: {}, compareOrigin: null }
+    : {
+        compareSeatKeysByThreadId: { [threadId]: keys },
+        compareOrigin: captureCouncilOrigin(state, threadId, keys),
+      };
 }
 
 /** Local layout, modal, preference, and board state; no RPC and no thread streams. */
@@ -227,12 +227,26 @@ export function createUiSlice(ctx: StoreContext) {
     },
 
     togglePinForCompare: (threadId, key) => {
-      const current = get().pinnedCompareKeysByThreadId[threadId] ?? [];
-      setEntry(
-        "pinnedCompareKeysByThreadId",
-        threadId,
-        current.includes(key) ? current.filter((existing) => existing !== key) : [...current, key],
-      );
+      set((state) => {
+        const current = pinnedSeatKeys(state, threadId);
+        const target = state.inspectedChild.target;
+        const runtimeKey =
+          target && target.owningThreadId === threadId && target.key === key
+            ? (selectThreadFleet(state, threadId).find(
+                (agent) => agent.subagentId === target.subagentId,
+              )?.key ?? key)
+            : key;
+        const next = current.includes(runtimeKey)
+          ? current.filter((k) => k !== runtimeKey)
+          : [...current, runtimeKey];
+        return {
+          pinnedCompareKeysByThreadId: { ...state.pinnedCompareKeysByThreadId, [threadId]: next },
+          pinnedTaskIds: {
+            ...state.pinnedTaskIds,
+            [threadId]: captureCouncilOrigin(state, threadId, next).tasks,
+          },
+        };
+      });
     },
 
     setCompareOpen: (open) =>
@@ -242,7 +256,7 @@ export function createUiSlice(ctx: StoreContext) {
         ...(open && state.attentionReturnPoint?.detour === "council-inspector"
           ? { attentionReturnPoint: null }
           : {}),
-        compareSeatKeysByThreadId: open ? councilSeatKeysOnOpen(state, state.activeThreadId) : {},
+        ...councilSeatKeysOnOpen(state, open ? state.activeThreadId : null),
         activeLens: open
           ? "council"
           : state.activeLens === "council"
@@ -264,6 +278,7 @@ export function createUiSlice(ctx: StoreContext) {
       }
       set((state) => ({
         compareSeatKeysByThreadId: { ...state.compareSeatKeysByThreadId, [threadId]: exactKeys },
+        compareOrigin: captureCouncilOrigin(state, threadId, exactKeys),
         ...(state.attentionReturnPoint?.detour === "council-inspector"
           ? { attentionReturnPoint: null }
           : {}),
@@ -278,8 +293,7 @@ export function createUiSlice(ctx: StoreContext) {
         compareOpen: lens === "council" && state.activeThreadId !== null,
         navOverlayOpen: false,
         // An explicit lens choice cancels a pending snapshot-driven Council restore.
-        pendingSeatOrigins: null,
-        ...(lens !== "council" ? { compareSeatKeysByThreadId: {} } : {}),
+        ...(lens !== "council" ? { compareOrigin: null, compareSeatKeysByThreadId: {} } : {}),
         ...((state.activeLens === "triage" &&
           lens !== "triage" &&
           state.attentionReturnPoint?.detour === "triage" &&
@@ -290,7 +304,7 @@ export function createUiSlice(ctx: StoreContext) {
           ? { attentionReturnPoint: null }
           : {}),
         ...(lens === "council" && state.activeLens !== "council"
-          ? { compareSeatKeysByThreadId: councilSeatKeysOnOpen(state, state.activeThreadId) }
+          ? councilSeatKeysOnOpen(state, state.activeThreadId)
           : {}),
         ...(lens === "triage" ? { attentionInboxOpen: false } : {}),
       })),
