@@ -22,13 +22,15 @@ import {
   DashboardUsageCache,
   type DashboardUsageSnapshot,
   layer,
-  withDashboardUsageLimits,
+  withDashboardReadings,
 } from "./DashboardUsageCache.ts";
 
 const NOW = DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-13T18:00:00.000Z"));
 const NOW_SECONDS = NOW / 1000;
 const READ_AT = NOW - 10 * 60_000;
 const HOUR = 60 * 60 * 1000;
+const DAY_START = DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-12T23:00:00.000Z"));
+const DAY_START_SECONDS = DAY_START / 1000;
 
 const state = (overrides: Record<string, unknown> = {}) => ({
   fetched_at: NOW_SECONDS,
@@ -36,6 +38,7 @@ const state = (overrides: Record<string, unknown> = {}) => ({
     antigravity: { updated_at: NOW_SECONDS - 600, error: null },
     grok: { updated_at: NOW_SECONDS - 600.4, error: "Request timed out for someone@example.com" },
     zai: { updated_at: NOW_SECONDS - 600, error: null },
+    deepseek: { updated_at: NOW_SECONDS - 600, error: "" },
     claude: { updated_at: NOW_SECONDS, error: null },
   },
   antigravity: {
@@ -79,6 +82,13 @@ const state = (overrides: Record<string, unknown> = {}) => ({
     _week_reset: "2026-12-15T15:07:38Z",
     _tools_pct: 5,
   },
+  deepseek: {
+    _total_balance: 0,
+    _currency: "USD",
+    _today: { burn: 0, currency: "USD", since: DAY_START_SECONDS, top_up: false, note: "x" },
+    balance_infos: [{ currency: "USD", total_balance: "0.00", granted_balance: "granted-raw" }],
+    _history: [{ at: NOW_SECONDS - 86_400, total: 12.5, key: "sk-history-leak" }],
+  },
   claude: { five_hour: { utilization: 10 } },
   ...overrides,
 });
@@ -112,7 +122,7 @@ const dashboardHome = Effect.fn("dashboardHome")(function* () {
 });
 
 it.effect(
-  "projects every Antigravity window, Grok, and Z.AI quotas without copying file text",
+  "projects Antigravity, Grok, and Z.AI quotas and the DeepSeek balance without copying file text",
   () =>
     Effect.gen(function* () {
       const { home, write } = yield* dashboardHome();
@@ -191,9 +201,26 @@ it.effect(
             },
           ],
         },
+        deepseek: {
+          balance: 0,
+          currency: "USD",
+          checkedAt: "2026-12-13T17:50:00.000Z",
+          spentToday: 0,
+          since: "2026-12-12T23:00:00.000Z",
+        },
       });
       const wire = JSON.stringify(snapshot);
-      for (const leaked of ["example.com", "timed out", "injected", "Duplicate", 'claude"']) {
+      for (const leaked of [
+        "example.com",
+        "timed out",
+        "injected",
+        "Duplicate",
+        'claude"',
+        "granted",
+        "sk-history-leak",
+        "12.5",
+        "note",
+      ]) {
         expect(wire).not.toContain(leaked);
       }
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -208,7 +235,12 @@ it.effect("keeps a reading only while the window it describes can still be curre
       TestClock.setTime(epochMillis).pipe(Effect.andThen(cache.read));
     // A reading from the future beyond clock skew is not trusted; a small skew is.
     expect(yield* at(READ_AT - 6 * 60_000)).toEqual({});
-    expect(Object.keys(yield* at(READ_AT - 4 * 60_000))).toEqual(["antigravity", "grok", "zai"]);
+    expect(Object.keys(yield* at(READ_AT - 4 * 60_000))).toEqual([
+      "antigravity",
+      "grok",
+      "zai",
+      "deepseek",
+    ]);
     // A window whose reset passed no longer describes current usage.
     const afterGeminiReset = yield* at(
       DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-13T20:30:00Z")),
@@ -270,6 +302,97 @@ it.effect("drops malformed values instead of guessing", () =>
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect("tells today's DeepSeek spend only for a known, current, same-currency day", () =>
+  Effect.gen(function* () {
+    const { home, write } = yield* dashboardHome();
+    const cache = yield* cacheIn(home);
+    yield* TestClock.setTime(NOW);
+    const balance = (deepseek: unknown, meta: unknown = { updated_at: NOW_SECONDS - 600 }) =>
+      write(state({ deepseek, _providers: { deepseek: meta } })).pipe(
+        Effect.andThen(cache.read),
+        Effect.map((snapshot) => snapshot.deepseek),
+      );
+    const withToday = (today: unknown, total: unknown = 7.25) =>
+      balance({ _total_balance: total, _currency: "USD", _today: today });
+    const today = (fields: Record<string, unknown>) => ({
+      burn: 1.5,
+      currency: "USD",
+      since: DAY_START_SECONDS,
+      top_up: false,
+      ...fields,
+    });
+    const base = { balance: 7.25, currency: "USD", checkedAt: "2026-12-13T17:50:00.000Z" };
+    const since = "2026-12-12T23:00:00.000Z";
+
+    expect(yield* withToday(today({}))).toEqual({ ...base, spentToday: 1.5, since });
+    expect(yield* withToday(today({ burn: 0 }), 0)).toEqual({
+      ...base,
+      balance: 0,
+      spentToday: 0,
+      since,
+    });
+    // A top-up hides the day's spend: the day is told, its burn is not.
+    expect(yield* withToday(today({ burn: 4, top_up: true }))).toEqual({
+      ...base,
+      since,
+      topUp: true,
+    });
+    // Unknown, invalid, foreign-currency, or stale days carry no spend and no day.
+    for (const unknownDay of [
+      null,
+      undefined,
+      today({ burn: null }),
+      today({ burn: "1.5" }),
+      today({ burn: -0.5 }),
+      today({ currency: "CNY" }),
+      today({ top_up: "false" }),
+      today({ since: String(DAY_START_SECONDS) }),
+      today({ since: 0 }),
+      today({ since: NOW_SECONDS - 25 * 3600 }),
+      today({ since: NOW_SECONDS + 10 * 60 }),
+      // A day that starts after the reading cannot be the reading's day.
+      today({ since: NOW_SECONDS - 60 }),
+    ]) {
+      expect(yield* withToday(unknownDay)).toEqual(base);
+    }
+    // The balance itself needs a finite USD figure and the dashboard's own probe time.
+    expect(yield* withToday(today({}), "7.25")).toBeUndefined();
+    expect(yield* withToday(today({}), null)).toBeUndefined();
+    expect(
+      yield* balance({ _total_balance: 7.25, _currency: "CNY", _today: today({}) }),
+    ).toBeUndefined();
+    expect(yield* balance({ _total_balance: 7.25, _today: today({}) })).toBeUndefined();
+    expect(yield* balance({ _total_balance: 7.25, _currency: "USD" }, null)).toBeUndefined();
+    expect(
+      yield* balance(
+        { _total_balance: 7.25, _currency: "USD" },
+        { updated_at: NOW_SECONDS - 600, error: "HTTP 401" },
+      ),
+    ).toEqual({ ...base, lastProbeFailed: true });
+    for (const error of [null, "", false, 0]) {
+      expect(
+        yield* balance(
+          { _total_balance: 7.25, _currency: "USD" },
+          { updated_at: NOW_SECONDS - 600, error },
+        ),
+      ).toEqual(base);
+    }
+
+    // The day ends for the server once no time zone can still be in it; the balance lasts longer.
+    yield* write(state());
+    yield* TestClock.setTime(DAY_START + 25 * HOUR - 1);
+    expect((yield* cache.read).deepseek?.spentToday).toBe(0);
+    yield* TestClock.setTime(DAY_START + 25 * HOUR);
+    expect((yield* cache.read).deepseek).toEqual({
+      balance: 0,
+      currency: "USD",
+      checkedAt: "2026-12-13T17:50:00.000Z",
+    });
+    yield* TestClock.setTime(READ_AT + 7 * 24 * HOUR + 1);
+    expect((yield* cache.read).deepseek).toBeUndefined();
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 const providerRow = (instanceId: string, driver: string): ServerProvider => ({
   instanceId: ProviderInstanceId.make(instanceId),
   driver: ProviderDriverKind.make(driver),
@@ -293,17 +416,25 @@ const limits = (windowCount: number): ServerProviderUsageLimits => ({
     usedPercent: index,
   })),
 });
+const dashboardBalance = {
+  balance: 0,
+  currency: "USD",
+  checkedAt: "2026-12-13T17:50:00.000Z",
+  spentToday: 0,
+  since: "2026-12-12T23:00:00.000Z",
+} as const;
 const snapshot: DashboardUsageSnapshot = {
   antigravity: limits(4),
   grok: limits(1),
   zai: limits(2),
+  deepseek: dashboardBalance,
 };
 
 const dashboardOwners = (
   providers: ReadonlyArray<ServerProvider>,
   configs: Record<string, unknown> = {},
 ) =>
-  withDashboardUsageLimits(
+  withDashboardReadings(
     providers,
     snapshot,
     configs as ServerSettings["providerInstances"],
@@ -332,7 +463,7 @@ it("attributes readings only to the default local Antigravity, Grok, and GLM ins
     providerRow("glm-acp", "acpRegistry"),
     codex,
   ];
-  const overlaid = withDashboardUsageLimits(providers, snapshot, {
+  const overlaid = withDashboardReadings(providers, snapshot, {
     "glm-acp": glmConfig,
   } as ServerSettings["providerInstances"]);
   expect(
@@ -390,6 +521,62 @@ it("refuses readings when an instance id, driver, flavor, or account is ambiguou
       },
     }),
   ).toEqual([["grok", 1]]);
+});
+
+it("attributes the balance only to a saved native DeepSeek instance with its own key", () => {
+  const deepseek = providerRow("deepseek", "deepseek");
+  const staleBalance = { ...providerRow("deepseek-work", "deepseek"), dashboardBalance };
+  const codex = { ...providerRow("codex", "codex"), usageLimits: limits(1) };
+  const balanceOwners = (
+    providers: ReadonlyArray<ServerProvider>,
+    configs: Record<string, unknown> = {},
+  ) =>
+    withDashboardReadings(
+      providers,
+      snapshot,
+      configs as ServerSettings["providerInstances"],
+    ).flatMap((provider) => (provider.dashboardBalance === undefined ? [] : [provider.instanceId]));
+  const keyed = {
+    driver: "deepseek",
+    config: { enabled: true },
+    environment: [{ name: "DEEPSEEK_API_KEY", value: "", sensitive: true }],
+  };
+
+  // An unsaved default instance cannot hold a key, so it owns no account's balance.
+  expect(balanceOwners([deepseek])).toEqual([]);
+  expect(balanceOwners([deepseek], { deepseek: { driver: "deepseek" } })).toEqual(["deepseek"]);
+  const overlaid = withDashboardReadings([deepseek, staleBalance, codex], snapshot, {
+    deepseek: keyed,
+    "deepseek-work": keyed,
+  } as ServerSettings["providerInstances"]);
+  expect(overlaid[0]).toEqual({ ...deepseek, dashboardBalance });
+  // Quota and balance stay apart: neither reading lands in the other or in `usageLimits`.
+  expect(overlaid[0]?.dashboardUsageLimits).toBeUndefined();
+  expect(overlaid[0]?.usageLimits).toBeUndefined();
+  expect(overlaid[1]).toEqual(providerRow("deepseek-work", "deepseek"));
+  expect(overlaid[2]).toBe(codex);
+
+  for (const foreign of [
+    { ...keyed, driver: "acpRegistry" },
+    {
+      ...keyed,
+      environment: [
+        ...keyed.environment,
+        { name: "DEEPSEEK_BASE_URL", value: "https://example.invalid", sensitive: false },
+      ],
+    },
+    { ...keyed, environment: [{ name: "HOME", value: "/srv/other", sensitive: false }] },
+    { ...keyed, config: { dshHomePath: "~/other-deepseek" } },
+    { ...keyed, config: { maxSessionsPerProcess: 0 } },
+  ]) {
+    expect(balanceOwners([deepseek], { deepseek: foreign })).toEqual([]);
+  }
+  expect(balanceOwners([providerRow("deepseek", "acpRegistry")], { deepseek: keyed })).toEqual([]);
+  expect(balanceOwners([deepseek, deepseek], { deepseek: keyed })).toEqual([]);
+  // A blank home path is the default home.
+  expect(
+    balanceOwners([deepseek], { deepseek: { ...keyed, config: { dshHomePath: " " } } }),
+  ).toEqual(["deepseek"]);
 });
 
 it.effect("reads only an owned regular file, and rereads it only when its metadata changes", () =>

@@ -1597,8 +1597,14 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
-it.effect("config snapshots, provider deltas, and refreshes carry dashboard quota readings", () =>
+it.effect("config snapshots, provider deltas, and refreshes carry dashboard readings", () =>
   Effect.gen(function* () {
+    // A saved native DeepSeek instance is the only one that can own the dashboard's balance.
+    yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+      providerInstances: {
+        [ProviderInstanceId.make("deepseek")]: { driver: ProviderDriverKind.make("deepseek") },
+      },
+    });
     const providerRow = (instanceId: string, driver: string): ServerProvider => ({
       instanceId: ProviderInstanceId.make(instanceId),
       driver: ProviderDriverKind.make(driver),
@@ -1617,10 +1623,18 @@ it.effect("config snapshots, provider deltas, and refreshes carry dashboard quot
         checkedAt: "2026-12-13T17:50:00.000Z",
         windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent }],
       },
+      deepseek: {
+        balance: usedPercent / 10,
+        currency: "USD",
+        checkedAt: "2026-12-13T17:50:00.000Z",
+        spentToday: 0,
+        since: "2026-12-12T23:00:00.000Z",
+      },
     });
     const grok = providerRow("grok", "grok");
     const codex = providerRow("codex", "codex");
-    let registryProviders: ReadonlyArray<ServerProvider> = [codex, grok];
+    const deepseek = providerRow("deepseek", "deepseek");
+    let registryProviders: ReadonlyArray<ServerProvider> = [codex, grok, deepseek];
     let dashboard = reading(10);
     const providerChanges = yield* PubSub.unbounded<ReadonlyArray<ServerProvider>>();
     const dashboardChanges = yield* PubSub.unbounded<DashboardUsageCache.DashboardUsageSnapshot>();
@@ -1708,6 +1722,11 @@ it.effect("config snapshots, provider deltas, and refreshes carry dashboard quot
           (provider as Pick<ServerProvider, "dashboardUsageLimits">).dashboardUsageLimits
             ?.windows[0]?.usedPercent,
       );
+    const balances = (providers: ReadonlyArray<{ readonly dashboardBalance?: unknown }>) =>
+      providers.map((provider) => {
+        const balance = (provider as Pick<ServerProvider, "dashboardBalance">).dashboardBalance;
+        return balance === undefined ? undefined : [balance.balance, balance.spentToday];
+      });
     const configRequest = RpcMessage.RequestId("dashboard-config");
     yield* server.write(0, {
       _tag: "Request",
@@ -1718,7 +1737,8 @@ it.effect("config snapshots, provider deltas, and refreshes carry dashboard quot
     });
     const snapshot = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
     if (snapshot.type !== "snapshot") return yield* Effect.die("Missing initial snapshot");
-    assert.deepEqual(usedPercent(snapshot.config.providers), [undefined, 10]);
+    assert.deepEqual(usedPercent(snapshot.config.providers), [undefined, 10, undefined]);
+    assert.deepEqual(balances(snapshot.config.providers), [undefined, undefined, [1, 0]]);
     yield* server.write(0, { _tag: "Ack", requestId: configRequest });
 
     // A dashboard change republishes the registry's rows with the new reading.
@@ -1727,17 +1747,19 @@ it.effect("config snapshots, provider deltas, and refreshes carry dashboard quot
     yield* TestClock.adjust("1 second");
     const changed = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
     if (changed.type !== "providerStatusDeltas") return yield* Effect.die("Expected deltas");
-    assert.deepEqual(usedPercent(changed.payload.providers), [undefined, 25]);
+    assert.deepEqual(usedPercent(changed.payload.providers), [undefined, 25, undefined]);
+    assert.deepEqual(balances(changed.payload.providers), [undefined, undefined, [2.5, 0]]);
     yield* server.write(0, { _tag: "Ack", requestId: configRequest });
 
     // A provider check keeps the latest reading on its row.
-    registryProviders = [codex, { ...grok, checkedAt: "2026-12-13T17:55:00.000Z" }];
+    registryProviders = [codex, { ...grok, checkedAt: "2026-12-13T17:55:00.000Z" }, deepseek];
     yield* PubSub.publish(providerChanges, registryProviders);
     yield* Queue.take(pulled);
     yield* TestClock.adjust("1 second");
     const checked = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
     if (checked.type !== "providerStatusDeltas") return yield* Effect.die("Expected deltas");
-    assert.deepEqual(usedPercent(checked.payload.providers), [undefined, 25]);
+    assert.deepEqual(usedPercent(checked.payload.providers), [undefined, 25, undefined]);
+    assert.deepEqual(balances(checked.payload.providers), [undefined, undefined, [2.5, 0]]);
     assert.equal(checked.payload.providers[1]?.checkedAt, "2026-12-13T17:55:00.000Z");
 
     // A manual refresh rereads the cache for its reply.
@@ -1752,8 +1774,10 @@ it.effect("config snapshots, provider deltas, and refreshes carry dashboard quot
     const refreshed = (yield* Queue.take(responses)) as {
       readonly providers: ReadonlyArray<ServerProvider>;
     };
-    assert.deepEqual(usedPercent(refreshed.providers), [undefined, 40]);
+    assert.deepEqual(usedPercent(refreshed.providers), [undefined, 40, undefined]);
+    assert.deepEqual(balances(refreshed.providers), [undefined, undefined, [4, 0]]);
     assert.isUndefined(refreshed.providers[1]?.usageLimits);
+    assert.isUndefined(refreshed.providers[2]?.usageLimits);
     yield* server.write(0, { _tag: "Interrupt", requestId: configRequest, interruptors: [] });
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );

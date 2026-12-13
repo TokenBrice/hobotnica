@@ -2607,6 +2607,28 @@ function buildCockpitWireGoldenFixtures() {
     },
   };
 
+  const deepseekProvider: ServerProvider = {
+    instanceId: ProviderInstanceId.make("deepseek"),
+    driver: ProviderDriverKind.make("deepseek"),
+    displayName: "DeepSeek",
+    enabled: true,
+    installed: true,
+    version: "0.9.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: T0_ISO,
+    models: [],
+    slashCommands: [],
+    skills: [],
+    dashboardBalance: {
+      balance: 0,
+      currency: "USD",
+      checkedAt: T0_ISO,
+      spentToday: 0,
+      since: T0_ISO,
+    },
+  };
+
   const serverConfigSnapshot: ServerConfig = {
     theme: {
       active: "caelestia",
@@ -2653,7 +2675,7 @@ function buildCockpitWireGoldenFixtures() {
     cwd: "/workspace/hobotnica",
     hostname: "hobotnica-dev",
     settingsPath: "/home/dev/.t3/settings.json",
-    providers: [codexProvider, claudeProvider, grokProvider],
+    providers: [codexProvider, claudeProvider, grokProvider, deepseekProvider],
     availableEditors: ["cursor", "vscode", "githobotnica"],
     observability: {
       logsDirectoryPath: "/home/dev/.t3/logs",
@@ -2690,6 +2712,17 @@ function buildCockpitWireGoldenFixtures() {
     { ...codexProvider, status: "warning", message: "Approaching rate limit", checkedAt: T2_ISO },
     claudeProvider,
     grokProvider,
+    {
+      ...deepseekProvider,
+      dashboardBalance: {
+        balance: 12.5,
+        currency: "USD",
+        checkedAt: T2_ISO,
+        since: T0_ISO,
+        topUp: true,
+        lastProbeFailed: true,
+      },
+    },
   ];
   const providerDeltas = serverProviderDeltas(serverConfigSnapshot.providers, nextProviders);
 

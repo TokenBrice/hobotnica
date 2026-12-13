@@ -4841,6 +4841,16 @@ export interface WireServerProviderUsageLimits {
   };
 }
 
+export interface WireServerProviderDashboardBalance {
+  readonly checkedAt: string;
+  readonly balance: number;
+  readonly currency: string;
+  readonly lastProbeFailed?: boolean;
+  readonly spentToday?: number;
+  readonly since?: string;
+  readonly topUp?: boolean;
+}
+
 export interface WireUsageLimitSourceAccount {
   readonly id: string;
   readonly usageLimits: WireServerProviderUsageLimits;
@@ -4963,6 +4973,7 @@ export interface WireProviderStatus {
   readonly workspaceRescannedAt?: string;
   readonly usageLimits?: WireServerProviderUsageLimits;
   readonly dashboardUsageLimits?: WireServerProviderUsageLimits;
+  readonly dashboardBalance?: WireServerProviderDashboardBalance;
   readonly versionAdvisory?: WireServerProviderVersionAdvisory;
   readonly compatibilityAdvisory?: WireServerProviderCompatibilityAdvisory;
   readonly updateState?: WireServerProviderUpdateState;
@@ -5023,6 +5034,7 @@ export interface WireProviderStatusDelta {
   readonly workspaceRescannedAt?: string;
   readonly usageLimits?: WireServerProviderUsageLimits;
   readonly dashboardUsageLimits?: WireServerProviderUsageLimits;
+  readonly dashboardBalance?: WireServerProviderDashboardBalance;
   readonly versionAdvisory?: WireServerProviderVersionAdvisory;
   readonly compatibilityAdvisory?: WireServerProviderCompatibilityAdvisory;
   readonly updateState?: WireServerProviderUpdateState;

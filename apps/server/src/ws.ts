@@ -1380,7 +1380,7 @@ export const layerWsRpc = (
       ) =>
         serverSettings.getSettings.pipe(
           Effect.map((settings) =>
-            DashboardUsageCache.withDashboardUsageLimits(
+            DashboardUsageCache.withDashboardReadings(
               providers,
               snapshot,
               settings.providerInstances,

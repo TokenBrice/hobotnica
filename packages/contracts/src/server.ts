@@ -15,7 +15,11 @@ import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
 import { ModelCapabilities, ProviderOptionDescriptor } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
-import { ServerProviderUsageLimits, UsageLimitSourceSnapshots } from "./providerUsageLimits.ts";
+import {
+  ServerProviderDashboardBalance,
+  ServerProviderUsageLimits,
+  UsageLimitSourceSnapshots,
+} from "./providerUsageLimits.ts";
 import { ServerSettings } from "./settings.ts";
 
 export const ServerProviderState = Schema.Literals(["ready", "warning", "error", "disabled"]);
@@ -294,6 +298,8 @@ export const ServerProvider = Schema.Struct({
    * recovery read `usageLimits` only, never this.
    */
   dashboardUsageLimits: Schema.optionalKey(ServerProviderUsageLimits),
+  /** Display-only prepaid balance from the same dashboard cache, kept apart from `usageLimits`. */
+  dashboardBalance: Schema.optionalKey(ServerProviderDashboardBalance),
   versionAdvisory: Schema.optionalKey(ServerProviderVersionAdvisory),
   compatibilityAdvisory: Schema.optionalKey(ServerProviderCompatibilityAdvisory),
   updateState: Schema.optionalKey(ServerProviderUpdateState),

@@ -68,6 +68,24 @@ export const ServerProviderUsageLimits = Schema.Struct({
 });
 export type ServerProviderUsageLimits = typeof ServerProviderUsageLimits.Type;
 
+/**
+ * Display-only prepaid balance from the host's local usage dashboard cache. Never a quota:
+ * routing, admission and recovery ignore it. `spentToday` comes only with `since`, the start of
+ * the dashboard's local day, so a reader can drop it once that day has passed.
+ */
+export const ServerProviderDashboardBalance = Schema.Struct({
+  balance: Schema.Finite,
+  currency: TrimmedNonEmptyString.check(Schema.isMaxLength(8)),
+  checkedAt: IsoDateTime,
+  spentToday: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  since: Schema.optionalKey(IsoDateTime),
+  /** Today's spend is unknown because the balance was topped up during the day. */
+  topUp: Schema.optionalKey(Schema.Boolean),
+  /** The dashboard's last read failed; the balance is its last good reading. */
+  lastProbeFailed: Schema.optionalKey(Schema.Boolean),
+});
+export type ServerProviderDashboardBalance = typeof ServerProviderDashboardBalance.Type;
+
 /** Partial updates merge windows by id; omitted windows remain unchanged. */
 export const ProviderUsageLimitsUpdate = Schema.Struct({
   windows: Schema.Array(ServerProviderUsageWindow),

@@ -6415,6 +6415,29 @@
               ],
               "lastProbeFailed": true
             }
+          },
+          {
+            "instanceId": "deepseek",
+            "driver": "deepseek",
+            "displayName": "DeepSeek",
+            "enabled": true,
+            "installed": true,
+            "version": "0.9.0",
+            "status": "ready",
+            "auth": {
+              "status": "authenticated"
+            },
+            "checkedAt": "2026-06-20T12:00:00.000Z",
+            "models": [],
+            "slashCommands": [],
+            "skills": [],
+            "dashboardBalance": {
+              "balance": 0,
+              "currency": "USD",
+              "checkedAt": "2026-06-20T12:00:00.000Z",
+              "spentToday": 0,
+              "since": "2026-06-20T12:00:00.000Z"
+            }
           }
         ],
         "availableEditors": ["cursor", "vscode", "githobotnica"],
@@ -6616,6 +6639,27 @@
                   "windowDurationMins": 10080
                 }
               ],
+              "lastProbeFailed": true
+            }
+          },
+          {
+            "instanceId": "deepseek",
+            "driver": "deepseek",
+            "displayName": "DeepSeek",
+            "enabled": true,
+            "installed": true,
+            "version": "0.9.0",
+            "status": "ready",
+            "auth": {
+              "status": "authenticated"
+            },
+            "checkedAt": "2026-06-20T12:00:00.000Z",
+            "dashboardBalance": {
+              "balance": 12.5,
+              "currency": "USD",
+              "checkedAt": "2026-06-20T12:02:00.000Z",
+              "since": "2026-06-20T12:00:00.000Z",
+              "topUp": true,
               "lastProbeFailed": true
             }
           }

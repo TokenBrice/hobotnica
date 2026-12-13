@@ -4,9 +4,12 @@ import {
   ProviderInstanceId,
   type ProviderInstanceConfig,
   type ServerProvider,
+  type ServerProviderDashboardBalance,
   type ServerProviderUsageLimits,
   type ServerSettings,
 } from "@hobotnica/contracts";
+import { deepseekClient } from "@hobotnica/provider-deepseek/client";
+import { DeepSeekSettings } from "@hobotnica/provider-deepseek/settings";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -29,7 +32,7 @@ import { GLM_API_KEY_NAMES } from "../settingsSecrets.ts";
 import { GLM_ACP_INSTANCE_ID, isGlmAcpInstance } from "./GlmAcpDiscovery.ts";
 
 /**
- * Display-only quota readings that the local AI usage dashboard caches in
+ * Display-only quota and balance readings that the local AI usage dashboard caches in
  * `~/.cache/ai-usage-widget/usage-state.json`. Hobotnica never runs the dashboard, never
  * reads its credentials, and never lets routing read these readings.
  */
@@ -41,6 +44,9 @@ const MAX_TIMESTAMP_CHARS = 40;
 const MAX_ANTIGRAVITY_ENTRIES = 32;
 const DASHBOARD_READING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const DASHBOARD_READING_MAX_SKEW_MS = 5 * 60 * 1000;
+// No local day is longer than 25 hours, so an older day start cannot be today in any time zone.
+const DASHBOARD_DAY_MAX_MS = 25 * 60 * 60 * 1000;
+const DASHBOARD_BALANCE_CURRENCY = "USD";
 const WATCH_DEBOUNCE = "150 millis";
 
 const SESSION_MINS = 5 * 60;
@@ -63,8 +69,20 @@ interface DashboardReading {
   readonly windows: ReadonlyArray<DashboardWindow>;
 }
 
-type DashboardUsageState = Partial<Record<DashboardKey, DashboardReading>>;
-export type DashboardUsageSnapshot = Partial<Record<DashboardKey, ServerProviderUsageLimits>>;
+interface DashboardBalanceReading {
+  readonly updatedAtMs: number;
+  readonly failed: boolean;
+  readonly balance: number;
+  /** The day the dashboard counted from, with its spend unless a top-up hid it. */
+  readonly today?: { readonly sinceMs: number; readonly burn?: number; readonly topUp: boolean };
+}
+
+type DashboardUsageState = Partial<Record<DashboardKey, DashboardReading>> & {
+  readonly deepseek?: DashboardBalanceReading;
+};
+export type DashboardUsageSnapshot = Partial<Record<DashboardKey, ServerProviderUsageLimits>> & {
+  readonly deepseek?: ServerProviderDashboardBalance;
+};
 
 const EMPTY_STATE: DashboardUsageState = {};
 
@@ -73,6 +91,7 @@ const StateFile = Schema.Struct({
   antigravity: Schema.optionalKey(Schema.Unknown),
   grok: Schema.optionalKey(Schema.Unknown),
   zai: Schema.optionalKey(Schema.Unknown),
+  deepseek: Schema.optionalKey(Schema.Unknown),
 });
 const decodeStateFile = Schema.decodeUnknownOption(Schema.fromJsonString(StateFile));
 
@@ -100,6 +119,22 @@ const FlatState = Schema.Struct({
   _week_reset: Schema.optionalKey(Schema.Unknown),
 });
 const decodeFlatState = Schema.decodeUnknownOption(FlatState);
+
+// Only these fields are read; the balance history and raw API objects beside them are ignored.
+const DeepSeekState = Schema.Struct({
+  _total_balance: Schema.Finite,
+  _currency: Schema.Literal(DASHBOARD_BALANCE_CURRENCY),
+  _today: Schema.optionalKey(Schema.Unknown),
+});
+const decodeDeepSeekState = Schema.decodeUnknownOption(DeepSeekState);
+
+const DeepSeekToday = Schema.Struct({
+  burn: Schema.NullOr(Schema.Unknown),
+  currency: Schema.Literal(DASHBOARD_BALANCE_CURRENCY),
+  since: Schema.Finite,
+  top_up: Schema.Boolean,
+});
+const decodeDeepSeekToday = Schema.decodeUnknownOption(DeepSeekToday);
 
 const decodePercent = Schema.decodeUnknownOption(Schema.Finite);
 const decodeTimestamp = Schema.decodeUnknownOption(
@@ -207,7 +242,42 @@ function readingFor(
   return { updatedAtMs, failed, windows };
 }
 
-/** Validates the dashboard's cache file, keeping only Antigravity, Grok, and Z.AI quotas. */
+const epochMillis = (seconds: number) => {
+  const millis = Math.round(seconds * 1000);
+  return Number.isSafeInteger(millis) && millis > 0 ? millis : undefined;
+};
+
+function deepSeekToday(value: unknown): DashboardBalanceReading["today"] {
+  const today = Option.getOrUndefined(decodeDeepSeekToday(value));
+  const sinceMs = today === undefined ? undefined : epochMillis(today.since);
+  if (today === undefined || sinceMs === undefined) return undefined;
+  // A top-up hides the day's spend, so its burn is never told as spend.
+  if (today.top_up) return { sinceMs, topUp: true };
+  const burn = Option.getOrUndefined(decodePercent(today.burn));
+  return burn === undefined || burn < 0 ? undefined : { sinceMs, burn, topUp: false };
+}
+
+function deepSeekReading(
+  meta: Readonly<Record<string, unknown>> | undefined,
+  value: unknown,
+): DashboardBalanceReading | undefined {
+  const decoded = Option.getOrUndefined(decodeProviderMeta(meta?.["deepseek"]));
+  const state = Option.getOrUndefined(decodeDeepSeekState(value));
+  const updatedAtMs = decoded === undefined ? undefined : epochMillis(decoded.updated_at);
+  if (decoded === undefined || state === undefined || updatedAtMs === undefined) return undefined;
+  const today = deepSeekToday(state._today);
+  return {
+    updatedAtMs,
+    failed: Boolean(decoded.error),
+    balance: state._total_balance,
+    ...(today === undefined ? {} : { today }),
+  };
+}
+
+/**
+ * Validates the dashboard's cache file, keeping only Antigravity, Grok, and Z.AI quotas and the
+ * DeepSeek balance.
+ */
 function parseDashboardUsageState(text: string): DashboardUsageState {
   const file = Option.getOrUndefined(decodeStateFile(text));
   if (file === undefined) return EMPTY_STATE;
@@ -215,26 +285,60 @@ function parseDashboardUsageState(text: string): DashboardUsageState {
   const antigravity = readingFor("antigravity", meta, antigravityWindows(file.antigravity));
   const grok = readingFor("grok", meta, flatWindows(file.grok, false));
   const zai = readingFor("zai", meta, flatWindows(file.zai, true));
+  const deepseek = deepSeekReading(meta, file.deepseek);
   return {
     ...(antigravity === undefined ? {} : { antigravity }),
     ...(grok === undefined ? {} : { grok }),
     ...(zai === undefined ? {} : { zai }),
+    ...(deepseek === undefined ? {} : { deepseek }),
   };
 }
 
 const isoAt = (epochMillis: number) => DateTime.formatIso(DateTime.makeUnsafe(epochMillis));
+
+const freshReading = (updatedAtMs: number, nowMs: number) => {
+  const ageMs = nowMs - updatedAtMs;
+  return ageMs >= -DASHBOARD_READING_MAX_SKEW_MS && ageMs <= DASHBOARD_READING_MAX_AGE_MS;
+};
+
+/**
+ * Today's figures need a day that holds both the reading and now; the cockpit drops them at the
+ * viewer's own midnight, which the server cannot know.
+ */
+function projectDashboardBalance(
+  reading: DashboardBalanceReading | undefined,
+  nowMs: number,
+): ServerProviderDashboardBalance | undefined {
+  if (reading === undefined || !freshReading(reading.updatedAtMs, nowMs)) return undefined;
+  const today = reading.today;
+  const current =
+    today !== undefined &&
+    today.sinceMs <= reading.updatedAtMs + DASHBOARD_READING_MAX_SKEW_MS &&
+    today.sinceMs <= nowMs + DASHBOARD_READING_MAX_SKEW_MS &&
+    nowMs - today.sinceMs < DASHBOARD_DAY_MAX_MS
+      ? today
+      : undefined;
+  return {
+    balance: reading.balance,
+    currency: DASHBOARD_BALANCE_CURRENCY,
+    checkedAt: isoAt(reading.updatedAtMs),
+    ...(current?.burn === undefined ? {} : { spentToday: current.burn }),
+    ...(current === undefined ? {} : { since: isoAt(current.sinceMs) }),
+    ...(current?.topUp === true ? { topUp: true } : {}),
+    ...(reading.failed ? { lastProbeFailed: true } : {}),
+  };
+}
 
 /**
  * A reading lasts while the window it describes can still be current: until its reset, or for
  * the window's length when it names no reset, and never past seven days or from the future.
  */
 function projectDashboardUsage(state: DashboardUsageState, nowMs: number): DashboardUsageSnapshot {
-  const snapshot: DashboardUsageSnapshot = {};
+  const snapshot: Partial<Record<DashboardKey, ServerProviderUsageLimits>> = {};
   for (const key of ["antigravity", "grok", "zai"] as const) {
     const reading = state[key];
-    if (reading === undefined) continue;
+    if (reading === undefined || !freshReading(reading.updatedAtMs, nowMs)) continue;
     const ageMs = nowMs - reading.updatedAtMs;
-    if (ageMs < -DASHBOARD_READING_MAX_SKEW_MS || ageMs > DASHBOARD_READING_MAX_AGE_MS) continue;
     const windows = reading.windows.filter((window) =>
       window.resetsAtMs === undefined
         ? ageMs < window.windowDurationMins * 60_000
@@ -250,13 +354,16 @@ function projectDashboardUsage(state: DashboardUsageState, nowMs: number): Dashb
       ...(reading.failed ? { lastProbeFailed: true as const } : {}),
     };
   }
-  return snapshot;
+  const deepseek = projectDashboardBalance(state.deepseek, nowMs);
+  return deepseek === undefined ? snapshot : { ...snapshot, deepseek };
 }
 
 const antigravityDriver = ProviderDriverKind.make("antigravity");
 const grokDriver = ProviderDriverKind.make("grok");
 const acpRegistryDriver = ProviderDriverKind.make("acpRegistry");
 const decodeAntigravitySettings = Schema.decodeUnknownOption(AntigravitySettings);
+const decodeDeepSeekSettings = Schema.decodeUnknownOption(DeepSeekSettings);
+const DEEPSEEK_API_KEY_NAME = deepseekClient.environmentFields[0].name;
 
 const environmentNames = (entry: ProviderInstanceConfig) =>
   (entry.environment ?? []).map((variable) => variable.name.toUpperCase());
@@ -266,7 +373,7 @@ const environmentNames = (entry: ProviderInstanceConfig) =>
  * instance that uses them: overridden environments or other sign-in methods may be other accounts.
  */
 const DASHBOARD_TARGETS: ReadonlyArray<{
-  readonly key: DashboardKey;
+  readonly key: keyof DashboardUsageSnapshot;
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
   readonly hasDefaultEntry: boolean;
@@ -300,18 +407,32 @@ const DASHBOARD_TARGETS: ReadonlyArray<{
       isGlmAcpInstance(instanceId, entry) &&
       environmentNames(entry).every((name) => GLM_API_KEY_NAMES.has(name)),
   },
+  {
+    // DeepSeek takes its key only from the instance, so only a saved native instance with no
+    // other endpoint, variable, or private home can be the dashboard's account.
+    key: "deepseek",
+    instanceId: ProviderInstanceId.make("deepseek"),
+    driver: deepseekClient.driverKind,
+    hasDefaultEntry: false,
+    accepts: (_, entry) =>
+      environmentNames(entry).every((name) => name === DEEPSEEK_API_KEY_NAME) &&
+      Option.exists(
+        decodeDeepSeekSettings(entry.config ?? {}),
+        (settings) => !settings.dshHomePath?.trim(),
+      ),
+  },
 ];
 
 /** Puts each reading on its one owning instance and clears it from every other provider. */
-export function withDashboardUsageLimits(
+export function withDashboardReadings(
   providers: ReadonlyArray<ServerProvider>,
   snapshot: DashboardUsageSnapshot,
   instanceConfigs: ServerSettings["providerInstances"],
 ): ReadonlyArray<ServerProvider> {
   const owned = new Map<ProviderInstanceId, ServerProviderUsageLimits>();
+  const balances = new Map<ProviderInstanceId, ServerProviderDashboardBalance>();
   for (const target of DASHBOARD_TARGETS) {
-    const limits = snapshot[target.key];
-    if (limits === undefined) continue;
+    if (snapshot[target.key] === undefined) continue;
     const entry = Object.hasOwn(instanceConfigs, target.instanceId)
       ? instanceConfigs[target.instanceId]
       : target.hasDefaultEntry
@@ -327,14 +448,30 @@ export function withDashboardUsageLimits(
     ) {
       continue;
     }
-    owned.set(target.instanceId, limits);
+    if (target.key === "deepseek") {
+      if (snapshot.deepseek !== undefined) balances.set(target.instanceId, snapshot.deepseek);
+    } else {
+      const limits = snapshot[target.key];
+      if (limits !== undefined) owned.set(target.instanceId, limits);
+    }
   }
   return providers.map((provider) => {
     const limits = owned.get(provider.instanceId);
-    if (limits !== undefined) return { ...provider, dashboardUsageLimits: limits };
-    if (provider.dashboardUsageLimits === undefined) return provider;
-    const { dashboardUsageLimits: _dropped, ...rest } = provider;
-    return rest;
+    const balance = balances.get(provider.instanceId);
+    if (
+      limits === undefined &&
+      balance === undefined &&
+      provider.dashboardUsageLimits === undefined &&
+      provider.dashboardBalance === undefined
+    ) {
+      return provider;
+    }
+    const { dashboardUsageLimits: _limits, dashboardBalance: _balance, ...rest } = provider;
+    return {
+      ...rest,
+      ...(limits === undefined ? {} : { dashboardUsageLimits: limits }),
+      ...(balance === undefined ? {} : { dashboardBalance: balance }),
+    };
   });
 }
 

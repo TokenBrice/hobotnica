@@ -266,6 +266,7 @@ import type {
 } from "../src/providerSetup.ts";
 import type {
   HttpQuotaAccount,
+  ServerProviderDashboardBalance,
   ServerProviderResetCreditOption,
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
@@ -1153,6 +1154,7 @@ export type WireServerProviderResetCreditOption = JsonEmitted<
 >;
 export type WireServerProviderResetCredits = JsonEmitted<typeof ServerProviderResetCredits>;
 export type WireServerProviderUsageLimits = JsonEmitted<typeof ServerProviderUsageLimits>;
+export type WireServerProviderDashboardBalance = JsonEmitted<typeof ServerProviderDashboardBalance>;
 export type WireUsageLimitSourceAccount = JsonEmitted<typeof UsageLimitSourceAccount>;
 export type WireHttpQuotaAccount = JsonEmitted<typeof HttpQuotaAccount>;
 export type WireUsageLimitSourceSnapshot = JsonEmitted<typeof UsageLimitSourceSnapshot>;
