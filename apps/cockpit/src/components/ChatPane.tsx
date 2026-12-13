@@ -37,13 +37,15 @@ export function ChatPane({
   const split = order.length > 1 && !quiet;
   const quoteTargets = useMemo(
     () =>
-      order.flatMap((id) => {
+      order.flatMap((id, index) => {
         if (id === null || id === activeThreadId) return [];
         const thread = shell.threadsById[id];
         if (!thread || thread.archivedAt !== null || thread.deletedAt !== null) return [];
         return [
           {
             threadId: id,
+            projectId: thread.projectId,
+            pane: index + 1,
             project: shell.projectsById[thread.projectId]?.title ?? "Scratch",
             title: thread.title || "Untitled thread",
             branch: thread.branch,

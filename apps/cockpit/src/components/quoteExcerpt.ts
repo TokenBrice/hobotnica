@@ -2,6 +2,8 @@ import { appendMarkdownToDraftText } from "../state/gitHobotnicaDraft.ts";
 
 export interface QuoteTarget {
   readonly threadId: string;
+  readonly projectId: string;
+  readonly pane: number;
   readonly title: string;
   readonly project: string;
   readonly branch: string | null;
@@ -147,7 +149,7 @@ export function collectQuoteExcerpts(
 }
 
 function oneLine(text: string): string {
-  return text.replace(/\s+/gu, " ").trim();
+  return sanitizeQuoteText(text).replace(/\s+/gu, " ").trim();
 }
 
 function formatQuoteProvenance(source: QuoteSource): string {

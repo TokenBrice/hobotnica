@@ -108,6 +108,16 @@
   outline-offset: 1px;
 }
 
+.quote-into-pane {
+  flex: none;
+  font: 11px var(--font-mono);
+  color: var(--quote-c);
+}
+
+.quote-into-target {
+  flex-wrap: wrap;
+}
+
 .quote-into-target-title {
   min-width: 0;
   overflow: hidden;
@@ -118,6 +128,7 @@
 
 .quote-into-where {
   display: inline-flex;
+  max-width: 100%;
   min-width: 0;
   gap: 6px;
   color: var(--ink-muted);

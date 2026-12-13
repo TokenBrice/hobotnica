@@ -11,6 +11,7 @@ import {
   type RefObject,
 } from "react";
 
+import { rootSession } from "../state/chatWorkspace.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
   appendQuoteToDraft,
@@ -30,7 +31,7 @@ export interface QuoteIntoContextValue {
 export const QuoteIntoContext = createContext<QuoteIntoContextValue | null>(null);
 
 interface OpenPicker {
-  readonly source: QuoteSource;
+  readonly source: QuoteSource & { readonly projectId: string | null };
   readonly excerpts: ReadonlyArray<QuoteExcerpt>;
 }
 
@@ -55,12 +56,13 @@ function readSelectionWithin(container: HTMLElement | null): string | null {
   return text === "" ? null : text;
 }
 
-function readQuoteSource(threadId: string): QuoteSource {
+function readQuoteSource(threadId: string): OpenPicker["source"] {
   const { shell } = useCockpitStore.getState();
   const thread = shell.threadsById[threadId];
   const project = thread ? shell.projectsById[thread.projectId] : undefined;
   return {
     title: thread?.title || "Untitled chat",
+    projectId: thread?.projectId ?? null,
     project: project?.title || "Unknown project",
     branch: thread?.branch ?? null,
   };
@@ -73,8 +75,20 @@ function isLiveDestination(
 ): QuoteTarget | null {
   if (threadId === sourceThreadId) return null;
   const target = targets.find((candidate) => candidate.threadId === threadId);
-  const shell = useCockpitStore.getState().shell.threadsById[threadId];
-  if (!target || !shell || shell.archivedAt !== null || shell.deletedAt !== null) return null;
+  const state = useCockpitStore.getState();
+  const shell = state.shell.threadsById[threadId];
+  const session = rootSession(state, threadId);
+  if (
+    !target ||
+    !shell ||
+    state.workspace.order[target.pane - 1] !== threadId ||
+    shell.projectId !== target.projectId ||
+    shell.archivedAt !== null ||
+    shell.deletedAt !== null ||
+    session.unavailable ||
+    session.projection?.thread.deletedAt != null
+  )
+    return null;
   return target;
 }
 
@@ -280,9 +294,12 @@ export function useQuoteIntoDraft({
                     setError(null);
                   }}
                 />
-                <span className="quote-into-target-title">{candidate.title}</span>
+                <span className="quote-into-pane">Pane {candidate.pane}</span>
+                <span className="quote-into-target-title" title={candidate.title}>
+                  {candidate.title}
+                </span>
                 <BranchLabel project={candidate.project} branch={candidate.branch} />
-                {candidate.project !== picker.source.project ? (
+                {candidate.projectId !== picker.source.projectId ? (
                   <span className="quote-into-flag">Other project</span>
                 ) : null}
               </label>
@@ -296,6 +313,7 @@ export function useQuoteIntoDraft({
             <BranchLabel project={picker.source.project} branch={picker.source.branch} />
             <span aria-hidden="true">→</span>
             <span className="sr-only">to</span>
+            <span className="quote-into-pane">Pane {target.pane}</span>
             <BranchLabel project={target.project} branch={target.branch} />
           </p>
         ) : null}

@@ -97,8 +97,22 @@ const COMMAND_ROW = row({
 } as WireOrchestrationV2ProjectedTurnItem["item"]);
 
 const TARGETS: ReadonlyArray<QuoteTarget> = [
-  { threadId: SAME_PROJECT_ID, title: "Write the tests", project: "Alpha", branch: "feat/tests" },
-  { threadId: OTHER_PROJECT_ID, title: "Ship the docs", project: "Beta", branch: null },
+  {
+    threadId: SAME_PROJECT_ID,
+    projectId: "proj-alpha",
+    pane: 2,
+    title: "Write the tests",
+    project: "Alpha",
+    branch: "feat/tests",
+  },
+  {
+    threadId: OTHER_PROJECT_ID,
+    projectId: "proj-beta",
+    pane: 3,
+    title: "Ship the docs",
+    project: "Beta",
+    branch: null,
+  },
 ];
 
 function shell(id: string, overrides: Partial<WireOrchestrationV2ThreadShell> = {}) {
@@ -109,6 +123,13 @@ function seedStore(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>) {
   const state = useCockpitStore.getState();
   useCockpitStore.setState({
     activeThreadId: SOURCE_ID,
+    workspace: {
+      order: [SOURCE_ID, SAME_PROJECT_ID, OTHER_PROJECT_ID],
+      recent: [SOURCE_ID, SAME_PROJECT_ID, OTHER_PROJECT_ID],
+      count: 3,
+      focus: false,
+      replacement: null,
+    },
     activeThread: {
       ...createInitialActiveThreadState(),
       threadId: SOURCE_ID,
@@ -306,6 +327,46 @@ describe("Timeline Quote into…", () => {
         .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(container.querySelector("section.quote-into")).toBeNull();
+  });
+
+  it("distinguishes identical project and chat titles by pane and refuses a stale destination", () => {
+    seedStore([ASSISTANT_ROW]);
+    const onQuoteTarget = vi.fn();
+    const targets = TARGETS.map((target) => ({
+      ...target,
+      title: "Review",
+      project: "Alpha",
+      branch: "main",
+    }));
+    act(() =>
+      root.render(
+        <Timeline
+          threadId={SOURCE_ID}
+          onOpenImage={vi.fn()}
+          quoteTargets={targets}
+          onQuoteTarget={onQuoteTarget}
+        />,
+      ),
+    );
+    act(() =>
+      messageEl(container)
+        .querySelector<HTMLButtonElement>('button[aria-label="Quote into another draft"]')!
+        .click(),
+    );
+    const second = radio(container, SAME_PROJECT_ID);
+    const third = radio(container, OTHER_PROJECT_ID);
+    expect(second.closest("label")?.textContent).toContain("Pane 2");
+    expect(second.closest("label")?.textContent).not.toContain("Other project");
+    expect(third.closest("label")?.textContent).toContain("Pane 3");
+    expect(third.closest("label")?.textContent).toContain("Other project");
+    act(() => third.click());
+    act(() => useCockpitStore.getState().closePane(OTHER_PROJECT_ID));
+    act(() => findButtonByText(container, "Add to draft")!.click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("no longer open");
+    expect(useCockpitStore.getState().draftsByThreadId[OTHER_PROJECT_ID]?.text).toBe(
+      "Existing plan for docs.",
+    );
+    expect(onQuoteTarget).not.toHaveBeenCalled();
   });
 
   it("prefers text selected inside the reply and ignores selections elsewhere", () => {

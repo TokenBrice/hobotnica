@@ -72,6 +72,20 @@ describe("quote excerpts", () => {
     expect(collectQuoteExcerpts("x".repeat(6_050), null)[0]?.text).toHaveLength(6_000);
   });
 
+  it("applies the same filtering to the title and branch as the excerpt", () => {
+    const block = buildQuoteBlock(
+      {
+        project: "Alpha",
+        title: "Debug https://logs.example/trace?token=abcdef",
+        branch: "feat/sk-abcdefghijklmnopqrstuvwx",
+      },
+      "Ready",
+    );
+    expect(block).toContain("Debug [signed URL removed]");
+    expect(block).toContain("feat/[secret removed]");
+    expect(block).not.toContain("abcdef");
+  });
+
   it("blockquotes every line with provenance so roster keywords stay inert", () => {
     const block = buildQuoteBlock(SOURCE, "Ask the council about it.\n\n```sh\nvp test\n```");
 
