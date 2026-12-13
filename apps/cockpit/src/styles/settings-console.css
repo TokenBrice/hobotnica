@@ -6,13 +6,13 @@
 
 .stg-console {
   --stg-magenta: color-mix(in oklab, var(--accent-brand) 58%, var(--status-failed));
-  --stg-rail-w: 240px;
+  --stg-rail-w: clamp(232px, 24vw, 288px);
   --stg-tick: 8px;
   position: relative;
   display: grid;
   grid-template-columns: var(--stg-rail-w) minmax(0, 1fr);
-  width: min(1040px, calc(100vw - 32px));
-  height: min(740px, calc(100dvh - 32px));
+  width: min(1232px, calc(100vw - 32px));
+  height: min(882px, calc(100dvh - 32px));
   overflow: hidden;
   border: 1px solid transparent;
   background:
@@ -62,6 +62,8 @@
   flex-direction: column;
   gap: 14px;
   min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 12px 12px;
   border-right: 1px solid var(--hairline-subtle);
   background-color: var(--surface-rail);
@@ -192,21 +194,17 @@
 }
 
 .stg-tab-label {
-  overflow: hidden;
   font-size: 13px;
   font-weight: 600;
   line-height: 18px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .stg-tab-blurb {
-  overflow: hidden;
   color: var(--ink-muted);
   font-size: 12px;
   line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .stg-tab-badge {
@@ -629,6 +627,15 @@
   .stg-row-control {
     flex: 0 1 auto;
     justify-content: flex-end;
+  }
+
+  .stg-row-control:has(> .stg-seg) {
+    flex: 0 0 auto;
+    max-width: 68%;
+  }
+
+  .stg-row[data-layout="stack"] .stg-row-control {
+    max-width: none;
   }
 
   .stg-row-control > .stg-seg {

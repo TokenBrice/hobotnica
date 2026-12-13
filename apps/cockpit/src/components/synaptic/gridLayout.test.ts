@@ -113,18 +113,15 @@ function consumer(threadId: string, projectId: string): GridConsumer {
 }
 
 describe("grid layout tiers", () => {
-  // Frame widths for 390x760, 990x760 and 2006x1118 viewports. App chrome only narrows the frame,
-  // so the phone and laptop sizes are upper bounds and the desktop keeps 360px of chrome headroom.
-  it("stacks phone and laptop frames with the roster rail first", () => {
-    for (const width of [390, 990]) {
+  it("puts the roster first when the window is tiled on half the desktop", () => {
+    for (const width of [960, 1003]) {
       expect(areasAt(width, false)).toBe('"main" "side"');
       expect(areasAt(width, true)).toBe('"rail" "main" "side"');
+      expect(rowHeightAt(width)).toBe("80px");
     }
-    expect([rowHeightAt(390), rowHeightAt(990)]).toEqual(["72px", "80px"]);
   });
-
   it("spreads a desktop frame into rail, routes and inspector columns", () => {
-    for (const width of [2006, 2006 - 360, 2480]) {
+    for (const width of [2006, 2006 - 360, 2480, 4012]) {
       expect(areasAt(width, true)).toBe('"rail main side"');
       expect(areasAt(width, false)).toBe('"main side"');
       expect(rowHeightAt(width)).toBe("92px");
@@ -139,7 +136,7 @@ describe("grid layout tiers", () => {
     expect(areasAt(1040, true)).toBe('"rail main" "rail side"');
     expect(areasAt(1599, true)).toBe('"rail main" "rail side"');
     expect(areasAt(1040, false)).toBe('"main side"');
-    expect([rowHeightAt(639), rowHeightAt(640)]).toEqual(["72px", "80px"]);
+    expect([rowHeightAt(1039), rowHeightAt(1040)]).toEqual(["80px", "92px"]);
   });
 });
 

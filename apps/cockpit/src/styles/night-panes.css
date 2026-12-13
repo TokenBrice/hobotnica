@@ -53,6 +53,34 @@
   background: var(--accent-primary);
   color: var(--accent-primary-foreground);
 }
+.night-checkout {
+  display: flex;
+  min-width: 0;
+  gap: 4px;
+  align-items: center;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.night-checkout [data-thread-checkout] {
+  max-width: min(30cqi, 265px);
+}
+@container header (width < 600px) {
+  [data-split] .hud-hdr-compare {
+    display: none;
+  }
+}
+@container header (width < 720px) {
+  [data-split] .hud-hdr-label {
+    display: none;
+  }
+  .night-checkout [data-thread-checkout] {
+    max-width: 31cqi;
+    font-size: 11px;
+  }
+  .night-checkout [data-blocked-stage] > button {
+    padding-inline: 2px;
+  }
+}
 .night-state {
   margin-left: auto;
   font-size: 11px;
@@ -71,7 +99,7 @@
 .night-state[data-state="Failed"] {
   color: var(--status-failed);
 }
-.night-identity button {
+.night-identity > button {
   display: grid;
   place-items: center;
   flex: none;
@@ -81,7 +109,7 @@
   background: var(--surface-rail);
   cursor: pointer;
 }
-.night-identity button:hover {
+.night-identity > button:hover {
   color: var(--ink-primary);
   background: var(--surface-elevated);
 }
@@ -219,13 +247,11 @@
 [data-chat-pane][data-split] .hud-operator-frame {
   padding-inline: 14px;
 }
-[data-chat-pane][data-split]
-  .hud-turn-assistant:has([aria-label="Quote into another draft"])
-  > .transition-opacity {
+[data-chat-pane][data-split] .hud-turn-assistant:has([data-quote-trigger]) > .transition-opacity {
   opacity: 1;
   flex-wrap: wrap;
 }
-[data-chat-pane][data-split] [aria-label="Quote into another draft"] {
+[data-chat-pane][data-split] [data-quote-trigger] {
   color: var(--syn-cyan);
 }
 [data-chat-pane][data-split] [data-checkout-drift] {

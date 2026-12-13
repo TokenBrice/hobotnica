@@ -1169,7 +1169,7 @@ describe("AttentionTriageView", () => {
     );
     expect(TRIAGE_CSS).not.toContain("max-width: 1180px");
     expect(rule(".syn-triage-deck")).toContain("--stream-measure: 100%;");
-    expect(rule('.syn-triage-deck section[aria-label="Needs You action tray"] > div')).toContain(
+    expect(rule(".syn-triage-deck section[data-attention-tray] > div")).toContain(
       "margin-inline: 0;",
     );
     const stacked = TRIAGE_CSS.split("@media (max-width: 880px) {")[1]?.split("\n}")[0] ?? "";

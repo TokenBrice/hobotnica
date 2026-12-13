@@ -224,6 +224,7 @@ export function useQuoteIntoDraft({
       onClick={open}
       aria-expanded={picker !== null}
       aria-controls={picker !== null ? panelId : undefined}
+      data-quote-trigger=""
       aria-label={t("Quote into another draft")}
       className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
     >

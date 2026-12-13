@@ -2295,6 +2295,7 @@ export function NeedsYouTray({
     <section
       ref={trayRef}
       tabIndex={-1}
+      data-attention-tray=""
       aria-label={t("Needs You action tray")}
       className="flex min-h-0 shrink flex-col bg-[var(--surface-canvas)] px-4 pb-2 focus:outline-none"
     >

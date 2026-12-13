@@ -57,6 +57,7 @@ import {
   type ThreadContextWindowUsage,
 } from "../state/threadSync.ts";
 import { readViewportWidth, resolveEffectiveFleetOpen } from "../state/workspaceLayout.ts";
+import { PaneHeading } from "./synaptic/PaneHeading.tsx";
 import "../styles/hud-header.css";
 import { resolveContextMenuContent } from "./contextMenuBuilders.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
@@ -77,6 +78,9 @@ const ContextBreakdownPopover = retryableLazy(() =>
 const OVERFLOW_MENU_LABEL = "Thread actions";
 
 export interface StreamHeaderProps {
+  readonly paneSlot?: number | undefined;
+  readonly paneWorking?: boolean;
+  readonly paneAttention?: boolean;
   readonly threadId?: string;
   readonly isHalfTile?: boolean | undefined;
   readonly fleetVisible?: boolean | undefined;
@@ -132,6 +136,9 @@ function formatContextBreakdownTitle(usage: ThreadContextWindowUsage, t: Transla
 
 export const StreamHeader = memo(function StreamHeader({
   threadId,
+  paneSlot,
+  paneWorking = false,
+  paneAttention = false,
   fleetVisible,
   inspectorVisible,
   synapseStageInline = false,
@@ -541,6 +548,44 @@ export const StreamHeader = memo(function StreamHeader({
     totalAgentCount > 0 && fleetSummary.worstTone === "needs_you" && !effectiveFleetVisible;
   const showFleetToggle = totalAgentCount > 0 || effectiveFleetVisible;
 
+  const checkout = (
+    <>
+      {checkoutLabel !== null ? (
+        <button
+          type="button"
+          onClick={handleOpenWorkspace}
+          onContextMenu={handleBranchContextMenu}
+          aria-label={t("Open thread workspace in editor")}
+          title={checkoutDrift ?? checkoutLabel}
+          data-thread-checkout=""
+          data-checkout-drift={checkoutDrift !== null ? "true" : undefined}
+          className={`inline-flex min-w-0 max-w-[150px] cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 font-mono text-xs ${
+            checkoutDrift !== null
+              ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
+              : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          }`}
+        >
+          {checkoutDrift !== null ? (
+            <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+          ) : thread.worktreePath ? (
+            <FolderGit2 className="h-3 w-3 shrink-0" />
+          ) : (
+            <GitBranch className="h-3 w-3 shrink-0" />
+          )}
+          <span className="truncate">{checkoutLabel}</span>
+        </button>
+      ) : null}
+
+      {showPullRequest ? (
+        <PanelErrorBoundary panelName={t("Pull Requests")} inline={true}>
+          <Suspense fallback={null}>
+            <PullRequestPill thread={thread} checkoutDrift={checkoutDrift !== null} />
+          </Suspense>
+        </PanelErrorBoundary>
+      ) : null}
+    </>
+  );
+
   const row = (
     <div className="flex h-full w-full flex-nowrap items-center justify-between gap-2.5">
       <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -656,38 +701,7 @@ export const StreamHeader = memo(function StreamHeader({
           </span>
         ) : null}
 
-        {checkoutLabel !== null ? (
-          <button
-            type="button"
-            onClick={handleOpenWorkspace}
-            onContextMenu={handleBranchContextMenu}
-            aria-label={t("Open thread workspace in editor")}
-            title={checkoutDrift ?? undefined}
-            data-checkout-drift={checkoutDrift !== null ? "true" : undefined}
-            className={`inline-flex min-w-0 max-w-[150px] cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 font-mono text-xs ${
-              checkoutDrift !== null
-                ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
-                : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            {checkoutDrift !== null ? (
-              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-            ) : thread.worktreePath ? (
-              <FolderGit2 className="h-3 w-3 shrink-0" />
-            ) : (
-              <GitBranch className="h-3 w-3 shrink-0" />
-            )}
-            <span className="truncate">{checkoutLabel}</span>
-          </button>
-        ) : null}
-
-        {showPullRequest ? (
-          <PanelErrorBoundary panelName={t("Pull Requests")} inline={true}>
-            <Suspense fallback={null}>
-              <PullRequestPill thread={thread} checkoutDrift={checkoutDrift !== null} />
-            </Suspense>
-          </PanelErrorBoundary>
-        ) : null}
+        {paneSlot === undefined ? checkout : null}
         {returnLabel !== null ? (
           <button
             type="button"
@@ -881,6 +895,7 @@ export const StreamHeader = memo(function StreamHeader({
             ref={compareToggleRef}
             type="button"
             onClick={handleToggleCompare}
+            title={t("Toggle Council Compare (Alt+C)")}
             aria-label={t("Toggle Council Compare (Alt+C)")}
             aria-pressed={compareOpen}
             className={`hud-hdr-bracket hud-hdr-fold inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-xs ${
@@ -890,7 +905,7 @@ export const StreamHeader = memo(function StreamHeader({
             }`}
           >
             <Columns2 className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden @[480px]/header:inline">{t("Compare")}</span>
+            <span className="hud-hdr-compare hidden @[480px]/header:inline">{t("Compare")}</span>
           </button>
         ) : null}
 
@@ -975,11 +990,24 @@ export const StreamHeader = memo(function StreamHeader({
   }
 
   return (
-    <header
-      onContextMenu={handleHeaderContextMenu}
-      className="h-[var(--topbar-height)] shrink-0 border-b border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3.5 @container/header"
-    >
-      {row}
-    </header>
+    <>
+      {paneSlot !== undefined ? (
+        <PaneHeading
+          threadId={activeThreadId}
+          projectId={thread.projectId}
+          slot={paneSlot}
+          working={paneWorking}
+          attention={paneAttention}
+        >
+          {checkout}
+        </PaneHeading>
+      ) : null}
+      <header
+        onContextMenu={handleHeaderContextMenu}
+        className="h-[var(--topbar-height)] shrink-0 border-b border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3.5 @container/header"
+      >
+        {row}
+      </header>
+    </>
   );
 });

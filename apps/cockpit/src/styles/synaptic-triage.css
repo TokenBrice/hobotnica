@@ -679,7 +679,7 @@
   background-color: color-mix(in oklab, var(--tone) 8%, transparent);
 }
 
-.syn-triage-deck section[aria-label="Needs You action tray"] {
+.syn-triage-deck section[data-attention-tray] {
   width: 100%;
   min-width: 0;
   padding-left: 0;
@@ -687,7 +687,7 @@
   background-color: transparent;
 }
 
-.syn-triage-deck section[aria-label="Needs You action tray"] > div {
+.syn-triage-deck section[data-attention-tray] > div {
   max-width: none;
   margin-inline: 0;
 }

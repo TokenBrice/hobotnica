@@ -83,6 +83,11 @@ describe("independent conversation workspace", () => {
     await mount();
     expect(count()).toBe("3");
     for (const id of ["alpha", "beta", "gamma"]) {
+      const pane = container.querySelector(`[data-chat-pane="${id}"]`)!;
+      expect(pane.querySelector(".night-identity [data-thread-checkout]")?.textContent).toContain(
+        "fix/" + id,
+      );
+      expect(pane.querySelector(".hud-hdr-title")?.textContent).toContain("Review");
       act(() => input(id).focus());
       act(() => setNativeValue(input(id), "message to " + id));
       expect(store.getState().activeThreadId).toBe(id);
@@ -96,9 +101,9 @@ describe("independent conversation workspace", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })),
     );
     expect(count()).toBe("3");
-    act(() => setWindowWidth(990));
+    act(() => setWindowWidth(1003));
     expect(count()).toBe("2");
-    act(() => setWindowWidth(390));
+    act(() => setWindowWidth(970));
     expect(count()).toBe("1");
     act(() => button("Show pane 1, alpha / Review").click());
     expect(store.getState().activeThreadId).toBe("alpha");
@@ -191,7 +196,10 @@ describe("independent conversation workspace", () => {
     expect(store.getState().activeThreadId).toBe("beta");
     expect(container.querySelector("[data-synapse-execution-stage]")).not.toBeNull();
     expect(container.querySelector("[data-right-panel-overlay]")).toBeNull();
-    act(() => setWindowWidth(780));
+    act(() => setWindowWidth(1003));
+    expect(count()).toBe("1");
+    expect(container.querySelector("[data-synapse-execution-stage]")).not.toBeNull();
+    act(() => setWindowWidth(960));
     expect(container.querySelector('[data-right-panel-overlay="fleet"]')).not.toBeNull();
     key("Escape");
     expect(count()).toBe("1");

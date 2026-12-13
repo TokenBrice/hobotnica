@@ -1,5 +1,5 @@
 import { Maximize2, X } from "lucide-react";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { useT } from "../../i18n/index.ts";
 import { rootSession } from "../../state/chatWorkspace.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
@@ -49,7 +49,9 @@ export function PaneHeading({
   slot,
   working,
   attention,
+  children,
 }: {
+  readonly children?: ReactNode;
   readonly threadId: string;
   readonly projectId: string;
   readonly slot: number;
@@ -84,11 +86,14 @@ export function PaneHeading({
           ? t("Working")
           : t("Idle");
   return (
-    <div className="night-identity">
+    <div className="night-identity @container/header">
       <ProjectOrbit slot={slot} />
       <b>0{slot}</b>
       <ProjectFavicon project={project ?? null} title={project?.title ?? t("Scratch")} size="sm" />
-      <span className="truncate">{project?.title ?? t("Scratch")}</span>
+      <span className="truncate" title={project?.title}>
+        {project?.title ?? t("Scratch")}
+      </span>
+      <div className="night-checkout">{children}</div>
       <span data-state={status} className="night-state">
         {statusLabel}
       </span>

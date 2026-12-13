@@ -1,4 +1,3 @@
-import { PaneHeading } from "./synaptic/PaneHeading.tsx";
 import type {
   WireModelSelection,
   WireProviderInteractionMode,
@@ -186,17 +185,14 @@ export function ChatPane({
     );
   return (
     <BoardFeedbackRoutingContext.Provider value={boardRouting}>
-      {split ? (
-        <PaneHeading
-          threadId={activeThreadId}
-          projectId={thread.projectId}
-          slot={slot}
-          working={activeRunId !== null}
-          attention={hasNeedsYou}
-        />
-      ) : null}
       <StreamColumn
         {...props}
+        header={{
+          ...props.header,
+          paneSlot: split ? slot : undefined,
+          paneWorking: activeRunId !== null,
+          paneAttention: hasNeedsYou,
+        }}
         quoteTargets={quoteTargets}
         threadId={activeThreadId}
         showSynapticPlanStrip={true}
