@@ -3,6 +3,7 @@ import type {
   WireProviderStatus,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { rootSession } from "./chatWorkspace.ts";
 import type { CockpitStoreState } from "./cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "./fleetReducer.ts";
 import {
@@ -33,7 +34,7 @@ type ThreadsById = ShellState["threadsById"];
 /* Provider attribution */
 
 /** Bucket key for live work whose provider instance cannot be determined. */
-export const UNKNOWN_PROVIDER_BUCKET = "\u0000unknown";
+const UNKNOWN_PROVIDER_BUCKET = "\u0000unknown";
 
 export type FleetProviderAttribution =
   /** Reported instance ID matches a configured provider. */
@@ -73,7 +74,7 @@ export function attributeProvider(
     : { kind: "unknown", driver, candidateInstanceIds };
 }
 
-export function providerBucketKey(attribution: FleetProviderAttribution): string {
+function providerBucketKey(attribution: FleetProviderAttribution): string {
   return attribution.kind === "unknown" ? UNKNOWN_PROVIDER_BUCKET : attribution.instanceId;
 }
 
@@ -123,6 +124,10 @@ export interface FleetRootSlice {
   readonly running: boolean;
   readonly status: ThreadCardStatus;
   readonly rootProvider: FleetProviderAttribution;
+  /** The root's own approvals, questions and secrets; paused-task entries are excluded. */
+  readonly ownRequestCount: number;
+  /** Live children the shell reports beyond the loaded tasks; their providers are unknown. */
+  readonly unreportedTaskCount: number;
   /** Every loaded task, nested delegates included. */
   readonly tasks: ReadonlyArray<FleetTask>;
   /** Active or paused tasks. */
@@ -236,11 +241,32 @@ function collectFleetOwners(state: FleetIndexSourceState): ReadonlySet<string> {
   return owners;
 }
 
+/** Reads each owner's own mounted session; the foreground slot wins over a stale root copy. */
 function selectOwnerFleet(
   state: FleetIndexSourceState,
+  sessions: Parameters<typeof rootSession>[0],
   threadId: string,
 ): ReadonlyArray<FleetAgentEntry> {
-  return selectThreadFleet(state, threadId);
+  return selectThreadFleet(
+    {
+      shell: state.shell,
+      subagentTelemetryByKey: state.subagentTelemetryByKey,
+      threadSubagentsByThreadId: state.threadSubagentsByThreadId,
+      activeThread: rootSession(sessions, threadId),
+    },
+    threadId,
+  );
+}
+
+function ownRequestCount(thread: WireOrchestrationV2ThreadShell): number {
+  const actions = thread.pendingOperatorActions;
+  if (Array.isArray(actions) && actions.length > 0) {
+    return actions.filter((action) => action.kind !== "paused_task").length;
+  }
+  if (typeof thread.pendingOperatorActionCount === "number") {
+    return Math.max(0, thread.pendingOperatorActionCount);
+  }
+  return thread.pendingRuntimeRequest === null ? 0 : 1;
 }
 
 function directoryRelation(
@@ -282,6 +308,10 @@ function buildFleetIndex(state: FleetIndexSourceState): FleetIndex {
   const { shell, providers, subagentTelemetryByKey: telemetry } = state;
   const threadsById = shell.threadsById;
   const owners = collectFleetOwners(state);
+  const sessions =
+    state.rootThreadsById === undefined
+      ? { activeThread: state.activeThread }
+      : { activeThread: state.activeThread, rootThreadsById: state.rootThreadsById };
   const attention = indexChildAttention(shell);
 
   const toTask = (
@@ -317,7 +347,7 @@ function buildFleetIndex(state: FleetIndexSourceState): FleetIndex {
   // Direct fleets first so a seat also reported by a nested delegate keeps the root's view.
   for (const thread of rootThreads) {
     if (!owners.has(thread.id)) continue;
-    for (const agent of selectOwnerFleet(state, thread.id)) {
+    for (const agent of selectOwnerFleet(state, sessions, thread.id)) {
       addTask(thread.id, toTask(agent, thread.id, thread.projectId, 0));
     }
   }
@@ -330,7 +360,7 @@ function buildFleetIndex(state: FleetIndexSourceState): FleetIndex {
     }
     const resolution = resolveOwnerRoot(threadsById, ownerId);
     if (resolution.kind === "hidden") continue;
-    const fleet = selectOwnerFleet(state, ownerId);
+    const fleet = selectOwnerFleet(state, sessions, ownerId);
     if (resolution.kind === "root") {
       const projectId = threadsById[resolution.rootThreadId]?.projectId ?? null;
       for (const agent of fleet) {
@@ -371,6 +401,8 @@ function buildFleetIndex(state: FleetIndexSourceState): FleetIndex {
       running: thread.activeRunId !== null,
       status,
       rootProvider: attributeProvider(thread, providers),
+      ownRequestCount: ownRequestCount(thread),
+      unreportedTaskCount: Math.max(0, (thread.activeSubagentCount ?? 0) - liveTasks.length),
       tasks,
       liveTasks,
       activeCount: liveTasks.filter((task) => task.agent.isActive).length,
@@ -451,6 +483,8 @@ export interface FleetScopeCounts {
   /** Roots in scope with a current run. */
   readonly runningRootCount: number;
   readonly needsYouRootCount: number;
+  /** Roots with an own or child request; a paused task alone is not a request. */
+  readonly pendingRootCount: number;
   readonly limitedRootCount: number;
   /** Unique active child tasks, unowned included; root runs are not seats. */
   readonly liveSeatCount: number;
@@ -460,6 +494,10 @@ export interface FleetScopeCounts {
   readonly pendingSeatCount: number;
   /** Child approvals, questions and secrets owned by scoped roots. */
   readonly childRequestCount: number;
+  /** Approvals, questions and secrets on the scoped roots themselves. */
+  readonly rootRequestCount: number;
+  /** Live children the shell counts but no loaded fleet reports; never attributed. */
+  readonly unreportedSeatCount: number;
   /** Active seats in the unknown provider bucket. */
   readonly unknownProviderSeatCount: number;
   /** Active seats without a resolvable owning root. */
@@ -546,12 +584,17 @@ export function selectFleetScope(index: FleetIndex, filter: FleetScopeFilter = {
       runningRootCount: roots.filter((root) => root.running).length,
       needsYouRootCount: roots.filter((root) => resolveRootTone(root.status) === "needs_you")
         .length,
+      pendingRootCount: roots.filter(
+        (root) => root.ownRequestCount > 0 || root.attention.childRequestCount > 0,
+      ).length,
       limitedRootCount: roots.filter((root) => root.status.kind === "limited").length,
       liveSeatCount: active.length,
       pausedSeatCount: liveTasks.length - active.length,
       pendingSeatCount: liveTasks.filter((task) => task.agent.operatorPendingActionCount > 0)
         .length,
       childRequestCount: roots.reduce((total, root) => total + root.attention.childRequestCount, 0),
+      rootRequestCount: roots.reduce((total, root) => total + root.ownRequestCount, 0),
+      unreportedSeatCount: roots.reduce((total, root) => total + root.unreportedTaskCount, 0),
       unknownProviderSeatCount: active.filter((task) => task.provider.kind === "unknown").length,
       unownedSeatCount: unowned.filter((task) => task.agent.isActive).length,
       loadedTaskCount: roots.reduce((total, root) => total + root.tasks.length, 0),

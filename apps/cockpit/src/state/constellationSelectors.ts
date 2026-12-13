@@ -3,14 +3,11 @@ import type {
   WireOrchestrationV2ThreadShell,
   WireProviderStatus,
   WireServerProviderState,
-  WireSubagentTelemetryEntry,
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import type { CockpitStoreState } from "./cockpitStore.ts";
 import {
-  attributeProvider,
-  providerBucketKey,
   resolveRootTone,
   selectFleetIndex,
   selectFleetScope,
@@ -461,77 +458,4 @@ export function openMissionDraft(state: MissionDraftState, input: MissionDraftIn
     text: composeMissionDraftText(current.text, input),
   }));
   state.selectThread(null);
-}
-
-export interface ProviderLiveSeat {
-  readonly key: string;
-  readonly subagentId: string;
-  readonly owningThreadId: string;
-  readonly childThreadId: string | null;
-  readonly origin: "app_owned" | "provider_native";
-  readonly title: string;
-  readonly phase: WireSubagentTelemetryEntry["phase"];
-  readonly providerInstanceId: string | null;
-  readonly providerDriver: string | null;
-  readonly startedAtMs: number;
-}
-
-const TERMINAL_SEAT_PHASES = new Set<WireSubagentTelemetryEntry["phase"]>([
-  "completed",
-  "failed",
-  "interrupted",
-]);
-
-/** Running, unpaused child seats from telemetry, oldest first; the root seat is excluded. */
-export function selectLiveTelemetrySeats(
-  telemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>,
-): ReadonlyArray<ProviderLiveSeat> {
-  const seats: ProviderLiveSeat[] = [];
-  for (const entry of Object.values(telemetryByKey)) {
-    if (entry.origin === "root" || entry.completedAtMs !== null) continue;
-    if (entry.workState === "paused" || TERMINAL_SEAT_PHASES.has(entry.phase)) continue;
-    seats.push({
-      key: entry.key,
-      subagentId: entry.subagentId,
-      owningThreadId: entry.owningThreadId,
-      childThreadId: entry.childThreadId,
-      origin: entry.origin,
-      title: entry.title ?? entry.role ?? entry.subagentId,
-      phase: entry.phase,
-      providerInstanceId: entry.providerInstanceId,
-      providerDriver: entry.providerDriver,
-      startedAtMs: entry.startedAtMs,
-    });
-  }
-  return seats.toSorted(
-    (left, right) => left.startedAtMs - right.startedAtMs || left.key.localeCompare(right.key),
-  );
-}
-
-/** A seat runs on a provider by instance id, or by driver when it never reported an instance. */
-export function isSeatOnProvider(
-  seat: Pick<ProviderLiveSeat, "providerInstanceId" | "providerDriver">,
-  provider: Pick<WireProviderStatus, "instanceId" | "driver">,
-): boolean {
-  return seat.providerInstanceId === null
-    ? seat.providerDriver !== null && seat.providerDriver === provider.driver
-    : seat.providerInstanceId === provider.instanceId;
-}
-
-/**
- * Live seats per provider bucket, each seat exactly once: exact instance first, a driver-only
- * seat only when one configured instance matches, else `UNKNOWN_PROVIDER_BUCKET`.
- */
-export function groupLiveSeatsByProvider(
-  seats: ReadonlyArray<ProviderLiveSeat>,
-  providers: ReadonlyArray<Pick<WireProviderStatus, "instanceId" | "driver">>,
-): ReadonlyMap<string, ReadonlyArray<ProviderLiveSeat>> {
-  const grouped = new Map<string, ProviderLiveSeat[]>();
-  for (const seat of seats) {
-    const key = providerBucketKey(attributeProvider(seat, providers));
-    const list = grouped.get(key);
-    if (list === undefined) grouped.set(key, [seat]);
-    else list.push(seat);
-  }
-  return grouped;
 }

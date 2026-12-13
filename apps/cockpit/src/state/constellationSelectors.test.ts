@@ -22,12 +22,10 @@ import {
   fiberCurvePath,
   fiberPacketOffsets,
   fiberStrokeWidth,
-  isSeatOnProvider,
   openMissionDraft,
   resolveFiberPhase,
   selectConstellationClusters,
   selectConstellationFleetPulse,
-  selectLiveTelemetrySeats,
   type ConstellationSourceState,
   type FiberCurve,
 } from "./constellationSelectors.ts";
@@ -474,56 +472,5 @@ describe("mission drafts", () => {
 
     openMissionDraft(state as never, { projectId: null, rosterKeyword: "council" });
     expect(state.setSelectedProjectFilterId).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("live provider seats", () => {
-  it("keeps running child seats only, oldest first, and matches them to providers", () => {
-    const seats = selectLiveTelemetrySeats({
-      late: makeTelemetryEntry({
-        key: "late",
-        subagentId: "late",
-        owningThreadId: "t",
-        startedAtMs: T0_MS + 10,
-        providerInstanceId: "claudeAgent",
-        providerDriver: "claudeAgent",
-      }),
-      early: makeTelemetryEntry({
-        key: "early",
-        subagentId: "early",
-        owningThreadId: "t",
-        startedAtMs: T0_MS,
-        providerInstanceId: null,
-        providerDriver: "codex",
-      }),
-      done: makeTelemetryEntry({
-        key: "done",
-        subagentId: "done",
-        owningThreadId: "t",
-        phase: "completed",
-        completedAtMs: T0_MS + 50,
-      }),
-      paused: makeTelemetryEntry({
-        key: "paused",
-        subagentId: "paused",
-        owningThreadId: "t",
-        workState: "paused",
-      }),
-      root: makeTelemetryEntry({
-        key: "root",
-        subagentId: "root",
-        owningThreadId: "t",
-        origin: "root",
-      }),
-    });
-    expect(seats.map((seat) => seat.key)).toEqual(["early", "late"]);
-    const codex = { instanceId: "codex-work", driver: "codex" };
-    const claude = { instanceId: "claudeAgent", driver: "claudeAgent" };
-    expect(isSeatOnProvider(seats[0]!, codex)).toBe(true);
-    expect(isSeatOnProvider(seats[0]!, claude)).toBe(false);
-    expect(isSeatOnProvider(seats[1]!, claude)).toBe(true);
-    expect(isSeatOnProvider(seats[1]!, { instanceId: "claude-2", driver: "claudeAgent" })).toBe(
-      false,
-    );
   });
 });

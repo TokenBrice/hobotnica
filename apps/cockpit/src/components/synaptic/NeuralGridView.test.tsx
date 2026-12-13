@@ -23,6 +23,7 @@ import {
   makeProject,
   makeProvider,
   makeTelemetryEntry,
+  makeThreadShell,
   setNativeValue,
   T0,
   useCockpitTestRoot,
@@ -351,8 +352,14 @@ describe("NeuralGridView", () => {
 
     const total = (key: string) =>
       container.querySelector(`[data-grid-total="${key}"] dd`)?.textContent;
-    // Child totals add up to the per-source counts, Unknown included; roots stay separate.
-    expect([total("roots"), total("seats"), total("pending")]).toEqual(["01", "06", "00"]);
+    // Child totals add up to the per-source counts, Unknown included; roots and paused stay apart.
+    expect([total("roots"), total("seats"), total("paused"), total("pending")]).toEqual([
+      "01",
+      "05",
+      "01",
+      "00",
+    ]);
+    expect(container.querySelector('[data-grid-total="unreported"]')).toBeNull();
 
     const consumers = Array.from(container.querySelectorAll<HTMLElement>("[data-grid-consumer]"));
     expect(consumers.map((entry) => entry.dataset.gridConsumer)).toEqual(["root-a", "root-b"]);
@@ -465,6 +472,116 @@ describe("NeuralGridView", () => {
       }),
     );
     expect(inspector().dataset.inspectorKey).toBe("limited");
+  });
+
+  it("drops a vanished limited pick instead of resurrecting its recovery later", async () => {
+    seedStore(makeSettings());
+    const getQuotaSwitchOffer = vi.fn().mockResolvedValue({
+      expectedRunId: "run-l",
+      sourceSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      targets: [],
+    });
+    useCockpitStore.setState({
+      getQuotaSwitchOffer,
+      providers: [makeProvider(), makeClaudeProvider()],
+    });
+    const limited = makeNavThread("limited", "proj-1", {
+      title: "Leaderboard",
+      status: "failed",
+      lastErrorClass: "usage_limit",
+      latestRunId: "run-l",
+      providerInstanceId: "claudeAgent",
+      settledAt: T0,
+    });
+    seedThreads([limited]);
+    render();
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-grid-consumer="limited"]')!.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(container.querySelector('[data-grid-recovery="limited"]')).not.toBeNull();
+
+    // The root recovers elsewhere and settles, then hits the limit again.
+    act(() => seedThreads([{ ...limited, status: "completed", lastErrorClass: null }]));
+    expect(inspector().dataset.gridInspector).toBe("source");
+    act(() => seedThreads([limited]));
+    expect(inspector().dataset.gridInspector).toBe("source");
+    expect(container.querySelector("[data-grid-recovery]")).toBeNull();
+  });
+
+  it("keeps requests in other projects reachable and shows children it has not loaded", () => {
+    seedStore(makeSettings());
+    useCockpitStore.setState({
+      providers: [makeProvider(), makeClaudeProvider()],
+      selectedProjectFilterId: "proj-2",
+      subagentTelemetryByKey: {
+        asks: makeTelemetryEntry({
+          key: "asks",
+          subagentId: "asks",
+          owningThreadId: "root-a",
+          pendingActions: [
+            {
+              kind: "approval",
+              summary: "Approve deploy",
+              targetThreadId: "asks",
+              audience: "operator",
+              awaitingSinceMs: Date.parse(T0),
+            },
+          ],
+        }),
+      },
+    });
+    seedThreads([
+      makeNavThread("root-a", "proj-1", { title: "Orbital layout" }),
+      makeNavThread("root-b", "proj-2", { title: "Portrait cache", activeSubagentCount: 2 }),
+    ]);
+    render();
+
+    expect(
+      Array.from(container.querySelectorAll<HTMLElement>("[data-grid-consumer]")).map(
+        (entry) => entry.dataset.gridConsumer,
+      ),
+    ).toEqual(["root-b"]);
+    const total = (key: string) =>
+      container.querySelector(`[data-grid-total="${key}"] dd`)?.textContent;
+    expect([total("unreported"), total("pending")]).toEqual(["02", "00"]);
+    click(container.querySelector('[data-grid-consumer="root-b"]'));
+    expect(inspector().querySelector("[data-unreported-seats]")?.textContent).toContain(
+      "2 more live seats not loaded yet",
+    );
+
+    const elsewhere = container.querySelector<HTMLElement>("[data-grid-pending-elsewhere]")!;
+    expect(elsewhere.textContent).toContain("1 request in other projects");
+    click(elsewhere);
+    expect(container.querySelector<HTMLSelectElement>("[data-grid-scope]")?.value).toBe("");
+    expect(total("pending")).toBe("01");
+    expect(container.querySelector("[data-grid-pending-elsewhere]")).toBeNull();
+  });
+
+  it("opens a nested delegate's seat on its listed root", () => {
+    seedStore(makeSettings());
+    const spies = { selectThread: vi.fn(), setFleetRailOpen: vi.fn(), inspectSubagent: vi.fn() };
+    useCockpitStore.setState({
+      ...spies,
+      providers: [makeProvider()],
+      subagentTelemetryByKey: {
+        deep: makeTelemetryEntry({ key: "deep", subagentId: "deep", owningThreadId: "delegate" }),
+      },
+    });
+    seedThreads([
+      makeNavThread("root", "proj-1", { title: "Root", activeRunId: "run-r" }),
+      makeThreadShell("delegate", {
+        projectId: "proj-1",
+        lineage: { parentThreadId: "root", relationshipToParent: "subagent", rootThreadId: "root" },
+      }),
+    ]);
+    render();
+    click(inspector().querySelector('[data-provider-live-seat="deep"]'));
+    expect(spies.selectThread).toHaveBeenCalledWith("root");
+    expect(spies.setFleetRailOpen).toHaveBeenCalledWith("root", true);
+    expect(spies.inspectSubagent).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "deep", owningThreadId: "delegate" }),
+    );
   });
 
   it("selects the hand-off provider and reselects when the parent passes a new one", () => {

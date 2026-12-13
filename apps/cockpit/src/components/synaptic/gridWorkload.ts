@@ -6,18 +6,20 @@ import type {
   WireTeamRosterSeat,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-import type { CockpitStoreState } from "../../state/cockpitStore.ts";
-import { selectThreadFleet, type FleetAgentEntry } from "../../state/fleetReducer.ts";
+import {
+  attributeProvider,
+  selectFleetIndex,
+  selectFleetScope,
+  type FleetIndexSourceState,
+  type FleetProviderAttribution,
+  type FleetTask,
+} from "../../state/fleetIndex.ts";
+import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
 import {
   resolveProviderIdentityMeta,
   selectProviderQuotaWindows,
   type QuotaMicroBarWindow,
 } from "../../state/providerOptions.ts";
-import {
-  isListedOrchestratorThread,
-  isLiveShellThread,
-  isThreadSettled,
-} from "../../state/shellReducer.ts";
 import { parseIsoMs } from "../../state/valueHelpers.ts";
 
 /* Pure Neural Grid model: provider sources, owning root consumers and the routes between them. */
@@ -46,25 +48,30 @@ const INHERITED_SOURCE_KEY = "inherited";
 export const instanceSourceKey = (instanceId: string) => `instance:${instanceId}`;
 const missingSourceKey = (instanceId: string) => `missing:${instanceId}`;
 
-/**
- * Instance id first. A driver-only report is inferred only when exactly one configured
- * instance runs that driver; zero or several candidates land in the visible unknown bucket.
- * An explicit id that no configured provider reports keeps that id as a missing source.
- */
-export function resolveSourceRef(
+/** Maps the shared fleet attribution onto Grid source keys; an unconfigured ID stays visible. */
+function toSourceRef(attribution: FleetProviderAttribution): GridSourceRef {
+  switch (attribution.kind) {
+    case "exact":
+    case "inferred":
+      return { key: instanceSourceKey(attribution.instanceId), attribution: attribution.kind };
+    case "reported":
+      return { key: missingSourceKey(attribution.instanceId), attribution: "missing" };
+    case "unknown":
+      return { key: UNKNOWN_SOURCE_KEY, attribution: "unknown" };
+  }
+}
+
+function resolveSourceRef(
   providers: ReadonlyArray<Pick<WireProviderStatus, "instanceId" | "driver">>,
   instanceId: string | null | undefined,
   driver: string | null | undefined,
 ): GridSourceRef {
-  if (instanceId) {
-    return providers.some((provider) => provider.instanceId === instanceId)
-      ? { key: instanceSourceKey(instanceId), attribution: "exact" }
-      : { key: missingSourceKey(instanceId), attribution: "missing" };
-  }
-  const candidates = driver ? providers.filter((provider) => provider.driver === driver) : [];
-  return candidates.length === 1
-    ? { key: instanceSourceKey(candidates[0]!.instanceId), attribution: "inferred" }
-    : { key: UNKNOWN_SOURCE_KEY, attribution: "unknown" };
+  return toSourceRef(
+    attributeProvider(
+      { providerInstanceId: instanceId || null, providerDriver: driver || null },
+      providers,
+    ),
+  );
 }
 
 export function sourceFromKey(
@@ -118,6 +125,7 @@ export function sourceFromKey(
 }
 
 export interface GridSeat {
+  readonly task: FleetTask;
   readonly agent: FleetAgentEntry;
   readonly source: GridSourceRef;
   readonly paused: boolean;
@@ -126,6 +134,7 @@ export interface GridSeat {
 
 export interface GridConsumer {
   readonly threadId: string;
+  /** Listed root; null for an owner whose chain the shell cannot resolve. */
   readonly thread: WireOrchestrationV2ThreadShell | null;
   readonly title: string;
   readonly projectId: string | null;
@@ -137,7 +146,12 @@ export interface GridConsumer {
   readonly seats: ReadonlyArray<GridSeat>;
   readonly activeSeatCount: number;
   readonly pausedSeatCount: number;
+  /** Live children the shell counts but no loaded fleet reports, so no provider is known. */
+  readonly unreportedSeatCount: number;
+  /** Operator requests on the root and its children; paused tasks are not requests. */
   readonly pending: number;
+  /** Seats with at least one request, apart from the request count. */
+  readonly pendingSeatCount: number;
   readonly updatedAtMs: number;
 }
 
@@ -166,18 +180,20 @@ export interface GridWorkload {
   readonly extraSourceKeys: ReadonlyArray<string>;
   readonly loadBySource: ReadonlyMap<string, GridSourceLoad>;
   readonly totals: {
+    /** Roots with a run or a limit; each also counts once on its provider. */
     readonly roots: number;
     readonly activeSeats: number;
     readonly pausedSeats: number;
+    readonly unreportedSeats: number;
     readonly pending: number;
+    readonly pendingSeats: number;
     readonly limited: number;
+    /** Requests outside the project scope, so a filter never hides them silently. */
+    readonly pendingElsewhere: number;
   };
 }
 
-export type GridWorkloadState = Pick<
-  CockpitStoreState,
-  "shell" | "activeThread" | "subagentTelemetryByKey" | "threadSubagentsByThreadId" | "providers"
->;
+export type GridWorkloadState = FleetIndexSourceState;
 
 const EMPTY_LOAD: GridSourceLoad = {
   roots: 0,
@@ -188,79 +204,119 @@ const EMPTY_LOAD: GridSourceLoad = {
   inferredSeats: 0,
 };
 
-function isLimitedRoot(thread: WireOrchestrationV2ThreadShell | null): boolean {
-  return thread?.status === "failed" && thread.lastErrorClass === "usage_limit";
+function isLimitedRoot(thread: WireOrchestrationV2ThreadShell): boolean {
+  return thread.status === "failed" && thread.lastErrorClass === "usage_limit";
 }
 
-function ownPending(thread: WireOrchestrationV2ThreadShell | null): number {
-  if (thread === null) return 0;
-  return Math.max(
-    thread.pendingOperatorActions?.length ?? 0,
-    thread.pendingOperatorActionCount ?? 0,
-  );
+function toSeat(task: FleetTask): GridSeat {
+  return {
+    task,
+    agent: task.agent,
+    source: toSourceRef(task.provider),
+    paused: task.agent.isPaused,
+    pending: task.agent.operatorPendingActionCount,
+  };
+}
+
+function seatCounts(seats: ReadonlyArray<GridSeat>) {
+  const paused = seats.filter((seat) => seat.paused).length;
+  return {
+    activeSeatCount: seats.length - paused,
+    pausedSeatCount: paused,
+    seatPending: seats.reduce((total, seat) => total + seat.pending, 0),
+    pendingSeatCount: seats.filter((seat) => seat.pending > 0).length,
+  };
+}
+
+/** Every live consumer of the shared fleet index, before project scoping. */
+function buildConsumers(state: GridWorkloadState): ReadonlyArray<GridConsumer> {
+  const scope = selectFleetScope(selectFleetIndex(state), { includeSettled: true });
+  const projectTitle = (projectId: string | null, fallback: string) =>
+    (projectId === null ? undefined : state.shell.projectsById[projectId]?.title) ?? fallback;
+  const consumers: GridConsumer[] = [];
+  for (const root of scope.roots) {
+    const { thread } = root;
+    const limited = isLimitedRoot(thread);
+    // Settled roots stay out of live load unless a quota limit needs recovery.
+    if (root.settled && !limited) continue;
+    const seats = root.liveTasks.map(toSeat);
+    const counts = seatCounts(seats);
+    // Shell child attention covers children whose fleet is not loaded; never add both.
+    const pending =
+      root.ownRequestCount + Math.max(counts.seatPending, root.attention.childRequestCount);
+    if (
+      seats.length === 0 &&
+      !limited &&
+      !root.running &&
+      pending === 0 &&
+      root.unreportedTaskCount === 0
+    ) {
+      continue;
+    }
+    consumers.push({
+      threadId: thread.id,
+      thread,
+      title: thread.title,
+      projectId: thread.projectId,
+      projectTitle: projectTitle(thread.projectId, thread.projectId),
+      root: root.running || limited ? toSourceRef(root.rootProvider) : null,
+      rootRunning: root.running,
+      limited,
+      seats,
+      activeSeatCount: counts.activeSeatCount,
+      pausedSeatCount: counts.pausedSeatCount,
+      unreportedSeatCount: root.unreportedTaskCount,
+      pending,
+      pendingSeatCount: counts.pendingSeatCount,
+      updatedAtMs: parseIsoMs(thread.updatedAt) ?? 0,
+    });
+  }
+  // Orphans group under their reporting owner, never under a guessed root.
+  const orphansByOwner = new Map<string, FleetTask[]>();
+  for (const task of scope.unowned) {
+    const list = orphansByOwner.get(task.owningThreadId);
+    if (list === undefined) orphansByOwner.set(task.owningThreadId, [task]);
+    else list.push(task);
+  }
+  for (const [ownerId, tasks] of orphansByOwner) {
+    const seats = tasks.map(toSeat);
+    const counts = seatCounts(seats);
+    const owner = state.shell.threadsById[ownerId];
+    const projectId = tasks[0]!.projectId;
+    consumers.push({
+      threadId: ownerId,
+      thread: null,
+      title: owner?.title ?? ownerId,
+      projectId,
+      projectTitle: projectTitle(projectId, "Owner not loaded"),
+      root: null,
+      rootRunning: false,
+      limited: false,
+      seats,
+      activeSeatCount: counts.activeSeatCount,
+      pausedSeatCount: counts.pausedSeatCount,
+      unreportedSeatCount: 0,
+      pending: counts.seatPending,
+      pendingSeatCount: counts.pendingSeatCount,
+      updatedAtMs: 0,
+    });
+  }
+  return consumers;
 }
 
 /**
- * Live consumers in scope: listed, unsettled roots with a run, a limit, pending requests or
- * live child seats, plus telemetry owners the shell has not loaded yet (global scope only).
+ * Live consumers in scope, from the same reconciled fleet index as the map: unsettled roots with
+ * a run, requests or live seats, limited roots, and orphan owners whose chain cannot resolve.
  */
 export function selectGridWorkload(
   state: GridWorkloadState,
   projectId: string | null,
 ): GridWorkload {
   const { providers } = state;
-  const threadsById = state.shell.threadsById;
-  const candidateIds = new Set<string>();
-  for (const thread of Object.values(threadsById)) {
-    if (!isLiveShellThread(thread) || !isListedOrchestratorThread(thread)) continue;
-    if (projectId !== null && thread.projectId !== projectId) continue;
-    if (isThreadSettled(thread) && !isLimitedRoot(thread)) continue;
-    candidateIds.add(thread.id);
-  }
-  if (projectId === null) {
-    for (const entry of Object.values(state.subagentTelemetryByKey)) {
-      if (entry.origin !== "root" && threadsById[entry.owningThreadId] === undefined) {
-        candidateIds.add(entry.owningThreadId);
-      }
-    }
-  }
-
-  const consumers: GridConsumer[] = [];
-  for (const threadId of candidateIds) {
-    const thread = threadsById[threadId] ?? null;
-    const seats = selectThreadFleet(state, threadId)
-      .filter((agent) => agent.isActive || agent.isPaused)
-      .map((agent) => ({
-        agent,
-        source: resolveSourceRef(providers, agent.providerInstanceId, agent.providerDriver),
-        paused: agent.isPaused,
-        pending: agent.operatorPendingActionCount,
-      }));
-    const limited = isLimitedRoot(thread);
-    const rootRunning = thread?.activeRunId != null;
-    const rootPending = ownPending(thread);
-    if (seats.length === 0 && !limited && !rootRunning && rootPending === 0) continue;
-    const project = thread === null ? null : (state.shell.projectsById[thread.projectId] ?? null);
-    consumers.push({
-      threadId,
-      thread,
-      title: thread?.title ?? threadId,
-      projectId: thread?.projectId ?? null,
-      projectTitle: project?.title ?? (thread === null ? "Unloaded thread" : thread.projectId),
-      root:
-        thread !== null && (rootRunning || limited)
-          ? resolveSourceRef(providers, thread.providerInstanceId, null)
-          : null,
-      rootRunning,
-      limited,
-      seats,
-      activeSeatCount: seats.filter((seat) => !seat.paused).length,
-      pausedSeatCount: seats.filter((seat) => seat.paused).length,
-      pending: rootPending + seats.reduce((total, seat) => total + seat.pending, 0),
-      updatedAtMs: parseIsoMs(thread?.updatedAt) ?? 0,
-    });
-  }
-  consumers.sort(
+  const all = buildConsumers(state);
+  const consumers = (
+    projectId === null ? [...all] : all.filter((consumer) => consumer.projectId === projectId)
+  ).toSorted(
     (left, right) =>
       Number(right.limited) - Number(left.limited) ||
       right.pending - left.pending ||
@@ -298,11 +354,7 @@ export function selectGridWorkload(
     if (consumer.root !== null) {
       const { id, edge } = edgeFor(consumer.root.key, consumer.threadId);
       edgeMap.set(id, { ...edge, root: true, limited: consumer.limited });
-      bump(consumer.root.key, {
-        roots: 1,
-        limitedRoots: consumer.limited ? 1 : 0,
-        pending: ownPending(consumer.thread),
-      });
+      bump(consumer.root.key, { roots: 1, limitedRoots: consumer.limited ? 1 : 0 });
     }
     for (const seat of consumer.seats) {
       const { id, edge } = edgeFor(seat.source.key, consumer.threadId);
@@ -329,6 +381,9 @@ export function selectGridWorkload(
           ? -1
           : left.localeCompare(right),
     );
+  const sum = (list: ReadonlyArray<GridConsumer>, pick: (consumer: GridConsumer) => number) =>
+    list.reduce((total, consumer) => total + pick(consumer), 0);
+  const pending = sum(consumers, (consumer) => consumer.pending);
   return {
     consumers,
     edges: [...edgeMap.values()],
@@ -336,10 +391,13 @@ export function selectGridWorkload(
     loadBySource: load,
     totals: {
       roots: consumers.filter((consumer) => consumer.root !== null).length,
-      activeSeats: consumers.reduce((total, consumer) => total + consumer.activeSeatCount, 0),
-      pausedSeats: consumers.reduce((total, consumer) => total + consumer.pausedSeatCount, 0),
-      pending: consumers.reduce((total, consumer) => total + consumer.pending, 0),
+      activeSeats: sum(consumers, (consumer) => consumer.activeSeatCount),
+      pausedSeats: sum(consumers, (consumer) => consumer.pausedSeatCount),
+      unreportedSeats: sum(consumers, (consumer) => consumer.unreportedSeatCount),
+      pending,
+      pendingSeats: sum(consumers, (consumer) => consumer.pendingSeatCount),
       limited: consumers.filter((consumer) => consumer.limited).length,
+      pendingElsewhere: sum(all, (consumer) => consumer.pending) - pending,
     },
   };
 }
@@ -626,7 +684,7 @@ export interface PlacedRoute extends RouteSpec {
 }
 
 /** Capped width scale so one huge fleet cannot swallow the bundle. */
-export function routeWidth(count: number): number {
+function routeWidth(count: number): number {
   return Math.round((1 + Math.min(Math.max(count, 1), 6) * 1.45) * 100) / 100;
 }
 

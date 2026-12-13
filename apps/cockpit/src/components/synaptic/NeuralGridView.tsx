@@ -5,11 +5,8 @@ import { type CSSProperties, type ReactNode, Suspense, useMemo, useState } from 
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-grid.css";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
-import {
-  selectConstellationProjects,
-  type ProviderLiveSeat,
-} from "../../state/constellationSelectors.ts";
-import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
+import { selectConstellationProjects } from "../../state/constellationSelectors.ts";
+import type { FleetTask } from "../../state/fleetIndex.ts";
 import { resolveProviderIdentityKey } from "../../state/providerOptions.ts";
 import { PanelErrorBoundary, retryableLazy } from "../PanelErrorBoundary.tsx";
 import { ProviderIcon } from "../ProviderIcons.tsx";
@@ -79,10 +76,13 @@ const UNLOADED_PROJECT = "\u0000unloaded";
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
 
-function jumpToSeat(agent: FleetAgentEntry | ProviderLiveSeat): void {
+/** Opens the listed root's fleet rail; a nested delegate's seat still names its own owner. */
+function jumpToSeat(task: FleetTask): void {
+  const { agent } = task;
+  const threadId = task.rootThreadId ?? agent.owningThreadId;
   const store = useCockpitStore.getState();
-  store.selectThread(agent.owningThreadId);
-  store.setFleetRailOpen(agent.owningThreadId, true);
+  store.selectThread(threadId);
+  store.setFleetRailOpen(threadId, true);
   store.inspectSubagent({
     key: agent.key,
     owningThreadId: agent.owningThreadId,
@@ -290,8 +290,10 @@ function shareLabel(
 function consumerStatus(consumer: GridConsumer): string {
   return [
     consumer.limited ? "Limited" : consumer.rootRunning ? "Running" : null,
+    consumer.thread === null ? "Owner not resolved" : null,
     consumer.activeSeatCount > 0 ? `${consumer.activeSeatCount} active` : null,
     consumer.pausedSeatCount > 0 ? `${consumer.pausedSeatCount} paused` : null,
+    consumer.unreportedSeatCount > 0 ? `${consumer.unreportedSeatCount} not loaded` : null,
     consumer.pending > 0 ? `${consumer.pending} pending` : null,
   ]
     .filter((part) => part !== null)
@@ -335,7 +337,7 @@ function SeatChips({ seats }: { readonly seats: ReadonlyArray<GridConsumer["seat
   if (seats.length === 0) return null;
   return (
     <span className="syn-grid-chips">
-      {seats.map(({ agent, paused, source }) => (
+      {seats.map(({ task, agent, paused, source }) => (
         <button
           key={agent.key}
           type="button"
@@ -346,7 +348,7 @@ function SeatChips({ seats }: { readonly seats: ReadonlyArray<GridConsumer["seat
           data-attribution={source.attribution}
           title={`Open ${agent.title} in Synapse`}
           aria-label={`Open ${agent.title} in Synapse`}
-          onClick={() => jumpToSeat(agent)}
+          onClick={() => jumpToSeat(task)}
         >
           <span className="syn-mesh-seat-dot" aria-hidden="true" />
           <span className="truncate">{agent.title}</span>
@@ -557,6 +559,17 @@ function ConsumerInspector({
         ))}
       </ul>
       <SeatChips seats={consumer.seats} />
+      {consumer.unreportedSeatCount > 0 ? (
+        <p className="syn-grid-fine" data-unreported-seats={consumer.unreportedSeatCount}>
+          {plural(consumer.unreportedSeatCount, "more live seat")} not loaded yet, so{" "}
+          {consumer.unreportedSeatCount === 1 ? "its" : "their"} provider is unknown.
+        </p>
+      ) : null}
+      {thread === null ? (
+        <p className="syn-grid-fine" data-unresolved-owner="">
+          Reported by a thread whose root is not loaded. It is not attached to a guessed root.
+        </p>
+      ) : null}
       {consumer.limited && thread !== null ? (
         <div className="syn-grid-recovery" data-grid-recovery={consumer.threadId}>
           <div className="syn-grid-k">Recovery</div>
@@ -800,6 +813,7 @@ export function NeuralGridView({
   const activeThread = useCockpitStore((state) => state.activeThread);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
+  const rootThreadsById = useCockpitStore((state) => state.rootThreadsById);
   const [scope, setScope] = useState<string | null>(
     () => useCockpitStore.getState().selectedProjectFilterId,
   );
@@ -813,15 +827,19 @@ export function NeuralGridView({
     setLiveSelection(null);
     setMode("live");
   }
-  const workbench = useRosterWorkbench(scope);
+  const projects = useMemo(() => selectConstellationProjects({ shell }), [shell]);
+  // An archived or removed project falls back to all projects everywhere, rosters included.
+  const scopedProject = projects.find((project) => project.id === scope) ?? null;
+  const workbench = useRosterWorkbench(scopedProject?.id ?? null);
+  const changeScope = (next: string | null) => {
+    setScope(next);
+    setLiveSelection(null);
+  };
 
   const openTab: OpenSettingsTab = (tab) => {
     if (onOpenSettingsTab !== undefined) onOpenSettingsTab(tab);
     else openSettingsModal(tab);
   };
-
-  const projects = useMemo(() => selectConstellationProjects({ shell }), [shell]);
-  const scopedProject = projects.find((project) => project.id === scope) ?? null;
   const entries = useMemo(
     () => buildMeshEntries(providers, settings, modelRefreshErrors),
     [providers, settings, modelRefreshErrors],
@@ -829,12 +847,20 @@ export function NeuralGridView({
   const workload = useMemo(
     () =>
       selectGridWorkload(
-        { shell, activeThread, subagentTelemetryByKey, threadSubagentsByThreadId, providers },
+        {
+          shell,
+          activeThread,
+          rootThreadsById,
+          subagentTelemetryByKey,
+          threadSubagentsByThreadId,
+          providers,
+        },
         scopedProject?.id ?? null,
       ),
     [
       shell,
       activeThread,
+      rootThreadsById,
       subagentTelemetryByKey,
       threadSubagentsByThreadId,
       providers,
@@ -895,6 +921,10 @@ export function NeuralGridView({
               })?.key ?? sources[0]!.key,
           }
         : null;
+  if (liveSelection !== null && !isValidLive(liveSelection)) {
+    // A vanished pick is dropped, not parked: it must not resurrect later with a recovery action.
+    setLiveSelection(null);
+  }
   const live = isValidLive(liveSelection) ? liveSelection : defaultLive;
 
   const slotIndex = new Map((plan?.slots ?? []).map((slot, index) => [slot.slotId, index]));
@@ -907,6 +937,7 @@ export function NeuralGridView({
     firstPlanned !== undefined && sourceIndex.has(firstPlanned.source.key)
       ? { kind: "source", key: firstPlanned.source.key }
       : null;
+  if (planSelection !== null && !isValidPlan(planSelection)) setPlanSelection(null);
   const planned = isValidPlan(planSelection) ? planSelection : defaultPlan;
 
   const selection = mode === "live" ? live : planned;
@@ -1225,8 +1256,14 @@ export function NeuralGridView({
     mode === "live"
       ? [
           ["roots", workload.totals.roots, "Roots"],
-          ["seats", workload.totals.activeSeats + workload.totals.pausedSeats, "Seats"],
-          ["pending", workload.totals.pending, "Pending"],
+          ["seats", workload.totals.activeSeats, "Active seats"],
+          ...(workload.totals.pausedSeats > 0
+            ? [["paused", workload.totals.pausedSeats, "Paused"] as const]
+            : []),
+          ...(workload.totals.unreportedSeats > 0
+            ? [["unreported", workload.totals.unreportedSeats, "Not loaded"] as const]
+            : []),
+          ["pending", workload.totals.pending, "Requests"],
           ...(workload.totals.limited > 0
             ? [["limited", workload.totals.limited, "Limited"] as const]
             : []),
@@ -1259,7 +1296,9 @@ export function NeuralGridView({
               aria-label="Project scope"
               data-grid-scope=""
               value={scopedProject?.id ?? ""}
-              onChange={(event) => setScope(event.target.value === "" ? null : event.target.value)}
+              onChange={(event) =>
+                changeScope(event.target.value === "" ? null : event.target.value)
+              }
             >
               <option value="">All projects</option>
               {projects.map((project) => (
@@ -1304,6 +1343,16 @@ export function NeuralGridView({
                 </span>
               ) : null}
             </h1>
+            {mode === "live" && scopedProject !== null && workload.totals.pendingElsewhere > 0 ? (
+              <button
+                type="button"
+                className="syn-grid-btn"
+                data-grid-pending-elsewhere={workload.totals.pendingElsewhere}
+                onClick={() => changeScope(null)}
+              >
+                {plural(workload.totals.pendingElsewhere, "request")} in other projects · show all
+              </button>
+            ) : null}
           </div>
           <dl className="syn-grid-totals" data-grid-totals="">
             {totals.map(([key, value, label]) => (

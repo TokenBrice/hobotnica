@@ -1,16 +1,36 @@
-import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireOrchestrationV2ThreadShell,
+  WireSubagentTelemetryEntry,
+  WireTeamRoster,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
-import { makeClaudeProvider, makeProvider, T0 } from "../../testUtils/cockpitFixtures.ts";
+import { selectFleetIndex, selectFleetScope } from "../../state/fleetIndex.ts";
+import { createInitialShellState } from "../../state/shellReducer.ts";
+import { createInitialActiveThreadState } from "../../state/threadSync.ts";
+import {
+  makeClaudeProvider,
+  makeNavThread,
+  makePause,
+  makeProject,
+  makeProjection,
+  makeProvider,
+  makeSubagentRecord,
+  makeTelemetryEntry,
+  makeThreadShell,
+  T0,
+  T0_MS,
+} from "../../testUtils/cockpitFixtures.ts";
 import {
   diffPlans,
   formatAge,
+  type GridWorkloadState,
   placeRoutes,
   planRoster,
   readQuota,
-  resolveSourceRef,
   ROUTE_ROW_UNITS,
-  routeWidth,
+  selectGridWorkload,
+  sourceLoad,
 } from "./gridWorkload.ts";
 
 const providers = [
@@ -19,25 +39,181 @@ const providers = [
   makeClaudeProvider(),
 ];
 
-describe("resolveSourceRef", () => {
-  it("prefers instance ids, infers a lone driver, and buckets ambiguity as unknown", () => {
-    expect(resolveSourceRef(providers, "codex-work", "codex")).toEqual({
-      key: "instance:codex-work",
+function seat(
+  key: string,
+  owningThreadId: string,
+  overrides: Partial<WireSubagentTelemetryEntry> = {},
+): WireSubagentTelemetryEntry {
+  return makeTelemetryEntry({ key, subagentId: key, owningThreadId, ...overrides });
+}
+
+function source(
+  threads: ReadonlyArray<WireOrchestrationV2ThreadShell>,
+  telemetry: ReadonlyArray<WireSubagentTelemetryEntry>,
+  overrides: Partial<GridWorkloadState> = {},
+): GridWorkloadState {
+  return {
+    shell: {
+      ...createInitialShellState(),
+      projectsById: {
+        "proj-a": makeProject({ id: "proj-a", title: "Alpha" }),
+        "proj-b": makeProject({ id: "proj-b", title: "Beta" }),
+      },
+      threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+    },
+    activeThread: createInitialActiveThreadState(),
+    subagentTelemetryByKey: Object.fromEntries(telemetry.map((entry) => [entry.key, entry])),
+    threadSubagentsByThreadId: {},
+    providers,
+    ...overrides,
+  };
+}
+
+const request = (summary: string) => ({
+  kind: "approval" as const,
+  summary,
+  targetThreadId: "target",
+  audience: "operator" as const,
+  awaitingSinceMs: T0_MS,
+});
+
+describe("selectGridWorkload", () => {
+  const rootA = makeNavThread("root-a", "proj-a", {
+    activeRunId: "run-a",
+    status: "running",
+    providerInstanceId: "codex",
+  });
+  const delegate = makeThreadShell("delegate", {
+    projectId: "proj-a",
+    lineage: { parentThreadId: "root-a", relationshipToParent: "subagent", rootThreadId: "root-a" },
+  });
+  const rootB = makeNavThread("root-b", "proj-b", { providerInstanceId: "claudeAgent" });
+  const settled = makeNavThread("settled", "proj-b", { settledAt: T0 });
+  const telemetry = [
+    seat("exact", "root-a", { providerInstanceId: "codex-work" }),
+    seat("inferred", "root-a", { providerInstanceId: null, providerDriver: "claudeAgent" }),
+    seat("ambiguous", "root-b", { providerInstanceId: null, providerDriver: "codex" }),
+    seat("ghost", "root-b", { providerInstanceId: "ghost" }),
+    seat("paused", "root-a", { phase: "interrupted", workState: "paused", pause: makePause() }),
+    seat("nested", "delegate"),
+    seat("orphan", "never-synced", { pendingActions: [request("Approve orphan")] }),
+    seat("stale", "settled"),
+    seat("done", "root-a", { phase: "completed", completedAtMs: T0_MS + 5 }),
+  ];
+  const state = source([rootA, delegate, rootB, settled], telemetry);
+
+  it("attributes seats through the shared index and adds up to the same scoped totals", () => {
+    const workload = selectGridWorkload(state, null);
+    expect(workload.consumers.map((consumer) => consumer.threadId)).toEqual([
+      "never-synced",
+      "root-a",
+      "root-b",
+    ]);
+    const rootSeats = workload.consumers.find((consumer) => consumer.threadId === "root-a")!;
+    // The nested delegate's seat lands on its listed root, once.
+    expect(rootSeats.seats.map((entry) => [entry.agent.key, entry.source.key]).toSorted()).toEqual([
+      ["exact", "instance:codex-work"],
+      ["inferred", "instance:claudeAgent"],
+      ["nested", "instance:codex"],
+      ["paused", "instance:codex"],
+    ]);
+    expect(workload.extraSourceKeys).toEqual(["missing:ghost", "unknown"]);
+    expect([sourceLoad(workload, "instance:codex").roots, workload.totals.roots]).toEqual([1, 1]);
+
+    const loads = [...workload.loadBySource.values()];
+    const scope = selectFleetScope(selectFleetIndex(state));
+    expect(workload.totals).toMatchObject({
+      activeSeats: scope.counts.liveSeatCount,
+      pausedSeats: scope.counts.pausedSeatCount,
+    });
+    expect(loads.reduce((total, load) => total + load.activeSeats, 0)).toBe(
+      workload.totals.activeSeats,
+    );
+    expect(loads.reduce((total, load) => total + load.pausedSeats, 0)).toBe(1);
+    expect(loads.reduce((total, load) => total + load.inferredSeats, 0)).toBe(1);
+  });
+
+  it("keeps an orphan on its unresolved owner and counts its requests outside a project", () => {
+    const global = selectGridWorkload(state, null);
+    const orphan = global.consumers[0]!;
+    expect([orphan.thread, orphan.root, orphan.projectTitle, orphan.pending]).toEqual([
+      null,
+      null,
+      "Owner not loaded",
+      1,
+    ]);
+    expect([global.totals.pending, global.totals.pendingElsewhere]).toEqual([1, 0]);
+
+    const beta = selectGridWorkload(state, "proj-b");
+    expect(beta.consumers.map((consumer) => consumer.threadId)).toEqual(["root-b"]);
+    expect([beta.totals.pending, beta.totals.pendingElsewhere]).toEqual([0, 1]);
+  });
+
+  it("separates requests from affected seats, paused tasks and children it has not loaded", () => {
+    const child = makeThreadShell("child-q", {
+      projectId: "proj-a",
+      lineage: { parentThreadId: "root", relationshipToParent: "subagent", rootThreadId: "root" },
+      pendingOperatorActionCount: 1,
+      pendingOperatorActions: [{ kind: "question", id: "q", summary: "Which?", createdAt: T0 }],
+    });
+    const root = makeNavThread("root", "proj-a", {
+      activeSubagentCount: 4,
+      pendingOperatorActionCount: 1,
+      pendingOperatorActions: [{ kind: "paused_task", id: "p", summary: "Paused", createdAt: T0 }],
+    });
+    const workload = selectGridWorkload(
+      source(
+        [root, child],
+        [
+          seat("asks", "root", {
+            childThreadId: "child-q",
+            pendingActions: [request("One"), request("Two")],
+          }),
+          seat("quiet", "root"),
+        ],
+      ),
+      null,
+    );
+    const [consumer] = workload.consumers;
+    // Two seat requests already cover the child's shell question; the paused task is no request.
+    expect(consumer).toMatchObject({
+      pending: 2,
+      pendingSeatCount: 1,
+      activeSeatCount: 2,
+      unreportedSeatCount: 2,
+      root: null,
+    });
+    expect(workload.totals).toMatchObject({ pending: 2, pendingSeats: 1, unreportedSeats: 2 });
+  });
+
+  it("reads mounted root sessions and keeps settled roots out unless limited", () => {
+    const mounted = makeNavThread("mounted", "proj-a");
+    const limited = makeNavThread("limited", "proj-b", {
+      status: "failed",
+      lastErrorClass: "usage_limit",
+      settledAt: T0,
+      providerInstanceId: "claudeAgent",
+    });
+    const workload = selectGridWorkload(
+      source([mounted, limited, settled], [seat("stale", "settled")], {
+        rootThreadsById: {
+          mounted: {
+            ...createInitialActiveThreadState(),
+            threadId: "mounted",
+            projection: makeProjection("mounted", {
+              subagents: [makeSubagentRecord({ id: "m1", threadId: "mounted", status: "running" })],
+            }),
+          },
+        },
+      }),
+      null,
+    );
+    expect(workload.consumers.map((consumer) => consumer.threadId)).toEqual(["limited", "mounted"]);
+    expect(workload.consumers[0]!.root).toEqual({
+      key: "instance:claudeAgent",
       attribution: "exact",
     });
-    expect(resolveSourceRef(providers, null, "claudeAgent")).toEqual({
-      key: "instance:claudeAgent",
-      attribution: "inferred",
-    });
-    expect(resolveSourceRef(providers, null, "codex")).toEqual({
-      key: "unknown",
-      attribution: "unknown",
-    });
-    expect(resolveSourceRef(providers, null, null).key).toBe("unknown");
-    expect(resolveSourceRef(providers, "ghost", "codex")).toEqual({
-      key: "missing:ghost",
-      attribution: "missing",
-    });
+    expect(workload.totals).toMatchObject({ limited: 1, roots: 1, activeSeats: 1 });
   });
 });
 
@@ -75,6 +251,21 @@ describe("planRoster", () => {
       inherited: 1,
     });
     expect(plan.slots[1]!.source.attribution).toBe("inferred");
+    const odd = planRoster(
+      {
+        ...roster,
+        seats: [
+          { id: "ghost", target: { providerInstanceId: "ghost" } },
+          { id: "two", target: { driverKind: "codex" } },
+        ],
+      },
+      providers,
+    );
+    // An unconfigured instance stays visible; a driver with two instances is never guessed.
+    expect(odd.slots.map((slot) => slot.source)).toEqual([
+      { key: "missing:ghost", attribution: "missing" },
+      { key: "unknown", attribution: "unknown" },
+    ]);
   });
 
   it("treats a missing parallel limit as one full wave and keeps inheritance labeled", () => {
@@ -138,8 +329,10 @@ describe("placeRoutes", () => {
     const startY = (d: string) => Number(/^M0 ([\d.]+)/u.exec(d)![1]);
     const centre = ROUTE_ROW_UNITS / 2;
     expect(placed.map((route) => startY(route.d) - centre)).toEqual([-5, 5]);
-    expect(placed[1]!.width).toBe(routeWidth(6));
-    expect(routeWidth(0)).toBe(routeWidth(1));
+    // Widths cap at six seats and never shrink below one.
+    const [one, twenty] = placed;
+    expect(twenty!.width).toBe(placeRoutes([{ id: "c", from: 0, to: 0, count: 6 }])[0]!.width);
+    expect(placeRoutes([{ id: "z", from: 0, to: 0, count: 0 }])[0]!.width).toBe(one!.width);
     expect(placed[1]!.d.endsWith(`H240`)).toBe(true);
   });
 });

@@ -20,16 +20,13 @@ import {
   makeThreadShell,
 } from "../testUtils/cockpitFixtures.ts";
 import {
-  groupLiveSeatsByProvider,
   selectConstellationClusters,
   selectConstellationFleetPulse,
-  selectLiveTelemetrySeats,
 } from "./constellationSelectors.ts";
 import {
   attributeProvider,
   selectFleetIndex,
   selectFleetScope,
-  UNKNOWN_PROVIDER_BUCKET,
   type FleetIndexSourceState,
 } from "./fleetIndex.ts";
 import { createInitialShellState } from "./shellReducer.ts";
@@ -168,8 +165,11 @@ describe("fleet index accounting", () => {
       inferredSeatCount: 1,
       rootRunCount: 5,
     });
-    expect(load(UNKNOWN_PROVIDER_BUCKET)?.tasks.map((task) => task.agent.key)).toEqual([
-      "ambiguous",
+    const unknown = [...scope.providerLoad.values()].filter((entry) =>
+      entry.tasks.some((task) => task.provider.kind === "unknown"),
+    );
+    expect(unknown.map((entry) => entry.tasks.map((task) => task.agent.key))).toEqual([
+      ["ambiguous"],
     ]);
     const allocated = [...scope.providerLoad.values()].reduce(
       (total, entry) => total + entry.liveSeatCount,
@@ -188,13 +188,6 @@ describe("fleet index accounting", () => {
       pulse.providerPools.reduce((total, pool) => total + pool.activeSeatCount, 0) +
         pulse.unattributedSeatCount,
     ).toBe(15);
-
-    const grouped = groupLiveSeatsByProvider(
-      selectLiveTelemetrySeats(source.subagentTelemetryByKey),
-      providers,
-    );
-    expect(grouped.get(UNKNOWN_PROVIDER_BUCKET)?.map((entry) => entry.key)).toEqual(["ambiguous"]);
-    expect([...grouped.values()].reduce((total, list) => total + list.length, 0)).toBe(15);
   });
 
   it("distinguishes exact, inferred, reported and unknown provider attribution", () => {
@@ -282,6 +275,33 @@ describe("fleet index task identity", () => {
     ).toEqual([]);
   });
 
+  it("reads the foreground session and every mounted root together, foreground first", () => {
+    const other = makeNavThread("other", "proj-b");
+    const session = (threadId: string, seatId: string): ActiveThreadState => ({
+      ...createInitialActiveThreadState(),
+      threadId,
+      projection: makeProjection(threadId, {
+        subagents: [makeSubagentRecord({ id: seatId, threadId, status: "running" })],
+      }),
+    });
+    const source: FleetIndexSourceState = {
+      ...buildSource({
+        threads: [root, other],
+        // A stale copy of the foreground thread must not replace the live foreground slot.
+        rootThreadsById: { other: session("other", "mounted"), root: session("root", "stale") },
+      }),
+      activeThread: session("root", "foreground"),
+    };
+    const index = selectFleetIndex(source);
+    expect(index.rootsById.get("root")!.liveTasks.map((task) => task.taskId)).toEqual([
+      "root/foreground",
+    ]);
+    expect(index.rootsById.get("other")!.liveTasks.map((task) => task.taskId)).toEqual([
+      "other/mounted",
+    ]);
+    expect(selectFleetScope(index).counts.liveSeatCount).toBe(2);
+  });
+
   it("reuses one index for repeated calls on unchanged inputs", () => {
     const source = buildSource({ threads: [root], summaries: { root: [stale] } });
     expect(selectFleetIndex({ ...source })).toBe(selectFleetIndex(source));
@@ -346,6 +366,38 @@ describe("fleet index nested ownership", () => {
       unownedSeatCount: 1,
     });
     expect(selectFleetScope(index, { settledOnly: true }).unowned).toEqual([]);
+  });
+});
+
+describe("fleet index root requests and coverage", () => {
+  it("keeps paused tasks out of request counts and reports unloaded children apart", () => {
+    const pausedOnly = makeNavThread("paused-only", "proj-a", {
+      pendingOperatorActionCount: 1,
+      pendingOperatorActions: [{ kind: "paused_task", id: "p1", summary: "Paused", createdAt: T0 }],
+    });
+    const asking = makeNavThread("asking", "proj-a", {
+      pendingOperatorActionCount: 2,
+      pendingOperatorActions: [
+        { kind: "approval", id: "a1", summary: "Approve", createdAt: T0 },
+        { kind: "paused_task", id: "p2", summary: "Paused", createdAt: T0 },
+      ],
+    });
+    const partial = makeNavThread("partial", "proj-b", { activeSubagentCount: 3 });
+    const source = buildSource({
+      threads: [pausedOnly, asking, partial],
+      telemetry: [seat("loaded", "partial")],
+    });
+    const index = selectFleetIndex(source);
+    expect(["paused-only", "asking"].map((id) => index.rootsById.get(id)!.ownRequestCount)).toEqual(
+      [0, 1],
+    );
+    expect(index.rootsById.get("partial")!.unreportedTaskCount).toBe(2);
+    expect(selectFleetScope(index).counts).toMatchObject({
+      pendingRootCount: 1,
+      rootRequestCount: 1,
+      liveSeatCount: 1,
+      unreportedSeatCount: 2,
+    });
   });
 });
 
