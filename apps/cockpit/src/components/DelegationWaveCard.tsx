@@ -25,10 +25,11 @@ import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import "../styles/wave.css";
 
+import { useT } from "../i18n/index.ts";
 import { formatCompactTokens } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { FleetAgentEntry, FleetWaveGroup } from "../state/fleetReducer.ts";
-import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
+import { deriveWaveDisplayLabel, formatWaveLabel } from "../state/fleetWaveLabel.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { resolveProviderIdentityKey } from "../state/providerOptions.ts";
 import { reviewFleetAgent } from "../state/attentionInbox.ts";
@@ -143,6 +144,7 @@ const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
   readonly threadId: string;
   readonly item: WireOrchestrationV2DynamicToolTurnItem;
 }) {
+  const t = useT("fleet");
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
   const [expanded, setExpanded] = useState(false);
   const [hydratedItem, setHydratedItem] = useState<WireOrchestrationV2DynamicToolTurnItem | null>(
@@ -209,7 +211,9 @@ const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
       {expanded ? (
         <div className="mt-1 space-y-2 rounded-lg border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] p-2.5 text-xs">
           {loading ? (
-            <p className="font-mono text-2xs text-[var(--ink-muted)]">Loading tool details...</p>
+            <p className="font-mono text-2xs text-[var(--ink-muted)]">
+              {t("Loading tool details...")}
+            </p>
           ) : null}
           {loadError ? (
             <p role="alert" className="text-2xs text-[var(--status-failed)]">
@@ -219,7 +223,7 @@ const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
           {formattedInput ? (
             <div>
               <p className="mb-1 text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
-                Input
+                {t("Input")}
               </p>
               <pre className="max-h-48 overflow-auto rounded-md bg-[var(--surface-panel)] p-2 font-mono text-2xs text-[var(--ink-secondary)]">
                 {formattedInput}
@@ -229,7 +233,7 @@ const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
           {formattedOutput ? (
             <div>
               <p className="mb-1 text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
-                Output
+                {t("Output")}
               </p>
               <pre className="max-h-56 overflow-auto rounded-md bg-[var(--surface-panel)] p-2 font-mono text-2xs text-[var(--ink-secondary)]">
                 {formattedOutput}
@@ -328,6 +332,7 @@ const SubagentChildRow = memo(function SubagentChildRow({
   readonly onInspect: (agent: FleetAgentEntry) => void;
   readonly onReview: (agent: FleetAgentEntry) => void;
 }) {
+  const t = useT("fleet");
   const status = describeAgentStatus(
     agent,
     agent.childThreadId ? threadsById[agent.childThreadId] : null,
@@ -383,7 +388,9 @@ const SubagentChildRow = memo(function SubagentChildRow({
           <span className="min-w-0 truncate text-ui font-medium text-[var(--ink-primary)]">
             {agent.title}
           </span>
-          {agent.origin === "provider_native" ? <span className="wave-meta">Native</span> : null}
+          {agent.origin === "provider_native" ? (
+            <span className="wave-meta">{t("Native")}</span>
+          ) : null}
           {cwd && parentCwd && cwd !== parentCwd ? (
             <span className="wave-meta" title={cwd}>
               WT
@@ -449,10 +456,10 @@ const SubagentChildRow = memo(function SubagentChildRow({
             <button
               type="button"
               onClick={() => onReview(agent)}
-              aria-label={`Review ${agent.title}`}
+              aria-label={t("Review {title}", { title: agent.title })}
               className="wave-review ml-auto"
             >
-              Review <ChevronRight className="size-3" />
+              {t("Review")} <ChevronRight className="size-3" />
             </button>
           ) : null}
         </div>
@@ -470,6 +477,7 @@ function SaveRosterDialog({
   readonly defaultName: string;
   readonly onClose: () => void;
 }) {
+  const t = useT("fleet");
   const providers = useCockpitStore((state) => state.providers);
   const rosters = useCockpitStore((state) => state.settings?.teamRosters ?? EMPTY_ROSTERS);
   const settingsLoaded = useCockpitStore((state) => state.settings !== null);
@@ -507,7 +515,7 @@ function SaveRosterDialog({
   if (!body) return null;
   return createPortal(
     <ModalShell
-      label="Save as roster"
+      label={t("Save as roster")}
       dialogRef={dialogRef}
       onDismiss={onClose}
       onKeyDown={(event) => handleModalFocusTrap(event, dialogRef.current)}
@@ -515,12 +523,15 @@ function SaveRosterDialog({
       className="flex h-[min(640px,calc(100vh-48px))] w-[780px] max-w-[calc(100vw-32px)] flex-col overflow-hidden"
     >
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] bg-[var(--surface-popover)] px-4 py-3">
-        <h2 className="truncate text-sm font-semibold text-[var(--ink-primary)]">Save as roster</h2>
+        <h2 className="truncate text-sm font-semibold text-[var(--ink-primary)]">
+          {t("Save as roster")}
+        </h2>
       </header>
       <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-4">
         <p className="mb-2.5 text-2xs text-[var(--ink-secondary)]">
-          Seats come from this wave&apos;s models and efforts. Task prompts and roles are left to
-          the orchestrating agent.
+          {t(
+            "Seats come from this wave's models and efforts. Task prompts and roles are left to the orchestrating agent.",
+          )}
         </p>
         <RosterEditor
           draft={draft}
@@ -536,7 +547,7 @@ function SaveRosterDialog({
           onClick={onClose}
           className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
         >
-          Cancel
+          {t("Cancel")}
         </button>
         <button
           type="button"
@@ -544,7 +555,7 @@ function SaveRosterDialog({
           onClick={() => void handleSave()}
           className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-40"
         >
-          {saving ? "Saving..." : "Save roster"}
+          {saving ? t("Saving...") : t("Save roster")}
         </button>
       </div>
     </ModalShell>,
@@ -558,6 +569,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
   fleetVisible,
   foldedDelegationTools,
 }: DelegationWaveCardProps) {
+  const t = useT("fleet");
   const highlightWave = useCockpitStore((state) => state.highlightWave);
   const openCompareWithKeys = useCockpitStore((state) => state.openCompareWithKeys);
   const setWaveExpandedOverride = useCockpitStore((state) => state.setWaveExpandedOverride);
@@ -605,10 +617,11 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
     [threadsById, wave.agents],
   );
   const displayLabel = useMemo(
-    () => deriveWaveDisplayLabel(wave, foldedTools),
-    [foldedTools, wave],
+    () => deriveWaveDisplayLabel(wave, foldedTools, t),
+    [foldedTools, wave, t],
   );
-  const showTopicLabel = displayLabel !== wave.label;
+  const waveLabel = formatWaveLabel(wave);
+  const showTopicLabel = displayLabel !== waveLabel;
 
   const hasActive = waveSummary.running > 0;
   const hasAttention = waveSummary.needsYou > 0;
@@ -692,11 +705,41 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
     [wave.startedAtMs, waveCompletedAtMs],
   );
   const counts = [
-    [waveSummary.needsYou, "needs you", "var(--status-needs-you)", AlertTriangle],
-    [waveSummary.failed, "failed", "var(--status-failed)", CircleX],
-    [waveSummary.running, "running", "var(--status-working)", Clock3],
-    [waveSummary.stopped, "stopped", "var(--ink-muted)", CircleStop],
-    [waveSummary.done, "done", "var(--status-success)", Check],
+    [
+      waveSummary.needsYou,
+      "needs you",
+      "var(--status-needs-you)",
+      AlertTriangle,
+      t("{count} needs you", { count: waveSummary.needsYou }),
+    ],
+    [
+      waveSummary.failed,
+      "failed",
+      "var(--status-failed)",
+      CircleX,
+      t("{count} failed", { count: waveSummary.failed }),
+    ],
+    [
+      waveSummary.running,
+      "running",
+      "var(--status-working)",
+      Clock3,
+      t("{count} running", { count: waveSummary.running }),
+    ],
+    [
+      waveSummary.stopped,
+      "stopped",
+      "var(--ink-muted)",
+      CircleStop,
+      t("{count} stopped", { count: waveSummary.stopped }),
+    ],
+    [
+      waveSummary.done,
+      "done",
+      "var(--status-success)",
+      Check,
+      t("{count} done", { count: waveSummary.done }),
+    ],
   ] as const;
   const Disclosure = isExpanded ? ChevronDown : ChevronRight;
   const isCouncil = wave.rosterName !== undefined || wave.totalCount >= 2;
@@ -713,12 +756,17 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
     >
       <div className="hud-wave-head" data-wave-hud-head="">
         <span className="hud-wave-head-title">
-          {isCouncil ? "Council wave" : "Wave"} · {wave.totalCount}{" "}
-          {wave.totalCount === 1 ? "seat" : "seats"}
+          {isCouncil
+            ? wave.totalCount === 1
+              ? t("Council wave · {count} seat", { count: wave.totalCount })
+              : t("Council wave · {count} seats", { count: wave.totalCount })
+            : wave.totalCount === 1
+              ? t("Wave · {count} seat", { count: wave.totalCount })
+              : t("Wave · {count} seats", { count: wave.totalCount })}
         </span>
         {waveTokens > 0 ? (
           <span className="hud-readout" data-wave-token-total={waveTokens}>
-            {formatCompactTokens(waveTokens)} tok
+            {t("{tokens} tok", { tokens: formatCompactTokens(waveTokens) })}
           </span>
         ) : null}
       </div>
@@ -736,7 +784,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
               {displayLabel}
             </span>
             {showTopicLabel ? (
-              <span className="wave-sequence truncate text-[var(--ink-muted)]">{wave.label}</span>
+              <span className="wave-sequence truncate text-[var(--ink-muted)]">{waveLabel}</span>
             ) : null}
             {!isExpanded ? (
               <span className="wave-faces">
@@ -756,27 +804,29 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
               className="wave-review"
               onClick={() => handleReview(firstAttentionAgent)}
             >
-              <AlertTriangle className="size-3" /> Review
+              <AlertTriangle className="size-3" /> {t("Review")}
             </button>
           ) : null}
           {wave.agents.length >= 2 ? (
             <button
               type="button"
-              aria-label="Compare"
-              title="Compare wave reports"
+              aria-label={t("Compare")}
+              title={t("Compare wave reports")}
               onClick={handleCompareWave}
               className="wave-action"
             >
               <Columns2 className="size-3.5" />
-              <span>Compare</span>
+              <span>{t("Compare")}</span>
             </button>
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 tabular-nums">
           <span className="wave-total text-[var(--ink-muted)]">
-            {wave.totalCount} {wave.totalCount === 1 ? "agent" : "agents"}
+            {wave.totalCount === 1
+              ? t("{count} agent", { count: wave.totalCount })
+              : t("{count} agents", { count: wave.totalCount })}
           </span>
-          {counts.map(([count, label, color, Icon]) =>
+          {counts.map(([count, label, color, Icon, text]) =>
             count > 0 ? (
               <span
                 key={label}
@@ -784,7 +834,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
                 className="inline-flex items-center gap-1 whitespace-nowrap"
               >
                 <Icon className="size-3" aria-hidden="true" />
-                {count} {label}
+                {text}
               </span>
             ) : null,
           )}
@@ -793,12 +843,12 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
               <button
                 type="button"
                 onClick={() => highlightWave(wave.waveId)}
-                aria-label={`Focus ${wave.label} in Fleet`}
-                title="Focus in Fleet"
+                aria-label={t("Focus {wave} in Fleet", { wave: waveLabel })}
+                title={t("Focus in Fleet")}
                 className="wave-action"
               >
                 <Crosshair className="size-3.5" />
-                <span>Focus in Fleet</span>
+                <span>{t("Focus in Fleet")}</span>
               </button>
             ) : null}
             {foldedTools.length > 0 ? (
@@ -806,12 +856,12 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
                 type="button"
                 aria-expanded={toolsDrawerOpen}
                 onClick={() => setToolsDrawerOpen((prev) => !prev)}
-                aria-label={`Tool details (${foldedTools.length})`}
-                title={`Tool details (${foldedTools.length})`}
+                aria-label={t("Tool details ({count})", { count: foldedTools.length })}
+                title={t("Tool details ({count})", { count: foldedTools.length })}
                 className="wave-action"
               >
                 <Wrench className="size-3" />
-                <span>Tool details ({foldedTools.length})</span>
+                <span>{t("Tool details ({count})", { count: foldedTools.length })}</span>
               </button>
             ) : null}
           </div>
@@ -885,7 +935,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
                 }
                 className="flex cursor-pointer items-center justify-center rounded-md px-2 py-1.5 font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
-                {showAllChildren ? "Show fewer" : `Show ${hiddenCount} more`}
+                {showAllChildren ? t("Show fewer") : t("Show {count} more", { count: hiddenCount })}
               </button>
             ) : null}
             {wave.agents.length > 0 ? (
@@ -895,7 +945,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
                 className="ml-auto flex cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1.5 font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <Save className="h-3 w-3" />
-                Save as roster
+                {t("Save as roster")}
               </button>
             ) : null}
           </div>

@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 
+import { useT, type Translator } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { FleetAgentEntry } from "../state/fleetReducer.ts";
 import { parseWorkspaceDiffStat, type NeuralTape } from "../state/neuralTape.ts";
@@ -44,20 +45,19 @@ interface AgentStamp {
 
 /** Mono status code for a seat: TOOL_RUN, THINKING, APPROVAL, DONE, FAIL, FLATLINE. */
 export function resolveAgentStamp(status: AgentStatusDescription, flatlined: boolean): AgentStamp {
-  const code = (label: string) => label.toUpperCase().replace(/\s+/gu, "_");
   switch (status.kind) {
     case "paused":
-      return { code: status.label, tone: "warn" };
+      return { code: "Paused", tone: "warn" };
     case "failed":
       return { code: "FAIL", tone: "fail" };
     case "stopped":
     case "interrupted":
-      return { code: code(status.label), tone: "muted" };
+      return { code: status.code, tone: "muted" };
     case "done":
       return { code: "DONE", tone: "success" };
     case "needs_you":
       return {
-        code: code(status.label.replace(/^Needs\s+/u, "")),
+        code: status.code.replace(/^NEEDS_/u, ""),
         tone: status.tone === "input" ? "input" : "warn",
       };
     case "asked_parent":
@@ -72,6 +72,45 @@ export function resolveAgentStamp(status: AgentStatusDescription, flatlined: boo
   return { code: "STARTING", tone: "muted" };
 }
 
+function stampText(code: string, t: Translator): string {
+  switch (code) {
+    case "Paused":
+      return t("Paused");
+    case "FAIL":
+      return t("FAIL");
+    case "DONE":
+      return t("DONE");
+    case "TIMED_OUT":
+      return t("TIMED_OUT");
+    case "ROLLED_BACK":
+      return t("ROLLED_BACK");
+    case "STOPPED":
+      return t("STOPPED");
+    case "INTERRUPTED":
+      return t("INTERRUPTED");
+    case "INPUT":
+      return t("INPUT");
+    case "SECRET":
+      return t("SECRET");
+    case "APPROVAL":
+      return t("APPROVAL");
+    case "ASKED_PARENT":
+      return t("ASKED_PARENT");
+    case "FLATLINE":
+      return t("FLATLINE");
+    case "TOOL_RUN":
+      return t("TOOL_RUN");
+    case "THINKING":
+      return t("THINKING");
+    case "WAITING":
+      return t("WAITING");
+    case "STARTING":
+      return t("STARTING");
+    default:
+      return code;
+  }
+}
+
 export function AgentStampTag({
   stamp,
   children,
@@ -79,9 +118,10 @@ export function AgentStampTag({
   readonly stamp: AgentStamp;
   readonly children?: ReactNode;
 }) {
+  const t = useT("fleet");
   return (
     <span data-agent-stamp={stamp.code} data-tone={stamp.tone} className="hud-stamp hud-tag">
-      {children ?? stamp.code}
+      {children ?? stampText(stamp.code, t)}
     </span>
   );
 }
@@ -177,6 +217,7 @@ export function AgentRow({
   /** Detail rows rendered below the plan progress. */
   readonly footer?: ReactNode;
 }) {
+  const t = useT("fleet");
   const styles = VARIANT_STYLES[variant];
   const providerMeta = resolveProviderIdentityMeta(agent.providerDriver, agent.providerInstanceId);
   const tape = useCockpitStore((state) => selectSeatTape(state.neuralTapeBySeatKey, agent));
@@ -220,7 +261,7 @@ export function AgentRow({
               <NeuralTapeSpark
                 samples={tape}
                 stalled={stalled}
-                ariaLabel={`${agent.title} activity`}
+                ariaLabel={t("{title} activity", { title: agent.title })}
               />
             ) : null}
             {diffStat !== null && agent.workspace?.status === "ready" ? (

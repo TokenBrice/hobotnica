@@ -5,6 +5,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, Profiler } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { getActiveElapsedTimerCount } from "../state/elapsedTimer.ts";
 import {
@@ -752,5 +753,46 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
     expect(laser("child-b")?.getAttribute("data-tone")).toBe("fail");
     expect(stamp("child-a")?.textContent).toBe("THINKING");
     vi.useRealTimers();
+  });
+
+  it("switches a mounted wave to Serbian and back without touching seat data or stamp codes", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(T0_MS + 60_000);
+    const head = () =>
+      container.querySelector("[data-wave-hud-head] .hud-wave-head-title")?.textContent;
+    const betaTitle = () =>
+      container.querySelector<HTMLElement>('[data-wave-child-key="child-b"] [data-wave-inspect]')
+        ?.title;
+    try {
+      renderLiveWave(T0_MS + 50_000);
+      expect(head()).toBe("Council wave · 2 seats");
+
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+      expect(head()).toBe("Талас већа · 2 места");
+      expect(container.textContent).toContain("2 агента");
+      expect(container.textContent).toContain("2 у току");
+      expect(stamp("child-a")?.getAttribute("data-agent-stamp")).toBe("THINKING");
+      expect(stamp("child-a")?.textContent).toBe("РАЗМИШЉА");
+      expect(stamp("child-b")?.getAttribute("data-agent-stamp")).toBe("TOOL_RUN");
+      expect(stamp("child-b")?.textContent).toBe("АЛАТ");
+      expect(betaTitle()).toContain("Seat Beta");
+      expect(betaTitle()).toContain("Претражује датотеке");
+      expect(container.textContent).toContain("Audit guards");
+      expect(
+        container
+          .querySelector('[data-wave-child-key="child-a"] [data-agent-telemetry] svg')
+          ?.getAttribute("aria-label"),
+      ).toBe("Активност: Seat Alpha");
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+      vi.useRealTimers();
+    }
+    expect(head()).toBe("Council wave · 2 seats");
+    expect(stamp("child-b")?.textContent).toBe("TOOL_RUN");
+    expect(betaTitle()).toContain("Searching files");
   });
 });

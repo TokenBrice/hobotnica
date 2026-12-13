@@ -27,6 +27,7 @@ import {
   type ForwardedShortcutEvent,
   type LightboxImage,
 } from "../../state/cockpitHelpers.ts";
+import { useT, type Translator } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
   groupFleetAgentsByWave,
@@ -34,6 +35,7 @@ import {
   type FleetAgentEntry,
   type FleetWaveGroup,
 } from "../../state/fleetReducer.ts";
+import { formatWaveLabel } from "../../state/fleetWaveLabel.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import { summarizeFleet } from "../../state/subagentFormat.ts";
 import { CockpitRpcError } from "../../wire/rpcClient.ts";
@@ -66,10 +68,11 @@ const NARROW_TOP_WIDTH_PX = 680;
 type TopDensity = "compact" | "expanded";
 type TopPane = "graph" | "files";
 
-const TOP_PANES: ReadonlyArray<{ readonly id: TopPane; readonly label: string }> = [
-  { id: "graph", label: "Wave Graph" },
-  { id: "files", label: "Files" },
-];
+const TOP_PANES: ReadonlyArray<TopPane> = ["graph", "files"];
+
+function topPaneLabel(pane: TopPane, t: Translator): string {
+  return pane === "graph" ? t("Wave Graph") : t("Files");
+}
 
 type SeatDeliveryStatus = "steered" | "skipped" | "failed";
 
@@ -189,7 +192,23 @@ async function deliverSteer(
   );
 }
 
-function describeSteerBatch(batch: SteerBatch): {
+function skipReasonLabel(reason: string, t: Translator): string {
+  switch (reason) {
+    case "settled":
+      return t("settled");
+    case "run changed":
+      return t("run changed");
+    case "not steerable":
+      return t("not steerable");
+    default:
+      return reason;
+  }
+}
+
+function describeSteerBatch(
+  batch: SteerBatch,
+  t: Translator,
+): {
   readonly tone: "ok" | "partial" | "fail";
   readonly message: string;
 } {
@@ -200,18 +219,26 @@ function describeSteerBatch(batch: SteerBatch): {
   const total = deliveries.length;
   const parts = [
     steered === total
-      ? `Steered ${steered} ${steered === 1 ? "seat" : "seats"}`
-      : `Steered ${steered} of ${total}`,
+      ? steered === 1
+        ? t("Steered {count} seat", { count: steered })
+        : t("Steered {count} seats", { count: steered })
+      : t("Steered {steered} of {count}", { steered, count: total }),
   ];
   if (skipped.length > 0) {
     const reasons = [...new Set(skipped.map((delivery) => delivery.error ?? "settled"))];
     parts.push(
-      `skipped ${skipped.map((delivery) => delivery.label).join(", ")} (${reasons.join(", ")})`,
+      t("skipped {seats} ({reasons})", {
+        seats: skipped.map((delivery) => delivery.label).join(", "),
+        reasons: reasons.map((reason) => skipReasonLabel(reason, t)).join(", "),
+      }),
     );
   }
   if (failed.length > 0) {
     parts.push(
-      `failed ${failed.map((delivery) => delivery.label).join(", ")} (${failed[0]!.error ?? "unknown error"})`,
+      t("failed {seats} ({error})", {
+        seats: failed.map((delivery) => delivery.label).join(", "),
+        error: failed[0]!.error ?? t("unknown error"),
+      }),
     );
   }
   return {
@@ -221,6 +248,7 @@ function describeSteerBatch(batch: SteerBatch): {
 }
 
 function WaveSteerBar({ wave }: { readonly wave: FleetWaveGroup }) {
+  const t = useT("fleet");
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const inputId = useId();
   const [text, setText] = useState("");
@@ -234,7 +262,7 @@ function WaveSteerBar({ wave }: { readonly wave: FleetWaveGroup }) {
   // A partial delivery pins the message so a retry sends exactly what the others received.
   const locked = batch !== null && failed.length > 0;
   const trimmed = text.trim();
-  const outcome = batch === null ? null : describeSteerBatch(batch);
+  const outcome = batch === null ? null : describeSteerBatch(batch, t);
 
   const settle = (next: SteerBatch) => {
     setSending(false);
@@ -295,12 +323,12 @@ function WaveSteerBar({ wave }: { readonly wave: FleetWaveGroup }) {
     <form
       data-stage-wave-steer={wave.waveId}
       data-steer-locked={locked ? "true" : undefined}
-      aria-label={`Steer every live seat in ${wave.label}`}
+      aria-label={t("Steer every live seat in {wave}", { wave: formatWaveLabel(wave) })}
       onSubmit={(event) => void handleSubmit(event)}
       className="syn-stage-steer hud-chamfer-sm"
     >
       <label className="syn-stage-steer-label" htmlFor={inputId}>
-        STEER WAVE ▸
+        {t("STEER WAVE ▸")}
       </label>
       <input
         id={inputId}
@@ -311,10 +339,12 @@ function WaveSteerBar({ wave }: { readonly wave: FleetWaveGroup }) {
         onChange={(event) => setText(event.target.value)}
         placeholder={
           seats.length === 0
-            ? "No live app-owned seats to steer"
-            : `Steer ${seats.length} live ${seats.length === 1 ? "seat" : "seats"} at once`
+            ? t("No live app-owned seats to steer")
+            : seats.length === 1
+              ? t("Steer {count} live seat at once", { count: 1 })
+              : t("Steer {count} live seats at once", { count: seats.length })
         }
-        aria-label="Wave steer message"
+        aria-label={t("Wave steer message")}
         className="syn-stage-steer-input"
       />
       {outcome !== null ? (
@@ -329,9 +359,9 @@ function WaveSteerBar({ wave }: { readonly wave: FleetWaveGroup }) {
       ) : nativeCount > 0 ? (
         <span
           className="syn-stage-steer-outcome"
-          title="Provider-native seats have no child thread"
+          title={t("Provider-native seats have no child thread")}
         >
-          {nativeCount} native skipped
+          {t("{count} native skipped", { count: nativeCount })}
         </span>
       ) : null}
       {locked ? (
@@ -340,19 +370,23 @@ function WaveSteerBar({ wave }: { readonly wave: FleetWaveGroup }) {
             type="submit"
             data-stage-wave-steer-retry={failed.length}
             disabled={sending}
-            aria-label={`Retry the steer on ${failed.map((delivery) => delivery.label).join(", ")}`}
+            aria-label={t("Retry the steer on {seats}", {
+              seats: failed.map((delivery) => delivery.label).join(", "),
+            })}
             className="syn-stage-btn"
           >
             <CornerDownLeft className="h-3 w-3" aria-hidden="true" />
-            <span>{sending ? "Retrying" : `Retry failed (${failed.length})`}</span>
+            <span>
+              {sending ? t("Retrying") : t("Retry failed ({count})", { count: failed.length })}
+            </span>
           </button>
           <button
             type="button"
             data-icon-only="true"
             data-stage-wave-steer-discard=""
             disabled={sending}
-            aria-label="Discard the failed steer"
-            title="Discard"
+            aria-label={t("Discard the failed steer")}
+            title={t("Discard")}
             onClick={() => setBatch(null)}
             className="syn-stage-btn"
           >
@@ -364,11 +398,15 @@ function WaveSteerBar({ wave }: { readonly wave: FleetWaveGroup }) {
           type="submit"
           data-stage-wave-steer-send=""
           disabled={sending || trimmed.length === 0 || seats.length === 0}
-          aria-label={`Steer ${seats.length} live ${seats.length === 1 ? "seat" : "seats"}`}
+          aria-label={
+            seats.length === 1
+              ? t("Steer {count} live seat", { count: 1 })
+              : t("Steer {count} live seats", { count: seats.length })
+          }
           className="syn-stage-btn"
         >
           <CornerDownLeft className="h-3 w-3" aria-hidden="true" />
-          <span>{sending ? "Steering" : `Steer ${seats.length}`}</span>
+          <span>{sending ? t("Steering") : t("Steer {count}", { count: seats.length })}</span>
         </button>
       )}
     </form>
@@ -410,6 +448,7 @@ function ThreadSynapseExecutionStage({
   pinned,
   onLocateWave,
 }: SynapseExecutionStageProps) {
+  const t = useT("fleet");
   const allAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const inspectedTarget = useCockpitStore((state) => state.inspectedChild.target);
@@ -452,9 +491,10 @@ function ThreadSynapseExecutionStage({
   const waveAgents = wave?.agents ?? allAgents;
   const counts = useMemo(() => summarizeFleet(waveAgents, threadsById), [threadsById, waveAgents]);
   const report = useMemo(
-    () => (wave === null ? null : buildWaveReport(wave, threadsById)),
-    [threadsById, wave],
+    () => (wave === null ? null : buildWaveReport(wave, threadsById, t)),
+    [threadsById, wave, t],
   );
+  const waveLabel = wave === null ? null : formatWaveLabel(wave);
   const narrow = useNarrowTopLayer(topRef, waves.length > 0);
   const collisionCount = useMemo(() => countWorkingSetCollisionFiles(waveAgents), [waveAgents]);
   const inspecting = inspectedTarget !== null;
@@ -484,9 +524,12 @@ function ThreadSynapseExecutionStage({
     return (keys.length >= 2 || stale > 0) && !sameAsWave ? { keys, stale } : null;
   }, [allAgents, pinnedKeys, waveSeatKeys]);
   const compareLabel =
-    wave === null
-      ? "Compare seats (Alt+C)"
-      : `Compare ${waveSeatKeys.length} ${wave.label} seats (Alt+C)`;
+    waveLabel === null
+      ? t("Compare seats (Alt+C)")
+      : t("Compare {count} {wave} seats (Alt+C)", {
+          count: waveSeatKeys.length,
+          wave: waveLabel,
+        });
   const tabId = (pane: TopPane) => `${paneIdBase}-tab-${pane}`;
   const panelId = (pane: TopPane) => `${paneIdBase}-panel-${pane}`;
   const paneProps = (pane: TopPane) =>
@@ -514,7 +557,7 @@ function ThreadSynapseExecutionStage({
               : null;
     if (next === null) return;
     event.preventDefault();
-    setTopPane(TOP_PANES[next]!.id);
+    setTopPane(TOP_PANES[next]!);
     tabRefs.current[next]?.focus();
   };
 
@@ -522,7 +565,7 @@ function ThreadSynapseExecutionStage({
     <section
       ref={stageRef}
       tabIndex={-1}
-      aria-label="Live execution stage"
+      aria-label={t("Live execution stage")}
       data-synapse-execution-stage=""
       data-inspecting={inspecting ? "true" : undefined}
       data-top-density={densityOverride ?? undefined}
@@ -530,29 +573,45 @@ function ThreadSynapseExecutionStage({
     >
       <header className="syn-stage-header">
         <Radar aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--syn-cyan)]" />
-        <h2 className="syn-stage-eyebrow">Live Execution Stage</h2>
+        <h2 className="syn-stage-eyebrow">{t("Live Execution Stage")}</h2>
         <span
           data-stage-counts=""
-          aria-label={`${wave === null ? "" : `${wave.label}: `}${counts.done} of ${counts.total} done, ${counts.running} running, ${counts.needsYou} need you, ${counts.failed} failed; ${allAgents.length} total in thread`}
+          aria-label={`${waveLabel === null ? "" : `${waveLabel}: `}${t(
+            "{done} of {count} done, {running} running, {needsYou} need you, {failed} failed; {total} total in thread",
+            {
+              done: counts.done,
+              count: counts.total,
+              running: counts.running,
+              needsYou: counts.needsYou,
+              failed: counts.failed,
+              total: allAgents.length,
+            },
+          )}`}
           className="syn-stage-counts"
         >
-          {wave !== null ? (
-            <span className="truncate text-[var(--ink-primary)]">{wave.label}</span>
+          {waveLabel !== null ? (
+            <span className="truncate text-[var(--ink-primary)]">{waveLabel}</span>
           ) : null}
           <span data-stage-wave-done="">
-            {counts.done} of {counts.total} done
+            {t("{done} of {count} done", { done: counts.done, count: counts.total })}
           </span>
           {counts.running > 0 ? (
-            <span className="text-[var(--status-working)]">{counts.running} running</span>
+            <span className="text-[var(--status-working)]">
+              {t("{count} running", { count: counts.running })}
+            </span>
           ) : null}
           {counts.needsYou > 0 ? (
-            <span className="text-[var(--status-needs-you)]">{counts.needsYou} needs you</span>
+            <span className="text-[var(--status-needs-you)]">
+              {t("{count} needs you", { count: counts.needsYou })}
+            </span>
           ) : null}
           {counts.failed > 0 ? (
-            <span className="text-[var(--status-failed)]">{counts.failed} failed</span>
+            <span className="text-[var(--status-failed)]">
+              {t("{count} failed", { count: counts.failed })}
+            </span>
           ) : null}
           <span data-stage-thread-total="" className="syn-stage-counts-total">
-            {allAgents.length} total in thread
+            {t("{count} total in thread", { count: allAgents.length })}
           </span>
         </span>
         <button
@@ -565,7 +624,10 @@ function ThreadSynapseExecutionStage({
           className="syn-stage-btn"
         >
           <Columns2 className="h-3 w-3" />
-          <span>Compare{canCompare ? ` ${waveSeatKeys.length}` : ""}</span>
+          <span>
+            {t("Compare")}
+            {canCompare ? ` ${waveSeatKeys.length}` : ""}
+          </span>
           <kbd className="syn-stage-kbd">Alt+C</kbd>
         </button>
         {onTogglePin ? (
@@ -575,8 +637,8 @@ function ThreadSynapseExecutionStage({
             data-icon-only="true"
             onClick={onTogglePin}
             aria-pressed={pinned}
-            title={pinned ? "Unpin stage" : "Pin stage beside chats"}
-            aria-label={pinned ? "Unpin stage" : "Pin stage beside chats"}
+            title={pinned ? t("Unpin stage") : t("Pin stage beside chats")}
+            aria-label={pinned ? t("Unpin stage") : t("Pin stage beside chats")}
           >
             {pinned ? <PinOff size={14} /> : <Pin size={14} />}
           </button>
@@ -584,8 +646,8 @@ function ThreadSynapseExecutionStage({
         <button
           type="button"
           data-icon-only="true"
-          aria-label="Close execution stage"
-          title="Close"
+          aria-label={t("Close execution stage")}
+          title={t("Close")}
           onClick={onClose}
           className="syn-stage-btn"
         >
@@ -595,8 +657,10 @@ function ThreadSynapseExecutionStage({
 
       {waves.length === 0 && inspectedTarget === null ? (
         <div className="syn-stage-deck-empty">
-          <p className="text-xs">No subagents on this thread yet.</p>
-          <p className="text-2xs">Delegated seats appear here live as soon as a wave launches.</p>
+          <p className="text-xs">{t("No subagents on this thread yet.")}</p>
+          <p className="text-2xs">
+            {t("Delegated seats appear here live as soon as a wave launches.")}
+          </p>
         </div>
       ) : (
         <div className="syn-stage-body">
@@ -609,8 +673,9 @@ function ThreadSynapseExecutionStage({
             >
               <div className="syn-stage-top-bar">
                 {narrow ? (
-                  <div role="tablist" aria-label="Stage top layer" className="syn-stage-tabs">
-                    {TOP_PANES.map((pane, index) => {
+                  <div role="tablist" aria-label={t("Stage top layer")} className="syn-stage-tabs">
+                    {TOP_PANES.map((paneId, index) => {
+                      const pane = { id: paneId, label: topPaneLabel(paneId, t) };
                       const badge = pane.id === "files" && collisionCount > 0;
                       return (
                         <button
@@ -626,7 +691,15 @@ function ThreadSynapseExecutionStage({
                           aria-controls={panelId(pane.id)}
                           aria-label={
                             badge
-                              ? `${pane.label}, ${collisionCount} ${collisionCount === 1 ? "collision" : "collisions"}`
+                              ? collisionCount === 1
+                                ? t("{label}, {count} collision", {
+                                    label: pane.label,
+                                    count: collisionCount,
+                                  })
+                                : t("{label}, {count} collisions", {
+                                    label: pane.label,
+                                    count: collisionCount,
+                                  })
                               : undefined
                           }
                           tabIndex={topPane === pane.id ? 0 : -1}
@@ -645,14 +718,14 @@ function ThreadSynapseExecutionStage({
                     })}
                   </div>
                 ) : (
-                  <span className="syn-section-title">Wave topology</span>
+                  <span className="syn-section-title">{t("Wave topology")}</span>
                 )}
                 <span className="flex-1" />
                 <button
                   type="button"
                   data-stage-density-toggle=""
-                  aria-label={compact ? "Expand wave topology" : "Compact wave topology"}
-                  title={compact ? "Expand wave topology" : "Compact wave topology"}
+                  aria-label={compact ? t("Expand wave topology") : t("Compact wave topology")}
+                  title={compact ? t("Expand wave topology") : t("Compact wave topology")}
                   onClick={() => setDensityOverride(compact ? "expanded" : "compact")}
                   className="syn-stage-btn"
                 >
@@ -661,7 +734,7 @@ function ThreadSynapseExecutionStage({
                   ) : (
                     <ChevronsDownUp className="h-3 w-3" />
                   )}
-                  <span>{compact ? "Expand" : "Compact"}</span>
+                  <span>{compact ? t("Expand") : t("Compact")}</span>
                 </button>
               </div>
               {wave !== null && wave.activeCount > 0 ? (
@@ -694,14 +767,14 @@ function ThreadSynapseExecutionStage({
           <div data-stage-inspector-deck="" className="syn-stage-deck syn-surface">
             {inspectedTarget !== null ? (
               <PanelErrorBoundary
-                panelName="Live Child Inspector"
+                panelName={t("Live Child Inspector")}
                 placement="rail"
                 onDismiss={() => inspectSubagent(null)}
               >
                 <LiveChildInspector
                   inspectorRef={inspectorRef}
                   showNavToggle={false}
-                  backLabel="Stage"
+                  backLabel={t("Stage")}
                   onBack={() => inspectSubagent(null)}
                   onOpenImage={onOpenImage}
                   onForwardedShortcut={onForwardedShortcut}

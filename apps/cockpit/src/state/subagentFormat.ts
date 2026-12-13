@@ -8,6 +8,7 @@ import type {
   WireSubagentTokenUsage,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { getT } from "../i18n/index.ts";
 import type { ClaudeVillePortraitMood } from "./claudevillePortraitCache.ts";
 import { formatCompactTokens } from "./cockpitHelpers.ts";
 import { formatCompactDuration, formatDurationMs } from "./elapsedTimer.ts";
@@ -37,6 +38,8 @@ export type AgentStatusTone = "working" | "success" | "needs_you" | "input" | "f
 export interface AgentStatusDescription {
   readonly kind: CanonicalAgentStatusKind;
   readonly tone: AgentStatusTone;
+  /** Language-independent label code, such as TIMED_OUT, for stamps and data attributes. */
+  readonly code: string;
   readonly label: string;
   readonly detail: string | null;
   readonly dotColorVar: string;
@@ -75,30 +78,66 @@ export interface FleetSummaryCounts {
   readonly worstTone: "needs_you" | "failed" | "working" | "success" | "muted";
 }
 
-const RAW_TOOL_LABELS: Readonly<Record<string, string>> = {
-  command_execution: "Running command",
-  file_change: "Editing file",
-  file_read: "Reading file",
-  file_search: "Searching files",
-  web_search: "Searching web",
-  web_fetch: "Fetching web page",
-  dynamic_tool: "Running tool",
-  delegate_task: "Delegating task",
-  bash: "Running command",
-  shell: "Running command",
-  run_command: "Running command",
-  terminal: "Running command",
-  edit_file: "Editing file",
-  write_file: "Editing file",
-  apply_patch: "Editing file",
-  read_file: "Reading file",
-  grep: "Searching files",
-  rg: "Searching files",
-  glob: "Searching files",
-  find_files: "Searching files",
-  search_web: "Searching web",
-  fetch_url: "Fetching web page",
+type ToolActivity =
+  | "command"
+  | "edit"
+  | "read"
+  | "search_files"
+  | "search_web"
+  | "fetch_web"
+  | "tool"
+  | "delegate";
+
+const RAW_TOOL_ACTIVITY: Readonly<Record<string, ToolActivity>> = {
+  command_execution: "command",
+  file_change: "edit",
+  file_read: "read",
+  file_search: "search_files",
+  web_search: "search_web",
+  web_fetch: "fetch_web",
+  dynamic_tool: "tool",
+  delegate_task: "delegate",
+  bash: "command",
+  shell: "command",
+  run_command: "command",
+  terminal: "command",
+  edit_file: "edit",
+  write_file: "edit",
+  apply_patch: "edit",
+  read_file: "read",
+  grep: "search_files",
+  rg: "search_files",
+  glob: "search_files",
+  find_files: "search_files",
+  search_web: "search_web",
+  fetch_url: "fetch_web",
 };
+
+function rawToolLabel(name: string): string | null {
+  const key = name.toLowerCase();
+  if (!Object.hasOwn(RAW_TOOL_ACTIVITY, key)) return null;
+  const t = getT("fleet");
+  switch (RAW_TOOL_ACTIVITY[key]) {
+    case "command":
+      return t("Running command");
+    case "edit":
+      return t("Editing file");
+    case "read":
+      return t("Reading file");
+    case "search_files":
+      return t("Searching files");
+    case "search_web":
+      return t("Searching web");
+    case "fetch_web":
+      return t("Fetching web page");
+    case "tool":
+      return t("Running tool");
+    case "delegate":
+      return t("Delegating task");
+    default:
+      return null;
+  }
+}
 
 const TONE_DOT_VARS: Readonly<Record<AgentStatusTone, string>> = {
   working: "var(--status-working)",
@@ -138,17 +177,16 @@ function dedupeAgainstTitle(
 function humanizeToolName(toolName: string | null | undefined): string | null {
   const cleaned = nonEmptyString(toolName);
   if (cleaned === null) return null;
-  const lower = cleaned.toLowerCase();
-  const direct = RAW_TOOL_LABELS[lower];
-  if (direct !== undefined) return direct;
+  const direct = rawToolLabel(cleaned);
+  if (direct !== null) return direct;
 
   const stripped = cleaned
     .replace(/^mcp__[^_]+__/iu, "")
     .replace(/^mcp_[a-z0-9-]+_/iu, "")
     .replace(/^[^.:/]+[.:/]/u, "")
     .trim();
-  const strippedDirect = RAW_TOOL_LABELS[stripped.toLowerCase()];
-  if (strippedDirect !== undefined) return strippedDirect;
+  const strippedDirect = rawToolLabel(stripped);
+  if (strippedDirect !== null) return strippedDirect;
 
   const words = stripped.replace(/[_-]+/gu, " ").replace(/\s+/gu, " ").trim();
   if (words.length === 0) return null;
@@ -158,20 +196,21 @@ function humanizeToolName(toolName: string | null | undefined): string | null {
 function humanizeIfRawToolEnum(value: string | null | undefined): string | null {
   const cleaned = nonEmptyString(value);
   if (cleaned === null) return null;
-  return RAW_TOOL_LABELS[cleaned.toLowerCase()] ?? cleaned;
+  return rawToolLabel(cleaned) ?? cleaned;
 }
 
 function formatUsageLimitResetHint(resetAt: string | null | undefined): string | null {
   const cleaned = nonEmptyString(resetAt);
   if (cleaned === null) return null;
   const parsed = Date.parse(cleaned);
+  const t = getT("fleet");
   if (!Number.isFinite(parsed)) {
-    return `resets ${cleaned}`;
+    return t("resets {time}", { time: cleaned });
   }
   const date = new Date(parsed);
   const hh = String(date.getUTCHours()).padStart(2, "0");
   const mm = String(date.getUTCMinutes()).padStart(2, "0");
-  return `resets ${hh}:${mm} UTC`;
+  return t("resets {time} UTC", { time: `${hh}:${mm}` });
 }
 
 export function getOperatorPendingActions(
@@ -186,6 +225,7 @@ export function getOperatorPendingActions(
 function buildStatus(
   kind: CanonicalAgentStatusKind,
   tone: AgentStatusTone,
+  code: string,
   label: string,
   detail: string | null,
   flags: {
@@ -197,6 +237,7 @@ function buildStatus(
   return {
     kind,
     tone,
+    code,
     label,
     detail,
     dotColorVar: TONE_DOT_VARS[tone],
@@ -210,23 +251,26 @@ export function formatPausedReason(
   pause: WireDelegatedTaskPause,
   executionTimeoutMs?: number,
 ): string {
+  const t = getT("fleet");
   if (pause.reason === "execution_timeout") {
     return executionTimeoutMs !== undefined
-      ? `Timed out (${formatCompactDuration(executionTimeoutMs)})`
-      : "Timed out";
+      ? t("Timed out ({duration})", { duration: formatCompactDuration(executionTimeoutMs) })
+      : t("Timed out");
   }
-  return "Turn limit reached";
+  return t("Turn limit reached");
 }
 
 export function describeAgentStatus(
   agent: FleetAgentEntry,
   childShell?: WireOrchestrationV2ThreadShell | null,
 ): AgentStatusDescription {
+  const t = getT("fleet");
   if (agent.pause !== null) {
     return buildStatus(
       "paused",
       "needs_you",
-      "Paused",
+      "PAUSED",
+      t("Paused"),
       formatPausedReason(agent.pause, agent.executionTimeoutMs),
       {
         isTerminal: false,
@@ -243,13 +287,13 @@ export function describeAgentStatus(
         nonEmptyString(childShell?.lastError) ??
         nonEmptyString(agent.failureClass) ??
         nonEmptyString(childShell?.lastErrorClass) ??
-        "Failed";
+        t("Failed");
       const resetHint = formatUsageLimitResetHint(childShell?.usageLimitResetAt);
       const detail =
         resetHint !== null && !baseDetail.toLowerCase().includes("reset")
           ? collapseSingleLine(`${baseDetail} · ${resetHint}`)
           : collapseSingleLine(baseDetail);
-      return buildStatus("failed", "failed", "Failed", detail, {
+      return buildStatus("failed", "failed", "FAILED", t("Failed"), detail, {
         isTerminal: true,
         isActive: false,
         needsOperatorAttention: false,
@@ -265,9 +309,11 @@ export function describeAgentStatus(
     ) {
       const detail =
         agent.executionTimeoutMs !== undefined
-          ? `Timed out (${formatCompactDuration(agent.executionTimeoutMs)})`
+          ? t("Timed out ({duration})", {
+              duration: formatCompactDuration(agent.executionTimeoutMs),
+            })
           : null;
-      return buildStatus("stopped", "muted", "Timed out", detail, {
+      return buildStatus("stopped", "muted", "TIMED_OUT", t("Timed out"), detail, {
         isTerminal: true,
         isActive: false,
         needsOperatorAttention: false,
@@ -275,10 +321,12 @@ export function describeAgentStatus(
     }
 
     if (agent.status === "cancelled" || agent.status === "rolled_back") {
+      const rolledBack = agent.status === "rolled_back";
       return buildStatus(
         "stopped",
         "muted",
-        agent.status === "rolled_back" ? "Rolled back" : "Stopped",
+        rolledBack ? "ROLLED_BACK" : "STOPPED",
+        rolledBack ? t("Rolled back") : t("Stopped"),
         null,
         {
           isTerminal: true,
@@ -289,7 +337,7 @@ export function describeAgentStatus(
     }
 
     if (agent.status === "interrupted" || agent.phase === "interrupted" || agent.isStopped) {
-      return buildStatus("interrupted", "muted", "Interrupted", null, {
+      return buildStatus("interrupted", "muted", "INTERRUPTED", t("Interrupted"), null, {
         isTerminal: true,
         isActive: false,
         needsOperatorAttention: false,
@@ -298,7 +346,7 @@ export function describeAgentStatus(
 
     // Terminal done: never show stale live tool activity; show only 1-line resultPreview deduped against title.
     const resultDetail = dedupeAgainstTitle(agent.resultPreview, agent.title);
-    return buildStatus("done", "success", "Done", resultDetail, {
+    return buildStatus("done", "success", "DONE", t("Done"), resultDetail, {
       isTerminal: true,
       isActive: false,
       needsOperatorAttention: false,
@@ -343,13 +391,18 @@ export function describeAgentStatus(
         (shellRuntimeOp && childShell?.pendingRuntimeRequest?.kind === "user_input"));
 
     const tone: AgentStatusTone = isQuestionOnly ? "input" : "needs_you";
-    const label = isQuestionOnly ? "Needs input" : isSecretOnly ? "Needs secret" : "Needs approval";
+    const code = isQuestionOnly ? "NEEDS_INPUT" : isSecretOnly ? "NEEDS_SECRET" : "NEEDS_APPROVAL";
+    const label = isQuestionOnly
+      ? t("Needs input")
+      : isSecretOnly
+        ? t("Needs secret")
+        : t("Needs approval");
     const detail = dedupeAgainstTitle(
       operatorPending[0]?.summary ?? shellOperatorActions[0]?.summary,
       agent.title,
     );
 
-    return buildStatus("needs_you", tone, label, detail, {
+    return buildStatus("needs_you", tone, code, label, detail, {
       isTerminal: false,
       isActive: true,
       needsOperatorAttention: true,
@@ -358,7 +411,7 @@ export function describeAgentStatus(
 
   if (parentPending.length > 0) {
     const detail = dedupeAgainstTitle(parentPending[0]?.summary, agent.title);
-    return buildStatus("asked_parent", "working", "Asked parent", detail, {
+    return buildStatus("asked_parent", "working", "ASKED_PARENT", t("Asked parent"), detail, {
       isTerminal: false,
       isActive: true,
       needsOperatorAttention: false,
@@ -369,15 +422,15 @@ export function describeAgentStatus(
   if (childShell?.blockedOnThreadWait === true || activeGrandchildren > 0) {
     const label =
       activeGrandchildren === 1
-        ? "Waiting on 1 agent"
+        ? t("Waiting on {count} agent", { count: 1 })
         : activeGrandchildren > 1
-          ? `Waiting on ${activeGrandchildren} agents`
-          : "Waiting on agents";
+          ? t("Waiting on {count} agents", { count: activeGrandchildren })
+          : t("Waiting on agents");
     const detail = dedupeAgainstTitle(
       humanizeIfRawToolEnum(agent.currentActivityLabel),
       agent.title,
     );
-    return buildStatus("waiting_children", "working", label, detail, {
+    return buildStatus("waiting_children", "working", "WAITING_ON_AGENTS", label, detail, {
       isTerminal: false,
       isActive: true,
       needsOperatorAttention: false,
@@ -394,15 +447,22 @@ export function describeAgentStatus(
     const detail =
       normalizedActivity ??
       (humanizedTool !== null ? dedupeAgainstTitle(humanizedTool, agent.title) : null);
-    return buildStatus("tool", "working", humanizedTool ?? "Working", detail, {
-      isTerminal: false,
-      isActive: true,
-      needsOperatorAttention: false,
-    });
+    return buildStatus(
+      "tool",
+      "working",
+      humanizedTool === null ? "WORKING" : "TOOL",
+      humanizedTool ?? t("Working"),
+      detail,
+      {
+        isTerminal: false,
+        isActive: true,
+        needsOperatorAttention: false,
+      },
+    );
   }
 
   if (agent.phase === "starting") {
-    return buildStatus("starting", "working", "Starting", normalizedActivity, {
+    return buildStatus("starting", "working", "STARTING", t("Starting"), normalizedActivity, {
       isTerminal: false,
       isActive: true,
       needsOperatorAttention: false,
@@ -411,7 +471,7 @@ export function describeAgentStatus(
 
   // Thinking state: prefer currentActivityLabel, falling back to latestSnippet deduped against title.
   const thinkingDetail = normalizedActivity ?? dedupeAgainstTitle(agent.latestSnippet, agent.title);
-  return buildStatus("thinking", "working", "Thinking", thinkingDetail, {
+  return buildStatus("thinking", "working", "THINKING", t("Thinking"), thinkingDetail, {
     isTerminal: false,
     isActive: true,
     needsOperatorAttention: false,
@@ -470,8 +530,9 @@ export function summarizeFleet(
 }
 
 export function describePausedContinueBlock(pause: WireDelegatedTaskPause): string | null {
-  if (!pause.canContinueInSession) return "Its original session can no longer continue.";
-  if (pause.remainingContinuations <= 0) return "No continuations left for this task.";
+  const t = getT("fleet");
+  if (!pause.canContinueInSession) return t("Its original session can no longer continue.");
+  if (pause.remainingContinuations <= 0) return t("No continuations left for this task.");
   return null;
 }
 
@@ -482,15 +543,21 @@ export function formatTurnProgress(
     return null;
   }
   return {
-    label: `${pause.turnCount}/${pause.turnLimit} turns`,
+    label: getT("fleet")("{used}/{count} turns", {
+      used: pause.turnCount,
+      count: pause.turnLimit,
+    }),
     warn: pause.turnCount / pause.turnLimit >= 0.85,
   };
 }
 
 export function formatRunLedger(ledger: WireRunLedgerRollup | undefined): string | null {
   if (ledger === undefined || ledger.runs <= 0) return null;
+  const t = getT("fleet");
   const parts = [
-    `${ledger.runs} ${ledger.runs === 1 ? "run" : "runs"}`,
+    ledger.runs === 1
+      ? t("{count} run", { count: ledger.runs })
+      : t("{count} runs", { count: ledger.runs }),
     formatDurationMs(Math.floor(ledger.wallMs / 1_000) * 1_000),
   ];
   if (
@@ -498,9 +565,13 @@ export function formatRunLedger(ledger: WireRunLedgerRollup | undefined): string
     (ledger.inputTokens !== null || ledger.outputTokens !== null)
   ) {
     const tokens = formatCompactTokens((ledger.inputTokens ?? 0) + (ledger.outputTokens ?? 0));
-    parts.push(`${tokens} tok${ledger.usageStatus === "partial" ? " (partial)" : ""}`);
+    parts.push(
+      ledger.usageStatus === "partial"
+        ? t("{tokens} tok (partial)", { tokens })
+        : t("{tokens} tok", { tokens }),
+    );
   }
-  if (ledger.pausedCount > 0) parts.push(`${ledger.pausedCount} paused`);
+  if (ledger.pausedCount > 0) parts.push(t("{count} paused", { count: ledger.pausedCount }));
   return parts.join(" · ");
 }
 
@@ -551,12 +622,13 @@ export function resolveWaveCompletedAtMs(wave: FleetWaveGroup, isLive: boolean):
 }
 
 export function labelForClaudeVilleStatus(status: WireClaudeVilleFocusStatus): string {
+  const t = getT("fleet");
   switch (status) {
     case "focused":
-      return "Focused";
+      return t("Focused");
     case "unreachable":
-      return "Offline";
+      return t("Offline");
     case "rejected":
-      return "Rejected";
+      return t("Rejected");
   }
 }

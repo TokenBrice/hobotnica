@@ -4,6 +4,7 @@ import { memo, useId, useMemo, useRef, type KeyboardEvent } from "react";
 
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-plan.css";
+import { getT, useT, type Translator } from "../../i18n/index.ts";
 import { rootSession } from "../../state/chatWorkspace.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { formatCompactDuration } from "../../state/elapsedTimer.ts";
@@ -34,27 +35,48 @@ interface FeaturedObjective {
   readonly extraRunning: number;
 }
 
-const OVERALL_STATE_LABEL: Readonly<Record<StickyTodoPlan["overallState"], string>> = {
-  running: "Active",
-  completed: "Complete",
-  failed: "Failed",
-  paused: "Paused",
-  pending: "Queued",
-};
+function overallStateLabel(state: StickyTodoPlan["overallState"], t: Translator): string {
+  switch (state) {
+    case "running":
+      return t("Active");
+    case "completed":
+      return t("Complete");
+    case "failed":
+      return t("Failed");
+    case "paused":
+      return t("Paused");
+    case "pending":
+      return t("Queued");
+  }
+}
 
-const STEP_STATUS_SR: Readonly<Record<PlanCellStatus, string>> = {
-  completed: "completed",
-  running: "active",
-  failed: "failed",
-  skipped: "skipped",
-  pending: "pending",
-};
+function stepStatusSr(status: PlanCellStatus, t: Translator): string {
+  switch (status) {
+    case "completed":
+      return t("completed");
+    case "running":
+      return t("active");
+    case "failed":
+      return t("failed");
+    case "skipped":
+      return t("skipped");
+    case "pending":
+      return t("pending");
+  }
+}
 
-const STEP_BADGE_LABEL: Partial<Readonly<Record<PlanCellStatus, string>>> = {
-  running: "Active",
-  failed: "Failed",
-  skipped: "Skipped",
-};
+function stepBadgeLabel(status: PlanCellStatus, t: Translator): string | undefined {
+  switch (status) {
+    case "running":
+      return t("Active");
+    case "failed":
+      return t("Failed");
+    case "skipped":
+      return t("Skipped");
+    default:
+      return undefined;
+  }
+}
 
 function parseOptionalIsoMs(iso: string | null | undefined): number | null {
   if (!iso) return null;
@@ -66,24 +88,27 @@ function formatStepIndex(ordinal: number, total: number): string {
   return String(ordinal).padStart(total >= 100 ? 3 : 2, "0");
 }
 
-function describeActiveStep(plan: StickyTodoPlan): string {
+function describeActiveStep(plan: StickyTodoPlan, t: Translator): string {
   if (plan.currentStep !== null) {
     const extra = plan.activeSteps.length - 1;
-    return extra > 0 ? `${plan.currentStep} (+${extra} running)` : plan.currentStep;
+    return extra > 0
+      ? t("{step} (+{count} running)", { step: plan.currentStep, count: extra })
+      : plan.currentStep;
   }
-  if (plan.overallState === "completed") return "All steps complete";
-  if (plan.failed > 0) return `${plan.failed} failed`;
-  if (plan.nextPendingStep !== null) return `Next: ${plan.nextPendingStep.text}`;
-  return plan.explanation ?? "Mission plan";
+  if (plan.overallState === "completed") return t("All steps complete");
+  if (plan.failed > 0) return t("{count} failed", { count: plan.failed });
+  if (plan.nextPendingStep !== null) return t("Next: {step}", { step: plan.nextPendingStep.text });
+  return plan.explanation ?? t("Mission plan");
 }
 
 function selectFeaturedObjective(plan: StickyTodoPlan): FeaturedObjective | null {
+  const t = getT("fleet");
   const firstActive = plan.activeSteps[0];
   if (firstActive !== undefined) {
     const index = plan.steps.findIndex((step) => step.id === firstActive.id);
     return {
       kind: "running",
-      label: "Current objective",
+      label: t("Current objective"),
       step: firstActive,
       ordinal: index >= 0 ? index + 1 : 1,
       extraRunning: Math.max(0, plan.activeSteps.length - 1),
@@ -95,7 +120,7 @@ function selectFeaturedObjective(plan: StickyTodoPlan): FeaturedObjective | null
     if (failedStep !== undefined) {
       return {
         kind: "failed",
-        label: "Failed step",
+        label: t("Failed step"),
         step: failedStep,
         ordinal: index + 1,
         extraRunning: 0,
@@ -108,7 +133,7 @@ function selectFeaturedObjective(plan: StickyTodoPlan): FeaturedObjective | null
     const paused = plan.overallState === "paused";
     return {
       kind: paused ? "paused" : "pending",
-      label: paused ? "Paused before step" : "Next objective",
+      label: paused ? t("Paused before step") : t("Next objective"),
       step: nextStep,
       ordinal: index >= 0 ? index + 1 : 1,
       extraRunning: 0,
@@ -127,6 +152,7 @@ function traceSegmentTone(from: PlanCellStatus, to: PlanCellStatus): TraceTone {
 
 function buildPlanSummaryParts(
   plan: StickyTodoPlan,
+  t: Translator,
 ): ReadonlyArray<{ readonly key: string; readonly tone: TraceTone; readonly text: string }> {
   const pending = Math.max(
     0,
@@ -135,19 +161,35 @@ function buildPlanSummaryParts(
   const parts: Array<{ readonly key: string; readonly tone: TraceTone; readonly text: string }> =
     [];
   if (plan.completed > 0) {
-    parts.push({ key: "completed", tone: "completed", text: `${plan.completed} done` });
+    parts.push({
+      key: "completed",
+      tone: "completed",
+      text: t("{count} done", { count: plan.completed }),
+    });
   }
   if (plan.running > 0) {
-    parts.push({ key: "running", tone: "running", text: `${plan.running} active` });
+    parts.push({
+      key: "running",
+      tone: "running",
+      text: t("{count} active", { count: plan.running }),
+    });
   }
   if (plan.failed > 0) {
-    parts.push({ key: "failed", tone: "failed", text: `${plan.failed} failed` });
+    parts.push({
+      key: "failed",
+      tone: "failed",
+      text: t("{count} failed", { count: plan.failed }),
+    });
   }
   if (plan.skipped > 0) {
-    parts.push({ key: "skipped", tone: "skipped", text: `${plan.skipped} skipped` });
+    parts.push({
+      key: "skipped",
+      tone: "skipped",
+      text: t("{count} skipped", { count: plan.skipped }),
+    });
   }
   if (pending > 0) {
-    parts.push({ key: "pending", tone: "pending", text: `${pending} queued` });
+    parts.push({ key: "pending", tone: "pending", text: t("{count} queued", { count: pending }) });
   }
   return parts;
 }
@@ -231,9 +273,10 @@ function PlanLedCells({
 }
 
 function PlanProgress({ plan }: { readonly plan: StickyTodoPlan }) {
+  const t = useT("fleet");
   const common = {
     role: "progressbar",
-    "aria-label": "Mission plan progress",
+    "aria-label": t("Mission plan progress"),
     "aria-valuemin": 0,
     "aria-valuenow": plan.completed,
     "aria-valuemax": plan.total,
@@ -284,6 +327,7 @@ function StepTiming({ step }: { readonly step: WireOrchestrationV2PlanStep }) {
 export const SynapticPlanStrip = memo(function SynapticPlanStrip({
   threadId,
 }: SynapticPlanStripProps) {
+  const t = useT("fleet");
   const projection = useCockpitStore((state) =>
     rootSession(state, threadId).projection?.thread.id === threadId
       ? rootSession(state, threadId).projection
@@ -311,11 +355,14 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
 
   const canDismiss =
     !plan.isFromActiveRun && (plan.overallState === "completed" || plan.isFromEarlierTurn);
-  const activeLabel = describeActiveStep(plan);
+  const activeLabel = describeActiveStep(plan, t);
   const explanation = plan.explanation?.trim() ?? "";
   const objective = expanded ? selectFeaturedObjective(plan) : null;
-  const summaryParts = expanded ? buildPlanSummaryParts(plan) : [];
-  const toggleAriaLabel = `${expanded ? "Collapse" : "Expand"} mission plan, ${plan.completed} of ${plan.total} steps, ${activeLabel} (Alt+T)`;
+  const summaryParts = expanded ? buildPlanSummaryParts(plan, t) : [];
+  const toggleValues = { done: plan.completed, count: plan.total, active: activeLabel };
+  const toggleAriaLabel = expanded
+    ? t("Collapse mission plan, {done} of {count} steps, {active} (Alt+T)", toggleValues)
+    : t("Expand mission plan, {done} of {count} steps, {active} (Alt+T)", toggleValues);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (
@@ -336,7 +383,7 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
 
   return (
     <section
-      aria-label="Mission plan"
+      aria-label={t("Mission plan")}
       data-synaptic-plan-strip=""
       data-state={plan.overallState}
       data-expanded={expanded ? "true" : "false"}
@@ -351,16 +398,16 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
           aria-expanded={expanded}
           aria-controls={listId}
           aria-label={toggleAriaLabel}
-          title={expanded ? "Collapse mission plan (Alt+T)" : "Expand mission plan (Alt+T)"}
+          title={expanded ? t("Collapse mission plan (Alt+T)") : t("Expand mission plan (Alt+T)")}
           onClick={() => toggleRunControlBar(threadId)}
           className="syn-plan-toggle"
         >
           <span aria-hidden="true" className="syn-plan-eyebrow">
-            Mission plan
+            {t("Mission plan")}
           </span>
           <PlanProgress plan={plan} />
           <span data-plan-count="" className="syn-plan-count">
-            {plan.completed}/{plan.total} steps
+            {t("{done}/{count} steps", { done: plan.completed, count: plan.total })}
           </span>
           <span data-plan-active="" title={activeLabel} className="syn-plan-active">
             {activeLabel}
@@ -379,8 +426,8 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
             type="button"
             data-icon-only="true"
             data-plan-dismiss=""
-            aria-label="Dismiss completed mission plan"
-            title="Dismiss"
+            aria-label={t("Dismiss completed mission plan")}
+            title={t("Dismiss")}
             onClick={() => dismissCompletedPlan(threadId, plan.planId)}
             className="syn-plan-dismiss"
           >
@@ -394,7 +441,7 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
           <div className="syn-plan-log-head">
             <div className="syn-plan-log-meta">
               <span data-plan-status-stamp={plan.overallState} className="syn-plan-status-stamp">
-                {OVERALL_STATE_LABEL[plan.overallState]}
+                {overallStateLabel(plan.overallState, t)}
               </span>
               <span data-plan-summary="" className="syn-plan-summary">
                 {summaryParts.map((part, index) => (
@@ -426,12 +473,14 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
               <div className="syn-plan-objective-head">
                 <span className="syn-plan-objective-kicker">{objective.label}</span>
                 <span className="syn-plan-objective-index">
-                  Step {formatStepIndex(objective.ordinal, plan.total)}/
-                  {formatStepIndex(plan.total, plan.total)}
+                  {t("Step {index}/{total}", {
+                    index: formatStepIndex(objective.ordinal, plan.total),
+                    total: formatStepIndex(plan.total, plan.total),
+                  })}
                 </span>
                 {objective.extraRunning > 0 ? (
                   <span className="syn-plan-objective-extra">
-                    +{objective.extraRunning} running
+                    {t("+{count} running", { count: objective.extraRunning })}
                   </span>
                 ) : null}
                 <StepTiming step={objective.step} />
@@ -440,7 +489,12 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
             </div>
           ) : null}
 
-          <ol id={listId} tabIndex={0} aria-label="Mission plan steps" className="syn-plan-list">
+          <ol
+            id={listId}
+            tabIndex={0}
+            aria-label={t("Mission plan steps")}
+            className="syn-plan-list"
+          >
             {plan.steps.map((step, index) => {
               const prevStep = index > 0 ? plan.steps[index - 1] : undefined;
               const nextStep = index < plan.steps.length - 1 ? plan.steps[index + 1] : undefined;
@@ -448,7 +502,7 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
                 prevStep !== undefined ? traceSegmentTone(prevStep.status, step.status) : undefined;
               const traceOut =
                 nextStep !== undefined ? traceSegmentTone(step.status, nextStep.status) : undefined;
-              const badgeLabel = STEP_BADGE_LABEL[step.status];
+              const badgeLabel = stepBadgeLabel(step.status, t);
 
               return (
                 <li
@@ -469,7 +523,7 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
                   </span>
                   <span data-plan-step-text="" className="syn-plan-step-text">
                     {step.text}
-                    <span className="sr-only"> ({STEP_STATUS_SR[step.status]})</span>
+                    <span className="sr-only"> ({stepStatusSr(step.status, t)})</span>
                   </span>
                   <span className="syn-plan-step-meta">
                     <StepTiming step={step} />

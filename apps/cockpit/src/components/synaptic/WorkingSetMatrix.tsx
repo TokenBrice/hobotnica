@@ -1,6 +1,7 @@
 import type { WireSubagentWorkingSetOp } from "@hobotnica/contracts/cockpitWireTypes";
 import { memo, useMemo, type CSSProperties } from "react";
 
+import { useT, type Translator } from "../../i18n/index.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
 import {
   detectWorkingSetCollisions,
@@ -166,18 +167,26 @@ function resolveGlyph(touch: SeatTouch, seat: FleetAgentEntry, colliding: boolea
   return seat.isActive ? "active-write" : "earlier-write";
 }
 
-function describeTouch(touch: SeatTouch): string {
+function describeTouch(touch: SeatTouch, t: Translator): string {
+  const edits = touch.counts.edit + touch.counts.write;
+  const { read, search, exec } = touch.counts;
   const parts = [
-    touch.counts.edit + touch.counts.write > 0
-      ? `${touch.counts.edit + touch.counts.write} ${touch.counts.edit + touch.counts.write === 1 ? "edit" : "edits"}`
+    edits > 0
+      ? edits === 1
+        ? t("{count} edit", { count: edits })
+        : t("{count} edits", { count: edits })
       : null,
-    touch.counts.read > 0
-      ? `${touch.counts.read} ${touch.counts.read === 1 ? "read" : "reads"}`
+    read > 0
+      ? read === 1
+        ? t("{count} read", { count: read })
+        : t("{count} reads", { count: read })
       : null,
-    touch.counts.search > 0
-      ? `${touch.counts.search} ${touch.counts.search === 1 ? "search" : "searches"}`
+    search > 0
+      ? search === 1
+        ? t("{count} search", { count: search })
+        : t("{count} searches", { count: search })
       : null,
-    touch.counts.exec > 0 ? `${touch.counts.exec} exec` : null,
+    exec > 0 ? t("{count} exec", { count: exec }) : null,
   ];
   return parts.filter((part) => part !== null).join(", ");
 }
@@ -217,6 +226,7 @@ function ChurnSparkbar({
   readonly seats: ReadonlyArray<FleetAgentEntry>;
   readonly hottestTouches: number;
 }) {
+  const t = useT("fleet");
   const scale = hottestTouches > 0 ? CHURN_W / hottestTouches : 0;
   let writeX = 0;
   let readX = 0;
@@ -245,7 +255,16 @@ function ChurnSparkbar({
   return (
     <svg
       role="img"
-      aria-label={`Churn ${writeTotal} ${writeTotal === 1 ? "edit" : "edits"}, ${readTotal} ${readTotal === 1 ? "read" : "reads"}`}
+      aria-label={t("Churn {edits}, {reads}", {
+        edits:
+          writeTotal === 1
+            ? t("{count} edit", { count: writeTotal })
+            : t("{count} edits", { count: writeTotal }),
+        reads:
+          readTotal === 1
+            ? t("{count} read", { count: readTotal })
+            : t("{count} reads", { count: readTotal }),
+      })}
       data-churn-sparkbar={row.totalTouches}
       width={CHURN_W}
       height={CHURN_H}
@@ -306,6 +325,7 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
   inspectedKey,
   onSelectSeat,
 }: WorkingSetMatrixProps) {
+  const t = useT("fleet");
   const model = useMemo(
     () =>
       buildWorkingSetMatrix(
@@ -325,16 +345,21 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
   };
 
   return (
-    <section aria-label="Working set matrix" data-working-set-matrix="" className="syn-matrix">
+    <section aria-label={t("Working set matrix")} data-working-set-matrix="" className="syn-matrix">
       <div className="flex items-center gap-2">
-        <span className="syn-section-title">Working set</span>
+        <span className="syn-section-title">{t("Working set")}</span>
         {model.totalFiles > 0 ? (
           <span className="tabular-nums truncate font-mono text-2xs text-[var(--ink-muted)]">
-            {model.totalFiles} {model.totalFiles === 1 ? "file" : "files"}
+            {model.totalFiles === 1
+              ? t("{count} file", { count: model.totalFiles })
+              : t("{count} files", { count: model.totalFiles })}
             {model.collisionCount > 0 ? (
               <span className="text-[var(--status-failed)]">
                 {" "}
-                · {model.collisionCount} {model.collisionCount === 1 ? "collision" : "collisions"}
+                ·{" "}
+                {model.collisionCount === 1
+                  ? t("{count} collision", { count: model.collisionCount })
+                  : t("{count} collisions", { count: model.collisionCount })}
               </span>
             ) : null}
           </span>
@@ -343,7 +368,7 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
 
       {model.rows.length === 0 ? (
         <p data-working-set-empty="" className="syn-matrix-empty">
-          No file touches recorded in this wave yet
+          {t("No file touches recorded in this wave yet")}
         </p>
       ) : (
         <>
@@ -352,7 +377,7 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
               <thead>
                 <tr>
                   <th scope="col" className="syn-matrix-file-cell">
-                    File
+                    {t("File")}
                   </th>
                   {model.seats.map((seat) => (
                     <th key={seat.key} scope="col" className="syn-matrix-seat-head">
@@ -360,7 +385,7 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
                         type="button"
                         data-matrix-seat={seat.key}
                         aria-current={seat.key === inspectedKey ? "true" : undefined}
-                        aria-label={`Inspect ${seat.title}`}
+                        aria-label={t("Inspect {title}", { title: seat.title })}
                         title={seat.title}
                         onClick={() => onSelectSeat(seat)}
                         className="syn-matrix-seat-btn"
@@ -388,7 +413,9 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
                         <span className="syn-matrix-file-name">{name}</span>
                         {dir ? <span className="syn-matrix-file-dir"> {dir}</span> : null}
                       </span>
-                      {colliding ? <span className="syn-collision-badge">COLLISION</span> : null}
+                      {colliding ? (
+                        <span className="syn-collision-badge">{t("COLLISION")}</span>
+                      ) : null}
                     </>
                   );
                   return (
@@ -401,7 +428,10 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
                         {colliding ? (
                           <button
                             type="button"
-                            title={`${row.path}: edited by ${row.collidingKeys.length} live seats`}
+                            title={t("{path}: edited by {count} live seats", {
+                              path: row.path,
+                              count: row.collidingKeys.length,
+                            })}
                             onClick={() => selectNextColliding(row)}
                             className="syn-matrix-file"
                           >
@@ -426,7 +456,7 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
                           model.oldestAt,
                           model.newestAt,
                         );
-                        const summary = describeTouch(touch);
+                        const summary = describeTouch(touch, t);
                         return (
                           <td key={seat.key} className="syn-matrix-cell">
                             <button
@@ -437,7 +467,19 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
                               data-recency={opacity}
                               data-collision={seatColliding ? "true" : undefined}
                               aria-current={seat.key === inspectedKey ? "true" : undefined}
-                              aria-label={`${seat.title} ${op === "write" ? "edited" : "read"} ${row.path} (${summary})`}
+                              aria-label={
+                                op === "write"
+                                  ? t("{title} edited {path} ({summary})", {
+                                      title: seat.title,
+                                      path: row.path,
+                                      summary,
+                                    })
+                                  : t("{title} read {path} ({summary})", {
+                                      title: seat.title,
+                                      path: row.path,
+                                      summary,
+                                    })
+                              }
                               title={`${seat.title}: ${summary}`}
                               onClick={() => onSelectSeat(seat)}
                               className="syn-matrix-dot"
@@ -462,16 +504,18 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
           <div className="syn-matrix-legend">
             {hiddenFiles > 0 ? (
               <span data-matrix-more="" className="font-medium text-[var(--ink-secondary)]">
-                +{hiddenFiles} more {hiddenFiles === 1 ? "file" : "files"}
+                {hiddenFiles === 1
+                  ? t("+{count} more file", { count: hiddenFiles })
+                  : t("+{count} more files", { count: hiddenFiles })}
               </span>
             ) : null}
-            <span>◆ live write</span>
-            <span>◇ earlier write</span>
-            <span>▫ read · search</span>
+            <span>{t("◆ live write")}</span>
+            <span>{t("◇ earlier write")}</span>
+            <span>{t("▫ read · search")}</span>
             {model.collisionCount > 0 ? (
-              <span className="syn-matrix-legend-collision">◆◇ live collision</span>
+              <span className="syn-matrix-legend-collision">{t("◆◇ live collision")}</span>
             ) : null}
-            <span className="syn-matrix-legend-dim">faded · older touch</span>
+            <span className="syn-matrix-legend-dim">{t("faded · older touch")}</span>
           </div>
         </>
       )}

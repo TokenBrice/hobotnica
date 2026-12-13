@@ -9,6 +9,7 @@ import { act, useMemo, useState } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
   groupFleetAgentsByWave,
@@ -1390,6 +1391,62 @@ describe("SynapseExecutionStage", () => {
     // Saving a roster waits for the wave to settle; steer stays available above.
     expect(report.querySelector("[data-stage-save-roster]")).toBeNull();
     expect(container.querySelector("[data-stage-wave-steer]")).not.toBeNull();
+  });
+
+  it("re-renders the memoized report in Serbian while mounted and keeps agent text as data", async () => {
+    seedStore([
+      seat("runner", { currentActivityLabel: "Editing src/Orbit.tsx" }),
+      seat("gated", {
+        startedAtMs: T0_MS + 60_001,
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "approval",
+            targetThreadId: "child-gated",
+            requestId: "req-1",
+            audience: "operator",
+            summary: "Run migration",
+            awaitingSinceMs: T0_MS + 61_000,
+          },
+        ],
+      }),
+      seat("broken", {
+        startedAtMs: T0_MS + 60_002,
+        phase: "failed",
+        completedAtMs: T0_MS + 70_000,
+        failureSummary: "Tests exploded",
+      }),
+    ]);
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    const summary = () => container.querySelector("[data-report-summary]")?.textContent;
+    const rows = () => Array.from(container.querySelectorAll<HTMLElement>("[data-report-seat]"));
+    try {
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+      expect(summary()).toBe("1 чека на вас · 1 неуспео · 1 у току.");
+      expect(rows().map((row) => [row.dataset.reportSeat, row.dataset.tone])).toEqual([
+        ["gated", "needs"],
+        ["broken", "failed"],
+        ["runner", "working"],
+      ]);
+      expect(rows()[0]!.querySelector("[data-report-status]")?.textContent).toBe(
+        "Потребно одобрење",
+      );
+      expect(rows()[1]!.querySelector("[data-report-outcome]")?.textContent).toBe("Tests exploded");
+      expect(rows()[2]!.querySelector("[data-report-activity]")?.textContent).toBe(
+        "Editing src/Orbit.tsx",
+      );
+      expect(container.querySelector("[data-stage-thread-total]")?.textContent).toBe(
+        "укупно у нити: 3",
+      );
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+    }
+    expect(summary()).toBe("1 need you · 1 failed · 1 running.");
+    expect(rows()[0]!.querySelector("[data-report-status]")?.textContent).toBe("Needs approval");
   });
 
   it("counts verdicts and aggregates bars for large waves in the pure report", () => {

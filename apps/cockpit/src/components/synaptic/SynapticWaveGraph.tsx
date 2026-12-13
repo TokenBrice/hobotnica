@@ -11,6 +11,7 @@ import {
   type KeyboardEvent,
 } from "react";
 
+import { getT, useT, type Translator } from "../../i18n/index.ts";
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
@@ -28,7 +29,7 @@ import {
   type FleetAgentEntry,
   type FleetWaveGroup,
 } from "../../state/fleetReducer.ts";
-import { deriveWaveDisplayLabel } from "../../state/fleetWaveLabel.ts";
+import { deriveWaveDisplayLabel, formatWaveLabel } from "../../state/fleetWaveLabel.ts";
 import { resolveProviderVisualMeta } from "../../state/providerOptions.ts";
 import { formatCompactModelEffort } from "../../state/subagentDetails.ts";
 import { parseWorkspaceDiffStat, type NeuralTape } from "../../state/neuralTape.ts";
@@ -77,11 +78,32 @@ interface PhaseStamp {
   readonly tone: PhaseTone;
 }
 
-const FILTER_TABS: ReadonlyArray<{ readonly id: SynapticGraphFilter; readonly label: string }> = [
-  { id: "all", label: "All" },
-  { id: "active", label: "Active" },
-  { id: "attention", label: "Needs You" },
-];
+const FILTER_TABS: ReadonlyArray<SynapticGraphFilter> = ["all", "active", "attention"];
+
+function filterTabLabel(filter: SynapticGraphFilter, t: Translator): string {
+  return filter === "all" ? t("All") : filter === "active" ? t("Active") : t("Needs You");
+}
+
+function phasePipLabel(pip: string, t: Translator): string {
+  switch (pip) {
+    case "INIT":
+      return t("INIT");
+    case "THINK":
+      return t("THINK");
+    case "TOOL":
+      return t("TOOL");
+    case "GATE":
+      return t("GATE");
+    case "DONE":
+      return t("DONE");
+    case "FAULT":
+      return t("FAULT");
+    case "IDLE":
+      return t("IDLE");
+    default:
+      return pip;
+  }
+}
 
 export function resolveSeatColorVar(agent: FleetAgentEntry): string {
   return resolveProviderVisualMeta(agent.providerDriver ?? agent.providerInstanceId).colorVar;
@@ -268,28 +290,29 @@ function resolvePhaseStamp(
   status: AgentStatusDescription,
   waitState: SeatWaitState | null,
 ): PhaseStamp {
+  const t = getT("fleet");
   // FLATLINE means silent past the shared threshold; a failed seat is a FAULT.
-  if (agent.isFailed || status.kind === "failed") return { label: "FAULT", tone: "failed" };
-  if (agent.isPaused || status.kind === "paused") return { label: "PAUSED", tone: "gate" };
+  if (agent.isFailed || status.kind === "failed") return { label: t("FAULT"), tone: "failed" };
+  if (agent.isPaused || status.kind === "paused") return { label: t("PAUSED"), tone: "gate" };
   if (agent.phase === "awaiting_approval" || status.needsOperatorAttention) {
-    return { label: status.tone === "input" ? "GATE · input" : "GATE", tone: "gate" };
+    return { label: status.tone === "input" ? t("GATE · input") : t("GATE"), tone: "gate" };
   }
   if (waitState?.kind === "flatline") {
     return { label: formatSeatWaitState(waitState), tone: "failed" };
   }
   if (agent.phase === "tool_running") {
     const tool = shortToolName(agent.activeToolName);
-    return { label: tool ? `TOOL · ${tool}` : "TOOL", tone: "tool" };
+    return { label: tool ? t("TOOL · {tool}", { tool }) : t("TOOL"), tone: "tool" };
   }
-  if (agent.phase === "thinking") return { label: "THINKING", tone: "thinking" };
-  if (agent.phase === "starting") return { label: "INIT", tone: "tool" };
-  if (agent.isStopped || agent.phase === "interrupted") return { label: "HALTED", tone: "idle" };
-  if (status.isTerminal) return { label: "DONE", tone: "done" };
+  if (agent.phase === "thinking") return { label: t("THINKING"), tone: "thinking" };
+  if (agent.phase === "starting") return { label: t("INIT"), tone: "tool" };
+  if (agent.isStopped || agent.phase === "interrupted") return { label: t("HALTED"), tone: "idle" };
+  if (status.isTerminal) return { label: t("DONE"), tone: "done" };
   return { label: status.label.toUpperCase(), tone: "idle" };
 }
 
-function phasePipIndex(agent: FleetAgentEntry, stamp: PhaseStamp): number {
-  if (stamp.tone === "gate") return 3;
+function phasePipIndex(agent: FleetAgentEntry, tone: PhaseTone): number {
+  if (tone === "gate") return 3;
   switch (agent.phase) {
     case "starting":
       return 0;
@@ -307,11 +330,12 @@ function phasePipIndex(agent: FleetAgentEntry, stamp: PhaseStamp): number {
 }
 
 function PhasePipSpark({ index, tone }: { readonly index: number; readonly tone: PhaseTone }) {
+  const t = useT("fleet");
   const label = index >= 0 ? PHASE_PIPS[index] : tone === "failed" ? "FAULT" : "IDLE";
   return (
     <svg
       role="img"
-      aria-label={`Phase ${label}`}
+      aria-label={t("Phase {phase}", { phase: phasePipLabel(label ?? "IDLE", t) })}
       data-phase-pips={label}
       width={29}
       height={6}
@@ -352,6 +376,7 @@ const SeatCard = memo(function SeatCard({
   readonly onSelect: (agent: FleetAgentEntry) => void;
   readonly onTogglePin: (key: string) => void;
 }) {
+  const t = useT("fleet");
   const tape = useCockpitStore((state) => state.neuralTapeBySeatKey[agent.key] ?? EMPTY_TAPE);
   const status = describeAgentStatus(agent, childShell);
   const waitState = resolveGraphSeatWaitState(agent, status, nowMs);
@@ -401,18 +426,18 @@ const SeatCard = memo(function SeatCard({
           <span>{[role, modelEffort ?? provider.label].filter(Boolean).join(" · ")}</span>
           {tokens !== null ? (
             <span data-seat-tokens="" className="shrink-0">
-              {formatCompactTokens(tokens)} tok
+              {t("{tokens} tok", { tokens: formatCompactTokens(tokens) })}
             </span>
           ) : null}
         </span>
         <span className="syn-seat-telemetry">
-          <PhasePipSpark index={phasePipIndex(agent, stamp)} tone={stamp.tone} />
+          <PhasePipSpark index={phasePipIndex(agent, stamp.tone)} tone={stamp.tone} />
           <NeuralTapeSpark
             samples={tape}
             stalled={waitState?.kind === "flatline"}
             width={48}
             height={12}
-            ariaLabel={`${agent.title} activity`}
+            ariaLabel={t("{title} activity", { title: agent.title })}
             className="syn-seat-tape"
           />
           {workspace !== null && (diffStat !== null || workspace.commitCount > 0) ? (
@@ -428,8 +453,12 @@ const SeatCard = memo(function SeatCard({
       <button
         type="button"
         aria-pressed={pinned}
-        aria-label={pinned ? `Unpin ${agent.title} from compare` : `Pin ${agent.title} for compare`}
-        title={pinned ? "Unpin from compare" : "Pin for compare"}
+        aria-label={
+          pinned
+            ? t("Unpin {title} from compare", { title: agent.title })
+            : t("Pin {title} for compare", { title: agent.title })
+        }
+        title={pinned ? t("Unpin from compare") : t("Pin for compare")}
         onClick={() => onTogglePin(agent.key)}
         className="syn-seat-pin"
       >
@@ -462,6 +491,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   onSelectWave,
   onSelectSeat,
 }: SynapticWaveGraphProps) {
+  const t = useT("fleet");
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const pinnedKeys = useCockpitStore(
     (state) => state.pinnedCompareKeysByThreadId[threadId] ?? EMPTY_KEYS,
@@ -473,7 +503,11 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   const [showAll, setShowAll] = useState(false);
   const [confirmWaveId, setConfirmWaveId] = useState<string | null>(null);
   const [stoppingWaveId, setStoppingWaveId] = useState<string | null>(null);
-  const [stopError, setStopError] = useState<{ waveId: string; message: string } | null>(null);
+  const [stopError, setStopError] = useState<{
+    waveId: string;
+    message: string;
+    partial: { readonly stopped: number; readonly count: number } | null;
+  } | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const stopButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -483,9 +517,9 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   const nowMs = useSeatClock((wave?.activeCount ?? 0) > 0);
   if (wave === null) {
     return (
-      <section aria-label="Wave graph" data-synaptic-wave-graph="" className="syn-graph">
-        <span className="syn-section-title">Wave graph</span>
-        <p className="syn-graph-empty">No subagent waves on this thread yet.</p>
+      <section aria-label={t("Wave graph")} data-synaptic-wave-graph="" className="syn-graph">
+        <span className="syn-section-title">{t("Wave graph")}</span>
+        <p className="syn-graph-empty">{t("No subagent waves on this thread yet.")}</p>
       </section>
     );
   }
@@ -499,6 +533,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   const seats = showAll ? filtered : windowSeats(filtered, inspectedKey, threadsById);
   const hiddenSeats = filtered.length - seats.length;
   const displayLabel = deriveWaveDisplayLabel(wave);
+  const waveLabel = formatWaveLabel(wave);
   const waveTokens = sumWaveTokens(wave.agents);
   const stopCount = wave.activeCount + wave.pausedCount;
   const confirming = confirmWaveId === wave.waveId && stopCount > 0;
@@ -526,15 +561,15 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
       if (result.failed.length > 0) {
         setStopError({
           waveId: wave.waveId,
-          message: `Stopped ${result.stopped.length} of ${activeIds.length}; ${result.failed
-            .map((entry) => entry.error)
-            .join(", ")}`,
+          message: result.failed.map((entry) => entry.error).join(", "),
+          partial: { stopped: result.stopped.length, count: activeIds.length },
         });
       }
     } catch (error) {
       setStopError({
         waveId: wave.waveId,
         message: error instanceof Error ? error.message : String(error),
+        partial: null,
       });
     } finally {
       setStoppingWaveId(null);
@@ -555,23 +590,23 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
               : null;
     if (next === null) return;
     event.preventDefault();
-    setFilter(FILTER_TABS[next]!.id);
+    setFilter(FILTER_TABS[next]!);
     tabRefs.current[next]?.focus();
   };
 
   return (
     <section
-      aria-label="Wave graph"
+      aria-label={t("Wave graph")}
       data-synaptic-wave-graph=""
       data-wave-id={wave.waveId}
       className="syn-graph"
     >
       <div className="syn-graph-toolbar">
-        <span className="syn-section-title">Wave graph</span>
+        <span className="syn-section-title">{t("Wave graph")}</span>
         {waves.length > 1 ? (
           <HudSelect
             density="compact"
-            aria-label="Select wave"
+            aria-label={t("Select wave")}
             value={wave.waveId}
             onChange={(event) => {
               setConfirmWaveId(null);
@@ -582,11 +617,14 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
           >
             {waves.map((entry) => {
               const label = deriveWaveDisplayLabel(entry);
+              const entryLabel = formatWaveLabel(entry);
               return (
                 <option key={entry.waveId} value={entry.waveId}>
-                  {entry.label}
-                  {label !== entry.label ? ` · ${label}` : ""}
-                  {entry.activeCount > 0 ? ` · ${entry.activeCount} live` : ""}
+                  {entryLabel}
+                  {label !== entryLabel ? ` · ${label}` : ""}
+                  {entry.activeCount > 0
+                    ? ` · ${t("{count} live", { count: entry.activeCount })}`
+                    : ""}
                 </option>
               );
             })}
@@ -596,19 +634,29 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
             title={displayLabel}
             className="min-w-0 truncate text-xs text-[var(--ink-secondary)]"
           >
-            {wave.label}
-            {displayLabel !== wave.label ? ` · ${displayLabel}` : ""}
+            {waveLabel}
+            {displayLabel !== waveLabel ? ` · ${displayLabel}` : ""}
           </span>
         )}
         <span
           data-wave-total-tokens={waveTokens}
-          title={`${waveTokens.toLocaleString("en-US")} tokens across ${wave.totalCount} ${wave.totalCount === 1 ? "seat" : "seats"}`}
+          title={
+            wave.totalCount === 1
+              ? t("{tokens} tokens across {count} seat", {
+                  tokens: waveTokens.toLocaleString("en-US"),
+                  count: wave.totalCount,
+                })
+              : t("{tokens} tokens across {count} seats", {
+                  tokens: waveTokens.toLocaleString("en-US"),
+                  count: wave.totalCount,
+                })
+          }
           className="syn-graph-sigma"
         >
-          Σ {formatCompactTokens(waveTokens)} tok
+          Σ {t("{tokens} tok", { tokens: formatCompactTokens(waveTokens) })}
         </span>
-        <div role="tablist" aria-label="Filter wave seats" className="syn-graph-tabs">
-          {FILTER_TABS.map((tab, index) => (
+        <div role="tablist" aria-label={t("Filter wave seats")} className="syn-graph-tabs">
+          {FILTER_TABS.map((id) => ({ id, label: filterTabLabel(id, t) })).map((tab, index) => (
             <button
               key={tab.id}
               ref={(node) => {
@@ -640,7 +688,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
             className="syn-stage-btn"
           >
             <Square className="h-3 w-3" />
-            <span>{stoppingWaveId !== null ? "Stopping..." : "Stop Wave"}</span>
+            <span>{stoppingWaveId !== null ? t("Stopping...") : t("Stop Wave")}</span>
           </button>
         ) : null}
       </div>
@@ -648,7 +696,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
       {confirming ? (
         <div
           role="group"
-          aria-label="Confirm stop wave"
+          aria-label={t("Confirm stop wave")}
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
             event.preventDefault();
@@ -658,11 +706,13 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
           className="syn-graph-confirm"
         >
           <span className="font-medium">
-            Stop {stopCount} live {stopCount === 1 ? "seat" : "seats"} in {wave.label}?
+            {stopCount === 1
+              ? t("Stop {count} live seat in {wave}?", { count: stopCount, wave: waveLabel })
+              : t("Stop {count} live seats in {wave}?", { count: stopCount, wave: waveLabel })}
           </span>
           <span className="flex items-center gap-1">
             <button type="button" onClick={cancelStop} className="syn-stage-btn">
-              Cancel
+              {t("Cancel")}
             </button>
             <button
               type="button"
@@ -670,7 +720,9 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
               onClick={() => void handleStopWave()}
               className="syn-stage-btn"
             >
-              Stop {stopCount} {stopCount === 1 ? "agent" : "agents"}
+              {stopCount === 1
+                ? t("Stop {count} agent", { count: stopCount })
+                : t("Stop {count} agents", { count: stopCount })}
             </button>
           </span>
         </div>
@@ -678,11 +730,19 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
 
       {stopError !== null && stopError.waveId === wave.waveId ? (
         <div role="alert" className="syn-graph-confirm text-[var(--status-failed)]">
-          <span className="min-w-0 break-words">{stopError.message}</span>
+          <span className="min-w-0 break-words">
+            {stopError.partial === null
+              ? stopError.message
+              : t("Stopped {stopped} of {count}; {errors}", {
+                  stopped: stopError.partial.stopped,
+                  count: stopError.partial.count,
+                  errors: stopError.message,
+                })}
+          </span>
           <button
             type="button"
             data-icon-only="true"
-            aria-label="Dismiss stop error"
+            aria-label={t("Dismiss stop error")}
             onClick={() => setStopError(null)}
             className="syn-stage-btn"
           >
@@ -693,7 +753,9 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
 
       {seats.length === 0 ? (
         <p className="syn-graph-empty">
-          {filter === "active" ? "No live seats in this wave." : "No seats need you in this wave."}
+          {filter === "active"
+            ? t("No live seats in this wave.")
+            : t("No seats need you in this wave.")}
         </p>
       ) : (
         <div
@@ -704,13 +766,15 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
         >
           <div data-graph-hub="" className="syn-graph-hub">
             <SynapticOctopusMark className="h-7 w-7" />
-            <span className="syn-graph-hub-label">Orchestrator</span>
+            <span className="syn-graph-hub-label">{t("Orchestrator")}</span>
             <span className="syn-graph-hub-meta">
-              {wave.totalCount} {wave.totalCount === 1 ? "seat" : "seats"}
+              {wave.totalCount === 1
+                ? t("{count} seat", { count: wave.totalCount })
+                : t("{count} seats", { count: wave.totalCount })}
             </span>
           </div>
           <WaveFibers seats={seats} inspectedKey={inspectedKey} />
-          <ol aria-label={`${wave.label} seats`} className="syn-graph-seats">
+          <ol aria-label={t("{wave} seats", { wave: waveLabel })} className="syn-graph-seats">
             {seats.map((agent) => (
               <SeatCard
                 key={agent.key}
@@ -734,7 +798,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
           onClick={() => setShowAll((current) => !current)}
           className="syn-graph-more"
         >
-          {showAll ? "Show fewer" : `+${hiddenSeats} more seats`}
+          {showAll ? t("Show fewer") : t("+{count} more seats", { count: hiddenSeats })}
         </button>
       ) : null}
     </section>

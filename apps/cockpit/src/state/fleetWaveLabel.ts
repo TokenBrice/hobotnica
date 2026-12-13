@@ -1,25 +1,64 @@
 import type { WireOrchestrationV2DynamicToolTurnItem } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { getT, type Translator } from "../i18n/index.ts";
 import { isDelegationLaunchToolItem, type FleetWaveGroup } from "./fleetReducer.ts";
 import { nonEmptyString, truncatePreview } from "./valueHelpers.ts";
 
 const GENERIC_WAVE_LABEL_REGEX = /^wave\s+\d+$/iu;
 
-const HUMAN_ROLE_LABELS: Readonly<Record<string, string>> = {
-  review: "Review",
-  reviewer: "Review",
-  research: "Research",
-  researcher: "Research",
-  implementation: "Implementation",
-  implementer: "Implementation",
-  design: "Design",
-  designer: "Design",
-  test: "Tests",
-  tester: "Tests",
-  security: "Security",
-  architect: "Architecture",
-  explorer: "Exploration",
+type WaveRole =
+  | "review"
+  | "research"
+  | "implementation"
+  | "design"
+  | "tests"
+  | "security"
+  | "architecture"
+  | "exploration";
+
+const HUMAN_ROLES: Readonly<Record<string, WaveRole>> = {
+  review: "review",
+  reviewer: "review",
+  research: "research",
+  researcher: "research",
+  implementation: "implementation",
+  implementer: "implementation",
+  design: "design",
+  designer: "design",
+  test: "tests",
+  tester: "tests",
+  security: "security",
+  architect: "architecture",
+  explorer: "exploration",
 };
+
+function humanRoleLabel(role: WaveRole, t: Translator): string {
+  switch (role) {
+    case "review":
+      return t("Review");
+    case "research":
+      return t("Research");
+    case "implementation":
+      return t("Implementation");
+    case "design":
+      return t("Design");
+    case "tests":
+      return t("Tests");
+    case "security":
+      return t("Security");
+    case "architecture":
+      return t("Architecture");
+    case "exploration":
+      return t("Exploration");
+  }
+}
+
+/** Display form of `wave.label`: the generic `Wave N` the reducer assigns is translated. */
+export function formatWaveLabel(wave: Pick<FleetWaveGroup, "label" | "waveNumber">): string {
+  return wave.label === `Wave ${wave.waveNumber}`
+    ? getT("fleet")("Wave {number}", { number: wave.waveNumber })
+    : wave.label;
+}
 
 function parseToolInputRecord(input: unknown): Readonly<Record<string, unknown>> | null {
   if (input === null || input === undefined) return null;
@@ -71,11 +110,10 @@ function extractCommonTitlePrefix(titles: ReadonlyArray<string>): string | null 
   return joined.length >= 3 ? truncatePreview(joined, 42) : null;
 }
 
-function humanizeWaveRole(role: string): string | null {
+function humanizeWaveRole(role: string, t: Translator): string | null {
   const cleaned = role.trim().toLowerCase();
   if (cleaned.length === 0 || cleaned === "general") return null;
-  const mapped = HUMAN_ROLE_LABELS[cleaned];
-  if (mapped !== undefined) return mapped;
+  if (Object.hasOwn(HUMAN_ROLES, cleaned)) return humanRoleLabel(HUMAN_ROLES[cleaned]!, t);
   const words = cleaned.replace(/[_-]+/gu, " ").replace(/\s+/gu, " ").trim();
   return words.length > 0 ? `${words[0]!.toUpperCase()}${words.slice(1)}` : null;
 }
@@ -83,6 +121,7 @@ function humanizeWaveRole(role: string): string | null {
 export function deriveWaveDisplayLabel(
   wave: Pick<FleetWaveGroup, "label" | "rosterName" | "waveNumber" | "agents">,
   foldedTools?: ReadonlyArray<WireOrchestrationV2DynamicToolTurnItem>,
+  t: Translator = getT("fleet"),
 ): string {
   const existing = nonEmptyString(wave.label);
   if (
@@ -112,7 +151,7 @@ export function deriveWaveDisplayLabel(
   if (toolRoles.length > 0) {
     const uniqueRoles = new Set(toolRoles.map((role) => role.toLowerCase()));
     if (uniqueRoles.size === 1) {
-      const label = humanizeWaveRole(toolRoles[0]!);
+      const label = humanizeWaveRole(toolRoles[0]!, t);
       if (label !== null) return label;
     }
   }
@@ -131,10 +170,12 @@ export function deriveWaveDisplayLabel(
   if (agentRoles.length > 0) {
     const uniqueAgentRoles = new Set(agentRoles.map((role) => role.toLowerCase()));
     if (uniqueAgentRoles.size === 1) {
-      const label = humanizeWaveRole(agentRoles[0]!);
+      const label = humanizeWaveRole(agentRoles[0]!, t);
       if (label !== null) return label;
     }
   }
 
-  return existing ?? `Wave ${wave.waveNumber}`;
+  return existing === null || existing === `Wave ${wave.waveNumber}`
+    ? t("Wave {number}", { number: wave.waveNumber })
+    : existing;
 }

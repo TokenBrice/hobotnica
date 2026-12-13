@@ -1,4 +1,7 @@
-import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireClaudeVilleFocusStatus,
+  WireOrchestrationV2ThreadShell,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -28,6 +31,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
+import { useT } from "../i18n/index.ts";
 import { reviewFleetAgent } from "../state/attentionInbox.ts";
 
 import {
@@ -45,7 +49,7 @@ import {
   type FleetAgentEntry,
   type FleetFilterMode,
 } from "../state/fleetReducer.ts";
-import { deriveWaveDisplayLabel } from "../state/fleetWaveLabel.ts";
+import { deriveWaveDisplayLabel, formatWaveLabel } from "../state/fleetWaveLabel.ts";
 import {
   detectWorkingSetCollisions,
   formatCompactModelEffort,
@@ -116,6 +120,7 @@ function SeatUnderBars({
   readonly waveMaxTokens: number;
   readonly nowMs: number;
 }) {
+  const t = useT("fleet");
   const ticks = resolvePlanTicks(agent);
   const burn =
     totalTokens !== null && totalTokens > 0 && waveMaxTokens > 0
@@ -135,7 +140,7 @@ function SeatUnderBars({
           className="hud-rail-ticks"
           data-bar="plan"
           role="img"
-          aria-label={`Plan ${done} of ${ticks.length} steps done`}
+          aria-label={t("Plan {done} of {count} steps done", { done, count: ticks.length })}
         >
           {ticks.map((status, index) => (
             // oxlint-disable-next-line react/no-array-index-key -- plan steps have no ids; a tick is its position
@@ -148,7 +153,7 @@ function SeatUnderBars({
           className="hud-laser-track"
           data-bar="burn"
           role="meter"
-          aria-label="Token burn against the wave peak"
+          aria-label={t("Token burn against the wave peak")}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(burn)}
@@ -165,7 +170,7 @@ function SeatUnderBars({
           data-bar="fuse"
           data-tone={fuse >= 90 ? "critical" : fuse >= 75 ? "warn" : undefined}
           role="meter"
-          aria-label="Execution timeout runway used"
+          aria-label={t("Execution timeout runway used")}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(fuse)}
@@ -244,6 +249,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
   readonly onReview: (agent: FleetAgentEntry) => void;
   readonly onTogglePin: (key: string) => void;
 }) {
+  const t = useT("fleet");
   const stopSubagent = useCockpitStore((state) => state.stopSubagent);
   const focusInClaudeVille = useCockpitStore((state) => state.focusInClaudeVille);
   const tape = useCockpitStore((state) => state.neuralTapeBySeatKey[agent.key]);
@@ -252,7 +258,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
   const [stopError, setStopError] = useState<string | null>(null);
   const [cvBusy, setCvBusy] = useState(false);
   const { feedback: cvFeedback, showFeedback: showCvFeedback } =
-    useTimedFeedback<string>(CV_FEEDBACK_DURATION_MS);
+    useTimedFeedback<WireClaudeVilleFocusStatus>(CV_FEEDBACK_DURATION_MS);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -326,9 +332,9 @@ const FleetAgentRow = memo(function FleetAgentRow({
         ...(agent.nativeSessionId ? { nativeSessionId: agent.nativeSessionId } : {}),
         ...(agent.providerDriver ? { provider: agent.providerDriver } : {}),
       });
-      showCvFeedback(labelForClaudeVilleStatus(result.status));
+      showCvFeedback(result.status);
     } catch {
-      showCvFeedback("Offline");
+      showCvFeedback("unreachable");
     } finally {
       setCvBusy(false);
     }
@@ -395,7 +401,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                   className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--surface-canvas)]/70 px-1.5 py-0.5 text-2xs font-medium text-current hover:bg-[var(--surface-canvas)]"
                 >
                   <AlertTriangle className="h-2.5 w-2.5" />
-                  Review
+                  {t("Review")}
                 </button>
               </div>
             ) : status.isActive ? (
@@ -427,7 +433,10 @@ const FleetAgentRow = memo(function FleetAgentRow({
                     className="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 font-mono text-2xs text-[var(--status-needs-you)]"
                   >
                     <span className="truncate">
-                      ⚠ {collision.path} also edited by {collision.peerTitles.join(", ")}
+                      {t("⚠ {path} also edited by {peers}", {
+                        path: collision.path,
+                        peers: collision.peerTitles.join(", "),
+                      })}
                     </span>
                   </span>
                 ))}
@@ -436,7 +445,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
 
             {cvFeedback ? (
               <p role="status" className="font-mono text-2xs text-[var(--ink-muted)]">
-                ClaudeVille: {cvFeedback}
+                ClaudeVille: {labelForClaudeVilleStatus(cvFeedback)}
               </p>
             ) : null}
 
@@ -454,7 +463,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                   stalled={waitState?.kind === "flatline"}
                   width={56}
                   height={12}
-                  ariaLabel={`${agent.title} activity tape`}
+                  ariaLabel={t("{title} activity tape", { title: agent.title })}
                 />
               ) : null}
               {waitState !== null ? (
@@ -499,7 +508,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
           </span>
           {isPinned ? (
             <Pin
-              aria-label="Pinned for compare"
+              aria-label={t("Pinned for compare")}
               className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]"
             />
           ) : null}
@@ -508,7 +517,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
         {status.kind === "done" ? (
           <Check
             role="img"
-            aria-label="Done"
+            aria-label={t("Done")}
             className="size-3.5 shrink-0 text-[var(--status-success)]"
           />
         ) : null}
@@ -528,11 +537,13 @@ const FleetAgentRow = memo(function FleetAgentRow({
                 event.stopPropagation();
                 void handleStop();
               }}
-              aria-label={stopping ? "Stopping agent" : `Stop ${agent.title}`}
+              aria-label={
+                stopping ? t("Stopping agent") : t("Stop {title}", { title: agent.title })
+              }
               className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
             >
               <Square className="h-3 w-3" />
-              <span className="sr-only">{stopping ? "Stopping..." : "Stop"}</span>
+              <span className="sr-only">{stopping ? t("Stopping...") : t("Stop")}</span>
             </button>
           ) : null}
 
@@ -540,7 +551,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
             <button
               ref={menuTriggerRef}
               type="button"
-              aria-label={`Card actions for ${agent.title}`}
+              aria-label={t("Card actions for {title}", { title: agent.title })}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               onClick={(event) => {
@@ -560,7 +571,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
               <div
                 ref={menuListRef}
                 role="menu"
-                aria-label={`${agent.title} actions`}
+                aria-label={t("{title} actions", { title: agent.title })}
                 onKeyDown={handleMenuKeyDown}
                 className="absolute top-full right-0 z-30 mt-1 min-w-[188px] rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
               >
@@ -576,7 +587,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                     className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
                   >
                     <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                    <span>Open as full thread</span>
+                    <span>{t("Open as full thread")}</span>
                   </button>
                 ) : null}
 
@@ -591,7 +602,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                   className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
                 >
                   <Pin className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                  <span>{isPinned ? "Unpin from compare" : "Pin for compare"}</span>
+                  <span>{isPinned ? t("Unpin from compare") : t("Pin for compare")}</span>
                 </button>
 
                 <button
@@ -606,7 +617,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                   className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)] disabled:opacity-50"
                 >
                   <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                  <span>Open in ClaudeVille</span>
+                  <span>{t("Open in ClaudeVille")}</span>
                 </button>
 
                 {agent.isActive || agent.isPaused ? (
@@ -622,7 +633,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
                     className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--status-failed)] hover:bg-[var(--status-failed-surface)] focus:bg-[var(--status-failed-surface)] disabled:opacity-50"
                   >
                     <Square className="h-3 w-3 shrink-0" />
-                    <span>{stopping ? "Stopping..." : "Stop agent"}</span>
+                    <span>{stopping ? t("Stopping...") : t("Stop agent")}</span>
                   </button>
                 ) : null}
               </div>
@@ -634,16 +645,20 @@ const FleetAgentRow = memo(function FleetAgentRow({
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-8 font-mono text-2xs text-[var(--ink-muted)] empty:hidden">
         {modelEffort && !sharedModel ? <span className="truncate">{modelEffort}</span> : null}
         {totalTokens !== null ? (
-          <span className="tabular-nums shrink-0">{formatCompactTokens(totalTokens)} tok</span>
+          <span className="tabular-nums shrink-0">
+            {t("{tokens} tok", { tokens: formatCompactTokens(totalTokens) })}
+          </span>
         ) : null}
         {agent.toolCount > 0 ? (
           <span className="tabular-nums shrink-0">
-            {agent.toolCount} {agent.toolCount === 1 ? "tool" : "tools"}
+            {agent.toolCount === 1
+              ? t("{count} tool", { count: agent.toolCount })
+              : t("{count} tools", { count: agent.toolCount })}
           </span>
         ) : null}
         {agent.origin === "provider_native" ? (
           <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1 py-0.5 text-[var(--ink-muted)]">
-            Native
+            {t("Native")}
           </span>
         ) : null}
         {hasSeparateWorktree ? (
@@ -656,11 +671,11 @@ const FleetAgentRow = memo(function FleetAgentRow({
             data-fleet-paused-badge=""
             className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1 py-0.5 font-medium text-[var(--status-needs-you)]"
           >
-            Paused
+            {t("Paused")}
           </span>
         ) : null}
         {agent.pause?.reason === "execution_timeout" ? (
-          <span className="shrink-0 text-[var(--status-needs-you)]">Timed out</span>
+          <span className="shrink-0 text-[var(--status-needs-you)]">{t("Timed out")}</span>
         ) : null}
         <TurnProgress pause={agent.pause} />
         {status.isTerminal && status.kind !== "done" ? (
@@ -678,6 +693,7 @@ export function FleetRail(props: FleetRailProps) {
 }
 
 function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
+  const t = useT("fleet");
   const allAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const agentCwds = useCockpitStore(
     useShallow((state) =>
@@ -1009,14 +1025,14 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
       <aside
         ref={railRef}
         tabIndex={-1}
-        aria-label="Fleet waves rail"
+        aria-label={t("Fleet waves rail")}
         className="flex h-full min-h-0 flex-col border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)] focus:outline-none"
       >
         <div className="flex h-[var(--topbar-height)] shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)]/60 px-3">
-          <h2 className="text-xs font-medium text-[var(--ink-primary)]">Fleet</h2>
+          <h2 className="text-xs font-medium text-[var(--ink-primary)]">{t("Fleet")}</h2>
           <button
             type="button"
-            aria-label="Close fleet rail (Alt+3)"
+            aria-label={t("Close fleet rail (Alt+3)")}
             onClick={() => setFleetRailOpen(threadId, false)}
             className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
@@ -1025,7 +1041,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
         </div>
 
         <p className="px-4 py-3 text-xs text-[var(--ink-muted)]">
-          No subagents on this thread yet.
+          {t("No subagents on this thread yet.")}
         </p>
       </aside>
     );
@@ -1036,9 +1052,13 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
     readonly label: string;
     readonly count: number;
   }> = [
-    { id: "active", label: "Active", count: allAgents.filter((agent) => agent.isActive).length },
-    { id: "all", label: "All", count: allAgents.length },
-    { id: "attention", label: "Attention", count: attentionFilterCount },
+    {
+      id: "active",
+      label: t("Active"),
+      count: allAgents.filter((agent) => agent.isActive).length,
+    },
+    { id: "all", label: t("All"), count: allAgents.length },
+    { id: "attention", label: t("Attention"), count: attentionFilterCount },
   ];
 
   const handleFilterTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -1063,31 +1083,47 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
 
   const stalePinCount = pinnedSet.size - validPinnedCount;
   const compareLabel = `${
-    validPinnedCount >= 2 ? `Compare pinned (${validPinnedCount})` : "Compare wave"
-  }${stalePinCount > 0 ? `, ${stalePinCount} stale ${stalePinCount === 1 ? "pin" : "pins"} ignored` : ""}`;
+    validPinnedCount >= 2
+      ? t("Compare pinned ({count})", { count: validPinnedCount })
+      : t("Compare wave")
+  }${
+    stalePinCount > 0
+      ? stalePinCount === 1
+        ? t(", {count} stale pin ignored", { count: stalePinCount })
+        : t(", {count} stale pins ignored", { count: stalePinCount })
+      : ""
+  }`;
 
   return (
     <aside
       ref={railRef}
       tabIndex={-1}
-      aria-label="Fleet waves rail"
+      aria-label={t("Fleet waves rail")}
       onKeyDown={handleRailKeyDown}
       className="flex h-full min-h-0 flex-col border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)] focus:outline-none"
     >
       <div className="flex h-[var(--topbar-height)] shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)]/60 px-3">
         <div className="flex min-w-0 items-center gap-1.5">
-          <h2 className="text-xs font-medium text-[var(--ink-primary)]">Fleet</h2>
+          <h2 className="text-xs font-medium text-[var(--ink-primary)]">{t("Fleet")}</h2>
           <span
-            aria-label={`${summary.needsYou} need attention, ${summary.failed} failed, ${summary.running} running of ${summary.total} total agents`}
+            aria-label={t(
+              "{needsYou} need attention, {failed} failed, {running} running of {count} total agents",
+              {
+                needsYou: summary.needsYou,
+                failed: summary.failed,
+                running: summary.running,
+                count: summary.total,
+              },
+            )}
             className="tabular-nums truncate text-2xs text-[var(--ink-muted)]"
           >
             ·{" "}
             {summary.needsYou
-              ? `${summary.needsYou} needs you`
+              ? t("{count} needs you", { count: summary.needsYou })
               : summary.failed
-                ? `${summary.failed} failed`
+                ? t("{count} failed", { count: summary.failed })
                 : summary.running
-                  ? `${summary.running} running`
+                  ? t("{count} running", { count: summary.running })
                   : `${summary.total}`}
           </span>
         </div>
@@ -1103,17 +1139,20 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
               className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <Columns2 className="h-3 w-3" />
-              <span>Compare{validPinnedCount >= 2 ? ` (${validPinnedCount})` : ""}</span>
+              <span>
+                {t("Compare")}
+                {validPinnedCount >= 2 ? ` (${validPinnedCount})` : ""}
+              </span>
               {stalePinCount > 0 ? (
                 <span data-fleet-stale-pins={stalePinCount} className="text-[var(--ink-faint)]">
-                  · {stalePinCount} stale
+                  · {t("{count} stale", { count: stalePinCount })}
                 </span>
               ) : null}
             </button>
           ) : null}
           <button
             type="button"
-            aria-label="Close fleet rail (Alt+3)"
+            aria-label={t("Close fleet rail (Alt+3)")}
             onClick={() => setFleetRailOpen(threadId, false)}
             className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
@@ -1125,7 +1164,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
       <div className="shrink-0 px-2.5 pt-2 pb-2">
         <div
           role="tablist"
-          aria-label="Filter fleet agents"
+          aria-label={t("Filter fleet agents")}
           className="grid grid-cols-[1fr_auto_1.25fr] gap-0.5 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5"
         >
           {filterTabs.map((tab, index) => {
@@ -1167,7 +1206,11 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
       >
         {waves.length === 0 ? (
           <p className="px-2 py-4 text-center text-xs text-[var(--ink-muted)]">
-            No {filter} agents in current waves.
+            {filter === "active"
+              ? t("No active agents in current waves.")
+              : filter === "attention"
+                ? t("No attention agents in current waves.")
+                : t("No all agents in current waves.")}
           </p>
         ) : (
           waves.map((wave, index) => {
@@ -1193,6 +1236,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
               : windowFleetRows(wave.agents, inspectedKey, shellThreadsById);
             const hiddenRowCount = wave.agents.length - visibleAgents.length;
             const waveDisplayLabel = deriveWaveDisplayLabel(wholeWave);
+            const waveLabel = formatWaveLabel(wave);
             const first = wholeWave.agents[0];
             const commonModel =
               first &&
@@ -1258,8 +1302,8 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                         title={waveDisplayLabel}
                         className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--ink-primary)]"
                       >
-                        {wave.label}
-                        {waveDisplayLabel !== wave.label ? ` · ${waveDisplayLabel}` : ""}
+                        {waveLabel}
+                        {waveDisplayLabel !== waveLabel ? ` · ${waveDisplayLabel}` : ""}
                       </span>
                       <ElapsedTimer
                         startedAtMs={wave.startedAtMs}
@@ -1274,7 +1318,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                     >
                       {needsYou > 0 ? (
                         <span className="font-medium text-[var(--status-needs-you)]">
-                          {needsYou} needs you
+                          {t("{count} needs you", { count: needsYou })}
                         </span>
                       ) : null}
                       {wholeWave.pausedCount > 0 ? (
@@ -1282,19 +1326,25 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                           data-wave-paused-count=""
                           className="font-medium text-[var(--status-needs-you)]"
                         >
-                          {wholeWave.pausedCount} paused
+                          {t("{count} paused", { count: wholeWave.pausedCount })}
                         </span>
                       ) : null}
                       {counts.failed > 0 ? (
-                        <span className="text-[var(--status-failed)]">{counts.failed} failed</span>
+                        <span className="text-[var(--status-failed)]">
+                          {t("{count} failed", { count: counts.failed })}
+                        </span>
                       ) : null}
                       {counts.running > 0 ? (
                         <span className="text-[var(--status-working)]">
-                          {counts.running} running
+                          {t("{count} running", { count: counts.running })}
                         </span>
                       ) : null}
-                      {counts.done > 0 ? <span>{counts.done} done</span> : null}
-                      {counts.stopped > 0 ? <span>{counts.stopped} stopped</span> : null}
+                      {counts.done > 0 ? (
+                        <span>{t("{count} done", { count: counts.done })}</span>
+                      ) : null}
+                      {counts.stopped > 0 ? (
+                        <span>{t("{count} stopped", { count: counts.stopped })}</span>
+                      ) : null}
                     </span>
                     {isExpanded && commonModel ? (
                       <span
@@ -1311,8 +1361,8 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                       {showCompare ? (
                         <button
                           type="button"
-                          aria-label={`Compare ${wave.label}`}
-                          title={`Compare ${wave.label}`}
+                          aria-label={t("Compare {wave}", { wave: waveLabel })}
+                          title={t("Compare {wave}", { wave: waveLabel })}
                           data-fleet-focus={`compare:${wave.waveId}`}
                           onClick={() =>
                             openCompareWithKeys(
@@ -1330,15 +1380,15 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                           type="button"
                           disabled={isStoppingWave}
                           data-stop-wave=""
-                          title="Stop Wave"
-                          aria-label={`Stop Wave (${wave.label})`}
+                          title={t("Stop Wave")}
+                          aria-label={t("Stop Wave ({wave})", { wave: waveLabel })}
                           aria-expanded={confirming}
                           onClick={() => setConfirmWaveId(confirming ? null : wave.waveId)}
                           className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
                         >
                           <Square className="h-3 w-3" />
                           <span className="sr-only">
-                            {isStoppingWave ? "Stopping..." : "Stop Wave"}
+                            {isStoppingWave ? t("Stopping...") : t("Stop Wave")}
                           </span>
                         </button>
                       ) : null}
@@ -1348,12 +1398,14 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
 
                 {confirming && stopCount > 0 ? (
                   <div className="mx-1 my-1 rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-2.5 py-2 text-xs text-[var(--ink-primary)]">
-                    <p className="text-xs font-medium">Stop the whole wave?</p>
+                    <p className="text-xs font-medium">{t("Stop the whole wave?")}</p>
                     {wholeWave.pausedCount > 0 || hiddenStopCount > 0 ? (
                       <p className="mt-1 text-xs">
                         {[
-                          wholeWave.pausedCount > 0 && `${wholeWave.pausedCount} paused`,
-                          hiddenStopCount > 0 && `${hiddenStopCount} hidden by filter`,
+                          wholeWave.pausedCount > 0 &&
+                            t("{count} paused", { count: wholeWave.pausedCount }),
+                          hiddenStopCount > 0 &&
+                            t("{count} hidden by filter", { count: hiddenStopCount }),
                         ]
                           .filter(Boolean)
                           .join(" · ")}
@@ -1365,14 +1417,16 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                         onClick={cancelWaveStop}
                         className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 hover:bg-[var(--surface-hover)]"
                       >
-                        Cancel
+                        {t("Cancel")}
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleStopWave(wave.waveId, wholeWave.agents)}
                         className="cursor-pointer rounded-[var(--radius-control)] px-2 py-1 font-medium text-[var(--status-failed)] hover:bg-[var(--surface-hover)]"
                       >
-                        Stop {stopCount} {stopCount === 1 ? "agent" : "agents"}
+                        {stopCount === 1
+                          ? t("Stop {count} agent", { count: stopCount })
+                          : t("Stop {count} agents", { count: stopCount })}
                       </button>
                     </div>
                   </div>
@@ -1384,18 +1438,20 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                     className="mx-1 my-1 flex items-start justify-between gap-2 rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-failed)]"
                   >
                     <span className="min-w-0 break-words">
-                      Stopped {failureBanner.stoppedCount} of {failureBanner.totalCount} agents;
-                      failed:{" "}
-                      {failureBanner.failed
-                        .map(
-                          (entry) =>
-                            `${titleBySubagentId.get(entry.subagentId) ?? entry.subagentId} (${entry.error})`,
-                        )
-                        .join(", ")}
+                      {t("Stopped {stopped} of {count} agents; failed: {failures}", {
+                        stopped: failureBanner.stoppedCount,
+                        count: failureBanner.totalCount,
+                        failures: failureBanner.failed
+                          .map(
+                            (entry) =>
+                              `${titleBySubagentId.get(entry.subagentId) ?? entry.subagentId} (${entry.error})`,
+                          )
+                          .join(", "),
+                      })}
                     </span>
                     <button
                       type="button"
-                      aria-label="Dismiss wave stop failure banner"
+                      aria-label={t("Dismiss wave stop failure banner")}
                       onClick={() => dismissWaveFailure(wave.waveId)}
                       className="shrink-0 cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--status-failed)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                     >
@@ -1447,7 +1503,9 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                         }
                         className="w-full cursor-pointer rounded-[var(--radius-control)] px-2 py-1 text-left text-2xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                       >
-                        {showsEveryRow ? "Show fewer" : `Show ${hiddenRowCount} more`}
+                        {showsEveryRow
+                          ? t("Show fewer")
+                          : t("Show {count} more", { count: hiddenRowCount })}
                       </button>
                     ) : null}
                   </div>
@@ -1466,7 +1524,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
             onClick={() => void loadThreadSubagents(threadId).catch(() => undefined)}
             className="w-full cursor-pointer rounded-[var(--radius-card)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
           >
-            {subagentsCache.loading ? "Loading older waves..." : "Load older waves"}
+            {subagentsCache.loading ? t("Loading older waves...") : t("Load older waves")}
           </button>
         </div>
       ) : null}

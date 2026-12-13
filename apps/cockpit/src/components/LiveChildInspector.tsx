@@ -1,5 +1,6 @@
 import { reviewFleetAgent } from "../state/attentionInbox.ts";
 import type {
+  WireClaudeVilleFocusStatus,
   WireDelegatedStructuredResult,
   WireSubagentWorkingSetEntry,
   WireOrchestrationV2NativeChildStep,
@@ -44,6 +45,7 @@ import {
   type RefObject,
 } from "react";
 import { copyWithFeedback, useCopyFeedback, useTimedFeedback } from "./useTimedFeedback.ts";
+import { useT } from "../i18n/index.ts";
 
 import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
@@ -64,12 +66,7 @@ import {
   type LightboxImage,
   isEditableElement,
 } from "../state/cockpitHelpers.ts";
-import {
-  ACTION_LABEL,
-  activeMessageAction,
-  deliveryReceipt,
-  stopStatus,
-} from "../state/composerDispatch.ts";
+import { activeMessageAction, deliveryReceipt, stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
 import { findFleetTask, selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import { parseWorkspaceDiffStat } from "../state/neuralTape.ts";
@@ -194,6 +191,7 @@ const DelegationBriefCard = memo(function DelegationBriefCard({
   readonly text: string;
   readonly updatedAt: string;
 }) {
+  const t = useT("fleet");
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -214,7 +212,7 @@ const DelegationBriefCard = memo(function DelegationBriefCard({
             <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
           )}
           <span className="font-medium text-[var(--ink-secondary)]">
-            {expanded ? "Brief · Hide full prompt" : "Brief · Show full prompt"}
+            {expanded ? t("Brief · Hide full prompt") : t("Brief · Show full prompt")}
           </span>
         </span>
         <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
@@ -250,6 +248,7 @@ const InspectorToolGroupRow = memo(function InspectorToolGroupRow({
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
 }) {
+  const t = useT("fleet");
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -264,7 +263,9 @@ const InspectorToolGroupRow = memo(function InspectorToolGroupRow({
         className="flex min-h-6 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
       >
         <Wrench className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-        <span className="min-w-0 flex-1 truncate">Ran {rows.length} actions</span>
+        <span className="min-w-0 flex-1 truncate">
+          {t("Ran {count} actions", { count: rows.length })}
+        </span>
         {expanded ? (
           <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
         ) : (
@@ -298,6 +299,7 @@ const NativeToolCallRow = memo(function NativeToolCallRow({
   readonly name: string;
   readonly input: string;
 }) {
+  const t = useT("fleet");
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -321,7 +323,7 @@ const NativeToolCallRow = memo(function NativeToolCallRow({
       {expanded ? (
         <div className="border-t border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3 py-2">
           <pre className="max-h-56 overflow-x-hidden overflow-y-auto rounded-[var(--radius-control)] bg-[var(--surface-code)] p-2 font-mono text-2xs break-words whitespace-pre-wrap text-[var(--ink-secondary)]">
-            {input || "(no input)"}
+            {input || t("(no input)")}
           </pre>
         </div>
       ) : null}
@@ -342,6 +344,7 @@ const FinalAnswerPane = memo(function FinalAnswerPane({
   readonly projectRoot: string | null;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
+  const t = useT("fleet");
   const { copied, copy } = useCopyFeedback(1_600);
 
   if (!markdown || markdown.trim().length === 0) {
@@ -359,11 +362,11 @@ const FinalAnswerPane = memo(function FinalAnswerPane({
         <button
           type="button"
           onClick={() => copy(markdown)}
-          aria-label={`Copy ${headingLabel.toLowerCase()}`}
+          aria-label={t("Copy {label}", { label: headingLabel.toLowerCase() })}
           className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-          {copied ? "Copied" : "Copy"}
+          {copied ? t("Copied") : t("Copy")}
         </button>
       </div>
       <MarkdownContent markdown={markdown} projectRoot={projectRoot} onOpenImage={onOpenImage} />
@@ -438,6 +441,7 @@ function LiveChildInspectorBody({
 }: LiveChildInspectorProps & {
   readonly pendingSiblingFocusRef: RefObject<boolean>;
 }) {
+  const t = useT("fleet");
   const inspectedChild = useCockpitStore((state) => state.inspectedChild);
   const siblingEntries = useCockpitStore((state) =>
     selectThreadFleet(state, state.inspectedChild.target?.owningThreadId ?? null),
@@ -493,8 +497,9 @@ function LiveChildInspectorBody({
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const [cvBusy, setCvBusy] = useState(false);
-  const { feedback: cvFeedback, showFeedback: showCvFeedback } =
-    useTimedFeedback<string>(CV_FEEDBACK_DURATION_MS);
+  const { feedback: cvFeedback, showFeedback: showCvFeedback } = useTimedFeedback<
+    WireClaudeVilleFocusStatus | "copied_id" | "copied_diff"
+  >(CV_FEEDBACK_DURATION_MS);
 
   const moreMenuContainerRef = useRef<HTMLDivElement | null>(null);
   const moreMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -763,7 +768,7 @@ function LiveChildInspectorBody({
 
   const showBackButton = onBack !== undefined || (isHalfTileViewport && halfTileMode === "inspect");
   const handleBack = onBack ?? (() => setHalfTileMode("orchestrate"));
-  const resolvedBackLabel = backLabel ?? "Fleet";
+  const resolvedBackLabel = backLabel ?? t("Fleet");
   const shouldShowNavToggle =
     showNavToggle ?? (onOpenNav !== undefined || showBackButton || isHalfTileViewport);
   const handleOpenNav = onOpenNav ?? (() => setNavOverlayOpen(true));
@@ -821,27 +826,27 @@ function LiveChildInspectorBody({
     if (status !== null) {
       switch (status.kind) {
         case "needs_you":
-          return { label: "Needs You", tone: status.tone };
+          return { label: t("Needs You"), tone: status.tone };
         case "done":
-          return { label: "Completed", tone: "success" };
+          return { label: t("Completed"), tone: "success" };
         case "failed":
-          return { label: "Failed", tone: "failed" };
+          return { label: t("Failed"), tone: "failed" };
         case "stopped":
           return { label: status.label, tone: "muted" };
         case "interrupted":
-          return { label: "Interrupted", tone: "muted" };
+          return { label: t("Interrupted"), tone: "muted" };
         case "tool":
           return {
-            label: status.label === "Working" ? "Running tool" : status.label,
+            label: status.code === "WORKING" ? t("Running tool") : status.label,
             tone: status.tone,
           };
         default:
           return { label: status.label, tone: status.tone };
       }
     }
-    if (hasPendingAttention) return { label: "Needs You", tone: "needs_you" };
-    if (childActiveRun !== null) return { label: "Thinking", tone: "working" };
-    return { label: "Completed", tone: "success" };
+    if (hasPendingAttention) return { label: t("Needs You"), tone: "needs_you" };
+    if (childActiveRun !== null) return { label: t("Thinking"), tone: "working" };
+    return { label: t("Completed"), tone: "success" };
   })();
 
   const stickyTodo = selectStickyTodoPlan(childProjection);
@@ -930,16 +935,16 @@ function LiveChildInspectorBody({
         ...(matchedEntry?.nativeSessionId ? { nativeSessionId: matchedEntry.nativeSessionId } : {}),
         ...(matchedEntry?.providerDriver ? { provider: matchedEntry.providerDriver } : {}),
       });
-      showCvFeedback(labelForClaudeVilleStatus(result.status));
+      showCvFeedback(result.status);
     } catch {
-      showCvFeedback("Offline");
+      showCvFeedback("unreachable");
     } finally {
       setCvBusy(false);
     }
   };
 
   const handleCopySubagentId = () => {
-    void copyWithFeedback(target.subagentId, () => showCvFeedback("Copied ID"));
+    void copyWithFeedback(target.subagentId, () => showCvFeedback("copied_id"));
   };
 
   const openWorktree = () => {
@@ -954,7 +959,7 @@ function LiveChildInspectorBody({
   const copyDiffCommand = () => {
     if (workspace === null) return;
     void copyWithFeedback(`git diff ${workspace.baseCommitSha}..${workspace.headCommitSha}`, () =>
-      showCvFeedback("Copied diff"),
+      showCvFeedback("copied_diff"),
     );
   };
 
@@ -997,6 +1002,20 @@ function LiveChildInspectorBody({
           modelSelection: null,
         });
   const shortcut = IS_MAC ? "⌘↵" : "Ctrl+Enter";
+  const actionLabel =
+    childAction === "steer"
+      ? t("Steer")
+      : childAction === "restart"
+        ? t("Interrupt & restart")
+        : t("Queue");
+  const cvFeedbackLabel =
+    cvFeedback === null
+      ? null
+      : cvFeedback === "copied_id"
+        ? t("Copied ID")
+        : cvFeedback === "copied_diff"
+          ? t("Copied diff")
+          : labelForClaudeVilleStatus(cvFeedback);
   const submitChildMessage = async (intent: ComposerSendIntent) => {
     if (target.origin !== "app_owned" || target.childThreadId === null || sendingSteer) return;
     const submittedKey = target.key;
@@ -1085,10 +1104,10 @@ function LiveChildInspectorBody({
     }
   };
 
-  const finalTabLabel = isActive ? "Latest message" : "Result";
+  const finalTabLabel = isActive ? t("Latest message") : t("Result");
   const tabs: ReadonlyArray<{ readonly id: typeof activeTab; readonly label: string }> = [
-    { id: "all", label: "All" },
-    { id: "tools", label: "Tools" },
+    { id: "all", label: t("All") },
+    { id: "tools", label: t("Tools") },
     { id: "final", label: finalTabLabel },
   ];
 
@@ -1121,7 +1140,7 @@ function LiveChildInspectorBody({
     <aside
       ref={inspectorRef}
       tabIndex={-1}
-      aria-label="Live child inspector"
+      aria-label={t("Live child inspector")}
       onKeyDown={handleAsideKeyDown}
       className="flex h-full min-h-0 flex-col border-l border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] focus:outline-none"
     >
@@ -1131,7 +1150,7 @@ function LiveChildInspectorBody({
             {shouldShowNavToggle ? (
               <button
                 type="button"
-                aria-label="Open navigation rail (Alt+1)"
+                aria-label={t("Open navigation rail (Alt+1)")}
                 onClick={handleOpenNav}
                 className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
@@ -1141,7 +1160,7 @@ function LiveChildInspectorBody({
             {showBackButton ? (
               <button
                 type="button"
-                aria-label={`Back to ${resolvedBackLabel}`}
+                aria-label={t("Back to {label}", { label: resolvedBackLabel })}
                 onClick={handleBack}
                 className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
@@ -1186,7 +1205,7 @@ function LiveChildInspectorBody({
               >
                 <button
                   type="button"
-                  aria-label="Previous subagent"
+                  aria-label={t("Previous subagent")}
                   onClick={() => stepSibling(-1)}
                   className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
@@ -1197,7 +1216,7 @@ function LiveChildInspectorBody({
                 </span>
                 <button
                   type="button"
-                  aria-label="Next subagent"
+                  aria-label={t("Next subagent")}
                   onClick={() => stepSibling(1)}
                   className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
@@ -1209,7 +1228,7 @@ function LiveChildInspectorBody({
             <button
               type="button"
               aria-pressed={isPinned}
-              aria-label={isPinned ? "Unpin from compare" : "Pin for compare"}
+              aria-label={isPinned ? t("Unpin from compare") : t("Pin for compare")}
               onClick={() => togglePinForCompare(target.owningThreadId, target.key)}
               className={`inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] ${
                 isPinned
@@ -1224,13 +1243,13 @@ function LiveChildInspectorBody({
               <button
                 type="button"
                 disabled={stopping || childStopStatus !== null}
-                aria-label={stopping || childStopStatus ? "Stopping agent" : "Stop agent"}
+                aria-label={stopping || childStopStatus ? t("Stopping agent") : t("Stop agent")}
                 onClick={() => void handleStop()}
                 className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-40"
               >
                 <Square className="h-3.5 w-3.5" />
                 <span className="sr-only">
-                  {stopping || childStopStatus ? "Stopping..." : "Stop"}
+                  {stopping || childStopStatus ? t("Stopping...") : t("Stop")}
                 </span>
               </button>
             ) : null}
@@ -1239,7 +1258,7 @@ function LiveChildInspectorBody({
               <button
                 ref={moreMenuTriggerRef}
                 type="button"
-                aria-label="Inspector actions"
+                aria-label={t("Inspector actions")}
                 aria-haspopup="menu"
                 aria-expanded={moreMenuOpen}
                 onClick={() => setMoreMenuOpen((prev) => !prev)}
@@ -1256,7 +1275,7 @@ function LiveChildInspectorBody({
                 <div
                   ref={moreMenuListRef}
                   role="menu"
-                  aria-label="Subagent actions"
+                  aria-label={t("Subagent actions")}
                   onKeyDown={handleMoreMenuKeyDown}
                   className="absolute top-full right-0 z-30 mt-1 min-w-[188px] rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
                 >
@@ -1271,7 +1290,7 @@ function LiveChildInspectorBody({
                       className={MENU_ITEM_CLASS}
                     >
                       <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                      <span>Open as full thread</span>
+                      <span>{t("Open as full thread")}</span>
                     </button>
                   ) : null}
                   <button
@@ -1285,7 +1304,7 @@ function LiveChildInspectorBody({
                     className={`${MENU_ITEM_CLASS} disabled:opacity-50`}
                   >
                     <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                    <span>Open in ClaudeVille</span>
+                    <span>{t("Open in ClaudeVille")}</span>
                   </button>
                   <button
                     type="button"
@@ -1297,7 +1316,7 @@ function LiveChildInspectorBody({
                     className={MENU_ITEM_CLASS}
                   >
                     <Copy className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                    <span>Copy subagent ID</span>
+                    <span>{t("Copy subagent ID")}</span>
                   </button>
                 </div>
               ) : null}
@@ -1305,7 +1324,7 @@ function LiveChildInspectorBody({
 
             <button
               type="button"
-              aria-label="Close inspector"
+              aria-label={t("Close inspector")}
               onClick={() => inspectSubagent(null)}
               className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
@@ -1317,7 +1336,7 @@ function LiveChildInspectorBody({
         <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)]/60 px-3 py-1.5">
           <div
             role="tablist"
-            aria-label="Child inspector tabs"
+            aria-label={t("Child inspector tabs")}
             className="inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-0.5"
           >
             {tabs.map((tab, index) => {
@@ -1370,7 +1389,7 @@ function LiveChildInspectorBody({
                 stalled={waitState?.kind === "flatline"}
                 width={48}
                 height={12}
-                ariaLabel={`${title} activity tape`}
+                ariaLabel={t("{title} activity tape", { title })}
                 className="shrink-0"
               />
             ) : null}
@@ -1390,11 +1409,13 @@ function LiveChildInspectorBody({
               className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
             />
             {totalTokens !== null ? (
-              <span className="tabular-nums shrink-0">{formatCompactTokens(totalTokens)} tok</span>
+              <span className="tabular-nums shrink-0">
+                {t("{tokens} tok", { tokens: formatCompactTokens(totalTokens) })}
+              </span>
             ) : null}
-            {cvFeedback ? (
+            {cvFeedbackLabel ? (
               <span role="status" className="hud-stamp hud-cv-stamp shrink-0">
-                {cvFeedback}
+                {cvFeedbackLabel}
               </span>
             ) : null}
           </div>
@@ -1406,7 +1427,9 @@ function LiveChildInspectorBody({
             className="space-y-1 border-b border-[var(--hairline-subtle)]/60 bg-[var(--status-needs-you-surface)] px-3 py-1.5 text-xs"
           >
             <div className="font-medium text-[var(--status-needs-you)]">
-              Paused · {formatPausedReason(matchedEntry.pause, matchedEntry.executionTimeoutMs)}
+              {t("Paused · {reason}", {
+                reason: formatPausedReason(matchedEntry.pause, matchedEntry.executionTimeoutMs),
+              })}
             </div>
             {matchedEntry.pause.partialSummary ? (
               <p className="line-clamp-2 text-[var(--ink-secondary)]">
@@ -1513,11 +1536,11 @@ function LiveChildInspectorBody({
               <div
                 className="hud-diff-ledger"
                 role="group"
-                aria-label="Worktree diff ledger"
+                aria-label={t("Worktree diff ledger")}
                 data-inspector-diff-ledger="true"
               >
                 <span className="hud-diff-ledger-head">
-                  <span className="hud-diff-ledger-title">DIFF LEDGER</span>
+                  <span className="hud-diff-ledger-title">{t("DIFF LEDGER")}</span>
                   <DiffTapeBar
                     stat={parseWorkspaceDiffStat(workspace.diffStat)}
                     commitCount={workspace.commitCount}
@@ -1530,22 +1553,22 @@ function LiveChildInspectorBody({
                     className="hud-strike-btn"
                     data-size="sm"
                     data-variant="cyan"
-                    aria-label="Open worktree in editor"
+                    aria-label={t("Open worktree in editor")}
                     title={workspace.worktreePath}
                     onClick={openWorktree}
                   >
-                    OPEN WT
+                    {t("OPEN WT")}
                   </button>
                   <button
                     type="button"
                     className="hud-strike-btn"
                     data-size="sm"
                     data-variant="cyan"
-                    aria-label="Copy diff command"
+                    aria-label={t("Copy diff command")}
                     title={`git diff ${workspace.baseCommitSha}..${workspace.headCommitSha}`}
                     onClick={copyDiffCommand}
                   >
-                    COPY DIFF
+                    {t("COPY DIFF")}
                   </button>
                 </span>
               </div>
@@ -1572,7 +1595,7 @@ function LiveChildInspectorBody({
                   )}
                   <FileCode2 className="h-3 w-3 shrink-0" />
                   <span className="tabular-nums font-medium">
-                    Working set ({workingSet.length})
+                    {t("Working set ({count})", { count: workingSet.length })}
                   </span>
                 </button>
 
@@ -1580,7 +1603,7 @@ function LiveChildInspectorBody({
                   <div
                     className="hud-ws-tail pb-1"
                     data-inspector-working-set-tail="true"
-                    aria-label="Latest working set paths"
+                    aria-label={t("Latest working set paths")}
                   >
                     {workingSetTail.map((entry) => (
                       <span key={`${entry.op}:${entry.path}:${entry.at}`} className="hud-ws-row">
@@ -1631,7 +1654,9 @@ function LiveChildInspectorBody({
               <div className="flex items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--status-needs-you)]/35 bg-[var(--status-needs-you-surface)] px-3 py-2 text-xs">
                 <span className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--status-needs-you)]">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">This subagent has pending operator requests.</span>
+                  <span className="truncate">
+                    {t("This subagent has pending operator requests.")}
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -1646,7 +1671,7 @@ function LiveChildInspectorBody({
                   }}
                   className="shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-needs-you)] px-2.5 py-1 text-2xs font-semibold text-[var(--status-needs-you-foreground)] hover:opacity-90"
                 >
-                  Review in Needs You
+                  {t("Review in Needs You")}
                 </button>
               </div>
             ) : null}
@@ -1666,8 +1691,8 @@ function LiveChildInspectorBody({
                     >
                       <History className="h-3 w-3" />
                       {inspectedChild.activeThread.loadingOlderHistory
-                        ? "Loading earlier..."
-                        : "Load earlier"}
+                        ? t("Loading earlier...")
+                        : t("Load earlier")}
                     </button>
                   </div>
                 ) : null}
@@ -1680,12 +1705,12 @@ function LiveChildInspectorBody({
                           {inspectedChild.activeThread.error}
                         </span>
                       ) : (
-                        "Synchronizing child stream..."
+                        t("Synchronizing child stream...")
                       )}
                     </div>
                   ) : visibleRows.length === 0 ? (
                     <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
-                      No child activity yet.
+                      {t("No child activity yet.")}
                     </div>
                   ) : (
                     <div className="space-y-2.5">
@@ -1740,8 +1765,10 @@ function LiveChildInspectorBody({
                                 >
                                   <Layers className="h-3 w-3" />
                                   {loadingDeferred
-                                    ? "Loading work steps..."
-                                    : `Show ${deferred.itemCount} collapsed work steps`}
+                                    ? t("Loading work steps...")
+                                    : t("Show {count} collapsed work steps", {
+                                        count: deferred.itemCount,
+                                      })}
                                 </button>
                               </div>
                             ) : null}
@@ -1756,7 +1783,7 @@ function LiveChildInspectorBody({
                                 <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-message)] px-3 py-2 text-xs">
                                   <div className="mb-1 flex items-center justify-between text-2xs text-[var(--ink-muted)]">
                                     <span className="font-medium text-[var(--ink-secondary)]">
-                                      Prompt
+                                      {t("Prompt")}
                                     </span>
                                     <span className="tabular-nums font-mono">
                                       {formatRelativeAge(row.item.updatedAt)}
@@ -1771,7 +1798,7 @@ function LiveChildInspectorBody({
                               <div className="px-0.5 py-1">
                                 <div className="mb-1 flex items-center justify-between text-2xs text-[var(--ink-muted)]">
                                   <span className="font-medium text-[var(--ink-muted)]">
-                                    Assistant
+                                    {t("Assistant")}
                                   </span>
                                   <span className="tabular-nums font-mono">
                                     {formatRelativeAge(row.item.updatedAt)}
@@ -1808,7 +1835,7 @@ function LiveChildInspectorBody({
                 ) : activeTab === "tools" ? (
                   toolRows.length === 0 ? (
                     <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
-                      No tool calls yet.
+                      {t("No tool calls yet.")}
                     </div>
                   ) : (
                     <div className="space-y-1.5">
@@ -1834,7 +1861,7 @@ function LiveChildInspectorBody({
                   <>
                     {structuredResult?.status === "accepted" ? (
                       <pre
-                        aria-label="Structured result"
+                        aria-label={t("Structured result")}
                         className="overflow-auto whitespace-pre-wrap break-words p-3 text-xs"
                       >
                         {JSON.stringify(structuredResult.value, null, 2)}
@@ -1844,7 +1871,9 @@ function LiveChildInspectorBody({
                       <FinalAnswerPane
                         headingLabel={finalTabLabel}
                         markdown={latestAppAssistantText}
-                        emptyLabel={isActive ? "No assistant output yet." : "No final answer yet."}
+                        emptyLabel={
+                          isActive ? t("No assistant output yet.") : t("No final answer yet.")
+                        }
                         projectRoot={projectRoot}
                         onOpenImage={handleOpenImage}
                       />
@@ -1878,7 +1907,9 @@ function LiveChildInspectorBody({
                           ) : (
                             <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
                           )}
-                          <span className="font-medium text-[var(--ink-secondary)]">Prompt</span>
+                          <span className="font-medium text-[var(--ink-secondary)]">
+                            {t("Prompt")}
+                          </span>
                         </button>
                         {promptExpanded ? (
                           <div className="border-t border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3 py-2">
@@ -1898,7 +1929,7 @@ function LiveChildInspectorBody({
 
                     {keyedNativeSteps.length === 0 && !inspectedChild.nativeLoading ? (
                       <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
-                        No native steps captured yet.
+                        {t("No native steps captured yet.")}
                       </div>
                     ) : (
                       keyedNativeSteps.map(({ step, key, toolCalls }) => (
@@ -1908,7 +1939,10 @@ function LiveChildInspectorBody({
                         >
                           <div className="flex items-center justify-between gap-2 text-2xs text-[var(--ink-muted)]">
                             <span className="tabular-nums font-mono font-medium text-[var(--ink-secondary)]">
-                              Step {step.index + 1} · {step.type}
+                              {t("Step {index} · {type}", {
+                                index: step.index + 1,
+                                type: step.type,
+                              })}
                             </span>
                             {step.status ? <span className="font-mono">{step.status}</span> : null}
                           </div>
@@ -1936,7 +1970,7 @@ function LiveChildInspectorBody({
 
                     {inspectedChild.nativeWork?.truncated ? (
                       <p className="font-mono text-2xs text-[var(--ink-muted)]">
-                        Snapshot truncated by provider.
+                        {t("Snapshot truncated by provider.")}
                       </p>
                     ) : null}
 
@@ -1953,7 +1987,7 @@ function LiveChildInspectorBody({
                 ) : activeTab === "tools" ? (
                   nativeToolCalls.length === 0 ? (
                     <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
-                      No tool calls yet.
+                      {t("No tool calls yet.")}
                     </div>
                   ) : (
                     <div className="space-y-1.5">
@@ -1966,7 +2000,9 @@ function LiveChildInspectorBody({
                   <FinalAnswerPane
                     headingLabel={finalTabLabel}
                     markdown={nativeFinalAnswer}
-                    emptyLabel={isActive ? "No assistant output yet." : "No final answer yet."}
+                    emptyLabel={
+                      isActive ? t("No assistant output yet.") : t("No final answer yet.")
+                    }
                     projectRoot={projectRoot}
                     onOpenImage={handleOpenImage}
                   />
@@ -1984,7 +2020,7 @@ function LiveChildInspectorBody({
               className="pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-popover)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] shadow-[var(--shadow-popover)] hover:bg-[var(--surface-elevated)]"
             >
               <ArrowDown className="h-3.5 w-3.5" />
-              Jump to latest
+              {t("Jump to latest")}
             </button>
           </div>
         ) : null}
@@ -1994,7 +2030,7 @@ function LiveChildInspectorBody({
         <footer className="shrink-0 space-y-1.5 bg-[var(--surface-canvas)] px-3 pt-1.5 pb-3">
           {stopping || childStopStatus ? (
             <p role="status" className="text-2xs text-[var(--ink-secondary)]">
-              {childStopStatus ?? "Stopping..."}
+              {childStopStatus ?? t("Stopping...")}
             </p>
           ) : null}
           {sentMessage && sentMessage.threadId === target.childThreadId && !steerText ? (
@@ -2010,7 +2046,7 @@ function LiveChildInspectorBody({
               <span className="truncate">{steerError}</span>
               <button
                 type="button"
-                aria-label="Dismiss child composer error"
+                aria-label={t("Dismiss child composer error")}
                 onClick={() => setSteerError(null)}
                 className="cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--status-failed)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
@@ -2028,13 +2064,13 @@ function LiveChildInspectorBody({
                 updateSteerDraft(event.target.value);
               }}
               onKeyDown={handleSteerKeyDown}
-              aria-label="Direct steer or follow-up message"
+              aria-label={t("Direct steer or follow-up message")}
               placeholder={
                 childActiveRun !== null
                   ? childAction === "queue"
-                    ? `Queue (Enter or ${shortcut})`
-                    : `Queue (Enter) · ${ACTION_LABEL[childAction]} (${shortcut})`
-                  : "Send follow-up to child agent..."
+                    ? t("Queue (Enter or {shortcut})", { shortcut })
+                    : t("Queue (Enter) · {action} ({shortcut})", { action: actionLabel, shortcut })
+                  : t("Send follow-up to child agent...")
               }
               className="block w-full min-w-0 resize-none overflow-x-hidden overflow-y-auto bg-transparent px-3 pt-2.5 pb-1.5 text-xs leading-relaxed break-words text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
             />
@@ -2047,11 +2083,14 @@ function LiveChildInspectorBody({
                         type="button"
                         disabled={steerText.trim().length === 0 || sendingSteer}
                         onClick={() => void submitChildMessage(childAction)}
-                        aria-label={`${ACTION_LABEL[childAction]} child agent (${shortcut})`}
+                        aria-label={t("{action} child agent ({shortcut})", {
+                          action: actionLabel,
+                          shortcut,
+                        })}
                         className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[var(--surface-elevated)] px-2.5 text-2xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-active)] disabled:opacity-35"
                       >
                         <CornerDownRight className="h-3 w-3" />
-                        {ACTION_LABEL[childAction]}
+                        {actionLabel}
                       </button>
                     ) : null}
                     <button
@@ -2060,13 +2099,15 @@ function LiveChildInspectorBody({
                       onClick={() => void submitChildMessage("queue")}
                       aria-label={
                         childAction === "queue"
-                          ? `Queue message for child agent (Enter or ${shortcut})`
-                          : "Queue message for child agent (Enter)"
+                          ? t("Queue message for child agent (Enter or {shortcut})", { shortcut })
+                          : t("Queue message for child agent (Enter)")
                       }
                       className={SEND_CTA_CLASS}
                     >
                       <ListPlus className="h-3.5 w-3.5" />
-                      <span className={childAction === "queue" ? undefined : "sr-only"}>Queue</span>
+                      <span className={childAction === "queue" ? undefined : "sr-only"}>
+                        {t("Queue")}
+                      </span>
                     </button>
                   </>
                 ) : (
@@ -2074,11 +2115,11 @@ function LiveChildInspectorBody({
                     type="button"
                     disabled={steerText.trim().length === 0 || sendingSteer}
                     onClick={() => void submitChildMessage("send")}
-                    aria-label="Send message to child agent"
+                    aria-label={t("Send message to child agent")}
                     className={SEND_CTA_CLASS}
                   >
                     <ArrowUp className="h-3.5 w-3.5" />
-                    <span className="sr-only">{sendingSteer ? "Sending..." : "Send"}</span>
+                    <span className="sr-only">{sendingSteer ? t("Sending...") : t("Send")}</span>
                   </button>
                 )}
               </div>
@@ -2091,14 +2132,14 @@ function LiveChildInspectorBody({
           className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--hairline-subtle)]/60 bg-[var(--surface-canvas)] px-3 py-2 text-2xs text-[var(--ink-muted)]"
         >
           <span className="min-w-0 truncate">
-            Provider-native subagent · managed by parent session (read-only)
+            {t("Provider-native subagent · managed by parent session (read-only)")}
           </span>
           {isNativeSnapshotMode ? (
             <span className="flex shrink-0 items-center gap-1 font-mono">
               <span className="tabular-nums">
-                Snapshot
+                {t("Snapshot")}
                 {inspectedChild.nativeLoading
-                  ? " · refreshing..."
+                  ? ` · ${t("refreshing...")}`
                   : inspectedChild.nativeRefreshedAtMs !== null
                     ? ` · ${formatRelativeAge(inspectedChild.nativeRefreshedAtMs)}`
                     : ""}
@@ -2106,7 +2147,7 @@ function LiveChildInspectorBody({
               <button
                 type="button"
                 disabled={inspectedChild.nativeLoading}
-                aria-label="Refresh native child snapshot"
+                aria-label={t("Refresh native child snapshot")}
                 onClick={() => void refreshNativeChildWork().catch(() => undefined)}
                 className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
               >

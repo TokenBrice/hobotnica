@@ -4,7 +4,9 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { Columns2, Crosshair, Save } from "lucide-react";
 
+import { getT, useT, type Translator } from "../../i18n/index.ts";
 import type { FleetAgentEntry, FleetWaveGroup } from "../../state/fleetReducer.ts";
+import { formatWaveLabel } from "../../state/fleetWaveLabel.ts";
 import { describeAgentStatus, type AgentStatusDescription } from "../../state/subagentFormat.ts";
 
 type ReportTone = "success" | "working" | "needs" | "failed" | "muted";
@@ -42,13 +44,20 @@ const PER_SEAT_BAR_LIMIT = 16;
 const SEAT_PATH_LIMIT = 3;
 const SCOPE_PATH_LIMIT = 8;
 
-const VERDICT_LABEL: Readonly<Record<WireDelegatedVerdict["verdict"], string>> = {
-  approve: "Approve",
-  block: "Block",
-  changes: "Changes",
-  warning: "Warning",
-  neutral: "Neutral",
-};
+function verdictLabel(verdict: WireDelegatedVerdict["verdict"], t: Translator): string {
+  switch (verdict) {
+    case "approve":
+      return t("Approve");
+    case "block":
+      return t("Block");
+    case "changes":
+      return t("Changes");
+    case "warning":
+      return t("Warning");
+    case "neutral":
+      return t("Neutral");
+  }
+}
 
 function toneOf(status: AgentStatusDescription): ReportTone {
   if (status.needsOperatorAttention) return "needs";
@@ -83,6 +92,7 @@ function isBlockingVerdict(verdict: WireDelegatedVerdict | null): boolean {
 export function buildWaveReport(
   wave: FleetWaveGroup,
   threadsById?: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
+  t: Translator = getT("fleet"),
 ): WaveReport {
   const seats = wave.agents.map((agent, index) => {
     const childShell =
@@ -98,7 +108,9 @@ export function buildWaveReport(
           firstLine(agent.fullResult));
     const activity = status.isActive
       ? (agent.currentActivityLabel ??
-        (agent.activeToolName !== null ? `Running ${agent.activeToolName}` : status.label))
+        (agent.activeToolName !== null
+          ? t("Running {tool}", { tool: agent.activeToolName })
+          : status.label))
       : null;
     return {
       index,
@@ -138,33 +150,37 @@ export function buildWaveReport(
     ).length,
     fileScope,
   };
-  return { ...report, summary: describeWaveReport(report) };
+  return { ...report, summary: describeWaveReport(report, t) };
 }
 
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-
-function describeWaveReport(report: Omit<WaveReport, "summary">): string {
+function describeWaveReport(report: Omit<WaveReport, "summary">, t: Translator): string {
   const parts: string[] = [];
   if (report.live) {
-    if (report.needsYou > 0) parts.push(`${report.needsYou} need you`);
-    if (report.failed > 0) parts.push(`${report.failed} failed`);
-    parts.push(`${report.running} running`);
-    if (report.done > 0) parts.push(`${report.done} done`);
+    if (report.needsYou > 0) parts.push(t("{count} need you", { count: report.needsYou }));
+    if (report.failed > 0) parts.push(t("{count} failed", { count: report.failed }));
+    parts.push(t("{count} running", { count: report.running }));
+    if (report.done > 0) parts.push(t("{count} done", { count: report.done }));
   } else {
     parts.push(
       report.done === report.total
-        ? `All ${plural(report.total, "seat")} returned`
-        : `${report.done} of ${report.total} returned`,
+        ? report.total === 1
+          ? t("All {count} seat returned", { count: report.total })
+          : t("All {count} seats returned", { count: report.total })
+        : t("{done} of {count} returned", { done: report.done, count: report.total }),
     );
-    if (report.failed > 0) parts.push(`${report.failed} failed`);
-    if (report.stopped > 0) parts.push(`${report.stopped} stopped`);
+    if (report.failed > 0) parts.push(t("{count} failed", { count: report.failed }));
+    if (report.stopped > 0) parts.push(t("{count} stopped", { count: report.stopped }));
   }
   if (report.blockingVerdicts > 0) {
-    parts.push(plural(report.blockingVerdicts, "blocking verdict"));
+    parts.push(
+      report.blockingVerdicts === 1
+        ? t("{count} blocking verdict", { count: report.blockingVerdicts })
+        : t("{count} blocking verdicts", { count: report.blockingVerdicts }),
+    );
   }
-  if (report.missingReports > 0) parts.push(`${report.missingReports} without a report`);
+  if (report.missingReports > 0) {
+    parts.push(t("{count} without a report", { count: report.missingReports }));
+  }
   return `${parts.join(" · ")}.`;
 }
 
@@ -197,6 +213,7 @@ function ReportBars({ report }: { readonly report: WaveReport }) {
 }
 
 function SeatOutcome({ seat }: { readonly seat: WaveReportSeat }) {
+  const t = useT("fleet");
   if (seat.status.isActive) {
     return (
       <>
@@ -217,7 +234,7 @@ function SeatOutcome({ seat }: { readonly seat: WaveReportSeat }) {
     </span>
   ) : (
     <span data-report-outcome="missing" className="syn-report-detail" data-quiet="true">
-      {seat.status.isTerminal ? "No report yet" : (seat.status.detail ?? seat.status.label)}
+      {seat.status.isTerminal ? t("No report yet") : (seat.status.detail ?? seat.status.label)}
     </span>
   );
 }
@@ -244,21 +261,23 @@ export function StageWaveReport({
   onLocateWave,
   onSaveRoster,
 }: StageWaveReportProps) {
+  const t = useT("fleet");
   const visibleScope = report.fileScope.slice(0, SCOPE_PATH_LIMIT);
+  const waveLabel = formatWaveLabel(wave);
   return (
     <section
-      aria-label={`${wave.label} report`}
+      aria-label={t("{wave} report", { wave: waveLabel })}
       data-stage-wave-report={wave.waveId}
       data-report-state={report.live ? "live" : "finished"}
       className="syn-report"
     >
       <header className="syn-report-head">
         <div className="syn-report-row">
-          <span className="syn-report-k">{report.live ? "Live wave" : "Wave report"}</span>
+          <span className="syn-report-k">{report.live ? t("Live wave") : t("Wave report")}</span>
           <span data-report-tally="" className="syn-report-minor">
             {report.live
-              ? `${report.running} of ${report.total} running`
-              : `${report.done} of ${report.total} done`}
+              ? t("{done} of {count} running", { done: report.running, count: report.total })
+              : t("{done} of {count} done", { done: report.done, count: report.total })}
           </span>
         </div>
         <ReportBars report={report} />
@@ -267,7 +286,7 @@ export function StageWaveReport({
         </p>
       </header>
 
-      <ol aria-label={`${wave.label} outcomes`} className="syn-report-seats">
+      <ol aria-label={t("{wave} outcomes", { wave: waveLabel })} className="syn-report-seats">
         {report.seats.map((seat, index) => {
           const paths = seat.changedPaths.slice(0, SEAT_PATH_LIMIT);
           const extra = seat.changedPaths.length - paths.length;
@@ -278,7 +297,10 @@ export function StageWaveReport({
                 data-report-seat={seat.agent.key}
                 data-tone={seat.tone}
                 data-blocking={seat.blocking ? "true" : undefined}
-                aria-label={`Inspect ${seat.agent.title}, ${seat.status.label}`}
+                aria-label={t("Inspect {title}, {status}", {
+                  title: seat.agent.title,
+                  status: seat.status.label,
+                })}
                 onClick={() => onInspect(seat.agent)}
                 className="syn-report-seat"
               >
@@ -294,9 +316,13 @@ export function StageWaveReport({
                         data-report-verdict={seat.verdict.verdict}
                         className="syn-report-verdict"
                       >
-                        {VERDICT_LABEL[seat.verdict.verdict]}
+                        {verdictLabel(seat.verdict.verdict, t)}
                         {(seat.verdict.blockersCount ?? 0) > 0
-                          ? ` · ${plural(seat.verdict.blockersCount!, "blocker")}`
+                          ? ` · ${
+                              seat.verdict.blockersCount === 1
+                                ? t("{count} blocker", { count: 1 })
+                                : t("{count} blockers", { count: seat.verdict.blockersCount! })
+                            }`
                           : ""}
                       </span>
                     ) : null}
@@ -320,12 +346,16 @@ export function StageWaveReport({
       </ol>
 
       <div data-report-scope="" className="syn-report-scope">
-        <span className="syn-section-title">File scope</span>
+        <span className="syn-section-title">{t("File scope")}</span>
         {report.fileScope.length === 0 ? (
-          <span className="syn-report-minor">No changed files reported</span>
+          <span className="syn-report-minor">{t("No changed files reported")}</span>
         ) : (
           <>
-            <span className="syn-report-minor">{plural(report.fileScope.length, "file")}</span>
+            <span className="syn-report-minor">
+              {report.fileScope.length === 1
+                ? t("{count} file", { count: 1 })
+                : t("{count} files", { count: report.fileScope.length })}
+            </span>
             <ul className="syn-report-scope-list">
               {visibleScope.map((path) => (
                 <li key={path} title={path}>
@@ -333,7 +363,9 @@ export function StageWaveReport({
                 </li>
               ))}
               {report.fileScope.length > visibleScope.length ? (
-                <li data-quiet="true">+{report.fileScope.length - visibleScope.length} more</li>
+                <li data-quiet="true">
+                  {t("+{count} more", { count: report.fileScope.length - visibleScope.length })}
+                </li>
               ) : null}
             </ul>
           </>
@@ -346,17 +378,19 @@ export function StageWaveReport({
             type="button"
             data-stage-compare-pinned=""
             disabled={pinnedCompare.keys.length < 2}
-            aria-label={`Compare ${pinnedCompare.keys.length} pinned seats${
-              pinnedCompare.stale > 0 ? `, ${pinnedCompare.stale} stale pin ignored` : ""
+            aria-label={`${t("Compare {count} pinned seats", { count: pinnedCompare.keys.length })}${
+              pinnedCompare.stale > 0
+                ? t(", {count} stale pin ignored", { count: pinnedCompare.stale })
+                : ""
             }`}
             onClick={() => onComparePinned(pinnedCompare.keys)}
             className="syn-stage-btn"
           >
             <Columns2 className="h-3 w-3" aria-hidden="true" />
-            <span>Compare pinned {pinnedCompare.keys.length}</span>
+            <span>{t("Compare pinned {count}", { count: pinnedCompare.keys.length })}</span>
             {pinnedCompare.stale > 0 ? (
               <span data-stale-pins={pinnedCompare.stale} className="syn-report-minor">
-                · {pinnedCompare.stale} stale
+                · {t("{count} stale", { count: pinnedCompare.stale })}
               </span>
             ) : null}
           </button>
@@ -365,24 +399,24 @@ export function StageWaveReport({
           <button
             type="button"
             data-stage-locate-wave={wave.waveId}
-            aria-label={`Locate ${wave.label} in Constellation`}
+            aria-label={t("Locate {wave} in Constellation", { wave: waveLabel })}
             onClick={onLocateWave}
             className="syn-stage-btn"
           >
             <Crosshair className="h-3 w-3" aria-hidden="true" />
-            <span>Locate wave</span>
+            <span>{t("Locate wave")}</span>
           </button>
         ) : null}
         {!report.live && report.total > 0 ? (
           <button
             type="button"
             data-stage-save-roster={wave.waveId}
-            aria-label={`Save ${wave.label} as roster`}
+            aria-label={t("Save {wave} as roster", { wave: waveLabel })}
             onClick={onSaveRoster}
             className="syn-stage-btn"
           >
             <Save className="h-3 w-3" aria-hidden="true" />
-            <span>Save as roster</span>
+            <span>{t("Save as roster")}</span>
           </button>
         ) : null}
       </div>
