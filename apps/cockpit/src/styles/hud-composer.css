@@ -1,0 +1,750 @@
+/*
+ * Nightrunner composer instrument bar: chamfered attach trigger, security-coded permissions
+ * switch and clearance menu. Loaded lazily by Composer.tsx so it adds zero entry CSS.
+ * Colors derive from tokens via color-mix; no keyframes, animations, or backdrop filters.
+ */
+
+.hud-composer-bar {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding: 7px 10px 8px;
+  border-bottom-left-radius: calc(var(--radius-shell) - 1px);
+  border-bottom-right-radius: calc(var(--radius-shell) - 1px);
+  background:
+    linear-gradient(
+        90deg,
+        color-mix(in oklab, var(--syn-cyan) 30%, transparent) 0%,
+        color-mix(in oklab, var(--hairline-subtle) 92%, transparent) 44%,
+        color-mix(in oklab, var(--accent-brand) 24%, transparent) 100%
+      )
+      0 0 / 100% 1px no-repeat,
+    color-mix(in oklab, var(--surface-canvas) 34%, transparent);
+}
+
+.hud-composer-deck-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hud-bar-sep {
+  flex-shrink: 0;
+  width: 1px;
+  height: 16px;
+  background-image: linear-gradient(
+    to bottom,
+    transparent,
+    color-mix(in oklab, var(--hairline-strong) 92%, transparent) 24%,
+    color-mix(in oklab, var(--hairline-strong) 92%, transparent) 76%,
+    transparent
+  );
+}
+
+/*
+ * Chamfered hardware attach button. The two-layer ::before/::after frame paints a true 1px
+ * bevel around all six sides without clipping the button's :focus-visible outline.
+ */
+.hud-attach {
+  --hud-attach-cut: calc(var(--hud-chamfer) * 0.625);
+  --hud-attach-border: color-mix(in oklab, var(--hairline-strong) 95%, transparent);
+  --hud-attach-fill: color-mix(in oklab, var(--surface-canvas) 52%, var(--surface-panel));
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    filter 120ms ease;
+}
+
+.hud-attach::before,
+.hud-attach::after {
+  content: "";
+  position: absolute;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: background-color 120ms ease;
+}
+
+.hud-attach::before {
+  inset: 0;
+  z-index: -2;
+  background-color: var(--hud-attach-border);
+  clip-path: polygon(
+    var(--hud-attach-cut) 0,
+    100% 0,
+    100% calc(100% - var(--hud-attach-cut)),
+    calc(100% - var(--hud-attach-cut)) 100%,
+    0 100%,
+    0 var(--hud-attach-cut)
+  );
+}
+
+.hud-attach::after {
+  inset: 1px;
+  z-index: -1;
+  background-color: var(--hud-attach-fill);
+  clip-path: polygon(
+    max(0px, calc(var(--hud-attach-cut) - 0.5px)) 0,
+    100% 0,
+    100% calc(100% - max(0px, calc(var(--hud-attach-cut) - 0.5px))),
+    calc(100% - max(0px, calc(var(--hud-attach-cut) - 0.5px))) 100%,
+    0 100%,
+    0 max(0px, calc(var(--hud-attach-cut) - 0.5px))
+  );
+}
+
+.hud-attach:hover {
+  --hud-attach-border: color-mix(in oklab, var(--syn-cyan) 74%, transparent);
+  --hud-attach-fill: color-mix(in oklab, var(--syn-cyan) 11%, var(--surface-panel));
+  color: var(--syn-cyan);
+  filter: drop-shadow(
+    0 0 calc(5px * var(--hud-glow-scale)) color-mix(in oklab, var(--syn-cyan) 32%, transparent)
+  );
+}
+
+.hud-attach:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+}
+
+.hud-attach[data-attach-state="ready"] {
+  --hud-attach-border: color-mix(in oklab, var(--syn-cyan) 56%, transparent);
+  --hud-attach-fill: color-mix(in oklab, var(--syn-cyan) 10%, var(--surface-panel));
+  color: var(--syn-cyan);
+}
+
+.hud-attach[data-attach-state="uploading"] {
+  --hud-attach-border: color-mix(in oklab, var(--syn-cyan) 80%, transparent);
+  --hud-attach-fill: color-mix(in oklab, var(--syn-cyan) 14%, var(--surface-panel));
+  color: var(--syn-cyan);
+}
+
+.hud-attach[data-attach-state="drag"] {
+  --hud-attach-border: color-mix(in oklab, var(--accent-brand) 88%, transparent);
+  --hud-attach-fill: color-mix(in oklab, var(--accent-brand) 16%, var(--surface-panel));
+  color: var(--ink-primary);
+}
+
+.hud-attach[data-attach-state="error"] {
+  --hud-attach-border: color-mix(in oklab, var(--status-needs-you) 80%, transparent);
+  --hud-attach-fill: color-mix(in oklab, var(--status-needs-you) 12%, var(--surface-panel));
+  color: var(--status-needs-you);
+}
+
+.hud-attach-glyph {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.hud-attach-badge {
+  padding-right: 1px;
+  font-size: 11px;
+  line-height: 1;
+}
+
+/*
+ * Permissions clearance switch: chamfered two-layer hardware plate with mode-specific security
+ * voice, vertical rail indicator, custom glyph, and unclipped :focus-visible outline.
+ */
+.hud-perm {
+  --hud-perm-cut: calc(var(--hud-chamfer) * 0.625);
+  --hud-perm-c: var(--syn-cyan);
+  --hud-perm-border: color-mix(in oklab, var(--hud-perm-c) 38%, var(--hairline-strong));
+  --hud-perm-fill: color-mix(in oklab, var(--hud-perm-c) 7%, var(--surface-panel));
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 9px 0 7px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  transition:
+    color 120ms ease,
+    filter 120ms ease;
+}
+
+button.hud-perm {
+  cursor: pointer;
+}
+
+.hud-perm::before,
+.hud-perm::after {
+  content: "";
+  position: absolute;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: background-color 120ms ease;
+}
+
+.hud-perm::before {
+  inset: 0;
+  z-index: -2;
+  background-color: var(--hud-perm-border);
+  clip-path: polygon(
+    var(--hud-perm-cut) 0,
+    100% 0,
+    100% calc(100% - var(--hud-perm-cut)),
+    calc(100% - var(--hud-perm-cut)) 100%,
+    0 100%,
+    0 var(--hud-perm-cut)
+  );
+}
+
+.hud-perm::after {
+  inset: 1px;
+  z-index: -1;
+  background-color: var(--hud-perm-fill);
+  clip-path: polygon(
+    max(0px, calc(var(--hud-perm-cut) - 0.5px)) 0,
+    100% 0,
+    100% calc(100% - max(0px, calc(var(--hud-perm-cut) - 0.5px))),
+    calc(100% - max(0px, calc(var(--hud-perm-cut) - 0.5px))) 100%,
+    0 100%,
+    0 max(0px, calc(var(--hud-perm-cut) - 0.5px))
+  );
+}
+
+.hud-perm:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+}
+
+.hud-perm[data-security="balanced"] {
+  --hud-perm-c: var(--syn-cyan);
+}
+
+.hud-perm[data-security="scoped"] {
+  --hud-perm-c: var(--accent-brand);
+  --hud-perm-border: color-mix(in oklab, var(--accent-brand) 52%, transparent);
+  --hud-perm-fill: color-mix(in oklab, var(--accent-brand) 10%, var(--surface-panel));
+}
+
+.hud-perm[data-security="strict"] {
+  --hud-perm-c: var(--status-success);
+  --hud-perm-border: color-mix(in oklab, var(--status-success) 52%, transparent);
+  --hud-perm-fill: color-mix(in oklab, var(--status-success) 9%, var(--surface-panel));
+}
+
+.hud-perm[data-runtime-mode="full-access"],
+.hud-perm[data-security="elevated"] {
+  --hud-perm-c: var(--status-needs-you);
+  --hud-perm-border: color-mix(in oklab, var(--status-needs-you) 68%, transparent);
+  --hud-perm-fill: color-mix(in oklab, var(--status-needs-you) 12%, var(--surface-panel));
+  color: var(--status-needs-you);
+  filter: drop-shadow(
+    0 0 calc(6px * var(--hud-glow-scale))
+      color-mix(in oklab, var(--status-needs-you) 26%, transparent)
+  );
+}
+
+.hud-perm[data-permissions-compact="true"][data-security="balanced"] {
+  --hud-perm-border: color-mix(in oklab, var(--syn-cyan) 24%, var(--hairline-strong));
+  --hud-perm-fill: color-mix(in oklab, var(--surface-canvas) 52%, var(--surface-panel));
+  color: var(--ink-secondary);
+}
+
+button.hud-perm:hover,
+button.hud-perm[aria-expanded="true"] {
+  --hud-perm-border: color-mix(in oklab, var(--hud-perm-c) 82%, transparent);
+  --hud-perm-fill: color-mix(in oklab, var(--hud-perm-c) 15%, var(--surface-elevated));
+  color: var(--ink-primary);
+  filter: drop-shadow(
+    0 0 calc(6px * var(--hud-glow-scale)) color-mix(in oklab, var(--hud-perm-c) 34%, transparent)
+  );
+}
+
+button.hud-perm[data-security="elevated"]:hover,
+button.hud-perm[data-security="elevated"][aria-expanded="true"] {
+  color: var(--status-needs-you);
+}
+
+.hud-perm-rail {
+  flex-shrink: 0;
+  width: 3px;
+  height: 15px;
+  border-radius: 1px;
+  background-color: color-mix(in oklab, var(--hud-perm-c) 86%, transparent);
+}
+
+.hud-perm[data-security="elevated"] .hud-perm-rail {
+  background-color: color-mix(in oklab, var(--status-needs-you) 24%, var(--surface-canvas));
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--status-needs-you) 0 2.5px,
+    transparent 2.5px 5px
+  );
+}
+
+.hud-perm[data-permissions-compact="true"][data-security="balanced"] .hud-perm-rail {
+  background-color: color-mix(in oklab, var(--syn-cyan) 56%, transparent);
+}
+
+.hud-perm-glyph {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--hud-perm-c);
+}
+
+.hud-perm-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.hud-perm-chevron {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  color: var(--ink-muted);
+  transition:
+    transform 120ms ease,
+    color 120ms ease;
+}
+
+button.hud-perm:hover .hud-perm-chevron,
+button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
+  color: var(--hud-perm-c);
+}
+
+button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
+  transform: rotate(180deg);
+}
+
+/* Permissions clearance popover menu. */
+.hud-perm-menu {
+  --hud-menu-accent: var(--syn-cyan);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  z-index: var(--z-popover);
+  width: 304px;
+  max-width: calc(100vw - 32px);
+  border: 1px solid transparent;
+  border-radius: var(--radius-shell);
+  background:
+    linear-gradient(var(--surface-popover), var(--surface-popover)) padding-box,
+    linear-gradient(
+        135deg,
+        color-mix(in oklab, var(--hud-menu-accent) 68%, transparent),
+        color-mix(in oklab, var(--accent-brand) 48%, transparent)
+      )
+      border-box;
+  box-shadow:
+    var(--shadow-popover),
+    0 0 calc(20px * var(--hud-glow-scale)) -10px
+      color-mix(in oklab, var(--hud-menu-accent) 44%, transparent);
+}
+
+.hud-perm-menu[data-align="left"] {
+  left: 0;
+}
+
+.hud-perm-menu[data-align="right"] {
+  right: 0;
+}
+
+.hud-perm-menu[data-active-security="elevated"] {
+  --hud-menu-accent: var(--status-needs-you);
+}
+
+.hud-perm-menu[data-active-security="scoped"] {
+  --hud-menu-accent: var(--accent-brand);
+}
+
+.hud-perm-menu[data-active-security="strict"] {
+  --hud-menu-accent: var(--status-success);
+}
+
+.hud-perm-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px 7px;
+  border-bottom: 1px solid var(--hairline-subtle);
+  font-family: var(--font-mono);
+}
+
+.hud-perm-menu-title {
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.hud-perm-menu-posture {
+  padding: 1px 6px;
+  border: 1px solid color-mix(in oklab, var(--hud-menu-accent) 48%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--hud-menu-accent) 12%, transparent);
+  color: var(--hud-menu-accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.hud-perm-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px;
+}
+
+.hud-perm-option {
+  --hud-opt-c: var(--syn-cyan);
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px 8px 13px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease;
+}
+
+.hud-perm-option[data-security="elevated"] {
+  --hud-opt-c: var(--status-needs-you);
+}
+
+.hud-perm-option[data-security="balanced"] {
+  --hud-opt-c: var(--syn-cyan);
+}
+
+.hud-perm-option[data-security="scoped"] {
+  --hud-opt-c: var(--accent-brand);
+}
+
+.hud-perm-option[data-security="strict"] {
+  --hud-opt-c: var(--status-success);
+}
+
+.hud-perm-option::before {
+  content: "";
+  position: absolute;
+  inset-block: 7px;
+  left: 4px;
+  width: 2.5px;
+  border-radius: 1px;
+  background-color: color-mix(in oklab, var(--hud-opt-c) 24%, transparent);
+  pointer-events: none;
+}
+
+.hud-perm-option[data-security="elevated"]::before {
+  background-color: color-mix(in oklab, var(--status-needs-you) 20%, var(--surface-canvas));
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--status-needs-you) 88%, transparent) 0 2.5px,
+    transparent 2.5px 5px
+  );
+}
+
+.hud-perm-option:hover,
+.hud-perm-option:focus-visible,
+.hud-perm-option[aria-checked="true"] {
+  border-color: color-mix(in oklab, var(--hud-opt-c) 44%, transparent);
+  background-color: color-mix(in oklab, var(--hud-opt-c) 10%, var(--surface-elevated));
+  color: var(--ink-primary);
+}
+
+.hud-perm-option:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: -1px;
+}
+
+.hud-perm-option:hover::before,
+.hud-perm-option:focus-visible::before,
+.hud-perm-option[aria-checked="true"]::before {
+  background-color: var(--hud-opt-c);
+}
+
+.hud-perm-option[data-security="elevated"]:hover::before,
+.hud-perm-option[data-security="elevated"]:focus-visible::before,
+.hud-perm-option[data-security="elevated"][aria-checked="true"]::before {
+  background-color: color-mix(in oklab, var(--status-needs-you) 28%, var(--surface-canvas));
+}
+
+.hud-perm-option-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
+  border: 1px solid color-mix(in oklab, var(--hud-opt-c) 36%, transparent);
+  border-radius: var(--radius-chip);
+  background-color: color-mix(in oklab, var(--hud-opt-c) 11%, var(--surface-panel));
+  color: var(--hud-opt-c);
+}
+
+.hud-perm-option-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hud-perm-option-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.hud-perm-option-label {
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.hud-perm-option[data-security="elevated"] .hud-perm-option-label {
+  color: var(--status-needs-you);
+}
+
+.hud-perm-option-cue {
+  padding: 1px 5px;
+  border: 1px solid color-mix(in oklab, var(--hud-opt-c) 38%, transparent);
+  border-radius: 3px;
+  background-color: color-mix(in oklab, var(--hud-opt-c) 10%, transparent);
+  color: var(--hud-opt-c);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 14px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.hud-perm-option-desc {
+  color: var(--ink-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.hud-perm-option-check {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 4px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 3px;
+  color: transparent;
+}
+
+.hud-perm-option[aria-checked="true"] .hud-perm-option-check {
+  border-color: color-mix(in oklab, var(--hud-opt-c) 76%, transparent);
+  background-color: color-mix(in oklab, var(--hud-opt-c) 18%, transparent);
+  color: var(--hud-opt-c);
+}
+
+.hud-perm-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 11px 9px;
+  border-bottom-left-radius: calc(var(--radius-shell) - 1px);
+  border-bottom-right-radius: calc(var(--radius-shell) - 1px);
+  background:
+    repeating-linear-gradient(
+        -45deg,
+        color-mix(in oklab, var(--status-needs-you) 84%, transparent) 0 4px,
+        transparent 4px 8px
+      )
+      0 0 / 100% 2px no-repeat,
+    color-mix(in oklab, var(--status-needs-you) 10%, var(--surface-panel));
+  color: var(--status-needs-you);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+/* Stealth and Focus modes: flatten chamfers, glows, and hazard patterns to calm hardware lines. */
+[data-hud="stealth"] .hud-composer-bar,
+[data-chat-focus] .hud-composer-bar {
+  border-top: 1px solid var(--hairline-subtle);
+  background: transparent;
+}
+
+[data-hud="stealth"] :is(.hud-attach, .hud-perm),
+[data-chat-focus] :is(.hud-attach, .hud-perm) {
+  border-radius: var(--radius-control);
+  filter: none;
+}
+
+[data-hud="stealth"] .hud-perm[data-security="elevated"] .hud-perm-rail,
+[data-chat-focus] .hud-perm[data-security="elevated"] .hud-perm-rail,
+[data-hud="stealth"] .hud-perm-option[data-security="elevated"]::before,
+[data-chat-focus] .hud-perm-option[data-security="elevated"]::before {
+  background-image: none;
+  background-color: var(--status-needs-you);
+}
+
+[data-hud="stealth"] .hud-perm-menu,
+[data-chat-focus] .hud-perm-menu {
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-popover);
+  box-shadow: var(--shadow-popover);
+}
+
+[data-hud="stealth"] .hud-perm-warning,
+[data-chat-focus] .hud-perm-warning {
+  border-top: 1px solid color-mix(in oklab, var(--status-needs-you) 40%, transparent);
+  background: color-mix(in oklab, var(--status-needs-you) 9%, var(--surface-panel));
+}
+
+/* Narrow 390px viewports and multi-pane split tiles. */
+@container composer (width < 420px) {
+  .hud-composer-bar {
+    gap: 5px 6px;
+    padding: 6px 8px 7px;
+  }
+
+  .hud-composer-deck-left {
+    gap: 4px;
+  }
+
+  .hud-bar-sep {
+    display: none;
+  }
+
+  .hud-perm {
+    gap: 5px;
+    padding: 0 7px 0 6px;
+  }
+}
+
+@container composer (width < 300px) {
+  .hud-perm[data-permissions-compact="true"] .hud-perm-label,
+  .hud-perm[data-permissions-compact="true"] .hud-perm-chevron {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-attach,
+  .hud-attach::before,
+  .hud-attach::after,
+  .hud-perm,
+  .hud-perm::before,
+  .hud-perm::after,
+  .hud-perm-chevron,
+  .hud-perm-option {
+    transition-duration: 0s;
+  }
+}
+
+@media (forced-colors: active) {
+  .hud-composer-bar {
+    border-top: 1px solid CanvasText;
+    background: Canvas;
+  }
+
+  .hud-attach,
+  .hud-perm {
+    border: 1px solid ButtonBorder;
+    border-radius: var(--radius-control);
+    background: ButtonFace;
+    color: ButtonText;
+    filter: none;
+  }
+
+  .hud-attach::before,
+  .hud-attach::after,
+  .hud-perm::before,
+  .hud-perm::after {
+    display: none;
+  }
+
+  .hud-attach:hover,
+  button.hud-perm:hover,
+  button.hud-perm[aria-expanded="true"] {
+    border-color: Highlight;
+    color: Highlight;
+  }
+
+  .hud-perm-rail,
+  .hud-perm-option::before {
+    background-image: none;
+    background-color: currentColor;
+  }
+
+  .hud-perm-menu {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
+
+  .hud-perm-option[aria-checked="true"] {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .hud-perm-option[aria-checked="true"]
+    :is(
+      .hud-perm-option-label,
+      .hud-perm-option-desc,
+      .hud-perm-option-cue,
+      .hud-perm-option-icon,
+      .hud-perm-option-check
+    ) {
+    color: HighlightText;
+    border-color: HighlightText;
+  }
+
+  .hud-perm-warning {
+    border-top: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+}

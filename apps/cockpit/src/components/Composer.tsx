@@ -17,11 +17,9 @@ import {
   Check,
   CircleDashed,
   CornerDownRight,
-  ImagePlus,
   ListPlus,
   ListTodo,
   RotateCw,
-  Shield,
   Sparkles,
   Square,
   X,
@@ -73,8 +71,6 @@ import {
   resolveModelOptionDescriptors,
   resolveProviderIdentityMeta,
   RUNTIME_MODE_OPTIONS,
-  selectPrimaryWarningQuotaWindow,
-  selectProviderQuotaWindows,
   type CockpitSlashCommandDefinition,
 } from "../state/providerOptions.ts";
 import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
@@ -82,10 +78,11 @@ import { rosterSeatCount } from "../state/teamRosters.ts";
 import { selectActiveRun, selectContextWindowUsage } from "../state/threadSync.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
+import "../styles/hud-composer.css";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { GitHobotnicaDraftStrip } from "./GitHobotnicaDraftUI.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
-import { HudLedMeter, resolveQuotaTone } from "./synaptic/SynapticMeters.tsx";
+import { HudLedMeter } from "./synaptic/SynapticMeters.tsx";
 
 const SUPPORTS_FIELD_SIZING_CONTENT =
   typeof globalThis.CSS !== "undefined" &&
@@ -309,6 +306,165 @@ function selectRunActivity(projection: WireOrchestrationV2ThreadProjection) {
   return activity;
 }
 
+interface RuntimeModeVisualMeta {
+  readonly security: "elevated" | "balanced" | "scoped" | "strict";
+  readonly postureTag: string;
+  readonly scopeCue: string;
+  readonly cautionNote?: string;
+}
+
+const RUNTIME_MODE_VISUALS: Readonly<Record<WireRuntimeMode, RuntimeModeVisualMeta>> = {
+  "full-access": {
+    security: "elevated",
+    postureTag: "Elevated",
+    scopeCue: "No prompts",
+    cautionNote: "Shell commands and file edits execute without approval prompts.",
+  },
+  auto: {
+    security: "balanced",
+    postureTag: "Balanced",
+    scopeCue: "Safe auto",
+  },
+  "auto-accept-edits": {
+    security: "scoped",
+    postureTag: "Scoped",
+    scopeCue: "Edits only",
+  },
+  "approval-required": {
+    security: "strict",
+    postureTag: "Strict",
+    scopeCue: "Always ask",
+  },
+};
+
+function AttachMediaGlyph({ className }: { readonly className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="square"
+      strokeLinejoin="miter"
+      data-attach-glyph="true"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M9.25 2.25H4.25L2.25 4.25V13.75H11.75L13.75 11.75V6.75" />
+      <path d="M2.5 11.25L5.75 8L8.25 10.5L10.25 8.5L13.25 11.5" strokeOpacity="0.85" />
+      <circle cx="5.75" cy="5.5" r="1" fill="currentColor" stroke="none" />
+      <path d="M12.25 1.75V5.25M10.5 3.5H14" />
+    </svg>
+  );
+}
+
+function PermissionsGlyph({
+  mode,
+  className,
+}: {
+  readonly mode: WireRuntimeMode;
+  readonly className?: string;
+}) {
+  switch (mode) {
+    case "full-access":
+      return (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="square"
+          strokeLinejoin="miter"
+          data-perm-glyph="full-access"
+          className={className}
+          aria-hidden="true"
+        >
+          <path d="M8 1.75L2.75 3.75V7.75C2.75 10.9 5.05 13.15 8 14.25C10.95 13.15 13.25 10.9 13.25 7.75V5.75" />
+          <path d="M8 5.25V8.75" strokeWidth="1.6" />
+          <rect x="7.2" y="10.4" width="1.6" height="1.6" fill="currentColor" stroke="none" />
+          <path d="M11.25 2L14 4.75M14 2L11.25 4.75" strokeWidth="1.25" />
+        </svg>
+      );
+    case "auto-accept-edits":
+      return (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="square"
+          strokeLinejoin="miter"
+          data-perm-glyph="auto-accept-edits"
+          className={className}
+          aria-hidden="true"
+        >
+          <path
+            d="M8 1.75L2.75 3.75V7.75C2.75 10.9 5.05 13.15 8 14.25V1.75Z"
+            fill="currentColor"
+            fillOpacity="0.18"
+            stroke="none"
+          />
+          <path d="M8 1.75L2.75 3.75V7.75C2.75 10.9 5.05 13.15 8 14.25C10.95 13.15 13.25 10.9 13.25 7.75V3.75L8 1.75Z" />
+          <path d="M5.4 7.8L7.1 9.5L10.85 5.75" />
+        </svg>
+      );
+    case "approval-required":
+      return (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="square"
+          strokeLinejoin="miter"
+          data-perm-glyph="approval-required"
+          className={className}
+          aria-hidden="true"
+        >
+          <path d="M8 1.75L2.75 3.75V7.75C2.75 10.9 5.05 13.15 8 14.25C10.95 13.15 13.25 10.9 13.25 7.75V3.75L8 1.75Z" />
+          <path d="M6.4 7.25V6.15C6.4 5.25 7.1 4.6 8 4.6C8.9 4.6 9.6 5.25 9.6 6.15V7.25" />
+          <rect x="5.6" y="7.25" width="4.8" height="3.6" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "auto":
+    default:
+      return (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="square"
+          strokeLinejoin="miter"
+          data-perm-glyph="auto"
+          className={className}
+          aria-hidden="true"
+        >
+          <path d="M8 1.75L2.75 3.75V7.75C2.75 10.9 5.05 13.15 8 14.25C10.95 13.15 13.25 10.9 13.25 7.75V3.75L8 1.75Z" />
+          <path d="M8 5.15L10.35 7.5L8 9.85L5.65 7.5L8 5.15Z" />
+          <rect x="7.35" y="6.85" width="1.3" height="1.3" fill="currentColor" stroke="none" />
+        </svg>
+      );
+  }
+}
+
+function PermChevronGlyph({ className }: { readonly className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 10 10"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="square"
+      strokeLinejoin="miter"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M2.25 6.25L5 3.5L7.75 6.25" />
+    </svg>
+  );
+}
+
 function PermissionsPill({
   runtimeMode,
   align = "left",
@@ -316,12 +472,42 @@ function PermissionsPill({
   onChangeRuntimeMode,
 }: PermissionsPillProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [focusedIndex, setFocusedIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const permMenuId = useId();
 
-  const activeOption = RUNTIME_MODE_OPTIONS.find((option) => option.id === runtimeMode) ?? null;
+  const activeIndex = Math.max(
+    0,
+    RUNTIME_MODE_OPTIONS.findIndex((option) => option.id === runtimeMode),
+  );
+  const activeOption = RUNTIME_MODE_OPTIONS[activeIndex] ?? null;
   const label = activeOption?.label ?? runtimeMode;
-  const isElevated = runtimeMode === "full-access";
+  const activeVisual = RUNTIME_MODE_VISUALS[runtimeMode];
+
+  const openMenuAt = (index: number) => {
+    setFocusedIndex(index);
+    setMenuOpen(true);
+  };
+
+  const closeMenu = (restoreFocus: boolean) => {
+    setMenuOpen(false);
+    if (restoreFocus) {
+      triggerRef.current?.focus();
+    }
+  };
+
+  const selectMode = (mode: WireRuntimeMode) => {
+    onChangeRuntimeMode?.(mode);
+    closeMenu(true);
+  };
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- moves DOM focus to the roving permissions menu item when opened or navigated by keyboard
+  useEffect(() => {
+    if (!menuOpen) return;
+    optionRefs.current[focusedIndex]?.focus();
+  }, [focusedIndex, menuOpen]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -350,19 +536,86 @@ function PermissionsPill({
     return (
       <span
         data-runtime-mode={runtimeMode}
+        data-security={activeVisual.security}
         data-permissions-compact={compact ? "true" : undefined}
-        title={compact ? `Permissions: ${label}` : undefined}
-        className={`hud-perm inline-flex h-7 items-center justify-center gap-1 rounded-[var(--radius-control)] px-1.5 text-xs ${
-          isElevated
-            ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)]"
-            : "text-[var(--ink-muted)]"
-        }`}
+        title={`Permissions: ${label} · ${activeVisual.scopeCue}`}
+        className="hud-perm"
       >
-        <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span className="hud-perm-rail" aria-hidden="true" />
+        <PermissionsGlyph mode={runtimeMode} className="hud-perm-glyph" />
         <span className="hud-perm-label">{label}</span>
       </span>
     );
   }
+
+  const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      openMenuAt(activeIndex);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      openMenuAt(RUNTIME_MODE_OPTIONS.length - 1);
+    }
+  };
+
+  const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    const count = RUNTIME_MODE_OPTIONS.length;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setFocusedIndex((prev) => (prev + 1) % count);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setFocusedIndex((prev) => (prev - 1 + count) % count);
+      return;
+    }
+    if (event.key === "Home") {
+      event.preventDefault();
+      setFocusedIndex(0);
+      return;
+    }
+    if (event.key === "End") {
+      event.preventDefault();
+      setFocusedIndex(count - 1);
+      return;
+    }
+    if (event.key === "Tab") {
+      setMenuOpen(false);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+      return;
+    }
+    if (event.key === "Enter" || event.key === " ") {
+      const option = RUNTIME_MODE_OPTIONS[focusedIndex];
+      if (option) {
+        event.preventDefault();
+        selectMode(option.id);
+      }
+      return;
+    }
+    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const query = event.key.toLowerCase();
+      for (let offset = 1; offset <= count; offset += 1) {
+        const idx = (focusedIndex + offset) % count;
+        if (RUNTIME_MODE_OPTIONS[idx]?.label.toLowerCase().startsWith(query)) {
+          event.preventDefault();
+          setFocusedIndex(idx);
+          return;
+        }
+      }
+    }
+  };
+
+  const showFullAccessWarning = runtimeMode === "full-access";
 
   return (
     <div ref={containerRef} className="relative inline-flex items-center">
@@ -370,68 +623,82 @@ function PermissionsPill({
         ref={triggerRef}
         type="button"
         data-runtime-mode={runtimeMode}
+        data-security={activeVisual.security}
         data-permissions-compact={compact ? "true" : undefined}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
+        aria-controls={menuOpen ? permMenuId : undefined}
         aria-label={`Permissions: ${label}`}
-        title={`Permissions: ${label}`}
-        onClick={() => setMenuOpen((prev) => !prev)}
-        className={`hud-perm inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] border border-transparent px-1.5 text-xs font-medium transition-colors ${
-          menuOpen
-            ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-            : isElevated
-              ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
-              : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-        }`}
+        title={`Permissions: ${label} · ${activeVisual.scopeCue}`}
+        onClick={() => (menuOpen ? setMenuOpen(false) : openMenuAt(activeIndex))}
+        onKeyDown={handleTriggerKeyDown}
+        className="hud-perm"
       >
-        <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span className="hud-perm-rail" aria-hidden="true" />
+        <PermissionsGlyph mode={runtimeMode} className="hud-perm-glyph" />
         <span className="hud-perm-label">{label}</span>
+        <PermChevronGlyph className="hud-perm-chevron" />
       </button>
 
       {menuOpen ? (
         <div
+          id={permMenuId}
           role="menu"
           aria-label="Permissions mode"
-          className={`absolute bottom-full z-[var(--z-popover)] mb-1.5 w-[264px] max-w-[calc(100vw-32px)] rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)] ${
-            align === "right" ? "right-0" : "left-0"
-          }`}
+          data-align={align}
+          data-active-security={activeVisual.security}
+          onKeyDown={handleMenuKeyDown}
+          className="hud-perm-menu"
         >
-          {RUNTIME_MODE_OPTIONS.map((option) => {
-            const selected = option.id === runtimeMode;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={selected}
-                onClick={() => {
-                  onChangeRuntimeMode(option.id);
-                  setMenuOpen(false);
-                  triggerRef.current?.focus();
-                }}
-                className={`flex w-full cursor-pointer items-start justify-between gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left transition-colors ${
-                  selected
-                    ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
-                    : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                <span className="min-w-0">
-                  <span className="block text-xs font-medium text-[var(--ink-primary)]">
-                    {option.label}
+          <div className="hud-perm-menu-head" aria-hidden="true">
+            <span className="hud-perm-menu-title">Permissions</span>
+            <span className="hud-perm-menu-posture">{activeVisual.postureTag}</span>
+          </div>
+
+          <div className="hud-perm-menu-list">
+            {RUNTIME_MODE_OPTIONS.map((option, idx) => {
+              const selected = option.id === runtimeMode;
+              const visual = RUNTIME_MODE_VISUALS[option.id];
+              return (
+                <button
+                  key={option.id}
+                  ref={(node) => {
+                    optionRefs.current[idx] = node;
+                  }}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  tabIndex={idx === focusedIndex ? 0 : -1}
+                  data-option-mode={option.id}
+                  data-security={visual.security}
+                  onFocus={() => setFocusedIndex(idx)}
+                  onClick={() => selectMode(option.id)}
+                  className="hud-perm-option"
+                >
+                  <span className="hud-perm-option-icon" aria-hidden="true">
+                    <PermissionsGlyph mode={option.id} className="h-4 w-4" />
                   </span>
-                  <span className="block text-2xs leading-snug text-[var(--ink-muted)]">
-                    {option.description}
+                  <span className="hud-perm-option-body">
+                    <span className="hud-perm-option-row">
+                      <span className="hud-perm-option-label">{option.label}</span>
+                      <span className="hud-perm-option-cue">{visual.scopeCue}</span>
+                    </span>
+                    <span className="hud-perm-option-desc">{option.description}</span>
                   </span>
-                </span>
-                {selected ? (
-                  <Check
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ink-primary)]"
-                    aria-hidden="true"
-                  />
-                ) : null}
-              </button>
-            );
-          })}
+                  <span className="hud-perm-option-check" aria-hidden="true">
+                    {selected ? <Check className="h-3 w-3" /> : null}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {showFullAccessWarning ? (
+            <div className="hud-perm-warning" data-perm-warning="full-access">
+              <PermissionsGlyph mode="full-access" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{RUNTIME_MODE_VISUALS["full-access"].cautionNote}</span>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -542,14 +809,6 @@ export const Composer = memo(function Composer({
     [activeProvider, cwd, modelSelection?.model],
   );
 
-  const quotaWindows = useMemo(
-    () => selectProviderQuotaWindows(activeProvider, modelSelection?.model),
-    [activeProvider, modelSelection?.model],
-  );
-  const warningQuotaWindowId = useMemo(
-    () => selectPrimaryWarningQuotaWindow(activeProvider, modelSelection?.model)?.id ?? null,
-    [activeProvider, modelSelection?.model],
-  );
   const contextAlert = useCockpitStore(
     useShallow((state) =>
       selectComposerContextAlert(rootSession(state, threadId).projection, threadId),
@@ -1077,6 +1336,36 @@ export const Composer = memo(function Composer({
   const actionLabel = ACTION_LABEL[activeAction];
   const steerShortcutHint = IS_MAC ? "⌘↵" : "Ctrl+↵";
   const steerShortcutAria = IS_MAC ? "⌘↵" : "Ctrl+Enter";
+  const attachedCount = storedDraft.attachments.length;
+  const attachState = isDragOver
+    ? "drag"
+    : hasFailedAttachments || hasUnsupportedAttachments
+      ? "error"
+      : hasUploadingAttachments
+        ? "uploading"
+        : attachedCount > 0
+          ? "ready"
+          : "idle";
+  const attachTitle = isDragOver
+    ? "Drop images to attach"
+    : hasFailedAttachments
+      ? "Attach image · upload failed"
+      : hasUnsupportedAttachments
+        ? "Attach image · unsupported attachment"
+        : hasUploadingAttachments
+          ? uploadingItems.length === 1
+            ? "Uploading image..."
+            : `Uploading ${uploadingItems.length} images...`
+          : attachedCount > 0
+            ? attachedCount === 1
+              ? "Attach image · 1 attached"
+              : `Attach image · ${attachedCount} attached`
+            : "Attach image";
+  const attachBadgeText = hasUploadingAttachments
+    ? `+${uploadingItems.length}`
+    : attachedCount > 0
+      ? String(attachedCount)
+      : null;
 
   return (
     <div
@@ -1311,10 +1600,7 @@ export const Composer = memo(function Composer({
           ) : null}
           {isDragOver ? (
             <div className="flex items-center gap-1.5 border-b border-[var(--accent-brand)]/30 px-3.5 py-1.5 text-xs font-medium text-[var(--ink-primary)]">
-              <ImagePlus
-                className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]"
-                aria-hidden="true"
-              />
+              <AttachMediaGlyph className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
               <span>Drop images to attach</span>
             </div>
           ) : null}
@@ -1417,7 +1703,7 @@ export const Composer = memo(function Composer({
                         aria-hidden="true"
                         className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-chip)] bg-[var(--surface-chip)] text-[var(--ink-muted)]"
                       >
-                        <ImagePlus className="h-3.5 w-3.5" />
+                        <AttachMediaGlyph className="h-3.5 w-3.5" />
                       </span>
                     )}
                     <span className="max-w-[140px] truncate font-mono">{attachment.name}</span>
@@ -1525,8 +1811,8 @@ export const Composer = memo(function Composer({
             className="hud-composer-input block max-h-[220px] min-h-[48px] min-w-0 w-full resize-none overflow-x-hidden overflow-y-auto break-words bg-transparent px-4 pt-3.5 pb-2 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
 
-          <div className="hud-composer-bar flex flex-wrap items-center justify-between gap-1.5 px-2.5 pt-0.5 pb-2">
-            <div className="flex min-w-0 items-center gap-1">
+          <div className="hud-composer-bar">
+            <div className="hud-composer-deck-left">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -1543,10 +1829,71 @@ export const Composer = memo(function Composer({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 aria-label="Attach image"
-                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-card)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                title={attachTitle}
+                data-attach-state={attachState}
+                data-attach-count={attachedCount > 0 ? String(attachedCount) : undefined}
+                className="hud-attach"
               >
-                <ImagePlus className="h-4 w-4" aria-hidden="true" />
+                <AttachMediaGlyph className="hud-attach-glyph" />
+                {attachBadgeText !== null ? (
+                  <span className="hud-attach-badge" aria-hidden="true">
+                    {attachBadgeText}
+                  </span>
+                ) : null}
               </button>
+
+              {showModeChip ? (
+                <>
+                  <span className="hud-bar-sep" aria-hidden="true" />
+                  <span className="hud-chip" data-chip="mode">
+                    {interactionMode === "plan" ? (
+                      <button
+                        type="button"
+                        disabled={!onChangeInteractionMode}
+                        onClick={() => onChangeInteractionMode?.("default")}
+                        aria-pressed={true}
+                        aria-label="Plan mode active, click to switch to Default"
+                        title="Plan mode"
+                        className="h-7 shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-working-surface)] px-2 text-xs font-medium text-[var(--status-working)] transition-colors hover:bg-[var(--status-working)]/20 disabled:cursor-default"
+                      >
+                        Plan
+                      </button>
+                    ) : onChangeInteractionMode ? (
+                      <button
+                        type="button"
+                        onClick={() => onChangeInteractionMode("plan")}
+                        aria-pressed={false}
+                        aria-label="Plan mode"
+                        title="Plan mode"
+                        className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      >
+                        <ListTodo className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    ) : null}
+
+                    {ultrathinkEnabled ? (
+                      <button
+                        type="button"
+                        aria-pressed={true}
+                        onClick={handleToggleUltrathink}
+                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--provider-claude)]/15 px-2 text-xs font-medium text-[var(--provider-claude)] transition-colors hover:bg-[var(--provider-claude)]/25"
+                      >
+                        <Sparkles className="h-3 w-3" aria-hidden="true" />
+                        Ultrathink
+                      </button>
+                    ) : null}
+
+                    {shouldRenderFullPermissionsPill || shouldRenderCompactPermissionsIcon ? (
+                      <PermissionsPill
+                        runtimeMode={runtimeMode}
+                        align="left"
+                        compact={shouldRenderCompactPermissionsIcon}
+                        onChangeRuntimeMode={onChangeRuntimeMode}
+                      />
+                    ) : null}
+                  </span>
+                </>
+              ) : null}
             </div>
 
             <div className="hud-composer-tools ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
@@ -1562,59 +1909,26 @@ export const Composer = memo(function Composer({
                 </span>
               ) : null}
 
-              {quotaWindows.length > 0 || contextAlert.band !== null ? (
+              {contextAlert.band !== null ? (
                 <span className="hud-instruments" data-composer-instruments="true">
-                  {quotaWindows.map((window) => {
-                    const used = Math.round(window.usedPercent);
-                    const remaining = Math.round(window.remainingPercent);
-                    const tone = resolveQuotaTone(
-                      used,
-                      window.isWarning && used < 75 ? "warn" : undefined,
-                    );
-                    return (
-                      <span
-                        key={window.id}
-                        data-quota-window={window.kind}
-                        data-tone={tone}
-                        aria-label={`${window.label}: ${remaining}% remaining`}
-                        title={`${window.label}: ${remaining}% remaining${
-                          window.resetCountdown ? ` · resets in ${window.resetCountdown}` : ""
-                        }`}
-                        className="hud-quota"
-                      >
-                        <span>{window.shortLabel}</span>{" "}
-                        <HudLedMeter
-                          percent={remaining}
-                          segments={8}
-                          tone={tone}
-                          width={30}
-                          height={6}
-                          ariaLabel={`${window.label}: ${remaining}% remaining`}
-                        />
-                        {window.id === warningQuotaWindowId ? <span>{remaining}%</span> : null}
-                      </span>
-                    );
-                  })}
-                  {contextAlert.band !== null ? (
-                    <span
-                      role="status"
-                      data-context-alert={contextAlert.band}
-                      data-tone={contextAlert.band}
-                      title="Context is close to the auto-compact threshold"
-                      className="hud-context-alert"
-                    >
-                      <HudLedMeter
-                        percent={contextAlert.percent}
-                        thresholdPercent={contextAlert.thresholdPercent}
-                        segments={10}
-                        tone={contextAlert.band === "critical" ? "critical" : "warn"}
-                        width={34}
-                        height={6}
-                        ariaLabel="Context window used"
-                      />
-                      <span>{contextAlert.percent}% · compact soon</span>
-                    </span>
-                  ) : null}
+                  <span
+                    role="status"
+                    data-context-alert={contextAlert.band}
+                    data-tone={contextAlert.band}
+                    title="Context is close to the auto-compact threshold"
+                    className="hud-context-alert"
+                  >
+                    <HudLedMeter
+                      percent={contextAlert.percent}
+                      thresholdPercent={contextAlert.thresholdPercent}
+                      segments={10}
+                      tone={contextAlert.band === "critical" ? "critical" : "warn"}
+                      width={34}
+                      height={6}
+                      ariaLabel="Context window used"
+                    />
+                    <span>{contextAlert.percent}% · compact soon</span>
+                  </span>
                 </span>
               ) : null}
 
@@ -1637,56 +1951,6 @@ export const Composer = memo(function Composer({
                     ROSTER
                   </span>
                   <span className="hud-chip-val">×{matchedSeatTotal}</span>
-                </span>
-              ) : null}
-
-              {showModeChip ? (
-                <span className="hud-chip" data-chip="mode">
-                  {interactionMode === "plan" ? (
-                    <button
-                      type="button"
-                      disabled={!onChangeInteractionMode}
-                      onClick={() => onChangeInteractionMode?.("default")}
-                      aria-pressed={true}
-                      aria-label="Plan mode active, click to switch to Default"
-                      title="Plan mode"
-                      className="h-7 shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-working-surface)] px-2 text-xs font-medium text-[var(--status-working)] transition-colors hover:bg-[var(--status-working)]/20 disabled:cursor-default"
-                    >
-                      Plan
-                    </button>
-                  ) : onChangeInteractionMode ? (
-                    <button
-                      type="button"
-                      onClick={() => onChangeInteractionMode("plan")}
-                      aria-pressed={false}
-                      aria-label="Plan mode"
-                      title="Plan mode"
-                      className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                    >
-                      <ListTodo className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  ) : null}
-
-                  {ultrathinkEnabled ? (
-                    <button
-                      type="button"
-                      aria-pressed={true}
-                      onClick={handleToggleUltrathink}
-                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--provider-claude)]/15 px-2 text-xs font-medium text-[var(--provider-claude)] transition-colors hover:bg-[var(--provider-claude)]/25"
-                    >
-                      <Sparkles className="h-3 w-3" aria-hidden="true" />
-                      Ultrathink
-                    </button>
-                  ) : null}
-
-                  {shouldRenderFullPermissionsPill || shouldRenderCompactPermissionsIcon ? (
-                    <PermissionsPill
-                      runtimeMode={runtimeMode}
-                      align="right"
-                      compact={shouldRenderCompactPermissionsIcon}
-                      onChangeRuntimeMode={onChangeRuntimeMode}
-                    />
-                  ) : null}
                 </span>
               ) : null}
 

@@ -303,11 +303,6 @@ button.hud-stamp.hud-tag:hover {
   opacity: 1;
 }
 
-.hud-composer-bar {
-  border-top: 1px solid color-mix(in oklab, var(--hairline-subtle) 70%, transparent);
-  padding-top: 6px;
-}
-
 /* The model trigger yields width before the send block does, so long names truncate. */
 .hud-chip[data-chip="mdl"] {
   flex-shrink: 1;
@@ -320,17 +315,7 @@ button.hud-stamp.hud-tag:hover {
   letter-spacing: 0;
 }
 
-.hud-perm-label {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.hud-perm[data-permissions-compact="true"] .hud-perm-label {
-  color: var(--ink-secondary);
-}
-
-/* Footer instrument row: mono keyed chips, quota LEDs, and the context warning pill. */
+/* Footer instrument row: mono keyed chips and the context warning pill. */
 .hud-chip {
   display: inline-flex;
   flex-shrink: 0;
@@ -383,28 +368,6 @@ button.hud-stamp.hud-tag:hover {
   align-items: center;
   gap: 4px 8px;
   min-width: 0;
-}
-
-.hud-quota {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 4px;
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-variant-numeric: tabular-nums;
-  line-height: 12px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.hud-quota[data-tone="warn"] {
-  color: var(--status-needs-you);
-}
-
-.hud-quota[data-tone="critical"] {
-  color: var(--status-failed);
 }
 
 .hud-context-alert {
@@ -614,7 +577,7 @@ button.hud-stamp.hud-tag:hover {
   }
 }
 
-/* Narrow tiles and phones: quota drops to its own line so model, access and send keep a row. */
+/* Narrow tiles and phones: context alert drops to its own line so model, access and send keep a row. */
 @container composer (width < 420px) {
   .hud-composer-tools > [data-composer-instruments] {
     order: -1;
@@ -623,12 +586,6 @@ button.hud-stamp.hud-tag:hover {
   }
 
   .hud-chip[data-chip="mdl"] [data-model-effort] {
-    display: none;
-  }
-}
-
-@container composer (width < 300px) {
-  .hud-perm[data-permissions-compact="true"] .hud-perm-label {
     display: none;
   }
 }

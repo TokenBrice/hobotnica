@@ -479,7 +479,7 @@ describe("tactical composer instruments", () => {
     });
   }
 
-  it("frames the card, keys the footer chips, and lights 5H/7D quota LEDs with a warning-only percent", () => {
+  it("frames the card, keys the footer chips, omits provider quota meters, and styles custom attach feedback", () => {
     seedThread(20_000);
     renderComposer();
 
@@ -495,21 +495,16 @@ describe("tactical composer instruments", () => {
       card.querySelector('[data-chip="mdl"] [aria-label="Select provider and model"]'),
     ).not.toBeNull();
 
-    // LEDs drain with the quota, like the topbar and quota micro bars: lit cells are what is left.
-    const session = card.querySelector<HTMLElement>('[data-quota-window="session"]')!;
-    expect(session.getAttribute("aria-label")).toBe("5h session: 60% remaining");
-    const sessionMeter = session.querySelector('[role="meter"]')!;
-    expect(sessionMeter.getAttribute("aria-valuenow")).toBe("60");
-    expect(sessionMeter.getAttribute("aria-label")).toBe("5h session: 60% remaining");
-    expect(session.textContent).toBe("5h ");
-    const weekly = card.querySelector<HTMLElement>('[data-quota-window="weekly"]')!;
-    const weeklyMeter = weekly.querySelector('[role="meter"]')!;
-    expect(weeklyMeter.getAttribute("aria-valuenow")).toBe("14");
-    expect(weeklyMeter.getAttribute("aria-label")).toBe("Weekly: 14% remaining");
-    expect(weeklyMeter.querySelectorAll('[data-cell="lit"]')).toHaveLength(1);
-    expect(weekly.getAttribute("data-tone")).toBe("warn");
-    expect(weekly.textContent).toBe("7d 14%");
+    // Provider limits (5h/7d) are excluded from the composer bar even when warning windows exist.
+    expect(card.querySelector("[data-quota-window]")).toBeNull();
+    expect(card.textContent).not.toContain("5h");
+    expect(card.textContent).not.toContain("7d");
     expect(card.querySelector("[data-context-alert]")).toBeNull();
+
+    const attach = card.querySelector<HTMLButtonElement>('button[aria-label="Attach image"]')!;
+    expect(attach.className).toContain("hud-attach");
+    expect(attach.getAttribute("data-attach-state")).toBe("idle");
+    expect(attach.querySelector('[data-attach-glyph="true"]')).not.toBeNull();
 
     const transmit = card.querySelector<HTMLButtonElement>(
       'button[aria-label="Send message (Enter)"]',
@@ -518,6 +513,177 @@ describe("tactical composer instruments", () => {
     expect(transmit.className).toBe("hud-cta");
     expect(transmit.textContent).toBe("Transmit");
     expect(transmit.disabled).toBe(true);
+  });
+
+  it("supports keyboard navigation, security cues, and mode glyphs across all permissions modes", () => {
+    seedThread(20_000);
+    const onChangeRuntimeMode = vi.fn();
+    const renderWithMode = (
+      runtimeMode: "full-access" | "auto" | "auto-accept-edits" | "approval-required",
+      editable = true,
+    ) =>
+      act(() => {
+        root.render(
+          <Composer
+            draftKey="thread-hud"
+            threadId="thread-hud"
+            providers={[quotaProvider]}
+            modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+            runtimeMode={runtimeMode}
+            interactionMode="default"
+            hasActiveRun={false}
+            textareaRef={createRef<HTMLTextAreaElement>()}
+            onChangeModelSelection={vi.fn()}
+            onChangeRuntimeMode={editable ? onChangeRuntimeMode : undefined}
+            onChangeInteractionMode={vi.fn()}
+            onSubmitMessage={vi.fn()}
+          />,
+        );
+      });
+
+    renderWithMode("auto");
+    const trigger = () => container.querySelector<HTMLButtonElement>("button.hud-perm")!;
+    expect(trigger().getAttribute("data-runtime-mode")).toBe("auto");
+    expect(trigger().getAttribute("data-security")).toBe("balanced");
+    expect(trigger().querySelector('[data-perm-glyph="auto"]')).not.toBeNull();
+
+    // ArrowDown on trigger opens the menu with focus on the active mode.
+    act(() => {
+      trigger().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    const menu = () =>
+      container.querySelector<HTMLElement>('[role="menu"][aria-label="Permissions mode"]');
+    expect(menu()).not.toBeNull();
+    expect(trigger().getAttribute("aria-controls")).toBe(menu()!.id);
+    expect(document.activeElement?.getAttribute("data-option-mode")).toBe("auto");
+    expect(container.querySelector('[data-perm-warning="full-access"]')).toBeNull();
+
+    // ArrowDown -> Accept Edits, End -> Ask Always, Home -> Full Access, Enter selects.
+    act(() => {
+      menu()!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement?.getAttribute("data-option-mode")).toBe("auto-accept-edits");
+
+    act(() => {
+      menu()!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement?.getAttribute("data-option-mode")).toBe("approval-required");
+
+    act(() => {
+      menu()!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement?.getAttribute("data-option-mode")).toBe("full-access");
+
+    act(() => {
+      menu()!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onChangeRuntimeMode).toHaveBeenCalledWith("full-access");
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+
+    // Elevated full-access displays its security posture, glyph, and menu caution banner.
+    renderWithMode("full-access");
+    expect(trigger().getAttribute("data-security")).toBe("elevated");
+    expect(trigger().getAttribute("data-permissions-compact")).toBeNull();
+    expect(trigger().querySelector('[data-perm-glyph="full-access"]')).not.toBeNull();
+    act(() => {
+      trigger().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement?.getAttribute("data-option-mode")).toBe("approval-required");
+    expect(container.querySelector('[data-perm-warning="full-access"]')?.textContent).toContain(
+      "without approval prompts",
+    );
+
+    // Tab closes the menu without trapping focus.
+    act(() => {
+      menu()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    });
+    expect(menu()).toBeNull();
+
+    // Scoped, strict, and read-only states render distinct security cues and glyphs.
+    renderWithMode("auto-accept-edits");
+    expect(trigger().getAttribute("data-security")).toBe("scoped");
+    expect(trigger().querySelector('[data-perm-glyph="auto-accept-edits"]')).not.toBeNull();
+
+    renderWithMode("approval-required", false);
+    const readonlyBadge = container.querySelector<HTMLElement>("span.hud-perm")!;
+    expect(readonlyBadge.getAttribute("data-security")).toBe("strict");
+    expect(readonlyBadge.querySelector('[data-perm-glyph="approval-required"]')).not.toBeNull();
+  });
+
+  it("reflects staged, uploading, and error attachment feedback on the custom attach button", () => {
+    seedThread(20_000);
+    useCockpitStore.setState({
+      draftsByThreadId: {
+        "thread-hud": {
+          text: "",
+          attachments: [
+            {
+              type: "image",
+              id: "att-1",
+              name: "shot.png",
+              mimeType: "image/png",
+              sizeBytes: 1024,
+            },
+          ],
+        },
+      },
+    });
+    renderComposer();
+
+    const attach = () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="Attach image"]')!;
+    expect(attach().getAttribute("data-attach-state")).toBe("ready");
+    expect(attach().getAttribute("data-attach-count")).toBe("1");
+    expect(attach().querySelector(".hud-attach-badge")?.textContent).toBe("1");
+
+    act(() => {
+      useCockpitStore.setState({
+        pendingUploadsByDraftKey: {
+          "thread-hud": [
+            {
+              id: "up-1",
+              name: "next.png",
+              mimeType: "image/png",
+              file: new File(["x"], "next.png", { type: "image/png" }),
+              status: "uploading",
+            },
+          ],
+        },
+      });
+    });
+    expect(attach().getAttribute("data-attach-state")).toBe("uploading");
+    expect(attach().querySelector(".hud-attach-badge")?.textContent).toBe("+1");
+
+    act(() => {
+      useCockpitStore.setState({
+        pendingUploadsByDraftKey: {
+          "thread-hud": [
+            {
+              id: "up-1",
+              name: "next.png",
+              mimeType: "image/png",
+              file: new File(["x"], "next.png", { type: "image/png" }),
+              status: "failed",
+              error: "Upload failed",
+            },
+          ],
+        },
+      });
+    });
+    expect(attach().getAttribute("data-attach-state")).toBe("error");
   });
 
   it("warns with a 10-segment context LED and compact-soon pill once usage enters the warning band", () => {
@@ -677,5 +843,21 @@ describe("tactical composer CTA stylesheet", () => {
       expect(contrastOnWhite(fill), theme).toBeGreaterThanOrEqual(4.5);
       expect(contrastOnWhite(fill, brightness), `${theme} hover`).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  it("keeps chamfer clipping off interactive composer controls and supports stealth, focus, reduced-motion, and forced-colors", () => {
+    const composerCss = NodeFS.readFileSync(NodePath.join(STYLES, "hud-composer.css"), "utf8");
+    for (const [, selector, body] of composerCss.matchAll(/([^{}]+)\{([^}]*)\}/gu)) {
+      if (!/\.hud-(?:attach|perm)\b/u.test(selector!) || !/clip-path/u.test(body!)) continue;
+      expect(selector!.trim()).toMatch(/::(?:before|after)$/u);
+    }
+    expect(composerCss).toMatch(
+      /\.hud-perm\[data-runtime-mode="full-access"\][^}]*--status-needs-you/su,
+    );
+    expect(composerCss).toContain('[data-hud="stealth"]');
+    expect(composerCss).toContain("[data-chat-focus]");
+    expect(composerCss).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(composerCss).toContain("@media (forced-colors: active)");
+    expect(workspaceCss).not.toContain(".hud-quota");
   });
 });

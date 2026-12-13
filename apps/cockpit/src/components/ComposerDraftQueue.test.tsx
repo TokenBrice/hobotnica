@@ -1535,13 +1535,15 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
       });
 
       expect(readActivityItemType).not.toHaveBeenCalled();
-      expect(container.textContent).toContain("7d 14%");
+      expect(container.querySelector("[data-quota-window]")).toBeNull();
+      expect(container.textContent).not.toContain("7d 14%");
       const fullAccessPermBtn = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Permissions: Full Access"]',
       );
       expect(fullAccessPermBtn).not.toBeNull();
       expect(fullAccessPermBtn?.getAttribute("data-permissions-compact")).toBeNull();
-      expect(fullAccessPermBtn?.className).toContain("bg-[var(--status-needs-you-surface)]");
+      expect(fullAccessPermBtn?.getAttribute("data-security")).toBe("elevated");
+      expect(fullAccessPermBtn?.className).toContain("hud-perm");
       expect(
         container.querySelector('button[aria-label="Steer active run (Ctrl+Enter)"]'),
       ).not.toBeNull();
