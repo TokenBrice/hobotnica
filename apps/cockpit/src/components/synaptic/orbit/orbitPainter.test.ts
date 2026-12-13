@@ -1,15 +1,37 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  type ConstellationSourceState,
+  selectConstellationClusters,
+} from "../../../state/constellationSelectors.ts";
+import { createInitialShellState } from "../../../state/shellReducer.ts";
+import { createInitialActiveThreadState } from "../../../state/threadSync.ts";
+import {
+  T0_MS,
+  makeNavThread,
+  makeProject,
+  makeTelemetryEntry,
+} from "../../../testUtils/cockpitFixtures.ts";
+import { resolveOrbitHighlight } from "./orbitCutaway.ts";
+import {
   ORBIT_CREST_LAYERS,
   createOrbitPalette,
   orbitCrestFrame,
   paintOrbitCrestLayer,
+  paintOrbitFleet,
   paintOrbitLive,
   type OrbitCrestImage,
   type OrbitPaintOptions,
 } from "./orbitPainter.ts";
-import { buildOrbitScene, type OrbitSeverity } from "./orbitScene.ts";
+import {
+  ORBIT_W,
+  buildOrbitScene,
+  resolveSceneMarkId,
+  traceIds,
+  type OrbitScene,
+  type OrbitSelection,
+  type OrbitSeverity,
+} from "./orbitScene.ts";
 
 type Matrix = [number, number, number, number, number, number];
 
@@ -257,5 +279,184 @@ describe("orbit crest layers", () => {
       ["drawImage", "source-over", IDENTITY, frame.x, frame.y],
       ["drawImage", "lighter", IDENTITY, frame.x, frame.y],
     ]);
+  });
+});
+
+function buildFleetScene(
+  projectCount: number,
+  seatCount: number,
+  selection: OrbitSelection | null = null,
+): OrbitScene {
+  const projects = Array.from({ length: projectCount }, (_, index) =>
+    makeProject({
+      id: `proj-${String(index).padStart(2, "0")}`,
+      title: `Project ${index}`,
+      workspaceRoot: `/repo/p${index}`,
+    }),
+  );
+  const threads = projects.map((project) =>
+    makeNavThread(`thread-${project.id}`, project.id, {
+      title: `Thread ${project.id}`,
+      status: "running",
+      activityRunStatus: "running",
+      activeRunId: `run-${project.id}`,
+    }),
+  );
+  const telemetry = Array.from({ length: seatCount }, (_, index) =>
+    makeTelemetryEntry(
+      {
+        key: `seat-${index}`,
+        subagentId: `seat-${index}`,
+        owningThreadId: threads[index % threads.length]!.id,
+        phase: index === 0 ? "awaiting_approval" : "tool_running",
+      },
+      T0_MS,
+    ),
+  );
+  const source: ConstellationSourceState = {
+    shell: {
+      ...createInitialShellState(),
+      projectsById: Object.fromEntries(projects.map((project) => [project.id, project])),
+      threadsById: Object.fromEntries(threads.map((node) => [node.id, node])),
+    },
+    activeThread: createInitialActiveThreadState(),
+    subagentTelemetryByKey: Object.fromEntries(telemetry.map((entry) => [entry.key, entry])),
+    threadSubagentsByThreadId: {},
+    providers: [],
+  };
+  return buildOrbitScene(selectConstellationClusters(source, {}), {
+    seatBudget: 24,
+    scale: 1,
+    selection,
+  });
+}
+
+describe("orbit cutaway, filament, density and theme painting", () => {
+  it("paints the luminous cutaway and a crisp white filament terminating at the right edge for a selected seat", () => {
+    const selection: OrbitSelection = {
+      kind: "seat",
+      threadId: "thread-proj-00",
+      taskId: "thread-proj-00/seat-0",
+    };
+    const scene = buildFleetScene(3, 5, selection);
+    const selectedId = resolveSceneMarkId(scene, selection);
+    const trace = traceIds(scene, selectedId);
+    const live = recordingContext(1000, 740);
+    const crest: OrbitCrestImage = {
+      frame: orbitCrestFrame(1),
+      layers: ORBIT_CREST_LAYERS.map(({ layer, composite }) => ({
+        image: { layer } as unknown as CanvasImageSource,
+        composite,
+      })),
+    };
+
+    paintOrbitLive(live.ctx, scene, {
+      ...options(false),
+      selectedId,
+      trace,
+      crest,
+      paneSlots: { "thread-proj-00": 2 },
+    });
+
+    const whiteStrokes = live.ops.filter(
+      (op) => Array.isArray(op) && op[0] === "stroke" && op[6] === "rgb(255,255,255)",
+    );
+    expect(whiteStrokes.length).toBeGreaterThanOrEqual(3);
+    // Filament terminates cleanly at the right edge of the 1000-unit artboard.
+    const maxX = Math.max(...live.extents.map((extent) => extent.maxX));
+    expect(maxX).toBeGreaterThanOrEqual(ORBIT_W - 1);
+  });
+
+  it("draws no cutaway or right-edge filament when seat ownership is unresolved", () => {
+    const base = buildFleetScene(2, 2);
+    const seatId = base.seats[0]!.id;
+    const orphaned: OrbitScene = { ...base, threads: [] };
+    const highlight = resolveOrbitHighlight(orphaned, seatId, new Set([seatId]));
+    const live = recordingContext(1000, 740);
+    const crest: OrbitCrestImage = {
+      frame: orbitCrestFrame(1),
+      layers: ORBIT_CREST_LAYERS.map(({ layer, composite }) => ({
+        image: { layer } as unknown as CanvasImageSource,
+        composite,
+      })),
+    };
+
+    paintOrbitLive(live.ctx, orphaned, {
+      ...options(false),
+      selectedId: seatId,
+      trace: new Set([seatId]),
+      highlight,
+      crest,
+    });
+
+    const whiteStrokes = live.ops.filter(
+      (op) => Array.isArray(op) && op[0] === "stroke" && op[6] === "rgb(255,255,255)",
+    );
+    expect(whiteStrokes).toEqual([]);
+  });
+
+  it("reduces decorative strokes in crowded 20-project / 100-seat fleets while keeping sector cavities in sparse fleets", () => {
+    const sparse = buildFleetScene(3, 1);
+    const sparseSurface = recordingContext(1000, 740);
+    paintOrbitFleet(sparseSurface.ctx, sparse, options(false));
+    expect(sparseSurface.ops.length).toBeGreaterThan(80);
+
+    const crowded = buildFleetScene(20, 100);
+    const crowdedNormal = recordingContext(1000, 740);
+    const crowdedTrimmed = recordingContext(1000, 740);
+    paintOrbitFleet(crowdedNormal.ctx, crowded, { ...options(false), density: "normal" });
+    paintOrbitFleet(crowdedTrimmed.ctx, crowded, { ...options(false), density: "crowded" });
+    expect(crowdedTrimmed.ops.length).toBeLessThan(crowdedNormal.ops.length);
+  });
+
+  it("re-tints cutaway and sector colors with active CSS theme tokens while keeping the seat trace white", () => {
+    const selection: OrbitSelection = {
+      kind: "seat",
+      threadId: "thread-proj-00",
+      taskId: "thread-proj-00/seat-0",
+    };
+    const scene = buildFleetScene(3, 3, selection);
+    const selectedId = resolveSceneMarkId(scene, selection);
+    const trace = traceIds(scene, selectedId);
+    const crest: OrbitCrestImage = {
+      frame: orbitCrestFrame(1),
+      layers: ORBIT_CREST_LAYERS.map(({ layer, composite }) => ({
+        image: { layer } as unknown as CanvasImageSource,
+        composite,
+      })),
+    };
+
+    const nightrunner = recordingContext(1000, 740);
+    paintOrbitLive(nightrunner.ctx, scene, {
+      palette: createOrbitPalette(),
+      pixelScale: 1,
+      rich: false,
+      selectedId,
+      trace,
+      crest,
+    });
+
+    const obsidian = recordingContext(1000, 740);
+    paintOrbitLive(obsidian.ctx, scene, {
+      palette: createOrbitPalette({
+        cyan: { r: 109, g: 176, b: 244 },
+        brand: { r: 162, g: 142, b: 232 },
+        amber: { r: 235, g: 179, b: 83 },
+        rose: { r: 237, g: 116, b: 115 },
+        mint: { r: 76, g: 201, b: 143 },
+      }),
+      pixelScale: 1,
+      rich: false,
+      selectedId,
+      trace,
+      crest,
+    });
+
+    expect(obsidian.ops).not.toEqual(nightrunner.ops);
+    expect(
+      obsidian.ops.some(
+        (op) => Array.isArray(op) && op[0] === "stroke" && op[6] === "rgb(255,255,255)",
+      ),
+    ).toBe(true);
   });
 });

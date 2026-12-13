@@ -158,6 +158,54 @@
   stroke: color-mix(in oklab, var(--orbit-violet) 40%, transparent);
 }
 
+.syn-orbit-sector-lip {
+  fill: none;
+  stroke: color-mix(in oklab, var(--orbit-tone) 64%, transparent);
+  stroke-width: 2;
+}
+
+.syn-orbit-sector-lip[data-empty="true"] {
+  stroke: color-mix(in oklab, var(--orbit-blue) 42%, transparent);
+  stroke-dasharray: 4 3;
+}
+
+.syn-orbit-sector-lip[data-pane-slot="1"] {
+  stroke: var(--orbit-cyan);
+}
+
+.syn-orbit-sector-lip[data-pane-slot="2"] {
+  stroke: var(--orbit-violet);
+}
+
+.syn-orbit-sector-lip[data-pane-slot="3"] {
+  stroke: color-mix(in oklab, var(--provider-deepseek) 82%, var(--ink-primary));
+}
+
+.syn-orbit-cutaway-recess {
+  fill: none;
+  stroke: color-mix(in oklab, var(--orbit-violet) 68%, transparent);
+  stroke-width: 3;
+}
+
+.syn-orbit-cutaway-edge {
+  fill: none;
+  stroke: var(--orbit-cyan);
+  stroke-width: 1.6;
+}
+
+.syn-orbit-cutaway-edge[data-cutaway-tier="0"] {
+  stroke: var(--orbit-violet);
+}
+
+.syn-orbit-cutaway-edge[data-cutaway-tier="2"] {
+  stroke: color-mix(in oklab, var(--orbit-cyan) 76%, var(--ink-primary));
+  stroke-width: 2;
+}
+
+.syn-orbit-fallback [data-dimmed="true"] {
+  opacity: 0.34;
+}
+
 .syn-orbit-link {
   fill: none;
   stroke: color-mix(in oklab, var(--orbit-blue) 60%, transparent);
@@ -304,6 +352,101 @@
 .syn-orbit-trace[data-trace="selected"] path {
   stroke: color-mix(in oklab, var(--orbit-cyan) 88%, var(--ink-primary));
   stroke-width: 2;
+}
+
+.syn-orbit-trace[data-trace="selected"][data-filament-kind="seat"]
+  path:not([data-segment="beam"]):not([data-segment="leader"]) {
+  stroke: var(--ink-primary);
+  stroke-width: 2.2;
+}
+
+.syn-orbit-trace path[data-segment="inspector"][data-filament-kind="seat"] {
+  stroke: var(--ink-primary);
+  stroke-width: 2.2;
+}
+
+.syn-orbit-trace path[data-segment="inspector"][data-filament-kind="owner"] {
+  stroke: color-mix(in oklab, var(--orbit-cyan) 72%, var(--ink-primary));
+  stroke-width: 1.5;
+}
+
+.syn-orbit-filament-cap {
+  fill: var(--orbit-cyan);
+  stroke: none;
+}
+
+.syn-orbit-filament-cap[data-filament-kind="seat"] {
+  fill: var(--ink-primary);
+}
+
+.syn-orbit-stage-filament {
+  position: absolute;
+  right: 0;
+  height: 2px;
+  transform: translateY(-50%);
+  background: color-mix(in oklab, var(--orbit-cyan) 75%, var(--ink-primary));
+  pointer-events: none;
+}
+
+.syn-orbit-stage-filament[data-filament-kind="seat"] {
+  background: var(--ink-primary);
+  box-shadow: 0 0 calc(8px * var(--hud-glow-scale, 1)) var(--orbit-violet);
+}
+
+.syn-orbit-stage-filament[data-pane-slot="2"]:not([data-filament-kind="seat"]) {
+  background: var(--orbit-violet);
+}
+
+.syn-orbit-stage-filament[data-pane-slot="3"]:not([data-filament-kind="seat"]) {
+  background: color-mix(in oklab, var(--provider-deepseek) 82%, var(--ink-primary));
+}
+
+.syn-orbit-attention-bracket {
+  fill: none;
+  stroke: var(--orbit-tone);
+  stroke-width: 1.4;
+}
+
+.syn-orbit-pane-chip {
+  --orbit-pane-color: var(--orbit-cyan);
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 1px solid color-mix(in oklab, var(--orbit-pane-color) 65%, transparent);
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--surface-rail) 94%, black);
+  color: var(--orbit-pane-color);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+  transform: translate(-50%, -100%);
+}
+
+.syn-orbit-pane-chip[data-orbit-pane-chip="2"] {
+  --orbit-pane-color: var(--orbit-violet);
+}
+
+.syn-orbit-pane-chip[data-orbit-pane-chip="3"] {
+  --orbit-pane-color: color-mix(in oklab, var(--provider-deepseek) 82%, var(--ink-primary));
+}
+
+.syn-orbit-pane-ticks {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.syn-orbit-pane-ticks i {
+  display: block;
+  width: 2px;
+  height: 8px;
+  background: var(--orbit-pane-color);
+  transform: skewX(-18deg);
 }
 
 .syn-orbit-trace path[data-segment="beam"] {
@@ -942,8 +1085,26 @@ button.syn-orbit-provider {
   }
 
   .syn-orbit-trace[data-trace="selected"] path,
+  .syn-orbit-cutaway-edge,
   .syn-orbit-bracket {
     stroke: Highlight;
+  }
+
+  .syn-orbit-filament-cap,
+  .syn-orbit-stage-filament {
+    fill: Highlight;
+    background: Highlight;
+    box-shadow: none;
+  }
+
+  .syn-orbit-pane-chip {
+    border-color: Highlight;
+    background: Canvas;
+    color: Highlight;
+  }
+
+  .syn-orbit-pane-ticks i {
+    background: Highlight;
   }
 }
 

@@ -11,6 +11,16 @@ import {
   type GlyphCell,
 } from "./hobotnicaGlyph.ts";
 import {
+  computeSectorCavities,
+  resolveOrbitDensity,
+  resolveOrbitHighlight,
+  type OrbitCutawayWindow,
+  type OrbitDensity,
+  type OrbitHighlight,
+  type OrbitPaneSlot,
+  type OrbitSectorCavity,
+} from "./orbitCutaway.ts";
+import {
   ORBIT_CX,
   ORBIT_CY,
   ORBIT_DROP,
@@ -812,36 +822,383 @@ export function paintOrbitCrestLayer(
   ctx.globalCompositeOperation = "source-over";
 }
 
-export interface OrbitLivePaintOptions extends OrbitPaintOptions {
+export interface OrbitFleetPaintOptions extends OrbitPaintOptions {
+  readonly paneSlots?: Readonly<Record<string, OrbitPaneSlot>> | undefined;
+  readonly density?: OrbitDensity | undefined;
+}
+
+export interface OrbitLivePaintOptions extends OrbitFleetPaintOptions {
   readonly selectedId: string | null;
   readonly trace: ReadonlySet<string>;
+  readonly highlight?: OrbitHighlight | undefined;
   /** Unselected fleet at the current scale. Only its highlighted route changes on selection. */
   readonly fleet?: CanvasImageSource | undefined;
   /** Cached crest layers; the crest is painted inline when absent. */
   readonly crest?: OrbitCrestImage | undefined;
 }
 
+const WHITE = "#ffffff";
+
+function paneSlotColor(slot: OrbitPaneSlot): string {
+  if (slot === 1) return C;
+  if (slot === 2) return V;
+  return B;
+}
+
+function sectorOwnerColor(
+  sector: Pick<OrbitSectorCavity, "severity" | "paneSlot" | "angle">,
+): string {
+  if (sector.paneSlot !== null) return paneSlotColor(sector.paneSlot);
+  if (sector.severity !== "quiet") return SEVERITY_COLOR[sector.severity];
+  const norm = ((sector.angle % 360) + 360) % 360;
+  if (norm >= 120 && norm < 245) return C;
+  if (norm >= 245 || norm < 35) return V;
+  return B;
+}
+
 function curveOf(curve: OrbitCurve) {
   return [rel(curve.p0), rel(curve.p1), rel(curve.p2), rel(curve.p3)] as const;
+}
+
+/** Per-sector physical lip, dark recessed cavity and owner-tinted glass rim beneath live traces. */
+function paintSectorCavities(
+  pen: Pen,
+  scene: OrbitScene,
+  paneSlots: Readonly<Record<string, OrbitPaneSlot>>,
+  density: OrbitDensity,
+) {
+  const sectors = computeSectorCavities(scene, paneSlots);
+  if (sectors.length === 0) return;
+  const { ctx, css, pt, path, arc, line } = pen;
+  const drop = ORBIT_DROP;
+  const crowded = density === "crowded";
+
+  ctx.globalCompositeOperation = "source-over";
+  for (const sector of sectors) {
+    const ownerCol = sectorOwnerColor(sector);
+    const mid = pt(232, sector.angle, drop + 4);
+    const cavity = ctx.createRadialGradient(mid[0], mid[1], 14, mid[0], mid[1], 165);
+    cavity.addColorStop(0, css("#030616", sector.empty ? 0.72 : 0.62));
+    cavity.addColorStop(0.65, css("#060b24", sector.empty ? 0.54 : 0.44));
+    cavity.addColorStop(1, css("#091130", 0.24));
+    band(pen, 308, 148, drop + 3, 0, sector.start, sector.end, cavity);
+
+    // Physical outer lip flange and vertical drop shadow framing each sector bay.
+    const lipFill = css("#0a132c", crowded ? 0.66 : 0.8);
+    band(pen, 336, 316, drop - 3, 0, sector.start, sector.end, lipFill);
+    band(pen, 336, 336, drop - 3, 5, sector.start, sector.end, css("#030718", 0.85));
+
+    // Bulkhead divider walls at each sector boundary so empty bays still read with physical depth.
+    for (const edge of [sector.start, sector.end]) {
+      path(
+        [pt(336, edge, drop - 3), pt(336, edge, drop + 4), pt(156, edge, drop + 4)],
+        "#020514",
+        2.2,
+        0.85,
+      );
+      line(164, 334, edge, ownerCol, crowded ? 0.65 : 0.9, sector.empty ? 0.28 : 0.36, drop + 1);
+    }
+
+    if (!crowded) {
+      // Recessed interior bay ribs; clearly visible across empty sectors (e.g. 3 projects, 1 seat).
+      arc(
+        268,
+        sector.start + 1.5,
+        sector.end - 1.5,
+        ownerCol,
+        0.8,
+        sector.empty ? 0.26 : 0.18,
+        0,
+        drop + 5,
+      );
+      arc(204, sector.start + 2, sector.end - 2, B, 0.75, sector.empty ? 0.24 : 0.16, 0, drop + 5);
+      if (sector.empty) {
+        const steps = Math.max(3, Math.min(9, Math.floor((sector.end - sector.start) / 14)));
+        for (let i = 1; i < steps; i += 1) {
+          const a = sector.start + ((sector.end - sector.start) * i) / steps;
+          line(174, 304, a, B, 0.65, 0.16, drop + 5);
+        }
+      }
+    }
+
+    // Specular glass edges along the physical lip catching the owner's color.
+    ctx.globalCompositeOperation = "lighter";
+    arc(
+      335,
+      sector.start + 0.8,
+      sector.end - 0.8,
+      ownerCol,
+      crowded ? 1.15 : 1.7,
+      sector.empty ? 0.56 : 0.8,
+      crowded ? 0 : 5,
+      drop - 3,
+    );
+    arc(316, sector.start + 1.2, sector.end - 1.2, ownerCol, 1, 0.44, 0, drop - 1);
+    if (!crowded) {
+      const glintSpan = Math.min(18, (sector.end - sector.start) * 0.28);
+      arc(335, sector.angle - glintSpan, sector.angle + glintSpan, W, 1.1, 0.42, 0, drop - 3);
+    }
+    ctx.globalCompositeOperation = "source-over";
+  }
+}
+
+/**
+ * Opens a narrow section of the outer rim in depth: a deep dark-violet recessed chamber,
+ * five stepped mechanical shelves with radial ribs, and three offset glass planes catching
+ * cyan light and the owner's color above the violet recess.
+ */
+function paintCutaway(pen: Pen, cutaway: OrbitCutawayWindow, density: OrbitDensity, rich: boolean) {
+  const { ctx, css, pt, path, arc, line, flare } = pen;
+  const { start, end, angle: mid } = cutaway;
+  const drop = ORBIT_DROP;
+  const isSeat = cutaway.depth === "seat";
+  const ownerCol = sectorOwnerColor(cutaway);
+  const crowded = density === "crowded";
+
+  // 1. Carve the deep violet recess chamber over the outer rim (source-over masks static bezel).
+  ctx.globalCompositeOperation = "source-over";
+  const pitCenter = pt(274, mid, drop + 16);
+  const recess = ctx.createRadialGradient(
+    pitCenter[0],
+    pitCenter[1],
+    12,
+    pitCenter[0],
+    pitCenter[1],
+    195,
+  );
+  recess.addColorStop(0, css("#160a38", 0.98));
+  recess.addColorStop(0.55, css("#07061e", 0.97));
+  recess.addColorStop(1, css("#020312", 0.96));
+  band(pen, 360, 162, drop + 18, 0, start, end, recess);
+  band(pen, 360, 360, drop - 5, 23, start, end, css("#04061a", 0.94));
+  arc(360, start, end, "#494d8c", 1.3, 0.78, 0, drop + 18);
+  arc(162, start, end, V, 1.25, 0.64, 5, drop + 18);
+
+  // 2. Five stepped dark metallic terraces descending into the violet recess with radial ribs.
+  const ribStep = crowded ? 6 : 3.5;
+  for (let tier = 0; tier < 5; tier += 1) {
+    const outerR = 352 - tier * 24;
+    const innerR = outerR - 18;
+    const tierY = drop + 3 + tier * 4.2;
+    const shade = ctx.createRadialGradient(
+      pitCenter[0],
+      pitCenter[1],
+      18,
+      pitCenter[0],
+      pitCenter[1],
+      170,
+    );
+    shade.addColorStop(0, css(tier < 3 ? "#22144d" : "#121a3d", 0.94));
+    shade.addColorStop(1, css("#06081d", 0.94));
+    band(pen, outerR, innerR, tierY, 0, start + 0.4, end - 0.4, shade);
+    arc(
+      outerR - 2,
+      start + 0.6,
+      end - 0.6,
+      tier < 3 ? V : C,
+      tier === 0 ? 1.6 : 1.15,
+      isSeat ? 0.9 : 0.72,
+      tier < 2 ? 6 : 3,
+      tierY,
+    );
+    for (let t = start + 2; t < end - 1.5; t += ribStep) {
+      line(outerR - 3, innerR + 2, t, tier % 2 === 0 ? V : B, 0.9, isSeat ? 0.62 : 0.44, tierY);
+    }
+  }
+
+  // 3. Machined cutaway bulkhead cross-section walls at the two angular ends.
+  for (const edge of [start, end]) {
+    ctx.beginPath();
+    for (const vertex of [
+      pt(358, edge, drop - 5),
+      pt(358, edge, drop + 18),
+      pt(166, edge, drop + 18),
+      pt(166, edge, drop + 5),
+    ]) {
+      ctx.lineTo(vertex[0], vertex[1]);
+    }
+    ctx.closePath();
+    ctx.fillStyle = css("#0a0c26", 0.94);
+    ctx.fill();
+    path(
+      [pt(358, edge, drop - 5), pt(358, edge, drop + 18), pt(204, edge, drop + 20)],
+      V,
+      isSeat ? 2 : 1.5,
+      0.94,
+      8,
+    );
+    path([pt(356, edge, drop - 5), pt(356, edge, drop + 16)], C, 1, 0.72, 4);
+  }
+
+  // 4. Deep luminous violet pool rising from the recessed interior.
+  ctx.globalCompositeOperation = "lighter";
+  const glowPos = pt(284, mid, drop + 12);
+  flare(glowPos[0], glowPos[1], 144, 78, "#6f2aff", (isSeat ? 0.44 : 0.3) * (rich ? 1.18 : 1));
+  flare(glowPos[0], glowPos[1], 76, 40, V, isSeat ? 0.36 : 0.22);
+  flare(glowPos[0], glowPos[1], 48, 24, ownerCol, isSeat ? 0.22 : 0.14);
+
+  // 5. Three offset translucent glass planes catching cyan light above the violet recess.
+  const planes = [
+    { radius: 248, topY: drop - 6, height: 22, edge: V, alpha: 0.22 },
+    { radius: 280, topY: drop - 16, height: 24, edge: C, alpha: 0.26 },
+    { radius: 312, topY: drop - 26, height: 26, edge: C, alpha: 0.3 },
+  ] as const;
+  const shaftStep = crowded ? 8 : 4.5;
+  for (const [index, plane] of planes.entries()) {
+    const faceMid = pt(plane.radius, mid, plane.topY + plane.height * 0.45);
+    const glass = ctx.createRadialGradient(
+      faceMid[0],
+      faceMid[1] - 12,
+      6,
+      faceMid[0],
+      faceMid[1] + 10,
+      150,
+    );
+    glass.addColorStop(0, css(index === 0 ? V : C, plane.alpha * (isSeat ? 1.15 : 0.85)));
+    glass.addColorStop(0.55, css(index === 2 ? ownerCol : "#4a6bff", plane.alpha * 0.55));
+    glass.addColorStop(1, css("#3a1b8f", 0.06));
+    band(pen, plane.radius, plane.radius, plane.topY, plane.height, start + 1.4, end - 1.4, glass);
+    for (let t = start + 3; t < end - 2; t += shaftStep) {
+      path(
+        [pt(plane.radius, t, plane.topY + 1), pt(plane.radius, t, plane.topY + plane.height - 2)],
+        index === 0 ? V : C,
+        0.7,
+        isSeat ? 0.26 : 0.16,
+      );
+    }
+    arc(
+      plane.radius,
+      start + 1.1,
+      end - 1.1,
+      plane.edge,
+      isSeat ? 2.2 : 1.6,
+      isSeat ? 0.96 : 0.78,
+      isSeat ? 10 : 6,
+      plane.topY,
+    );
+    // Razor specular catchlight on the upper glass edge.
+    arc(plane.radius, start + 3.5, end - 3.5, W, 0.95, isSeat ? 0.72 : 0.46, 0, plane.topY);
+    if (index === 2) {
+      arc(
+        plane.radius + 3,
+        start + 2,
+        end - 2,
+        ownerCol,
+        1.4,
+        isSeat ? 0.88 : 0.66,
+        7,
+        plane.topY + 2,
+      );
+    }
+  }
+  ctx.globalCompositeOperation = "source-over";
+}
+
+/** Crisp corner brackets on attention/failed marks so urgency reads at a glance. */
+function paintCornerBracket(pen: Pen, center: Vec, half: number, color: string, width = 1.6) {
+  const arm = half * 0.45;
+  const [x, y] = center;
+  const corners: ReadonlyArray<ReadonlyArray<Vec>> = [
+    [
+      [x - half, y - half + arm],
+      [x - half, y - half],
+      [x - half + arm, y - half],
+    ],
+    [
+      [x + half - arm, y - half],
+      [x + half, y - half],
+      [x + half, y - half + arm],
+    ],
+    [
+      [x + half, y + half - arm],
+      [x + half, y + half],
+      [x + half - arm, y + half],
+    ],
+    [
+      [x - half + arm, y + half],
+      [x - half, y + half],
+      [x - half, y + half - arm],
+    ],
+  ];
+  for (const corner of corners) pen.path(corner, color, width, 0.92, 5);
+}
+
+/** Single bright white ownership chain (seat -> nested parent -> thread -> project -> right edge). */
+function paintOwnershipFilament(pen: Pen, highlight: OrbitHighlight) {
+  if (!highlight.resolved || highlight.filamentPoints.length < 2 || highlight.project === null) {
+    return;
+  }
+  const { ctx, path, curve, dot, flare } = pen;
+  const filamentRel = highlight.filamentPoints.map(rel);
+  const projectRel = rel(highlight.project.point);
+  const exitRel = filamentRel.at(-1)!;
+  const ownerCol =
+    highlight.paneSlot !== null
+      ? paneSlotColor(highlight.paneSlot)
+      : SEVERITY_COLOR[highlight.project.severity];
+
+  ctx.globalCompositeOperation = "lighter";
+  if (highlight.kind === "seat" && highlight.seat !== null && highlight.thread !== null) {
+    const { seat, parentSeats, thread } = highlight;
+    const threadRel = rel(thread.point);
+    const drawChain = (color: string, width: number, alpha: number, glow: number) => {
+      if (parentSeats.length > 0) {
+        const hops: Vec[] = [rel(seat.point), ...parentSeats.map((parent) => rel(parent.point))];
+        path(hops, color, width, alpha, glow);
+        const [p0, p1, p2, p3] = curveOf(parentSeats.at(-1)!.link);
+        curve(p0, p1, p2, p3, color, width, alpha, glow);
+      } else {
+        const [p0, p1, p2, p3] = curveOf(seat.link);
+        curve(p0, p1, p2, p3, color, width, alpha, glow);
+      }
+      path([threadRel, projectRel], color, width, alpha, glow);
+      path(filamentRel, color, width, alpha, glow);
+    };
+    // Soft violet/owner bloom aura behind the single crisp white filament.
+    drawChain(V, 7.5, 0.34, 14);
+    drawChain(ownerCol, 4.2, 0.44, 10);
+    drawChain(WHITE, 2.3, 0.98, 7);
+
+    // Bright right-edge terminal dock cap aligned with the inspector rail.
+    flare(exitRel[0] - 4, exitRel[1], 24, 5, WHITE, 0.62);
+    flare(exitRel[0] - 4, exitRel[1], 36, 12, ownerCol, 0.32);
+    dot(exitRel[0] - 2, exitRel[1], 3.2, WHITE, 0.98);
+  } else {
+    // Non-seat resolved selections keep a quieter owner-colored link to the inspector edge.
+    path(filamentRel, ownerCol, 3.2, 0.24, 8);
+    path(filamentRel, ownerCol, 1.4, 0.78, 4);
+    dot(exitRel[0] - 2, exitRel[1], 2.4, ownerCol, 0.86);
+  }
+  ctx.globalCompositeOperation = "source-over";
 }
 
 function drawFleet(
   ctx: CanvasRenderingContext2D,
   scene: OrbitScene,
   options: OrbitLivePaintOptions,
+  highlight: OrbitHighlight,
+  density: OrbitDensity,
 ) {
   const pen = createPen(ctx, options);
   const { tilt, pt, path, arc, dot, flare, line, curve, node, stroke } = pen;
   const lift = ORBIT_LIFT;
   const drop = ORBIT_DROP;
-  const { trace, selectedId } = options;
-  const hasTrace = trace.size > 0;
+  const { selectedId } = options;
+  const paneSlots = options.paneSlots ?? {};
+  const activeIds = highlight.exploredIds;
+  const hasHighlight = activeIds.size > 0;
+  const crowded = density === "crowded";
+  const isSeatTrace = highlight.resolved && highlight.kind === "seat";
+
+  if (!options.fleet) {
+    paintSectorCavities(pen, scene, paneSlots, density);
+  }
 
   ctx.globalCompositeOperation = "lighter";
   for (const project of scene.projects) {
-    if (options.fleet && !trace.has(project.id)) continue;
+    if (options.fleet && !activeIds.has(project.id)) continue;
     const col = SEVERITY_COLOR[project.severity];
-    const hot = trace.has(project.id);
+    const hot = activeIds.has(project.id);
     const a = project.angle;
     const point = rel(project.point);
     const inSector = scene.seats.filter((seat) => seat.projectId === project.projectId);
@@ -857,49 +1214,76 @@ function drawFleet(
       gradient.addColorStop(1, options.palette.css(col, 0));
       ctx.fillStyle = gradient;
       ctx.fill();
-      for (let i = 0; i < 72; i += 1)
+      const ticks = crowded ? 28 : 72;
+      for (let i = 0; i < ticks; i += 1)
         line(
           286 + (i % 5) * 3,
           311,
-          a - span / 2 + (span * i) / 72,
+          a - span / 2 + (span * i) / ticks,
           col,
           1,
           i % 4 ? 0.18 : 0.5,
           drop,
         );
     }
-    flare(point[0], point[1], 99, 75, col, hot ? 0.21 : 0.09);
+    if (!crowded || hot || project.severity === "failed" || project.severity === "attention") {
+      flare(point[0], point[1], 99, 75, col, hot ? 0.21 : 0.09);
+    }
     arc(
       ORBIT_RADIUS.project,
       a - span / 2,
       a + span / 2,
       col,
       hot ? 5 : 2,
-      hasTrace && !hot ? 0.45 : 0.8,
-      hot ? 14 : 6,
+      hasHighlight && !hot ? 0.45 : 0.8,
+      hot ? 14 : crowded ? 0 : 6,
       drop,
     );
     arc(326, a - span / 2, a + span / 2, col, 1, 0.8, 0, drop);
     if (project.label.shown) {
-      path(project.label.leader.map(rel), col, 1.25, hasTrace && !hot ? 0.4 : 0.77, 5);
+      path(
+        project.label.leader.map(rel),
+        col,
+        1.25,
+        hasHighlight && !hot ? 0.4 : 0.77,
+        crowded && !hot ? 0 : 5,
+      );
     } else {
-      path([point, [sgn * 307, point[1]]], col, 1, 0.4, 3);
+      path([point, [sgn * 307, point[1]]], col, 1, 0.4, crowded && !hot ? 0 : 3);
     }
   }
 
   for (const thread of scene.threads) {
-    if (options.fleet && !trace.has(thread.id)) continue;
+    if (options.fleet && !activeIds.has(thread.id)) continue;
     const project = scene.projects.find((mark) => mark.projectId === thread.projectId);
     if (project === undefined) continue;
-    const col = SEVERITY_COLOR[project.severity];
-    const hot = trace.has(thread.id);
+    const col =
+      thread.severity === "quiet"
+        ? SEVERITY_COLOR[project.severity]
+        : SEVERITY_COLOR[thread.severity];
+    const hot = activeIds.has(thread.id);
     const mission = rel(thread.point);
-    path([rel(project.point), mission], col, 2, hasTrace && !hot ? 0.35 : 0.93, 8);
-    path([mission, rel(thread.ground)], col, 2, 0.66, 6);
-    arc(ORBIT_RADIUS.thread, thread.angle - 5, thread.angle + 5, col, 3, 0.96, 12, drop);
+    path(
+      [rel(project.point), mission],
+      col,
+      hot ? 2.4 : 2,
+      hasHighlight && !hot ? 0.35 : 0.94,
+      crowded && !hot ? 0 : 8,
+    );
+    path([mission, rel(thread.ground)], col, 2, 0.66, crowded && !hot ? 0 : 6);
+    arc(
+      ORBIT_RADIUS.thread,
+      thread.angle - 5,
+      thread.angle + 5,
+      col,
+      3,
+      0.96,
+      crowded && !hot ? 0 : 12,
+      drop,
+    );
   }
   for (const aggregate of scene.threadAggregates) {
-    if (options.fleet && !trace.has(aggregate.id)) continue;
+    if (options.fleet && !activeIds.has(aggregate.id)) continue;
     const project = scene.projects.find((mark) => mark.projectId === aggregate.projectId);
     if (project === undefined) continue;
     ctx.setLineDash([4, 5]);
@@ -914,12 +1298,13 @@ function drawFleet(
   }
 
   for (const seat of scene.seats) {
-    if (options.fleet && !trace.has(seat.id)) continue;
+    if (options.fleet && !activeIds.has(seat.id)) continue;
     const color = seatColor(seat);
     const active = seat.id === selectedId;
-    const traced = trace.has(seat.id);
+    const traced = activeIds.has(seat.id);
+    const urgent = seat.state === "failed" || seat.state === "needs_you" || seat.state === "paused";
     const p = rel(seat.point);
-    const dim = hasTrace && !traced ? 0.55 : 1;
+    const dim = hasHighlight && !traced ? 0.55 : 1;
     const [l0, l1, l2, l3] = curveOf(seat.link);
     if (seat.state === "thinking") ctx.setLineDash([3, 4]);
     else if (seat.state === "idle" || seat.state === "stopped") ctx.setLineDash([1, 4]);
@@ -928,13 +1313,15 @@ function drawFleet(
       l1,
       l2,
       l3,
-      active ? color : B,
-      active ? 2 : 1.2,
-      (active ? 1 : 0.65) * dim,
-      active ? 9 : 0,
+      active || traced ? color : B,
+      active ? 2.2 : traced ? 1.8 : 1.2,
+      (active || traced ? 1 : 0.65) * dim,
+      active || traced ? 9 : 0,
     );
     ctx.setLineDash([]);
-    for (let z = -2; z <= 2; z += 1) {
+    // Crowded mode trims decorative outer fiber strands on quiet seats first, preserving traced/urgent detail.
+    const strandRange = crowded && !traced && !urgent ? [0] : [-2, -1, 0, 1, 2];
+    for (const z of strandRange) {
       curve(
         pt(49, seat.angle + 26, -8 - lift),
         pt(93, seat.angle - 27 + z * 2, -lift),
@@ -942,24 +1329,26 @@ function drawFleet(
         p,
         z ? V : color,
         z ? 0.7 : 1.55,
-        (z ? 0.38 : active ? 1 : 0.64) * dim,
-        z ? 0 : 6,
+        (z ? 0.38 : active || traced ? 1 : 0.64) * dim,
+        z ? 0 : crowded && !traced ? 0 : 6,
       );
     }
     const anchor = rel(seat.ground);
-    path([p, anchor], color, 1.1, active ? 0.82 : 0.32, 5);
+    path([p, anchor], color, 1.1, active ? 0.82 : 0.32, crowded && !traced ? 0 : 5);
     ctx.beginPath();
     ctx.ellipse(anchor[0], anchor[1], 7, 3.5, 0, 0, TAU);
-    stroke(color, 1.4, active ? 0.92 : 0.52, 4);
+    stroke(color, 1.4, active ? 0.92 : 0.52, crowded && !traced ? 0 : 4);
     dot(anchor[0], anchor[1], 2.6, color, 0.72);
-    flare(
-      p[0],
-      p[1] + lift * 0.76,
-      7,
-      lift * 1.12,
-      color,
-      active ? 0.26 : options.rich ? 0.2 : 0.15,
-    );
+    if (!crowded || traced || urgent) {
+      flare(
+        p[0],
+        p[1] + lift * 0.76,
+        7,
+        lift * 1.12,
+        color,
+        active ? 0.26 : options.rich ? 0.2 : 0.15,
+      );
+    }
     if (active) {
       flare(p[0], p[1] - 25, 5, 110, color, 0.65);
       flare(p[0], p[1] - 66, 2, 89, color, 0.64);
@@ -986,6 +1375,11 @@ function drawFleet(
       ctx.globalCompositeOperation = "source-over";
       dot(p[0], p[1], 8, "#040e1d");
       dot(p[0], p[1], 5, color);
+      if (isSeatTrace) {
+        ctx.beginPath();
+        ctx.arc(p[0], p[1], 9.5, 0, TAU);
+        stroke(WHITE, 1.8, 0.98, 6);
+      }
       ctx.globalCompositeOperation = "lighter";
     }
     if (seat.state === "needs_you" || seat.state === "paused") {
@@ -997,16 +1391,19 @@ function drawFleet(
       ctx.closePath();
       stroke(A, 1.6, 0.95, 6);
     }
+    if (urgent && !active) {
+      paintCornerBracket(pen, p, 14, seat.state === "failed" ? RO : A, 1.4);
+    }
     if (active || color === A) {
       for (let s = 0; s < 4; s += 1) {
         ctx.beginPath();
         ctx.arc(p[0], p[1], 13, s * (Math.PI / 2) + 0.16, s * (Math.PI / 2) + 1.4);
-        stroke(color, 2, 1, 7);
+        stroke(active && isSeatTrace ? WHITE : color, 2, 1, 7);
       }
     }
   }
   for (const pathMark of scene.paths) {
-    if (options.fleet && !trace.has(pathMark.id)) continue;
+    if (options.fleet && !activeIds.has(pathMark.id)) continue;
     const target = rel(pathMark.point);
     ctx.setLineDash([2, 3]);
     for (const seatId of pathMark.visibleSeatIds) {
@@ -1016,37 +1413,61 @@ function drawFleet(
     ctx.setLineDash([]);
   }
 
+  // Paint the single continuous ownership filament beneath the node caps so shapes stay sharp.
+  if (highlight.resolved && highlight.filamentPoints.length >= 2) {
+    paintOwnershipFilament(pen, highlight);
+  }
+
   ctx.globalCompositeOperation = "source-over";
   for (const thread of scene.threads) {
-    if (options.fleet && !trace.has(thread.id)) continue;
+    if (options.fleet && !activeIds.has(thread.id)) continue;
     const project = scene.projects.find((mark) => mark.projectId === thread.projectId);
+    const isTracedThread = isSeatTrace && highlight.thread?.id === thread.id;
     node(
       rel(thread.point),
       4,
       12,
-      SEVERITY_COLOR[
-        thread.severity === "quiet" ? (project?.severity ?? "quiet") : thread.severity
-      ],
-      trace.has(thread.id),
+      isTracedThread
+        ? WHITE
+        : SEVERITY_COLOR[
+            thread.severity === "quiet" ? (project?.severity ?? "quiet") : thread.severity
+          ],
+      activeIds.has(thread.id),
     );
   }
   for (const aggregate of scene.threadAggregates) {
-    if (options.fleet && !trace.has(aggregate.id)) continue;
-    node(rel(aggregate.point), 4, 10, SEVERITY_COLOR[aggregate.severity], trace.has(aggregate.id));
+    if (options.fleet && !activeIds.has(aggregate.id)) continue;
+    node(
+      rel(aggregate.point),
+      4,
+      10,
+      SEVERITY_COLOR[aggregate.severity],
+      activeIds.has(aggregate.id),
+    );
   }
   for (const pathMark of scene.paths) {
-    if (options.fleet && !trace.has(pathMark.id)) continue;
-    node(rel(pathMark.point), 4, 7, A, trace.has(pathMark.id));
+    if (options.fleet && !activeIds.has(pathMark.id)) continue;
+    node(rel(pathMark.point), 4, 7, A, activeIds.has(pathMark.id));
   }
   for (const project of scene.projects) {
-    if (options.fleet && !trace.has(project.id)) continue;
-    node(rel(project.point), 6, 15, SEVERITY_COLOR[project.severity], trace.has(project.id));
+    if (options.fleet && !activeIds.has(project.id)) continue;
+    const isTracedProject = isSeatTrace && highlight.project?.id === project.id;
+    const paneSlot = highlight.project?.id === project.id ? highlight.paneSlot : null;
+    const col = isTracedProject
+      ? WHITE
+      : paneSlot !== null
+        ? paneSlotColor(paneSlot)
+        : SEVERITY_COLOR[project.severity];
+    node(rel(project.point), 6, 15, col, activeIds.has(project.id));
   }
   ctx.globalCompositeOperation = "lighter";
   for (const project of scene.projects) {
-    if (!trace.has(project.id)) continue;
+    if (!activeIds.has(project.id)) continue;
     const point = rel(project.point);
-    const col = SEVERITY_COLOR[project.severity];
+    const col =
+      isSeatTrace && highlight.project?.id === project.id
+        ? WHITE
+        : SEVERITY_COLOR[project.severity];
     flare(point[0], point[1], 82, 3, col, 0.55);
     flare(point[0], point[1], 3, 57, col, 0.3);
   }
@@ -1058,27 +1479,50 @@ const EMPTY_TRACE = new Set<string>();
 export function paintOrbitFleet(
   ctx: CanvasRenderingContext2D,
   scene: OrbitScene,
-  options: OrbitPaintOptions,
+  options: OrbitFleetPaintOptions,
 ) {
   begin(ctx, options.pixelScale);
-  drawFleet(ctx, scene, { ...options, selectedId: null, trace: EMPTY_TRACE });
+  const density = options.density ?? resolveOrbitDensity(scene);
+  const emptyHighlight = resolveOrbitHighlight(scene, null, EMPTY_TRACE, {
+    paneSlots: options.paneSlots,
+  });
+  drawFleet(
+    ctx,
+    scene,
+    { ...options, selectedId: null, trace: EMPTY_TRACE },
+    emptyHighlight,
+    density,
+  );
 }
 
-/** Data layer: sectors, thread planes, seat emitters and the cephalopod crest. */
+/** Data layer: sectors, cutaway recess, thread planes, seat emitters, filament and crest. */
 export function paintOrbitLive(
   ctx: CanvasRenderingContext2D,
   scene: OrbitScene,
   options: OrbitLivePaintOptions,
 ): void {
   begin(ctx, options.pixelScale);
+  const density = options.density ?? resolveOrbitDensity(scene);
+  const highlight =
+    options.highlight ??
+    resolveOrbitHighlight(scene, options.selectedId, options.trace, {
+      paneSlots: options.paneSlots,
+    });
+  const hasHighlight = highlight.exploredIds.size > 0;
   if (options.fleet) {
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = options.trace.size > 0 ? 0.58 : 1;
+    // Unrelated paths stay visible as fine etched lines when a project, thread or seat is active.
+    ctx.globalAlpha = hasHighlight ? 0.42 : 1;
     ctx.drawImage(options.fleet, 0, 0);
     ctx.restore();
   }
-  if (!options.fleet || options.trace.size > 0) drawFleet(ctx, scene, options);
+  if (highlight.cutaway !== null) {
+    paintCutaway(createPen(ctx, options), highlight.cutaway, density, options.rich);
+  }
+  if (!options.fleet || hasHighlight) {
+    drawFleet(ctx, scene, options, highlight, density);
+  }
   const crest = options.crest;
   if (crest === undefined) {
     paintCrest(createPen(ctx, options), scene.severity, options.rich);
