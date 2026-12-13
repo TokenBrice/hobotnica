@@ -373,6 +373,51 @@ export default {
   "Run restarted": "Покретање је поново покренуто",
   "Interrupt & restart requested": "Затражен је прекид и поновно покретање",
   "Steer requested": "Затражено је усмеравање",
+  Sending: "Слање",
+  Accepted: "Прихваћено",
+  Waiting: "Чека се",
+  Requested: "Затражено",
+  Delivered: "Испоручено",
+  Confirmed: "Потврђено",
+  Unconfirmed: "Непотврђено",
+  Notice: "Обавештење",
+  "Sending steer request...": "Слање захтева за усмеравање...",
+  "Sending interrupt & restart request...": "Слање захтева за прекид и поновно покретање...",
+  "Queueing follow-up...": "Стављање наставка у ред...",
+  "Sending message...": "Слање поруке...",
+  "Enter or {shortcut} sends": "Enter или {shortcut} шаље",
+  "Enter or {shortcut} queues for after restart":
+    "Enter или {shortcut} ставља у ред после рестарта",
+  "Enter queues · {shortcut} steers active run":
+    "Enter у ред · {shortcut} усмерава активно покретање",
+  "Enter queues · {shortcut} interrupts & restarts this run":
+    "Enter у ред · {shortcut} прекида и поново покреће",
+  "Enter or {shortcut} queues follow-up after this run":
+    "Enter или {shortcut} ставља у ред после покретања",
+  "Stopping run · Enter or {shortcut} queues next":
+    "Заустављање · Enter или {shortcut} ставља следеће у ред",
+  "Run changed": "Покретање промењено",
+  "Run ended": "Покретање завршено",
+  "Run started": "Покретање започето",
+  "Run ended. Draft kept. Enter now sends a new turn.":
+    "Покретање је завршено. Нацрт је сачуван. Enter сада шаље нови потез.",
+  "Run changed. Draft kept. Enter queues · {shortcut} steers the new run.":
+    "Покретање је промењено. Нацрт је сачуван. Enter у ред · {shortcut} усмерава ново покретање.",
+  "Run changed. Draft kept. Enter queues · {shortcut} interrupts & restarts the new run.":
+    "Покретање је промењено. Нацрт је сачуван. Enter у ред · {shortcut} прекида и поново покреће ново покретање.",
+  "Run changed. Draft kept. Enter or {shortcut} queues for the new run.":
+    "Покретање је промењено. Нацрт је сачуван. Enter или {shortcut} ставља у ред за ново покретање.",
+  "Run started. Draft kept. Enter now queues · {shortcut} steers.":
+    "Покретање је започето. Нацрт је сачуван. Enter сада у ред · {shortcut} усмерава.",
+  "Run started. Draft kept. Enter now queues · {shortcut} interrupts & restarts.":
+    "Покретање је започето. Нацрт је сачуван. Enter сада у ред · {shortcut} прекида и поново покреће.",
+  "Run started. Draft kept. Enter or {shortcut} now queues.":
+    "Покретање је започето. Нацрт је сачуван. Enter или {shortcut} сада ставља у ред.",
+  "Confirm updated action and keep editing": "Потврди измењену радњу и настави уређивање",
+  "The run changed. Review your draft before sending.":
+    "Покретање је промењено. Прегледајте нацрт пре слања.",
+  "Interrupt current run and restart with this message ({shortcut})":
+    "Прекини тренутно покретање и поново покрени са овом поруком ({shortcut})",
 
   // Composer slash commands, rosters, attachments, CTA & status
   "Only image files can be attached.": "Могу се приложити само датотеке слика.",

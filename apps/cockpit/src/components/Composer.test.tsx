@@ -958,5 +958,19 @@ describe("tactical composer CTA stylesheet", () => {
     expect(composerCss).toContain("@media (prefers-reduced-motion: reduce)");
     expect(composerCss).toContain("@media (forced-colors: active)");
     expect(workspaceCss).not.toContain(".hud-quota");
+
+    // Secondary inactive split panes outline only enabled Send and Queue (never Stop/Restart/Full Access).
+    expect(composerCss).toMatch(
+      /\[data-chat-pane\]\[data-split\]:not\(\[data-pane-active="true"\]\)\s*\.hud-cmd-deck\s*\.hud-cta:is\(\[data-hud-cta="transmit"\],\s*\[data-hud-cta="queue"\]\):not\(:disabled\)::before/su,
+    );
+    expect(composerCss).not.toMatch(
+      /\[data-chat-pane\]\[data-split\]:not\(\[data-pane-active="true"\]\)[^}]*\.hud-stop/su,
+    );
+    // Focus preserves the amber Full Access rail (does not strip .hud-perm-rail under [data-chat-focus]).
+    expect(composerCss).not.toMatch(
+      /\[data-chat-focus\]\s*\.hud-perm\[data-security="elevated"\]\s*\.hud-perm-rail[^}]*background-image:\s*none/su,
+    );
+    expect(composerCss).toContain(".hud-composer-feedback");
+    expect(composerCss).toContain("--pane-signal");
   });
 });

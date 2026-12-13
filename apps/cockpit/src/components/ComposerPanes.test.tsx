@@ -4,8 +4,16 @@ import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { resetComposerSteeringStateForTest } from "../state/composerSteering.ts";
+import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
-import { setNativeValue, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
+import {
+  makeActiveRun,
+  makeProjection,
+  makeRunningTurn,
+  setNativeValue,
+  useCockpitTestRoot,
+} from "../testUtils/cockpitFixtures.ts";
 
 const provider: WireProviderStatus = {
   instanceId: "claudeAgent",
@@ -168,5 +176,127 @@ describe("Composer in mixed panes", () => {
     });
     expect(perm.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(perm);
+  });
+
+  it("isolates a changed-run review guard to the affected pane while leaving sibling panes ready to submit", async () => {
+    const submitA = vi
+      .fn<(payload: ComposerSubmitPayload) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const submitB = vi
+      .fn<(payload: ComposerSubmitPayload) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const projA1 = makeProjection(
+      "thread-a",
+      makeRunningTurn(
+        {
+          ...makeActiveRun("thread-a", "run-a1"),
+          providerInstanceId: "claudeAgent",
+          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+        },
+        { supportsActiveSteering: true },
+      ),
+    );
+    const projB1 = makeProjection(
+      "thread-b",
+      makeRunningTurn(
+        {
+          ...makeActiveRun("thread-b", "run-b1"),
+          providerInstanceId: "claudeAgent",
+          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+        },
+        { supportsActiveSteering: true },
+      ),
+    );
+    useCockpitStore.setState({
+      providers: [provider],
+      activeThreadId: "thread-a",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-a",
+        projection: projA1,
+      },
+      rootThreadsById: {
+        "thread-b": {
+          ...createInitialActiveThreadState(),
+          threadId: "thread-b",
+          projection: projB1,
+        },
+      },
+    });
+    const renderBoth = (activeA: boolean, activeB: boolean) =>
+      act(() => {
+        root.render(
+          <>
+            <div data-pane="thread-a">
+              <Composer
+                recipient="To 01 / Hobotnica / Orbit"
+                draftKey="thread-a"
+                threadId="thread-a"
+                providers={[provider]}
+                modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+                runtimeMode="auto"
+                interactionMode="default"
+                hasActiveRun={activeA}
+                textareaRef={createRef<HTMLTextAreaElement>()}
+                onChangeModelSelection={vi.fn()}
+                onSubmitMessage={submitA}
+              />
+            </div>
+            <div data-pane="thread-b">
+              <Composer
+                recipient="To 02 / Arcade / Scores"
+                draftKey="thread-b"
+                threadId="thread-b"
+                providers={[provider]}
+                modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+                runtimeMode="auto"
+                interactionMode="default"
+                hasActiveRun={activeB}
+                textareaRef={createRef<HTMLTextAreaElement>()}
+                onChangeModelSelection={vi.fn()}
+                onSubmitMessage={submitB}
+              />
+            </div>
+          </>,
+        );
+      });
+
+    renderBoth(true, true);
+    const a = container.querySelector<HTMLTextAreaElement>('[data-pane="thread-a"] textarea')!;
+    const b = container.querySelector<HTMLTextAreaElement>('[data-pane="thread-b"] textarea')!;
+    act(() => {
+      setNativeValue(a, "Steer A");
+      setNativeValue(b, "Steer B");
+    });
+
+    // Only thread-a's run ends; thread-b keeps run-b1.
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: makeProjection("thread-a"),
+        },
+      }));
+    });
+    renderBoth(false, true);
+
+    expect(
+      container.querySelector('[data-pane="thread-a"] [data-composer-feedback="run-change"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-pane="thread-b"] [data-composer-feedback="run-change"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      a.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      b.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(submitA).not.toHaveBeenCalled();
+    expect(submitB).toHaveBeenCalledTimes(1);
+    expect(submitB).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Steer B", intent: "steer" }),
+    );
+    resetComposerSteeringStateForTest();
   });
 });

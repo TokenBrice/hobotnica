@@ -32,6 +32,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent,
   type CSSProperties,
   type DragEvent,
@@ -61,6 +62,23 @@ import {
   deliveryReceipt,
   stopStatus as selectStopStatus,
 } from "../state/composerDispatch.ts";
+import {
+  classifyDeliveryReceipt,
+  classifyStopStatus,
+  clearDraftRunAnchor,
+  ensureDraftRunAnchor,
+  evaluateRunChange,
+  getDraftRunAnchor,
+  getSentMessageId,
+  isSubmissionConsistentWithLiveRun,
+  resolveRunIdentity,
+  runChangeCopy,
+  setDraftRunAnchor,
+  setSentMessageId,
+  shouldBindOrUpgradeAnchor,
+  subscribeComposerSteering,
+  submittingFeedbackMessage,
+} from "../state/composerSteering.ts";
 import { selectThreadFleet } from "../state/fleetReducer.ts";
 import type { ComposerDraft } from "../state/localPersistence.ts";
 import {
@@ -196,6 +214,10 @@ const KNOWN_DELIVERY_RECEIPTS: ReadonlySet<string> = new Set([
   "Run restarted",
   "Interrupt & restart requested",
   "Steer requested",
+]);
+
+const KNOWN_COMPOSER_ERRORS: ReadonlySet<string> = new Set([
+  "The run changed. Review your draft before sending.",
 ]);
 
 function rosterSeatTitle(seat: WireTeamRoster["seats"][number], t: Translator): string {
@@ -820,11 +842,17 @@ export const Composer = memo(function Composer({
   );
   const setFreshContext = useCockpitStore((state) => state.setFreshContext);
   const [submitting, setSubmitting] = useState(false);
+  const [pendingSubmitIntent, setPendingSubmitIntent] = useState<ComposerSendIntent | null>(null);
   const [dismissedStop, setDismissedStop] = useState<string | null>(null);
   const stopReceipt = useCockpitStore((state) =>
     state.stopReceipt?.threadId === threadId ? state.stopReceipt : null,
   );
-  const [sentMessageId, setSentMessageId] = useState<string | null>(null);
+  const sentMessageId = useSyncExternalStore(subscribeComposerSteering, () =>
+    getSentMessageId(draftKey),
+  );
+  const anchoredRun = useSyncExternalStore(subscribeComposerSteering, () =>
+    getDraftRunAnchor(draftKey),
+  );
   const receipt = useCockpitStore((state) =>
     sentMessageId !== null && rootSession(state, threadId).threadId === threadId
       ? deliveryReceipt(rootSession(state, threadId).projection, sentMessageId)
@@ -931,6 +959,34 @@ export const Composer = memo(function Composer({
     const parsed = Date.parse(raw);
     return Number.isFinite(parsed) ? parsed : null;
   }, [activeRun?.requestedAt, activeRun?.startedAt]);
+
+  const hasContent = storedDraft.text.trim().length > 0 || storedDraft.attachments.length > 0;
+  const hasDraftContent = hasContent || pendingUploads.length > 0;
+  const currentRunIdentity = resolveRunIdentity(
+    hasActiveRun,
+    activeRun?.id ?? null,
+    shellThread?.activeRunId ?? null,
+  );
+  const runChangeReview = hasDraftContent
+    ? evaluateRunChange(anchoredRun, currentRunIdentity)
+    : null;
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- binds or clears the hide/reveal-stable run anchor when a restored draft mounts, hydrates its run ID, or empties
+  useLayoutEffect(() => {
+    if (!hasDraftContent) {
+      if (anchoredRun !== null) clearDraftRunAnchor(draftKey);
+      return;
+    }
+    if (shouldBindOrUpgradeAnchor(anchoredRun, currentRunIdentity)) {
+      setDraftRunAnchor(draftKey, currentRunIdentity);
+    }
+  }, [anchoredRun, currentRunIdentity, draftKey, hasDraftContent]);
+
+  const handleConfirmRunChange = () => {
+    setDraftRunAnchor(draftKey, currentRunIdentity);
+    setComposerError(null);
+    textareaRef.current?.focus();
+  };
 
   const activeThreadProjectId = projectedThreadProjectId ?? shellThread?.projectId ?? null;
   const defaultRuntimeMode = useMemo(
@@ -1183,7 +1239,9 @@ export const Composer = memo(function Composer({
       cacheLocalFilePreview(file);
     }
     setComposerError(null);
+    setSentMessageId(draftKey, null);
     startDraftImageUploads(draftKey, threadId ?? draftKey, files);
+    ensureDraftRunAnchor(draftKey, currentRunIdentity);
   };
 
   const handleRetryUpload = (uploadId: string) => {
@@ -1252,7 +1310,13 @@ export const Composer = memo(function Composer({
   };
 
   const triggerSubmit = async (intent: ComposerSendIntent) => {
-    if (submitting || !canSubmit || hasBlockingAttachments || hasBlockingDraftUploads(draftKey)) {
+    if (
+      submitting ||
+      !canSubmit ||
+      hasBlockingAttachments ||
+      hasBlockingDraftUploads(draftKey) ||
+      runChangeReview !== null
+    ) {
       return;
     }
     const submittedText = storedDraft.text;
@@ -1266,9 +1330,38 @@ export const Composer = memo(function Composer({
       if (executeBuiltinSlash(builtin.command, "")) return;
     }
 
+    const liveState = useCockpitStore.getState();
+    const liveProjection = threadId !== null ? rootSession(liveState, threadId).projection : null;
+    const liveRun =
+      liveProjection !== null && liveProjection.thread.id === threadId
+        ? selectActiveRun(liveProjection)
+        : null;
+    const liveRunIdentity =
+      threadId !== null && liveProjection !== null && liveProjection.thread.id === threadId
+        ? resolveRunIdentity(
+            liveRun !== null,
+            liveRun?.id ?? null,
+            liveState.shell.threadsById[threadId]?.activeRunId ?? null,
+          )
+        : null;
+    if (
+      !isSubmissionConsistentWithLiveRun({
+        intent,
+        anchor: anchoredRun,
+        renderedRun: currentRunIdentity,
+        liveRun: liveRunIdentity,
+      })
+    ) {
+      if (anchoredRun === null && hasDraftContent) {
+        setDraftRunAnchor(draftKey, currentRunIdentity);
+      }
+      return;
+    }
+
     if (!beginDraftSubmission(draftKey)) return;
     setSubmitting(true);
-    setSentMessageId(null);
+    setPendingSubmitIntent(intent);
+    setSentMessageId(draftKey, null);
     setComposerError(null);
     try {
       const effectiveSelection =
@@ -1288,7 +1381,7 @@ export const Composer = memo(function Composer({
         ...(suppressedRosterIds.length > 0 ? { suppressedRosterIds } : {}),
       });
 
-      if (messageId && hasActiveRun) setSentMessageId(messageId);
+      if (messageId && hasActiveRun) setSentMessageId(draftKey, messageId);
 
       const cleanedOptions = effectiveSelection?.options
         ? clearNonStickyOptionsAfterSend(effectiveSelection.options, optionDescriptors)
@@ -1321,6 +1414,7 @@ export const Composer = memo(function Composer({
     } finally {
       endDraftSubmission(draftKey);
       setSubmitting(false);
+      setPendingSubmitIntent(null);
     }
   };
 
@@ -1367,7 +1461,9 @@ export const Composer = memo(function Composer({
 
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (hasBlockingAttachments || hasBlockingDraftUploads(draftKey)) return;
+      if (runChangeReview !== null || hasBlockingAttachments || hasBlockingDraftUploads(draftKey)) {
+        return;
+      }
       const intent = resolveComposerSendIntent({
         activeAction: hasActiveRun ? activeAction : null,
         ctrlOrMeta: event.ctrlKey || event.metaKey,
@@ -1376,8 +1472,8 @@ export const Composer = memo(function Composer({
     }
   };
 
-  const hasContent = storedDraft.text.trim().length > 0 || storedDraft.attachments.length > 0;
-  const submitDisabled = !hasContent || submitting || !canSubmit || hasBlockingAttachments;
+  const submitDisabled =
+    !hasContent || submitting || !canSubmit || hasBlockingAttachments || runChangeReview !== null;
   const textareaStyle = { fieldSizing: "content" } as CSSProperties;
   const showAttachmentStrip =
     pendingFreshContext !== undefined ||
@@ -1450,7 +1546,35 @@ export const Composer = memo(function Composer({
       ? null
       : composerError.kind === "only_images"
         ? t("Only image files can be attached.")
-        : composerError.message;
+        : KNOWN_COMPOSER_ERRORS.has(composerError.message)
+          ? t(composerError.message)
+          : composerError.message;
+
+  const receiptPresentation = classifyDeliveryReceipt(receipt);
+  const stopPresentation = classifyStopStatus(stopStatus);
+  const reviewCopy =
+    runChangeReview !== null ? runChangeCopy(runChangeReview.kind, activeAction) : null;
+  const reviewMessage =
+    reviewCopy === null
+      ? null
+      : reviewCopy.usesShortcut
+        ? t(reviewCopy.message, { shortcut: steerShortcutHint })
+        : t(reviewCopy.message);
+  const activeGuideText =
+    stopStatus !== null
+      ? t("Stopping run · Enter or {shortcut} queues next", { shortcut: steerShortcutHint })
+      : activeAction === "restart"
+        ? t("Enter queues · {shortcut} interrupts & restarts this run", {
+            shortcut: steerShortcutHint,
+          })
+        : activeAction === "steer"
+          ? t("Enter queues · {shortcut} steers active run", { shortcut: steerShortcutHint })
+          : t("Enter or {shortcut} queues follow-up after this run", {
+              shortcut: steerShortcutHint,
+            });
+  const idleGuideText = serverDraining
+    ? t("Enter or {shortcut} queues for after restart", { shortcut: steerShortcutHint })
+    : t("Enter or {shortcut} sends", { shortcut: steerShortcutHint });
 
   return (
     <div
@@ -1586,27 +1710,6 @@ export const Composer = memo(function Composer({
           </div>
         ) : null}
 
-        {forceNotice || (displayReceipt && !hasContent) ? (
-          <div
-            role="status"
-            className="flex items-center gap-1 px-1 pb-1 text-2xs text-[var(--ink-secondary)]"
-          >
-            {forceNotice ?? displayReceipt}
-            <button
-              type="button"
-              aria-label={t("Dismiss delivery details")}
-              onClick={() =>
-                forceNotice && stopReceipt
-                  ? setDismissedStop(stopReceipt.runId)
-                  : setSentMessageId(null)
-              }
-              className="p-1"
-            >
-              <X className="size-3" aria-hidden="true" />
-            </button>
-          </div>
-        ) : null}
-
         {serverDraining ? (
           <p data-drain-hint="true" className="px-1 pb-1.5 text-2xs text-[var(--status-working)]">
             {t(
@@ -1677,6 +1780,7 @@ export const Composer = memo(function Composer({
           data-drag-over={isDragOver ? "true" : undefined}
           data-ultrathink={ultrathinkEnabled ? "true" : undefined}
           data-interaction-mode={interactionMode === "plan" ? "plan" : undefined}
+          data-run-change={runChangeReview?.kind}
           onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
@@ -1878,14 +1982,22 @@ export const Composer = memo(function Composer({
             ref={textareaRef}
             value={storedDraft.text}
             onChange={(event) => {
+              const nextValue = event.target.value;
               setDismissedSlash(false);
-              setSentMessageId(null);
+              setSentMessageId(draftKey, null);
               setSlashIndex(0);
               updateDraft(
-                event.target.value === ""
-                  ? { text: "", suppressedRosterIds: [] }
-                  : { text: event.target.value },
+                nextValue === "" ? { text: "", suppressedRosterIds: [] } : { text: nextValue },
               );
+              if (
+                nextValue.trim().length > 0 ||
+                storedDraft.attachments.length > 0 ||
+                pendingUploads.length > 0
+              ) {
+                ensureDraftRunAnchor(draftKey, currentRunIdentity);
+              } else {
+                clearDraftRunAnchor(draftKey);
+              }
             }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
@@ -2094,8 +2206,18 @@ export const Composer = memo(function Composer({
                             action: actionLabel,
                             shortcut: steerShortcutAria,
                           })}
-                          title={`${actionLabel} (${steerShortcutAria})`}
+                          title={
+                            activeAction === "restart"
+                              ? t(
+                                  "Interrupt current run and restart with this message ({shortcut})",
+                                  {
+                                    shortcut: steerShortcutAria,
+                                  },
+                                )
+                              : `${actionLabel} (${steerShortcutAria})`
+                          }
                           data-hud-cta="steer"
+                          data-action-kind={activeAction}
                           className="hud-cta-ghost"
                         >
                           {activeAction === "restart" ? (
@@ -2149,6 +2271,115 @@ export const Composer = memo(function Composer({
                 )}
               </div>
             </div>
+
+            {runChangeReview !== null && reviewCopy !== null && reviewMessage !== null ? (
+              <div
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                data-composer-feedback="run-change"
+                data-feedback-phase="warn"
+                data-run-change-kind={runChangeReview.kind}
+                className="hud-composer-feedback"
+              >
+                <span className="hud-feedback-dot" aria-hidden="true" />
+                <span className="hud-feedback-stage">{t(reviewCopy.badge)}</span>
+                <span className="hud-feedback-text" title={reviewMessage}>
+                  {reviewMessage}
+                </span>
+                <button
+                  type="button"
+                  data-run-change-confirm="true"
+                  aria-label={t("Confirm updated action and keep editing")}
+                  onClick={handleConfirmRunChange}
+                  className="hud-feedback-confirm"
+                >
+                  {t("Continue")}
+                </button>
+              </div>
+            ) : submitting && pendingSubmitIntent !== null ? (
+              <div
+                role="status"
+                aria-live="polite"
+                data-composer-feedback="submitting"
+                data-feedback-phase="pending"
+                className="hud-composer-feedback"
+              >
+                <span className="hud-feedback-dot" aria-hidden="true" />
+                <span className="hud-feedback-stage">{t("Sending")}</span>
+                <span className="hud-feedback-text">
+                  {t(submittingFeedbackMessage(pendingSubmitIntent))}
+                </span>
+              </div>
+            ) : forceNotice || (displayReceipt && !hasContent) ? (
+              <div
+                role="status"
+                aria-live="polite"
+                data-composer-feedback="receipt"
+                data-feedback-phase={
+                  forceNotice ? "warn" : (receiptPresentation?.phase ?? "requested")
+                }
+                className="hud-composer-feedback"
+              >
+                <span className="hud-feedback-dot" aria-hidden="true" />
+                <span className="hud-feedback-stage">
+                  {forceNotice ? t("Notice") : t(receiptPresentation?.stageLabel ?? "Notice")}
+                </span>
+                <span
+                  className="hud-feedback-text"
+                  title={forceNotice ?? displayReceipt ?? undefined}
+                >
+                  {forceNotice ?? displayReceipt}
+                </span>
+                <button
+                  type="button"
+                  aria-label={t("Dismiss delivery details")}
+                  onClick={() =>
+                    forceNotice && stopReceipt
+                      ? setDismissedStop(stopReceipt.runId)
+                      : setSentMessageId(draftKey, null)
+                  }
+                  className="hud-feedback-dismiss"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              </div>
+            ) : hasActiveRun ? (
+              <div
+                data-composer-feedback="action"
+                data-active-action={activeAction}
+                data-feedback-phase={stopPresentation?.phase ?? "guide"}
+                data-action-tone={
+                  stopStatus !== null
+                    ? "warn"
+                    : activeAction === "restart"
+                      ? "restart"
+                      : activeAction === "steer"
+                        ? "steer"
+                        : "queue"
+                }
+                className="hud-composer-feedback"
+              >
+                <span className="hud-feedback-dot" aria-hidden="true" />
+                {activeAction === "restart" && stopStatus === null ? (
+                  <span className="hud-feedback-stage">{t("Restart")}</span>
+                ) : null}
+                <span className="hud-feedback-text" title={activeGuideText}>
+                  {activeGuideText}
+                </span>
+              </div>
+            ) : (
+              <div
+                data-composer-feedback="idle"
+                data-feedback-phase="guide"
+                data-action-tone="idle"
+                className="hud-composer-feedback"
+              >
+                <span className="hud-feedback-text" title={idleGuideText}>
+                  {idleGuideText}
+                </span>
+              </div>
+            )}
           </div>
         </div>
       </div>

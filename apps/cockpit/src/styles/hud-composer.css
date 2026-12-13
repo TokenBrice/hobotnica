@@ -9,14 +9,14 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 6px 8px 8px;
+  gap: 5px;
+  padding: 6px 8px 6px;
   border-bottom-left-radius: calc(var(--radius-shell) - 1px);
   border-bottom-right-radius: calc(var(--radius-shell) - 1px);
   background:
     linear-gradient(
         90deg,
-        color-mix(in oklab, var(--syn-cyan) 28%, transparent) 0%,
+        color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 32%, transparent) 0%,
         color-mix(in oklab, var(--hairline-subtle) 88%, transparent) 46%,
         color-mix(in oklab, var(--accent-brand) 26%, transparent) 100%
       )
@@ -80,7 +80,7 @@
   --hud-deck-inner-cut: max(0px, calc(var(--hud-deck-cut) - 0.5px));
   --hud-deck-rim: linear-gradient(
     90deg,
-    color-mix(in oklab, var(--syn-cyan) 44%, var(--hairline-strong)) 0%,
+    color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 48%, var(--hairline-strong)) 0%,
     color-mix(in oklab, var(--hairline-strong) 92%, transparent) 46%,
     color-mix(in oklab, var(--accent-brand) 48%, var(--hairline-strong)) 100%
   );
@@ -660,6 +660,254 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   margin-left: 1px;
 }
 
+/* Interrupt & restart is high-risk: amber warning emphasis stays bright in every pane and mode. */
+.hud-cmd-deck .hud-cta-ghost[data-action-kind="restart"]:not(:disabled) {
+  color: var(--status-needs-you);
+}
+
+.hud-cmd-deck .hud-cta-ghost[data-action-kind="restart"]:not(:disabled)::before {
+  background-color: color-mix(in oklab, var(--status-needs-you) 14%, var(--surface-panel));
+  box-shadow: inset 0 2px 0 color-mix(in oklab, var(--status-needs-you) 84%, transparent);
+}
+
+.hud-cmd-deck .hud-cta-ghost[data-action-kind="restart"]:hover:not(:disabled)::before {
+  background-color: color-mix(in oklab, var(--status-needs-you) 22%, var(--surface-panel));
+}
+
+/*
+ * Secondary inactive split panes outline Send and Queue only. Stop, Restart, and Full Access
+ * retain their full high-risk prominence in every pane.
+ */
+[data-chat-pane][data-split]:not([data-pane-active="true"])
+  .hud-cmd-deck
+  .hud-cta:is([data-hud-cta="transmit"], [data-hud-cta="queue"]):not(:disabled) {
+  color: var(--ink-primary);
+}
+
+[data-chat-pane][data-split]:not([data-pane-active="true"])
+  .hud-cmd-deck
+  .hud-cta:is([data-hud-cta="transmit"], [data-hud-cta="queue"]):not(:disabled)::before {
+  background-color: color-mix(in oklab, var(--surface-panel) 84%, var(--surface-canvas));
+  background-image: none;
+  box-shadow: inset 0 0 0 1px
+    color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 48%, var(--hairline-strong));
+}
+
+[data-chat-pane][data-split]:not([data-pane-active="true"])
+  .hud-cmd-deck
+  .hud-cta:is([data-hud-cta="transmit"], [data-hud-cta="queue"]):hover:not(:disabled)::before {
+  background-color: color-mix(
+    in oklab,
+    var(--pane-signal, var(--syn-cyan)) 14%,
+    var(--surface-panel)
+  );
+  box-shadow: inset 0 0 0 1px
+    color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 78%, transparent);
+}
+
+/*
+ * Reserved feedback & action-cue rail below the command deck. Keeping a fixed single-line slot
+ * prevents steering receipts and phase updates from shifting the timeline or stealing the caret.
+ */
+.hud-composer-feedback {
+  --hud-fb-c: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 22px;
+  padding: 0 3px;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.hud-composer-feedback[data-composer-feedback="idle"] {
+  color: var(--ink-muted);
+}
+
+.hud-composer-feedback[data-action-tone="steer"] {
+  --hud-fb-c: var(--pane-signal, var(--syn-cyan));
+  color: var(--ink-secondary);
+}
+
+.hud-composer-feedback[data-action-tone="restart"] {
+  --hud-fb-c: var(--status-needs-you);
+  color: var(--status-needs-you);
+}
+
+.hud-composer-feedback[data-action-tone="warn"] {
+  --hud-fb-c: var(--status-needs-you);
+  color: var(--status-needs-you);
+}
+
+.hud-composer-feedback[data-feedback-phase="pending"],
+.hud-composer-feedback[data-feedback-phase="accepted"],
+.hud-composer-feedback[data-feedback-phase="requested"] {
+  --hud-fb-c: var(--syn-cyan);
+  color: var(--ink-primary);
+}
+
+.hud-composer-feedback[data-feedback-phase="confirmed"] {
+  --hud-fb-c: var(--status-success);
+  color: var(--ink-primary);
+}
+
+.hud-composer-feedback[data-feedback-phase="warn"] {
+  --hud-fb-c: var(--status-needs-you);
+  color: var(--status-needs-you);
+}
+
+.hud-composer-feedback[data-feedback-phase="failed"] {
+  --hud-fb-c: var(--status-failed);
+  color: var(--status-failed);
+}
+
+.hud-composer-feedback[data-feedback-phase="stopped"] {
+  --hud-fb-c: var(--ink-muted);
+  color: var(--ink-secondary);
+}
+
+.hud-composer-feedback[data-composer-feedback="run-change"] {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  padding: 4px 7px;
+  border: 1px solid color-mix(in oklab, var(--status-needs-you) 52%, transparent);
+  border-radius: var(--radius-control);
+  background-color: color-mix(in oklab, var(--status-needs-you) 12%, var(--surface-panel));
+  color: var(--ink-primary);
+}
+
+.hud-feedback-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background-color: var(--hud-fb-c);
+}
+
+/* Hollow ring distinguishes waiting/pending/accepted requests from confirmed solid dots. */
+.hud-composer-feedback:is(
+    [data-feedback-phase="pending"],
+    [data-feedback-phase="accepted"],
+    [data-feedback-phase="requested"],
+    [data-action-tone="steer"],
+    [data-action-tone="queue"]
+  )
+  .hud-feedback-dot {
+  border: 1.5px solid var(--hud-fb-c);
+  background-color: transparent;
+}
+
+.hud-composer-feedback:is([data-feedback-phase="warn"], [data-action-tone="restart"])
+  .hud-feedback-dot {
+  border: 0;
+  border-radius: 1px;
+  background-color: var(--status-needs-you);
+  transform: rotate(45deg);
+}
+
+.hud-composer-feedback[data-feedback-phase="failed"] .hud-feedback-dot {
+  border: 0;
+  border-radius: 1px;
+  background-color: var(--status-failed);
+}
+
+.hud-feedback-stage {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border: 1px solid color-mix(in oklab, var(--hud-fb-c) 54%, transparent);
+  border-radius: 3px;
+  background-color: color-mix(in oklab, var(--hud-fb-c) 12%, transparent);
+  color: var(--hud-fb-c);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 15px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.hud-composer-feedback:is(
+    [data-feedback-phase="pending"],
+    [data-feedback-phase="accepted"],
+    [data-feedback-phase="requested"]
+  )
+  .hud-feedback-stage {
+  background-color: transparent;
+}
+
+.hud-feedback-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hud-composer-feedback[data-composer-feedback="run-change"] .hud-feedback-text {
+  flex: 1 1 180px;
+  white-space: normal;
+}
+
+.hud-feedback-confirm {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in oklab, var(--status-needs-you) 72%, transparent);
+  border-radius: var(--radius-control);
+  background-color: color-mix(in oklab, var(--status-needs-you) 18%, var(--surface-elevated));
+  color: var(--status-needs-you);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.hud-feedback-confirm:hover {
+  border-color: var(--status-needs-you);
+  background-color: color-mix(in oklab, var(--status-needs-you) 28%, var(--surface-elevated));
+}
+
+.hud-feedback-confirm:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+}
+
+.hud-feedback-dismiss {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-control);
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.hud-feedback-dismiss:hover {
+  background-color: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+.hud-feedback-dismiss:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
+}
+
 /* Permissions clearance popover menu. */
 .hud-perm-menu {
   --hud-menu-accent: var(--syn-cyan);
@@ -947,8 +1195,9 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
 [data-chat-focus] .hud-cmd-deck[data-security="elevated"]::before {
   background: linear-gradient(
     90deg,
-    color-mix(in oklab, var(--status-needs-you) 58%, var(--hairline-strong)) 0%,
-    var(--hairline-strong) 42%
+    var(--status-needs-you) 0%,
+    color-mix(in oklab, var(--status-needs-you) 74%, var(--hairline-strong)) 42%,
+    var(--hairline-strong) 100%
   );
 }
 
@@ -962,6 +1211,16 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
 [data-hud="stealth"] .hud-deck-seg + .hud-deck-seg::before,
 [data-chat-focus] .hud-deck-seg + .hud-deck-seg::before {
   background: var(--hairline-subtle);
+}
+
+[data-hud="stealth"] .hud-cmd-deck[data-security="elevated"] .hud-deck-perm::before,
+[data-chat-focus] .hud-cmd-deck[data-security="elevated"] .hud-deck-perm::before,
+[data-hud="stealth"]
+  .hud-cmd-deck[data-security="elevated"]
+  .hud-deck-perm
+  + .hud-deck-model::before,
+[data-chat-focus] .hud-cmd-deck[data-security="elevated"] .hud-deck-perm + .hud-deck-model::before {
+  background: color-mix(in oklab, var(--status-needs-you) 80%, var(--hairline-strong));
 }
 
 [data-hud="stealth"] .hud-attach::before,
@@ -989,17 +1248,29 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   box-shadow: none;
 }
 
+[data-hud="stealth"]
+  .hud-cmd-deck
+  .hud-cta-ghost[data-action-kind="restart"]:not(:disabled)::before,
+[data-chat-focus] .hud-cmd-deck .hud-cta-ghost[data-action-kind="restart"]:not(:disabled)::before {
+  box-shadow: inset 0 2px 0 var(--status-needs-you);
+}
+
 [data-hud="stealth"] .hud-cmd-deck .hud-deck-model,
 [data-chat-focus] .hud-cmd-deck .hud-deck-model {
   background: transparent;
 }
 
+/* Stealth uses a solid amber rail; Focus preserves the bright amber hazard rail for Full Access. */
 [data-hud="stealth"] .hud-perm[data-security="elevated"] .hud-perm-rail,
-[data-chat-focus] .hud-perm[data-security="elevated"] .hud-perm-rail,
-[data-hud="stealth"] .hud-perm-option[data-security="elevated"]::before,
-[data-chat-focus] .hud-perm-option[data-security="elevated"]::before {
+[data-hud="stealth"] .hud-perm-option[data-security="elevated"]::before {
   background-image: none;
   background-color: var(--status-needs-you);
+}
+
+[data-chat-focus] .hud-perm[data-security="elevated"] {
+  --hud-perm-fill: color-mix(in oklab, var(--status-needs-you) 15%, var(--surface-panel));
+  --hud-perm-top: var(--status-needs-you);
+  color: var(--status-needs-you);
 }
 
 [data-hud="stealth"] .hud-plan-beacon-dot,
@@ -1086,6 +1357,11 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   .hud-cmd-deck .hud-cta-ghost {
     padding: 0 8px;
     letter-spacing: 0.08em;
+  }
+
+  .hud-composer-feedback {
+    gap: 5px;
+    font-size: 10.5px;
   }
 }
 .hud-restart-compact {
@@ -1186,7 +1462,9 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   .hud-perm-chevron,
   .hud-perm-option,
   .hud-cmd-deck .hud-deck-model [data-model-trigger],
-  .hud-cmd-deck .hud-deck-model [data-model-trigger] > svg:last-child {
+  .hud-cmd-deck .hud-deck-model [data-model-trigger] > svg:last-child,
+  .hud-feedback-confirm,
+  .hud-feedback-dismiss {
     transition-duration: 0s;
   }
 }
@@ -1263,6 +1541,42 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
 
   .hud-cmd-deck :is(.hud-cta, .hud-cta-ghost, .hud-stop):disabled {
     color: GrayText;
+  }
+
+  [data-chat-pane][data-split]:not([data-pane-active="true"])
+    .hud-cmd-deck
+    .hud-cta:is([data-hud-cta="transmit"], [data-hud-cta="queue"]):not(:disabled) {
+    border: 1px solid ButtonBorder;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+
+  .hud-composer-feedback,
+  .hud-composer-feedback[data-composer-feedback="run-change"] {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .hud-feedback-dot {
+    border-color: CanvasText;
+    background-color: CanvasText;
+  }
+
+  .hud-feedback-stage {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .hud-feedback-confirm {
+    border: 1px solid ButtonBorder;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .hud-feedback-dismiss {
+    color: ButtonText;
   }
 
   .hud-perm-menu {
