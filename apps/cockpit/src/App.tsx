@@ -43,7 +43,7 @@ import {
   type FleetAgentEntry,
 } from "./state/fleetReducer.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "./state/modalFocusTrap.ts";
-import { indexChildNeedsYouCounts } from "./state/shellReducer.ts";
+import { indexChildNeedsYouCounts, isLiveShellThread } from "./state/shellReducer.ts";
 import {
   hasPendingOperatorActions,
   selectVisibleStickyTodoPlan,
@@ -128,6 +128,7 @@ import {
 } from "./state/boardFeedbackRouting.ts";
 import {
   useCockpitStore,
+  type CockpitStoreState,
   type InspectedChildTarget,
   type SynapticLens,
 } from "./state/cockpitStore.ts";
@@ -143,11 +144,11 @@ import {
 import {
   HALF_TILE_BREAKPOINT_PX,
   INSPECTOR_INLINE_WITH_NAV_BREAKPOINT_PX,
-  RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
   SIDEBAR_OVERLAY_BREAKPOINT_PX,
   readViewportWidth,
   resolveEffectiveFleetOpen,
   resolveSpatialGridPreset,
+  type SpatialLayoutState,
 } from "./state/workspaceLayout.ts";
 
 interface LightboxState {
@@ -208,6 +209,170 @@ function pickDefaultInspectTarget(
   };
 }
 
+// The 48px SynapticDock plus inline nav leave too little room for Stream and Stage below this width.
+const SYNAPSE_STAGE_WITH_NAV_MIN_PX = 1200;
+const SYNAPSE_NAV_TRACK = "minmax(224px, 252px)";
+
+interface SynapseRightPanels {
+  readonly inlineStage: boolean;
+  readonly overlayFleet: boolean;
+  readonly overlayInspector: boolean;
+}
+
+const NO_SYNAPSE_PANELS: SynapseRightPanels = {
+  inlineStage: false,
+  overlayFleet: false,
+  overlayInspector: false,
+};
+
+/** Fleet and Inspector belong to the Synapse lens: inline as one Stage when it fits, else a drawer. */
+function resolveSynapseRightPanels(
+  layout: SpatialLayoutState,
+  viewportWidth: number,
+  onSynapseWithThread: boolean,
+): SynapseRightPanels {
+  if (!onSynapseWithThread || !(layout.showFleet || layout.showInspector)) {
+    return NO_SYNAPSE_PANELS;
+  }
+  const asOverlay =
+    layout.rightPanelAsOverlay ||
+    (layout.showNavInline && viewportWidth < SYNAPSE_STAGE_WITH_NAV_MIN_PX);
+  if (!asOverlay) return { inlineStage: true, overlayFleet: false, overlayInspector: false };
+  return {
+    inlineStage: false,
+    overlayFleet: layout.showFleet && !layout.showInspector,
+    overlayInspector: layout.showInspector,
+  };
+}
+
+function resolveCurrentSynapsePanels(state: CockpitStoreState, viewportWidth: number) {
+  const threadId = state.activeThreadId;
+  const fleetVisible =
+    threadId !== null &&
+    resolveEffectiveFleetOpen(
+      viewportWidth,
+      selectThreadFleet(state, threadId).length,
+      state.fleetOpenByThreadId[threadId],
+    );
+  const layout = resolveSpatialGridPreset({
+    viewportWidth,
+    hasActiveThread: threadId !== null,
+    fleetVisible,
+    hasInspectedChild: state.inspectedChild.target !== null,
+    compareOpen: state.compareOpen,
+    halfTileMode: state.halfTileMode,
+    navOverlayOpen: state.navOverlayOpen,
+    sidebarCollapsed: state.uiPrefs.sidebarCollapsed ?? false,
+  });
+  const panels = resolveSynapseRightPanels(
+    layout,
+    viewportWidth,
+    state.activeLens === "synapse" && threadId !== null,
+  );
+  return { layout, fleetVisible, panels };
+}
+
+interface CouncilCandidate {
+  readonly id: string;
+  readonly title: string;
+  readonly seatCount: number;
+  readonly updatedAt: string;
+}
+
+function CouncilLensPicker({
+  onOpenThread,
+  onOpenLens,
+}: {
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenLens: (lens: SynapticLens) => void;
+}) {
+  const threadsById = useCockpitStore((state) => state.shell.threadsById);
+  const activeThread = useCockpitStore((state) => state.activeThread);
+  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
+  const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
+
+  const candidates = useMemo(() => {
+    const fleetState = { activeThread, subagentTelemetryByKey, threadSubagentsByThreadId };
+    const result: CouncilCandidate[] = [];
+    for (const thread of Object.values(threadsById)) {
+      if (!isLiveShellThread(thread) || thread.lineage.relationshipToParent === "subagent") {
+        continue;
+      }
+      // Completed waves have no active seats left, so the fleet roster counts them too.
+      const seatCount = Math.max(
+        selectThreadFleet(fleetState, thread.id).length,
+        thread.activeSubagentCount ?? 0,
+      );
+      if (seatCount < 2) continue;
+      result.push({
+        id: thread.id,
+        title: thread.title,
+        seatCount,
+        updatedAt: thread.updatedAt,
+      });
+    }
+    return result.toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }, [activeThread, subagentTelemetryByKey, threadSubagentsByThreadId, threadsById]);
+
+  return (
+    <main className="syn-topo-canvas flex min-h-0 flex-1 items-center justify-center p-6">
+      <section className="syn-surface-rim flex max-h-full w-full max-w-lg flex-col gap-4 rounded-[var(--radius-shell)] p-6">
+        <div className="space-y-1">
+          <p className="font-mono text-2xs tracking-wider text-[var(--syn-cyan)] uppercase">
+            Council Verdict Matrix
+          </p>
+          <h1 className="text-base font-semibold text-[var(--ink-primary)]">
+            Select a multi-seat mission to compare
+          </h1>
+          <p className="text-xs text-[var(--ink-secondary)]">
+            Open any thread with two or more parallel subagent seats to compare verdicts, inspect
+            divergences, and synthesize a remediation wave.
+          </p>
+        </div>
+        {candidates.length > 0 ? (
+          <div
+            aria-label="Council candidates"
+            className="min-h-0 space-y-1.5 overflow-x-hidden overflow-y-auto"
+          >
+            {candidates.map((candidate) => (
+              <button
+                key={candidate.id}
+                type="button"
+                data-council-candidate={candidate.id}
+                onClick={() => onOpenThread(candidate.id)}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3 py-2 text-left text-xs transition-colors hover:border-[var(--syn-cyan-border)]"
+              >
+                <span className="truncate font-medium text-[var(--ink-primary)]">
+                  {candidate.title || "Untitled mission"}
+                </span>
+                <span className="shrink-0 font-mono text-2xs text-[var(--syn-cyan)]">
+                  {candidate.seatCount} seats
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenLens("constellation")}
+            className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] hover:bg-[var(--accent-primary-hover)]"
+          >
+            Open Constellation
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenLens("synapse")}
+            className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+          >
+            Return to Synapse
+          </button>
+        </div>
+      </section>
+    </main>
+  );
+}
+
 function CockpitWorkspace() {
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const shellThread = useCockpitStore((state) =>
@@ -237,10 +402,17 @@ function CockpitWorkspace() {
   );
   const compareOpen = useCockpitStore((state) => state.compareOpen);
   const activeLens = useCockpitStore((state) => state.activeLens);
+  const activeThreadCompareCount = useCockpitStore((state) =>
+    state.activeLens !== "council" || state.activeThreadId === null
+      ? 0
+      : resolveCompareCandidateKeys(
+          selectThreadFleet(state, state.activeThreadId),
+          state.pinnedCompareKeysByThreadId[state.activeThreadId] ?? [],
+        ).length,
+  );
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
   const toggleSidebarCollapsed = useCockpitStore((state) => state.toggleSidebarCollapsed);
-  const shellThreadsById = useCockpitStore((state) => state.shell.threadsById);
   const halfTileMode = useCockpitStore((state) => state.halfTileMode);
   const navOverlayOpen = useCockpitStore((state) => state.navOverlayOpen);
   const streamWidth = useCockpitStore((state) => state.uiPrefs.streamWidth);
@@ -390,18 +562,21 @@ function CockpitWorkspace() {
   });
   const isDesktopSidebarCollapsed =
     viewportWidth >= SIDEBAR_OVERLAY_BREAKPOINT_PX && sidebarCollapsed;
-  const hasRightPanelOverlay =
-    layout.rightPanelAsOverlay &&
-    ((layout.showFleet && activeThreadId !== null) || layout.showInspector);
+  const synapsePanels = resolveSynapseRightPanels(
+    layout,
+    viewportWidth,
+    activeLens === "synapse" && activeThreadId !== null,
+  );
+  const showInlineSynapseStage = synapsePanels.inlineStage;
+  const showFleetOverlay = synapsePanels.overlayFleet;
+  const showInspectorOverlay = synapsePanels.overlayInspector;
+  const hasRightPanelOverlay = showFleetOverlay || showInspectorOverlay;
   const isModalOverlayOpen = hasBlockingModalOpen || lightbox !== null;
   const isWorkspaceInert = isModalOverlayOpen || layout.showNavOverlay || hasRightPanelOverlay;
   const isErrorExpanded = lastError !== null && expandedErrorText === lastError;
 
-  useRestoreFocus(
-    layout.showFleet && activeThreadId !== null && layout.rightPanelAsOverlay,
-    fleetOverlayDialogRef,
-  );
-  useRestoreFocus(layout.showInspector && layout.rightPanelAsOverlay, inspectorOverlayDialogRef);
+  useRestoreFocus(showFleetOverlay, fleetOverlayDialogRef);
+  useRestoreFocus(showInspectorOverlay, inspectorOverlayDialogRef);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- expires stale Needs You focus target when no pending requests remain
   useEffect(() => {
@@ -429,6 +604,9 @@ function CockpitWorkspace() {
     const currentThreadId = currentState.activeThreadId;
     if (currentState.compareOpen) {
       currentState.setCompareOpen(false);
+    }
+    if (currentState.activeLens !== "synapse") {
+      currentState.setActiveLens("synapse");
     }
     if (currentState.navOverlayOpen) {
       currentState.setNavOverlayOpen(false);
@@ -511,6 +689,12 @@ function CockpitWorkspace() {
         matchesLetterShortcut(shortcut, "b", "KeyB")
       ) {
         if (readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX) {
+          if (currentState.activeLens !== "synapse") {
+            // The thread sidebar lives in Synapse, so the shortcut reveals it there.
+            currentState.setActiveLens("synapse");
+            if (currentState.uiPrefs.sidebarCollapsed) currentState.setSidebarCollapsed(false);
+            return true;
+          }
           if (currentState.uiPrefs.sidebarCollapsed && currentState.navOverlayOpen) {
             currentState.setNavOverlayOpen(false);
           }
@@ -557,6 +741,7 @@ function CockpitWorkspace() {
             currentState.setNavOverlayOpen(nextOpen);
             if (nextOpen) focusPanelWhenMounted(navSearchRef, true);
           } else {
+            if (currentState.activeLens !== "synapse") currentState.setActiveLens("synapse");
             if (currentState.uiPrefs.sidebarCollapsed) {
               currentState.setSidebarCollapsed(false);
               if (currentState.navOverlayOpen) currentState.setNavOverlayOpen(false);
@@ -569,6 +754,9 @@ function CockpitWorkspace() {
         if (shortcut.code === "Digit2") {
           if (currentState.compareOpen) {
             currentState.setCompareOpen(false);
+          }
+          if (currentState.activeLens !== "synapse") {
+            currentState.setActiveLens("synapse");
           }
           if (currentState.navOverlayOpen) {
             currentState.setNavOverlayOpen(false);
@@ -595,23 +783,20 @@ function CockpitWorkspace() {
         if (shortcut.code === "Digit3") {
           pendingComposerFocusRef.current = null;
           if (currentThreadId) {
-            const currentAgents = resolveCurrentAgents();
-            const currentlyVisible = resolveEffectiveFleetOpen(
-              viewportWidthNow,
-              currentAgents.length,
-              currentState.fleetOpenByThreadId[currentThreadId],
-            );
-            const currentLayout = resolveSpatialGridPreset({
-              viewportWidth: viewportWidthNow,
-              hasActiveThread: true,
+            const {
+              layout: currentLayout,
               fleetVisible: currentlyVisible,
-              hasInspectedChild: currentState.inspectedChild.target !== null,
-              compareOpen: currentState.compareOpen,
-              halfTileMode: currentState.halfTileMode,
-              navOverlayOpen: currentState.navOverlayOpen,
-              sidebarCollapsed: currentState.uiPrefs.sidebarCollapsed ?? false,
-            });
-            if (!currentLayout.showFleet && currentLayout.showInspector) {
+              panels: currentPanels,
+            } = resolveCurrentSynapsePanels(currentState, viewportWidthNow);
+            if (currentState.activeLens !== "synapse") {
+              currentState.setActiveLens("synapse");
+              currentState.setFleetRailOpen(currentThreadId, true);
+              focusPanelWhenMounted(fleetRailRef);
+            } else if (currentPanels.inlineStage) {
+              // The inline Stage hosts Fleet and Inspector together, so one toggle closes both.
+              currentState.setFleetRailOpen(currentThreadId, false);
+              currentState.inspectSubagent(null);
+            } else if (!currentLayout.showFleet && currentLayout.showInspector) {
               currentState.inspectSubagent(null);
               if (currentState.halfTileMode === "inspect") {
                 currentState.setHalfTileMode("orchestrate");
@@ -788,27 +973,27 @@ function CockpitWorkspace() {
         return true;
       }
       if (currentState.activeLens !== "synapse") {
-        currentState.setActiveLens("synapse");
-        return true;
+        if (currentState.activeThreadId !== null) {
+          currentState.setActiveLens("synapse");
+          return true;
+        }
+        if (currentState.activeLens !== "constellation") {
+          currentState.setActiveLens("constellation");
+          return true;
+        }
+        return false;
       }
       if (currentState.inspectedChild.target !== null) {
         currentState.inspectSubagent(null);
         return true;
       }
-      const viewportWidthNow = readViewportWidth();
-      if (viewportWidthNow <= RIGHT_PANEL_OVERLAY_BREAKPOINT_PX && currentState.activeThreadId) {
-        const currentThreadId = currentState.activeThreadId;
-        const currentAgents = selectThreadFleet(currentState, currentThreadId);
-        if (
-          resolveEffectiveFleetOpen(
-            viewportWidthNow,
-            currentAgents.length,
-            currentState.fleetOpenByThreadId[currentThreadId],
-          )
-        ) {
-          currentState.setFleetRailOpen(currentThreadId, false);
-          return true;
-        }
+      const currentThreadId = currentState.activeThreadId;
+      if (
+        currentThreadId !== null &&
+        resolveCurrentSynapsePanels(currentState, readViewportWidth()).panels.overlayFleet
+      ) {
+        currentState.setFleetRailOpen(currentThreadId, false);
+        return true;
       }
       return false;
     },
@@ -1152,31 +1337,28 @@ function CockpitWorkspace() {
     </>
   );
 
-  const showInlineSynapseStage = Boolean(
-    activeLens === "synapse" &&
-    activeThreadId !== null &&
-    !layout.rightPanelAsOverlay &&
-    (layout.showFleet || layout.showInspector),
-  );
   const synapseGridColumns = showInlineSynapseStage
     ? layout.showNavInline
-      ? "minmax(236px, 268px) minmax(440px, 1fr) minmax(420px, min(680px, 48vw))"
-      : "minmax(440px, 46fr) minmax(420px, 54fr)"
-    : layout.gridTemplateColumns;
-  const councilCandidateThreads = useMemo(
-    () =>
-      Object.values(shellThreadsById).filter(
-        (candidate) =>
-          candidate.lineage.relationshipToParent !== "subagent" &&
-          (candidate.activeSubagentCount ?? 0) >= 2,
-      ),
-    [shellThreadsById],
-  );
+      ? `${SYNAPSE_NAV_TRACK} minmax(440px, 1.15fr) minmax(380px, 0.95fr)`
+      : "minmax(440px, 1.05fr) minmax(380px, 0.95fr)"
+    : activeLens === "synapse" && hasRightPanelOverlay && !layout.rightPanelAsOverlay
+      ? `${layout.showNavInline ? `${SYNAPSE_NAV_TRACK} ` : ""}minmax(0, 1fr)`
+      : layout.gridTemplateColumns;
+  const showCouncilPicker =
+    activeLens === "council" &&
+    (activeThreadId === null ||
+      !hasActiveThread ||
+      activeThreadCompareCount < 2 ||
+      !layout.showCompare);
   const isFullLensActive =
     activeLens === "constellation" ||
     activeLens === "triage" ||
     activeLens === "grid" ||
-    (activeLens === "council" && activeThreadId === null);
+    showCouncilPicker;
+  const handleOpenCouncilCandidate = (threadId: string) => {
+    selectThread(threadId, { keepLens: true });
+    setCompareOpen(true);
+  };
 
   return (
     <BoardFeedbackRoutingContext.Provider value={boardRouting}>
@@ -1242,60 +1424,10 @@ function CockpitWorkspace() {
                   </Suspense>
                 </PanelErrorBoundary>
               ) : (
-                <main className="syn-topo-canvas flex min-h-0 flex-1 items-center justify-center p-6">
-                  <section className="syn-surface-rim w-full max-w-lg space-y-4 rounded-[var(--radius-shell)] p-6">
-                    <div className="space-y-1">
-                      <p className="font-mono text-2xs tracking-wider text-[var(--syn-cyan)] uppercase">
-                        Council Verdict Matrix
-                      </p>
-                      <h1 className="text-base font-semibold text-[var(--ink-primary)]">
-                        Select a multi-seat mission to compare
-                      </h1>
-                      <p className="text-xs text-[var(--ink-secondary)]">
-                        Open any thread with two or more parallel subagent seats to compare
-                        verdicts, inspect divergences, and synthesize a remediation wave.
-                      </p>
-                    </div>
-                    {councilCandidateThreads.length > 0 ? (
-                      <div className="space-y-1.5">
-                        {councilCandidateThreads.map((candidate) => (
-                          <button
-                            key={candidate.id}
-                            type="button"
-                            onClick={() => {
-                              selectThread(candidate.id);
-                              setCompareOpen(true);
-                            }}
-                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3 py-2 text-left text-xs transition-colors hover:border-[var(--syn-cyan-border)]"
-                          >
-                            <span className="truncate font-medium text-[var(--ink-primary)]">
-                              {candidate.title || "Untitled mission"}
-                            </span>
-                            <span className="shrink-0 font-mono text-2xs text-[var(--syn-cyan)]">
-                              {candidate.activeSubagentCount} seats
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setActiveLens("constellation")}
-                        className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] hover:bg-[var(--accent-primary-hover)]"
-                      >
-                        Open Constellation
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActiveLens("synapse")}
-                        className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                      >
-                        Return to Synapse
-                      </button>
-                    </div>
-                  </section>
-                </main>
+                <CouncilLensPicker
+                  onOpenThread={handleOpenCouncilCandidate}
+                  onOpenLens={setActiveLens}
+                />
               )}
             </div>
           ) : (
@@ -1359,12 +1491,13 @@ function CockpitWorkspace() {
                           threadId={activeThreadId}
                           errorBanner={topBanners}
                           hasNeedsYou={hasNeedsYou || attentionFocusPending}
-                          fleetVisible={layout.showFleet}
+                          fleetVisible={showInlineSynapseStage || layout.showFleet}
                           showSynapticPlanStrip={true}
                           pendingComposerFocusRef={pendingComposerFocusRef}
                           header={{
                             isHalfTile: layout.isHalfTile,
                             inspectorVisible: layout.showInspector,
+                            synapseStageInline: showInlineSynapseStage,
                             showNavToggle: !layout.showNavInline,
                             isSidebarCollapsed: isDesktopSidebarCollapsed,
                             onOpenNav: handleOpenNav,
@@ -1526,7 +1659,7 @@ function CockpitWorkspace() {
         </div>
       ) : null}
 
-      {layout.showFleet && activeThreadId && layout.rightPanelAsOverlay ? (
+      {showFleetOverlay && activeThreadId ? (
         <div
           data-right-panel-overlay="fleet"
           inert={isModalOverlayOpen}
@@ -1563,7 +1696,7 @@ function CockpitWorkspace() {
         </div>
       ) : null}
 
-      {layout.showInspector && layout.rightPanelAsOverlay ? (
+      {showInspectorOverlay ? (
         <div
           data-right-panel-overlay="inspector"
           inert={isModalOverlayOpen}

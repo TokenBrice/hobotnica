@@ -153,7 +153,8 @@ export function createUiSlice(ctx: StoreContext) {
 
     setCompareOpen: (open) =>
       set((state) => ({
-        compareOpen: open,
+        // Without a thread the Council lens shows its picker instead of an empty compare.
+        compareOpen: open && state.activeThreadId !== null,
         compareSeatKeysByThreadId: {},
         activeLens: open
           ? "council"
@@ -177,6 +178,9 @@ export function createUiSlice(ctx: StoreContext) {
         activeLens: lens,
         compareOpen: lens === "council" && state.activeThreadId !== null,
         navOverlayOpen: false,
+        ...(state.activeLens === "council" && lens !== "council"
+          ? { compareSeatKeysByThreadId: {} }
+          : {}),
         ...(lens === "triage" ? { attentionInboxOpen: false } : {}),
       })),
 

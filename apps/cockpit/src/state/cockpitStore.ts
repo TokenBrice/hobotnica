@@ -298,6 +298,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                 compareOpen: compareKeys.length >= 2,
                 compareSeatKeysByThreadId:
                   compareKeys.length >= 2 ? { [threadId]: compareKeys } : {},
+                ...(compareKeys.length >= 2 ? { activeLens: "council" as const } : {}),
               }),
         };
       },
@@ -792,9 +793,22 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         (activeThread.projection !== null || activeThread.error === null)
       ) {
         if (!keepLens && get().activeLens !== "synapse") {
-          set({ activeLens: "synapse", compareOpen: false });
+          set({ activeLens: "synapse", compareOpen: false, compareSeatKeysByThreadId: {} });
+        } else if (keepLens) {
+          const compareOpen = get().activeLens === "council" && threadId !== null;
+          if (get().compareOpen !== compareOpen) set({ compareOpen });
         }
         return;
+      }
+      if (
+        keepLens &&
+        previousThreadId !== null &&
+        previousThreadId !== threadId &&
+        get().activeLens === "triage" &&
+        get().attentionReturnPoint === null
+      ) {
+        // Browsing from Triage keeps a way back to the thread the user was working in.
+        captureAttentionReturnPoint();
       }
       unavailableThreadId = null;
       activeThreadStream.resetHistoryRefresh();
@@ -829,7 +843,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                 inspectedChild: createClearedInspectedChildState(),
                 inspectorTab: "all",
                 attentionScrollRestores: {},
-                compareOpen: false,
+                compareOpen: keepLens && state.activeLens === "council" && threadId !== null,
                 compareSeatKeysByThreadId: {},
                 highlightedWaveId: null,
                 consumedFocusNeedsYouNonce: Math.max(
@@ -1193,7 +1207,13 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         }
       },
 
-      inspectSubagent: (target) => inspectSubagentInternal(target, true),
+      inspectSubagent: (target) => {
+        inspectSubagentInternal(target, true);
+        // Inspecting a seat from any lens (Triage, Council, Constellation) lands in Synapse.
+        if (target !== null && (get().activeLens !== "synapse" || get().compareOpen)) {
+          set({ activeLens: "synapse", compareOpen: false, compareSeatKeysByThreadId: {} });
+        }
+      },
 
       ...attention.actions,
 

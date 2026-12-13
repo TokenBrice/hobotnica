@@ -77,8 +77,10 @@
   --hairline-strong: rgba(130, 170, 255, 0.2);
   --hairline-focus: rgba(56, 242, 255, 0.5);
 
-  --edge-light: inset 0 1px 0 rgba(56, 242, 255, 0.11);
-  --shadow-composer: inset 0 1px 0 rgba(56, 242, 255, 0.2), 0 14px 36px -18px rgba(0, 0, 0, 0.88);
+  --edge-light: inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 11%, transparent);
+  --shadow-composer:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 20%, transparent),
+    0 14px 36px -18px rgba(0, 0, 0, 0.88);
   --shadow-popover: var(--edge-light), 0 18px 44px -16px rgba(0, 0, 0, 0.9);
   --shadow-dialog: var(--edge-light), 0 24px 72px -18px rgba(0, 0, 0, 0.94);
   --shadow-cta: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 4px rgba(0, 0, 0, 0.45);
@@ -90,11 +92,12 @@
   --ink-faint: #4b5a75;
   --ink-link-underline: rgba(56, 242, 255, 0.36);
 
-  --syn-cyan: #38f2ff;
-  --syn-cyan-surface: rgba(56, 242, 255, 0.12);
-  --syn-cyan-border: rgba(56, 242, 255, 0.34);
-  --syn-brand-surface: rgba(168, 107, 255, 0.14);
-  --syn-brand-border: rgba(168, 107, 255, 0.38);
+  /* Derived from status/brand tokens so Caelestia overrides re-tint every Synaptic surface. */
+  --syn-cyan: var(--status-working);
+  --syn-cyan-surface: color-mix(in oklab, var(--syn-cyan) 12%, transparent);
+  --syn-cyan-border: color-mix(in oklab, var(--syn-cyan) 34%, transparent);
+  --syn-brand-surface: color-mix(in oklab, var(--accent-brand) 14%, transparent);
+  --syn-brand-border: color-mix(in oklab, var(--accent-brand) 38%, transparent);
 
   --accent-brand: #a86bff;
   --accent-primary: #38f2ff;

@@ -3,10 +3,25 @@
 .syn-topo-canvas {
   background-color: var(--surface-canvas);
   background-image:
-    radial-gradient(circle at 22% 18%, rgba(56, 242, 255, 0.055), transparent 44%),
-    radial-gradient(circle at 78% 72%, rgba(168, 107, 255, 0.06), transparent 48%),
-    linear-gradient(rgba(130, 170, 255, 0.032) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(130, 170, 255, 0.032) 1px, transparent 1px);
+    radial-gradient(
+      circle at 22% 18%,
+      color-mix(in oklab, var(--syn-cyan) 5.5%, transparent),
+      transparent 44%
+    ),
+    radial-gradient(
+      circle at 78% 72%,
+      color-mix(in oklab, var(--accent-brand) 6%, transparent),
+      transparent 48%
+    ),
+    linear-gradient(
+      color-mix(in oklab, var(--ink-secondary) 3.2%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--ink-secondary) 3.2%, transparent) 1px,
+      transparent 1px
+    );
   background-size:
     100% 100%,
     100% 100%,
@@ -24,7 +39,7 @@
   background-color: var(--surface-panel);
   border: 1px solid var(--syn-cyan-border);
   box-shadow:
-    inset 0 1px 0 rgba(56, 242, 255, 0.18),
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 18%, transparent),
     0 12px 32px -18px rgba(0, 0, 0, 0.85);
 }
 
@@ -32,7 +47,7 @@
   background-color: var(--surface-panel);
   border: 1px solid var(--syn-brand-border);
   box-shadow:
-    inset 0 1px 0 rgba(168, 107, 255, 0.22),
+    inset 0 1px 0 color-mix(in oklab, var(--accent-brand) 22%, transparent),
     0 12px 32px -18px rgba(0, 0, 0, 0.85);
 }
 
@@ -72,11 +87,11 @@
   color: var(--syn-cyan);
   background-color: var(--surface-rail-active);
   border-color: var(--syn-cyan-border);
-  box-shadow: inset 0 1px 0 rgba(56, 242, 255, 0.22);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 22%, transparent);
 }
 
 .syn-dock-btn[data-active="true"][data-tone="gold"] {
   color: var(--status-needs-you);
-  border-color: rgba(255, 200, 87, 0.45);
-  box-shadow: inset 0 1px 0 rgba(255, 200, 87, 0.22);
+  border-color: color-mix(in oklab, var(--status-needs-you) 45%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--status-needs-you) 22%, transparent);
 }

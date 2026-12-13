@@ -12,6 +12,7 @@ import {
 import { memo } from "react";
 
 import "../../styles/synaptic.css";
+import { IS_MAC } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore, type SynapticLens } from "../../state/cockpitStore.ts";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 
@@ -20,6 +21,11 @@ export interface SynapticDockProps {
   readonly onToggleNav: () => void;
   readonly navOpen: boolean;
 }
+
+const MOD_PREFIX = IS_MAC ? "⌘" : "Ctrl+";
+const SIDEBAR_SHORTCUT = `${MOD_PREFIX}B`;
+const PALETTE_SHORTCUT = `${MOD_PREFIX}K`;
+const SETTINGS_SHORTCUT = `${MOD_PREFIX},`;
 
 interface LensItem {
   readonly id: SynapticLens;
@@ -128,8 +134,8 @@ export const SynapticDock = memo(function SynapticDock({
           type="button"
           onClick={onToggleNav}
           data-active={navOpen ? "true" : "false"}
-          aria-label="Toggle thread sidebar (Alt+1)"
-          title="Thread sidebar (Alt+1)"
+          aria-label={`Toggle thread sidebar (${SIDEBAR_SHORTCUT})`}
+          title={`Toggle thread sidebar (${SIDEBAR_SHORTCUT})`}
           className="syn-dock-btn"
         >
           <PanelLeft className="h-4 w-4" aria-hidden="true" />
@@ -137,8 +143,8 @@ export const SynapticDock = memo(function SynapticDock({
         <button
           type="button"
           onClick={onStartDraft}
-          aria-label="New mission (Alt+N)"
-          title="New mission (Alt+N)"
+          aria-label="New mission"
+          title="New mission"
           className="syn-dock-btn"
         >
           <SquarePen className="h-4 w-4" aria-hidden="true" />
@@ -146,8 +152,8 @@ export const SynapticDock = memo(function SynapticDock({
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          aria-label="Command palette (Ctrl+K)"
-          title="Command palette (Ctrl+K)"
+          aria-label={`Command palette (${PALETTE_SHORTCUT})`}
+          title={`Command palette (${PALETTE_SHORTCUT})`}
           className="syn-dock-btn"
         >
           <Command className="h-4 w-4" aria-hidden="true" />
@@ -155,8 +161,8 @@ export const SynapticDock = memo(function SynapticDock({
         <button
           type="button"
           onClick={() => openSettingsModal()}
-          aria-label="Open Settings"
-          title="Settings"
+          aria-label={`Settings (${SETTINGS_SHORTCUT})`}
+          title={`Settings (${SETTINGS_SHORTCUT})`}
           className="syn-dock-btn"
         >
           <Settings className="h-4 w-4" aria-hidden="true" />
