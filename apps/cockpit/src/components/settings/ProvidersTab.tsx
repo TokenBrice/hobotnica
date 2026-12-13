@@ -15,7 +15,16 @@ import {
   Settings2,
   TriangleAlert,
 } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
+import {
+  type FormEvent,
+  type MutableRefObject,
+  type ReactNode,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useT, type Translator } from "../../i18n/index.ts";
 import { findProviderForCanonicalKey } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
@@ -25,6 +34,7 @@ import {
 } from "../../state/providerOptions.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import { ProviderIcon } from "../ProviderIcons.tsx";
+import type { ProviderSettingsTarget } from "../providerSettingsTarget.ts";
 import {
   AntigravityAuthControls,
   DeepSeekConfigControls,
@@ -258,6 +268,10 @@ function isGlmProviderCard(
 export interface ProvidersTabProps {
   readonly refreshingAll: boolean;
   readonly activeSection: ProvidersSectionId;
+  readonly target?: ProviderSettingsTarget | null | undefined;
+  readonly focusTargetRef?:
+    | MutableRefObject<((target: ProviderSettingsTarget) => void) | null>
+    | undefined;
   readonly onActionError: (message: string | null) => void;
 }
 
@@ -265,7 +279,13 @@ function providerCardDomId(cardKey: string): string {
   return `settings-provider-${cardKey.replace(/[^A-Za-z0-9_-]/gu, "-")}`;
 }
 
-export function ProvidersTab({ refreshingAll, activeSection, onActionError }: ProvidersTabProps) {
+export function ProvidersTab({
+  refreshingAll,
+  activeSection,
+  target = null,
+  focusTargetRef,
+  onActionError,
+}: ProvidersTabProps) {
   const t = useT("preferences");
   const providers = useCockpitStore((state) => state.providers);
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
@@ -277,11 +297,14 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
   const updateSettings = useCockpitStore((state) => state.updateSettings);
 
   const [busyProviderId, setBusyProviderId] = useState<string | null>(null);
-  const [grokPathDraft, setGrokPathDraft] = useState<{ instanceId: string; value: string } | null>(
-    null,
-  );
+  const [grokPathDrafts, setGrokPathDrafts] = useState<Readonly<Record<string, string>>>({});
   const [refreshingInstanceId, setRefreshingInstanceId] = useState<string | null>(null);
   const [configOpenByCard, setConfigOpenByCard] = useState<Readonly<Record<string, boolean>>>({});
+  const [manualHighlight, setManualHighlight] = useState<{
+    readonly cardKey: string;
+    readonly forRequestId: number | null;
+  } | null>(null);
+  const limitsTargetRef = useRef<HTMLDivElement | null>(null);
   const { feedback: copiedKey, showFeedback } = useTimedFeedback<string>(1_600);
 
   const canonicalRows = useMemo(
@@ -307,6 +330,55 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
     () => providers.filter((provider) => !matchedIds.has(provider.instanceId)),
     [matchedIds, providers],
   );
+
+  const sharedDrivers = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const provider of providers) {
+      const key = provider.driver.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return new Set([...counts.entries()].filter(([, count]) => count > 1).map(([key]) => key));
+  }, [providers]);
+
+  const allRows = useMemo(
+    () => [
+      ...canonicalRows.map(({ spec, provider }) => ({
+        cardKey: spec.key as string,
+        label: provider?.displayName || spec.defaultLabel,
+        iconKey: spec.key === "glm" ? "glm" : (provider?.driver ?? spec.key),
+        provider,
+      })),
+      ...customProviders.map((provider) => ({
+        cardKey: provider.instanceId,
+        label: provider.displayName || provider.instanceId,
+        iconKey: provider.driver,
+        provider,
+      })),
+    ],
+    [canonicalRows, customProviders],
+  );
+
+  const resolveTargetCardKey = (instanceId: string): string | null => {
+    const exactRow =
+      allRows.find((row) => row.provider?.instanceId === instanceId) ??
+      allRows.find((row) => row.cardKey === instanceId) ??
+      allRows.find(
+        (row) =>
+          row.provider === null &&
+          resolveProviderIdentityMeta(null, instanceId).key === row.cardKey,
+      );
+    return exactRow?.cardKey ?? null;
+  };
+
+  const targetRequestId = target?.requestId ?? null;
+  const resolvedTargetCardKey =
+    target !== null && target.section === "connections"
+      ? resolveTargetCardKey(target.instanceId)
+      : null;
+  const highlightedCardKey =
+    manualHighlight !== null && manualHighlight.forRequestId === targetRequestId
+      ? manualHighlight.cardKey
+      : resolvedTargetCardKey;
 
   const antigravityInstanceIdsKey = useMemo(
     () =>
@@ -485,11 +557,12 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
   ) => {
     event.preventDefault();
     const grokId = provider?.instanceId ?? "grok";
-    if (busyProviderId !== null || grokPathDraft?.instanceId !== grokId) return;
+    const draftValue = grokPathDrafts[grokId];
+    if (busyProviderId !== null || draftValue === undefined) return;
 
     const existingInstance = settings?.providerInstances[grokId];
     const config = { ...readProviderConfig(existingInstance?.config) };
-    const binaryPath = grokPathDraft.value.trim();
+    const binaryPath = draftValue.trim();
     if (binaryPath) config.binaryPath = binaryPath;
     else delete config.binaryPath;
 
@@ -512,7 +585,11 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
         },
       });
       await refreshProviders({ instanceId: grokId, fresh: true, refreshModels: true });
-      setGrokPathDraft((draft) => (draft?.instanceId === grokId ? null : draft));
+      setGrokPathDrafts((current) => {
+        if (!(grokId in current)) return current;
+        const { [grokId]: _saved, ...rest } = current;
+        return rest;
+      });
     } catch (error) {
       onActionError(errorMessageOf(error));
     } finally {
@@ -553,7 +630,8 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
       (isGlm && (settings === null || glmConflictDriver !== null));
     const rawConfig = readProviderConfig(existingInstance?.config);
     const savedGrokPath = typeof rawConfig.binaryPath === "string" ? rawConfig.binaryPath : "";
-    const grokPath = grokPathDraft?.instanceId === grokId ? grokPathDraft.value : savedGrokPath;
+    const grokPath = grokPathDrafts[grokId] ?? savedGrokPath;
+    const isSharedDriver = provider !== null && sharedDrivers.has(provider.driver.toLowerCase());
     const configuredCommandPath =
       [rawConfig.commandPath, rawConfig.binaryPath].find(
         (value): value is string => typeof value === "string" && value.trim().length > 0,
@@ -596,6 +674,8 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
         id={providerCardDomId(cardKey)}
         tabIndex={-1}
         data-provider-card={cardKey}
+        data-provider-instance={provider?.instanceId ?? instanceId ?? undefined}
+        data-targeted={highlightedCardKey === cardKey ? "true" : undefined}
         data-tone={tone}
         className="stg-provider"
       >
@@ -607,6 +687,11 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
             colored
           />
           <span className="stg-provider-name">{displayName}</span>
+          {isSharedDriver && provider !== null ? (
+            <SettingsStamp tone="muted" mono>
+              {provider.instanceId}
+            </SettingsStamp>
+          ) : null}
           {provider?.version ? (
             <SettingsStamp tone="muted" mono>
               v{provider.version}
@@ -757,9 +842,10 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
                         type="text"
                         value={grokPath}
                         readOnly={isBusy}
-                        onChange={(event) =>
-                          setGrokPathDraft({ instanceId: grokId, value: event.target.value })
-                        }
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setGrokPathDrafts((current) => ({ ...current, [grokId]: value }));
+                        }}
                         placeholder={DEFAULT_PROVIDER_BINARY.grok}
                         className="stg-input"
                         data-mono="true"
@@ -809,27 +895,28 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
     );
   };
 
-  const allRows = [
-    ...canonicalRows.map(({ spec, provider }) => ({
-      cardKey: spec.key as string,
-      label: provider?.displayName || spec.defaultLabel,
-      iconKey: spec.key === "glm" ? "glm" : (provider?.driver ?? spec.key),
-      provider,
-    })),
-    ...customProviders.map((provider) => ({
-      cardKey: provider.instanceId,
-      label: provider.displayName || provider.instanceId,
-      iconKey: provider.driver,
-      provider,
-    })),
-  ];
   const readyCount = allRows.filter((row) => providerTone(row.provider) === "ready").length;
 
   const jumpToCard = (cardKey: string) => {
+    setManualHighlight({ cardKey, forRequestId: targetRequestId });
     const card = globalThis.document?.getElementById(providerCardDomId(cardKey));
     card?.scrollIntoView?.({ block: "start" });
     card?.focus({ preventScroll: true });
   };
+
+  useImperativeHandle(focusTargetRef, () => (nextTarget) => {
+    if (nextTarget.section === "limits") {
+      limitsTargetRef.current?.scrollIntoView?.({ block: "start" });
+      limitsTargetRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    const cardKey = resolveTargetCardKey(nextTarget.instanceId);
+    if (cardKey !== null) {
+      const card = globalThis.document?.getElementById(providerCardDomId(cardKey));
+      card?.scrollIntoView?.({ block: "start" });
+      card?.focus({ preventScroll: true });
+    }
+  });
 
   return (
     <>
@@ -908,17 +995,25 @@ export function ProvidersTab({ refreshingAll, activeSection, onActionError }: Pr
       </SettingsSectionPanel>
 
       <SettingsSectionPanel id="limits" active={activeSection === "limits"}>
-        {settings ? (
-          <QuotasAndFailover
-            settings={settings}
-            providers={providers}
-            onActionError={onActionError}
-          />
-        ) : (
-          <p className="stg-note" data-tone="muted">
-            {t("Quota settings load with the server settings.")}
-          </p>
-        )}
+        <div
+          ref={limitsTargetRef}
+          tabIndex={-1}
+          className="stg-stack stg-limits-target"
+          data-limits-focus-target="true"
+          data-targeted-instance={target?.section === "limits" ? target.instanceId : undefined}
+        >
+          {settings ? (
+            <QuotasAndFailover
+              settings={settings}
+              providers={providers}
+              onActionError={onActionError}
+            />
+          ) : (
+            <p className="stg-note" data-tone="muted">
+              {t("Quota settings load with the server settings.")}
+            </p>
+          )}
+        </div>
       </SettingsSectionPanel>
     </>
   );

@@ -1295,6 +1295,24 @@
   outline-offset: 2px;
 }
 
+.stg-provider[data-targeted="true"] {
+  border-color: var(--syn-cyan-border);
+  box-shadow:
+    var(--edge-light),
+    0 0 0 1px color-mix(in oklab, var(--syn-cyan) 42%, transparent),
+    0 0 calc(16px * var(--hud-glow-scale)) -6px
+      color-mix(in oklab, var(--syn-cyan) 65%, transparent);
+}
+
+.stg-limits-target {
+  border-radius: var(--radius-card);
+}
+
+.stg-limits-target:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+}
+
 .stg-provider::before {
   content: "";
   position: absolute;
@@ -1709,7 +1727,8 @@
 
   .stg-tab[aria-selected="true"],
   .stg-subtab[aria-selected="true"],
-  .stg-seg-btn[aria-pressed="true"] {
+  .stg-seg-btn[aria-pressed="true"],
+  .stg-provider[data-targeted="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
