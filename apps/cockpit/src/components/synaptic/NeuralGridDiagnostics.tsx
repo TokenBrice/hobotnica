@@ -20,7 +20,7 @@ import { type ReactNode, useState } from "react";
 
 import { useT } from "../../i18n/index.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
-import { formatResetCountdown } from "../../state/providerOptions.ts";
+import { formatResetCountdown, type QuotaMicroBarWindow } from "../../state/providerOptions.ts";
 import {
   balanceSummary,
   formatQuotaWindowLabel,
@@ -29,7 +29,13 @@ import {
 import { errorMessageOf, parseIsoMs } from "../../state/valueHelpers.ts";
 import type { CockpitRpcConnectionState } from "../../wire/rpcClient.ts";
 import { requestProviderSettings } from "../providerSettingsTarget.ts";
-import { formatAge, type QuotaReadout, readQuota } from "./gridWorkload.ts";
+import {
+  formatAge,
+  quotaFreshness,
+  type QuotaFreshnessKind,
+  type QuotaReadout,
+  readQuota,
+} from "./gridWorkload.ts";
 import {
   FAILOVER_MODE_LABEL,
   HEALTH_PILL,
@@ -48,6 +54,7 @@ type CapacityAlertKind = "exhausted" | "balance-empty" | "low" | "probe-failed" 
 interface ProviderAssessment {
   readonly entry: MeshEntry;
   readonly quota: QuotaReadout;
+  readonly tightestWindow: QuotaMicroBarWindow | null;
   readonly isPrepaid: boolean;
   readonly operationalTone: Tone;
   readonly capacityAlert: CapacityAlertKind;
@@ -91,26 +98,81 @@ function operationalToneOf(entry: MeshEntry): Tone {
   return "ok";
 }
 
-function assessProvider(entry: MeshEntry): ProviderAssessment {
-  const quota = readQuota(entry.provider);
+function tightestReportedWindow(
+  windows: ReadonlyArray<QuotaMicroBarWindow>,
+): QuotaMicroBarWindow | null {
+  let tightest: QuotaMicroBarWindow | null = null;
+  for (const window of windows) {
+    if (
+      tightest === null ||
+      window.remainingPercent < tightest.remainingPercent ||
+      (window.remainingPercent === tightest.remainingPercent &&
+        window.isWarning &&
+        !tightest.isWarning)
+    ) {
+      tightest = window;
+    }
+  }
+  return tightest;
+}
+
+function operationalDetailOf(entry: MeshEntry, t: ReturnType<typeof useT>): string | null {
+  if (entry.health === "ok") return null;
+  if (entry.health === "auth") {
+    const message = entry.provider.message?.trim();
+    return message !== undefined && message.length > 0
+      ? `${t("Not authenticated")} · ${message}`
+      : t("Not authenticated");
+  }
+  const reason = entry.provider.unavailableReason?.trim();
+  if (reason !== undefined && reason.length > 0) return reason;
+  const message = entry.provider.message?.trim();
+  if (message !== undefined && message.length > 0) return message;
+  if (!entry.provider.enabled || entry.provider.status === "disabled") return t("Disabled");
+  if (!entry.provider.installed) return t("Not installed");
+  return t("Provider error");
+}
+
+function assessProvider(
+  entry: MeshEntry,
+  quota: QuotaReadout,
+  now: number,
+  connectionState: CockpitRpcConnectionState,
+): ProviderAssessment {
   const isPrepaid = entry.provider.driver === "deepseek";
   const balance = entry.provider.dashboardBalance;
   const operationalTone = operationalToneOf(entry);
+  const tightestWindow = tightestReportedWindow(quota.windows);
+  const hasReportedReading = isPrepaid ? balance !== undefined : quota.windows.length > 0;
+  const readingCheckedAt = isPrepaid ? (balance?.checkedAt ?? null) : quota.checkedAt;
+  const readingProbeFailed = isPrepaid ? balance?.lastProbeFailed === true : quota.lastProbeFailed;
+  const freshness: QuotaFreshnessKind = hasReportedReading
+    ? quotaFreshness(readingCheckedAt, connectionState, readingProbeFailed, now)
+    : "unknown";
+  const hasExhaustedWindow =
+    quota.state === "limited" || quota.windows.some((window) => window.remainingPercent <= 0);
+  const hasLowWindow = quota.windows.some(
+    (window) => window.remainingPercent < 10 || window.isWarning,
+  );
+  const isEmptyProbeFailure = quota.windows.length === 0 && quota.state === "refresh-failed";
 
   let capacityAlert: CapacityAlertKind = null;
   if (entry.health === "ok") {
     if (isPrepaid) {
-      if (balance !== undefined && balance.balance <= 0) capacityAlert = "balance-empty";
-    } else if (quota.state === "limited") {
+      if (balance !== undefined && balance.balance <= 0) {
+        capacityAlert = "balance-empty";
+      } else if (freshness === "probe-failed") {
+        capacityAlert = "probe-failed";
+      } else if (freshness === "aged" || freshness === "disconnected") {
+        capacityAlert = "stale";
+      }
+    } else if (hasExhaustedWindow) {
       capacityAlert = "exhausted";
-    } else if (quota.state === "refresh-failed") {
+    } else if (isEmptyProbeFailure || freshness === "probe-failed") {
       capacityAlert = "probe-failed";
-    } else if (quota.lastProbeFailed) {
+    } else if (freshness === "aged" || freshness === "disconnected") {
       capacityAlert = "stale";
-    } else if (
-      quota.tightest !== null &&
-      (quota.tightest.remainingPercent < 10 || quota.tightest.isWarning)
-    ) {
+    } else if (hasLowWindow) {
       capacityAlert = "low";
     }
   }
@@ -131,6 +193,7 @@ function assessProvider(entry: MeshEntry): ProviderAssessment {
   return {
     entry,
     quota,
+    tightestWindow,
     isPrepaid,
     operationalTone,
     capacityAlert,
@@ -336,13 +399,13 @@ function GuardRow({
 
 function ProviderControls({
   assessments,
-  isOpen,
+  now,
   onOpenTab,
   refreshError,
   onRefreshErrorChange,
 }: {
   readonly assessments: ReadonlyArray<ProviderAssessment>;
-  readonly isOpen: boolean;
+  readonly now: number;
   readonly onOpenTab: OpenSettingsTab;
   readonly refreshError: string | null;
   readonly onRefreshErrorChange: (error: string | null) => void;
@@ -359,23 +422,10 @@ function ProviderControls({
   const otherCapacityCount = capacityAlertCount - exhaustedCount;
 
   const driverCounts = new Map<string, number>();
-  let newestCheckedAt: string | null = null;
-  let newestCheckedMs = -Infinity;
-  let hasResetCountdown = false;
-  for (const { entry, quota } of assessments) {
+  for (const { entry } of assessments) {
     const driverKey = entry.provider.driver.toLowerCase();
     driverCounts.set(driverKey, (driverCounts.get(driverKey) ?? 0) + 1);
-    const checkedAt = entry.provider.dashboardBalance?.checkedAt ?? quota.checkedAt;
-    const checkedMs = parseIsoMs(checkedAt);
-    if (checkedAt !== null && checkedMs !== null && checkedMs > newestCheckedMs) {
-      newestCheckedMs = checkedMs;
-      newestCheckedAt = checkedAt;
-    }
-    if (quota.windows.some((window) => window.resetsAt !== null && window.resetsAt !== undefined)) {
-      hasResetCountdown = true;
-    }
   }
-  const now = useQuotaClock(isOpen ? newestCheckedAt : null, isOpen && hasResetCountdown);
 
   const handleRefresh = async () => {
     if (refreshing) return;
@@ -459,6 +509,7 @@ function ProviderControls({
             const {
               entry,
               quota,
+              tightestWindow,
               isPrepaid,
               operationalTone,
               capacityAlert,
@@ -492,19 +543,30 @@ function ProviderControls({
             const quotaSourceLabel =
               quota.source === "dashboard" ? t("dashboard cache") : t("provider report");
             const tightestResetWindow =
-              quota.tightest ?? quota.windows.find((window) => window.resetsAt != null) ?? null;
+              (tightestWindow !== null && tightestWindow.resetsAt != null
+                ? tightestWindow
+                : null) ??
+              tightestReportedWindow(quota.windows.filter((window) => window.resetsAt != null));
             const resetCountdown =
               tightestResetWindow !== null
                 ? formatResetCountdown(tightestResetWindow.resetsAt ?? undefined, now)
                 : null;
             const resetWindowLabel =
               tightestResetWindow !== null
-                ? formatQuotaWindowLabel(tightestResetWindow.shortLabel, t)
+                ? formatQuotaWindowLabel(
+                    entry.provider.driver === "antigravity" ||
+                      quota.windows.some(
+                        (window) =>
+                          window.id !== tightestResetWindow.id &&
+                          window.shortLabel === tightestResetWindow.shortLabel,
+                      )
+                      ? tightestResetWindow.label
+                      : tightestResetWindow.shortLabel,
+                    t,
+                  )
                 : null;
-            const unavailableDetail =
-              entry.health === "unavailable"
-                ? (entry.provider.unavailableReason ?? entry.provider.message ?? null)
-                : null;
+            const operationalDetail = operationalDetailOf(entry, t);
+            const isDimmedCached = entry.health !== "ok";
 
             return (
               <li
@@ -520,7 +582,11 @@ function ProviderControls({
                     <span className="syn-guard-dot" data-tone={ledTone} aria-hidden="true" />
                     <span className="syn-diag-provider-name">{name}</span>
                     {sharedDriver ? (
-                      <span className="syn-diag-provider-id" data-diag-instance-id={instanceId}>
+                      <span
+                        className="syn-diag-provider-id"
+                        data-diag-instance-id={instanceId}
+                        title={instanceId}
+                      >
                         {instanceId}
                       </span>
                     ) : null}
@@ -538,8 +604,25 @@ function ProviderControls({
                   </span>
                 </div>
 
+                {operationalDetail !== null ? (
+                  <div
+                    className="syn-diag-provider-capacity"
+                    data-diag-capacity-kind={entry.health}
+                  >
+                    <div className="syn-diag-provider-meta">
+                      <span data-tone={entry.health === "auth" ? "warn" : "fail"}>
+                        {operationalDetail}
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
+
                 {balance !== undefined ? (
-                  <div className="syn-diag-provider-capacity" data-diag-capacity-kind="balance">
+                  <div
+                    className="syn-diag-provider-capacity"
+                    data-diag-capacity-kind="balance"
+                    data-dimmed={isDimmedCached ? "true" : undefined}
+                  >
                     <span
                       className="syn-diag-provider-cash tabular-nums"
                       data-tone={balance.balance <= 0 ? "fail" : undefined}
@@ -552,19 +635,25 @@ function ProviderControls({
                       ) : balance.spentToday === undefined ? (
                         <span>{t("Waiting for comparable readings today.")}</span>
                       ) : null}
-                      {balanceAge !== null ? (
-                        <span>{t("Checked {age}", { age: balanceAge })}</span>
+                      {balanceAge !== null || balance.lastProbeFailed === true ? (
+                        <span>
+                          {t("Checked {age} · {source}", {
+                            age: balanceAge ?? t("at an unknown time"),
+                            source: t("dashboard cache"),
+                          })}
+                          {balance.lastProbeFailed === true
+                            ? ` · ${t("latest refresh failed")}`
+                            : ""}
+                        </span>
                       ) : null}
                     </div>
                   </div>
-                ) : isPrepaid && entry.health === "ok" ? (
-                  <div className="syn-diag-provider-capacity" data-diag-capacity-kind="unavailable">
-                    <div className="syn-diag-provider-meta">
-                      <span>{t("Balance unavailable")}</span>
-                    </div>
-                  </div>
                 ) : quota.windows.length > 0 ? (
-                  <div className="syn-diag-provider-capacity" data-diag-capacity-kind="windows">
+                  <div
+                    className="syn-diag-provider-capacity"
+                    data-diag-capacity-kind="windows"
+                    data-dimmed={isDimmedCached ? "true" : undefined}
+                  >
                     <div className="syn-diag-windows">
                       {quota.windows.map((window) => {
                         const percent = Math.round(window.remainingPercent);
@@ -575,7 +664,7 @@ function ProviderControls({
                               ? "warn"
                               : undefined;
                         const isTightest =
-                          quota.tightest !== null && window.id === quota.tightest.id;
+                          tightestWindow !== null && window.id === tightestWindow.id;
                         return (
                           <div
                             key={window.id}
@@ -626,28 +715,35 @@ function ProviderControls({
                       ) : null}
                     </div>
                   </div>
-                ) : (
-                  <div
-                    className="syn-diag-provider-capacity"
-                    data-diag-capacity-kind={entry.health === "ok" ? quota.state : entry.health}
-                  >
-                    <div className="syn-diag-provider-meta">
-                      {entry.health === "unavailable" && unavailableDetail !== null ? (
-                        <span data-tone="fail">{unavailableDetail}</span>
-                      ) : entry.health === "auth" ? (
-                        <span data-tone="warn">{t("Not authenticated")}</span>
-                      ) : quota.state === "refresh-failed" ? (
-                        <span data-tone="warn">
-                          {t("Quota refresh failed. No window to show.")}
-                        </span>
-                      ) : quota.state === "unsupported" ? (
-                        <span>{t("Not reported by this CLI")}</span>
-                      ) : (
-                        <span>{t("Quota unknown")}</span>
-                      )}
+                ) : entry.health === "ok" ? (
+                  isPrepaid ? (
+                    <div
+                      className="syn-diag-provider-capacity"
+                      data-diag-capacity-kind="unavailable"
+                    >
+                      <div className="syn-diag-provider-meta">
+                        <span>{t("Balance unavailable")}</span>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  ) : (
+                    <div
+                      className="syn-diag-provider-capacity"
+                      data-diag-capacity-kind={quota.state}
+                    >
+                      <div className="syn-diag-provider-meta">
+                        {quota.state === "refresh-failed" ? (
+                          <span data-tone="warn">
+                            {t("Quota refresh failed. No window to show.")}
+                          </span>
+                        ) : quota.state === "unsupported" ? (
+                          <span>{t("Not reported by this CLI")}</span>
+                        ) : (
+                          <span>{t("Quota unknown")}</span>
+                        )}
+                      </div>
+                    </div>
+                  )
+                ) : null}
 
                 {entry.refreshError !== null ? (
                   <p className="syn-diag-provider-err" title={entry.refreshError}>
@@ -1051,7 +1147,31 @@ export function GridDiagnostics({
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [isOpen, setIsOpen] = useState(false);
 
-  const assessments = entries.map(assessProvider);
+  const readouts = entries.map((entry) => ({
+    entry,
+    quota: readQuota(entry.provider),
+  }));
+  let newestCheckedAt: string | null = null;
+  let newestCheckedMs = -Infinity;
+  let hasResetCountdown = false;
+  for (const { entry, quota } of readouts) {
+    const checkedAt =
+      entry.provider.driver === "deepseek"
+        ? (entry.provider.dashboardBalance?.checkedAt ?? null)
+        : quota.checkedAt;
+    const checkedMs = parseIsoMs(checkedAt);
+    if (checkedAt !== null && checkedMs !== null && checkedMs > newestCheckedMs) {
+      newestCheckedMs = checkedMs;
+      newestCheckedAt = checkedAt;
+    }
+    if (quota.windows.some((window) => window.resetsAt !== null && window.resetsAt !== undefined)) {
+      hasResetCountdown = true;
+    }
+  }
+  const now = useQuotaClock(isOpen ? newestCheckedAt : null, isOpen && hasResetCountdown);
+  const assessments = readouts.map(({ entry, quota }) =>
+    assessProvider(entry, quota, now, connectionState),
+  );
   const readyCount = entries.filter((entry) => entry.health === "ok").length;
   const hasProviderFault = entries.some(
     (entry) => entry.health === "unavailable" || entry.refreshError !== null,
@@ -1160,7 +1280,7 @@ export function GridDiagnostics({
           <RuntimeGuard onOpenTab={onOpenTab} />
           <ProviderControls
             assessments={assessments}
-            isOpen={isOpen}
+            now={now}
             onOpenTab={onOpenTab}
             refreshError={refreshError}
             onRefreshErrorChange={setRefreshError}
