@@ -112,6 +112,11 @@ function moreSevere(left: OrbitSeverity, right: OrbitSeverity): OrbitSeverity {
   return SEVERITY_RANK[left] <= SEVERITY_RANK[right] ? left : right;
 }
 
+/** Failures, then requests, then the rest; working and idle churn never reorders a ring or list. */
+export function severityUrgency(severity: OrbitSeverity): number {
+  return severity === "failed" ? 0 : severity === "attention" ? 1 : 2;
+}
+
 export function classifySeat(agent: ConstellationAgentNode["agent"]): OrbitSeatState {
   if (agent.isFailed || agent.phase === "failed") return "failed";
   if (agent.isPaused) return "paused";
@@ -184,11 +189,24 @@ export function threadStatusLabel(
     : node.status.label;
 }
 
-function threadSeverity(node: ConstellationThreadNode): OrbitSeverity {
+function ownThreadSeverity(node: ConstellationThreadNode): OrbitSeverity {
   if (node.tone === "failed") return "failed";
   if (node.tone === "needs_you") return "attention";
   if (node.tone === "running") return "active";
   return "quiet";
+}
+
+/** Strongest severity of a thread and its owned seats within the same project. */
+export function threadSeverity(
+  node: ConstellationThreadNode,
+  seats: ReadonlyArray<ConstellationAgentNode> = [],
+): OrbitSeverity {
+  let worst = ownThreadSeverity(node);
+  for (const seat of seats) {
+    if (seat.owningThreadId !== node.thread.id) continue;
+    worst = moreSevere(worst, seatSeverity(classifySeat(seat.agent)));
+  }
+  return worst;
 }
 
 export interface OrbitSeverityCounts {
@@ -537,14 +555,8 @@ export function buildOrbitScene(
     for (const list of seatsByThread.values()) list.sort(seatOrder);
 
     // Only failures and requests outrank; working/idle churn must not reshuffle visible threads.
-    const threadRank = (node: ConstellationThreadNode) => {
-      const seats = seatsByThread.get(node.thread.id) ?? [];
-      const worst = seats.reduce(
-        (acc, seat) => moreSevere(acc, severityOf(seat)),
-        threadSeverity(node),
-      );
-      return worst === "active" ? "quiet" : worst;
-    };
+    const threadUrgency = (node: ConstellationThreadNode) =>
+      severityUrgency(threadSeverity(node, seatsByThread.get(node.thread.id)));
     const { capacity } = slotCapacity(
       sector.usable,
       ORBIT_RADIUS.thread,
@@ -555,7 +567,7 @@ export function buildOrbitScene(
     const byPriority = cluster.threads.toSorted(
       (left, right) =>
         Number(right.thread.id === reserved) - Number(left.thread.id === reserved) ||
-        SEVERITY_RANK[threadRank(left)] - SEVERITY_RANK[threadRank(right)] ||
+        threadUrgency(left) - threadUrgency(right) ||
         compareIds(left.thread.id, right.thread.id),
     );
     const fits = byPriority.length <= capacity;
@@ -700,7 +712,7 @@ export function buildOrbitScene(
         );
         aggregatedSeats += seatNodes.length;
         const counts = countSeverities([
-          ...plan.hiddenThreads.map(threadSeverity),
+          ...plan.hiddenThreads.map(ownThreadSeverity),
           ...seatNodes.map(severityOf),
         ]);
         const id = `threads:${projectId}`;
@@ -743,10 +755,7 @@ export function buildOrbitScene(
           point,
         };
       }
-      const severity = all.reduce(
-        (worst, node) => moreSevere(worst, severityOf(node)),
-        threadSeverity(slot.node),
-      );
+      const severity = threadSeverity(slot.node, all);
       threadPointById.set(threadId, { angle, point });
       threads.push({
         id,
@@ -772,7 +781,7 @@ export function buildOrbitScene(
 
     const seatCounts = countSeverities(cluster.agents.map(severityOf));
     const projectSeverity = cluster.threads.reduce(
-      (worst, node) => moreSevere(worst, threadSeverity(node)),
+      (worst, node) => moreSevere(worst, ownThreadSeverity(node)),
       worstOf(seatCounts),
     );
     projects.push({
@@ -905,7 +914,7 @@ export function buildOrbitScene(
   const seatCounts = countSeverities([...seatSeverityByTask.values()]);
   const overall = plans.reduce(
     (worst, plan) =>
-      plan.cluster.threads.reduce((acc, node) => moreSevere(acc, threadSeverity(node)), worst),
+      plan.cluster.threads.reduce((acc, node) => moreSevere(acc, ownThreadSeverity(node)), worst),
     worstOf(seatCounts),
   );
   const totals: OrbitSceneTotals = {

@@ -29,6 +29,8 @@ import {
   seatBudgetForPlotWidth,
   seatSelection,
   seatStateLabel,
+  severityUrgency,
+  threadSeverity,
   threadStatusLabel,
   traceIds,
 } from "./orbitScene.ts";
@@ -630,6 +632,45 @@ describe("buildOrbitScene", () => {
     const built = scene(fiveOwners());
     const trace = traceIds(built, "seat:t5/t5-s3");
     expect([...trace].toSorted()).toEqual(["project:proj-a", "seat:t5/t5-s3", "thread:t5"]);
+  });
+
+  it("derives thread severity from the thread and its own seats only", () => {
+    const threads = [
+      makeNavThread("quiet", "proj-a", { title: "Quiet" }),
+      running("waiting", "proj-a"),
+      running("failing", "proj-a"),
+      makeNavThread("thread-failed", "proj-a", {
+        title: "Failed thread",
+        status: "failed",
+      }),
+    ];
+    const clusters = withFailed(
+      clustersOf(threads, [
+        request("wait-seat", "waiting"),
+        seat("fail-seat", "failing"),
+        seat("work-seat", "quiet"),
+      ]),
+      new Set(["fail-seat"]),
+    );
+    const cluster = clusters[0]!;
+    const nodeOf = (id: string) => cluster.threads.find((node) => node.thread.id === id)!;
+    const quietNode = { ...nodeOf("quiet"), tone: "idle" as const };
+    const failedThreadNode = { ...nodeOf("thread-failed"), tone: "failed" as const };
+
+    // Even if all cluster agents are passed, only seats owned by each thread contribute.
+    expect(threadSeverity(quietNode, [])).toBe("quiet");
+    expect(threadSeverity(quietNode, cluster.agents)).toBe("active");
+    expect(threadSeverity(nodeOf("waiting"), cluster.agents)).toBe("attention");
+    expect(threadSeverity(nodeOf("failing"), cluster.agents)).toBe("failed");
+    expect(threadSeverity(failedThreadNode, cluster.agents)).toBe("failed");
+    expect(
+      threadSeverity(failedThreadNode, [
+        { ...cluster.agents[0]!, owningThreadId: "thread-failed" },
+      ]),
+    ).toBe("failed");
+    expect(severityUrgency("failed")).toBeLessThan(severityUrgency("attention"));
+    expect(severityUrgency("attention")).toBeLessThan(severityUrgency("active"));
+    expect(severityUrgency("active")).toBe(severityUrgency("quiet"));
   });
 });
 

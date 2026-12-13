@@ -23,9 +23,10 @@ import {
   seatSelection,
   seatSeverity,
   seatStateLabel,
+  severityUrgency,
+  threadSeverity,
   threadStatusLabel,
   type OrbitSelection,
-  type OrbitSeverity,
 } from "./orbitScene.ts";
 
 const EMPTY_TAPE: ReadonlyArray<never> = [];
@@ -39,13 +40,6 @@ const WORKING_SET_OP_LABEL: Readonly<Record<WireSubagentWorkingSetOp, string>> =
   write: "write",
 };
 
-function threadSeverity(node: ConstellationThreadNode): OrbitSeverity {
-  if (node.tone === "failed") return "failed";
-  if (node.tone === "needs_you") return "attention";
-  if (node.tone === "running") return "active";
-  return "quiet";
-}
-
 function compareText(left: string, right: string): number {
   return left.localeCompare(right) || (left < right ? -1 : left > right ? 1 : 0);
 }
@@ -58,11 +52,6 @@ function seatsOfThread(cluster: ConstellationCluster, threadId: string) {
         compareText(left.agent.subagentId, right.agent.subagentId) ||
         compareText(left.taskId, right.taskId),
     );
-}
-
-/** Failures, then requests, then the rest; working and idle churn never reorders a list. */
-function urgency(severity: OrbitSeverity): number {
-  return severity === "failed" ? 0 : severity === "attention" ? 1 : 2;
 }
 
 const LIST_PREVIEW = 12;
@@ -295,7 +284,8 @@ function SeatList({
   const rows = seats
     .map((seat) => ({ seat, state: classifySeat(seat.agent) }))
     .toSorted(
-      (left, right) => urgency(seatSeverity(left.state)) - urgency(seatSeverity(right.state)),
+      (left, right) =>
+        severityUrgency(seatSeverity(left.state)) - severityUrgency(seatSeverity(right.state)),
     );
   return (
     <CappedList
@@ -605,6 +595,23 @@ function InspectorBody({
   if (selection.kind === "project" || selection.kind === "threads") {
     const cluster = clusters.find((entry) => entry.projectId === selection.projectId);
     if (cluster === undefined) return <MissingSelection onClear={() => onSelect(null)} />;
+    const seatsByThread = new Map<string, ConstellationAgentNode[]>();
+    for (const seat of cluster.agents) {
+      const list = seatsByThread.get(seat.owningThreadId);
+      if (list === undefined) seatsByThread.set(seat.owningThreadId, [seat]);
+      else list.push(seat);
+    }
+    const threadRows = cluster.threads
+      .map((node) => ({
+        node,
+        severity: threadSeverity(node, seatsByThread.get(node.thread.id)),
+      }))
+      .toSorted(
+        (left, right) =>
+          severityUrgency(left.severity) - severityUrgency(right.severity) ||
+          compareText(left.node.thread.title, right.node.thread.title) ||
+          compareText(left.node.thread.id, right.node.thread.id),
+      );
     return (
       <>
         <div className="syn-orbit-kicker">
@@ -643,20 +650,16 @@ function InspectorBody({
           </p>
         ) : null}
         <CappedList
-          items={cluster.threads.toSorted(
-            (left, right) =>
-              urgency(threadSeverity(left)) - urgency(threadSeverity(right)) ||
-              compareText(left.thread.title, right.thread.title),
-          )}
+          items={threadRows}
           label={t("Threads")}
           kind="threads"
           expandedByDefault={selection.kind === "threads"}
-          itemKey={(node) => node.thread.id}
-          renderItem={(node) => (
+          itemKey={({ node }) => node.thread.id}
+          renderItem={({ node, severity }) => (
             <button
               type="button"
               className="syn-orbit-seat-row"
-              data-severity={threadSeverity(node)}
+              data-severity={severity}
               data-thread-row={node.thread.id}
               onClick={() => onSelect({ kind: "thread", threadId: node.thread.id })}
             >
@@ -714,7 +717,7 @@ function InspectorBody({
         {cluster.title} / {selection.kind === "seats" ? t("Seats not drawn") : t("Thread")}
       </div>
       <h2 className="syn-orbit-inspector-title">{thread.thread.title}</h2>
-      <p className="syn-orbit-status" data-severity={threadSeverity(thread)}>
+      <p className="syn-orbit-status" data-severity={threadSeverity(thread, threadSeats)}>
         {threadStatusLabel(thread, t)} ·{" "}
         {t(threadSeats.length === 1 ? "{count} seat" : "{count} seats", {
           count: threadSeats.length,

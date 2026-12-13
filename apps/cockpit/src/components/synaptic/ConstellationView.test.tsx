@@ -1287,6 +1287,56 @@ describe("ConstellationView", () => {
     );
   });
 
+  it("surfaces a thread behind the 12-row project cap when its seat waits on the operator", () => {
+    const pad = (index: number) => String(index + 1).padStart(2, "0");
+    const threads = Array.from({ length: 14 }, (_, index) =>
+      makeNavThread(`t-${pad(index)}`, "proj-a", {
+        title: `Mission ${pad(index)}`,
+        status: "running",
+        activityRunStatus: "running",
+        activeRunId: `run-${pad(index)}`,
+      }),
+    );
+    const waitingSeat = makeTelemetryEntry({
+      key: "t-13-wait",
+      subagentId: "t-13-wait",
+      owningThreadId: "t-13",
+      phase: "awaiting_approval",
+      pendingActions: [
+        {
+          kind: "approval",
+          summary: "Approve deploy",
+          targetThreadId: "t-13-wait",
+          audience: "operator",
+          awaitingSinceMs: T0_MS,
+          requestId: "req-t-13",
+        },
+      ],
+    });
+    seed({ threads, telemetry: [waitingSeat] });
+    render();
+
+    expect(mark("thread:t-13").dataset.severity).toBe("attention");
+    act(() => mark("project:proj-a").click());
+
+    const rows = Array.from(inspector().querySelectorAll<HTMLButtonElement>("[data-thread-row]"));
+    expect(rows).toHaveLength(12);
+    expect(rows[0]?.dataset.threadRow).toBe("t-13");
+    expect(rows[0]?.dataset.severity).toBe("attention");
+
+    act(() => rows[0]!.click());
+    expect(inspector().dataset.selection).toBe("thread:t-13");
+    expect(inspector().querySelector<HTMLElement>(".syn-orbit-status")?.dataset.severity).toBe(
+      "attention",
+    );
+    const seatRow = inspector().querySelector<HTMLButtonElement>(
+      '[data-seat-row="t-13/t-13-wait"]',
+    );
+    expect(seatRow).not.toBeNull();
+    act(() => seatRow!.click());
+    expect(inspector().dataset.selection).toBe("seat:t-13/t-13-wait");
+  });
+
   it("lays the orbital instrument out identically on every render", () => {
     seed();
     render();
