@@ -6,6 +6,7 @@ import type {
 import { ChevronDown } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { useT } from "../i18n/index.ts";
 import { getAvailableModelsForProvider } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
@@ -33,6 +34,15 @@ function prefetchModelPickerPopover() {
 const LazyModelPickerPopover = retryableLazy(() =>
   loadModelPickerPopover().then((mod) => ({ default: mod.ModelPickerPopover })),
 );
+
+const KNOWN_EFFORT_LABELS: ReadonlySet<string> = new Set([
+  "Minimal",
+  "Low",
+  "Medium",
+  "High",
+  "Extra High",
+  "Max",
+]);
 
 export interface ModelPickerProps {
   readonly providers: ReadonlyArray<WireProviderStatus>;
@@ -63,6 +73,7 @@ export function ModelPicker({
   onSelectModel,
   onChangeInteractionMode,
 }: ModelPickerProps) {
+  const t = useT("composer");
   const hasOverlayOpen = useCockpitStore(
     (state) => state.settingsModalOpen || state.addProjectModalOpen || state.commandPaletteOpen,
   );
@@ -167,8 +178,13 @@ export function ModelPicker({
     activeProvider?.driver,
     activeProvider?.instanceId ?? modelSelection?.instanceId,
   );
+  const displayEffortLabel = effortLabel
+    ? KNOWN_EFFORT_LABELS.has(effortLabel)
+      ? t(effortLabel)
+      : effortLabel
+    : null;
   const triggerLabel =
-    activeModelObj?.shortName || activeModelObj?.name || modelSelection?.model || "Select model";
+    activeModelObj?.shortName || activeModelObj?.name || modelSelection?.model || t("Select model");
 
   return (
     <div ref={containerRef} className="relative inline-flex min-w-0 items-center">
@@ -183,8 +199,8 @@ export function ModelPicker({
         }}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
-        aria-label="Select provider and model"
-        title={effortLabel ? `${triggerLabel} · ${effortLabel}` : triggerLabel}
+        aria-label={t("Select provider and model")}
+        title={displayEffortLabel ? `${triggerLabel} · ${displayEffortLabel}` : triggerLabel}
         data-model-trigger="true"
         className={`inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 text-ui font-medium transition-colors ${
           isOpen
@@ -199,16 +215,16 @@ export function ModelPicker({
           colored
         />
         <span className="min-w-0 max-w-[128px] truncate">{triggerLabel}</span>
-        {effortLabel ? (
+        {displayEffortLabel ? (
           <span data-model-effort="true" className="shrink-0 font-normal text-[var(--ink-muted)]">
-            {effortLabel}
+            {displayEffortLabel}
           </span>
         ) : null}
         <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
       </button>
 
       {isOpen ? (
-        <PanelErrorBoundary panelName="Model Picker" inline={true} onDismiss={handleClose}>
+        <PanelErrorBoundary panelName={t("Model Picker")} inline={true} onDismiss={handleClose}>
           <Suspense fallback={null}>
             <LazyModelPickerPopover
               providers={providers}

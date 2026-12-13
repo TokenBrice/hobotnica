@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, type KeyboardEvent } from "react";
 
+import { useT, type Translator } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { formatCompactDuration } from "../state/elapsedTimer.ts";
 import {
@@ -32,6 +33,44 @@ export interface RunControlBarProps {
 }
 
 const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<never> = [];
+
+const KNOWN_AGENT_STATUS_LABELS: ReadonlySet<string> = new Set([
+  "Paused",
+  "Failed",
+  "Timed out",
+  "Rolled back",
+  "Stopped",
+  "Interrupted",
+  "Done",
+  "Needs input",
+  "Needs secret",
+  "Needs approval",
+  "Asked parent",
+  "Waiting on agents",
+  "Working",
+  "Starting",
+  "Thinking",
+  "Running command",
+  "Editing file",
+  "Reading file",
+  "Searching files",
+  "Searching web",
+  "Fetching web page",
+  "Running tool",
+  "Delegating task",
+]);
+
+function translateAgentStatusLabel(label: string, t: Translator): string {
+  if (KNOWN_AGENT_STATUS_LABELS.has(label)) return t(label);
+  const waitingMatch = /^Waiting on (\d+) agents?$/u.exec(label);
+  if (waitingMatch) {
+    const count = Number(waitingMatch[1]);
+    return count === 1
+      ? t("Waiting on {count} agent", { count })
+      : t("Waiting on {count} agents", { count });
+  }
+  return label;
+}
 
 function PlanStateIcon({ state }: { readonly state: StickyTodoPlan["overallState"] }) {
   switch (state) {
@@ -89,6 +128,7 @@ function DrawerAgentRow({
   readonly onInspect: () => void;
   readonly onReview: () => void;
 }) {
+  const t = useT("composer");
   return (
     <div className="flex items-center gap-2 rounded-[var(--radius-control)] px-2 py-1 text-2xs hover:bg-[var(--surface-hover)]">
       <button
@@ -112,7 +152,7 @@ function DrawerAgentRow({
           onClick={onReview}
           className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 text-2xs font-medium text-[var(--status-needs-you)] hover:opacity-90"
         >
-          Review
+          {t("Review")}
         </button>
       ) : (
         <ElapsedTimer
@@ -131,6 +171,7 @@ export const RunControlBar = memo(function RunControlBar({
   fleetAgents: providedFleetAgents,
   fleetWaves: providedFleetWaves,
 }: RunControlBarProps) {
+  const t = useT("composer");
   const projection = useCockpitStore((state) => rootSession(state, threadId).projection);
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
@@ -305,10 +346,12 @@ export const RunControlBar = memo(function RunControlBar({
       return (
         <span className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
           <span className="truncate font-medium text-[var(--status-failed)]">
-            {failedStep ? `Stopped at "${failedStep.text}"` : "Stopped with error"}
+            {failedStep
+              ? t('Stopped at "{step}"', { step: failedStep.text })
+              : t("Stopped with error")}
           </span>
           {visiblePlan.isFromEarlierTurn ? (
-            <span className="shrink-0 text-2xs text-[var(--ink-muted)]">· earlier turn</span>
+            <span className="shrink-0 text-2xs text-[var(--ink-muted)]">{t("· earlier turn")}</span>
           ) : null}
         </span>
       );
@@ -322,7 +365,7 @@ export const RunControlBar = memo(function RunControlBar({
           </span>
           {extraActiveStepCount > 0 ? (
             <span className="tabular-nums shrink-0 rounded-[var(--radius-chip)] bg-[var(--status-working-surface)] px-1.5 py-0.5 font-mono text-2xs text-[var(--status-working)]">
-              +{extraActiveStepCount} active
+              {t("+{count} active", { count: extraActiveStepCount })}
             </span>
           ) : null}
           {activeStepAnchorMs !== null ? (
@@ -340,7 +383,7 @@ export const RunControlBar = memo(function RunControlBar({
     if (visiblePlan.isFromActiveRun && visiblePlan.nextPendingStep !== null) {
       return (
         <span className="min-w-0 flex-1 truncate text-xs text-[var(--ink-secondary)]">
-          Next: {visiblePlan.nextPendingStep.text}
+          {t("Next: {step}", { step: visiblePlan.nextPendingStep.text })}
         </span>
       );
     }
@@ -349,11 +392,11 @@ export const RunControlBar = memo(function RunControlBar({
       return (
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="truncate text-xs text-[var(--ink-secondary)]">
-            Paused · Next: {visiblePlan.nextPendingStep.text}
+            {t("Paused · Next: {step}", { step: visiblePlan.nextPendingStep.text })}
           </span>
           {visiblePlan.isFromEarlierTurn ? (
             <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-muted)]">
-              earlier turn
+              {t("earlier turn")}
             </span>
           ) : null}
         </span>
@@ -363,24 +406,39 @@ export const RunControlBar = memo(function RunControlBar({
     return (
       <span className="min-w-0 flex-1 truncate text-xs text-[var(--ink-secondary)]">
         {visiblePlan.explanation ||
-          `All ${visiblePlan.total} ${visiblePlan.total === 1 ? "step" : "steps"} completed`}
+          (visiblePlan.total === 1
+            ? t("All {count} step completed", { count: visiblePlan.total })
+            : t("All {count} steps completed", { count: visiblePlan.total }))}
       </span>
     );
   };
 
-  const liveAnnouncement = `${visiblePlan.completed} of ${visiblePlan.total} tasks completed${
-    visiblePlan.currentStep ? `, running ${visiblePlan.currentStep}` : ""
-  }`;
+  const liveAnnouncement = visiblePlan.currentStep
+    ? t("{completed} of {total} tasks completed, running {step}", {
+        completed: visiblePlan.completed,
+        total: visiblePlan.total,
+        step: visiblePlan.currentStep,
+      })
+    : t("{completed} of {total} tasks completed", {
+        completed: visiblePlan.completed,
+        total: visiblePlan.total,
+      });
 
-  const drawerCountParts = [`${visiblePlan.completed} done`];
-  if (visiblePlan.running > 0) drawerCountParts.push(`${visiblePlan.running} active`);
-  if (visiblePlan.failed > 0) drawerCountParts.push(`${visiblePlan.failed} failed`);
-  if (visiblePlan.skipped > 0) drawerCountParts.push(`${visiblePlan.skipped} skipped`);
+  const drawerCountParts = [t("{count} done", { count: visiblePlan.completed })];
+  if (visiblePlan.running > 0) {
+    drawerCountParts.push(t("{count} active", { count: visiblePlan.running }));
+  }
+  if (visiblePlan.failed > 0) {
+    drawerCountParts.push(t("{count} failed", { count: visiblePlan.failed }));
+  }
+  if (visiblePlan.skipped > 0) {
+    drawerCountParts.push(t("{count} skipped", { count: visiblePlan.skipped }));
+  }
 
   return (
     <section
       ref={sectionRef}
-      aria-label="Task list"
+      aria-label={t("Task list")}
       onKeyDown={handleSectionKeyDown}
       className="relative z-[var(--z-sticky)] shrink-0 border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-4"
     >
@@ -401,7 +459,7 @@ export const RunControlBar = memo(function RunControlBar({
             <PlanStateIcon state={visiblePlan.overallState} />
             <span
               role="progressbar"
-              aria-label="Task progress"
+              aria-label={t("Task progress")}
               aria-valuemin={0}
               aria-valuenow={visiblePlan.completed}
               aria-valuemax={visiblePlan.total}
@@ -456,7 +514,7 @@ export const RunControlBar = memo(function RunControlBar({
             <button
               type="button"
               onClick={() => dismissCompletedPlan(threadId, visiblePlan.planId)}
-              aria-label="Dismiss completed task list"
+              aria-label={t("Dismiss completed task list")}
               className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3.5 w-3.5" />
@@ -466,7 +524,7 @@ export const RunControlBar = memo(function RunControlBar({
           <button
             type="button"
             onClick={() => toggleRunControlBar(threadId)}
-            aria-label={expanded ? "Collapse task list (Alt+T)" : "Expand task list (Alt+T)"}
+            aria-label={expanded ? t("Collapse task list (Alt+T)") : t("Expand task list (Alt+T)")}
             className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             {expanded ? (
@@ -484,7 +542,7 @@ export const RunControlBar = memo(function RunControlBar({
             <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-3 py-2 text-2xs text-[var(--ink-muted)]">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="truncate font-medium text-[var(--ink-primary)]">
-                  {visiblePlan.explanation || "Task list"}
+                  {visiblePlan.explanation || t("Task list")}
                 </span>
                 <span className="tabular-nums shrink-0 font-mono">
                   {drawerCountParts.join(" · ")}
@@ -558,7 +616,7 @@ export const RunControlBar = memo(function RunControlBar({
                                 key={agent.key}
                                 agent={agent}
                                 dotColorVar={desc.dotColorVar}
-                                statusLabel={desc.label}
+                                statusLabel={translateAgentStatusLabel(desc.label, t)}
                                 needsAttention={desc.needsOperatorAttention}
                                 onInspect={() => handleInspectAgent(agent)}
                                 onReview={() => handleReviewAgent(agent)}

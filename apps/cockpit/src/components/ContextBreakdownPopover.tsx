@@ -2,9 +2,9 @@ import type { WireRunLedgerRollup } from "@hobotnica/contracts/cockpitWireTypes"
 import { useEffect, useRef, type RefObject } from "react";
 
 import "../styles/hud-header.css";
+import { useT, type Translator } from "../i18n/index.ts";
 import { formatCompactTokens } from "../state/cockpitHelpers.ts";
 import { formatDurationMs } from "../state/elapsedTimer.ts";
-import { formatRunLedger } from "../state/subagentFormat.ts";
 import type { ThreadContextWindowUsage } from "../state/threadSync.ts";
 import { useViewportClampX } from "../state/useViewportClampX.ts";
 import { useSharedClock } from "./QuotaMicroBars.tsx";
@@ -68,6 +68,34 @@ function formatCacheCountdown(remainingMs: number): string {
 
 function formatCost(cost: number): string {
   return `$${cost.toFixed(cost < 1 ? 3 : 2)}`;
+}
+
+function formatLocalizedRunLedger(
+  ledger: WireRunLedgerRollup | undefined,
+  t: Translator,
+): string | null {
+  if (ledger === undefined || ledger.runs <= 0) return null;
+  const parts = [
+    ledger.runs === 1
+      ? t("{count} run", { count: ledger.runs })
+      : t("{count} runs", { count: ledger.runs }),
+    formatDurationMs(Math.floor(ledger.wallMs / 1_000) * 1_000),
+  ];
+  if (
+    ledger.usageStatus !== "unknown" &&
+    (ledger.inputTokens !== null || ledger.outputTokens !== null)
+  ) {
+    const tokens = formatCompactTokens((ledger.inputTokens ?? 0) + (ledger.outputTokens ?? 0));
+    parts.push(
+      ledger.usageStatus === "partial"
+        ? t("{tokens} tok (partial)", { tokens })
+        : t("{tokens} tok", { tokens }),
+    );
+  }
+  if (ledger.pausedCount > 0) {
+    parts.push(t("{count} paused", { count: ledger.pausedCount }));
+  }
+  return parts.join(" · ");
 }
 
 function ContextStrip({
@@ -139,7 +167,8 @@ export function ContextBreakdownPopover({
   containerRef,
   onClose,
 }: ContextBreakdownPopoverProps) {
-  const ledgerText = formatRunLedger(runLedger);
+  const t = useT("composer");
+  const ledgerText = formatLocalizedRunLedger(runLedger, t);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const shiftX = useViewportClampX(
     true,
@@ -253,30 +282,36 @@ export function ContextBreakdownPopover({
   }> = [
     ...(cacheReadShare === null
       ? []
-      : [{ key: "cache-read", label: "Cache read", value: cacheReadShare }]),
+      : [{ key: "cache-read", label: t("Cache read"), value: cacheReadShare }]),
     ...(cacheWriteShare === null
       ? []
-      : [{ key: "cache-write", label: "Cache write", value: cacheWriteShare }]),
+      : [{ key: "cache-write", label: t("Cache write"), value: cacheWriteShare }]),
     ...(reasoningShare === null
       ? []
-      : [{ key: "reasoning", label: "Reasoning", value: reasoningShare }]),
+      : [{ key: "reasoning", label: t("Reasoning"), value: reasoningShare }]),
     ...(lastTurnDurationMs === null
       ? []
-      : [{ key: "duration", label: "Turn", value: formatDurationMs(lastTurnDurationMs) }]),
-    ...(cost === null ? [] : [{ key: "cost", label: "Cost", value: formatCost(cost) }]),
+      : [{ key: "duration", label: t("Turn"), value: formatDurationMs(lastTurnDurationMs) }]),
+    ...(cost === null ? [] : [{ key: "cost", label: t("Cost"), value: formatCost(cost) }]),
   ];
 
   const rows: ReadonlyArray<{
+    readonly key: string;
     readonly label: string;
     readonly value: string;
     readonly dotColor?: string;
   }> = [
-    { label: "Used", value: usage.usedTokens.toLocaleString() },
-    { label: "Max", value: usage.maxTokens !== null ? usage.maxTokens.toLocaleString() : "-" },
+    { key: "used", label: t("Used"), value: usage.usedTokens.toLocaleString() },
+    {
+      key: "max",
+      label: t("Max"),
+      value: usage.maxTokens !== null ? usage.maxTokens.toLocaleString() : "-",
+    },
     ...(usage.inputTokens !== undefined
       ? [
           {
-            label: "Input",
+            key: "input",
+            label: t("Input"),
             value: usage.inputTokens.toLocaleString(),
             dotColor: SEGMENT_FILL.input,
           },
@@ -285,7 +320,8 @@ export function ContextBreakdownPopover({
     ...(usage.cachedInputTokens !== undefined
       ? [
           {
-            label: "Cached",
+            key: "cached",
+            label: t("Cached"),
             value: usage.cachedInputTokens.toLocaleString(),
             dotColor: SEGMENT_FILL.cached,
           },
@@ -294,7 +330,8 @@ export function ContextBreakdownPopover({
     ...(usage.outputTokens !== undefined
       ? [
           {
-            label: "Output",
+            key: "output",
+            label: t("Output"),
             value: usage.outputTokens.toLocaleString(),
             dotColor: SEGMENT_FILL.output,
           },
@@ -303,7 +340,8 @@ export function ContextBreakdownPopover({
     ...(usage.autoCompactThreshold !== undefined
       ? [
           {
-            label: "Auto-compact",
+            key: "auto-compact",
+            label: t("Auto-compact"),
             value: usage.autoCompactThreshold.toLocaleString(),
             dotColor: "var(--status-needs-you)",
           },
@@ -315,14 +353,14 @@ export function ContextBreakdownPopover({
     <div
       ref={popoverRef}
       role="dialog"
-      aria-label="Context window breakdown"
+      aria-label={t("Context window breakdown")}
       data-context-breakdown-popover="true"
       data-tone={tone}
       style={shiftX !== 0 ? { transform: `translateX(${shiftX}px)` } : undefined}
       className="hud-ctx-popover"
     >
       <div className="hud-ctx-head">
-        <span className="hud-ctx-title">Context window</span>
+        <span className="hud-ctx-title">{t("Context window")}</span>
         {roundedPercent !== null ? (
           <span className="hud-ctx-badge" data-tone={tone}>
             {roundedPercent}%
@@ -334,13 +372,13 @@ export function ContextBreakdownPopover({
 
       <div className="hud-ctx-readouts" data-context-readouts="true">
         <div className="hud-ctx-readout">
-          <span className="hud-ctx-eyebrow">Occupancy</span>
+          <span className="hud-ctx-eyebrow">{t("Occupancy")}</span>
           <span className="hud-ctx-value" data-context-occupancy="true">
             {roundedPercent !== null ? `${roundedPercent}%` : formatCompactTokens(usage.usedTokens)}
           </span>
         </div>
         <div className="hud-ctx-readout">
-          <span className="hud-ctx-eyebrow">Headroom</span>
+          <span className="hud-ctx-eyebrow">{t("Headroom")}</span>
           <span className="hud-ctx-value" data-context-headroom="true">
             {headroomTokens === null ? "--" : formatCompactTokens(headroomTokens)}
           </span>
@@ -352,15 +390,15 @@ export function ContextBreakdownPopover({
             data-due={toCompactTokens <= 0 ? "true" : "false"}
           >
             {toCompactTokens > 0
-              ? `▸ ${formatCompactTokens(toCompactTokens)} to compact`
-              : "▸ compact due"}
+              ? t("▸ {tokens} to compact", { tokens: formatCompactTokens(toCompactTokens) })
+              : t("▸ compact due")}
           </span>
         )}
       </div>
 
       <dl className="hud-ctx-grid">
         {rows.map((row) => (
-          <div key={row.label} className="hud-ctx-row">
+          <div key={row.key} className="hud-ctx-row">
             <dt className="hud-ctx-row-label">
               {row.dotColor ? (
                 <span
@@ -377,8 +415,8 @@ export function ContextBreakdownPopover({
       </dl>
 
       {turnReadouts.length > 0 || cacheRemainingMs !== null ? (
-        <section aria-label="Last turn" className="hud-ctx-turn" data-context-last-turn="true">
-          <span className="hud-ctx-eyebrow">Last turn</span>
+        <section aria-label={t("Last turn")} className="hud-ctx-turn" data-context-last-turn="true">
+          <span className="hud-ctx-eyebrow">{t("Last turn")}</span>
           <div className="hud-ctx-turn-chips">
             {turnReadouts.map((readout) => (
               <span key={readout.key} className="hud-ctx-chip" data-turn-readout={readout.key}>
@@ -398,8 +436,10 @@ export function ContextBreakdownPopover({
                 }
               >
                 {cacheRemainingMs > 0
-                  ? `CACHE HOT · ${formatCacheCountdown(cacheRemainingMs)}`
-                  : "CACHE COLD"}
+                  ? t("CACHE HOT · {countdown}", {
+                      countdown: formatCacheCountdown(cacheRemainingMs),
+                    })
+                  : t("CACHE COLD")}
               </span>
             )}
           </div>
@@ -412,7 +452,7 @@ export function ContextBreakdownPopover({
         </p>
       ) : null}
 
-      <p className="hud-ctx-foot">Type /clear in composer for fresh context.</p>
+      <p className="hud-ctx-foot">{t("Type /clear in composer for fresh context.")}</p>
     </div>
   );
 }

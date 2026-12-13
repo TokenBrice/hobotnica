@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
+import { useT, type Translator } from "../i18n/index.ts";
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 
@@ -39,9 +40,9 @@ const STAGE_LABELS: Readonly<Record<string, string>> = {
   agent: "Start agent",
 };
 
-function formatStageLabel(stageId: string): string {
+function formatStageLabel(stageId: string, t: Translator): string {
   const known = STAGE_LABELS[stageId];
-  if (known !== undefined) return known;
+  if (known !== undefined) return t(known);
   return stageId
     .replace(/[-_]+/gu, " ")
     .trim()
@@ -49,6 +50,7 @@ function formatStageLabel(stageId: string): string {
 }
 
 export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: WorktreeSetupStripProps) {
+  const t = useT("composer");
   const cancelWorktreeSetup = useCockpitStore((state) => state.cancelWorktreeSetup);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const subscribeWorktreeSetup = useCockpitStore((state) => state.subscribeWorktreeSetup);
@@ -135,8 +137,8 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
             )}
             <span className="font-medium text-[var(--ink-primary)]">
               {snapshot.phase === "done" && scriptFailed
-                ? "Setup script failed"
-                : PHASE_LABELS[snapshot.phase]}
+                ? t("Setup script failed")
+                : t(PHASE_LABELS[snapshot.phase])}
             </span>
             {snapshot.branch ? (
               <span className="truncate rounded-[var(--radius-chip)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]">
@@ -145,7 +147,7 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
             ) : null}
             {snapshot.baseRef ? (
               <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
-                from {snapshot.baseRef}
+                {t("from {ref}", { ref: snapshot.baseRef })}
               </span>
             ) : null}
           </div>
@@ -159,7 +161,7 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:opacity-50"
               >
                 <Square className="h-3 w-3" aria-hidden="true" />
-                Cancel
+                {t("Cancel")}
               </button>
             ) : canRetry ? (
               <button
@@ -169,13 +171,13 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--surface-elevated)] px-2.5 text-2xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-active)] disabled:opacity-50"
               >
                 <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                Retry setup
+                {t("Retry setup")}
               </button>
             ) : canDismiss ? (
               <button
                 type="button"
                 onClick={() => setDismissedKey(dismissKey)}
-                aria-label="Dismiss worktree setup notice"
+                aria-label={t("Dismiss worktree setup notice")}
                 className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -207,7 +209,7 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
               ) : stage.status === "warning" ? (
                 <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
               ) : null}
-              <span>{formatStageLabel(stage.id)}</span>
+              <span>{formatStageLabel(stage.id, t)}</span>
               {stage.percent !== null ? (
                 <span className="tabular-nums">{Math.round(stage.percent)}%</span>
               ) : null}
@@ -251,13 +253,15 @@ export function WorktreeSetupStrip({ threadId, snapshot, retryableRun }: Worktre
               )}
               <span>
                 {script
-                  ? `Terminal output · ${script.terminalId}`
-                  : `Logs (${tailLines.length} ${tailLines.length === 1 ? "line" : "lines"})`}
+                  ? t("Terminal output · {id}", { id: script.terminalId })
+                  : tailLines.length === 1
+                    ? t("Logs ({count} line)", { count: tailLines.length })
+                    : t("Logs ({count} lines)", { count: tailLines.length })}
               </span>
             </button>
             {logsExpanded ? (
               <pre className="max-h-24 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs leading-snug text-[var(--ink-secondary)]">
-                {tailLines.join("\n") || "No output captured."}
+                {tailLines.join("\n") || t("No output captured.")}
               </pre>
             ) : null}
           </div>

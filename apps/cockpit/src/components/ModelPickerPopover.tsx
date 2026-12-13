@@ -16,6 +16,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 
+import { useT, type Translator } from "../i18n/index.ts";
 import { getAvailableModelsForProvider } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
@@ -45,6 +46,36 @@ const CANONICAL_RAIL_ORDER: ReadonlyArray<CanonicalProviderKey> = [
   "grok",
   "deepseek",
 ];
+
+const KNOWN_OPTION_DESCRIPTOR_LABELS: ReadonlySet<string> = new Set([
+  "Reasoning",
+  "Service Tier",
+  "Fast Mode",
+]);
+
+const KNOWN_OPTION_CHOICE_LABELS: ReadonlySet<string> = new Set([
+  "Minimal",
+  "Low",
+  "Medium",
+  "High",
+  "Extra High",
+  "Max",
+  "Standard",
+  "Fast",
+  "Flex",
+  "Default",
+  "Auto",
+  "Off",
+  "On",
+]);
+
+const KNOWN_OPTION_CHOICE_DESCRIPTIONS: ReadonlySet<string> = new Set([
+  "xhigh effort plus multi-agent workflow orchestration",
+]);
+
+function translateKnownLabel(label: string, known: ReadonlySet<string>, t: Translator): string {
+  return known.has(label) ? t(label) : label;
+}
 
 export interface ModelPickerPopoverProps {
   readonly providers: ReadonlyArray<WireProviderStatus>;
@@ -121,6 +152,7 @@ function getProviderAccentColor(
 function getProviderRailHealth(
   provider: WireProviderStatus,
   label: string,
+  t: Translator,
 ): {
   readonly statusDotColor: string | null;
   readonly dimmed: boolean;
@@ -130,7 +162,7 @@ function getProviderRailHealth(
     return {
       statusDotColor: "var(--ink-muted)",
       dimmed: true,
-      title: `${label}: Disabled`,
+      title: t("{label}: Disabled", { label }),
     };
   }
   if (
@@ -141,7 +173,7 @@ function getProviderRailHealth(
     const detail =
       provider.unavailableReason ??
       provider.message ??
-      (!provider.installed ? "CLI not installed" : "Unavailable");
+      (!provider.installed ? t("CLI not installed") : t("Unavailable"));
     return {
       statusDotColor: "var(--status-failed)",
       dimmed: false,
@@ -151,7 +183,7 @@ function getProviderRailHealth(
   if (provider.auth.status === "unauthenticated" || provider.status === "warning") {
     const detail =
       provider.message ??
-      (provider.auth.status === "unauthenticated" ? "Authentication required" : "Warning");
+      (provider.auth.status === "unauthenticated" ? t("Authentication required") : t("Warning"));
     return {
       statusDotColor: "var(--status-needs-you)",
       dimmed: false,
@@ -247,6 +279,7 @@ export function ModelPickerPopover({
   onChangeInteractionMode,
   onClose,
 }: ModelPickerPopoverProps) {
+  const t = useT("composer");
   const favorites = useCockpitStore((state) => state.settings?.favorites ?? null);
   const toggleModelFavorite = useCockpitStore((state) => state.toggleModelFavorite);
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
@@ -291,7 +324,7 @@ export function ModelPickerPopover({
     for (const key of CANONICAL_RAIL_ORDER) {
       for (const provider of groupedByCanonical.get(key) ?? []) {
         const label = getProviderLabel(provider, key);
-        const health = getProviderRailHealth(provider, label);
+        const health = getProviderRailHealth(provider, label, t);
         entries.push({
           id: provider.instanceId,
           canonicalKey: key,
@@ -307,7 +340,7 @@ export function ModelPickerPopover({
 
     for (const provider of customProviders) {
       const label = getProviderLabel(provider, "custom");
-      const health = getProviderRailHealth(provider, label);
+      const health = getProviderRailHealth(provider, label, t);
       entries.push({
         id: provider.instanceId,
         canonicalKey: "custom",
@@ -321,7 +354,7 @@ export function ModelPickerPopover({
     }
 
     return entries;
-  }, [providers]);
+  }, [providers, t]);
 
   const allProviderRowsByInstance = useMemo(() => {
     const map = new Map<string, ReadonlyArray<PickerModelRow>>();
@@ -439,30 +472,34 @@ export function ModelPickerPopover({
     const label = selectedRailEntry?.label ?? browsedProvider.instanceId;
     if (!browsedProvider.enabled || browsedProvider.status === "disabled") {
       return {
-        title: `${label} is disabled`,
+        title: t("{provider} is disabled", { provider: label }),
         detail:
           browsedProvider.message ??
-          `Enable ${label} in Provider Settings to select models from this provider.`,
+          t("Enable {provider} in Provider Settings to select models from this provider.", {
+            provider: label,
+          }),
         replaceList: true,
       };
     }
     if (browsedProvider.auth.status === "unauthenticated") {
       return {
-        title: `${label} needs authentication`,
+        title: t("{provider} needs authentication", { provider: label }),
         detail:
           browsedProvider.message ??
           browsedProvider.unavailableReason ??
-          `Sign in to ${label} in Provider Settings to run prompts.`,
+          t("Sign in to {provider} in Provider Settings to run prompts.", { provider: label }),
         replaceList: currentProviderRows.length === 0,
       };
     }
     if (currentProviderRows.length === 0) {
       return {
-        title: `No ${label} models available`,
+        title: t("No {provider} models available", { provider: label }),
         detail:
           browsedProvider.unavailableReason ??
           browsedProvider.message ??
-          `Check ${label} configuration or refresh models in Provider Settings.`,
+          t("Check {provider} configuration or refresh models in Provider Settings.", {
+            provider: label,
+          }),
         replaceList: true,
       };
     }
@@ -473,6 +510,7 @@ export function ModelPickerPopover({
     currentProviderRows.length,
     isSearching,
     selectedRailEntry?.label,
+    t,
   ]);
 
   const visibleRows = useMemo<ReadonlyArray<PickerModelRow>>(() => {
@@ -867,7 +905,7 @@ export function ModelPickerPopover({
           ) : null}
           {row.model.badge === "new" ? (
             <span className="shrink-0 rounded-full bg-[var(--status-success-surface)] px-1.5 py-px text-2xs font-semibold tracking-wide text-[var(--status-success)] uppercase">
-              New
+              {t("New")}
             </span>
           ) : null}
           {row.isSelected ? (
@@ -878,7 +916,11 @@ export function ModelPickerPopover({
         <button
           type="button"
           tabIndex={-1}
-          aria-label={row.isFavorite ? `Unstar ${row.model.name}` : `Star ${row.model.name}`}
+          aria-label={
+            row.isFavorite
+              ? t("Unstar {model}", { model: row.model.name })
+              : t("Star {model}", { model: row.model.name })
+          }
           aria-pressed={row.isFavorite}
           onClick={(event) => {
             event.stopPropagation();
@@ -912,15 +954,15 @@ export function ModelPickerPopover({
 
   const previewHeaderLabel = previewRow
     ? previewRow.key !== activeRow?.key
-      ? `Configuring: ${previewRow.model.shortName || previewRow.model.name}`
+      ? t("Configuring: {model}", { model: previewRow.model.shortName || previewRow.model.name })
       : previewRow.model.shortName || previewRow.model.name
-    : "Model options";
+    : t("Model options");
 
   return (
     <div
       ref={popoverRef}
       role="dialog"
-      aria-label="Model and execution settings"
+      aria-label={t("Model and execution settings")}
       style={{
         ...(shiftX !== 0 ? { transform: `translateX(${shiftX}px)` } : {}),
         ...(verticalFit.maxHeightPx !== null ? { maxHeight: `${verticalFit.maxHeightPx}px` } : {}),
@@ -933,7 +975,7 @@ export function ModelPickerPopover({
         {/* Pane 1 — Left Provider Icon Rail */}
         <div
           role="tablist"
-          aria-label="Model providers"
+          aria-label={t("Model providers")}
           aria-orientation="vertical"
           onKeyDown={handleRailKeyDown}
           className="flex w-11 shrink-0 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto [scrollbar-width:none] rounded-tl-[var(--radius-shell)] border-r border-[var(--hairline-subtle)] bg-[var(--surface-rail)] py-2 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:overflow-y-hidden max-sm:rounded-t-[var(--radius-shell)] max-sm:border-r-0 max-sm:border-b max-sm:px-2"
@@ -949,11 +991,11 @@ export function ModelPickerPopover({
             type="button"
             role="tab"
             aria-selected={!isSearching && activeRailId === FAVORITES_RAIL_ID}
-            aria-label="Favorites"
+            aria-label={t("Favorites")}
             title={
               pickableFavoriteRows.length > 0
-                ? `Favorites (${pickableFavoriteRows.length})`
-                : "Favorites"
+                ? t("Favorites ({count})", { count: pickableFavoriteRows.length })
+                : t("Favorites")
             }
             onClick={() => selectRailTab(FAVORITES_RAIL_ID)}
             className={`relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] transition-colors hover:bg-[var(--surface-hover)] ${
@@ -1048,14 +1090,14 @@ export function ModelPickerPopover({
                   setHighlightedKey(null);
                 }}
                 onKeyDown={handleSearchKeyDown}
-                placeholder="Search models..."
-                aria-label="Search models"
+                placeholder={t("Search models...")}
+                aria-label={t("Search models")}
                 className="min-w-0 flex-1 bg-transparent text-ui text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
               {searchQuery.length > 0 ? (
                 <button
                   type="button"
-                  aria-label="Clear search"
+                  aria-label={t("Clear search")}
                   onClick={() => {
                     setSearchQuery("");
                     setHighlightedKey(null);
@@ -1072,7 +1114,7 @@ export function ModelPickerPopover({
           <div
             ref={listContainerRef}
             role="listbox"
-            aria-label="Available models"
+            aria-label={t("Available models")}
             className="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto px-1.5 pb-1.5"
           >
             {providerActionNotice?.replaceList ? (
@@ -1090,26 +1132,26 @@ export function ModelPickerPopover({
                   onClick={handleOpenProviderSettings}
                   className="cursor-pointer rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
                 >
-                  Open Provider Settings
+                  {t("Open Provider Settings")}
                 </button>
               </div>
             ) : !isSearching && activeRailId === FAVORITES_RAIL_ID && visibleRows.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center gap-1.5 px-4 text-center">
                 <Star className="h-5 w-5 text-[var(--ink-muted)]" aria-hidden="true" />
                 <p className="text-xs font-medium text-[var(--ink-primary)]">
-                  No favorite models yet
+                  {t("No favorite models yet")}
                 </p>
                 <p className="text-2xs text-[var(--ink-muted)]">
-                  Star any model from a provider tab to pin it here.
+                  {t("Star any model from a provider tab to pin it here.")}
                 </p>
               </div>
             ) : visibleRows.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center gap-1 px-4 text-center">
                 <p className="text-xs font-medium text-[var(--ink-secondary)]">
-                  No matching models
+                  {t("No matching models")}
                 </p>
                 <p className="text-2xs text-[var(--ink-muted)]">
-                  Try another search term or pick a provider on the left.
+                  {t("Try another search term or pick a provider on the left.")}
                 </p>
               </div>
             ) : (
@@ -1129,7 +1171,7 @@ export function ModelPickerPopover({
                       onClick={handleOpenProviderSettings}
                       className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-1 text-2xs font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
                     >
-                      Open Provider Settings
+                      {t("Open Provider Settings")}
                     </button>
                   </div>
                 ) : null}
@@ -1144,7 +1186,7 @@ export function ModelPickerPopover({
                       className="mt-1 flex w-full cursor-pointer items-center gap-1 rounded-[var(--radius-card)] px-2 py-1 text-left text-2xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
                     >
                       <span>
-                        Older models ({providerSplitRows.legacy.length}){" "}
+                        {t("Older models ({count})", { count: providerSplitRows.legacy.length })}{" "}
                         {legacyExpanded ? "▾" : "▸"}
                       </span>
                     </button>
@@ -1166,7 +1208,7 @@ export function ModelPickerPopover({
         <div
           ref={optionsContainerRef}
           onKeyDown={handleOptionsKeyDown}
-          aria-label="Model options"
+          aria-label={t("Model options")}
           className="flex w-[198px] shrink-0 flex-col rounded-tr-[var(--radius-shell)] border-l border-[var(--hairline-subtle)] bg-[var(--surface-popover)] max-sm:max-h-[45%] max-sm:min-h-0 max-sm:w-full max-sm:shrink max-sm:rounded-none max-sm:border-t max-sm:border-l-0"
         >
           <div className="shrink-0 px-3 pt-2 pb-1.5">
@@ -1185,6 +1227,11 @@ export function ModelPickerPopover({
               <>
                 {previewOptionDescriptors.map((descriptor) => {
                   const currentValue = getOptionValue(previewResolvedOptions, descriptor.id);
+                  const descriptorLabel = translateKnownLabel(
+                    descriptor.label,
+                    KNOWN_OPTION_DESCRIPTOR_LABELS,
+                    t,
+                  );
                   if (descriptor.type === "boolean") {
                     const checked =
                       typeof currentValue === "boolean"
@@ -1196,13 +1243,13 @@ export function ModelPickerPopover({
                         className="flex h-7 items-center justify-between gap-2 rounded-[var(--radius-control)] px-2"
                       >
                         <span className="truncate text-ui text-[var(--ink-secondary)]">
-                          {descriptor.label}
+                          {descriptorLabel}
                         </span>
                         <button
                           type="button"
                           role="switch"
                           aria-checked={checked}
-                          aria-label={descriptor.label}
+                          aria-label={descriptorLabel}
                           onClick={() => handlePreviewOptionChange(descriptor.id, !checked)}
                           className={`shrink-0 cursor-pointer rounded-full px-2 py-0.5 text-2xs font-medium transition-colors ${
                             checked
@@ -1210,7 +1257,7 @@ export function ModelPickerPopover({
                               : "bg-[var(--surface-subtle)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
                           }`}
                         >
-                          {checked ? "On" : "Off"}
+                          {checked ? t("On") : t("Off")}
                         </button>
                       </div>
                     );
@@ -1234,7 +1281,7 @@ export function ModelPickerPopover({
                   return (
                     <div key={descriptor.id} className="space-y-1">
                       <p className="px-2 text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
-                        {descriptor.label}
+                        {descriptorLabel}
                       </p>
                       <div className="space-y-0.5">
                         {visibleChoices.map((choice) => {
@@ -1254,10 +1301,16 @@ export function ModelPickerPopover({
                               }`}
                             >
                               <span className="min-w-0">
-                                <span className="block truncate">{choice.label}</span>
+                                <span className="block truncate">
+                                  {translateKnownLabel(choice.label, KNOWN_OPTION_CHOICE_LABELS, t)}
+                                </span>
                                 {choice.description ? (
                                   <span className="block truncate text-2xs font-normal text-[var(--ink-muted)]">
-                                    {choice.description}
+                                    {translateKnownLabel(
+                                      choice.description,
+                                      KNOWN_OPTION_CHOICE_DESCRIPTIONS,
+                                      t,
+                                    )}
                                   </span>
                                 ) : null}
                               </span>
@@ -1297,7 +1350,7 @@ export function ModelPickerPopover({
                             : "bg-[var(--surface-subtle)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
                         }`}
                       >
-                        {previewUltrathinkActive ? "On" : "Off"}
+                        {previewUltrathinkActive ? t("On") : t("Off")}
                       </button>
                     </div>
                   </div>
@@ -1305,7 +1358,7 @@ export function ModelPickerPopover({
               </>
             ) : (
               <p className="px-2 py-2 text-2xs text-[var(--ink-muted)]">
-                No configurable options for this model.
+                {t("No configurable options for this model.")}
               </p>
             )}
           </div>
@@ -1334,7 +1387,7 @@ export function ModelPickerPopover({
         {onChangeInteractionMode ? (
           <div
             role="group"
-            aria-label="Interaction mode"
+            aria-label={t("Interaction mode")}
             className="ml-auto inline-flex items-center rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5"
           >
             {INTERACTION_MODE_OPTIONS.map((option) => {
@@ -1351,7 +1404,7 @@ export function ModelPickerPopover({
                       : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
-                  {option.label}
+                  {t(option.label)}
                 </button>
               );
             })}

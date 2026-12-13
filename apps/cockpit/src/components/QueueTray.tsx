@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 
+import { useT, type Translator } from "../i18n/index.ts";
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { ACTION_LABEL, activeMessageAction, stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -38,14 +39,19 @@ function isImageAttachment(attachment: WireChatAttachment): boolean {
   return attachment.type === "image" || attachment.mimeType.toLowerCase().startsWith("image/");
 }
 
-function formatBlankQueuedMessageLabel(attachments: ReadonlyArray<WireChatAttachment>): string {
-  if (attachments.length === 0) return "(queued message)";
+function formatBlankQueuedMessageLabel(
+  attachments: ReadonlyArray<WireChatAttachment>,
+  t: Translator,
+): string {
+  if (attachments.length === 0) return t("(queued message)");
   if (attachments.every(isImageAttachment)) {
     return attachments.length === 1
-      ? "Image attachment"
-      : `${attachments.length} image attachments`;
+      ? t("Image attachment")
+      : t("{count} image attachments", { count: attachments.length });
   }
-  return attachments.length === 1 ? "Attachment" : `${attachments.length} attachments`;
+  return attachments.length === 1
+    ? t("Attachment")
+    : t("{count} attachments", { count: attachments.length });
 }
 
 function formatDispatchError(error: unknown): string {
@@ -53,6 +59,7 @@ function formatDispatchError(error: unknown): string {
 }
 
 export function QueueTray({ threadId }: QueueTrayProps) {
+  const t = useT("composer");
   const projection = useCockpitStore((state) => rootSession(state, threadId).projection);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
 
@@ -220,27 +227,27 @@ export function QueueTray({ threadId }: QueueTrayProps) {
 
   return (
     <section
-      aria-label="Queued messages"
+      aria-label={t("Queued messages")}
       className="flex min-h-0 shrink flex-col bg-[var(--surface-canvas)] px-4 pb-1.5"
     >
       <div className="mx-auto flex min-h-0 w-full max-w-[var(--stream-measure)] flex-col gap-1.5">
         <div className="flex shrink-0 items-center justify-between gap-2 px-1 text-2xs">
           <span className="font-medium text-[var(--ink-muted)]">
-            Queued · <span className="tabular-nums font-mono">{queuedRuns.length}</span>
+            {t("Queued")} · <span className="tabular-nums font-mono">{queuedRuns.length}</span>
           </span>
           {isDrainHeld && !isHeld ? (
-            <span className="text-[var(--status-working)]">Queued for after restart</span>
+            <span className="text-[var(--status-working)]">{t("Queued for after restart")}</span>
           ) : null}
           {isHeld ? (
             <div className="flex items-center gap-2">
-              <span className="text-[var(--status-needs-you)]">Queue paused</span>
+              <span className="text-[var(--status-needs-you)]">{t("Queue paused")}</span>
               <button
                 type="button"
                 onClick={handleResumeQueue}
                 className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-2.5 py-0.5 text-2xs font-medium text-[var(--accent-primary-foreground)] transition-colors hover:bg-[var(--accent-primary-hover)]"
               >
                 <Play className="h-2.5 w-2.5" aria-hidden="true" />
-                Resume Queue
+                {t("Resume Queue")}
               </button>
             </div>
           ) : null}
@@ -255,7 +262,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
             <button
               type="button"
               onClick={() => setActionError(null)}
-              aria-label="Dismiss queue error"
+              aria-label={t("Dismiss queue error")}
               className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] p-0.5 text-[var(--status-failed)] hover:bg-[var(--surface-hover)]"
             >
               <X className="h-3 w-3" aria-hidden="true" />
@@ -287,7 +294,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
             const trimmedText = queued.text.trim();
             const isBlankText = trimmedText.length === 0;
             const displayText = isBlankText
-              ? formatBlankQueuedMessageLabel(queued.attachments)
+              ? formatBlankQueuedMessageLabel(queued.attachments, t)
               : queued.text;
             const isEditing = editingRunId === run.id;
             const isBusy = busyRunId === run.id;
@@ -311,7 +318,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                       onChange={(event) => setEditText(event.target.value)}
                       onKeyDown={(event) => handleEditKeyDown(event, run.id)}
                       rows={2}
-                      aria-label="Edit queued prompt"
+                      aria-label={t("Edit queued prompt")}
                       className="min-w-0 w-full resize-none overflow-x-hidden overflow-y-auto break-words rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
                     />
                     <div className="flex justify-end gap-1.5">
@@ -320,14 +327,14 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                         onClick={() => setEditingRunId(null)}
                         className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                       >
-                        Cancel
+                        {t("Cancel")}
                       </button>
                       <button
                         type="submit"
                         disabled={isBusy || editText.trim().length === 0}
                         className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-2.5 py-1 text-2xs font-medium text-[var(--accent-primary-foreground)] hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
                       >
-                        Save
+                        {t("Save")}
                       </button>
                     </div>
                   </form>
@@ -342,14 +349,16 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                           data-drain-held="true"
                           className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--status-working-surface)] px-1.5 py-0.5 text-2xs text-[var(--status-working)]"
                         >
-                          Queued for after restart
+                          {t("Queued for after restart")}
                         </span>
                       ) : null}
                       {attachmentCount > 0 ? (
                         <span
-                          aria-label={`${attachmentCount} ${
-                            attachmentCount === 1 ? "attachment" : "attachments"
-                          }`}
+                          aria-label={
+                            attachmentCount === 1
+                              ? t("{count} attachment", { count: attachmentCount })
+                              : t("{count} attachments", { count: attachmentCount })
+                          }
                           className="tabular-nums inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-secondary)]"
                         >
                           <Paperclip className="h-3 w-3" aria-hidden="true" />
@@ -373,7 +382,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                           type="button"
                           disabled={isBusy || prevRun === null}
                           onClick={() => prevRun && handleReorder(run.id, prevRun.id)}
-                          aria-label="Move queued message up"
+                          aria-label={t("Move queued message up")}
                           className="inline-flex cursor-pointer items-center justify-center rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
                         >
                           <ArrowUp className="h-3 w-3" aria-hidden="true" />
@@ -384,7 +393,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                           onClick={() =>
                             handleReorder(run.id, nextAfterNextRun ? nextAfterNextRun.id : null)
                           }
-                          aria-label="Move queued message down"
+                          aria-label={t("Move queued message down")}
                           className="inline-flex cursor-pointer items-center justify-center rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
                         >
                           <ArrowDown className="h-3 w-3" aria-hidden="true" />
@@ -396,7 +405,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                             setEditingRunId(run.id);
                             setEditText(queued.text);
                           }}
-                          aria-label="Edit queued message"
+                          aria-label={t("Edit queued message")}
                           className="inline-flex cursor-pointer items-center justify-center rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
                         >
                           <Pencil className="h-3 w-3" aria-hidden="true" />
@@ -410,13 +419,13 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                             onClick={() => handlePromoteToSteer(run.id)}
                             aria-label={
                               promotion === "steer"
-                                ? "Promote queued message to steer"
-                                : "Interrupt & restart with queued message"
+                                ? t("Promote queued message to steer")
+                                : t("Interrupt & restart with queued message")
                             }
                             className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] opacity-75 transition-opacity hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
                           >
                             <CornerDownRight className="h-2.5 w-2.5" aria-hidden="true" />
-                            {ACTION_LABEL[promotion]}
+                            {t(ACTION_LABEL[promotion])}
                           </button>
                         )
                       ) : (
@@ -424,18 +433,18 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                           type="button"
                           disabled={isBusy}
                           onClick={() => handleStart(run.id)}
-                          aria-label="Start queued message now"
+                          aria-label={t("Start queued message now")}
                           className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] opacity-75 transition-opacity hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
                         >
                           <Play className="h-2.5 w-2.5" aria-hidden="true" />
-                          Start
+                          {t("Start")}
                         </button>
                       )}
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleCancel(run.id)}
-                        aria-label="Cancel queued message"
+                        aria-label={t("Cancel queued message")}
                         className="inline-flex cursor-pointer items-center justify-center rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] opacity-75 transition-opacity hover:bg-[var(--surface-hover)] hover:text-[var(--status-failed)] hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
@@ -464,12 +473,12 @@ export function QueueTray({ threadId }: QueueTrayProps) {
           >
             {isExpanded ? (
               <>
-                <span>Hide extra queued</span>
+                <span>{t("Hide extra queued")}</span>
                 <ChevronDown className="h-3 w-3" aria-hidden="true" />
               </>
             ) : (
               <>
-                <span>Show {hiddenCount} more queued</span>
+                <span>{t("Show {count} more queued", { count: hiddenCount })}</span>
                 <ChevronRight className="h-3 w-3" aria-hidden="true" />
               </>
             )}

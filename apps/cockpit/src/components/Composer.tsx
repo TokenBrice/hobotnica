@@ -41,6 +41,7 @@ import {
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 
+import { useT, type Translator } from "../i18n/index.ts";
 import {
   beginDraftSubmission,
   endDraftSubmission,
@@ -166,15 +167,46 @@ const EMPTY_PENDING_UPLOADS: ReadonlyArray<PendingDraftUpload> = [];
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const EMPTY_IDS: ReadonlyArray<string> = [];
 
-function rosterSeatTitle(seat: WireTeamRoster["seats"][number]): string {
+type ComposerErrorState =
+  | { readonly kind: "only_images" }
+  | { readonly kind: "raw"; readonly message: string };
+
+const KNOWN_STOP_STATUSES: ReadonlySet<string> = new Set([
+  "Stopping...",
+  "Stop unconfirmed. Provider has not responded.",
+  "Stopping... Waiting for provider.",
+]);
+
+const KNOWN_DELIVERY_RECEIPTS: ReadonlySet<string> = new Set([
+  "Queued to steer when ready",
+  "Message queued",
+  "Queued message cancelled",
+  "Run cancelled",
+  "Run interrupted",
+  "Run rolled back",
+  "Run failed before it started",
+  "Run failed",
+  "Message accepted. Waiting for delivery details.",
+  "Message delivery failed",
+  "Message cancelled. Delivery unconfirmed.",
+  "Queued turn started",
+  "Sent as a new turn",
+  "Steer pending. Waiting for provider.",
+  "Run failed after restart request",
+  "Run restarted",
+  "Interrupt & restart requested",
+  "Steer requested",
+]);
+
+function rosterSeatTitle(seat: WireTeamRoster["seats"][number], t: Translator): string {
   if (seat.target?.model !== undefined) return seat.target.model;
   if (seat.target?.providerInstanceId !== undefined) {
-    return `${seat.target.providerInstanceId} default`;
+    return t("{provider} default", { provider: seat.target.providerInstanceId });
   }
-  return "Inherit model";
+  return t("Inherit model");
 }
 
-function rosterSeatSummary(seat: WireTeamRoster["seats"][number]): string {
+function rosterSeatSummary(seat: WireTeamRoster["seats"][number], t: Translator): string {
   const parts: string[] = [];
   if (seat.target?.model !== undefined && seat.target.providerInstanceId !== undefined) {
     parts.push(seat.target.providerInstanceId);
@@ -182,7 +214,7 @@ function rosterSeatSummary(seat: WireTeamRoster["seats"][number]): string {
   for (const option of seat.target?.options ?? []) {
     parts.push(`${option.id} ${String(option.value)}`);
   }
-  if (seat.isolation === "worktree") parts.push("worktree");
+  if (seat.isolation === "worktree") parts.push(t("worktree"));
   return parts.join(" · ");
 }
 const MAX_LOCAL_PREVIEW_CACHE = 64;
@@ -239,68 +271,90 @@ function formatFileSize(bytes: number): string {
 function resolveWaitingActivity(
   fleetSummary: FleetSummaryCounts,
   shellThread: WireOrchestrationV2ThreadShell | null,
+  t: Translator,
 ): string {
   const activeAgents = fleetSummary.running + fleetSummary.needsYou;
   if (activeAgents === 0 && shellThread?.blockedOnThreadWait !== true) {
-    return "Waiting for input...";
+    return t("Waiting for input...");
   }
   const waitingCount = Math.max(activeAgents, shellThread?.activeSubagentCount ?? 0);
   if (waitingCount > 0) {
-    const agentWord = waitingCount === 1 ? "agent" : "agents";
-    return `Waiting on ${waitingCount} ${agentWord} · ${fleetSummary.done} done`;
+    return waitingCount === 1
+      ? t("Waiting on {count} agent · {done} done", {
+          count: waitingCount,
+          done: fleetSummary.done,
+        })
+      : t("Waiting on {count} agents · {done} done", {
+          count: waitingCount,
+          done: fleetSummary.done,
+        });
   }
   return fleetSummary.done > 0
-    ? `Waiting on agents · ${fleetSummary.done} done`
-    : "Waiting on agents...";
+    ? t("Waiting on agents · {done} done", { done: fleetSummary.done })
+    : t("Waiting on agents...");
+}
+
+interface ResolvedRunActivityLabel {
+  readonly label: string;
+  readonly translatable: boolean;
 }
 
 function resolveActiveRunActivity(
   projection: WireOrchestrationV2ThreadProjection,
   activeRun: WireOrchestrationV2Run | null,
-): string {
-  if (activeRun?.status === "preparing") return "Preparing workspace...";
-  if (activeRun?.status === "waiting") return "";
+): ResolvedRunActivityLabel {
+  if (activeRun?.status === "preparing") {
+    return { label: "Preparing workspace...", translatable: true };
+  }
+  if (activeRun?.status === "waiting") return { label: "", translatable: false };
   const rows = projection.visibleTurnItems;
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const item = rows[i]!.item;
     if (activeRun !== null && item.runId !== activeRun.id) continue;
     if (item.status === "running" || item.status === "pending" || item.status === "waiting") {
-      if (item.type === "reasoning") return "Thinking...";
-      if (item.type === "assistant_message") return "Responding...";
-      if (item.title && item.title.trim().length > 0) return item.title.trim();
+      if (item.type === "reasoning") return { label: "Thinking...", translatable: true };
+      if (item.type === "assistant_message") return { label: "Responding...", translatable: true };
+      if (item.title && item.title.trim().length > 0) {
+        return { label: item.title.trim(), translatable: false };
+      }
       switch (item.type) {
         case "command_execution":
-          return "Running command...";
+          return { label: "Running command...", translatable: true };
         case "file_change":
-          return "Editing files...";
+          return { label: "Editing files...", translatable: true };
         case "file_search":
-          return "Searching files...";
+          return { label: "Searching files...", translatable: true };
         case "web_search":
-          return "Searching web...";
+          return { label: "Searching web...", translatable: true };
         case "subagent":
-          return "Running subagent...";
+          return { label: "Running subagent...", translatable: true };
         case "dynamic_tool":
-          return "Running tool...";
+          return { label: "Running tool...", translatable: true };
         default:
           break;
       }
     }
   }
-  if (activeRun?.status === "starting") return "Starting...";
-  return "Working...";
+  if (activeRun?.status === "starting") return { label: "Starting...", translatable: true };
+  return { label: "Working...", translatable: true };
 }
 
-const EMPTY_RUN_ACTIVITY = { activeRun: null, label: "Working..." };
+const EMPTY_RUN_ACTIVITY = { activeRun: null, label: "Working...", translatable: true };
 const runActivityByProjection = new WeakMap<
   WireOrchestrationV2ThreadProjection,
-  { readonly activeRun: WireOrchestrationV2Run | null; readonly label: string }
+  {
+    readonly activeRun: WireOrchestrationV2Run | null;
+    readonly label: string;
+    readonly translatable: boolean;
+  }
 >();
 
 function selectRunActivity(projection: WireOrchestrationV2ThreadProjection) {
   let activity = runActivityByProjection.get(projection);
   if (activity === undefined) {
     const activeRun = selectActiveRun(projection);
-    activity = { activeRun, label: resolveActiveRunActivity(projection, activeRun) };
+    const resolved = resolveActiveRunActivity(projection, activeRun);
+    activity = { activeRun, label: resolved.label, translatable: resolved.translatable };
     runActivityByProjection.set(projection, activity);
   }
   return activity;
@@ -471,6 +525,7 @@ function PermissionsPill({
   compact = false,
   onChangeRuntimeMode,
 }: PermissionsPillProps) {
+  const t = useT("composer");
   const [menuOpen, setMenuOpen] = useState(false);
   const [focusedIndex, setFocusedIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -483,7 +538,7 @@ function PermissionsPill({
     RUNTIME_MODE_OPTIONS.findIndex((option) => option.id === runtimeMode),
   );
   const activeOption = RUNTIME_MODE_OPTIONS[activeIndex] ?? null;
-  const label = activeOption?.label ?? runtimeMode;
+  const label = activeOption ? t(activeOption.label) : runtimeMode;
   const activeVisual = RUNTIME_MODE_VISUALS[runtimeMode];
 
   const openMenuAt = (index: number) => {
@@ -538,7 +593,7 @@ function PermissionsPill({
         data-runtime-mode={runtimeMode}
         data-security={activeVisual.security}
         data-permissions-compact={compact ? "true" : undefined}
-        title={`Permissions: ${label} · ${activeVisual.scopeCue}`}
+        title={t("Permissions: {mode} · {cue}", { mode: label, cue: t(activeVisual.scopeCue) })}
         className="hud-perm"
       >
         <span className="hud-perm-rail" aria-hidden="true" />
@@ -606,7 +661,8 @@ function PermissionsPill({
       const query = event.key.toLowerCase();
       for (let offset = 1; offset <= count; offset += 1) {
         const idx = (focusedIndex + offset) % count;
-        if (RUNTIME_MODE_OPTIONS[idx]?.label.toLowerCase().startsWith(query)) {
+        const candidate = RUNTIME_MODE_OPTIONS[idx];
+        if (candidate && t(candidate.label).toLowerCase().startsWith(query)) {
           event.preventDefault();
           setFocusedIndex(idx);
           return;
@@ -616,6 +672,7 @@ function PermissionsPill({
   };
 
   const showFullAccessWarning = runtimeMode === "full-access";
+  const fullAccessCautionNote = RUNTIME_MODE_VISUALS["full-access"].cautionNote;
 
   return (
     <div ref={containerRef} className="relative inline-flex items-center">
@@ -628,8 +685,8 @@ function PermissionsPill({
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         aria-controls={menuOpen ? permMenuId : undefined}
-        aria-label={`Permissions: ${label}`}
-        title={`Permissions: ${label} · ${activeVisual.scopeCue}`}
+        aria-label={t("Permissions: {mode}", { mode: label })}
+        title={t("Permissions: {mode} · {cue}", { mode: label, cue: t(activeVisual.scopeCue) })}
         onClick={() => (menuOpen ? setMenuOpen(false) : openMenuAt(activeIndex))}
         onKeyDown={handleTriggerKeyDown}
         className="hud-perm"
@@ -644,15 +701,15 @@ function PermissionsPill({
         <div
           id={permMenuId}
           role="menu"
-          aria-label="Permissions mode"
+          aria-label={t("Permissions mode")}
           data-align={align}
           data-active-security={activeVisual.security}
           onKeyDown={handleMenuKeyDown}
           className="hud-perm-menu"
         >
           <div className="hud-perm-menu-head" aria-hidden="true">
-            <span className="hud-perm-menu-title">Permissions</span>
-            <span className="hud-perm-menu-posture">{activeVisual.postureTag}</span>
+            <span className="hud-perm-menu-title">{t("Permissions")}</span>
+            <span className="hud-perm-menu-posture">{t(activeVisual.postureTag)}</span>
           </div>
 
           <div className="hud-perm-menu-list">
@@ -680,10 +737,10 @@ function PermissionsPill({
                   </span>
                   <span className="hud-perm-option-body">
                     <span className="hud-perm-option-row">
-                      <span className="hud-perm-option-label">{option.label}</span>
-                      <span className="hud-perm-option-cue">{visual.scopeCue}</span>
+                      <span className="hud-perm-option-label">{t(option.label)}</span>
+                      <span className="hud-perm-option-cue">{t(visual.scopeCue)}</span>
                     </span>
-                    <span className="hud-perm-option-desc">{option.description}</span>
+                    <span className="hud-perm-option-desc">{t(option.description)}</span>
                   </span>
                   <span className="hud-perm-option-check" aria-hidden="true">
                     {selected ? <Check className="h-3 w-3" /> : null}
@@ -693,10 +750,10 @@ function PermissionsPill({
             })}
           </div>
 
-          {showFullAccessWarning ? (
+          {showFullAccessWarning && fullAccessCautionNote ? (
             <div className="hud-perm-warning" data-perm-warning="full-access">
               <PermissionsGlyph mode="full-access" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{RUNTIME_MODE_VISUALS["full-access"].cautionNote}</span>
+              <span>{t(fullAccessCautionNote)}</span>
             </div>
           ) : null}
         </div>
@@ -731,6 +788,7 @@ export const Composer = memo(function Composer({
   onForkThread,
   onSettleThread,
 }: ComposerProps) {
+  const t = useT("composer");
   const settings = useCockpitStore((state) => state.settings);
   const serverDraining = useCockpitStore(
     (state) => state.serverConfig.config?.drainState?.draining === true,
@@ -767,7 +825,7 @@ export const Composer = memo(function Composer({
       ? deliveryReceipt(rootSession(state, threadId).projection, sentMessageId)
       : null,
   );
-  const [composerError, setComposerError] = useState<string | null>(null);
+  const [composerError, setComposerError] = useState<ComposerErrorState | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [dismissedSlash, setDismissedSlash] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -820,7 +878,7 @@ export const Composer = memo(function Composer({
     [fleetAgents, threadsById],
   );
 
-  const { activeRun, label } = useCockpitStore(
+  const { activeRun, label, translatable } = useCockpitStore(
     useShallow((state) => {
       const projection = rootSession(state, threadId).projection;
       return hasActiveRun && projection !== null && projection.thread.id === threadId
@@ -831,14 +889,18 @@ export const Composer = memo(function Composer({
   const stopStatus = useCockpitStore((state) =>
     selectStopStatus(state, rootSession(state, threadId).projection, activeRun),
   );
+  const displayStopStatus =
+    stopStatus !== null ? (KNOWN_STOP_STATUSES.has(stopStatus) ? t(stopStatus) : stopStatus) : null;
+  const displayReceipt =
+    receipt !== null ? (KNOWN_DELIVERY_RECEIPTS.has(receipt) ? t(receipt) : receipt) : null;
   const forceNotice =
     stopReceipt &&
     stopReceipt.runId !== dismissedStop &&
     (!activeRun || activeRun.id === stopReceipt.runId)
       ? stopReceipt.outcome === "shared"
-        ? "The provider process is shared and was left running."
+        ? t("The provider process is shared and was left running.")
         : stopReceipt.outcome === "releasing"
-          ? "Provider shutdown was still pending when Force stop returned."
+          ? t("Provider shutdown was still pending when Force stop returned.")
           : null
       : null;
   const activeAction = useCockpitStore((state) =>
@@ -852,7 +914,11 @@ export const Composer = memo(function Composer({
         }),
   );
   const activeActivityLabel =
-    activeRun?.status === "waiting" ? resolveWaitingActivity(fleetSummary, shellThread) : label;
+    activeRun?.status === "waiting"
+      ? resolveWaitingActivity(fleetSummary, shellThread, t)
+      : translatable
+        ? t(label)
+        : label;
   const activeRunStartedAtMs = useMemo(() => {
     const raw = activeRun?.startedAt ?? activeRun?.requestedAt ?? null;
     if (raw === null) return null;
@@ -1156,7 +1222,7 @@ export const Composer = memo(function Composer({
     event.preventDefault();
     const imageFiles = allFiles.filter((file) => file.type.startsWith("image/"));
     if (imageFiles.length === 0) {
-      setComposerError("Only image files can be attached.");
+      setComposerError({ kind: "only_images" });
       return;
     }
     setComposerError(null);
@@ -1242,7 +1308,10 @@ export const Composer = memo(function Composer({
         });
       }
     } catch (error) {
-      setComposerError(error instanceof Error ? error.message : String(error));
+      setComposerError({
+        kind: "raw",
+        message: error instanceof Error ? error.message : String(error),
+      });
     } finally {
       endDraftSubmission(draftKey);
       setSubmitting(false);
@@ -1333,7 +1402,7 @@ export const Composer = memo(function Composer({
     0,
   );
 
-  const actionLabel = ACTION_LABEL[activeAction];
+  const actionLabel = t(ACTION_LABEL[activeAction]);
   const steerShortcutHint = IS_MAC ? "⌘↵" : "Ctrl+↵";
   const steerShortcutAria = IS_MAC ? "⌘↵" : "Ctrl+Enter";
   const attachedCount = storedDraft.attachments.length;
@@ -1347,25 +1416,29 @@ export const Composer = memo(function Composer({
           ? "ready"
           : "idle";
   const attachTitle = isDragOver
-    ? "Drop images to attach"
+    ? t("Drop images to attach")
     : hasFailedAttachments
-      ? "Attach image · upload failed"
+      ? t("Attach image · upload failed")
       : hasUnsupportedAttachments
-        ? "Attach image · unsupported attachment"
+        ? t("Attach image · unsupported attachment")
         : hasUploadingAttachments
           ? uploadingItems.length === 1
-            ? "Uploading image..."
-            : `Uploading ${uploadingItems.length} images...`
+            ? t("Uploading image...")
+            : t("Uploading {count} images...", { count: uploadingItems.length })
           : attachedCount > 0
-            ? attachedCount === 1
-              ? "Attach image · 1 attached"
-              : `Attach image · ${attachedCount} attached`
-            : "Attach image";
+            ? t("Attach image · {count} attached", { count: attachedCount })
+            : t("Attach image");
   const attachBadgeText = hasUploadingAttachments
     ? `+${uploadingItems.length}`
     : attachedCount > 0
       ? String(attachedCount)
       : null;
+  const displayComposerError =
+    composerError === null
+      ? null
+      : composerError.kind === "only_images"
+        ? t("Only image files can be attached.")
+        : composerError.message;
 
   return (
     <div
@@ -1379,7 +1452,7 @@ export const Composer = memo(function Composer({
             ref={slashMenuRef}
             id={menuId}
             role="listbox"
-            aria-label="Slash commands"
+            aria-label={t("Slash commands")}
             className="absolute right-0 bottom-full left-0 z-[var(--z-popover)] mb-2 max-h-56 overflow-x-hidden overflow-y-auto rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
           >
             {slashCommands.map((cmd, idx) => (
@@ -1410,11 +1483,15 @@ export const Composer = memo(function Composer({
                     </span>
                   ) : null}
                   <span className="truncate text-2xs text-[var(--ink-muted)]">
-                    {cmd.description}
+                    {cmd.source === "builtin"
+                      ? t(cmd.description)
+                      : cmd.description === "Provider slash command."
+                        ? t("Provider slash command.")
+                        : cmd.description}
                   </span>
                 </span>
                 <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-muted)] uppercase">
-                  {cmd.source}
+                  {t(cmd.source)}
                 </span>
               </button>
             ))}
@@ -1424,7 +1501,7 @@ export const Composer = memo(function Composer({
             ref={slashMenuRef}
             id={menuId}
             role="listbox"
-            aria-label="Team rosters"
+            aria-label={t("Team rosters")}
             className="absolute right-0 bottom-full left-0 z-[var(--z-popover)] mb-2 max-h-56 overflow-x-hidden overflow-y-auto rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
           >
             {rosterOptions.map((roster, idx) => (
@@ -1454,7 +1531,7 @@ export const Composer = memo(function Composer({
                   </span>
                 </span>
                 <span className="shrink-0 rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-muted)] uppercase">
-                  {rosterSeatCount(roster)} seats
+                  {t("{count} seats", { count: rosterSeatCount(roster) })}
                 </span>
               </button>
             ))}
@@ -1463,7 +1540,7 @@ export const Composer = memo(function Composer({
           <div
             ref={rosterPopoverRef}
             role="dialog"
-            aria-label={`${inspectedRoster.name} seats`}
+            aria-label={t("{name} seats", { name: inspectedRoster.name })}
             onKeyDown={(event) => {
               if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
               event.preventDefault();
@@ -1472,7 +1549,7 @@ export const Composer = memo(function Composer({
             className="absolute right-0 bottom-full left-0 z-[var(--z-popover)] mb-2 max-h-56 overflow-x-hidden overflow-y-auto rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
           >
             {inspectedRoster.seats.map((seat) => {
-              const summary = rosterSeatSummary(seat);
+              const summary = rosterSeatSummary(seat, t);
               return (
                 <div
                   key={seat.id}
@@ -1480,7 +1557,7 @@ export const Composer = memo(function Composer({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <span className="shrink-0 font-semibold text-[var(--ink-primary)]">
-                      {rosterSeatTitle(seat)}
+                      {rosterSeatTitle(seat, t)}
                     </span>
                     {summary.length > 0 ? (
                       <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
@@ -1497,15 +1574,15 @@ export const Composer = memo(function Composer({
           </div>
         ) : null}
 
-        {forceNotice || (receipt && !hasContent) ? (
+        {forceNotice || (displayReceipt && !hasContent) ? (
           <div
             role="status"
             className="flex items-center gap-1 px-1 pb-1 text-2xs text-[var(--ink-secondary)]"
           >
-            {forceNotice ?? receipt}
+            {forceNotice ?? displayReceipt}
             <button
               type="button"
-              aria-label="Dismiss delivery details"
+              aria-label={t("Dismiss delivery details")}
               onClick={() =>
                 forceNotice && stopReceipt
                   ? setDismissedStop(stopReceipt.runId)
@@ -1520,7 +1597,9 @@ export const Composer = memo(function Composer({
 
         {serverDraining ? (
           <p data-drain-hint="true" className="px-1 pb-1.5 text-2xs text-[var(--status-working)]">
-            Server is draining for restart. Messages you send now are queued for after restart.
+            {t(
+              "Server is draining for restart. Messages you send now are queued for after restart.",
+            )}
           </p>
         ) : null}
 
@@ -1532,7 +1611,7 @@ export const Composer = memo(function Composer({
                 aria-hidden="true"
               />
               <span className="truncate" role={stopStatus ? "status" : undefined}>
-                {stopStatus ?? activeActivityLabel}
+                {displayStopStatus ?? activeActivityLabel}
               </span>
               {activeRunStartedAtMs !== null ? (
                 <ElapsedTimer
@@ -1548,10 +1627,10 @@ export const Composer = memo(function Composer({
                 type="button"
                 disabled={stopStatus !== null}
                 onClick={onStopActiveRun}
-                aria-label={stopStatus ? "Stopping active run" : "Stop active run"}
+                aria-label={stopStatus ? t("Stopping active run") : t("Stop active run")}
                 className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--status-failed)]"
               >
-                {stopStatus ? "Stopping..." : "Stop"}
+                {stopStatus ? t("Stopping...") : t("Stop")}
               </button>
             ) : null}
           </div>
@@ -1564,16 +1643,16 @@ export const Composer = memo(function Composer({
           />
         ) : null}
 
-        {composerError ? (
+        {displayComposerError ? (
           <div
             role="alert"
             className="mx-5 flex items-center justify-between gap-2 rounded-t-[var(--radius-shell)] border border-b-0 border-[var(--status-failed)]/35 bg-[var(--surface-panel)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
           >
-            <span className="min-w-0 truncate">{composerError}</span>
+            <span className="min-w-0 truncate">{displayComposerError}</span>
             <button
               type="button"
               onClick={() => setComposerError(null)}
-              aria-label="Dismiss error"
+              aria-label={t("Dismiss error")}
               className="shrink-0 cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3 w-3" />
@@ -1601,7 +1680,7 @@ export const Composer = memo(function Composer({
           {isDragOver ? (
             <div className="flex items-center gap-1.5 border-b border-[var(--accent-brand)]/30 px-3.5 py-1.5 text-xs font-medium text-[var(--ink-primary)]">
               <AttachMediaGlyph className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
-              <span>Drop images to attach</span>
+              <span>{t("Drop images to attach")}</span>
             </div>
           ) : null}
 
@@ -1609,11 +1688,11 @@ export const Composer = memo(function Composer({
             <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 pb-0.5">
               {pendingFreshContext !== undefined ? (
                 <span className="inline-flex items-center gap-1 rounded-[var(--radius-card)] bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-primary)]">
-                  <span>/clear · fresh context</span>
+                  <span>{t("/clear · fresh context")}</span>
                   <button
                     type="button"
                     onClick={() => setFreshContext(draftKey, null)}
-                    aria-label="Cancel fresh context"
+                    aria-label={t("Cancel fresh context")}
                     className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                   >
                     <X className="h-3 w-3" />
@@ -1635,12 +1714,15 @@ export const Composer = memo(function Composer({
                     }
                     className="cursor-pointer"
                   >
-                    Matched: {roster.name} · {rosterSeatCount(roster)} seats
+                    {t("Matched: {name} · {count} seats", {
+                      name: roster.name,
+                      count: rosterSeatCount(roster),
+                    })}
                   </button>
                   <button
                     type="button"
                     onClick={() => muteRoster(roster.id)}
-                    aria-label={`Mute ${roster.name} for this message`}
+                    aria-label={t("Mute {name} for this message", { name: roster.name })}
                     className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                   >
                     <X className="h-3 w-3" />
@@ -1661,7 +1743,7 @@ export const Composer = memo(function Composer({
                         updatedAtMs: Date.now(),
                       }))
                     }
-                    aria-label={`Remove attachment ${attachment.name}`}
+                    aria-label={t("Remove attachment {name}", { name: attachment.name })}
                     className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--status-failed)]"
                   >
                     <X className="h-3 w-3" />
@@ -1676,7 +1758,7 @@ export const Composer = memo(function Composer({
                     >
                       <span className="max-w-[140px] truncate font-mono">{attachment.name}</span>
                       <span className="font-medium text-[var(--status-needs-you)]">
-                        Unsupported
+                        {t("Unsupported")}
                       </span>
                       {removeButton}
                     </span>
@@ -1725,11 +1807,11 @@ export const Composer = memo(function Composer({
                     className="inline-flex items-center gap-1.5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2 py-1 text-2xs text-[var(--ink-muted)]"
                   >
                     <span className="max-w-[140px] truncate font-mono">{entry.name}</span>
-                    <span>Uploading...</span>
+                    <span>{t("Uploading...")}</span>
                     <button
                       type="button"
                       onClick={() => handleRemovePendingUpload(entry.id)}
-                      aria-label={`Cancel upload ${entry.name}`}
+                      aria-label={t("Cancel upload {name}", { name: entry.name })}
                       className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--status-failed)]"
                     >
                       <X className="h-3 w-3" />
@@ -1740,28 +1822,30 @@ export const Composer = memo(function Composer({
                     key={entry.id}
                     data-attachment-status="failed"
                     aria-label={
-                      entry.error ? `${entry.name}: ${entry.error}` : `${entry.name}: Upload failed`
+                      entry.error
+                        ? `${entry.name}: ${entry.error}`
+                        : t("{name}: Upload failed", { name: entry.name })
                     }
                     className="inline-flex items-center gap-1.5 rounded-[var(--radius-card)] border border-[var(--status-failed)]/40 bg-[var(--status-failed-surface)] px-2 py-1 text-2xs text-[var(--status-failed)]"
                   >
                     <span className="max-w-[140px] truncate font-mono">{entry.name}</span>
-                    <span>Failed</span>
+                    <span>{t("Failed")}</span>
                     <button
                       type="button"
                       onClick={() => handleRetryUpload(entry.id)}
-                      aria-label={`Retry upload ${entry.name}`}
+                      aria-label={t("Retry upload {name}", { name: entry.name })}
                       className="inline-flex cursor-pointer items-center gap-0.5 rounded-[var(--radius-control)] bg-[var(--surface-active)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-elevated)]"
                     >
                       <RotateCw className="h-2.5 w-2.5" aria-hidden="true" />
-                      Retry
+                      {t("Retry")}
                     </button>
                     <button
                       type="button"
                       onClick={() => handleRemovePendingUpload(entry.id)}
-                      aria-label={`Remove failed upload ${entry.name}`}
+                      aria-label={t("Remove failed upload {name}", { name: entry.name })}
                       className="inline-flex cursor-pointer items-center gap-0.5 rounded-[var(--radius-control)] px-1 py-0.5 text-2xs text-[var(--ink-muted)] hover:text-[var(--status-failed)]"
                     >
-                      Remove
+                      {t("Remove")}
                     </button>
                   </span>
                 ),
@@ -1770,8 +1854,8 @@ export const Composer = memo(function Composer({
               {hasUnsupportedAttachments ? (
                 <span role="status" className="basis-full text-2xs text-[var(--ink-muted)]">
                   {unsupportedAttachmentCount === 1
-                    ? "Remove the unsupported attachment to send."
-                    : "Remove unsupported attachments to send."}
+                    ? t("Remove the unsupported attachment to send.")
+                    : t("Remove unsupported attachments to send.")}
                 </span>
               ) : null}
             </div>
@@ -1797,11 +1881,14 @@ export const Composer = memo(function Composer({
               placeholder ??
               (hasActiveRun
                 ? activeAction === "queue"
-                  ? `Queue follow-up (↵ or ${steerShortcutHint})`
-                  : `Queue follow-up (↵) · ${actionLabel} (${steerShortcutHint})`
-                : "Ask anything · / commands · paste or drop image")
+                  ? t("Queue follow-up (↵ or {shortcut})", { shortcut: steerShortcutHint })
+                  : t("Queue follow-up (↵) · {action} ({shortcut})", {
+                      action: actionLabel,
+                      shortcut: steerShortcutHint,
+                    })
+                : t("Ask anything · / commands · paste or drop image"))
             }
-            aria-label="Prompt composer"
+            aria-label={t("Prompt composer")}
             aria-describedby={recipient ? recipientId : undefined}
             aria-autocomplete="list"
             aria-controls={showSlashMenu || showRosterMenu ? menuId : undefined}
@@ -1828,7 +1915,7 @@ export const Composer = memo(function Composer({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                aria-label="Attach image"
+                aria-label={t("Attach image")}
                 title={attachTitle}
                 data-attach-state={attachState}
                 data-attach-count={attachedCount > 0 ? String(attachedCount) : undefined}
@@ -1852,19 +1939,19 @@ export const Composer = memo(function Composer({
                         disabled={!onChangeInteractionMode}
                         onClick={() => onChangeInteractionMode?.("default")}
                         aria-pressed={true}
-                        aria-label="Plan mode active, click to switch to Default"
-                        title="Plan mode"
+                        aria-label={t("Plan mode active, click to switch to Default")}
+                        title={t("Plan mode")}
                         className="h-7 shrink-0 cursor-pointer rounded-[var(--radius-control)] bg-[var(--status-working-surface)] px-2 text-xs font-medium text-[var(--status-working)] transition-colors hover:bg-[var(--status-working)]/20 disabled:cursor-default"
                       >
-                        Plan
+                        {t("Plan")}
                       </button>
                     ) : onChangeInteractionMode ? (
                       <button
                         type="button"
                         onClick={() => onChangeInteractionMode("plan")}
                         aria-pressed={false}
-                        aria-label="Plan mode"
-                        title="Plan mode"
+                        aria-label={t("Plan mode")}
+                        title={t("Plan mode")}
                         className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                       >
                         <ListTodo className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1904,8 +1991,8 @@ export const Composer = memo(function Composer({
                   className="shrink-0 text-2xs text-[var(--ink-muted)]"
                 >
                   {uploadingItems.length === 1
-                    ? "Uploading image..."
-                    : `Uploading ${uploadingItems.length} images...`}
+                    ? t("Uploading image...")
+                    : t("Uploading {count} images...", { count: uploadingItems.length })}
                 </span>
               ) : null}
 
@@ -1915,7 +2002,7 @@ export const Composer = memo(function Composer({
                     role="status"
                     data-context-alert={contextAlert.band}
                     data-tone={contextAlert.band}
-                    title="Context is close to the auto-compact threshold"
+                    title={t("Context is close to the auto-compact threshold")}
                     className="hud-context-alert"
                   >
                     <HudLedMeter
@@ -1925,9 +2012,9 @@ export const Composer = memo(function Composer({
                       tone={contextAlert.band === "critical" ? "critical" : "warn"}
                       width={34}
                       height={6}
-                      ariaLabel="Context window used"
+                      ariaLabel={t("Context window used")}
                     />
-                    <span>{contextAlert.percent}% · compact soon</span>
+                    <span>{t("{percent}% · compact soon", { percent: contextAlert.percent })}</span>
                   </span>
                 </span>
               ) : null}
@@ -1937,7 +2024,7 @@ export const Composer = memo(function Composer({
                   <span className="hud-chip-key" aria-hidden="true">
                     WT
                   </span>
-                  <span className="hud-chip-val">{shellThread.branch ?? "isolated"}</span>
+                  <span className="hud-chip-val">{shellThread.branch ?? t("isolated")}</span>
                 </span>
               ) : null}
 
@@ -1945,10 +2032,12 @@ export const Composer = memo(function Composer({
                 <span
                   className="hud-chip"
                   data-chip="roster"
-                  title={`${matchedSeatTotal} roster seats dispatch with this message`}
+                  title={t("{count} roster seats dispatch with this message", {
+                    count: matchedSeatTotal,
+                  })}
                 >
                   <span className="hud-chip-key" aria-hidden="true">
-                    ROSTER
+                    {t("ROSTER")}
                   </span>
                   <span className="hud-chip-val">×{matchedSeatTotal}</span>
                 </span>
@@ -1976,12 +2065,12 @@ export const Composer = memo(function Composer({
                     type="button"
                     disabled={stopStatus !== null}
                     onClick={onStopActiveRun}
-                    aria-label={stopStatus ? "Stopping active run" : "Stop active run"}
+                    aria-label={stopStatus ? t("Stopping active run") : t("Stop active run")}
                     data-hud-cta="stop"
                     className="hud-stop"
                   >
                     <Square className="h-3 w-3 fill-current" aria-hidden="true" />
-                    <span className="hud-stop-label">Stop</span>
+                    <span className="hud-stop-label">{t("Stop")}</span>
                   </button>
                 ) : (
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -1990,7 +2079,10 @@ export const Composer = memo(function Composer({
                         type="button"
                         disabled={submitDisabled}
                         onClick={() => void triggerSubmit(activeAction)}
-                        aria-label={`${actionLabel} active run (${steerShortcutAria})`}
+                        aria-label={t("{action} active run ({shortcut})", {
+                          action: actionLabel,
+                          shortcut: steerShortcutAria,
+                        })}
                         title={`${actionLabel} (${steerShortcutAria})`}
                         data-hud-cta="steer"
                         className="hud-cta-ghost"
@@ -2005,14 +2097,16 @@ export const Composer = memo(function Composer({
                       onClick={() => void triggerSubmit("queue")}
                       aria-label={
                         activeAction === "queue"
-                          ? `Queue message (Enter or ${steerShortcutAria})`
-                          : "Queue message (Enter)"
+                          ? t("Queue message (Enter or {shortcut})", {
+                              shortcut: steerShortcutAria,
+                            })
+                          : t("Queue message (Enter)")
                       }
                       data-hud-cta="queue"
                       className="hud-cta"
                     >
                       <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Queue</span>
+                      <span>{t("Queue")}</span>
                     </button>
                   </div>
                 )
@@ -2021,12 +2115,12 @@ export const Composer = memo(function Composer({
                   type="button"
                   disabled={submitDisabled}
                   onClick={() => void triggerSubmit("send")}
-                  aria-label="Send message (Enter)"
+                  aria-label={t("Send message (Enter)")}
                   data-hud-cta="transmit"
                   className="hud-cta"
                 >
                   <ArrowUp className="hud-cta-icon h-4 w-4" aria-hidden="true" />
-                  <span className="hud-cta-label">Transmit</span>
+                  <span className="hud-cta-label">{t("Transmit")}</span>
                 </button>
               )}
             </div>
