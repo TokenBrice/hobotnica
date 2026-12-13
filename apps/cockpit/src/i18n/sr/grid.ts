@@ -60,6 +60,12 @@ const CHECK_ITEM_COUNT = {
   other: "Проверите {count} ставки",
 };
 
+const CAPACITY_ALERTS = {
+  one: "{count} упозорење о капацитету",
+  few: "{count} упозорења о капацитету",
+  other: "{count} упозорења о капацитету",
+};
+
 const ISSUE_COUNT = {
   one: "{count} проблем",
   few: "{count} проблема",
@@ -646,30 +652,11 @@ export default {
   "Brief kept": "Упутство сачувано",
   "Schema kept": "Шема сачувана",
   "Links OK": "Везе у реду",
-  "{count} allowance exhausted": {
-    one: "{count} квота исцрпљена",
-    few: "{count} квоте исцрпљене",
-    other: "{count} квота исцрпљено",
-  },
-  "{count} allowances exhausted": {
-    one: "{count} квота исцрпљена",
-    few: "{count} квоте исцрпљене",
-    other: "{count} квота исцрпљено",
-  },
-  "{count} capacity alert": {
-    one: "{count} упозорење капацитета",
-    few: "{count} упозорења капацитета",
-    other: "{count} упозорења капацитета",
-  },
-  "{count} capacity alerts": {
-    one: "{count} упозорење капацитета",
-    few: "{count} упозорења капацитета",
-    other: "{count} упозорења капацитета",
-  },
+  "{count} capacity alert": CAPACITY_ALERTS,
+  "{count} capacity alerts": CAPACITY_ALERTS,
   "Balance empty": "Стање испражњено",
   "Low quota": "Ниска квота",
   "Quota probe failed": "Провера квоте неуспешна",
-  "Stale reading": "Застарело очитавање",
   "dashboard cache": "кеш контролне табле",
   "Checked {age}": "Проверено {age}",
   Connection: "Веза",
