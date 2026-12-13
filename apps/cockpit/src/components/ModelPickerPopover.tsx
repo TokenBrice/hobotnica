@@ -971,14 +971,14 @@ export function ModelPickerPopover({
         verticalFit.placement === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"
       } ${align === "right" ? "right-0" : "left-0"}`}
     >
-      <div className="flex h-[356px] min-h-0 max-sm:h-auto max-sm:max-h-[70vh] max-sm:flex-col">
+      <div className="flex h-[356px] min-h-0">
         {/* Pane 1 — Left Provider Icon Rail */}
         <div
           role="tablist"
           aria-label={t("Model providers")}
           aria-orientation="vertical"
           onKeyDown={handleRailKeyDown}
-          className="flex w-11 shrink-0 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto [scrollbar-width:none] rounded-tl-[var(--radius-shell)] border-r border-[var(--hairline-subtle)] bg-[var(--surface-rail)] py-2 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:overflow-y-hidden max-sm:rounded-t-[var(--radius-shell)] max-sm:border-r-0 max-sm:border-b max-sm:px-2"
+          className="flex w-11 shrink-0 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto [scrollbar-width:none] rounded-tl-[var(--radius-shell)] border-r border-[var(--hairline-subtle)] bg-[var(--surface-rail)] py-2"
         >
           <button
             ref={(node) => {
@@ -1012,7 +1012,7 @@ export function ModelPickerPopover({
             {!isSearching && activeRailId === FAVORITES_RAIL_ID ? (
               <span
                 aria-hidden="true"
-                className="absolute top-1/2 right-0.5 h-4 w-[2.5px] -translate-y-1/2 rounded-full max-sm:top-auto max-sm:right-auto max-sm:bottom-0.5 max-sm:left-1/2 max-sm:h-[2.5px] max-sm:w-4 max-sm:-translate-x-1/2 max-sm:translate-y-0"
+                className="absolute top-1/2 right-0.5 h-4 w-[2.5px] -translate-y-1/2 rounded-full"
                 style={{ backgroundColor: "var(--status-needs-you)" }}
               />
             ) : null}
@@ -1020,7 +1020,7 @@ export function ModelPickerPopover({
 
           <div
             aria-hidden="true"
-            className="my-0.5 h-px w-5 shrink-0 bg-[var(--hairline-subtle)] max-sm:mx-0.5 max-sm:my-0 max-sm:h-5 max-sm:w-px"
+            className="my-0.5 h-px w-5 shrink-0 bg-[var(--hairline-subtle)]"
           />
 
           {railEntries.map((entry) => {
@@ -1067,7 +1067,7 @@ export function ModelPickerPopover({
                 {isActive ? (
                   <span
                     aria-hidden="true"
-                    className="absolute top-1/2 right-0.5 h-4 w-[2.5px] -translate-y-1/2 rounded-full max-sm:top-auto max-sm:right-auto max-sm:bottom-0.5 max-sm:left-1/2 max-sm:h-[2.5px] max-sm:w-4 max-sm:-translate-x-1/2 max-sm:translate-y-0"
+                    className="absolute top-1/2 right-0.5 h-4 w-[2.5px] -translate-y-1/2 rounded-full"
                     style={{ backgroundColor: entry.accentColor }}
                   />
                 ) : null}
@@ -1209,7 +1209,7 @@ export function ModelPickerPopover({
           ref={optionsContainerRef}
           onKeyDown={handleOptionsKeyDown}
           aria-label={t("Model options")}
-          className="flex w-[198px] shrink-0 flex-col rounded-tr-[var(--radius-shell)] border-l border-[var(--hairline-subtle)] bg-[var(--surface-popover)] max-sm:max-h-[45%] max-sm:min-h-0 max-sm:w-full max-sm:shrink max-sm:rounded-none max-sm:border-t max-sm:border-l-0"
+          className="flex w-[198px] shrink-0 flex-col rounded-tr-[var(--radius-shell)] border-l border-[var(--hairline-subtle)] bg-[var(--surface-popover)]"
         >
           <div className="shrink-0 px-3 pt-2 pb-1.5">
             <div className="flex h-7 items-center border-b border-[var(--hairline-subtle)] pb-1.5">
@@ -1375,7 +1375,7 @@ export function ModelPickerPopover({
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 rounded-b-[var(--radius-shell)] border-t border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-2.5">
         <span
           data-shortcut-legend="true"
-          className="hidden items-center gap-1.5 text-2xs text-[var(--ink-muted)] sm:flex"
+          className="flex items-center gap-1.5 text-2xs text-[var(--ink-muted)]"
         >
           <kbd className="cockpit-kbd">↑↓</kbd>
           <span aria-hidden="true">·</span>

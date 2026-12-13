@@ -463,7 +463,7 @@ export const RunControlBar = memo(function RunControlBar({
               aria-valuemin={0}
               aria-valuenow={visiblePlan.completed}
               aria-valuemax={visiblePlan.total}
-              className="hidden h-[3.5px] w-16 shrink-0 items-center gap-[2px] sm:flex"
+              className="flex h-[3.5px] w-16 shrink-0 items-center gap-[2px]"
             >
               {visiblePlan.total <= 12 ? (
                 visiblePlan.steps.map((step) => (

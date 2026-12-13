@@ -924,7 +924,7 @@ export function GlmConfigControls({
           ) : null}
         </div>
 
-        <div className="grid grid-cols-3 gap-2 max-sm:grid-cols-1">
+        <div className="grid grid-cols-3 gap-2">
           <label className="flex min-w-0 flex-col gap-1">
             <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Max output tokens")}</span>
             <input
@@ -987,7 +987,7 @@ export function GlmConfigControls({
           </label>
         </div>
 
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,180px)_auto] items-end gap-2 max-sm:grid-cols-1">
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,180px)_auto] items-end gap-2">
           <label className="flex min-w-0 flex-col gap-1">
             <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Executable path")}</span>
             <input

@@ -1202,10 +1202,9 @@ describe("SettingsModal", () => {
     expect(statusBadge.textContent).toContain("Portraits: Unavailable");
 
     const navBar = container.querySelector<HTMLElement>('nav[aria-label="Settings sections"]')!;
-    const navClasses = navBar.className.split(/\s+/);
-    expect(navClasses).toContain("max-sm:overflow-x-auto");
-    expect(navClasses).toContain("max-sm:overflow-y-hidden");
-    expect(navClasses).not.toContain("overflow-y-hidden");
+    expect(navBar.querySelector('[role="tablist"]')?.getAttribute("aria-orientation")).toBe(
+      "vertical",
+    );
     const tabPanel = container.querySelector<HTMLElement>('[role="tabpanel"]')!;
     expect(tabPanel.className).toContain("overflow-x-hidden");
     expect(tabPanel.className).toContain("overflow-y-auto");

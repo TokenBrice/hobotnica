@@ -245,10 +245,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
       focusable
       className="stg-console"
     >
-      <nav
-        aria-label={t("Settings sections")}
-        className="stg-rail max-sm:overflow-x-auto max-sm:overflow-y-hidden"
-      >
+      <nav aria-label={t("Settings sections")} className="stg-rail">
         <div className="stg-rail-brand">
           <span className="stg-kicker">
             Hobotnica<span className="stg-kicker-sep">{"//"}</span>
