@@ -385,6 +385,21 @@ export function usePortFocusKeeper() {
     const key = event.target.dataset.portKey;
     last.current = key === undefined ? null : { element: event.target, key };
   };
+  // WebKitGTK leaves focus on the body after a click elsewhere, so a stale port would be refocused
+  // on the next re-parent. Checked after the event: a port blurred by its own removal is detached
+  // by then, and a port still active only lost window focus.
+  const onBlur = (event: ReactFocusEvent<HTMLElement>) => {
+    const element = event.target;
+    queueMicrotask(() => {
+      if (
+        last.current?.element === element &&
+        element.isConnected &&
+        element.ownerDocument.activeElement !== element
+      ) {
+        last.current = null;
+      }
+    });
+  };
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores DOM focus after a port is re-parented between routed rows and the standby rack
   useLayoutEffect(() => {
     const remembered = last.current;
@@ -401,7 +416,7 @@ export function usePortFocusKeeper() {
     next.focus({ preventScroll: true });
     last.current = { element: next, key: remembered.key };
   });
-  return { rootRef, onFocus };
+  return { rootRef, onFocus, onBlur };
 }
 
 export function openThread(threadId: string) {

@@ -71,11 +71,35 @@ function resolveAt(frameWidth: number, selector: string, property: string): stri
   return value;
 }
 
-/** Areas the layout uses at a frame width; the rail selector outranks the plain one. */
-function areasAt(frameWidth: number, withRail: boolean): string | null {
-  const plain = resolveAt(frameWidth, ".syn-grid-layout", "grid-template-areas");
-  if (!withRail) return plain;
-  return resolveAt(frameWidth, ".syn-grid-layout[data-grid-rail]", "grid-template-areas") ?? plain;
+type Layout = "plain" | "rail" | "editing";
+
+/** Selectors that style the layout element, most specific first, so the first value set wins. */
+const LAYOUT_SELECTORS: Record<Layout, ReadonlyArray<string>> = {
+  plain: [".syn-grid-layout"],
+  rail: [
+    ".syn-grid-layout[data-grid-rail]:not([data-grid-editing])",
+    ".syn-grid-layout[data-grid-rail]",
+    ".syn-grid-layout",
+  ],
+  editing: [
+    ".syn-grid-layout[data-grid-rail][data-grid-editing]",
+    ".syn-grid-layout[data-grid-rail]",
+    ".syn-grid-layout",
+  ],
+};
+
+function layoutAt(frameWidth: number, layout: Layout, property: string): string | null {
+  for (const selector of LAYOUT_SELECTORS[layout]) {
+    const value = resolveAt(frameWidth, selector, property);
+    if (value !== null) return value;
+  }
+  return null;
+}
+
+/** Areas the layout uses at a frame width; the rail selectors outrank the plain one. */
+function areasAt(frameWidth: number, withRail: boolean | "editing"): string | null {
+  const layout = withRail === "editing" ? "editing" : withRail ? "rail" : "plain";
+  return layoutAt(frameWidth, layout, "grid-template-areas");
 }
 
 const rowHeightAt = (frameWidth: number) =>
@@ -125,10 +149,13 @@ describe("grid layout tiers", () => {
       expect(areasAt(width, true)).toBe('"rail main side"');
       expect(areasAt(width, false)).toBe('"main side"');
       expect(rowHeightAt(width)).toBe("92px");
+      expect(layoutAt(width, "rail", "grid-template-rows")).toBe("none");
     }
-    expect(resolveAt(2006, ".syn-grid-layout[data-grid-rail]", "grid-template-columns")).toBe(
-      "var(--grid-rail-w) minmax(0, 1fr) var(--grid-side-w)",
-    );
+    for (const layout of ["rail", "editing"] as const) {
+      expect(layoutAt(2006, layout, "grid-template-columns")).toBe(
+        "var(--grid-rail-w) minmax(0, 1fr) var(--grid-side-w)",
+      );
+    }
   });
 
   it("keeps the rail beside the routes on split frames, with the inspector under them", () => {
@@ -137,6 +164,39 @@ describe("grid layout tiers", () => {
     expect(areasAt(1599, true)).toBe('"rail main" "rail side"');
     expect(areasAt(1040, false)).toBe('"main side"');
     expect([rowHeightAt(1039), rowHeightAt(1040)]).toEqual(["80px", "92px"]);
+  });
+
+  it("gives a tall rail's spare height to the inspector row, not a gap above a sparse plan", () => {
+    // auto sizes the routes row to its content; the flexible row absorbs the rest of the rail.
+    for (const width of [1040, 1003 * 1.5, 1599]) {
+      expect(layoutAt(width, "rail", "grid-template-rows")).toBe("auto 1fr");
+      expect(layoutAt(width, "editing", "grid-template-rows")).toBe("auto 1fr");
+    }
+  });
+
+  it("holds the split while a roster is edited until the routes regain the read-only measure", () => {
+    for (const width of [1600, 2006 - 360, 1799]) {
+      expect(areasAt(width, "editing")).toBe('"rail main" "rail side"');
+      expect(layoutAt(width, "editing", "grid-template-rows")).toBe("auto 1fr");
+      expect(areasAt(width, true)).toBe('"rail main side"');
+    }
+    for (const width of [1800, 2006, 4012]) {
+      expect(areasAt(width, "editing")).toBe('"rail main side"');
+      expect(layoutAt(width, "editing", "grid-template-rows")).toBe("none");
+    }
+    // At its tri threshold the editing frame leaves the routes the width read-only gets at 1600px.
+    const clampAt = (frame: number, selector: string, property: string) => {
+      const value = resolveAt(frame, selector, property) ?? "";
+      const [, min, cqi, max] = /^clamp\((\d+)px, (\d+)cqi, (\d+)px\)$/u.exec(value)!;
+      return Math.min(Math.max(Number(min), (Number(cqi) * frame) / 100), Number(max));
+    };
+    const routesWidth = (frame: number, railSelector: string) =>
+      frame -
+      clampAt(frame, railSelector, "--grid-rail-w") -
+      clampAt(frame, ".syn-grid-layout", "--grid-side-w");
+    expect(routesWidth(1800, ".syn-grid-layout[data-grid-editing]")).toBeGreaterThanOrEqual(
+      routesWidth(1600, ".syn-grid-layout"),
+    );
   });
 });
 

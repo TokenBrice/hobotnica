@@ -255,6 +255,7 @@ function GridNetwork({
   data,
   rootRef,
   onFocus,
+  onBlur,
 }: {
   readonly label: string;
   readonly sourceHeading: ReactNode;
@@ -272,6 +273,7 @@ function GridNetwork({
   readonly data: Readonly<Record<`data-${string}`, string>>;
   readonly rootRef: RefObject<HTMLDivElement | null>;
   readonly onFocus: (event: ReactFocusEvent<HTMLElement>) => void;
+  readonly onBlur: (event: ReactFocusEvent<HTMLElement>) => void;
 }) {
   const t = useT("grid");
   const rowCount = Math.max(rows.length, dests.length, 1);
@@ -282,6 +284,7 @@ function GridNetwork({
       role="group"
       aria-label={label}
       onFocus={onFocus}
+      onBlur={onBlur}
       {...data}
     >
       {idle ?? (
@@ -1113,11 +1116,13 @@ export function NeuralGridView({
     setRevealKey(null);
     if (!sourceByKey.has(revealKey) && scope !== projectFilterId) setScope(projectFilterId);
   }
+  // A pinned row can settle while others still work; tracing it would ghost every live route.
+  const firstEngagedRow = rowSources.find((source) => engagedLive.has(source.key));
   const defaultLive: Selection | null =
     requestedKey !== null && sourceByKey.has(requestedKey)
       ? { kind: "source", key: requestedKey }
       : sources.length > 0
-        ? { kind: "source", key: (rowSources[0] ?? sources[0]!).key }
+        ? { kind: "source", key: (firstEngagedRow ?? rowSources[0] ?? sources[0]!).key }
         : null;
   if (liveSelection !== null && !isValidLive(liveSelection)) {
     // A vanished pick is dropped, not parked: it must not resurrect later with a recovery action.
@@ -1819,6 +1824,7 @@ export function NeuralGridView({
               }
               rootRef={focusKeeper.rootRef}
               onFocus={focusKeeper.onFocus}
+              onBlur={focusKeeper.onBlur}
             />
             {mode === "live" && (aggregated || rowSources.length > MAX_VISIBLE_ENDPOINTS) ? (
               <ConsumerIndex

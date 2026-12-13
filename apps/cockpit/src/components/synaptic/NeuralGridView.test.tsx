@@ -1860,6 +1860,43 @@ describe("NeuralGridView", () => {
     expect(document.activeElement).toBe(port("codex"));
   });
 
+  it("lets go of a port once the operator leaves the map, so a later re-parent keeps focus away", async () => {
+    seedStore(makeSettings());
+    useCockpitStore.setState({
+      providers: [makeProvider(), makeClaudeProvider()],
+      subagentTelemetryByKey: {},
+    });
+    seedThreads([makeNavThread("root-a", "proj-1", { title: "Orbital layout" })]);
+    render();
+    const claudeSeat = makeTelemetryEntry({
+      key: "c",
+      subagentId: "c",
+      owningThreadId: "root-a",
+      providerInstanceId: "claudeAgent",
+      providerDriver: "claudeAgent",
+    });
+    const codexSeat = makeTelemetryEntry({ key: "x", subagentId: "x", owningThreadId: "root-a" });
+    const telemetry = (entries: Record<string, typeof claudeSeat>) =>
+      act(() => useCockpitStore.setState({ subagentTelemetryByKey: entries }));
+    telemetry({ c: claudeSeat });
+
+    // A window switch keeps the port active, so the keeper still follows the re-parent.
+    port("codex").focus();
+    act(() => port("codex").dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    await flushMicrotasks();
+    telemetry({ c: claudeSeat, x: codexSeat });
+    expect(port("codex").dataset.variant).toBe("row");
+    expect(document.activeElement).toBe(port("codex"));
+
+    // A mouse click elsewhere drops focus to the page, as WebKitGTK does for buttons.
+    act(() => port("codex").blur());
+    await flushMicrotasks();
+    expect(document.activeElement).toBe(document.body);
+    telemetry({});
+    expect(port("codex").dataset.variant).toBe("tile");
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("dims unrelated endpoints only while the operator traces a pick", () => {
     seedStore(makeSettings());
     useCockpitStore.setState({
@@ -1927,6 +1964,48 @@ describe("NeuralGridView", () => {
         .filter((route) => route.isConnected && route.hasAttribute("data-ghost"))
         .map((route) => route.dataset.route!.split(">")[0]),
     ).toEqual(Array(5).fill("instance:codex"));
+  });
+
+  it("traces a provider that still works by default once the first routed row settles", () => {
+    seedStore(makeSettings());
+    useCockpitStore.setState({ providers: [makeProvider(), makeClaudeProvider()] });
+    const threads = (codexRunning: boolean) => [
+      ...Array.from({ length: 2 }, (_, index) =>
+        makeNavThread(`x-${index}`, `px-${index}`, {
+          title: `Codex ${index}`,
+          providerInstanceId: "codex",
+          activeRunId: codexRunning ? `run-x-${index}` : null,
+        }),
+      ),
+      ...Array.from({ length: 9 }, (_, index) =>
+        makeNavThread(`c-${index}`, `pc-${index}`, {
+          title: `Claude ${index}`,
+          providerInstanceId: "claudeAgent",
+          activeRunId: `run-c-${index}`,
+        }),
+      ),
+    ];
+    seedThreads(threads(true));
+    render();
+    const ghostSources = () =>
+      Array.from(container.querySelectorAll<SVGGElement>("[data-route]"))
+        .filter((route) => route.hasAttribute("data-ghost"))
+        .map((route) => route.dataset.route!.split(">")[0]);
+    expect(port("codex").getAttribute("aria-pressed")).toBe("true");
+    expect(ghostSources()).toEqual(Array(9).fill("instance:claudeAgent"));
+
+    // Codex settles but keeps its pinned first row; the default moves to the provider still working.
+    act(() => seedThreads(threads(false)));
+    expect(port("codex").dataset.variant).toBe("row");
+    expect(container.querySelector("[data-routes-collapsed]")).not.toBeNull();
+    expect(port("claudeAgent").getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelectorAll("[data-route]")).toHaveLength(9);
+    expect(ghostSources()).toEqual([]);
+
+    // An operator's own pick still wins over the engaged default.
+    click(port("codex"));
+    expect(port("codex").getAttribute("aria-pressed")).toBe("true");
+    expect(ghostSources()).toEqual(Array(9).fill("instance:claudeAgent"));
   });
 
   it("walks saved rosters with arrow keys from one tab stop and flags the edited one", () => {

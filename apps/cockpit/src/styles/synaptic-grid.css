@@ -1,5 +1,6 @@
 /* Neural Grid lens: provider load and roster preview. Lazy: imported only by NeuralGridView. Static, no animations.
-   Layout tiers mirror gridLayout.ts: stack below 1040px of frame width, split from 1040px, tri from 1600px. */
+   Layout tiers mirror gridLayout.ts: stack below 1040px of frame width, split from 1040px, tri from 1600px
+   (1800px while a roster is edited, since the editor widens the rail). */
 
 .syn-grid-root {
   --grid-row-h: 80px;
@@ -1546,8 +1547,10 @@ button.syn-grid-work-title:hover {
     grid-template-areas: "main side";
   }
 
+  /* A rail taller than a sparse plan grows the inspector row, never a gap above the inspector. */
   .syn-grid-layout[data-grid-rail] {
     grid-template-columns: var(--grid-rail-w) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
     grid-template-areas: "rail main" "rail side";
   }
 
@@ -1587,12 +1590,13 @@ button.syn-grid-work-title:hover {
 }
 
 @container (min-width: 1600px) {
-  .syn-grid-layout[data-grid-rail] {
+  .syn-grid-layout[data-grid-rail]:not([data-grid-editing]) {
     grid-template-columns: var(--grid-rail-w) minmax(0, 1fr) var(--grid-side-w);
+    grid-template-rows: none;
     grid-template-areas: "rail main side";
   }
 
-  .syn-grid-layout[data-grid-rail] .syn-grid-plate {
+  .syn-grid-layout[data-grid-rail]:not([data-grid-editing]) .syn-grid-plate {
     border-top: 0;
     border-left: 1px solid var(--grid-line);
   }
@@ -1600,6 +1604,20 @@ button.syn-grid-work-title:hover {
   /* Wide frames give the cables the room; ports keep a readable measure. */
   .syn-grid-network {
     grid-template-columns: minmax(0, 31fr) minmax(96px, 38fr) minmax(0, 31fr);
+  }
+}
+
+/* The editing rail is wider, so routes get the read-only tri measure back only from here. */
+@container (min-width: 1800px) {
+  .syn-grid-layout[data-grid-rail] {
+    grid-template-columns: var(--grid-rail-w) minmax(0, 1fr) var(--grid-side-w);
+    grid-template-rows: none;
+    grid-template-areas: "rail main side";
+  }
+
+  .syn-grid-layout[data-grid-rail] .syn-grid-plate {
+    border-top: 0;
+    border-left: 1px solid var(--grid-line);
   }
 }
 
