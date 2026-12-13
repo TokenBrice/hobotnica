@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-13
+
+Hobotnica introduces the Synaptic Ghost 3.0 spatial command OS across the Cockpit: a 5-lens dock with a fused 44px instrument header, the Nightrunner default theme with a HUD intensity dial, segmented LED telemetry gauges, a Cephalopod Orbital Radar, a Council Verdict Matrix, a keyboard Attention Triage deck, and a verb-first `GHOST//CMD` command palette.
+
+> Upgrading from `v0.3.8` requires no SQLite migrations. If you later roll back to `v0.3.8` after saving settings in `v0.3.9`, switch **Settings -> General -> Appearance -> Theme** to `Obsidian` or `Caelestia` before rolling back so `v0.3.8` does not reject the new `"nightrunner"` `themePreference` value in `settings.json`.
+
+### Added
+
+- **5-lens spatial Cockpit shell (`Alt+Shift+1` to `Alt+Shift+5`):** persistent 48px left Synaptic Dock with a hex-matrix octopus crest and whole-shell reactive alert postures (`nominal`, `working`, `hazard`, `collision`), plus five lazy-loaded lenses:
+  - **Constellation (`Alt+Shift+1`):** repository mission clusters with fiber-optic agent tentacles, collision chords, Fleet Pulse dual-track quota dials, an Omni-Directive launcher, and a toggleable **Cephalopod Orbital Radar** SVG map.
+  - **Synapse Workspace (`Alt+Shift+2`):** decoupled Narrative Focus mode, skewed LED sticky mission plan strip, dual-layer Live Execution Stage with token-scaled Wave Graph, fail-closed `STEER WAVE` (with failed-only retry), full-operation Working-Set Churn Matrix, docked `LiveChildInspector`, and a 990px half-tile compact monitor strip.
+  - **Council Verdict Matrix (`Alt+Shift+3`):** consensus arc radar, topic-aligned severity matrix, Evidence & Divergence drawer, dynamic Synthesis Funnel, persisted wave/topic/pick continuity, a prefilled review-wave builder, and a `Matrix | Raw Columns` toggle.
+  - **Attention Triage (`Alt+Shift+4`):** Inbox-Zero resolution deck with concentric Blast Radius radar, diagonal hazard-striped approval cards, safe exact-command batch approval (snapshot-bound confirmation above 5 items), and Stalled/Flatline seat recovery (`Shift+S` steer, `Shift+K` stop, `Shift+R` resume).
+  - **Neural Grid (`Alt+Shift+5`):** BYO CLI provider mesh with dual-track `5h` + `7d` remaining-quota dials, gated `on 429` failover conduits, inline Roster Architect (including read-only `hobotnica.json` repo rosters), live seat filtering, and Local Runtime Guard telemetry.
+- **Dual-axis theme engine:** `Nightrunner` is now the default theme alongside lazy-loaded `Obsidian` and an upgraded `Caelestia` sync (dual-tone `--accent-brand`, recessed `--surface-code`, and stepped ink contrast). A new client-side **HUD Intensity** dial (`Stealth`, `Tactical`, `Overdrive`) controls chamfer geometry and glow intensity independently of the palette.
+- **`GHOST//CMD` verb palette (`Ctrl+K`):** indexes live seats (`@seat`), pending approvals (`!ap` with `Alt+A`/`Alt+D` safe inline actions), waves (`#wave`), collision-aware working-set files (`/file`), saved and repo rosters (`>roster`), and context-window pressure (`ctx`).
+- **Telemetry & worktree instruments:** shared zero-entry-CSS SVG kit (`HudLedMeter`, `DualTrackQuotaDial`, `NeuralTapeSpark`, `DiffTapeBar`, `BlastRadiusRadar`) surfacing cached-input share, auto-compact thresholds, prompt-cache expiry countdowns, per-seat worktree `diffStat` / commits / dirty counts, and flatline vs background-task wait states.
+
+### Changed
+
+- **Fused 44px top instrument bar:** merges the top ribbon and thread header in Synapse to reclaim 32px vertically, keeping the segmented LED context meter visible across narrow and half-tile widths alongside a 5-stage Checkout-to-Merge PR circuit.
+- **Core daily workspace:** upgraded `Composer`, `LimitedThreadStrip`, `Timeline`, `CommandRow`, `DelegationWaveCard`, `AgentRow`, `AgentPortrait`, `NavRail`, `FleetRail`, and `NeedsYouTray` with Nightrunner HUD geometry, 2px tool signal spines, bracketed semantic stamps, laser progress bars, and tactical reticle portraits while reducing entry CSS gzip size to `13.1 KB` (under the `15 KB` budget).
+
 ## [0.3.8] - 2026-12-12
 
 Hobotnica now guides orchestrators to give each worker a focused assignment and share only the facts the whole wave needs.
@@ -504,7 +527,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.8...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.3.9...HEAD
+[0.3.9]: https://github.com/TokenBrice/hobotnica/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/TokenBrice/hobotnica/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/TokenBrice/hobotnica/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/TokenBrice/hobotnica/compare/v0.3.5...v0.3.6
