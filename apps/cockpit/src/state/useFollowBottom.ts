@@ -173,7 +173,9 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     const before = Math.round(el.scrollTop);
     el.scrollTop = nextTop;
     const after = Math.round(el.scrollTop);
-    if (after !== before) lastProgrammaticScrollTopRef.current = after;
+    // WebKit can clamp an earlier write during reflow and send one scroll event for both writes.
+    if (after !== before || lastProgrammaticScrollTopRef.current !== null)
+      lastProgrammaticScrollTopRef.current = after;
   }, []);
 
   const pinToBottom = useCallback(

@@ -181,6 +181,44 @@ describe("useFollowBottom passage anchoring", () => {
     vi.useRealTimers();
   });
 
+  it("keeps following when WebKit coalesces a clamped bottom write with async Markdown growth", () => {
+    const observer = mockResizeObserver();
+    try {
+      const apiRef: RefObject<UseFollowBottomResult | null> = { current: null };
+      act(() =>
+        root.render(
+          <FollowBottomHarness options={{ scopeKey: "short-pane" }} apiRef={apiRef}>
+            Reply
+          </FollowBottomHarness>,
+        ),
+      );
+      const scroller = apiRef.current!.scrollerRef.current!;
+      const geometry: LayoutGeometry = {
+        viewportTop: 0,
+        viewportHeight: 201,
+        contentWidth: 488,
+        scrollHeight: 588,
+        boxes: new Map(),
+      };
+      const scroll = installGeometryMock(scroller, apiRef.current!.contentRef.current!, geometry);
+      observer.trigger();
+      expect(scroller.scrollTop).toBe(387);
+      // Shorter placeholder clamps scrollTop before the pending scroll event reaches React.
+      geometry.scrollHeight = 490;
+      scroll.setScrollTopRaw(289);
+      observer.trigger();
+      geometry.scrollHeight = 3498;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+      observer.trigger();
+      expect(scroller.scrollTop).toBe(3297);
+      expect(apiRef.current?.showJumpLatest).toBe(false);
+    } finally {
+      observer.restore();
+    }
+  });
+
   it("captures and restores a passage across jumpToLatest, width resize, incoming media, tool expansion, sending a message, and cancels on user gesture", () => {
     const observer = mockResizeObserver();
     try {
