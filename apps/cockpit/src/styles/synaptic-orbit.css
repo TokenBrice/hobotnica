@@ -784,15 +784,12 @@
     color-mix(in oklab, var(--surface-popover) 85%, transparent),
     transparent
   );
-  transition:
-    opacity 150ms ease,
-    translate 150ms ease;
+  transition: opacity 150ms ease;
 }
 
 @starting-style {
   .syn-orbit-inspector {
     opacity: 0;
-    translate: 0 4px;
   }
 }
 
