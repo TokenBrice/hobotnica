@@ -65,9 +65,15 @@ export const SynapticDock = memo(function SynapticDock({
   const activeLens = useCockpitStore((state) => state.activeLens);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const globalNeedsYouCount = useCockpitStore((state) => state.globalNeedsYouCount);
+  const providers = useCockpitStore((state) => state.providers);
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const setCommandPaletteOpen = useCockpitStore((state) => state.setCommandPaletteOpen);
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
+
+  const hasProviderWarning = providers.some(
+    (provider) =>
+      provider.enabled && (provider.status === "warning" || provider.status === "error"),
+  );
 
   const handleOctopusClick = () => {
     if (activeLens === "constellation" && activeThreadId !== null) {
@@ -160,12 +166,27 @@ export const SynapticDock = memo(function SynapticDock({
         </button>
         <button
           type="button"
-          onClick={() => openSettingsModal()}
-          aria-label={`Settings (${SETTINGS_SHORTCUT})`}
-          title={`Settings (${SETTINGS_SHORTCUT})`}
-          className="syn-dock-btn"
+          onClick={() => openSettingsModal(hasProviderWarning ? "providers" : "general")}
+          aria-label={
+            hasProviderWarning
+              ? `Settings (${SETTINGS_SHORTCUT}), provider needs attention`
+              : `Settings (${SETTINGS_SHORTCUT})`
+          }
+          title={
+            hasProviderWarning
+              ? `Settings (${SETTINGS_SHORTCUT}) · provider needs attention`
+              : `Settings (${SETTINGS_SHORTCUT})`
+          }
+          className="syn-dock-btn relative"
         >
           <Settings className="h-4 w-4" aria-hidden="true" />
+          {hasProviderWarning ? (
+            <span
+              data-provider-health-dot="warning"
+              aria-hidden="true"
+              className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--status-needs-you)]"
+            />
+          ) : null}
         </button>
       </div>
     </nav>

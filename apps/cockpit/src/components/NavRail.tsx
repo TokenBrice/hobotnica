@@ -172,6 +172,7 @@ export interface NavRailProps {
   readonly onStartDraft: (projectId?: string | null) => void;
   readonly isOverlay?: boolean;
   readonly onCloseOverlay?: () => void;
+  readonly compactShellHeader?: boolean | undefined;
 }
 
 interface TelemetryChildSummary {
@@ -1154,6 +1155,7 @@ export const NavRail = memo(function NavRail({
   onStartDraft,
   isOverlay = false,
   onCloseOverlay,
+  compactShellHeader = false,
 }: NavRailProps) {
   const shell = useCockpitStore((state) => state.shell);
   const providers = useCockpitStore((state) => state.providers);
@@ -2132,89 +2134,122 @@ export const NavRail = memo(function NavRail({
           : "border-[var(--hairline-subtle)]"
       }`}
     >
-      <div className="shrink-0 px-2 pt-2 pb-1.5">
-        <div
-          data-slot="sidebar-brand-banner"
-          className="cockpit-brand-banner relative flex items-center justify-between gap-2 overflow-hidden px-2 py-2 pl-2.5"
-        >
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <img
-              src="/favicon.svg"
-              alt=""
-              className="h-10 w-10 shrink-0 rounded-[9px] shadow-[0_2px_10px_rgba(0,0,0,0.55)]"
-            />
-            <div className="flex min-w-0 flex-col gap-1">
-              <span className="cockpit-brand-wordmark truncate text-base leading-[1.05] font-bold tracking-[-0.025em]">
-                Хоботница
-              </span>
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className="inline-flex shrink-0 items-center gap-[2.5px]" aria-hidden="true">
-                  <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-claude)]" />
-                  <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-gemini)]" />
-                  <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-codex)]" />
-                  <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-glm)]" />
-                  <span className="h-1 w-1 rounded-[1px] bg-[var(--status-success)]" />
+      {compactShellHeader ? (
+        <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 pt-2 pb-1.5">
+          <span className="font-mono text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
+            Threads
+          </span>
+          {isOverlay && onCloseOverlay ? (
+            <button
+              type="button"
+              onClick={onCloseOverlay}
+              aria-label="Close navigation"
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setNavOverlayOpen(false);
+                toggleSidebarCollapsed();
+              }}
+              aria-label="Collapse sidebar"
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="shrink-0 px-2 pt-2 pb-1.5">
+          <div
+            data-slot="sidebar-brand-banner"
+            className="cockpit-brand-banner relative flex items-center justify-between gap-2 overflow-hidden px-2 py-2 pl-2.5"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <img
+                src="/favicon.svg"
+                alt=""
+                className="h-10 w-10 shrink-0 rounded-[9px] shadow-[0_2px_10px_rgba(0,0,0,0.55)]"
+              />
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="cockpit-brand-wordmark truncate text-base leading-[1.05] font-bold tracking-[-0.025em]">
+                  Хоботница
                 </span>
-                <span className="truncate font-mono text-[10px] font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-                  cockpit
-                </span>
-                {appVersionLabel ? (
+                <div className="flex min-w-0 items-center gap-1.5">
                   <span
-                    data-slot="sidebar-app-version"
-                    className="shrink-0 font-mono text-[10px] font-medium tracking-normal text-[var(--accent-brand)] tabular-nums"
+                    className="inline-flex shrink-0 items-center gap-[2.5px]"
+                    aria-hidden="true"
                   >
-                    {appVersionLabel}
+                    <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-claude)]" />
+                    <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-gemini)]" />
+                    <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-codex)]" />
+                    <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-glm)]" />
+                    <span className="h-1 w-1 rounded-[1px] bg-[var(--status-success)]" />
                   </span>
-                ) : null}
+                  <span className="truncate font-mono text-[10px] font-medium tracking-wider text-[var(--ink-muted)] uppercase">
+                    cockpit
+                  </span>
+                  {appVersionLabel ? (
+                    <span
+                      data-slot="sidebar-app-version"
+                      className="shrink-0 font-mono text-[10px] font-medium tracking-normal text-[var(--accent-brand)] tabular-nums"
+                    >
+                      {appVersionLabel}
+                    </span>
+                  ) : null}
+                </div>
               </div>
             </div>
-          </div>
 
-          <div
-            className={`flex shrink-0 flex-col items-end ${
-              globalNeedsYouCount > 0 ? "justify-between gap-1 self-stretch" : "justify-center"
-            }`}
-          >
-            {isOverlay && onCloseOverlay ? (
-              <button
-                type="button"
-                onClick={onCloseOverlay}
-                aria-label="Close navigation"
-                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setNavOverlayOpen(false);
-                  toggleSidebarCollapsed();
-                }}
-                aria-label="Collapse sidebar"
-                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <PanelLeftClose className="h-3.5 w-3.5" />
-              </button>
-            )}
+            <div
+              className={`flex shrink-0 flex-col items-end ${
+                globalNeedsYouCount > 0 ? "justify-between gap-1 self-stretch" : "justify-center"
+              }`}
+            >
+              {isOverlay && onCloseOverlay ? (
+                <button
+                  type="button"
+                  onClick={onCloseOverlay}
+                  aria-label="Close navigation"
+                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNavOverlayOpen(false);
+                    toggleSidebarCollapsed();
+                  }}
+                  aria-label="Collapse sidebar"
+                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <PanelLeftClose className="h-3.5 w-3.5" />
+                </button>
+              )}
 
-            {globalNeedsYouCount > 0 ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setAttentionInboxOpen(true);
-                  if (isOverlay) onCloseOverlay?.();
-                }}
-                aria-label={`Open Attention Inbox (${globalNeedsYouCount})`}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-needs-you)] tabular-nums hover:brightness-110"
-              >
-                <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                <span>{globalNeedsYouCount}</span>
-              </button>
-            ) : null}
+              {globalNeedsYouCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttentionInboxOpen(true);
+                    if (isOverlay) onCloseOverlay?.();
+                  }}
+                  aria-label={`Open Attention Inbox (${globalNeedsYouCount})`}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-needs-you)] tabular-nums hover:brightness-110"
+                >
+                  <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  <span>{globalNeedsYouCount}</span>
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       <div className="flex shrink-0 items-center gap-1 px-2 pb-1.5">
         <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent bg-[var(--surface-subtle)] px-2 text-xs text-[var(--ink-primary)] transition-colors focus-within:border-[var(--ring-focus)] focus-within:bg-[var(--surface-hover)]">
@@ -2475,46 +2510,48 @@ export const NavRail = memo(function NavRail({
           </span>
         </button>
 
-        <div className="mt-0.5 flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => {
-              openSettingsModal(hasProviderWarning ? "providers" : "general");
-              if (isOverlay) onCloseOverlay?.();
-            }}
-            aria-label={
-              hasProviderWarning ? "Open settings, provider needs attention" : "Open settings"
-            }
-            title={
-              hasProviderWarning
-                ? "Settings (Ctrl+,) · provider needs attention"
-                : "Settings (Ctrl+,)"
-            }
-            className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-          >
-            <Settings className="h-3.5 w-3.5" />
-            {hasProviderWarning ? (
-              <span
-                data-provider-health-dot="warning"
-                aria-hidden="true"
-                className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--status-needs-you)]"
-              />
-            ) : null}
-          </button>
+        {compactShellHeader ? null : (
+          <div className="mt-0.5 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => {
+                openSettingsModal(hasProviderWarning ? "providers" : "general");
+                if (isOverlay) onCloseOverlay?.();
+              }}
+              aria-label={
+                hasProviderWarning ? "Open settings, provider needs attention" : "Open settings"
+              }
+              title={
+                hasProviderWarning
+                  ? "Settings (Ctrl+,) · provider needs attention"
+                  : "Settings (Ctrl+,)"
+              }
+              className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              {hasProviderWarning ? (
+                <span
+                  data-provider-health-dot="warning"
+                  aria-hidden="true"
+                  className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--status-needs-you)]"
+                />
+              ) : null}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setCommandPaletteOpen(true);
-              if (isOverlay) onCloseOverlay?.();
-            }}
-            aria-label="Open command palette"
-            title="Command palette (Ctrl+K)"
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-          >
-            <Command className="h-3.5 w-3.5" />
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => {
+                setCommandPaletteOpen(true);
+                if (isOverlay) onCloseOverlay?.();
+              }}
+              aria-label="Open command palette"
+              title="Command palette (Ctrl+K)"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <Command className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </div>
       {removeProjectTarget !== null ? (
         <PanelErrorBoundary panelName="Remove project" inline={true}>

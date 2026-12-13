@@ -1452,7 +1452,11 @@ function CockpitWorkspace() {
               {layout.showNavInline ? (
                 <PanelErrorBoundary panelName="Navigation" placement="left-rail">
                   <Suspense fallback={NAV_RAIL_FALLBACK}>
-                    <NavRail searchInputRef={navSearchRef} onStartDraft={handleStartDraft} />
+                    <NavRail
+                      searchInputRef={navSearchRef}
+                      onStartDraft={handleStartDraft}
+                      compactShellHeader={true}
+                    />
                   </Suspense>
                 </PanelErrorBoundary>
               ) : null}
@@ -1663,6 +1667,7 @@ function CockpitWorkspace() {
                 onStartDraft={handleStartDraft}
                 isOverlay={true}
                 onCloseOverlay={handleCloseNav}
+                compactShellHeader={true}
               />
             </Suspense>
           </PanelErrorBoundary>
