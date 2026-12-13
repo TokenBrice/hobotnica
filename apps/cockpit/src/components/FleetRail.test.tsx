@@ -99,6 +99,50 @@ describe("FleetRail wave header layout", () => {
 
   useCockpitTestRoot((view) => ({ container, root } = view), { hidePortraits: true });
 
+  it("compares exactly the pinned seats even while another wave is selected, and discloses stale pins", () => {
+    const OLD_WAVE = "run-3:wave-old";
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      p1: makeTelemetry("p1", { waveId: OLD_WAVE, startedAtMs: T0_MS - 10_000 }),
+      p2: makeTelemetry("p2", { waveId: OLD_WAVE, startedAtMs: T0_MS - 9_000 }),
+    };
+    for (const key of ["w1", "w2", "w3", "w4"]) telemetryByKey[key] = makeTelemetry(key, {});
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeWaveHeaderProjection(),
+      },
+      subagentTelemetryByKey: telemetryByKey,
+      threadSubagentsByThreadId: {
+        [THREAD_ID]: { entries: [], nextCursor: null, loading: false, loaded: true },
+      },
+      selectedWaveIdByThreadId: { [THREAD_ID]: WAVE_ID },
+      pinnedCompareKeysByThreadId: { [THREAD_ID]: ["p1", "p2", "gone"] },
+    });
+    act(() => root.render(<FleetRail threadId={THREAD_ID} />));
+
+    const compare = container.querySelector<HTMLButtonElement>('[data-fleet-focus="compare"]')!;
+    expect(compare.getAttribute("aria-label")).toBe(
+      "Compare pinned (2), 1 stale pin ignored (Alt+C)",
+    );
+    expect(compare.querySelector("[data-fleet-stale-pins]")?.textContent).toContain("1 stale");
+    act(() => compare.click());
+    expect(useCockpitStore.getState().compareOpen).toBe(true);
+    expect(useCockpitStore.getState().compareSeatKeysByThreadId[THREAD_ID]).toEqual(["p1", "p2"]);
+
+    const waveCompare = container.querySelector<HTMLButtonElement>(
+      `section[data-wave-id="${WAVE_ID}"] [data-wave-actions] button[aria-label^="Compare "]`,
+    )!;
+    act(() => waveCompare.click());
+    expect(useCockpitStore.getState().compareSeatKeysByThreadId[THREAD_ID]?.toSorted()).toEqual([
+      "w1",
+      "w2",
+      "w3",
+      "w4",
+    ]);
+  });
+
   it("keeps wave actions reachable and requires confirmation even for one remaining seat", async () => {
     const stopSubagentWave = vi.fn().mockResolvedValue({ stopped: ["a1"], failed: [] });
     const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {

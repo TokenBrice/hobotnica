@@ -24,10 +24,12 @@ import {
   makeCodexProjection,
   makeFleetTelemetry,
   makeNavThread,
+  makeSubagentSummary,
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
 import { mockResizeObserver } from "../../testUtils/mockResizeObserver.ts";
 import { CockpitRpcError } from "../../wire/rpcClient.ts";
+import { buildWaveReport, describeWaveReport } from "./StageWaveReport.tsx";
 import { SynapseExecutionStage } from "./SynapseExecutionStage.tsx";
 import { SynapticPlanStrip } from "./SynapticPlanStrip.tsx";
 import { SynapticWaveGraph } from "./SynapticWaveGraph.tsx";
@@ -719,10 +721,11 @@ describe("SynapseExecutionStage", () => {
 
     const deck = stage.querySelector<HTMLElement>("[data-stage-inspector-deck]")!;
     expect(deck.querySelector('aside[aria-label="Live child inspector"]')).toBeNull();
-    const cta = findButtonByText(deck, "Inspect Seat worker")!;
-    expect(cta).toBeDefined();
+    expect(deck.querySelector("[data-stage-seat-picker]")).toBeNull();
+    const row = deck.querySelector<HTMLButtonElement>('[data-report-seat="worker"]')!;
+    expect(row.getAttribute("aria-label")).toContain("Inspect Seat worker");
 
-    await act(async () => cta.click());
+    await act(async () => row.click());
     await flushMicrotasks();
     expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("worker");
     expect(deck.querySelector('aside[aria-label="Live child inspector"]')).not.toBeNull();
@@ -801,7 +804,11 @@ describe("SynapseExecutionStage", () => {
     await flushMicrotasks();
     expect(useCockpitStore.getState().inspectedChild.target).toBeNull();
     expect(graph().dataset.waveId).toBe(WAVE_OLD);
-    expect(stage.querySelector("[data-stage-counts]")?.textContent).toContain("1 seats");
+    expect(stage.querySelector("[data-stage-wave-done]")?.textContent).toBe("1 of 1 done");
+    expect(stage.querySelector("[data-stage-thread-total]")?.textContent).toBe("3 total in thread");
+    expect(
+      stage.querySelector("[data-stage-wave-report]")?.getAttribute("data-stage-wave-report"),
+    ).toBe(WAVE_OLD);
   });
 
   it("persists the selected wave per thread and compares exactly that wave's seats", () => {
@@ -1170,6 +1177,257 @@ describe("SynapseExecutionStage", () => {
     } finally {
       observer.restore();
     }
+  });
+
+  function seedFinishedWave() {
+    const done = (key: string, index: number, workingSet: WireSubagentWorkingSetEntry[] = []) =>
+      seat(key, {
+        startedAtMs: T0_MS + 60_000 + index,
+        phase: "completed",
+        completedAtMs: T0_MS + 90_000,
+        workingSet,
+      });
+    seedStore([
+      seat("old-1", {
+        waveId: WAVE_OLD,
+        startedAtMs: T0_MS,
+        phase: "completed",
+        completedAtMs: T0_MS + 1,
+      }),
+      seat("old-2", {
+        waveId: WAVE_OLD,
+        startedAtMs: T0_MS + 1,
+        phase: "completed",
+        completedAtMs: T0_MS + 2,
+      }),
+      done("layout", 0, [edit("src/Orbit.tsx"), read("src/Index.tsx")]),
+      done("routing", 1, [edit("src/route.ts"), edit("src/Orbit.tsx", T0_MS + 5)]),
+      done("labels", 2),
+      done("access", 3),
+    ]);
+    const summary = (key: string, resultPreview: string | null) =>
+      makeSubagentSummary({
+        key,
+        subagentId: key,
+        threadId: THREAD_ID,
+        waveId: WAVE_NEW,
+        title: `Seat ${key}`,
+        resultPreview,
+      });
+    useCockpitStore.setState({
+      threadSubagentsByThreadId: {
+        [THREAD_ID]: {
+          entries: [
+            summary("layout", "Slots stay stable.\nMore detail"),
+            summary("routing", "Owner link missing."),
+            summary("labels", "Labels are clear."),
+            summary("access", null),
+          ],
+          nextCursor: null,
+          loading: false,
+          loaded: true,
+        },
+      },
+    });
+  }
+
+  it("turns the idle deck into a finished wave report scoped to exactly that wave", async () => {
+    const getTurnItem = vi.fn();
+    const onLocateWave = vi.fn();
+    seedFinishedWave();
+    useCockpitStore.setState({ getTurnItem });
+    act(() =>
+      root.render(
+        <SynapseExecutionStage
+          threadId={THREAD_ID}
+          onClose={vi.fn()}
+          onLocateWave={onLocateWave}
+        />,
+      ),
+    );
+    const stage = container.querySelector<HTMLElement>("[data-synapse-execution-stage]")!;
+    expect(stage.querySelector("[data-stage-wave-done]")?.textContent).toBe("4 of 4 done");
+    expect(stage.querySelector("[data-stage-thread-total]")?.textContent).toBe("6 total in thread");
+
+    const report = stage.querySelector<HTMLElement>(`[data-stage-wave-report="${WAVE_NEW}"]`)!;
+    expect(report.dataset.reportState).toBe("finished");
+    expect(report.querySelector("[data-report-tally]")?.textContent).toBe("4 of 4 done");
+    expect(report.querySelectorAll(".syn-report-bars > i")).toHaveLength(4);
+    expect(report.querySelector("[data-report-summary]")?.textContent).toBe(
+      "All 4 seats returned · 1 without a report.",
+    );
+    const rows = Array.from(report.querySelectorAll<HTMLElement>("[data-report-seat]"));
+    expect(rows.map((row) => row.dataset.reportSeat)).toEqual([
+      "layout",
+      "routing",
+      "labels",
+      "access",
+    ]);
+    expect(rows[0]!.querySelector("[data-report-outcome]")?.textContent).toBe("Slots stay stable.");
+    expect(rows[3]!.querySelector('[data-report-outcome="missing"]')?.textContent).toBe(
+      "No report yet",
+    );
+    // Reads stay out of the changed paths; the scope unions every seat's edits once.
+    expect(rows[0]!.querySelector("[data-report-paths]")?.textContent).toBe("src/Orbit.tsx");
+    expect(
+      Array.from(report.querySelectorAll(".syn-report-scope-list > li")).map(
+        (li) => li.textContent,
+      ),
+    ).toEqual(["src/Orbit.tsx", "src/route.ts"]);
+    // The report only reads projected previews; it never fetches raw reports.
+    expect(getTurnItem).not.toHaveBeenCalled();
+
+    const compare = stage.querySelector<HTMLButtonElement>("[data-stage-compare]")!;
+    expect(compare.textContent).toContain("Compare 4");
+    expect(stage.querySelectorAll("[data-stage-compare]")).toHaveLength(1);
+    expect(report.querySelector("[data-stage-compare-pinned]")).toBeNull();
+
+    act(() => report.querySelector<HTMLButtonElement>("[data-stage-locate-wave]")!.click());
+    expect(onLocateWave).toHaveBeenCalledExactlyOnceWith(THREAD_ID, WAVE_NEW);
+
+    act(() => report.querySelector<HTMLButtonElement>("[data-stage-save-roster]")!.click());
+    expect(useCockpitStore.getState().saveRosterTarget).toEqual({
+      threadId: THREAD_ID,
+      waveId: WAVE_NEW,
+    });
+
+    // A row click swaps the report for the inspector; closing restores the same wave report.
+    await act(async () => rows[1]!.click());
+    await flushMicrotasks();
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("routing");
+    expect(stage.querySelector("[data-stage-wave-report]")).toBeNull();
+    await act(async () => useCockpitStore.getState().inspectSubagent(null));
+    await flushMicrotasks();
+    expect(
+      stage.querySelector("[data-stage-wave-report]")?.getAttribute("data-stage-wave-report"),
+    ).toBe(WAVE_NEW);
+
+    act(() => compare.click());
+    expect(useCockpitStore.getState().compareSeatKeysByThreadId[THREAD_ID]).toEqual([
+      "layout",
+      "routing",
+      "labels",
+      "access",
+    ]);
+  });
+
+  it("hides Locate wave without a handler", () => {
+    seedFinishedWave();
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    expect(container.querySelector("[data-stage-locate-wave]")).toBeNull();
+  });
+
+  it("offers Compare pinned with the exact pins beside the wave compare and discloses stale pins", () => {
+    seedFinishedWave();
+    useCockpitStore.setState({
+      pinnedCompareKeysByThreadId: { [THREAD_ID]: ["old-1", "old-2", "gone"] },
+    });
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    const pinned = container.querySelector<HTMLButtonElement>("[data-stage-compare-pinned]")!;
+    expect(pinned.textContent).toContain("Compare pinned 2");
+    expect(pinned.querySelector("[data-stale-pins]")?.textContent).toContain("1 stale");
+    expect(pinned.getAttribute("aria-label")).toBe("Compare 2 pinned seats, 1 stale pin ignored");
+    act(() => pinned.click());
+    expect(useCockpitStore.getState().compareSeatKeysByThreadId[THREAD_ID]).toEqual([
+      "old-1",
+      "old-2",
+    ]);
+
+    act(() => container.querySelector<HTMLButtonElement>("[data-stage-compare]")!.click());
+    expect(useCockpitStore.getState().compareSeatKeysByThreadId[THREAD_ID]).toEqual([
+      "layout",
+      "routing",
+      "labels",
+      "access",
+    ]);
+  });
+
+  it("orders a live wave's summary blockers first with activity and the latest event", () => {
+    seedStore([
+      seat("runner", {
+        currentActivityLabel: "Editing src/Orbit.tsx",
+        latestSnippet: "Angles fixed.\nChecking a fifth thread.",
+        workingSet: [edit("src/Orbit.tsx")],
+      }),
+      seat("gated", {
+        startedAtMs: T0_MS + 60_001,
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "approval",
+            targetThreadId: "child-gated",
+            requestId: "req-1",
+            audience: "operator",
+            summary: "Run migration",
+            awaitingSinceMs: T0_MS + 61_000,
+          },
+        ],
+      }),
+      seat("broken", {
+        startedAtMs: T0_MS + 60_002,
+        phase: "failed",
+        completedAtMs: T0_MS + 70_000,
+        failureSummary: "Tests exploded",
+      }),
+    ]);
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    const report = container.querySelector<HTMLElement>("[data-stage-wave-report]")!;
+    expect(report.dataset.reportState).toBe("live");
+    const rows = Array.from(report.querySelectorAll<HTMLElement>("[data-report-seat]"));
+    expect(rows.map((row) => [row.dataset.reportSeat, row.dataset.blocking])).toEqual([
+      ["gated", "true"],
+      ["broken", "true"],
+      ["runner", undefined],
+    ]);
+    expect(rows[1]!.querySelector("[data-report-outcome]")?.textContent).toBe("Tests exploded");
+    expect(rows[2]!.querySelector("[data-report-activity]")?.textContent).toBe(
+      "Editing src/Orbit.tsx",
+    );
+    expect(rows[2]!.querySelector("[data-report-latest]")?.textContent).toBe("Angles fixed.");
+    expect(report.querySelector("[data-report-summary]")?.textContent).toBe(
+      "1 need you · 1 failed · 1 running.",
+    );
+    // Saving a roster waits for the wave to settle; steer stays available above.
+    expect(report.querySelector("[data-stage-save-roster]")).toBeNull();
+    expect(container.querySelector("[data-stage-wave-steer]")).not.toBeNull();
+  });
+
+  it("counts verdicts and aggregates bars for large waves in the pure report", () => {
+    seedStore(
+      Array.from({ length: 20 }, (_, index) =>
+        seat(`s${index}`, {
+          startedAtMs: T0_MS + 60_000 + index,
+          phase: "completed",
+          completedAtMs: T0_MS + 90_000,
+        }),
+      ),
+    );
+    const [wave] = groupFleetAgentsByWave(fleet(), "all");
+    const agents = wave!.agents.map((agent, index) =>
+      index === 3
+        ? {
+            ...agent,
+            structuredVerdict: {
+              verdict: "block" as const,
+              summary: "Owner missing",
+              blockersCount: 2,
+            },
+          }
+        : agent,
+    );
+    const report = buildWaveReport({ ...wave!, agents });
+    expect(report.seats[0]!.agent.key).toBe(agents[3]!.key);
+    expect(report.seats[0]!.outcome).toBe("Owner missing");
+    expect(report.blockingVerdicts).toBe(1);
+    expect(report.missingReports).toBe(19);
+    expect(describeWaveReport(report)).toBe(
+      "All 20 seats returned · 1 blocking verdict · 19 without a report.",
+    );
+
+    act(() => root.render(<SynapseExecutionStage threadId={THREAD_ID} onClose={vi.fn()} />));
+    const bars = container.querySelector<HTMLElement>(".syn-report-bars")!;
+    expect(bars.dataset.aggregated).toBe("true");
+    expect(bars.querySelectorAll("i")).toHaveLength(1);
   });
 
   it("renders a quiet empty state when the thread has no subagents", () => {

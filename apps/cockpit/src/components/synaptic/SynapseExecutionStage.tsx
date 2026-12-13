@@ -30,6 +30,7 @@ import { summarizeFleet } from "../../state/subagentFormat.ts";
 import { CockpitRpcError } from "../../wire/rpcClient.ts";
 import { LiveChildInspector } from "../LiveChildInspector.tsx";
 import { PanelErrorBoundary } from "../PanelErrorBoundary.tsx";
+import { StageWaveReport, buildWaveReport } from "./StageWaveReport.tsx";
 import { SynapticWaveGraph } from "./SynapticWaveGraph.tsx";
 import { WorkingSetMatrix, countWorkingSetCollisionFiles } from "./WorkingSetMatrix.tsx";
 
@@ -42,7 +43,11 @@ export interface SynapseExecutionStageProps {
     | undefined;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
   readonly onClose: () => void;
+  /** Opens the named wave in Constellation; the Stage hides Locate when absent. */
+  readonly onLocateWave?: ((threadId: string, waveId: string) => void) | undefined;
 }
+
+const EMPTY_KEYS: ReadonlyArray<string> = [];
 
 // Below this top-layer width the graph and matrix columns stop fitting side by side.
 const NARROW_TOP_WIDTH_PX = 680;
@@ -390,6 +395,7 @@ function ThreadSynapseExecutionStage({
   onOpenImage,
   onForwardedShortcut,
   onClose,
+  onLocateWave,
 }: SynapseExecutionStageProps) {
   const allAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
@@ -400,6 +406,10 @@ function ThreadSynapseExecutionStage({
   const setSelectedWaveIdForThread = useCockpitStore((state) => state.setSelectedWaveIdForThread);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   const openCompareWithKeys = useCockpitStore((state) => state.openCompareWithKeys);
+  const openSaveRosterDialog = useCockpitStore((state) => state.openSaveRosterDialog);
+  const pinnedKeys = useCockpitStore(
+    (state) => state.pinnedCompareKeysByThreadId[threadId] ?? EMPTY_KEYS,
+  );
 
   const inspectedKey = inspectedTarget?.key ?? null;
   const setSelectedWaveId = (waveId: string | null) => setSelectedWaveIdForThread(threadId, waveId);
@@ -428,6 +438,10 @@ function ThreadSynapseExecutionStage({
     null;
   const waveAgents = wave?.agents ?? allAgents;
   const counts = useMemo(() => summarizeFleet(waveAgents, threadsById), [threadsById, waveAgents]);
+  const report = useMemo(
+    () => (wave === null ? null : buildWaveReport(wave, threadsById)),
+    [threadsById, wave],
+  );
   const narrow = useNarrowTopLayer(topRef, waves.length > 0);
   const collisionCount = useMemo(() => countWorkingSetCollisionFiles(waveAgents), [waveAgents]);
   const inspecting = inspectedTarget !== null;
@@ -445,9 +459,21 @@ function ThreadSynapseExecutionStage({
     });
   };
 
-  const waveSeatKeys = (wave?.agents ?? []).map((agent) => agent.key);
+  const waveSeatKeys = useMemo(() => (wave?.agents ?? []).map((agent) => agent.key), [wave]);
   const canCompare = waveSeatKeys.length >= 2;
-  const suggestedSeat = waveAgents.find((agent) => agent.isActive) ?? waveAgents[0] ?? null;
+  const pinnedCompare = useMemo(() => {
+    const known = new Set(allAgents.map((agent) => agent.key));
+    const keys = [...new Set(pinnedKeys)].filter((key) => known.has(key));
+    const stale = new Set(pinnedKeys).size - keys.length;
+    const sameAsWave =
+      keys.length === waveSeatKeys.length && keys.every((key) => waveSeatKeys.includes(key));
+    // Pins only earn their own button when they name a different set than the wave.
+    return (keys.length >= 2 || stale > 0) && !sameAsWave ? { keys, stale } : null;
+  }, [allAgents, pinnedKeys, waveSeatKeys]);
+  const compareLabel =
+    wave === null
+      ? "Compare seats (Alt+C)"
+      : `Compare ${waveSeatKeys.length} ${wave.label} seats (Alt+C)`;
   const tabId = (pane: TopPane) => `${paneIdBase}-tab-${pane}`;
   const panelId = (pane: TopPane) => `${paneIdBase}-panel-${pane}`;
   const paneProps = (pane: TopPane) =>
@@ -494,11 +520,15 @@ function ThreadSynapseExecutionStage({
         <h2 className="syn-stage-eyebrow">Live Execution Stage</h2>
         <span
           data-stage-counts=""
-          aria-label={`${counts.running} running, ${counts.needsYou} need you, ${counts.failed} failed, ${counts.done} done of ${counts.total} seats`}
+          aria-label={`${wave === null ? "" : `${wave.label}: `}${counts.done} of ${counts.total} done, ${counts.running} running, ${counts.needsYou} need you, ${counts.failed} failed; ${allAgents.length} total in thread`}
           className="syn-stage-counts"
         >
-          {wave !== null ? <span className="truncate">{wave.label}</span> : null}
-          <span>{counts.total} seats</span>
+          {wave !== null ? (
+            <span className="truncate text-[var(--ink-primary)]">{wave.label}</span>
+          ) : null}
+          <span data-stage-wave-done="">
+            {counts.done} of {counts.total} done
+          </span>
           {counts.running > 0 ? (
             <span className="text-[var(--status-working)]">{counts.running} running</span>
           ) : null}
@@ -508,23 +538,21 @@ function ThreadSynapseExecutionStage({
           {counts.failed > 0 ? (
             <span className="text-[var(--status-failed)]">{counts.failed} failed</span>
           ) : null}
-          {counts.done > 0 ? (
-            <span className="text-[var(--status-success)]">{counts.done} done</span>
-          ) : null}
+          <span data-stage-thread-total="" className="syn-stage-counts-total">
+            {allAgents.length} total in thread
+          </span>
         </span>
         <button
           type="button"
           data-stage-compare=""
           disabled={!canCompare}
-          aria-label={
-            wave === null ? "Compare seats (Alt+C)" : `Compare ${wave.label} seats (Alt+C)`
-          }
-          title={wave === null ? "Compare seats (Alt+C)" : `Compare ${wave.label} seats (Alt+C)`}
+          aria-label={compareLabel}
+          title={compareLabel}
           onClick={() => openCompareWithKeys(threadId, waveSeatKeys)}
           className="syn-stage-btn"
         >
           <Columns2 className="h-3 w-3" />
-          <span>Compare</span>
+          <span>Compare{canCompare ? ` ${waveSeatKeys.length}` : ""}</span>
           <kbd className="syn-stage-kbd">Alt+C</kbd>
         </button>
         <button
@@ -653,23 +681,20 @@ function ThreadSynapseExecutionStage({
                   onForwardedShortcut={onForwardedShortcut}
                 />
               </PanelErrorBoundary>
-            ) : (
-              <div data-stage-seat-picker="" className="syn-stage-deck-empty">
-                <span className="syn-section-title">Live child inspector</span>
-                <p className="text-xs">
-                  Select a seat in the wave graph or working set to stream it here.
-                </p>
-                {suggestedSeat !== null ? (
-                  <button
-                    type="button"
-                    onClick={() => handleSelectSeat(suggestedSeat)}
-                    className="syn-stage-cta"
-                  >
-                    <span className="truncate">Inspect {suggestedSeat.title}</span>
-                  </button>
-                ) : null}
-              </div>
-            )}
+            ) : wave !== null && report !== null ? (
+              <StageWaveReport
+                key={wave.waveId}
+                wave={wave}
+                report={report}
+                pinnedCompare={pinnedCompare}
+                onInspect={handleSelectSeat}
+                onComparePinned={(keys) => openCompareWithKeys(threadId, keys)}
+                onLocateWave={
+                  onLocateWave === undefined ? null : () => onLocateWave(threadId, wave.waveId)
+                }
+                onSaveRoster={() => openSaveRosterDialog({ threadId, waveId: wave.waveId })}
+              />
+            ) : null}
           </div>
         </div>
       )}

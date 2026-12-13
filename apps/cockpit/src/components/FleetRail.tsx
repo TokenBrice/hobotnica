@@ -718,7 +718,6 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   const selectThread = useCockpitStore((state) => state.selectThread);
   const togglePinForCompare = useCockpitStore((state) => state.togglePinForCompare);
   const openCompareWithKeys = useCockpitStore((state) => state.openCompareWithKeys);
-  const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
   const stopSubagentWave = useCockpitStore((state) => state.stopSubagentWave);
   const loadThreadSubagents = useCockpitStore((state) => state.loadThreadSubagents);
 
@@ -880,9 +879,10 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
     togglePinForCompare(threadId, key);
   };
 
+  // Pass the exact candidate set: a bare open would substitute the Stage's selected wave for the pins.
   const handleOpenCompare = () => {
     if (compareCandidateKeys.length < 2) return;
-    setCompareOpen(true);
+    openCompareWithKeys(threadId, compareCandidateKeys);
   };
 
   const handleStopWave = async (waveId: string, agents: readonly FleetAgentEntry[]) => {
@@ -1061,8 +1061,10 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
     filterTabRefs.current[nextIndex]?.focus();
   };
 
-  const compareLabel =
-    validPinnedCount >= 2 ? `Compare pinned (${validPinnedCount})` : "Compare wave";
+  const stalePinCount = pinnedSet.size - validPinnedCount;
+  const compareLabel = `${
+    validPinnedCount >= 2 ? `Compare pinned (${validPinnedCount})` : "Compare wave"
+  }${stalePinCount > 0 ? `, ${stalePinCount} stale ${stalePinCount === 1 ? "pin" : "pins"} ignored` : ""}`;
 
   return (
     <aside
@@ -1102,6 +1104,11 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
             >
               <Columns2 className="h-3 w-3" />
               <span>Compare{validPinnedCount >= 2 ? ` (${validPinnedCount})` : ""}</span>
+              {stalePinCount > 0 ? (
+                <span data-fleet-stale-pins={stalePinCount} className="text-[var(--ink-faint)]">
+                  · {stalePinCount} stale
+                </span>
+              ) : null}
             </button>
           ) : null}
           <button

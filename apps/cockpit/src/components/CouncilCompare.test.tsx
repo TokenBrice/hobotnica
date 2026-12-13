@@ -580,6 +580,92 @@ describe("CouncilCompare whole-round digest", () => {
   });
 });
 
+describe("CouncilCompare matrix hydration and scope", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), {
+    hidePortraits: true,
+    restoreWindowWidth: true,
+  });
+
+  it("bounds matrix report hydration to four in flight and drains the rest as each settles", async () => {
+    const ids = Array.from({ length: 10 }, (_, index) => `mx-${index}`);
+    const subagents = ids.map((id) => ({
+      ...makeSubagent(id, null),
+      resultOmitted: true as const,
+    }));
+    const items = subagents.map((subagent) => ({
+      ...makeTurnItem(subagent),
+      id: `report-${subagent.id}`,
+      status: "completed" as const,
+      resultOmitted: true as const,
+    }));
+    const resolvers = new Map<string, () => void>();
+    const getTurnItem = vi.fn(
+      (_threadId: string, itemId: string) =>
+        new Promise<{ readonly item: WireOrchestrationV2SubagentTurnItem }>((resolve) => {
+          const { resultOmitted: _omitted, ...item } = items.find(
+            (candidate) => candidate.id === itemId,
+          )!;
+          resolvers.set(itemId, () => resolve({ item: { ...item, result: `Report ${itemId}` } }));
+        }),
+    );
+    useCockpitStore.setState({
+      getTurnItem,
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ids },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: { ...makeRoundProjection(subagents), turnItems: items },
+      },
+    });
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="matrix" />),
+    );
+    expect(getTurnItem).toHaveBeenCalledTimes(4);
+
+    const first = getTurnItem.mock.calls[0]![1];
+    await act(async () => resolvers.get(first)!());
+    expect(getTurnItem).toHaveBeenCalledTimes(5);
+
+    for (let round = 0; round < 10; round += 1) {
+      const pending = getTurnItem.mock.calls
+        .map(([, itemId]) => itemId)
+        .filter((itemId) => resolvers.has(itemId));
+      for (const itemId of pending) {
+        const resolve = resolvers.get(itemId)!;
+        resolvers.delete(itemId);
+        await act(async () => resolve());
+      }
+    }
+    expect(getTurnItem.mock.calls.map(([, itemId]) => itemId).toSorted()).toEqual(
+      items.map((item) => item.id).toSorted(),
+    );
+    expect(container.querySelector("[data-compare-scope]")?.textContent).toBe("Wave 1 · 10 seats");
+  });
+
+  it("labels a pinned scope and discloses missing seats", async () => {
+    const subagents = ["pin-a", "pin-b"].map((id) => makeSubagent(id, "Done"));
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["pin-a", "pin-b", "pin-gone"] },
+      pinnedCompareKeysByThreadId: { [THREAD_ID]: ["pin-a", "pin-b"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeRoundProjection(subagents),
+      },
+    });
+    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    const scope = container.querySelector<HTMLElement>("[data-compare-scope]")!;
+    expect(scope.dataset.compareScope).toBe("pinned");
+    expect(scope.textContent).toBe("Pinned · 2 seats · 1 missing");
+  });
+});
+
 describe("CouncilCompare seats, headings, and overlaps", () => {
   let container: HTMLDivElement;
   let root: Root;

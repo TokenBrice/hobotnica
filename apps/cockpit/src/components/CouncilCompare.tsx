@@ -40,6 +40,7 @@ import {
   type MarkdownHeadingAnchor,
 } from "../state/councilCompareHelpers.ts";
 import {
+  groupFleetAgentsByWave,
   resolveCompareCandidateKeys,
   selectFleetAgentsForThread,
   type FleetAgentEntry,
@@ -340,6 +341,36 @@ function buildSectionSyncPills(
     .map(({ key, label, matchCount }) => ({ key, label, matchCount }));
 }
 
+interface CompareScope {
+  readonly kind: "pinned" | "wave" | "partial" | "mixed";
+  readonly label: string;
+}
+
+/** Names exactly which seats are compared so pinned and wave scopes are never confused. */
+function describeCompareScope(
+  allAgents: ReadonlyArray<FleetAgentEntry>,
+  entries: ReadonlyArray<FleetAgentEntry>,
+  pinnedKeys: ReadonlyArray<string>,
+): CompareScope | null {
+  if (entries.length === 0) return null;
+  const keys = new Set(entries.map((entry) => entry.key));
+  const count = `${keys.size} ${keys.size === 1 ? "seat" : "seats"}`;
+  const pinned = new Set(pinnedKeys.filter((key) => allAgents.some((agent) => agent.key === key)));
+  if (pinned.size >= 2 && pinned.size === keys.size && [...pinned].every((key) => keys.has(key))) {
+    return { kind: "pinned", label: `Pinned · ${count}` };
+  }
+  const waveIds = new Set(entries.map((entry) => entry.waveId));
+  if (waveIds.size > 1) return { kind: "mixed", label: `${count} · ${waveIds.size} waves` };
+  const wave = groupFleetAgentsByWave(allAgents, "all").find((group) => waveIds.has(group.waveId));
+  if (wave === undefined) return { kind: "mixed", label: count };
+  return wave.agents.length === keys.size
+    ? { kind: "wave", label: `${wave.label} · ${count}` }
+    : { kind: "partial", label: `${keys.size} of ${wave.agents.length} in ${wave.label}` };
+}
+
+// A large matrix would otherwise fire one raw report fetch per seat on open.
+const MAX_REPORT_HYDRATIONS_IN_FLIGHT = 4;
+
 export function CouncilCompare({
   threadId,
   defaultViewMode = "columns",
@@ -454,6 +485,11 @@ export function CouncilCompare({
     };
   }, [allAgents, compareSeatKeys, pinnedKeys]);
 
+  const compareScope = useMemo(
+    () => describeCompareScope(allAgents, candidateEntries, pinnedKeys),
+    [allAgents, candidateEntries, pinnedKeys],
+  );
+
   const seats = useMemo<ReadonlyArray<ResolvedCouncilSeat>>(
     () =>
       candidateEntries.map((entry) => {
@@ -520,6 +556,7 @@ export function CouncilCompare({
   }, []);
 
   const latestSeatsRef = useRef(seats);
+  const hydrationQueueRef = useRef<ReadonlyArray<ResolvedCouncilSeat>>([]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -576,8 +613,15 @@ export function CouncilCompare({
   );
 
   // The matrix reads every seat's report and structured result; raw columns hydrate only open columns.
+  // Open columns queue first so a bounded pump reaches what the operator is reading.
   const isMatrixView = viewMode === "matrix";
-  const hydratedSeats = isMatrixView ? seats : openSeats;
+  const hydratedSeats = useMemo(
+    () =>
+      isMatrixView
+        ? [...openSeats, ...seats.filter((seat) => !openSeats.includes(seat))]
+        : openSeats,
+    [isMatrixView, openSeats, seats],
+  );
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches omitted reports and retries empty running results when their seats finish
   useEffect(() => {
@@ -589,6 +633,7 @@ export function CouncilCompare({
       failedHydrationIdsRef.current.clear();
     }
     latestSeatsRef.current = seats;
+    hydrationQueueRef.current = hydratedSeats;
     const reconnected =
       connectionState === "connected" && prevConnectionStateRef.current !== "connected";
     prevConnectionStateRef.current = connectionState;
@@ -611,6 +656,7 @@ export function CouncilCompare({
       if (wasTerminal !== undefined && (wasTerminal || !status.isTerminal)) {
         return;
       }
+      if (inFlightHydrationIdsRef.current.size >= MAX_REPORT_HYDRATIONS_IN_FLIGHT) return;
 
       const request = Symbol();
       inFlightHydrationIdsRef.current.set(itemId, request);
@@ -619,45 +665,53 @@ export function CouncilCompare({
         inFlightHydrationIdsRef.current.delete(itemId);
         return mountedRef.current;
       };
-      void getTurnItem(threadId, itemId).then(
-        (res) => {
-          if (!isCurrent()) return;
-          const item = res.item?.type === "subagent" ? res.item : null;
-          const resultText = !item?.resultOmitted && item?.result?.trim() ? item.result : null;
-          const review = readCouncilReview(
-            item?.structuredVerdict ?? entry.structuredVerdict,
-            res.structuredResult,
-          );
-          if (resultText === null && review === undefined) {
-            emptyHydrationIdsRef.current.set(itemId, status.isTerminal);
-            if (!status.isTerminal) {
-              const terminalSeat = latestSeatsRef.current.find(
-                (seat) => seat.entry.turnItemId === itemId && seat.status.isTerminal,
-              );
-              if (terminalSeat) hydrate(terminalSeat);
+      void getTurnItem(threadId, itemId)
+        .then(
+          (res) => {
+            if (!isCurrent()) return;
+            const item = res.item?.type === "subagent" ? res.item : null;
+            const resultText = !item?.resultOmitted && item?.result?.trim() ? item.result : null;
+            const review = readCouncilReview(
+              item?.structuredVerdict ?? entry.structuredVerdict,
+              res.structuredResult,
+            );
+            if (resultText === null && review === undefined) {
+              emptyHydrationIdsRef.current.set(itemId, status.isTerminal);
+              if (!status.isTerminal) {
+                const terminalSeat = latestSeatsRef.current.find(
+                  (seat) => seat.entry.turnItemId === itemId && seat.status.isTerminal,
+                );
+                if (terminalSeat) hydrate(terminalSeat);
+              }
+              return;
             }
-            return;
-          }
-          if (review !== undefined || status.isTerminal || entry.origin !== "app_owned") {
-            completedHydrationIdsRef.current.add(itemId);
-          } else {
-            emptyHydrationIdsRef.current.set(itemId, false);
-          }
-          setHydratedReports((prev) => ({
-            ...prev,
-            [itemId]: {
-              text: resultText,
-              review,
-              structuredResult: res.structuredResult ?? null,
-            },
-          }));
-        },
-        () => {
-          if (isCurrent()) failedHydrationIdsRef.current.add(itemId);
-        },
-      );
+            if (review !== undefined || status.isTerminal || entry.origin !== "app_owned") {
+              completedHydrationIdsRef.current.add(itemId);
+            } else {
+              emptyHydrationIdsRef.current.set(itemId, false);
+            }
+            setHydratedReports((prev) => ({
+              ...prev,
+              [itemId]: {
+                text: resultText,
+                review,
+                structuredResult: res.structuredResult ?? null,
+              },
+            }));
+          },
+          () => {
+            if (isCurrent()) failedHydrationIdsRef.current.add(itemId);
+          },
+        )
+        .then(() => {
+          // Each settled slot pulls the next queued seat; a thread switch already reset the queue.
+          if (mountedRef.current && hydrationThreadIdRef.current === threadId) drain();
+        });
     };
-    for (const seat of hydratedSeats) hydrate(seat);
+    const drain = () => {
+      for (const seat of hydrationQueueRef.current) hydrate(seat);
+    };
+    drain();
   }, [connectionState, getTurnItem, hydratedSeats, seats, threadId]);
 
   const sectionSyncPills = useMemo(() => buildSectionSyncPills(openSeats), [openSeats]);
@@ -863,6 +917,15 @@ export function CouncilCompare({
             <h2 className="shrink-0 text-sm font-medium text-[var(--ink-primary)]">
               Council Compare
             </h2>
+            {compareScope !== null ? (
+              <span
+                data-compare-scope={compareScope.kind}
+                className="shrink-0 rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] px-1.5 font-mono text-2xs text-[var(--ink-secondary)]"
+              >
+                {compareScope.label}
+                {unresolvedSeatKeys.length > 0 ? ` · ${unresolvedSeatKeys.length} missing` : ""}
+              </span>
+            ) : null}
             {isMatrixView ? null : (
               <span className="tabular-nums truncate font-mono text-2xs text-[var(--ink-muted)]">
                 {hasSplitVerdicts(seats) ? (
