@@ -22,8 +22,10 @@ import {
   T0_MS,
 } from "../../testUtils/cockpitFixtures.ts";
 import {
+  dedupeWarnings,
   diffPlans,
   formatAge,
+  msUntilAgeChanges,
   type GridWorkloadState,
   placeRoutes,
   planRoster,
@@ -275,6 +277,75 @@ describe("planRoster", () => {
     expect(plan.warnings.find((warning) => warning.slotId === "c")?.kind).toBe("inherited");
   });
 
+  it("checks slots whose provider is not installed, unavailable or reporting an error", () => {
+    const plan = planRoster(
+      {
+        id: "w",
+        name: "W",
+        keywords: ["w"],
+        seats: [
+          { id: "absent", target: { providerInstanceId: "absent" } },
+          { id: "away", target: { providerInstanceId: "away" } },
+          { id: "broken", target: { providerInstanceId: "broken" } },
+          { id: "off", target: { providerInstanceId: "off" } },
+        ],
+      },
+      [
+        makeProvider({ instanceId: "absent", displayName: "Absent", installed: false }),
+        makeProvider({
+          instanceId: "away",
+          displayName: "Away",
+          availability: "unavailable",
+          unavailableReason: "binary not on PATH",
+        }),
+        makeProvider({
+          instanceId: "broken",
+          displayName: "Broken",
+          status: "error",
+          message: "exit 1",
+        }),
+        // Disabled wins over the rest, so one slot never stacks contradictory checks.
+        makeProvider({ instanceId: "off", displayName: "Off", enabled: false, installed: false }),
+      ],
+    );
+    expect(
+      plan.warnings.map((warning) => [
+        warning.slotId,
+        warning.kind,
+        warning.level,
+        warning.message,
+      ]),
+    ).toEqual([
+      ["absent", "unavailable", "check", "Absent is not installed"],
+      ["away", "unavailable", "check", "Away is unavailable: binary not on PATH"],
+      ["broken", "unavailable", "check", "Broken reports an error: exit 1"],
+      ["off", "disabled", "check", "Off is disabled"],
+    ]);
+  });
+
+  it("keeps provider checks on every slot and collapses them only for a combined list", () => {
+    const shared = planRoster(
+      {
+        id: "s",
+        name: "S",
+        keywords: ["s"],
+        seats: [
+          { id: "one", label: "one", target: { providerInstanceId: "codex" } },
+          { id: "two", label: "two", target: { providerInstanceId: "codex" } },
+        ],
+      },
+      [makeProvider({ auth: { status: "unauthenticated" } })],
+    );
+    expect(shared.warnings.map((warning) => [warning.slotId, warning.kind])).toEqual([
+      ["one", "unauthenticated"],
+      ["two", "unauthenticated"],
+    ]);
+    expect(dedupeWarnings(shared.warnings).map((warning) => warning.slotId)).toEqual(["one"]);
+    // Same text at a different level or kind is a different line.
+    const note = { ...shared.warnings[0]!, level: "note" as const };
+    expect(dedupeWarnings([...shared.warnings, note])).toHaveLength(2);
+  });
+
   it("reports the per-source change between a saved roster and a draft", () => {
     const before = planRoster(roster, providers);
     const after = planRoster(
@@ -317,6 +388,23 @@ describe("readQuota", () => {
     expect(formatAge(null, 0)).toBeNull();
     expect(formatAge(T0, Date.parse(T0) + 30_000)).toBe("just now");
     expect(formatAge(T0, Date.parse(T0) + 3 * 3_600_000)).toBe("3h ago");
+  });
+
+  it("waits exactly until the age label changes, and never for long on a future stamp", () => {
+    const at = (elapsedMs: number) => msUntilAgeChanges(T0, T0_MS + elapsedMs);
+    expect(msUntilAgeChanges(null, T0_MS)).toBeNull();
+    expect(at(30_000)).toBe(30_000);
+    expect(at(3 * 60_000 + 15_000)).toBe(45_000);
+    expect(at(59 * 60_000)).toBe(60_000);
+    expect(at(3 * 3_600_000 + 60_000)).toBe(59 * 60_000);
+    expect(at(50 * 3_600_000)).toBe(22 * 3_600_000);
+    expect(at(-5 * 3_600_000)).toBe(3_600_000);
+    // Each wait lands on a boundary where the printed label really differs.
+    for (const elapsed of [0, 59_000, 61_000, 3_599_000, 47 * 3_600_000, 3 * 86_400_000 + 1]) {
+      const wait = at(elapsed)!;
+      expect(formatAge(T0, T0_MS + elapsed + wait)).not.toBe(formatAge(T0, T0_MS + elapsed));
+      expect(formatAge(T0, T0_MS + elapsed + wait - 1_000)).toBe(formatAge(T0, T0_MS + elapsed));
+    }
   });
 });
 

@@ -25,6 +25,7 @@ import { Pill } from "./NeuralGridParts.tsx";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 
 type OpenSettingsTab = (tab: SettingsModalTab) => void;
+export type StartDraft = (projectId?: string) => void;
 
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const NEW_ROSTER_DRAFT: RosterDraft = {
@@ -85,6 +86,7 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
   const rosters = useCockpitStore((state) => state.settings?.teamRosters ?? EMPTY_ROSTERS);
   const settingsLoaded = useCockpitStore((state) => state.settings !== null);
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
+  const projectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
   const updateSettings = useCockpitStore((state) => state.updateSettings);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [editing, setEditing] = useState<EditingState | null>(null);
@@ -240,6 +242,8 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
       setEditing((current) => (current === null ? current : { ...current, draft })),
     save,
     scopeProjectId,
+    // An unscoped Grid still drafts into the composer's current project, so match rosters there.
+    draftProjectId: scopeProjectId ?? projectFilterId,
   };
 }
 
@@ -278,7 +282,7 @@ export function draftReadiness(
 } {
   const keyword = entry.roster.keywords[0] ?? null;
   const projectId =
-    entry.source.kind === "repo" ? entry.source.projectId : workbench.scopeProjectId;
+    entry.source.kind === "repo" ? entry.source.projectId : workbench.draftProjectId;
   if (keyword === null) {
     return { projectId, keyword, blocked: "Add a keyword so the composer can match this roster" };
   }
@@ -304,22 +308,43 @@ export function draftReadiness(
   return { projectId, keyword, blocked: null };
 }
 
+/**
+ * Folds the roster tag into the new-thread draft, keeping any unsent text. With `onStartDraft`
+ * the parent owns the project filter and navigation, so only the draft text is touched here.
+ */
+function startRosterDraft(
+  readiness: ReturnType<typeof draftReadiness>,
+  onStartDraft: StartDraft | undefined,
+): void {
+  if (readiness.blocked !== null || readiness.keyword === null) return;
+  const store = useCockpitStore.getState();
+  if (onStartDraft === undefined) {
+    openMissionDraft(store, { projectId: readiness.projectId, rosterKeyword: readiness.keyword });
+    return;
+  }
+  openMissionDraft(
+    {
+      updateThreadDraft: store.updateThreadDraft,
+      setSelectedProjectFilterId: () => undefined,
+      selectThread: () => undefined,
+    },
+    { rosterKeyword: readiness.keyword },
+  );
+  onStartDraft(readiness.projectId ?? undefined);
+}
+
 function WaveSpecHub({
   workbench,
   entry,
+  onStartDraft,
 }: {
   readonly workbench: RosterWorkbench;
   readonly entry: RosterEntry;
+  readonly onStartDraft: StartDraft | undefined;
 }) {
   const { roster, source } = entry;
   const readiness = draftReadiness(workbench, entry);
-  const useInDraft = () => {
-    if (readiness.blocked !== null) return;
-    openMissionDraft(useCockpitStore.getState(), {
-      projectId: readiness.projectId,
-      rosterKeyword: readiness.keyword,
-    });
-  };
+  const useInDraft = () => startRosterDraft(readiness, onStartDraft);
   const shownKeywords = roster.keywords.slice(0, 3);
   const hiddenKeywords = roster.keywords.length - shownKeywords.length;
   return (
@@ -413,9 +438,11 @@ function WaveSpecHub({
 export function RosterArchitectPanel({
   workbench,
   onOpenTab,
+  onStartDraft,
 }: {
   readonly workbench: RosterWorkbench;
   readonly onOpenTab: OpenSettingsTab;
+  readonly onStartDraft?: StartDraft | undefined;
 }) {
   const {
     entries,
@@ -577,7 +604,7 @@ export function RosterArchitectPanel({
           role="tabpanel"
           aria-labelledby={`${idBase}-tab-${selectedIndex}`}
         >
-          <WaveSpecHub workbench={workbench} entry={selected} />
+          <WaveSpecHub workbench={workbench} entry={selected} onStartDraft={onStartDraft} />
         </div>
       ) : editing === null ? (
         <div data-roster-empty="" className="syn-grid-empty">

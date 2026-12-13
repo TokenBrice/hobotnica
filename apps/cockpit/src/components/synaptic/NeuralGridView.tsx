@@ -1,6 +1,6 @@
 import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
 import { ArrowUpRight, Columns2, Plus, SlidersHorizontal } from "lucide-react";
-import { type CSSProperties, type ReactNode, Suspense, useMemo, useState } from "react";
+import { type CSSProperties, type ReactNode, Suspense, useEffect, useMemo, useState } from "react";
 
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-grid.css";
@@ -30,16 +30,20 @@ import {
   previewRosters,
   RosterArchitectPanel,
   type RosterWorkbench,
+  type StartDraft,
   useRosterWorkbench,
 } from "./NeuralGridRoster.tsx";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 import {
+  dedupeWarnings,
   diffPlans,
   formatAge,
   type GridConsumer,
   type GridSource,
   type GridWorkload,
   instanceSourceKey,
+  missingSourceKey,
+  msUntilAgeChanges,
   planRoster,
   type PlannedSlot,
   readQuota,
@@ -60,6 +64,11 @@ export interface NeuralGridViewProps {
   readonly initialProviderId?: string | null | undefined;
   /** Opens a thread beside the current work instead of replacing it. */
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
+  /**
+   * Shows the new-thread draft after "Use in draft" folded the roster keyword into it. The parent
+   * then owns the project filter and navigation; without it the draft opens in place.
+   */
+  readonly onStartDraft?: StartDraft | undefined;
 }
 
 type OpenSettingsTab = (tab: SettingsModalTab) => void;
@@ -334,39 +343,94 @@ function ThreadActions({
   );
 }
 
-function SeatChips({ seats }: { readonly seats: ReadonlyArray<GridConsumer["seats"][number]> }) {
+/** Seats of an owner whose root is not loaded stay inert: there is no thread to open them on. */
+function SeatChips({
+  seats,
+  inert,
+}: {
+  readonly seats: ReadonlyArray<GridConsumer["seats"][number]>;
+  readonly inert: boolean;
+}) {
   if (seats.length === 0) return null;
   return (
     <span className="syn-grid-chips">
-      {seats.map(({ task, agent, paused, source }) => (
-        <button
-          key={agent.key}
-          type="button"
-          className="syn-mesh-seat-chip"
-          data-provider-live-seat={agent.key}
-          data-phase={agent.phase}
-          data-paused={paused ? "" : undefined}
-          data-attribution={source.attribution}
-          title={`Open ${agent.title} in Synapse`}
-          aria-label={`Open ${agent.title} in Synapse`}
-          onClick={() => jumpToSeat(task)}
-        >
-          <span className="syn-mesh-seat-dot" aria-hidden="true" />
-          <span className="truncate">{agent.title}</span>
-          {paused ? <span className="syn-grid-chip-word">paused</span> : null}
-          {source.attribution === "inferred" ? (
-            <span className="syn-grid-chip-word">inferred</span>
-          ) : null}
-        </button>
-      ))}
+      {seats.map(({ task, agent, paused, source }) => {
+        const data = {
+          "data-provider-live-seat": agent.key,
+          "data-phase": agent.phase,
+          "data-paused": paused ? "" : undefined,
+          "data-attribution": source.attribution,
+        };
+        const body = (
+          <>
+            <span className="syn-mesh-seat-dot" aria-hidden="true" />
+            <span className="truncate">{agent.title}</span>
+            {paused ? <span className="syn-grid-chip-word">paused</span> : null}
+            {source.attribution === "inferred" ? (
+              <span className="syn-grid-chip-word">inferred</span>
+            ) : null}
+          </>
+        );
+        return inert ? (
+          <span
+            key={agent.key}
+            className="syn-mesh-seat-chip cursor-default"
+            data-seat-inert=""
+            title={`${agent.title} · owner not loaded, so it cannot be opened`}
+            {...data}
+          >
+            {body}
+          </span>
+        ) : (
+          <button
+            key={agent.key}
+            type="button"
+            className="syn-mesh-seat-chip"
+            title={`Open ${agent.title} in Synapse`}
+            aria-label={`Open ${agent.title} in Synapse`}
+            onClick={() => jumpToSeat(task)}
+            {...data}
+          >
+            {body}
+          </button>
+        );
+      })}
     </span>
   );
 }
 
+/**
+ * Wall-clock reading that advances only when the age label would change. Activity runs the
+ * cleanup while Grid is hidden, and a hidden document schedules nothing until it shows again.
+ */
+function useAgeNow(fromIso: string | null): number {
+  const [now, setNow] = useState(Date.now);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps a wall-clock timer and page visibility in step with the shown age label
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      if (globalThis.document?.visibilityState === "hidden") return;
+      const current = Date.now();
+      setNow(current);
+      const wait = msUntilAgeChanges(fromIso, current);
+      if (wait !== null) timer = setTimeout(arm, wait);
+    };
+    arm();
+    globalThis.document?.addEventListener("visibilitychange", arm);
+    return () => {
+      clearTimeout(timer);
+      globalThis.document?.removeEventListener("visibilitychange", arm);
+    };
+  }, [fromIso]);
+  return now;
+}
+
 function QuotaReadoutBlock({ source }: { readonly source: GridSource }) {
   const connectionState = useCockpitStore((state) => state.connectionState);
-  const [now] = useState(Date.now);
   const quota = readQuota(source.provider);
+  const now = useAgeNow(quota.checkedAt);
   const age = formatAge(quota.checkedAt, now);
   const stale = connectionState !== "connected";
   return (
@@ -496,6 +560,7 @@ function SourceInspector({
                 {consumer.limited ? <Pill tone="warn">Limited</Pill> : null}
                 <SeatChips
                   seats={consumer.seats.filter((seat) => seat.source.key === source.key)}
+                  inert={consumer.thread === null}
                 />
                 {consumer.thread !== null ? (
                   <ThreadActions threadId={consumer.threadId} onOpenBeside={onOpenBeside} />
@@ -559,7 +624,7 @@ function ConsumerInspector({
           </li>
         ))}
       </ul>
-      <SeatChips seats={consumer.seats} />
+      <SeatChips seats={consumer.seats} inert={thread === null} />
       {consumer.unreportedSeatCount > 0 ? (
         <p className="syn-grid-fine" data-unreported-seats={consumer.unreportedSeatCount}>
           {plural(consumer.unreportedSeatCount, "more live seat")} not loaded yet, so{" "}
@@ -805,6 +870,7 @@ export function NeuralGridView({
   initialProviderId,
   providerRequest,
   onOpenBeside,
+  onStartDraft,
 }: NeuralGridViewProps) {
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
   const providers = useCockpitStore((state) => state.providers);
@@ -816,19 +882,39 @@ export function NeuralGridView({
   const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
   const rootThreadsById = useCockpitStore((state) => state.rootThreadsById);
-  const [scope, setScope] = useState<string | null>(
-    () => useCockpitStore.getState().selectedProjectFilterId,
-  );
+  const projectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
+  const [scope, setScope] = useState<string | null>(projectFilterId);
+  // The shared filter Grid last adopted; a scope that differs from it is the operator's own pick.
+  const [syncedFilter, setSyncedFilter] = useState<string | null>(projectFilterId);
+  const [revealKey, setRevealKey] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("live");
   const [liveSelection, setLiveSelection] = useState<Selection | null>(null);
   const [planSelection, setPlanSelection] = useState<Selection | null>(null);
   const request = providerRequest ?? initialProviderId ?? null;
+  const requestedId = providerRequest?.id ?? initialProviderId ?? null;
+  const requestedKey = requestedId
+    ? providers.some((provider) => provider.instanceId === requestedId)
+      ? instanceSourceKey(requestedId)
+      : missingSourceKey(requestedId)
+    : null;
   const [seenInitialProvider, setSeenInitialProvider] = useState(request);
-  if (request !== seenInitialProvider) {
+  const freshRequest = request !== seenInitialProvider;
+  const filterMoved = projectFilterId !== syncedFilter;
+  if (freshRequest) {
     // A new hand-off target replaces the operator's pick, like arriving fresh.
     setSeenInitialProvider(request);
     setLiveSelection(null);
     setMode("live");
+    if (request !== null && !filterMoved) setRevealKey(requestedKey);
+  }
+  if (filterMoved) {
+    // Kept mounted across lenses: follow a filter changed elsewhere unless the operator chose a
+    // Grid scope since, and a fresh hand-off always arrives in the filter it was made from.
+    setSyncedFilter(projectFilterId);
+    if (freshRequest || scope === syncedFilter) {
+      setScope(projectFilterId);
+      setLiveSelection(null);
+    }
   }
   const projects = useMemo(() => selectConstellationProjects({ shell }), [shell]);
   // An archived or removed project falls back to all projects everywhere, rosters included.
@@ -910,10 +996,14 @@ export function NeuralGridView({
     ((selection.kind === "source" && sourceIndex.has(selection.key)) ||
       (selection.kind === "consumer" && destIndexOfConsumer.has(selection.id)) ||
       (selection.kind === "project" && destRows.some((row) => row.key === selection.id)));
-  const initialKey = initialProviderId ? instanceSourceKey(initialProviderId) : null;
+  if (revealKey !== null) {
+    // A manual scope stays unless it hides the handed-off source; then the shared filter wins.
+    setRevealKey(null);
+    if (!sourceIndex.has(revealKey) && scope !== projectFilterId) setScope(projectFilterId);
+  }
   const defaultLive: Selection | null =
-    initialKey !== null && sourceIndex.has(initialKey)
-      ? { kind: "source", key: initialKey }
+    requestedKey !== null && sourceIndex.has(requestedKey)
+      ? { kind: "source", key: requestedKey }
       : sources.length > 0
         ? {
             kind: "source",
@@ -1279,8 +1369,9 @@ export function NeuralGridView({
             ["later", plan.later, "Later"],
           ];
   const scopeLabel = scopedProject?.title ?? "All projects";
-  const checks = plan?.warnings.filter((warning) => warning.level === "check") ?? [];
-  const notes = plan?.warnings.filter((warning) => warning.level === "note") ?? [];
+  const shownWarnings = dedupeWarnings(plan?.warnings ?? []);
+  const checks = shownWarnings.filter((warning) => warning.level === "check");
+  const notes = shownWarnings.filter((warning) => warning.level === "note");
   const selectedEntry = workbench.selected;
   const readiness = selectedEntry === null ? null : draftReadiness(workbench, selectedEntry);
 
@@ -1431,7 +1522,11 @@ export function NeuralGridView({
         />
       </section>
       {mode === "preview" ? (
-        <RosterArchitectPanel workbench={workbench} onOpenTab={openTab} />
+        <RosterArchitectPanel
+          workbench={workbench}
+          onOpenTab={openTab}
+          onStartDraft={onStartDraft}
+        />
       ) : null}
       <GridDiagnostics entries={entries} onOpenTab={openTab} />
     </div>

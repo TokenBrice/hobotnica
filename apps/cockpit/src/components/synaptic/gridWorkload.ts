@@ -46,7 +46,7 @@ const UNKNOWN_SOURCE_KEY = "unknown";
 const INHERITED_SOURCE_KEY = "inherited";
 
 export const instanceSourceKey = (instanceId: string) => `instance:${instanceId}`;
-const missingSourceKey = (instanceId: string) => `missing:${instanceId}`;
+export const missingSourceKey = (instanceId: string) => `missing:${instanceId}`;
 
 /** Maps the shared fleet attribution onto Grid source keys; an unconfigured ID stays visible. */
 function toSourceRef(attribution: FleetProviderAttribution): GridSourceRef {
@@ -479,9 +479,25 @@ export function formatAge(fromIso: string | null, nowMs: number): string | null 
   return hours < 48 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
 }
 
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+/** Milliseconds until `formatAge` would print a different label; null when the time is unknown. */
+export function msUntilAgeChanges(fromIso: string | null, nowMs: number): number | null {
+  const fromMs = parseIsoMs(fromIso);
+  if (fromMs === null) return null;
+  const elapsed = Math.max(0, nowMs - fromMs);
+  const step = elapsed < 48 * HOUR_MS ? (elapsed < HOUR_MS ? MINUTE_MS : HOUR_MS) : 24 * HOUR_MS;
+  const boundary = fromMs + (Math.floor(elapsed / step) + 1) * step;
+  const wait = Math.max(1_000, boundary - nowMs);
+  // A future-dated report (clock skew) re-checks hourly instead of sleeping until it ages.
+  return nowMs < fromMs ? Math.min(HOUR_MS, wait) : wait;
+}
+
 export type PlanWarningKind =
   | "missing"
   | "disabled"
+  | "unavailable"
   | "unauthenticated"
   | "model-unknown"
   | "low-quota"
@@ -609,6 +625,18 @@ export function planRoster(
       if (modelKnown === false) warn("model-unknown", `${name} does not list model ${model}`);
       if (!provider.enabled || provider.status === "disabled") {
         warn("disabled", `${name} is disabled`);
+      } else if (!provider.installed) {
+        warn("unavailable", `${name} is not installed`);
+      } else if (provider.availability === "unavailable") {
+        warn(
+          "unavailable",
+          `${name} is unavailable${provider.unavailableReason ? `: ${provider.unavailableReason}` : ""}`,
+        );
+      } else if (provider.status === "error") {
+        warn(
+          "unavailable",
+          `${name} reports an error${provider.message ? `: ${provider.message}` : ""}`,
+        );
       } else if (provider.auth.status === "unauthenticated") {
         warn("unauthenticated", `${name} is not authenticated`);
       } else {
@@ -635,15 +663,18 @@ export function planRoster(
     later: total - firstWaveTotal,
     maxParallel,
     bySource,
-    warnings: dedupeWarnings(warnings),
+    warnings,
   };
 }
 
-/** Provider-level warnings repeat for every slot on that provider; keep the first. */
-function dedupeWarnings(warnings: ReadonlyArray<PlanWarning>): ReadonlyArray<PlanWarning> {
+/**
+ * Provider-level warnings repeat for every slot on that provider. Plans keep every per-slot copy
+ * so each slot shows its own checks; only a combined list collapses repeats to the first.
+ */
+export function dedupeWarnings(warnings: ReadonlyArray<PlanWarning>): ReadonlyArray<PlanWarning> {
   const seen = new Set<string>();
   return warnings.filter((warning) => {
-    const key = warning.message;
+    const key = `${warning.level}\u0000${warning.kind}\u0000${warning.message}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
