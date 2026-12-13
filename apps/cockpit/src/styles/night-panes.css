@@ -1,0 +1,176 @@
+[data-chat-pane] {
+  --pane-signal: var(--syn-cyan);
+}
+[data-pane-number="2"] {
+  --pane-signal: color-mix(in oklab, var(--accent-brand) 70%, var(--ink-primary));
+}
+[data-pane-number="3"] {
+  --pane-signal: color-mix(in oklab, var(--provider-deepseek) 78%, var(--ink-primary));
+}
+[data-chat-pane][data-split] {
+  isolation: isolate;
+  border: 1px solid var(--hairline-strong);
+  background: linear-gradient(155deg, var(--surface-panel), var(--surface-canvas) 50%);
+}
+[data-chat-pane][data-split][data-pane-active="true"] {
+  border-color: color-mix(in oklab, var(--syn-cyan) 54%, var(--surface-panel));
+  box-shadow:
+    inset 0 2px var(--syn-cyan),
+    inset 0 0 28px var(--syn-cyan-surface);
+}
+.night-identity {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 38px;
+  flex-shrink: 0;
+  padding: 6px 12px 0 16px;
+  font: 500 12px/1.35 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.075em;
+  color: var(--pane-signal);
+}
+.night-orbit {
+  position: absolute;
+  right: 0;
+  top: 2px;
+  width: min(51%, 330px);
+  height: 76px;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.72;
+  filter: drop-shadow(0 0 calc(5px * var(--hud-glow-scale)) var(--pane-signal));
+  mask-image: linear-gradient(to right, transparent, black 36%, black 90%, transparent);
+}
+.night-identity b {
+  background: var(--surface-code);
+  color: var(--ink-primary);
+  font-size: 11px;
+  border: 1px solid var(--hairline-strong);
+  padding: 2px 5px;
+}
+[data-pane-active="true"] .night-identity b {
+  background: var(--accent-primary);
+  color: var(--accent-primary-foreground);
+}
+.night-state {
+  margin-left: auto;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink-secondary);
+  padding: 3px 6px;
+  background: var(--surface-rail);
+  white-space: nowrap;
+}
+.night-state[data-state="Working"] {
+  color: var(--status-working);
+}
+.night-state[data-state="Needs you"] {
+  color: var(--status-needs-you);
+}
+.night-state[data-state="Failed"] {
+  color: var(--status-failed);
+}
+.night-identity button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  color: var(--ink-secondary);
+  background: var(--surface-rail);
+  cursor: pointer;
+}
+.night-identity button:hover {
+  color: var(--ink-primary);
+  background: var(--surface-elevated);
+}
+[data-split] .night-identity + header {
+  background: linear-gradient(90deg, var(--surface-panel) 20%, transparent);
+  border-bottom-color: color-mix(in oklab, var(--pane-signal) 26%, transparent);
+}
+[data-split] .hud-hdr-project,
+[data-split] [data-header-project-detail] {
+  display: none;
+}
+[data-split] .hud-hdr-title button:first-child {
+  font-size: clamp(15px, 3.2cqi, 20px);
+  font-weight: 580;
+  letter-spacing: -0.025em;
+}
+[data-split] .hud-hdr-bracket {
+  background-image: none;
+}
+[data-split] .hud-hdr-fold[data-narrative-focus-toggle] {
+  display: none;
+}
+[data-split] .hud-composer {
+  background: var(--surface-panel);
+  box-shadow: none;
+}
+[data-split][data-pane-active="true"] .hud-composer {
+  background: linear-gradient(
+    110deg,
+    color-mix(in oklab, var(--syn-cyan) 6%, var(--surface-panel)),
+    var(--surface-panel)
+  );
+  box-shadow: var(--shadow-composer);
+}
+.night-recipient {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  color: var(--ink-secondary);
+  text-transform: uppercase;
+  font: 500 11px/1.45 var(--font-mono);
+  letter-spacing: 0.06em;
+  padding: 10px 15px 0;
+}
+[data-pane-active="true"] .night-recipient {
+  color: var(--syn-cyan);
+}
+.night-recipient::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: linear-gradient(to right, var(--hairline-strong), transparent);
+}
+[data-chat-focus] {
+  --hud-glow-scale: 0;
+  --hud-chamfer: 0px;
+  --shadow-composer: none;
+}
+[data-chat-focus] :is(.hud-hdr-bracket, .hud-rim-dual, .hud-composer, .syn-strip) {
+  background: var(--surface-canvas);
+  box-shadow: none;
+}
+[data-chat-focus] :is(.syn-ribbon-line, .hud-composer::after) {
+  display: none;
+}
+[data-chat-focus] .hud-composer {
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-control);
+}
+[data-hud="stealth"] .night-orbit,
+[data-chat-focus] .night-orbit {
+  display: none;
+}
+@media (max-height: 640px) {
+  .night-identity {
+    min-height: 30px;
+    padding-top: 2px;
+  }
+  .night-orbit {
+    height: 65px;
+  }
+}
+@media (max-width: 560px) {
+  .night-identity {
+    gap: 5px;
+    padding-inline: 8px;
+  }
+  .night-state {
+    font-size: 10px;
+  }
+}

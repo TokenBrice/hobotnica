@@ -1,8 +1,12 @@
+import { canPinLibrary, soloWorkspace, visiblePanes } from "./state/chatWorkspace.ts";
+import { PaneSwitcher, ReplacePaneDialog } from "./components/PaneSwitcher.tsx";
 import { BoardFeedbackRoutingContext } from "./state/boardFeedbackRouting.ts";
 import { useThreadDispatch, reportCommandFailure } from "./state/useThreadDispatch.ts";
 import { AlertTriangle, PanelLeft, PanelLeftOpen, X } from "lucide-react";
 import {
+  Activity,
   Suspense,
+  useMemo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -126,7 +130,6 @@ import {
 } from "./state/contextMenu.ts";
 import {
   HALF_TILE_BREAKPOINT_PX,
-  SIDEBAR_OVERLAY_BREAKPOINT_PX,
   TOPBAR_COMPACT_BREAKPOINT_PX,
   readViewportWidth,
   resolveCompactMonitorVisible,
@@ -205,6 +208,7 @@ function resolveCurrentSynapsePanels(state: CockpitStoreState, viewportWidth: nu
   const layout = resolveSpatialGridPreset({
     viewportWidth,
     hasActiveThread: threadId !== null,
+    workspace: state.workspace,
     fleetVisible,
     hasInspectedChild: state.inspectedChild.target !== null,
     compareOpen: state.compareOpen,
@@ -216,7 +220,7 @@ function resolveCurrentSynapsePanels(state: CockpitStoreState, viewportWidth: nu
     layout,
     state.activeLens === "synapse" && threadId !== null,
   );
-  return { layout, fleetVisible, panels };
+  return { layout, fleetVisible: layout.showFleet, panels };
 }
 
 function CockpitWorkspace() {
@@ -255,7 +259,7 @@ function CockpitWorkspace() {
   );
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
-  const toggleSidebarCollapsed = useCockpitStore((state) => state.toggleSidebarCollapsed);
+
   const halfTileMode = useCockpitStore((state) => state.halfTileMode);
   const navOverlayOpen = useCockpitStore((state) => state.navOverlayOpen);
   const streamWidth = useCockpitStore((state) => state.uiPrefs.streamWidth);
@@ -274,7 +278,7 @@ function CockpitWorkspace() {
 
   const openInEditor = useCockpitStore((state) => state.openInEditor);
   const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
-  const setSidebarCollapsed = useCockpitStore((state) => state.setSidebarCollapsed);
+
   const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
   const setSelectedProjectFilterId = useCockpitStore((state) => state.setSelectedProjectFilterId);
   const closeAddProjectModal = useCockpitStore((state) => state.closeAddProjectModal);
@@ -291,6 +295,22 @@ function CockpitWorkspace() {
   const clearFocusNeedsYou = useCockpitStore((state) => state.clearFocusNeedsYou);
 
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
+  const [fanOpen, setFanOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [, setLocateWave] = useState<{ threadId: string; waveId: string } | null>(null);
+
+  const storedWorkspace = useCockpitStore((s) => s.workspace);
+  const workspace = useMemo(
+    () =>
+      storedWorkspace.order.includes(activeThreadId)
+        ? storedWorkspace
+        : soloWorkspace(activeThreadId),
+    [storedWorkspace, activeThreadId],
+  );
+  const split = workspace.order.length > 1;
+  const focusing = workspace.focus && activeLens === "synapse";
+  const visible = visiblePanes(workspace, viewportWidth);
+  const openBeside = useCockpitStore((s) => s.openThreadBeside);
   const [topbarStreamSlot, setTopbarStreamSlot] = useState<HTMLDivElement | null>(null);
   const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
   const [draftSelectionNonce, setDraftSelectionNonce] = useState(0);
@@ -300,6 +320,7 @@ function CockpitWorkspace() {
   const contextMenu = useContextMenuState();
 
   const navSearchRef = useRef<HTMLInputElement | null>(null);
+  const backgroundDraftRef = useRef<HTMLTextAreaElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingComposerFocusRef = useRef<string | null>(null);
   const fleetRailRef = useRef<HTMLElement | null>(null);
@@ -407,6 +428,7 @@ function CockpitWorkspace() {
   const layout = resolveSpatialGridPreset({
     viewportWidth,
     hasActiveThread,
+    workspace,
     fleetVisible,
     hasInspectedChild: inspectedChildTarget !== null,
     compareOpen,
@@ -415,7 +437,7 @@ function CockpitWorkspace() {
     sidebarCollapsed,
   });
   const isDesktopSidebarCollapsed =
-    viewportWidth >= SIDEBAR_OVERLAY_BREAKPOINT_PX && sidebarCollapsed;
+    canPinLibrary(viewportWidth, workspace) && !layout.showNavInline;
   const synapsePanels = resolveSynapseRightPanels(
     layout,
     activeLens === "synapse" && activeThreadId !== null,
@@ -427,7 +449,11 @@ function CockpitWorkspace() {
   const showInspectorOverlay = synapsePanels.overlayInspector && !layout.showNavOverlay;
   const hasRightPanelOverlay = showFleetOverlay || showInspectorOverlay;
   const isModalOverlayOpen = hasBlockingModalOpen || lightbox !== null;
-  const isWorkspaceInert = isModalOverlayOpen || layout.showNavOverlay || hasRightPanelOverlay;
+  const isWorkspaceInert =
+    workspace.replacement !== null ||
+    isModalOverlayOpen ||
+    layout.showNavOverlay ||
+    hasRightPanelOverlay;
   const isErrorExpanded = lastError !== null && expandedErrorText === lastError;
 
   useRestoreFocus(showFleetOverlay, fleetOverlayDialogRef);
@@ -490,6 +516,7 @@ function CockpitWorkspace() {
       if (lightbox !== null) {
         return false;
       }
+      if (currentState.workspace.replacement) return false;
       const modalOpen =
         currentState.settingsModalOpen ||
         currentState.addProjectModalOpen ||
@@ -544,11 +571,11 @@ function CockpitWorkspace() {
         !shortcut.shiftKey &&
         matchesLetterShortcut(shortcut, "b", "KeyB")
       ) {
-        if (readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX) {
+        if (canPinLibrary(readViewportWidth(), currentState.workspace)) {
           if (currentState.activeLens !== "synapse") {
             // The thread sidebar lives in Synapse, so the shortcut reveals it there.
             currentState.setActiveLens("synapse");
-            if (currentState.uiPrefs.sidebarCollapsed) currentState.setSidebarCollapsed(false);
+            currentState.setSidebarCollapsed(false);
             return true;
           }
           if (currentState.uiPrefs.sidebarCollapsed && currentState.navOverlayOpen) {
@@ -592,13 +619,13 @@ function CockpitWorkspace() {
 
         if (shortcut.code === "Digit1") {
           pendingComposerFocusRef.current = null;
-          if (viewportWidthNow < SIDEBAR_OVERLAY_BREAKPOINT_PX) {
+          if (!canPinLibrary(viewportWidthNow, currentState.workspace)) {
             const nextOpen = !currentState.navOverlayOpen;
             currentState.setNavOverlayOpen(nextOpen);
             if (nextOpen) focusPanelWhenMounted(navSearchRef, true);
           } else {
             if (currentState.activeLens !== "synapse") currentState.setActiveLens("synapse");
-            if (currentState.uiPrefs.sidebarCollapsed) {
+            if (currentState.uiPrefs.sidebarCollapsed || currentState.workspace.order.length > 1) {
               currentState.setSidebarCollapsed(false);
               if (currentState.navOverlayOpen) currentState.setNavOverlayOpen(false);
             }
@@ -826,9 +853,18 @@ function CockpitWorkspace() {
           currentState.setRuntimePopoverOpen(false);
           return true;
         }
+        if (currentState.workspace.replacement) {
+          currentState.dismissReplacement();
+          return true;
+        }
+        if (fanOpen) {
+          setFanOpen(false);
+          return true;
+        }
         if (tier === "overlays") return false;
       }
       if (currentState.navOverlayOpen) {
+        setAdding(false);
         currentState.setNavOverlayOpen(false);
         return true;
       }
@@ -848,6 +884,10 @@ function CockpitWorkspace() {
         }
         return false;
       }
+      if (currentState.workspace.focus) {
+        currentState.toggleFocus();
+        return true;
+      }
       if (currentState.inspectedChild.target !== null) {
         currentState.inspectSubagent(null);
         return true;
@@ -862,7 +902,7 @@ function CockpitWorkspace() {
       }
       return false;
     },
-    [],
+    [fanOpen, setLightbox],
   );
 
   // Registered once at mount so this window capture listener runs before layer-local Escape
@@ -938,9 +978,12 @@ function CockpitWorkspace() {
     };
   }, [arbitrateEscape, triggerShortcut]);
 
-  const handleOpenImage = useCallback((images: ReadonlyArray<LightboxImage>, index: number) => {
-    setLightbox({ images, index });
-  }, []);
+  const handleOpenImage = useCallback(
+    (images: ReadonlyArray<LightboxImage>, index: number) => {
+      setLightbox({ images, index });
+    },
+    [setLightbox],
+  );
 
   const handleForwardedShortcut = useCallback(
     (shortcut: ForwardedShortcutEvent) => {
@@ -966,7 +1009,7 @@ function CockpitWorkspace() {
       selectThread(null);
       setTimeout(() => composerTextareaRef.current?.focus(), 0);
     },
-    [selectThread],
+    [selectThread, setDraftProjectId, setDraftSelectionNonce],
   );
 
   const handleInsertCompareDigest = useCallback(
@@ -985,37 +1028,65 @@ function CockpitWorkspace() {
 
   const { boardRouting } = useThreadDispatch(activeThreadId, focusComposerAfterRender);
   const handleOpenNav = useCallback(() => {
-    if (
-      readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX &&
-      useCockpitStore.getState().uiPrefs.sidebarCollapsed
-    ) {
-      setSidebarCollapsed(false);
-      setNavOverlayOpen(false);
-      return;
-    }
-    setNavOverlayOpen(true);
-  }, [setNavOverlayOpen, setSidebarCollapsed]);
-
+    const state = useCockpitStore.getState();
+    setAdding(false);
+    if (canPinLibrary(readViewportWidth(), state.workspace)) state.setSidebarCollapsed(false);
+    else state.setNavOverlayOpen(true);
+  }, []);
   const handleToggleNavFromDock = useCallback(() => {
     const state = useCockpitStore.getState();
+    setAdding(false);
     if (state.activeLens !== "synapse") {
       state.setActiveLens("synapse");
-      if (readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX) {
-        if (state.uiPrefs.sidebarCollapsed) setSidebarCollapsed(false);
-      } else {
-        setNavOverlayOpen(true);
-      }
-      return;
+      handleOpenNav();
+    } else if (state.navOverlayOpen) state.setNavOverlayOpen(false);
+    else if (canPinLibrary(readViewportWidth(), state.workspace)) state.toggleSidebarCollapsed();
+    else state.setNavOverlayOpen(true);
+  }, [handleOpenNav]);
+  const handleCloseNav = useCallback(() => {
+    setAdding(false);
+    setNavOverlayOpen(false);
+  }, [setNavOverlayOpen]);
+  const showPanes = useCallback((count: 2 | 3) => {
+    const state = useCockpitStore.getState();
+    state.setActiveLens("synapse");
+    state.setPaneCount(count);
+    if (state.workspace.order.length < count) {
+      setAdding(true);
+      state.setNavOverlayOpen(true);
+      focusPanelWhenMounted(navSearchRef, true);
     }
-    if (readViewportWidth() >= SIDEBAR_OVERLAY_BREAKPOINT_PX) {
-      toggleSidebarCollapsed();
-    } else {
-      setNavOverlayOpen(!state.navOverlayOpen);
-    }
-  }, [setNavOverlayOpen, setSidebarCollapsed, toggleSidebarCollapsed]);
-
-  const handleCloseNav = useCallback(() => setNavOverlayOpen(false), [setNavOverlayOpen]);
-
+  }, []);
+  const toggleFocus = useCallback(() => {
+    const state = useCockpitStore.getState();
+    if (state.activeLens !== "synapse") state.setActiveLens("synapse");
+    state.toggleFocus();
+  }, []);
+  const cyclePane = useCallback(
+    (direction: 1 | -1) => {
+      const state = useCockpitStore.getState();
+      const items = state.workspace.order;
+      const id =
+        items[(items.indexOf(state.activeThreadId) + direction + items.length) % items.length] ??
+        null;
+      state.selectThread(id);
+      focusComposerAfterRender(id);
+    },
+    [focusComposerAfterRender],
+  );
+  const workspaceActions = useMemo(
+    () => ({ toggleFocus, focusMode: focusing, setPaneCount: showPanes, cyclePane, openBeside }),
+    [toggleFocus, focusing, showPanes, cyclePane, openBeside],
+  );
+  const quoteInto = useCallback(
+    (id: string) => {
+      const state = useCockpitStore.getState();
+      if (!state.workspace.order.includes(id)) return;
+      state.selectThread(id);
+      focusComposerAfterRender(id);
+    },
+    [focusComposerAfterRender],
+  );
   const handleOpenStage = useCallback(() => {
     const state = useCockpitStore.getState();
     if (state.activeThreadId === null) return;
@@ -1109,7 +1180,7 @@ function CockpitWorkspace() {
     thread !== null &&
     !unavailable &&
     !reconnectingThread;
-  const streamFused = activeLens === "synapse" && streamColumnReady;
+  const streamFused = activeLens === "synapse" && streamColumnReady && (!split || focusing);
   const showCompactMonitor = resolveCompactMonitorVisible(
     viewportWidth,
     streamFused,
@@ -1120,19 +1191,13 @@ function CockpitWorkspace() {
     <BoardFeedbackRoutingContext.Provider value={boardRouting}>
       <div
         data-synaptic-lens={activeLens}
+        data-chat-focus={focusing || undefined}
         data-posture={shellPosture}
         inert={isWorkspaceInert}
         aria-hidden={isWorkspaceInert || undefined}
         onContextMenu={handleWorkspaceContextMenu}
-        className="relative flex h-full w-full overflow-hidden bg-[var(--surface-canvas)] text-[var(--ink-primary)]"
+        className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--surface-canvas)] text-[var(--ink-primary)]"
       >
-        <SynapticDock
-          onStartDraft={() => handleStartDraft()}
-          onToggleNav={handleToggleNavFromDock}
-          navOpen={activeLens === "synapse" && (layout.showNavInline || layout.showNavOverlay)}
-          posture={shellPosture}
-        />
-
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <SynapticTopbar
             fusedStream={streamFused}
@@ -1209,6 +1274,7 @@ function CockpitWorkspace() {
                 <PanelErrorBoundary panelName="Navigation" placement="left-rail">
                   <Suspense fallback={NAV_RAIL_FALLBACK}>
                     <NavRail
+                      onOpenBeside={openBeside}
                       searchInputRef={navSearchRef}
                       onStartDraft={handleStartDraft}
                       compactShellHeader={true}
@@ -1243,121 +1309,164 @@ function CockpitWorkspace() {
 
               {layout.showStream ? (
                 <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
-                  {activeThreadId !== null &&
-                  thread !== null &&
-                  !unavailable &&
-                  !reconnectingThread ? (
-                    <PanelErrorBoundary
-                      panelName="Stream"
-                      placement="main"
-                      resetKey={activeThreadId}
-                    >
-                      <Suspense
-                        fallback={
-                          <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--surface-canvas)]" />
-                        }
-                      >
-                        <ChatPane
-                          threadId={activeThreadId}
-                          active={true}
-                          errorBanner={topBanners}
-                          pendingComposerFocusRef={pendingComposerFocusRef}
-                          header={{
-                            isHalfTile: layout.isHalfTile,
-                            inspectorVisible: layout.showInspector,
-                            synapseStageInline: showInlineSynapseStage,
-                            showNavToggle: !layout.showNavInline,
-                            isSidebarCollapsed: isDesktopSidebarCollapsed,
-                            onOpenNav: handleOpenNav,
-                            topbarSlot: streamFused ? topbarStreamSlot : undefined,
-                          }}
-                          fleetVisible={showInlineSynapseStage || layout.showFleet}
-                          onOpenCompactStage={showCompactMonitor ? handleOpenStage : undefined}
-                          rightColumnVisible={layout.showRightColumn}
-                          onOpenImage={handleOpenImage}
-                          onForwardedShortcut={handleForwardedShortcut}
-                          focusComposer={focusComposerAfterRender}
-                          activeRef={composerTextareaRef}
-                          modelPickerOpenNonce={modelPickerOpenNonce}
-                        />
-                      </Suspense>
-                    </PanelErrorBoundary>
-                  ) : activeThreadId !== null ? (
-                    <>
-                      {topBanners}
-                      {!layout.showNavInline ? (
-                        <header className="flex h-[var(--topbar-height)] shrink-0 items-center px-3.5">
-                          <button
-                            type="button"
-                            onClick={handleOpenNav}
-                            aria-label="Open navigation"
-                            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  {topBanners}
+                  <div
+                    className="grid min-h-0 min-w-0 flex-1"
+                    data-thread-panes={visible.length}
+                    style={{
+                      gridTemplateColumns: `repeat(${visible.length}, minmax(0,1fr))`,
+                      gridTemplateRows: "minmax(0,1fr)",
+                      ...(visible.length > 1 ? { padding: 8, gap: 8 } : {}),
+                    }}
+                  >
+                    {workspace.order.map((id, index) => {
+                      const active = activeThreadId === id;
+                      const activate = () => {
+                        const state = useCockpitStore.getState();
+                        if (state.activeThreadId !== id && state.workspace.order.includes(id))
+                          state.selectThread(id);
+                      };
+                      return (
+                        <Activity
+                          key={id === null ? "draft" : "thread:" + id}
+                          mode={visible.includes(id) ? "visible" : "hidden"}
+                        >
+                          <section
+                            data-chat-pane={id ?? "draft"}
+                            data-pane-number={index + 1}
+                            data-pane-active={active}
+                            data-split={(split && !focusing) || undefined}
+                            aria-label={`Conversation ${index + 1}`}
+                            onFocusCapture={activate}
+                            onPointerDownCapture={activate}
+                            onClickCapture={activate}
+                            className="relative flex min-h-0 min-w-0 flex-col"
                           >
-                            {isDesktopSidebarCollapsed ? (
-                              <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-                            ) : (
-                              <PanelLeft className="h-4 w-4" aria-hidden="true" />
-                            )}
-                          </button>
-                        </header>
-                      ) : null}
-                      <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto scrollbar-gutter-both p-4">
-                        {unavailable || reconnectingThread ? (
-                          <section className="w-full max-w-lg space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-4">
-                            <div role={unavailable ? "alert" : "status"} className="space-y-1">
-                              <h1 className="text-sm font-semibold">
-                                {unavailable ? "Thread unavailable" : "Reconnecting..."}
-                              </h1>
-                              {unavailable ? (
-                                <p className="text-xs break-words text-[var(--ink-secondary)]">
-                                  {threadError}
-                                </p>
-                              ) : null}
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => selectThread(activeThreadId)}
-                                className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium hover:border-[var(--ink-secondary)]"
-                              >
-                                Retry
-                              </button>
-                              {unavailable ? (
-                                <button
-                                  type="button"
-                                  onClick={() => selectThread(null)}
-                                  className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                            {id === null ? (
+                              <PanelErrorBoundary panelName="New Thread" inline={true}>
+                                <Suspense
+                                  fallback={<div className="flex-1 bg-[var(--surface-canvas)]" />}
                                 >
-                                  New thread
-                                </button>
-                              ) : null}
-                            </div>
+                                  <NewThreadDraft
+                                    preferredProjectId={draftProjectId}
+                                    preferredProjectNonce={draftSelectionNonce}
+                                    composerTextareaRef={
+                                      active ? composerTextareaRef : backgroundDraftRef
+                                    }
+                                    showNavToggle={!layout.showNavInline}
+                                    isSidebarCollapsed={isDesktopSidebarCollapsed}
+                                    onOpenNav={handleOpenNav}
+                                    modelPickerOpenNonce={active ? modelPickerOpenNonce : 0}
+                                  />
+                                </Suspense>
+                              </PanelErrorBoundary>
+                            ) : active &&
+                              !split &&
+                              (!thread || unavailable || reconnectingThread) ? (
+                              <>
+                                {!layout.showNavInline ? (
+                                  <header className="flex h-[var(--topbar-height)] shrink-0 items-center px-3.5">
+                                    <button
+                                      type="button"
+                                      onClick={handleOpenNav}
+                                      aria-label="Open navigation"
+                                      className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                                    >
+                                      {isDesktopSidebarCollapsed ? (
+                                        <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+                                      ) : (
+                                        <PanelLeft className="h-4 w-4" aria-hidden="true" />
+                                      )}
+                                    </button>
+                                  </header>
+                                ) : null}
+                                <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto scrollbar-gutter-both p-4">
+                                  {unavailable || reconnectingThread ? (
+                                    <section className="w-full max-w-lg space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-4">
+                                      <div
+                                        role={unavailable ? "alert" : "status"}
+                                        className="space-y-1"
+                                      >
+                                        <h1 className="text-sm font-semibold">
+                                          {unavailable ? "Thread unavailable" : "Reconnecting..."}
+                                        </h1>
+                                        {unavailable ? (
+                                          <p className="text-xs break-words text-[var(--ink-secondary)]">
+                                            {threadError}
+                                          </p>
+                                        ) : null}
+                                      </div>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => selectThread(activeThreadId)}
+                                          className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium hover:border-[var(--ink-secondary)]"
+                                        >
+                                          Retry
+                                        </button>
+                                        {unavailable ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => selectThread(null)}
+                                            className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                                          >
+                                            New thread
+                                          </button>
+                                        ) : null}
+                                      </div>
+                                    </section>
+                                  ) : (
+                                    <p role="status" className="text-xs text-[var(--ink-muted)]">
+                                      Loading thread...
+                                    </p>
+                                  )}
+                                </div>
+                              </>
+                            ) : (
+                              <PanelErrorBoundary panelName="Stream" placement="main" resetKey={id}>
+                                <Suspense fallback={<div className="flex-1" />}>
+                                  <ChatPane
+                                    threadId={id}
+                                    active={active}
+                                    errorBanner={null}
+                                    pendingComposerFocusRef={pendingComposerFocusRef}
+                                    header={{
+                                      isHalfTile: layout.isHalfTile,
+                                      inspectorVisible: active && layout.showInspector,
+                                      synapseStageInline: active && showInlineSynapseStage,
+                                      showNavToggle: !layout.showNavInline && !split,
+                                      isSidebarCollapsed: isDesktopSidebarCollapsed,
+                                      onOpenNav: handleOpenNav,
+                                      topbarSlot:
+                                        active && streamFused ? topbarStreamSlot : undefined,
+                                    }}
+                                    fleetVisible={
+                                      active && (showInlineSynapseStage || layout.showFleet)
+                                    }
+                                    onOpenCompactStage={
+                                      active && !focusing && showCompactMonitor
+                                        ? handleOpenStage
+                                        : undefined
+                                    }
+                                    rightColumnVisible={active && layout.showRightColumn}
+                                    onOpenImage={handleOpenImage}
+                                    onForwardedShortcut={(event) => {
+                                      activate();
+                                      handleForwardedShortcut(event);
+                                    }}
+                                    focusComposer={focusComposerAfterRender}
+                                    activeRef={composerTextareaRef}
+                                    onQuoteTarget={quoteInto}
+                                    modelPickerOpenNonce={modelPickerOpenNonce}
+                                  />
+                                </Suspense>
+                              </PanelErrorBoundary>
+                            )}
                           </section>
-                        ) : (
-                          <p role="status" className="text-xs text-[var(--ink-muted)]">
-                            Loading thread...
-                          </p>
-                        )}
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      {topBanners}
-                      <PanelErrorBoundary panelName="New Thread" inline={true}>
-                        <Suspense fallback={<div className="flex-1 bg-[var(--surface-canvas)]" />}>
-                          <NewThreadDraft
-                            preferredProjectId={draftProjectId}
-                            preferredProjectNonce={draftSelectionNonce}
-                            composerTextareaRef={composerTextareaRef}
-                            showNavToggle={!layout.showNavInline}
-                            isSidebarCollapsed={isDesktopSidebarCollapsed}
-                            onOpenNav={handleOpenNav}
-                            modelPickerOpenNonce={modelPickerOpenNonce}
-                          />
-                        </Suspense>
-                      </PanelErrorBoundary>
-                    </>
-                  )}
+                        </Activity>
+                      );
+                    })}
+                  </div>
                 </main>
               ) : null}
 
@@ -1374,6 +1483,10 @@ function CockpitWorkspace() {
                   <Suspense fallback={FLEET_RAIL_FALLBACK}>
                     <SynapseExecutionStage
                       threadId={activeThreadId}
+                      onLocateWave={(threadId, waveId) => {
+                        setLocateWave({ threadId, waveId });
+                        setActiveLens("constellation");
+                      }}
                       stageRef={fleetRailRef}
                       inspectorRef={inspectorRef}
                       onOpenImage={handleOpenImage}
@@ -1390,7 +1503,28 @@ function CockpitWorkspace() {
             </div>
           )}
         </div>
+        <SynapticDock
+          onStartDraft={() => handleStartDraft()}
+          onToggleNav={handleToggleNavFromDock}
+          navOpen={activeLens === "synapse" && (layout.showNavInline || layout.showNavOverlay)}
+          posture={shellPosture}
+          fanOpen={fanOpen}
+          onFanOpenChange={setFanOpen}
+          onToggleFocus={activeThreadId ? toggleFocus : undefined}
+          focusMode={focusing}
+        >
+          {activeLens === "synapse" && !focusing ? (
+            <PaneSwitcher
+              workspace={workspace}
+              activeId={activeThreadId}
+              visible={visible}
+              onCount={showPanes}
+              onFocus={toggleFocus}
+            />
+          ) : null}
+        </SynapticDock>
       </div>
+      {workspace.replacement ? <ReplacePaneDialog workspace={workspace} /> : null}
 
       {layout.showNavOverlay ? (
         <div
@@ -1406,8 +1540,18 @@ function CockpitWorkspace() {
           >
             <Suspense fallback={null}>
               <NavRail
+                onOpenBeside={openBeside}
+                choosingPane={adding}
                 searchInputRef={navSearchRef}
-                onStartDraft={handleStartDraft}
+                onStartDraft={
+                  adding
+                    ? (projectId) => {
+                        setDraftProjectId(projectId ?? null);
+                        setDraftSelectionNonce((n) => n + 1);
+                        openBeside(null);
+                      }
+                    : handleStartDraft
+                }
                 isOverlay={true}
                 onCloseOverlay={handleCloseNav}
                 compactShellHeader={true}
@@ -1562,7 +1706,11 @@ function CockpitWorkspace() {
           onDismiss={() => useCockpitStore.getState().setCommandPaletteOpen(false)}
         >
           <Suspense fallback={null}>
-            <CommandPalette onStartDraft={handleStartDraft} onOpenModelPicker={openModelPicker} />
+            <CommandPalette
+              workspaceActions={workspaceActions}
+              onStartDraft={handleStartDraft}
+              onOpenModelPicker={openModelPicker}
+            />
           </Suspense>
         </PanelErrorBoundary>
       ) : null}

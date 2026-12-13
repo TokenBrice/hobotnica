@@ -206,7 +206,20 @@ export function createUiSlice(ctx: StoreContext) {
     // Fleet and the nav overlay never stack, and both drawers cover the runtime popover.
     setFleetRailOpen: (threadId, open) =>
       set((state) => ({
-        fleetOpenByThreadId: { ...state.fleetOpenByThreadId, [threadId]: open },
+        ...(state.workspace.order.length > 1
+          ? {
+              workspace: {
+                ...state.workspace,
+                fleetDrawer: open,
+                focus: open ? false : state.workspace.focus,
+              },
+            }
+          : {
+              fleetOpenByThreadId: { ...state.fleetOpenByThreadId, [threadId]: open },
+              ...(open && state.workspace.focus
+                ? { workspace: { ...state.workspace, focus: false } }
+                : {}),
+            }),
         ...(open ? { navOverlayOpen: false, runtimePopoverOpen: false } : {}),
       })),
 
@@ -394,13 +407,22 @@ export function createUiSlice(ctx: StoreContext) {
       updateUiPrefs({ hudIntensity }, { hudIntensity });
       applyHudIntensity(hudIntensity);
     },
-    setSidebarCollapsed: (sidebarCollapsed) =>
-      updateUiPrefs({ sidebarCollapsed }, { navOverlayOpen: false }),
-    toggleSidebarCollapsed: () =>
-      updateUiPrefs(
-        { sidebarCollapsed: !resolveCockpitUiPrefs(get().uiPrefs).sidebarCollapsed },
-        { navOverlayOpen: false },
-      ),
+    setSidebarCollapsed: (sidebarCollapsed) => {
+      if (get().workspace.order.length > 1) {
+        set((state) => ({
+          workspace: { ...state.workspace, libraryPinned: !sidebarCollapsed },
+          navOverlayOpen: false,
+        }));
+      } else updateUiPrefs({ sidebarCollapsed }, { navOverlayOpen: false });
+    },
+    toggleSidebarCollapsed: () => {
+      const { workspace, uiPrefs, setSidebarCollapsed } = get();
+      setSidebarCollapsed(
+        workspace.order.length > 1
+          ? Boolean(workspace.libraryPinned)
+          : !resolveCockpitUiPrefs(uiPrefs).sidebarCollapsed,
+      );
+    },
     setSettledShelfExpanded: (settledShelfExpanded) => updateUiPrefs({ settledShelfExpanded }),
     setShowClaudeVillePortraits: (showClaudeVillePortraits) =>
       updateUiPrefs({ showClaudeVillePortraits }),

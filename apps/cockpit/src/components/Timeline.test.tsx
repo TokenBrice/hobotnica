@@ -1118,7 +1118,11 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     act(() => {
       deferredBtn!.click();
     });
-    expect(expandDeferredWork).toHaveBeenCalledWith("cursor-folded-1", "tool-del-1");
+    expect(expandDeferredWork).toHaveBeenCalledWith(
+      "cursor-folded-1",
+      "tool-del-1",
+      "thread-wave-fold",
+    );
 
     // Expanding Tool details (4) reveals all 4 folded delegate_task items inside the wave drawer.
     const detailsBtn = Array.from(container.querySelectorAll("button")).find((btn) =>

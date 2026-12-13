@@ -1,3 +1,4 @@
+import { canPinLibrary, type ChatWorkspace } from "./chatWorkspace.ts";
 export type SpatialPreset = "solo" | "fleet" | "inspect" | "compare";
 
 export type HalfTileMode = "orchestrate" | "inspect";
@@ -40,6 +41,7 @@ const STREAM_WITH_STAGE_TRACK = `minmax(${MIN_MAIN_WIDTH_PX}px, 1fr)`;
 const SYNAPSE_STAGE_TRACK = "clamp(380px, calc(25vw + 80px), 640px)";
 
 export interface SpatialLayoutInput {
+  readonly workspace?: ChatWorkspace;
   readonly viewportWidth: number;
   readonly hasActiveThread: boolean;
   readonly fleetVisible: boolean;
@@ -68,14 +70,22 @@ export interface SpatialLayoutState {
 export type SpatialLayoutOutput = SpatialLayoutState;
 
 export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayoutState {
-  const sidebarCollapsed = input.sidebarCollapsed === true;
+  const ws = input.workspace;
+  const multi = ws !== undefined && ws.order.length > 1;
+  const quiet = ws?.focus === true;
+  const sidebarCollapsed = multi ? !ws.libraryPinned : input.sidebarCollapsed === true;
   const canShowNavInline = input.viewportWidth >= SIDEBAR_OVERLAY_BREAKPOINT_PX;
-  const showNavInline = canShowNavInline && !sidebarCollapsed;
+  const showNavInline =
+    canShowNavInline &&
+    !sidebarCollapsed &&
+    (!ws || canPinLibrary(input.viewportWidth, ws)) &&
+    !input.navOverlayOpen;
   const showNavOverlay = !showNavInline && input.navOverlayOpen;
   const isHalfTile = input.viewportWidth <= HALF_TILE_BREAKPOINT_PX;
   const rightPanelAsOverlay =
-    isHalfTile || (showNavInline && input.viewportWidth < SYNAPSE_STAGE_WITH_NAV_MIN_PX);
-  const withNav = (tracks: string) => (showNavInline ? `${NAV_TRACK} ${tracks}` : tracks);
+    multi || isHalfTile || (showNavInline && input.viewportWidth < SYNAPSE_STAGE_WITH_NAV_MIN_PX);
+  const withNav = (tracks: string) =>
+    showNavInline ? `${multi ? "256px" : NAV_TRACK} ${tracks}` : tracks;
   const base = { isHalfTile, showNavInline, showNavOverlay } as const;
 
   if (input.compareOpen && input.hasActiveThread) {
@@ -95,10 +105,14 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
   // Half-tile Inspect mode trades the stream for the Inspector; wider drawers follow selection.
   const showInspector =
     input.hasActiveThread &&
+    !quiet &&
     input.hasInspectedChild &&
     (!isHalfTile || input.halfTileMode === "inspect");
   const showFleet =
-    input.hasActiveThread && input.fleetVisible && !(rightPanelAsOverlay && showInspector);
+    input.hasActiveThread &&
+    !quiet &&
+    (multi ? ws.fleetDrawer : input.fleetVisible) === true &&
+    !(rightPanelAsOverlay && showInspector);
   const preset: SpatialPreset = showInspector ? "inspect" : showFleet ? "fleet" : "solo";
   const showRightColumn = showFleet || showInspector;
   const stageInline = showRightColumn && !rightPanelAsOverlay;

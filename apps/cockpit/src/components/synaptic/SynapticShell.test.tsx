@@ -229,7 +229,8 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     );
     expect(matrixToggle?.getAttribute("aria-pressed")).toBe("true");
 
-    // Clicking the Triage dock button switches to Attention Triage lens.
+    await settle(() => container.querySelector<HTMLButtonElement>("[data-fan-trigger]")!.click());
+    expect(container.querySelector('[data-lens-button="council"]')).toBeNull();
     const triageDockBtn = container.querySelector<HTMLButtonElement>('[data-lens-button="triage"]');
     expect(triageDockBtn).not.toBeNull();
     await act(async () => {

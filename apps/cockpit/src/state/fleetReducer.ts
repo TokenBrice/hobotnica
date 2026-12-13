@@ -559,10 +559,10 @@ export function selectThreadFleet(
   state: Pick<
     CockpitStoreState,
     "activeThread" | "subagentTelemetryByKey" | "threadSubagentsByThreadId"
-  > &
-    Partial<Pick<CockpitStoreState, "rootThreadsById">> & {
-      readonly shell?: { readonly threadsById: ShellThreadsById };
-    },
+  > & {
+    readonly rootThreadsById?: CockpitStoreState["rootThreadsById"] | undefined;
+    readonly shell?: { readonly threadsById: ShellThreadsById };
+  },
   threadId: string | null,
 ): ReadonlyArray<FleetAgentEntry> {
   return threadId === null

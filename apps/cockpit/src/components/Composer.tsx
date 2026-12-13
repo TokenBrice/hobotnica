@@ -130,6 +130,7 @@ function selectComposerContextAlert(
 export type { ComposerSubmitPayload } from "../state/cockpitHelpers.ts";
 
 export interface ComposerProps {
+  readonly recipient?: string | undefined;
   readonly draftKey: string;
   readonly threadId: string | null;
   readonly providers: ReadonlyArray<WireProviderStatus>;
@@ -444,6 +445,7 @@ function PermissionsPill({
 }
 
 export const Composer = memo(function Composer({
+  recipient,
   draftKey,
   threadId,
   providers,
@@ -1299,6 +1301,13 @@ export const Composer = memo(function Composer({
           onDrop={handleDrop}
           className="hud-composer hud-rim-dual @container/composer rounded-[var(--radius-shell)] shadow-[var(--shadow-composer)]"
         >
+          {recipient ? (
+            <div className="night-recipient">
+              <span className="truncate" title={recipient}>
+                {recipient}
+              </span>
+            </div>
+          ) : null}
           {isDragOver ? (
             <div className="flex items-center gap-1.5 border-b border-[var(--accent-brand)]/30 px-3.5 py-1.5 text-xs font-medium text-[var(--ink-primary)]">
               <ImagePlus

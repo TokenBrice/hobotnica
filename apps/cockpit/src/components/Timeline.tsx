@@ -1,3 +1,4 @@
+import { rootSession } from "../state/chatWorkspace.ts";
 import type {
   WireComposerContextRecord,
   WireOrchestrationV2AssistantMessageTurnItem,
@@ -1121,21 +1122,23 @@ export const Timeline = memo(function Timeline({
   onQuoteTarget,
 }: TimelineProps) {
   const scrollRestore = useCockpitStore((state) => state.attentionScrollRestores.timeline);
-  const projection = useCockpitStore((state) => state.activeThread.projection);
-  const hasMoreHistory = useCockpitStore((state) => state.activeThread.hasMoreHistory);
-  const historyCursor = useCockpitStore((state) => state.activeThread.historyCursor);
-  const loadingOlderHistory = useCockpitStore((state) => state.activeThread.loadingOlderHistory);
-  const loadingDeferredWorkCursors = useCockpitStore(
-    (state) => state.activeThread.loadingDeferredWorkCursors,
+  const projection = useCockpitStore((state) => rootSession(state, threadId).projection);
+  const hasMoreHistory = useCockpitStore((state) => rootSession(state, threadId).hasMoreHistory);
+  const historyCursor = useCockpitStore((state) => rootSession(state, threadId).historyCursor);
+  const loadingOlderHistory = useCockpitStore(
+    (state) => rootSession(state, threadId).loadingOlderHistory,
   );
-  const activeThreadError = useCockpitStore((state) => state.activeThread.error);
+  const loadingDeferredWorkCursors = useCockpitStore(
+    (state) => rootSession(state, threadId).loadingDeferredWorkCursors,
+  );
+  const activeThreadError = useCockpitStore((state) => rootSession(state, threadId).error);
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const showRawDelegationTools = useCockpitStore((state) => state.uiPrefs.showRawDelegationTools);
   const synapseNarrativeFocus = useCockpitStore((state) => state.synapseNarrativeFocus);
   const narrativeFocus = synapseNarrativeFocus && !showRawDelegationTools;
   const projectRoot = useCockpitStore((state) => {
-    const proj = state.activeThread.projection;
+    const proj = rootSession(state, threadId).projection;
     if (!proj) return null;
     return (
       proj.thread.worktreePath ??
@@ -1402,7 +1405,7 @@ export const Timeline = memo(function Timeline({
     if (!waitingForAnchor || historyCursor === null) return;
     const controller = new AbortController();
     queueMicrotask(() => {
-      const current = useCockpitStore.getState().activeThread;
+      const current = rootSession(useCockpitStore.getState(), threadId);
       if (
         controller.signal.aborted ||
         current.threadId !== threadId ||
@@ -1418,7 +1421,7 @@ export const Timeline = memo(function Timeline({
         ],
       }));
       if (!current.loadingOlderHistory)
-        void loadOlderHistory(controller.signal).catch(() => undefined);
+        void loadOlderHistory(controller.signal, threadId).catch(() => undefined);
     });
     return () => controller.abort();
   }, [historyCursor, loadOlderHistory, pendingRestore, threadId, waitingForAnchor]);
@@ -1494,9 +1497,9 @@ export const Timeline = memo(function Timeline({
 
   const handleExpandDeferredWork = useCallback(
     (cursor: string, sourceItemId: string) => {
-      void expandDeferredWork(cursor, sourceItemId).catch(() => undefined);
+      void expandDeferredWork(cursor, sourceItemId, threadId).catch(() => undefined);
     },
-    [expandDeferredWork],
+    [expandDeferredWork, threadId],
   );
 
   // The Synaptic plan strip and the run control bar both expand from this flag, so jumps work in either.
@@ -1509,7 +1512,7 @@ export const Timeline = memo(function Timeline({
   const handleLoadOlder = () => {
     setPendingReveal({ fromKey: firstRowKey, sawLoading: false });
     captureScrollBaseline();
-    void loadOlderHistory().catch(() => undefined);
+    void loadOlderHistory(undefined, threadId).catch(() => undefined);
   };
 
   const effectiveRightColumnVisible = rightColumnVisible ?? fleetVisible;

@@ -1,0 +1,174 @@
+import { NEW_THREAD_DRAFT_KEY } from "../state/store/pendingLaunch.ts";
+import { Columns2, Columns3, Maximize2, X } from "lucide-react";
+import { useRef } from "react";
+
+import type { ChatWorkspace, PaneId } from "../state/chatWorkspace.ts";
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
+
+function usePaneLabel(id: PaneId) {
+  return useCockpitStore((state) => {
+    if (id === null) return "New thread";
+    const thread = state.shell.threadsById[id];
+    return thread
+      ? (state.shell.projectsById[thread.projectId]?.title ?? "Scratch") +
+          " / " +
+          (thread.title || "Untitled")
+      : "Loading thread";
+  });
+}
+function PaneTab({
+  id,
+  number,
+  active,
+}: {
+  readonly id: PaneId;
+  readonly number: number;
+  readonly active: boolean;
+}) {
+  const select = useCockpitStore((state) => state.selectThread);
+  const close = useCockpitStore((state) => state.closePane);
+  const label = usePaneLabel(id);
+  return (
+    <div className="flex min-w-0 items-center">
+      <button
+        type="button"
+        title={label}
+        className="syn-strip-btn min-w-0"
+        aria-pressed={active}
+        aria-label={`Show pane ${number}, ${label}`}
+        onClick={() => select(id)}
+      >
+        {number}
+        <span className="truncate">{label}</span>
+      </button>
+      <button
+        type="button"
+        className="syn-strip-btn"
+        aria-label={`Close pane ${number}`}
+        title="Close pane, keep thread"
+        onClick={() => close(id)}
+      >
+        <X size={13} />
+      </button>
+    </div>
+  );
+}
+
+export function PaneSwitcher({
+  workspace,
+  activeId,
+  visible,
+  onCount,
+  onFocus,
+}: {
+  readonly workspace: ChatWorkspace;
+  readonly activeId: PaneId;
+  readonly visible: readonly PaneId[];
+  readonly onCount: (n: 2 | 3) => void;
+  readonly onFocus: () => void;
+}) {
+  const showTabs =
+    visible.length < workspace.order.length ||
+    (workspace.order.includes(null) && workspace.order.length > 1);
+  return (
+    <>
+      <div role="group" aria-label="Conversation layout" className="syn-layout-picker">
+        {activeId !== null ? (
+          <button
+            type="button"
+            aria-label="Focus current chat"
+            title="Focus current chat"
+            onClick={onFocus}
+            className="syn-strip-btn"
+          >
+            <Maximize2 size={14} />
+            <span>Focus</span>
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="syn-strip-btn"
+          aria-pressed={workspace.count === 2}
+          aria-label="Show two panes"
+          title="Show two panes"
+          onClick={() => onCount(2)}
+        >
+          <Columns2 size={15} />
+          <span>Two</span>
+        </button>
+        <button
+          type="button"
+          className="syn-strip-btn"
+          aria-pressed={workspace.count === 3}
+          aria-label="Show three panes"
+          title="Show three panes"
+          onClick={() => onCount(3)}
+        >
+          <Columns3 size={15} />
+          <span>Three</span>
+        </button>
+      </div>
+      {showTabs ? (
+        <div className="syn-pane-tabs" aria-label="Open conversations">
+          {workspace.order.map((id, i) => (
+            <PaneTab key={id ?? ""} id={id} number={i + 1} active={activeId === id} />
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function Option({ id, index }: { readonly id: PaneId; readonly index: number }) {
+  const label = usePaneLabel(id);
+  const replace = useCockpitStore((s) => s.replacePane);
+  const draft = useCockpitStore((s) => s.draftsByThreadId[id ?? NEW_THREAD_DRAFT_KEY]);
+  return (
+    <button
+      type="button"
+      onClick={() => replace(id)}
+      className="flex w-full cursor-pointer gap-3 p-3 text-left text-sm hover:bg-[var(--surface-hover)]"
+    >
+      <span className="font-mono text-[var(--syn-cyan)]">{index + 1}</span>
+      <span className="min-w-0 flex-1 break-words">{label}</span>
+      {draft?.text || draft?.attachments.length ? <span>Draft</span> : null}
+    </button>
+  );
+}
+
+export function ReplacePaneDialog({ workspace }: { readonly workspace: ChatWorkspace }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useRestoreFocus(true, ref);
+  const dismiss = useCockpitStore((s) => s.dismissReplacement);
+  const label = usePaneLabel(workspace.replacement?.threadId ?? null);
+  return (
+    <div
+      className="fixed inset-0 z-[var(--z-modal)] grid place-items-center bg-[var(--surface-scrim)] p-4"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) dismiss();
+      }}
+    >
+      <div
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Choose a pane to replace"
+        tabIndex={-1}
+        onKeyDown={(event) => handleModalFocusTrap(event, ref.current)}
+        className="max-h-full w-full max-w-md overflow-y-auto rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] p-5"
+      >
+        <h2 className="font-semibold">Choose a pane to replace</h2>
+        <p className="my-3 text-sm break-words text-[var(--ink-secondary)]">
+          Open {label}. Other runs and drafts stay intact.
+        </p>
+        {workspace.order.map((id, i) => (
+          <Option key={id ?? ""} id={id} index={i} />
+        ))}
+        <button type="button" className="syn-strip-btn mt-3" onClick={dismiss}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}

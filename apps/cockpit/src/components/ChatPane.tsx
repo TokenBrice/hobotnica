@@ -1,9 +1,10 @@
+import { PaneHeading } from "./synaptic/PaneHeading.tsx";
 import type {
   WireModelSelection,
   WireProviderInteractionMode,
   WireRuntimeMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { useCallback, useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { rootSession } from "../state/chatWorkspace.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { newClientId } from "../state/cockpitHelpers.ts";
@@ -29,6 +30,28 @@ export function ChatPane({
   threadId: activeThreadId,
   ...props
 }: ChatPaneProps) {
+  const quiet = useCockpitStore((state) => state.workspace.focus);
+  const order = useCockpitStore((state) => state.workspace.order);
+  const shell = useCockpitStore((state) => state.shell);
+  const slot = order.indexOf(activeThreadId) + 1;
+  const split = order.length > 1 && !quiet;
+  const quoteTargets = useMemo(
+    () =>
+      order.flatMap((id) => {
+        if (id === null || id === activeThreadId) return [];
+        const thread = shell.threadsById[id];
+        if (!thread || thread.archivedAt !== null || thread.deletedAt !== null) return [];
+        return [
+          {
+            threadId: id,
+            project: shell.projectsById[thread.projectId]?.title ?? "Scratch",
+            title: thread.title || "Untitled thread",
+            branch: thread.branch,
+          },
+        ];
+      }),
+    [order, shell, activeThreadId],
+  );
   const localRef = useRef<HTMLTextAreaElement>(null);
   const { boardRouting, activeRunId, handleActiveThreadSubmit } = useThreadDispatch(
     activeThreadId,
@@ -147,12 +170,25 @@ export function ChatPane({
     );
   return (
     <BoardFeedbackRoutingContext.Provider value={boardRouting}>
+      {split ? (
+        <PaneHeading
+          threadId={activeThreadId}
+          projectId={thread.projectId}
+          slot={slot}
+          working={activeRunId !== null}
+          attention={hasNeedsYou}
+        />
+      ) : null}
       <StreamColumn
         {...props}
+        quoteTargets={quoteTargets}
         threadId={activeThreadId}
         showSynapticPlanStrip={true}
         hasNeedsYou={hasNeedsYou}
         composer={{
+          recipient: split
+            ? `To 0${slot} / ${shell.projectsById[thread.projectId]?.title ?? "Scratch"} / ${thread.title || "Untitled"}`
+            : undefined,
           providers,
           modelSelection: thread.modelSelection,
           interactionMode: thread.interactionMode,

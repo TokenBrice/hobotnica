@@ -1394,6 +1394,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       inspectSubagent: (target) => {
+        if (target && get().workspace.focus) get().toggleFocus();
         inspectSubagentInternal(target, true);
         // Inspecting a seat from any lens (Triage, Council, Constellation) lands in Synapse.
         if (target !== null && (get().activeLens !== "synapse" || get().compareOpen)) {

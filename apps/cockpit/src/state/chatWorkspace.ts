@@ -6,6 +6,8 @@ export type PaneId = string | null;
 export type PaneCount = 1 | 2 | 3;
 
 export interface ChatWorkspace {
+  readonly libraryPinned?: boolean;
+  readonly fleetDrawer?: boolean;
   readonly order: readonly PaneId[];
   readonly recent: readonly PaneId[];
   readonly count: PaneCount;
@@ -106,6 +108,7 @@ export function choosePane(
     order,
     recent,
     count,
+    libraryPinned: workspace.libraryPinned ?? false,
     focus: workspace.focus && !beside && to !== null,
     replacement: null,
   };
@@ -119,6 +122,7 @@ export function removePane(workspace: ChatWorkspace, id: PaneId): ChatWorkspace 
     order,
     recent,
     count: Math.min(order.length, workspace.count) as PaneCount,
+    libraryPinned: workspace.libraryPinned ?? false,
     focus: false,
     replacement: null,
   };
@@ -130,4 +134,10 @@ export function visiblePanes(workspace: ChatWorkspace, width: number): readonly 
     : Math.min(workspace.count, width >= 1472 ? 3 : width >= 984 ? 2 : 1);
   const shown = workspace.recent.slice(0, limit);
   return workspace.order.filter((id) => shown.includes(id));
+}
+
+export function canPinLibrary(width: number, workspace: ChatWorkspace) {
+  if (workspace.focus) return false;
+  const count = Math.min(workspace.order.length, workspace.count);
+  return width > 992 && (count < 2 || width >= 256 + (count === 2 ? 984 : 1472));
 }

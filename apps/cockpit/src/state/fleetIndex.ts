@@ -240,11 +240,7 @@ function selectOwnerFleet(
   state: FleetIndexSourceState,
   threadId: string,
 ): ReadonlyArray<FleetAgentEntry> {
-  const session = state.rootThreadsById?.[threadId];
-  return selectThreadFleet(
-    session === undefined ? state : { ...state, activeThread: session },
-    threadId,
-  );
+  return selectThreadFleet(state, threadId);
 }
 
 function directoryRelation(

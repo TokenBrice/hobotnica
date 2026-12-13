@@ -167,6 +167,7 @@ function resolveSectionDropTarget(
 }
 
 export interface NavRailProps {
+  readonly choosingPane?: boolean;
   readonly searchInputRef: RefObject<HTMLInputElement | null>;
   readonly onStartDraft: (projectId?: string | null) => void;
   readonly isOverlay?: boolean;
@@ -1272,6 +1273,7 @@ export const NavRail = memo(function NavRail({
   isOverlay = false,
   onCloseOverlay,
   compactShellHeader = false,
+  choosingPane = false,
   onOpenBeside,
 }: NavRailProps) {
   const shell = useCockpitStore((state) => state.shell);
@@ -1507,10 +1509,11 @@ export const NavRail = memo(function NavRail({
 
   const handleSelectThread = useCallback(
     (threadId: string) => {
-      selectThread(threadId);
+      if (choosingPane && onOpenBeside) onOpenBeside(threadId);
+      else selectThread(threadId);
       if (isOverlay) onCloseOverlay?.();
     },
-    [selectThread, isOverlay, onCloseOverlay],
+    [selectThread, isOverlay, onCloseOverlay, choosingPane, onOpenBeside],
   );
 
   const handleStartDraftFromNav = (projectId?: string | null) => {
@@ -2277,7 +2280,7 @@ export const NavRail = memo(function NavRail({
       {compactShellHeader ? (
         <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 pt-2 pb-1.5">
           <span className="font-mono text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-            Threads
+            {choosingPane ? "Open beside" : "Threads"}
           </span>
           {isOverlay && onCloseOverlay ? (
             <button
