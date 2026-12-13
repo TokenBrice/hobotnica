@@ -21,6 +21,20 @@ export default {
   Flex: "Флексибилно",
   "xhigh effort plus multi-agent workflow orchestration":
     "Врло високо расуђивање уз оркестрацију више агената",
+  // Effort aliases and option labels resolved by state/modelDisplay.ts
+  "None (effort)": "Без расуђивања",
+  Ultra: "Ултра",
+  Persistent: "Истрајно",
+  Ultrafast: "Ултрабрзо",
+  Priority: "Приоритетно",
+  "Reasoning effort": "Ниво расуђивања",
+  Effort: "Напор",
+  "Thinking (option)": "Размишљање",
+  "Thinking level": "Ниво размишљања",
+  "Context Window": "Прозор контекста",
+  Mode: "Режим",
+  "Cyber Access": "Сајбер приступ",
+  "Even faster, more expensive": "Још брже, уз већу цену",
 
   // ModelPickerPopover
   "{label}: Disabled": "{label}: Искључено",
@@ -63,6 +77,15 @@ export default {
   "No configurable options for this model.": "Нема подесивих опција за овај модел.",
   "Interaction mode": "Режим рада",
   Plan: "План",
+  "Provider default": "Подразумевани модел провајдера",
+  Active: "Активан",
+  "Search results": "Резултати претраге",
+  "{count} models": {
+    one: "{count} модел",
+    few: "{count} модела",
+    other: "{count} модела",
+  },
+  "Usage limits": "Ограничења коришћења",
 
   // ContextBreakdownPopover
   "Context window breakdown": "Преглед прозора контекста",

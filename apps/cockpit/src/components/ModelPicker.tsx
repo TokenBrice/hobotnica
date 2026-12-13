@@ -6,9 +6,10 @@ import type {
 import { ChevronDown } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { useT } from "../i18n/index.ts";
+import { useLanguage, useT } from "../i18n/index.ts";
 import { getAvailableModelsForProvider } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { localizeModelName, localizeOptionLabel } from "../state/modelDisplay.ts";
 import {
   DEFAULT_INTERACTION_MODE,
   formatModelEffortLabel,
@@ -34,15 +35,6 @@ function prefetchModelPickerPopover() {
 const LazyModelPickerPopover = retryableLazy(() =>
   loadModelPickerPopover().then((mod) => ({ default: mod.ModelPickerPopover })),
 );
-
-const KNOWN_EFFORT_LABELS: ReadonlySet<string> = new Set([
-  "Minimal",
-  "Low",
-  "Medium",
-  "High",
-  "Extra High",
-  "Max",
-]);
 
 export interface ModelPickerProps {
   readonly providers: ReadonlyArray<WireProviderStatus>;
@@ -74,6 +66,7 @@ export function ModelPicker({
   onChangeInteractionMode,
 }: ModelPickerProps) {
   const t = useT("composer");
+  const language = useLanguage();
   const hasOverlayOpen = useCockpitStore(
     (state) => state.settingsModalOpen || state.addProjectModalOpen || state.commandPaletteOpen,
   );
@@ -178,13 +171,11 @@ export function ModelPicker({
     activeProvider?.driver,
     activeProvider?.instanceId ?? modelSelection?.instanceId,
   );
-  const displayEffortLabel = effortLabel
-    ? KNOWN_EFFORT_LABELS.has(effortLabel)
-      ? t(effortLabel)
-      : effortLabel
-    : null;
-  const triggerLabel =
-    activeModelObj?.shortName || activeModelObj?.name || modelSelection?.model || t("Select model");
+  const displayEffortLabel = effortLabel ? localizeOptionLabel(effortLabel, t) : null;
+  const catalogLabel = activeModelObj?.shortName || activeModelObj?.name;
+  const triggerLabel = catalogLabel
+    ? localizeModelName(catalogLabel, language, activeModelObj?.isCustom)
+    : modelSelection?.model || t("Select model");
 
   return (
     <div ref={containerRef} className="relative inline-flex min-w-0 items-center">

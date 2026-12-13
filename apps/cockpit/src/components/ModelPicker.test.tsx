@@ -271,8 +271,7 @@ describe("ModelPicker", () => {
     await openPopoverAndFlush(trigger);
 
     const dialog = container.querySelector<HTMLDivElement>('[role="dialog"]')!;
-    expect(dialog.className).toContain("bottom-full");
-    expect(dialog.className).toContain("mb-1.5");
+    expect(dialog.dataset.modelPickerPopover).toBe("true");
 
     // Search filters across all providers (matches Gemini + GPT-5.4 Mini when searching "pro" or "mini" or "2.5").
     const searchInput = container.querySelector<HTMLInputElement>(
@@ -302,6 +301,34 @@ describe("ModelPicker", () => {
     expect(toggleModelFavorite).toHaveBeenCalledWith("codex", "gpt-5.4-mini", true);
     expect(onSelectModel).not.toHaveBeenCalled();
     expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // An open picker owns every Ctrl+1–9, even past its rows, so pane shortcuts never fire behind it.
+    const outOfRange = new KeyboardEvent("keydown", {
+      key: "7",
+      code: "Digit7",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(outOfRange);
+    });
+    expect(outOfRange.defaultPrevented).toBe(true);
+    expect(onSelectModel).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    const composing = new KeyboardEvent("keydown", {
+      key: "1",
+      code: "Digit1",
+      ctrlKey: true,
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(composing);
+    });
+    expect(composing.defaultPrevented).toBe(false);
+    expect(onSelectModel).not.toHaveBeenCalled();
 
     // AZERTY-safe Ctrl+2 (code: "Digit2", key: "é") selects row 2, closes popover, and restores focus to trigger.
     const ctrl2Event = new KeyboardEvent("keydown", {
@@ -811,120 +838,6 @@ describe("ModelPicker", () => {
     expect(quotaBars?.textContent).not.toContain("14%");
   });
 
-  it("clamps ModelPickerPopover horizontally within viewport gutters at 390px for both left and right overflow", async () => {
-    const providers = [makeCodexProvider(), makeClaudeProviderWithModelOptions()];
-    useCockpitStore.setState({ settings: makeMinimalSettings([]) });
-
-    const originalInnerWidth = window.innerWidth;
-    let simulatedRect = { left: -41, right: 325, width: 366 };
-    const rectSpy = vi
-      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
-      .mockImplementation(function (this: HTMLElement) {
-        if (this.getAttribute("role") === "dialog") {
-          const match = /translateX\((-?\d+(?:\.\d+)?)px\)/u.exec(this.style.transform);
-          const appliedShift = match ? Number(match[1]) : 0;
-          const left = simulatedRect.left + appliedShift;
-          const right = simulatedRect.right + appliedShift;
-          return {
-            x: left,
-            y: 120,
-            top: 120,
-            bottom: 476,
-            left,
-            right,
-            width: simulatedRect.width,
-            height: 356,
-            toJSON: () => ({}),
-          } as DOMRect;
-        }
-        return {
-          x: 0,
-          y: 0,
-          top: 0,
-          bottom: 0,
-          left: 0,
-          right: 0,
-          width: 0,
-          height: 0,
-          toJSON: () => ({}),
-        } as DOMRect;
-      });
-
-    try {
-      Object.defineProperty(window, "innerWidth", {
-        value: 390,
-        configurable: true,
-        writable: true,
-      });
-
-      // align="right" anchored inside narrow composer clips off left edge with subpixel fractional rect (-40.390625..325.609375) -> exact translateX(52.390625px) brings edges to exact 12..378.
-      simulatedRect = { left: -40.390625, right: 325.609375, width: 366 };
-      act(() => {
-        root.render(
-          <ModelPicker
-            providers={providers}
-            modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
-            align="right"
-            placement="top"
-            onChangeModelSelection={vi.fn()}
-          />,
-        );
-      });
-
-      const trigger = container.querySelector<HTMLButtonElement>("button[aria-haspopup='dialog']")!;
-      await openPopoverAndFlush(trigger);
-
-      const dialog = container.querySelector<HTMLDivElement>('[role="dialog"]')!;
-      expect(dialog).not.toBeNull();
-      expect(dialog.style.transform).toBe("translateX(52.390625px)");
-      const clampedLeftRect = dialog.getBoundingClientRect();
-      expect(clampedLeftRect.left).toBe(12);
-      expect(clampedLeftRect.right).toBe(378);
-
-      // Widening the viewport so the unshifted rect fits clears the inline translateX override on resize.
-      simulatedRect = { left: 600, right: 1160, width: 560 };
-      Object.defineProperty(window, "innerWidth", {
-        value: 1280,
-        configurable: true,
-        writable: true,
-      });
-      act(() => {
-        window.dispatchEvent(new Event("resize"));
-      });
-      expect(dialog.style.transform).toBe("");
-
-      // align="left" overflowing right edge at 390px (100..466) -> translateX(-88px) brings right to 378 and left to 12.
-      simulatedRect = { left: 100, right: 466, width: 366 };
-      Object.defineProperty(window, "innerWidth", {
-        value: 390,
-        configurable: true,
-        writable: true,
-      });
-      act(() => {
-        root.render(
-          <ModelPicker
-            providers={providers}
-            modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
-            align="left"
-            placement="bottom"
-            onChangeModelSelection={vi.fn()}
-          />,
-        );
-      });
-      expect(dialog.style.transform).toBe("translateX(-88px)");
-      const clampedRightRect = dialog.getBoundingClientRect();
-      expect(clampedRightRect.left).toBeGreaterThanOrEqual(12);
-      expect(clampedRightRect.right).toBeLessThanOrEqual(390 - 12);
-    } finally {
-      rectSpy.mockRestore();
-      Object.defineProperty(window, "innerWidth", {
-        value: originalInnerWidth,
-        configurable: true,
-        writable: true,
-      });
-    }
-  });
-
   it("swallows failed hover prefetch without unhandled rejection and recovers ModelPickerPopover on Retry after a failed open", async () => {
     const unhandledRejections: unknown[] = [];
     const onUnhandledRejection = (reason: unknown) => {
@@ -1087,79 +1000,64 @@ describe("ModelPicker", () => {
     expect(legend?.textContent).toContain("Ctrl+1–9");
     expect(legend?.querySelectorAll("kbd.cockpit-kbd").length).toBe(3);
 
-    // Favorites view keeps Star visible at opacity-65 for touch discoverability.
+    // Favorites keep a filled, pressed star; the keyboard highlight carries its own indicator bar.
     const starBtn = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Unstar Claude Opus 4.6"]',
     )!;
-    expect(starBtn.className).toContain("opacity-65");
+    expect(starBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(starBtn.dataset.favoritesView).toBe("true");
 
-    // Distinct keyboard highlight (surface-active + crisp inset left indicator bar) vs pointer hover (surface-hover) and overflow-x-hidden on vertical lists.
     const highlightedRow = container.querySelector<HTMLElement>('[data-highlighted="true"]')!;
     const nonHighlightedRow = container.querySelector<HTMLElement>('[data-highlighted="false"]')!;
-    expect(highlightedRow.className).toContain("relative");
-    expect(highlightedRow.className).toContain("bg-[var(--surface-active)]");
-    expect(highlightedRow.className).not.toContain("border-l-2");
-    const highlightBar = highlightedRow.querySelector<HTMLElement>(
-      '[data-highlight-indicator="true"]',
-    );
-    expect(highlightBar).not.toBeNull();
-    expect(highlightBar?.className).toContain("inset-y-1");
-    expect(highlightBar?.className).toContain("bg-[var(--accent-primary)]");
+    expect(highlightedRow.querySelector('[data-highlight-indicator="true"]')).not.toBeNull();
     expect(nonHighlightedRow.querySelector('[data-highlight-indicator="true"]')).toBeNull();
-    expect(nonHighlightedRow.className).toContain("hover:bg-[var(--surface-hover)]");
-    expect(nonHighlightedRow.className).not.toContain("bg-[var(--surface-active)]");
-
-    const listbox = container.querySelector<HTMLElement>('[role="listbox"]')!;
-    expect(listbox.className).toContain("overflow-x-hidden");
-    expect(listbox.className).toContain("overflow-y-auto");
+    // Quick-select slots label the first nine rows with the digit Ctrl selects.
+    expect(highlightedRow.querySelector(".mp-slot")?.textContent).toMatch(/^[1-9]$/u);
   });
 
-  it("flips below the trigger when the top would clip and caps its height to the viewport at high zoom", async () => {
+  it("pins the top-layer dialog to its trigger, flips at the top edge, clamps to the gutter and caps height", async () => {
     const providers = [makeCodexProvider(), makeClaudeProviderWithModelOptions()];
     useCockpitStore.setState({ settings: makeMinimalSettings([]) });
-    let anchorTop = 40;
+    let anchor = { top: 40, bottom: 68, left: 900, right: 960 };
     let viewportHeight = 900;
-    let naturalHeight = 398;
-    const resizeCallbacks = new Map<Element, () => void>();
-    class MockResizeObserver {
-      readonly callback: ResizeObserverCallback;
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-      }
-      observe(target: Element) {
-        resizeCallbacks.set(target, () => this.callback([], this as unknown as ResizeObserver));
-      }
-      unobserve() {}
-      disconnect() {}
-    }
-    vi.stubGlobal("ResizeObserver", MockResizeObserver);
-    onTestFinished(() => {
-      vi.unstubAllGlobals();
-    });
+    const originalInnerWidth = window.innerWidth;
     const originalInnerHeight = window.innerHeight;
     onTestFinished(() => {
-      Object.defineProperty(window, "innerHeight", {
-        configurable: true,
-        writable: true,
-        value: originalInnerHeight,
-      });
+      for (const [key, value] of [
+        ["innerWidth", originalInnerWidth],
+        ["innerHeight", originalInnerHeight],
+      ] as const) {
+        Object.defineProperty(window, key, { configurable: true, writable: true, value });
+      }
     });
-    Object.defineProperty(window, "innerHeight", {
-      configurable: true,
-      get: () => viewportHeight,
-    });
-    const rect = (top: number, height: number) =>
-      ({ top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top }) as DOMRect;
+    Object.defineProperty(window, "innerWidth", { configurable: true, get: () => 1003 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, get: () => viewportHeight });
+    const rect = (top: number, left: number, width: number, height: number) =>
+      ({
+        top,
+        left,
+        width,
+        height,
+        bottom: top + height,
+        right: left + width,
+        x: left,
+        y: top,
+      }) as DOMRect;
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element,
     ) {
-      if (this.getAttribute("aria-label") === "Model and execution settings") {
-        return rect(0, (this as HTMLElement).style.maxHeight ? 200 : naturalHeight);
+      if (this.getAttribute("role") === "dialog") {
+        return rect(0, 0, 728, (this as HTMLElement).style.maxHeight ? 200 : 440);
       }
-      if (this.querySelector('[aria-label="Model and execution settings"]')) {
-        return rect(anchorTop, 28);
+      if (this.querySelector('[role="dialog"]')) {
+        return rect(
+          anchor.top,
+          anchor.left,
+          anchor.right - anchor.left,
+          anchor.bottom - anchor.top,
+        );
       }
-      return rect(0, 0);
+      return rect(0, 0, 0, 0);
     });
 
     act(() => {
@@ -1167,6 +1065,7 @@ describe("ModelPicker", () => {
         <ModelPicker
           providers={providers}
           modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          align="right"
           placement="top"
           onChangeModelSelection={vi.fn()}
         />,
@@ -1174,31 +1073,33 @@ describe("ModelPicker", () => {
     });
     const trigger = container.querySelector<HTMLButtonElement>("button[aria-haspopup='dialog']")!;
     await openPopoverAndFlush(trigger);
-    const dialog = () =>
-      container.querySelector<HTMLElement>(
-        '[role="dialog"][aria-label="Model and execution settings"]',
-      )!;
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
 
-    // Trigger near the top edge: not enough room above, plenty below -> flips under the trigger.
-    expect(dialog().className).toContain("top-full");
-    expect(dialog().className).not.toContain("bottom-full");
-    expect(dialog().style.maxHeight).toBe("");
+    // No room above a trigger at the top edge: flips below, right edge aligned to the trigger.
+    expect(dialog.dataset.side).toBe("bottom");
+    expect(dialog.style.top).toBe("76px");
+    expect(dialog.style.left).toBe("232px");
+    expect(dialog.style.maxHeight).toBe("");
+    expect(dialog.style.getPropertyValue("--mp-tether-x")).toBe("698px");
 
-    // Short viewport (half-tile at 150% zoom): stays on the roomier top side and clamps its height.
-    anchorTop = 300;
+    // A trigger in a pane at the left edge: the panel clamps to the 12px gutter, tether follows.
+    anchor = { top: 600, bottom: 628, left: 20, right: 120 };
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(dialog.dataset.side).toBe("top");
+    expect(dialog.style.top).toBe("152px");
+    expect(dialog.style.left).toBe("12px");
+    expect(dialog.style.getPropertyValue("--mp-tether-x")).toBe("58px");
+
+    // Short viewport: stays on the roomier top side and caps its height.
+    anchor = { top: 300, bottom: 328, left: 20, right: 120 };
     viewportHeight = 420;
     act(() => {
       window.dispatchEvent(new Event("resize"));
     });
-    expect(dialog().className).toContain("bottom-full");
-    expect(dialog().style.maxHeight).toBe("282px");
-
-    // Popover content shrinks (e.g. a filtered list) without a window resize: the cap is re-fit.
-    naturalHeight = 250;
-    act(() => {
-      resizeCallbacks.get(dialog())!();
-    });
-    expect(dialog().className).toContain("bottom-full");
-    expect(dialog().style.maxHeight).toBe("");
+    expect(dialog.dataset.side).toBe("top");
+    expect(dialog.style.maxHeight).toBe("280px");
+    expect(dialog.style.top).toBe("12px");
   });
 });

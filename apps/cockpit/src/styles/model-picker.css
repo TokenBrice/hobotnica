@@ -1,0 +1,1033 @@
+/*
+ * Model picker console (components/ModelPickerPopover.tsx imports this file, so it ships with the
+ * lazy popover chunk). The dialog sits in the top layer with explicit viewport geometry set by the
+ * component, so every rule is scoped to .mp-* and nothing relies on ancestor overflow or z-index.
+ * Glow follows --hud-glow-scale; Stealth drops the corner ticks and tether light.
+ */
+.mp-panel {
+  --mp-edge: color-mix(in oklab, var(--syn-cyan) 30%, var(--hairline-strong));
+  --mp-corner: color-mix(in oklab, var(--accent-brand) 82%, transparent);
+  --mp-tick: linear-gradient(var(--mp-corner), var(--mp-corner)) no-repeat;
+  --mp-mono: var(--font-mono);
+  position: fixed;
+  inset: auto;
+  z-index: var(--z-critical);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(728px, calc(100vw - 24px));
+  max-width: none;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+}
+
+/* Trigger link: a lit stem across the gap to the footer chip that owns the panel. */
+.mp-tether {
+  display: none;
+  position: absolute;
+  left: var(--mp-tether-x, 50%);
+  width: 12px;
+  height: 8px;
+  margin-left: -6px;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--syn-cyan), var(--syn-cyan)) center / 1px 100% no-repeat,
+    linear-gradient(var(--mp-edge), var(--mp-edge)) center bottom / 12px 1px no-repeat;
+  filter: drop-shadow(
+    0 0 calc(4px * var(--hud-glow-scale)) color-mix(in oklab, var(--syn-cyan) 70%, transparent)
+  );
+}
+
+.mp-panel[data-side="top"] > .mp-tether {
+  display: block;
+  top: 100%;
+}
+
+.mp-panel[data-side="bottom"] > .mp-tether {
+  display: block;
+  bottom: 100%;
+  transform: scaleY(-1);
+}
+
+.mp-frame {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--mp-edge);
+  border-radius: var(--radius-chip);
+  background:
+    var(--mp-tick) 3px 3px / 14px 1px,
+    var(--mp-tick) 3px 3px / 1px 14px,
+    var(--mp-tick) calc(100% - 3px) calc(100% - 3px) / 14px 1px,
+    var(--mp-tick) calc(100% - 3px) calc(100% - 3px) / 1px 14px,
+    var(--surface-panel);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 20%, transparent),
+    0 24px 60px -20px rgba(0, 0, 0, 0.92),
+    0 0 calc(28px * var(--hud-glow-scale)) calc(-10px * var(--hud-glow-scale))
+      color-mix(in oklab, var(--accent-brand) 46%, transparent);
+}
+
+.mp-body {
+  display: grid;
+  flex: 0 1 auto;
+  grid-template-columns: 200px minmax(0, 1fr) 232px;
+  height: 404px;
+  min-height: 0;
+}
+
+.mp-eyebrow {
+  margin: 0;
+  color: var(--ink-muted);
+  font-family: var(--mp-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 14px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+/* Left spine: keyboard search, provider filters and the run-mode switch. */
+.mp-spine {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px 8px;
+  border-right: 1px solid var(--hairline-subtle);
+  background: var(--surface-rail);
+}
+
+.mp-search {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 4px 0 9px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-chip);
+  background: var(--surface-canvas);
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.mp-search:focus-within {
+  border-color: color-mix(in oklab, var(--syn-cyan) 60%, transparent);
+  box-shadow: 0 0 calc(12px * var(--hud-glow-scale)) calc(-4px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--syn-cyan) 55%, transparent);
+}
+
+.mp-search-icon {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--syn-cyan);
+}
+
+.mp-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  font: inherit;
+  font-size: 13px;
+  caret-color: var(--syn-cyan);
+}
+
+.mp-search-input:focus,
+.mp-search-input:focus-visible {
+  outline: none;
+}
+
+.mp-search-input::placeholder {
+  color: var(--ink-muted);
+  opacity: 1;
+}
+
+.mp-search-clear {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-chip);
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.mp-search-clear:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+.mp-search-clear-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.mp-spine-label {
+  padding: 4px 4px 0;
+}
+
+.mp-filters {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.mp-filter {
+  --mp-accent: var(--status-needs-you);
+  display: grid;
+  flex-shrink: 0;
+  grid-template-columns: 18px minmax(0, 1fr) auto 6px;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-chip);
+  background: transparent;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mp-filter:hover {
+  background: var(--surface-rail-hover);
+  color: var(--ink-primary);
+}
+
+.mp-filter[aria-selected="true"] {
+  background: color-mix(in oklab, var(--mp-accent) 11%, var(--surface-rail-active));
+  box-shadow:
+    inset 2px 0 0 var(--mp-accent),
+    inset 0 0 0 1px color-mix(in oklab, var(--mp-accent) 22%, transparent);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.mp-filter-star {
+  width: 16px;
+  height: 16px;
+  color: var(--status-needs-you);
+}
+
+.mp-filter-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-filter-count {
+  color: var(--ink-muted);
+  font-family: var(--mp-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mp-filter[aria-selected="true"] .mp-filter-count {
+  color: var(--ink-secondary);
+}
+
+.mp-led {
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: color-mix(in oklab, var(--status-success) 70%, transparent);
+}
+
+.mp-filter[data-health="attention"] .mp-led {
+  background: var(--status-needs-you);
+}
+
+.mp-filter[data-health="fault"] .mp-led {
+  background: var(--status-failed);
+}
+
+.mp-filter[data-health="off"] .mp-led {
+  background: var(--ink-faint);
+}
+
+.mp-filter[data-health="off"] :is(.mp-filter-label, svg) {
+  opacity: 0.55;
+}
+
+.mp-mode {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 4px 0;
+  border-top: 1px solid var(--hairline-subtle);
+}
+
+.mp-segment {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-chip);
+  background: var(--surface-canvas);
+}
+
+.mp-segment-button {
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mp-segment-button:hover {
+  color: var(--ink-primary);
+}
+
+.mp-segment-button[aria-pressed="true"] {
+  background: var(--syn-cyan-surface);
+  box-shadow: inset 0 -2px 0 var(--syn-cyan);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.mp-segment-button[data-mode="plan"][aria-pressed="true"] {
+  background: var(--status-input-surface);
+  box-shadow: inset 0 -2px 0 var(--status-input);
+}
+
+/* Centre: the model list. */
+.mp-list-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.mp-list-head,
+.mp-deck-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.mp-list-head {
+  justify-content: space-between;
+}
+
+.mp-list-title,
+.mp-deck-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-list-count {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+  font-family: var(--mp-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mp-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.mp-row {
+  --mp-accent: var(--syn-cyan);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 46px;
+  margin-bottom: 2px;
+  padding-right: 4px;
+  border-radius: var(--radius-chip);
+  color: var(--ink-secondary);
+}
+
+.mp-row:hover {
+  background: var(--surface-hover);
+}
+
+.mp-row[data-active="true"] {
+  background: color-mix(in oklab, var(--accent-brand) 9%, transparent);
+}
+
+.mp-row[data-highlighted="true"] {
+  background: color-mix(in oklab, var(--syn-cyan) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--syn-cyan) 24%, transparent);
+  color: var(--ink-primary);
+}
+
+.mp-row-indicator {
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  left: 0;
+  width: 2px;
+  background: var(--syn-cyan);
+  box-shadow: 0 0 calc(8px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--syn-cyan) 70%, transparent);
+  pointer-events: none;
+}
+
+.mp-row-main {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: 20px 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 6px 6px 6px 9px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mp-row-main:focus-visible {
+  outline-offset: -2px;
+}
+
+.mp-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 3px;
+  background: var(--surface-kbd);
+  color: var(--ink-muted);
+  font-family: var(--mp-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.mp-slot[data-empty="true"] {
+  border-color: transparent;
+  background: transparent;
+}
+
+.mp-row[data-highlighted="true"] .mp-slot {
+  border-color: color-mix(in oklab, var(--syn-cyan) 55%, transparent);
+  color: var(--syn-cyan);
+}
+
+.mp-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mp-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mp-row-name {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mp-row-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-primary);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-row[data-active="true"] .mp-row-label {
+  font-weight: 650;
+}
+
+.mp-row-tag {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+}
+
+.mp-row-meta {
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-family: var(--mp-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-badge {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border: 1px solid color-mix(in oklab, var(--status-success) 45%, transparent);
+  border-radius: 2px;
+  color: var(--status-success);
+  font-family: var(--mp-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 15px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.mp-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid color-mix(in oklab, var(--syn-cyan) 42%, transparent);
+  border-radius: 2px;
+  background: var(--syn-cyan-surface);
+  color: var(--syn-cyan);
+  font-family: var(--mp-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.mp-live-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.mp-star {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-chip);
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: pointer;
+}
+
+.mp-star:hover,
+.mp-star:focus-visible {
+  background: var(--surface-hover);
+  color: var(--status-needs-you);
+}
+
+.mp-row:hover .mp-star:not([aria-pressed="true"]) {
+  color: var(--ink-muted);
+}
+
+.mp-star[aria-pressed="true"] {
+  color: var(--status-needs-you);
+}
+
+.mp-star[data-favorites-view="true"][aria-pressed="true"] {
+  color: color-mix(in oklab, var(--status-needs-you) 78%, transparent);
+}
+
+.mp-star-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.mp-legacy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  margin: 4px 0 2px;
+  padding: 0 9px;
+  border: 0;
+  border-top: 1px dashed var(--hairline-strong);
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--mp-mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.mp-legacy:hover {
+  color: var(--ink-secondary);
+}
+
+.mp-legacy-icon {
+  width: 13px;
+  height: 13px;
+  transition: transform 120ms ease;
+}
+
+.mp-legacy[aria-expanded="true"] .mp-legacy-icon {
+  transform: rotate(90deg);
+}
+
+.mp-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+  padding: 0 20px;
+  text-align: center;
+}
+
+.mp-empty-icon {
+  width: 20px;
+  height: 20px;
+  color: var(--ink-muted);
+}
+
+.mp-empty-title,
+.mp-notice-title {
+  margin: 0;
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mp-empty-detail,
+.mp-notice-detail {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.mp-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in oklab, var(--status-needs-you) 38%, transparent);
+  border-radius: var(--radius-chip);
+  background: var(--status-needs-you-surface);
+}
+
+.mp-notice-text {
+  min-width: 0;
+}
+
+.mp-notice-text > p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-action {
+  flex-shrink: 0;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-chip);
+  background: var(--surface-elevated);
+  color: var(--ink-primary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mp-action:hover {
+  border-color: var(--syn-cyan-border);
+}
+
+/* Right deck: every option of the previewed model, laid out so all choices stay in view. */
+.mp-deck {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--hairline-subtle);
+  background: var(--surface-popover);
+}
+
+.mp-deck[data-preview="true"] .mp-deck-head {
+  box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--syn-cyan) 45%, transparent);
+}
+
+.mp-deck[data-preview="true"] .mp-deck-title {
+  color: var(--syn-cyan);
+}
+
+.mp-deck-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.mp-deck-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 12px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.mp-deck-empty {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.mp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mp-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.mp-choices[data-count="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.mp-choice {
+  --mp-meter: var(--ink-faint);
+  position: relative;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-chip);
+  background: var(--surface-canvas);
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.2;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.mp-choice:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+.mp-choice:hover {
+  border-color: var(--syn-cyan-border);
+  color: var(--ink-primary);
+}
+
+.mp-choice[aria-pressed="true"] {
+  --mp-meter: var(--syn-cyan);
+  border-color: color-mix(in oklab, var(--syn-cyan) 64%, transparent);
+  background-color: var(--syn-cyan-surface);
+  box-shadow: 0 0 calc(12px * var(--hud-glow-scale)) calc(-5px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--syn-cyan) 60%, transparent);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+/* Default choice marker: a small notch in the top-right corner. */
+.mp-choice[data-default="true"]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 4px;
+  height: 4px;
+  background: var(--ink-muted);
+}
+
+/* Effort ladder: each step carries a meter filled to its rank, so depth reads at a glance. */
+.mp-choices[data-ladder="true"] .mp-choice {
+  padding-bottom: 11px;
+  background-image:
+    linear-gradient(var(--mp-meter), var(--mp-meter)),
+    linear-gradient(var(--hairline-strong), var(--hairline-strong));
+  background-position:
+    8px calc(100% - 5px),
+    8px calc(100% - 5px);
+  background-size:
+    calc((100% - 16px) * var(--mp-step, 1) / var(--mp-steps, 1)) 2px,
+    calc(100% - 16px) 2px;
+  background-repeat: no-repeat;
+}
+
+.mp-field-note {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.mp-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.mp-toggle[data-ultrathink="true"] {
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline-subtle);
+}
+
+.mp-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+}
+
+.mp-ultra-icon {
+  width: 13px;
+  height: 13px;
+  color: var(--provider-claude);
+}
+
+.mp-switch {
+  --mp-switch-on: var(--syn-cyan);
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px 0 5px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-chip);
+  background: var(--surface-canvas);
+  color: var(--ink-muted);
+  font-family: var(--mp-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+
+.mp-toggle[data-ultrathink="true"] .mp-switch {
+  --mp-switch-on: var(--provider-claude);
+}
+
+.mp-switch-track {
+  position: relative;
+  width: 22px;
+  height: 12px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 2px;
+  background: var(--surface-rail);
+}
+
+.mp-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--ink-muted);
+  transition: transform 120ms ease;
+}
+
+.mp-switch[aria-checked="true"] {
+  border-color: color-mix(in oklab, var(--mp-switch-on) 55%, transparent);
+  color: var(--mp-switch-on);
+}
+
+.mp-switch[aria-checked="true"] .mp-switch-track {
+  border-color: color-mix(in oklab, var(--mp-switch-on) 55%, transparent);
+  background: color-mix(in oklab, var(--mp-switch-on) 22%, transparent);
+}
+
+.mp-switch[aria-checked="true"] .mp-switch-track::after {
+  background: var(--mp-switch-on);
+  transform: translateX(10px);
+}
+
+.mp-telemetry {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--hairline-subtle);
+  background: color-mix(in oklab, var(--surface-panel) 70%, var(--surface-popover));
+}
+
+/* Footer: keyboard legend and the armed model readout. */
+.mp-foot {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 36px;
+  padding: 0 12px;
+  border-top: 1px solid var(--hairline-subtle);
+  background: var(--surface-rail);
+}
+
+.mp-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.mp-armed {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-family: var(--mp-mono);
+  font-size: 11.5px;
+}
+
+.mp-armed-led {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: var(--syn-cyan);
+  box-shadow: 0 0 calc(6px * var(--hud-glow-scale)) var(--syn-cyan);
+}
+
+.mp-armed-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-armed-effort {
+  flex-shrink: 0;
+  padding-left: 8px;
+  border-left: 1px solid var(--hairline-strong);
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 760px) {
+  .mp-body {
+    grid-template-columns: 172px minmax(0, 1fr) 208px;
+  }
+}
+
+[data-hud="stealth"] .mp-panel {
+  --mp-corner: transparent;
+  --mp-edge: var(--hairline-strong);
+}
+
+[data-hud="stealth"] .mp-tether {
+  background: linear-gradient(var(--hairline-strong), var(--hairline-strong)) center / 1px 100%
+    no-repeat;
+}
+
+/* Focus keeps the console legible but quiet: no ambient glow, no corner light. */
+[data-focus-mode="true"] .mp-panel {
+  --hud-glow-scale: 0;
+  --mp-corner: color-mix(in oklab, var(--accent-brand) 36%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mp-search,
+  .mp-legacy-icon,
+  .mp-switch-track::after {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .mp-frame,
+  .mp-search,
+  .mp-choice,
+  .mp-switch,
+  .mp-segment {
+    border-color: CanvasText;
+  }
+
+  .mp-tether,
+  .mp-row-indicator,
+  .mp-led,
+  .mp-armed-led {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .mp-row[data-highlighted="true"],
+  .mp-filter[aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .mp-choice[aria-pressed="true"],
+  .mp-segment-button[aria-pressed="true"],
+  .mp-switch[aria-checked="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}

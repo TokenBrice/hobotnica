@@ -1,8 +1,9 @@
 import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import { ModelPickerPopover } from "./ModelPickerPopover.tsx";
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
@@ -11,6 +12,132 @@ describe("ModelPickerPopover", () => {
   let root: Root;
 
   useCockpitTestRoot((view) => ({ container, root } = view));
+
+  afterEach(async () => {
+    await act(async () => {
+      await setLanguage("en");
+    });
+  });
+
+  it("renders Serbian catalog names beside the Latin originals, searches both scripts and shows every effort level", async () => {
+    const codex: WireProviderStatus = {
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-11T12:00:00.000Z",
+      models: [
+        {
+          slug: "gpt-6.3-astra",
+          name: "GPT-6.3 Astra",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                label: "Reasoning",
+                type: "select",
+                role: "reasoning",
+                options: [
+                  { id: "low", label: "Low" },
+                  { id: "medium", label: "Medium", isDefault: true },
+                  { id: "high", label: "High" },
+                  { id: "xhigh", label: "Extra High" },
+                  { id: "max", label: "Max" },
+                  { id: "ultra", label: "Ultra" },
+                  { id: "persistent", label: "Persistent" },
+                ],
+              },
+            ],
+          },
+        },
+        { slug: "team-tuned", name: "Team Tuned Astra", isCustom: true, capabilities: null },
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+    const onSelectModel = vi.fn();
+    await act(async () => {
+      await setLanguage("sr-Cyrl");
+    });
+    act(() => {
+      root.render(
+        <ModelPickerPopover
+          providers={[codex]}
+          modelSelection={{
+            instanceId: "codex",
+            model: "gpt-6.3-astra",
+            options: [{ id: "reasoningEffort", value: "persistent" }],
+          }}
+          interactionMode="default"
+          align="left"
+          placement="top"
+          onSelectModel={onSelectModel}
+          onChangeInteractionMode={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+
+    const rows = () => Array.from(container.querySelectorAll<HTMLElement>('[role="option"]'));
+    expect(rows()[0]?.querySelector(".mp-row-label")?.textContent).toBe("ГПТ-6.3 Астра");
+    expect(rows()[0]?.querySelector(".mp-row-meta")?.textContent).toContain("GPT-6.3 Astra");
+    expect(rows()[1]?.querySelector(".mp-row-label")?.textContent).toBe("Team Tuned Astra");
+    expect(container.querySelector('[data-options-header="true"]')?.textContent).toBe(
+      "ГПТ-6.3 Астра",
+    );
+
+    const choices = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[aria-label="Опције модела"] button[aria-pressed]',
+      ),
+    );
+    expect(choices.map((button) => button.textContent)).toEqual([
+      "Ниско",
+      "Средње",
+      "Високо",
+      "Врло високо",
+      "Макс.",
+      "Ултра",
+      "Истрајно",
+    ]);
+    expect(choices.filter((button) => button.getAttribute("aria-pressed") === "true")).toEqual([
+      choices[6],
+    ]);
+    expect(
+      Array.from(
+        container.querySelectorAll('[aria-label="Режим рада"] button'),
+        (button) => button.textContent,
+      ),
+    ).toEqual(["Подразумевано", "План"]);
+
+    const search = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Претражи моделе"]',
+    )!;
+    const type = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          search,
+          value,
+        );
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    for (const query of ["астра 6.3", "gpt-6.3-astra", "GPT-6.3 Astra"]) {
+      type(query);
+      expect(rows().map((row) => row.dataset.modelRow)).toEqual(["codex\u0000gpt-6.3-astra"]);
+    }
+
+    act(() => choices[3]!.click());
+    expect(onSelectModel).toHaveBeenLastCalledWith({
+      instanceId: "codex",
+      model: "gpt-6.3-astra",
+      options: [{ id: "reasoningEffort", value: "xhigh" }],
+    });
+  });
 
   it("shows Grok in the rail and lets users browse, search, and select its models", () => {
     const grok: WireProviderStatus = {
