@@ -239,6 +239,8 @@ export interface StalledSeat {
   readonly subagentId: string;
   readonly owningThreadId: string;
   readonly childThreadId: string | null;
+  /** The child run that flatlined; a steer must land on this same run. */
+  readonly childRunId: string | null;
   readonly origin: "app_owned" | "provider_native";
   readonly title: string;
   readonly waveId: string | null;
@@ -284,6 +286,7 @@ export function deriveStalledSeats(input: {
       subagentId: entry.subagentId,
       owningThreadId: entry.owningThreadId,
       childThreadId: entry.childThreadId,
+      childRunId: child?.activeRunId ?? null,
       origin: entry.origin,
       title: entry.title ?? child?.title ?? entry.subagentId,
       waveId: entry.waveId,
@@ -297,6 +300,39 @@ export function deriveStalledSeats(input: {
   );
 }
 
+export type StalledSteerBlock = "settled" | "idle" | "run_changed" | "waiting";
+
+/**
+ * Rechecks live state right before a steer. The seat must still run the same child run, with
+ * nothing to wait on; anything else fails closed so a steer never starts a fresh run.
+ */
+export function checkStalledSeatSteer(
+  seat: StalledSeat,
+  input: {
+    readonly telemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>;
+    readonly threadsById: Readonly<Record<string, WireOrchestrationV2ThreadShell>>;
+  },
+):
+  | { readonly ok: true; readonly runId: string }
+  | { readonly ok: false; readonly reason: StalledSteerBlock } {
+  const entry = input.telemetryByKey[seat.key];
+  if (
+    entry === undefined ||
+    entry.completedAtMs !== null ||
+    entry.workState === "paused" ||
+    SETTLED_PHASES.has(entry.phase)
+  ) {
+    return { ok: false, reason: "settled" };
+  }
+  const child = seat.childThreadId === null ? undefined : input.threadsById[seat.childThreadId];
+  if (!isLiveShellThread(child) || child.activeRunId === null) return { ok: false, reason: "idle" };
+  if (child.activeRunId !== seat.childRunId) return { ok: false, reason: "run_changed" };
+  if ((child.pendingBackgroundTasks?.length ?? 0) > 0 || child.blockedOnThreadWait === true) {
+    return { ok: false, reason: "waiting" };
+  }
+  return { ok: true, runId: child.activeRunId };
+}
+
 export interface ApprovalStrikeCandidate {
   /** The attention row key. */
   readonly key: string;
@@ -305,6 +341,8 @@ export interface ApprovalStrikeCandidate {
   /** The row's action id, which must match the loaded item's runtime request id. */
   readonly requestId: string;
   readonly item: WireOrchestrationV2ApprovalRequestTurnItem | null;
+  /** Worktree path the request runs in; null is the shared main checkout. */
+  readonly checkout?: string | null | undefined;
 }
 
 export type ApprovalStrikeBlock = "unverified" | "resolved" | "escalated" | "warned" | "no_accept";
@@ -381,17 +419,25 @@ export interface CommandApprovalStrike {
   readonly threadId: string;
   readonly requestId: string;
   readonly command: string;
+  readonly checkout: string | null;
 }
 
 export interface CommandApprovalBatch {
+  readonly id: string;
+  /**
+   * `identical` batches run the exact same command in the same checkout and may strike in one
+   * click; `discovery` groups only share a prefix and need each member reviewed and selected.
+   */
+  readonly kind: "identical" | "discovery";
   readonly prefix: string;
   readonly label: string;
   readonly strikes: ReadonlyArray<CommandApprovalStrike>;
 }
 
 /**
- * Groups safe single-turn command approvals that share a command prefix. Escalated, warned,
- * unverified, and non-command approvals never join a batch, and a batch needs two members.
+ * Groups safe command approvals by prefix. Only a group running the exact same trimmed command in
+ * one checkout strikes in one click; any other difference makes it a discovery group. Unsafe or
+ * non-command approvals never join, and a group needs two members.
  */
 export function groupCommandApprovalBatches(
   candidates: ReadonlyArray<ApprovalStrikeCandidate>,
@@ -403,24 +449,94 @@ export function groupCommandApprovalBatches(
     const prefix = normalizeCommandPrefix(verdict.command);
     if (prefix === null) continue;
     const strikes = byPrefix.get(prefix) ?? [];
-    if (strikes.some((strike) => strike.requestId === verdict.requestId)) continue;
+    if (
+      strikes.some(
+        (strike) =>
+          strike.threadId === candidate.threadId && strike.requestId === verdict.requestId,
+      )
+    ) {
+      continue;
+    }
     strikes.push({
       key: candidate.key,
       threadId: candidate.threadId,
       requestId: verdict.requestId,
       command: verdict.command,
+      checkout: candidate.checkout ?? null,
     });
     byPrefix.set(prefix, strikes);
   }
   return [...byPrefix]
     .filter(([, strikes]) => strikes.length >= 2)
-    .map(([prefix, strikes]) => ({
-      prefix,
-      label: `▣ ${strikes.length}× EXEC · ${prefix} …`,
-      strikes,
-    }))
+    .map(([prefix, strikes]): CommandApprovalBatch => {
+      const identities = new Set(
+        strikes.map((strike) => JSON.stringify([strike.checkout, strike.command])),
+      );
+      if (identities.size === 1) {
+        return {
+          id: `identical:${[...identities][0]!}`,
+          kind: "identical",
+          prefix,
+          label: `▣ ${strikes.length}× EXEC · IDENTICAL`,
+          strikes,
+        };
+      }
+      return {
+        id: `discovery:${prefix}`,
+        kind: "discovery",
+        prefix,
+        label: `◇ ${strikes.length} SIMILAR · ${prefix} … · ${identities.size} DISTINCT`,
+        strikes,
+      };
+    })
     .sort(
       (left, right) =>
-        right.strikes.length - left.strikes.length || left.prefix.localeCompare(right.prefix),
+        right.strikes.length - left.strikes.length ||
+        left.kind.localeCompare(right.kind) ||
+        left.id.localeCompare(right.id),
     );
+}
+
+/**
+ * Order-independent identity of an exact approval set. A confirmation armed for one set must not
+ * fire for another, even one with the same size and command prefix.
+ */
+export function fingerprintApprovalStrikes(
+  strikes: ReadonlyArray<{
+    readonly threadId: string;
+    readonly requestId: string;
+    readonly command: string | null;
+  }>,
+): string {
+  return JSON.stringify(
+    strikes
+      .map((strike) => JSON.stringify([strike.threadId, strike.requestId, strike.command]))
+      .sort(),
+  );
+}
+
+/**
+ * Identity shared by a triage queue row and the Needs You card that resolves it. Paused seats are
+ * keyed by subagent; every other card by the thread that owns the request and its id.
+ */
+export function trayCardKey(
+  ref:
+    | {
+        readonly kind: "approval" | "question" | "secret";
+        readonly threadId: string;
+        readonly requestId: string;
+      }
+    | { readonly kind: "paused"; readonly subagentId: string },
+): string {
+  return ref.kind === "paused"
+    ? JSON.stringify(["paused", ref.subagentId])
+    : JSON.stringify([ref.kind, ref.threadId, ref.requestId]);
+}
+
+export function trayCardKeyOfRow(row: AttentionInboxRow): string | null {
+  const action = row.action;
+  if (action === null) return null;
+  return action.kind === "paused_task"
+    ? trayCardKey({ kind: "paused", subagentId: action.id })
+    : trayCardKey({ kind: action.kind, threadId: row.thread.id, requestId: action.id });
 }

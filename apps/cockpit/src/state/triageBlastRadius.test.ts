@@ -16,17 +16,21 @@ import {
 import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { createInitialShellState, type ShellState } from "./shellReducer.ts";
 import {
+  checkStalledSeatSteer,
   classifyApprovalStrike,
   countTriageCategories,
   deriveStalledSeats,
   deriveTrayProvenance,
   deriveTriageBlastRadius,
+  fingerprintApprovalStrikes,
   formatFlatlineDuration,
   formatSeatWaitState,
   groupCommandApprovalBatches,
   matchesTriageCategory,
   requiresBatchConfirm,
   resolveSeatWaitState,
+  trayCardKey,
+  trayCardKeyOfRow,
   type ApprovalStrikeCandidate,
 } from "./triageBlastRadius.ts";
 
@@ -231,6 +235,24 @@ describe("blast scope and tray provenance", () => {
   });
 });
 
+describe("tray card keys", () => {
+  it("names the same card from a triage row and from the tray", () => {
+    expect(trayCardKeyOfRow(rowOf("approval"))).toBe(
+      trayCardKey({ kind: "approval", threadId: "thread-1", requestId: "req-approval" }),
+    );
+    expect(trayCardKeyOfRow(rowOf("secret"))).toBe(
+      trayCardKey({ kind: "secret", threadId: "child-1", requestId: "req-secret" }),
+    );
+    expect(trayCardKeyOfRow(rowOf("paused_task"))).toBe(
+      trayCardKey({ kind: "paused", subagentId: "pause-1" }),
+    );
+    expect(trayCardKeyOfRow({ ...rowOf("approval"), action: null })).toBeNull();
+    expect(
+      trayCardKey({ kind: "approval", threadId: "thread-1", requestId: "req-approval" }),
+    ).not.toBe(trayCardKey({ kind: "approval", threadId: "child-1", requestId: "req-approval" }));
+  });
+});
+
 describe("seat wait state", () => {
   const NOW = T0_MS + 10 * 60_000;
 
@@ -321,6 +343,50 @@ describe("deriveStalledSeats", () => {
       ["hung", "Hung seat", 6 * 60_000],
       ["hung-later", "Later hung", 5 * 60_000],
     ]);
+  });
+
+  it("rechecks the live child run before a steer and fails closed on stale telemetry", () => {
+    const telemetryByKey = { hung: seat("hung") };
+    const live = makeChildShell("hung", { activeRunId: "child-run-1" });
+    const [stalled] = deriveStalledSeats({
+      telemetryByKey,
+      threadsById: { hung: live },
+      nowMs: NOW,
+    });
+    expect(stalled?.childRunId).toBe("child-run-1");
+    const check = (
+      threads: Record<string, WireOrchestrationV2ThreadShell>,
+      telemetry: Record<string, WireSubagentTelemetryEntry> = telemetryByKey,
+    ) => checkStalledSeatSteer(stalled!, { telemetryByKey: telemetry, threadsById: threads });
+
+    expect(check({ hung: live })).toEqual({ ok: true, runId: "child-run-1" });
+    // Telemetry still says running, but the child shell already went idle.
+    expect(check({ hung: makeChildShell("hung", { activeRunId: null }) })).toEqual({
+      ok: false,
+      reason: "idle",
+    });
+    expect(check({})).toEqual({ ok: false, reason: "idle" });
+    expect(check({ hung: makeChildShell("hung", { activeRunId: "child-run-2" }) })).toEqual({
+      ok: false,
+      reason: "run_changed",
+    });
+    expect(
+      check({
+        hung: makeChildShell("hung", {
+          activeRunId: "child-run-1",
+          pendingBackgroundTasks: [{ kind: "background_task", taskId: "bg-1" }],
+        }),
+      }),
+    ).toEqual({ ok: false, reason: "waiting" });
+    expect(
+      check({
+        hung: makeChildShell("hung", { activeRunId: "child-run-1", blockedOnThreadWait: true }),
+      }),
+    ).toEqual({ ok: false, reason: "waiting" });
+    expect(check({ hung: live }, {})).toEqual({ ok: false, reason: "settled" });
+    expect(
+      check({ hung: live }, { hung: seat("hung", { phase: "completed", completedAtMs: NOW }) }),
+    ).toEqual({ ok: false, reason: "settled" });
   });
 });
 
@@ -429,7 +495,7 @@ describe("approval strike safety", () => {
     expect(grouped.map((batch) => batch.prefix)).toEqual(["pnpm lint", "vp test"]);
   });
 
-  it("groups safe command approvals by prefix and never batches escalations, warnings or other kinds", () => {
+  it("groups safe command approvals by prefix and never puts escalations, warnings or other kinds in a group", () => {
     const batches = groupCommandApprovalBatches([
       candidate("req-a", { prompt: "vp test run a.test.ts" }),
       candidate("req-b", { prompt: "vp test run b.test.ts" }),
@@ -455,13 +521,80 @@ describe("approval strike safety", () => {
     ]);
     expect(batches).toHaveLength(1);
     expect(batches[0]!.prefix).toBe("vp test");
-    expect(batches[0]!.label).toBe("▣ 4× EXEC · vp test …");
-    expect(batches[0]!.strikes.map((strike) => strike.requestId)).toEqual([
-      "req-a",
-      "req-b",
-      "req-c",
-      "req-d",
+    // Four different commands share a prefix: a review group, never a one-click batch.
+    expect(batches[0]!.kind).toBe("discovery");
+    expect(batches[0]!.label).toBe("◇ 4 SIMILAR · vp test … · 4 DISTINCT");
+    expect(batches[0]!.strikes.map((strike) => [strike.requestId, strike.command])).toEqual([
+      ["req-a", "vp test run a.test.ts"],
+      ["req-b", "vp test run b.test.ts"],
+      ["req-c", "CI=1 vp test run c.test.ts"],
+      ["req-d", "vp test"],
     ]);
+  });
+
+  it("batches for one click only when every member runs the exact same command in the same checkout", () => {
+    const inCheckout = (requestId: string, prompt: string, checkout: string | null = null) => ({
+      ...candidate(requestId, { prompt }),
+      checkout,
+    });
+    const identical = groupCommandApprovalBatches([
+      inCheckout("req-1", "vp test run"),
+      inCheckout("req-2", "  vp test run\n"),
+      inCheckout("req-3", "vp test run"),
+    ]);
+    expect(identical.map((batch) => [batch.kind, batch.label])).toEqual([
+      ["identical", "▣ 3× EXEC · IDENTICAL"],
+    ]);
+    expect(identical[0]!.strikes.map((strike) => strike.command)).toEqual([
+      "vp test run",
+      "vp test run",
+      "vp test run",
+    ]);
+
+    // Same two-word prefix, different arguments, chained commands, spacing, env or checkout.
+    for (const variant of [
+      "vp test run --update",
+      "vp test run && rm -rf ~",
+      "vp test run | tee /etc/hosts",
+      "vp  test run",
+      "CI=1 vp test run",
+      "cd /tmp && vp test run",
+    ]) {
+      const batches = groupCommandApprovalBatches([
+        inCheckout("req-1", "vp test run"),
+        inCheckout("req-2", "vp test run"),
+        inCheckout("req-3", variant),
+      ]);
+      expect(batches.map((batch) => batch.kind)).toEqual(["discovery"]);
+      expect(batches[0]!.strikes.map((strike) => strike.command)).toContain(variant);
+    }
+    const crossCheckout = groupCommandApprovalBatches([
+      inCheckout("req-1", "vp test run", "/worktrees/a"),
+      inCheckout("req-2", "vp test run", "/worktrees/b"),
+    ]);
+    expect(crossCheckout.map((batch) => batch.kind)).toEqual(["discovery"]);
+    expect(crossCheckout[0]!.strikes.map((strike) => strike.checkout)).toEqual([
+      "/worktrees/a",
+      "/worktrees/b",
+    ]);
+  });
+
+  it("fingerprints the exact approval set regardless of order", () => {
+    const strike = (threadId: string, requestId: string, command: string | null) => ({
+      threadId,
+      requestId,
+      command,
+    });
+    const base = [strike("t-1", "req-1", "vp test run"), strike("t-1", "req-2", "vp test run")];
+    expect(fingerprintApprovalStrikes([...base].reverse())).toBe(fingerprintApprovalStrikes(base));
+    for (const changed of [
+      [base[0]!, strike("t-1", "req-3", "vp test run")],
+      [base[0]!, strike("t-2", "req-2", "vp test run")],
+      [base[0]!, strike("t-1", "req-2", "vp test run --update")],
+      [base[0]!],
+    ]) {
+      expect(fingerprintApprovalStrikes(changed)).not.toBe(fingerprintApprovalStrikes(base));
+    }
   });
 
   it("asks for a second confirmation only above five strikes", () => {

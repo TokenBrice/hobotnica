@@ -7,9 +7,10 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../../state/cockpitStore.ts";
+import { closeContextMenu, openContextMenu } from "../../state/contextMenu.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
 import {
   T0,
@@ -22,13 +23,28 @@ import {
   makeThreadShell,
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
+import type { NeedsYouTrayProps } from "../NeedsYouTray.tsx";
 import { AttentionTriageView } from "./AttentionTriageView.tsx";
+import { SynapticTopbar } from "./SynapticTopbar.tsx";
 
-vi.mock("../NeedsYouTray.tsx", () => ({
-  NeedsYouTray: ({ threadId }: { threadId: string }) => (
-    <div data-testid="needs-you-tray">{threadId}</div>
-  ),
-}));
+const trayMode = vi.hoisted(() => ({ real: false }));
+
+// The stand-in shows the single controlled card, as the real tray does; integration tests mount
+// the real tray instead.
+vi.mock("../NeedsYouTray.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../NeedsYouTray.tsx")>();
+  return {
+    NeedsYouTray: (props: NeedsYouTrayProps) =>
+      trayMode.real ? (
+        <actual.NeedsYouTray {...props} />
+      ) : (
+        <div data-testid="needs-you-tray">
+          {props.threadId}
+          <div data-needs-you-card="true" data-card-key={props.activeRequestKey ?? undefined} />
+        </div>
+      ),
+  };
+});
 
 const TRIAGE_CSS = NodeFS.readFileSync(
   NodePath.join(import.meta.dirname, "../../styles/synaptic-triage.css"),
@@ -79,8 +95,12 @@ function seedShell(threads: ReadonlyArray<WireOrchestrationV2ThreadShell>) {
   });
 }
 
-function press(key: string, target: EventTarget = window): KeyboardEvent {
-  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+function press(
+  key: string,
+  target: EventTarget = window,
+  init: KeyboardEventInit = {},
+): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
   act(() => {
     target.dispatchEvent(event);
   });
@@ -115,9 +135,14 @@ function approvalItem(
   };
 }
 
-/** Seeds a root thread whose approvals the hydrated projection details, and mocks dispatch. */
-function seedApprovals(items: ReadonlyArray<WireOrchestrationV2ApprovalRequestTurnItem>) {
-  const root = makeThreadShell("thread-1", {
+async function settleDeck() {
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+}
+
+function approvalRoot(items: ReadonlyArray<WireOrchestrationV2ApprovalRequestTurnItem>) {
+  return makeThreadShell("thread-1", {
     title: "Ship Synaptic",
     worktreePath: null,
     runtimeMode: "approval-required",
@@ -127,20 +152,54 @@ function seedApprovals(items: ReadonlyArray<WireOrchestrationV2ApprovalRequestTu
     ],
     pendingOperatorActionCount: items.length + 1,
   });
-  seedShell([root]);
+}
+
+function approvalProjection(items: ReadonlyArray<WireOrchestrationV2ApprovalRequestTurnItem>) {
+  return makeProjection(
+    "thread-1",
+    {
+      runtimeRequests: items.map((item) => ({
+        id: item.requestId,
+        nodeId: "node-1",
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "command" as const,
+        status: "pending" as const,
+        responseCapability: { type: "live" as const, providerSessionId: "sess-1" },
+        createdAt: T0,
+        resolvedAt: null,
+      })),
+      turnItems: [...items],
+    },
+    { title: "Ship Synaptic", runtimeMode: "approval-required" },
+  );
+}
+
+/** Seeds a root thread whose approvals the hydrated projection details, and mocks dispatch. */
+function seedApprovals(items: ReadonlyArray<WireOrchestrationV2ApprovalRequestTurnItem>) {
+  seedShell([approvalRoot(items)]);
   const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
   useCockpitStore.setState({ dispatchCommand });
   return {
     dispatchCommand,
-    hydrate: () =>
+    hydrate: async () => {
       act(() => {
         useCockpitStore.setState((state) => ({
-          activeThread: {
-            ...state.activeThread,
-            projection: makeProjection("thread-1", { turnItems: [...items] }),
-          },
+          activeThread: { ...state.activeThread, projection: approvalProjection(items) },
         }));
-      }),
+      });
+      await settleDeck();
+    },
+    /** Swaps the pending approvals in place, as a fresh shell and projection push would. */
+    replace: async (next: ReadonlyArray<WireOrchestrationV2ApprovalRequestTurnItem>) => {
+      act(() => {
+        useCockpitStore.setState((state) => ({
+          shell: { ...state.shell, threadsById: { "thread-1": approvalRoot(next) } },
+          activeThread: { ...state.activeThread, projection: approvalProjection(next) },
+        }));
+      });
+      await settleDeck();
+    },
   };
 }
 
@@ -182,6 +241,10 @@ describe("AttentionTriageView", () => {
   useCockpitTestRoot((view) => {
     root = view.root;
     container = view.container;
+  });
+  afterEach(() => {
+    trayMode.real = false;
+    closeContextMenu();
   });
 
   const render = (props: Parameters<typeof AttentionTriageView>[0] = {}) => {
@@ -415,7 +478,7 @@ describe("AttentionTriageView", () => {
     expect(dispatchCommand).not.toHaveBeenCalled();
     expect(stage()?.textContent).toContain("Approval details are not loaded yet");
 
-    hydrate();
+    await hydrate();
     press("a");
     await flush();
     expect(responses(dispatchCommand)).toEqual([
@@ -458,26 +521,41 @@ describe("AttentionTriageView", () => {
     expect(dispatchCommand).not.toHaveBeenCalled();
   });
 
-  it("batches safe command approvals by prefix and leaves warned, escalated and secret items out", async () => {
+  it("batches only identical commands for one click and lists differing ones for review", async () => {
     const { dispatchCommand, hydrate } = seedApprovals([
-      approvalItem("req-a", "vp test run a.test.ts"),
-      approvalItem("req-b", "vp test run b.test.ts"),
-      approvalItem("req-c", "CI=1 vp test run c.test.ts"),
-      approvalItem("req-warned", "vp test run d.test.ts", {
+      approvalItem("req-a", "vp test run"),
+      approvalItem("req-b", "vp test run"),
+      approvalItem("req-c", "vp test run"),
+      approvalItem("req-warned", "vp test run", {
         options: [{ decision: "accept", label: "Approve", warning: "Touches main" }],
       }),
-      approvalItem("req-hooks", "vp test run e.test.ts", {
+      approvalItem("req-hooks", "vp test run", {
         pushHooks: { branch: "main", files: [], commands: [] },
       }),
+      approvalItem("req-fix", "pnpm lint --fix"),
+      approvalItem("req-rm", "pnpm lint && rm -rf ~"),
     ]);
     render();
     expect(container.querySelector('[aria-label="Batch strikes"]')).toBeNull();
 
-    hydrate();
-    const batch = container.querySelector('[data-batch-prefix="vp test"]');
-    expect(batch?.textContent).toContain("▣ 3× EXEC · vp test …");
+    await hydrate();
+    const batch = container.querySelector('[data-batch-command="vp test run"]');
+    expect(batch?.textContent).toContain("▣ 3× EXEC · IDENTICAL");
+    expect(batch?.querySelector(".syn-triage-cmd")?.textContent).toBe("vp test run");
+    expect(batch?.textContent).toContain("main checkout");
     const strike = batch?.querySelector<HTMLButtonElement>("[data-batch-strike]");
     expect(strike?.textContent).toBe("APPROVE 3");
+
+    // `pnpm lint` commands share a prefix but differ: every full command is listed for review,
+    // and nothing in the group strikes in one click.
+    const review = container.querySelector('[data-discovery-prefix="pnpm lint"]');
+    expect(review?.textContent).toContain("◇ 2 SIMILAR · pnpm lint … · 2 DISTINCT");
+    expect(
+      [...(review?.querySelectorAll(".syn-triage-cmd") ?? [])].map((cmd) => cmd.textContent),
+    ).toEqual(["pnpm lint --fix", "pnpm lint && rm -rf ~"]);
+    expect(review?.textContent).toContain("Ship Synaptic · main checkout");
+    expect(review?.querySelector("[data-batch-strike]")).toBeNull();
+    expect(container.querySelector('[data-batch-command^="pnpm lint"]')).toBeNull();
 
     act(() => strike?.click());
     await flush();
@@ -486,16 +564,29 @@ describe("AttentionTriageView", () => {
       ["runtime-request.respond", "thread-1", "req-b", "accept"],
       ["runtime-request.respond", "thread-1", "req-c", "accept"],
     ]);
+
+    // Approving a reviewed command takes an explicit selection.
+    dispatchCommand.mockClear();
+    act(() =>
+      review
+        ?.querySelector<HTMLButtonElement>('[data-discovery-request="req-fix"] [role="checkbox"]')
+        ?.click(),
+    );
+    const bar = container.querySelector("[data-selection-strike]");
+    expect(bar?.textContent).toContain("▣ 1 SELECTED");
+    act(() => findButtonByText(bar!, "APPROVE 1")?.click());
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-1", "req-fix", "accept"],
+    ]);
   });
 
   it("asks for a second confirmation before approving a batch larger than five", async () => {
     const { dispatchCommand, hydrate } = seedApprovals(
-      Array.from({ length: 6 }, (_, index) =>
-        approvalItem(`req-${index}`, `vp test run seat-${index}.test.ts`),
-      ),
+      Array.from({ length: 6 }, (_, index) => approvalItem(`req-${index}`, "vp test run")),
     );
     render();
-    hydrate();
+    await hydrate();
     const strike = () => container.querySelector<HTMLButtonElement>("[data-batch-strike]");
     expect(strike()?.textContent).toBe("APPROVE 6");
 
@@ -515,13 +606,69 @@ describe("AttentionTriageView", () => {
     );
   });
 
+  it("binds an armed batch confirmation to the exact approvals it was armed on", async () => {
+    const six = (prefix: string, command: string) =>
+      Array.from({ length: 6 }, (_, index) => approvalItem(`${prefix}-${index}`, command));
+    const { dispatchCommand, hydrate, replace } = seedApprovals(six("req", "vp test run"));
+    render();
+    await hydrate();
+    const strike = () => container.querySelector<HTMLButtonElement>("[data-batch-strike]");
+    const arm = () => {
+      act(() => strike()?.click());
+      expect(strike()?.textContent).toBe("CONFIRM APPROVE 6");
+    };
+
+    // Six other requests with the same command and count replace the armed set.
+    arm();
+    await replace(six("new", "vp test run"));
+    expect(strike()?.textContent).toBe("APPROVE 6");
+    act(() => strike()?.click());
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    expect(strike()?.textContent).toBe("CONFIRM APPROVE 6");
+
+    // The same request ids now carry a different command under the same prefix.
+    await replace(six("new", "vp test run --update"));
+    expect(strike()?.getAttribute("data-batch-strike")).toBe("vp test run --update");
+    expect(strike()?.textContent).toBe("APPROVE 6");
+    act(() => strike()?.click());
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+
+    // Switching the filter disarms, even when switching straight back.
+    const tab = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((candidate) =>
+        candidate.textContent?.startsWith(label),
+      );
+    act(() => tab("Approvals")?.click());
+    act(() => tab("All")?.click());
+    expect(strike()?.textContent).toBe("APPROVE 6");
+    act(() => strike()?.click());
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+
+    // A different deck destination disarms too.
+    expect(strike()?.textContent).toBe("CONFIRM APPROVE 6");
+    act(() => useCockpitStore.setState({ activeThreadId: "thread-other" }));
+    expect(strike()?.textContent).toBe("APPROVE 6");
+    act(() => useCockpitStore.setState({ activeThreadId: "thread-1" }));
+    expect(strike()?.textContent).toBe("APPROVE 6");
+
+    arm();
+    act(() => strike()?.click());
+    await flush();
+    expect(new Set(responses(dispatchCommand).map(([, , requestId]) => requestId))).toEqual(
+      new Set(["new-0", "new-1", "new-2", "new-3", "new-4", "new-5"]),
+    );
+  });
+
   it("toggles batch selection with X and only approves the safe selected items", async () => {
     const { dispatchCommand, hydrate } = seedApprovals([
       approvalItem("req-simple", "pnpm lint"),
       approvalItem("req-full", "git push", { fullAccessOverride: "provider_check" }),
     ]);
     render();
-    hydrate();
+    await hydrate();
     const checks = () => [...container.querySelectorAll<HTMLElement>('[role="checkbox"]')];
     expect(checks()).toHaveLength(2);
 
@@ -599,8 +746,13 @@ describe("AttentionTriageView", () => {
     expect(selectedText()).toContain("Which layout?");
     expect(stopSubagent).not.toHaveBeenCalled();
     press("3");
+    // Caps Lock reports `K` without Shift: that is navigation, never Stop.
+    press("K");
+    expect(selectedText()).toContain("Which layout?");
+    expect(stopSubagent).not.toHaveBeenCalled();
+    press("3");
 
-    press("S");
+    press("S", window, { shiftKey: true });
     await flush();
     expect(dispatchCommand).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -611,7 +763,7 @@ describe("AttentionTriageView", () => {
       }),
     );
 
-    press("R");
+    press("R", window, { shiftKey: true });
     await flush();
     expect(dispatchCommand).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -620,7 +772,11 @@ describe("AttentionTriageView", () => {
       }),
     );
 
-    press("K");
+    // A held Shift+K auto-repeats; only the physical press stops the seat.
+    press("K", window, { shiftKey: true, repeat: true });
+    await flush();
+    expect(stopSubagent).not.toHaveBeenCalled();
+    press("K", window, { shiftKey: true });
     await flush();
     expect(stopSubagent).toHaveBeenCalledWith("thread-1", {
       subagentId: "sub-hung",
@@ -634,6 +790,234 @@ describe("AttentionTriageView", () => {
         ?.click();
     });
     expect(cards()).toHaveLength(1);
+  });
+
+  it("keeps the real Needs You deck and the queue on the same request before A strikes", async () => {
+    trayMode.real = true;
+    const { dispatchCommand, hydrate } = seedApprovals([
+      approvalItem("req-a", "vp test run a.test.ts"),
+      approvalItem("req-b", "vp test run b.test.ts"),
+    ]);
+    render();
+    await hydrate();
+    const deckCards = () => [
+      ...container.querySelectorAll<HTMLElement>(
+        '[aria-label="Resolution deck"] [data-needs-you-card]',
+      ),
+    ];
+    const deckButton = (label: string) =>
+      [
+        ...container.querySelectorAll<HTMLButtonElement>('[aria-label="Resolution deck"] button'),
+      ].find(
+        (button) => button.getAttribute("aria-label") === label || button.textContent === label,
+      );
+    expect(selectedText()).toContain("vp test run a.test.ts");
+    expect(deckCards().map((card) => card.getAttribute("data-request-id"))).toEqual(["req-a"]);
+
+    // Stepping the deck moves the queue selection with it, so A approves what is on screen.
+    act(() => deckButton("Next pending action")?.click());
+    expect(deckCards().map((card) => card.getAttribute("data-request-id"))).toEqual(["req-b"]);
+    expect(selectedText()).toContain("vp test run b.test.ts");
+    press("a");
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-1", "req-b", "accept"],
+    ]);
+
+    // Selecting a queue row forces the deck onto that exact card.
+    dispatchCommand.mockClear();
+    press("1");
+    expect(deckCards().map((card) => card.getAttribute("data-request-id"))).toEqual(["req-a"]);
+
+    // A collapsed deck, or one showing every card at once, never takes a one-key strike.
+    act(() => container.querySelector<HTMLButtonElement>("[data-tray-collapse]")?.click());
+    expect(deckCards()).toHaveLength(0);
+    press("a");
+    press("d");
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    expect(stage()?.textContent).toContain("A and D strike only while the deck below shows");
+    act(() => container.querySelector<HTMLButtonElement>("[data-tray-collapse]")?.click());
+    act(() => deckButton("Show all")?.click());
+    expect(deckCards()).toHaveLength(2);
+    press("a");
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+
+    // Selecting another row returns the deck to that single card.
+    press("2");
+    expect(deckCards().map((card) => card.getAttribute("data-request-id"))).toEqual(["req-b"]);
+    press("a");
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-1", "req-b", "accept"],
+    ]);
+  });
+
+  it("suspends every triage shortcut while a popover, menu or overlay is on top", async () => {
+    const { dispatchCommand, hydrate } = seedApprovals([
+      approvalItem("req-a", "vp test run a.test.ts"),
+    ]);
+    act(() =>
+      root.render(
+        <>
+          <SynapticTopbar />
+          <AttentionTriageView />
+        </>,
+      ),
+    );
+    await hydrate();
+    const runtime = () =>
+      container.querySelector<HTMLButtonElement>('[data-slot="synaptic-runtime-trigger"]');
+
+    // Runtime status popover: focus stays on its trigger, outside any dialog.
+    act(() => runtime()?.click());
+    expect(container.querySelector('[data-slot="synaptic-runtime-popover"]')).not.toBeNull();
+    runtime()?.focus();
+    press("a", runtime()!);
+    press("j");
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    act(() => runtime()?.click());
+
+    // Workspace context menu, from the shared context menu store.
+    act(() =>
+      openContextMenu(8, 8, {
+        kind: "workspace",
+        target: null,
+        isDesktopSidebarCollapsed: false,
+        onStartDraft: () => undefined,
+      }),
+    );
+    press("a");
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    act(() => closeContextMenu());
+
+    // A local menu trigger left open, and the navigation overlay.
+    const trigger = document.createElement("button");
+    trigger.setAttribute("aria-haspopup", "menu");
+    trigger.setAttribute("aria-expanded", "true");
+    document.body.appendChild(trigger);
+    press("a");
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    trigger.remove();
+    act(() => useCockpitStore.setState({ navOverlayOpen: true }));
+    press("a");
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    act(() => useCockpitStore.setState({ navOverlayOpen: false }));
+
+    press("a");
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-1", "req-a", "accept"],
+    ]);
+  });
+
+  it("ignores auto-repeat from a held A or D", async () => {
+    const { dispatchCommand, hydrate } = seedApprovals([
+      approvalItem("req-a", "vp test run a.test.ts"),
+    ]);
+    render();
+    await hydrate();
+    for (const key of ["a", "d", "x"]) {
+      press(key, window, { repeat: true });
+    }
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="checkbox"]')?.getAttribute("aria-checked")).toBe(
+      "false",
+    );
+
+    press("a");
+    await flush();
+    for (let index = 0; index < 3; index += 1) press("a", window, { repeat: true });
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-1", "req-a", "accept"],
+    ]);
+  });
+
+  it("opens on the exact request a focus jump names and says when it already resolved", () => {
+    seedShell([ROOT, SEAT]);
+    act(() =>
+      useCockpitStore.getState().requestFocusNeedsYou({
+        requestId: "req-question",
+        sourceAction: { threadId: "thread-1", kind: "question" },
+      }),
+    );
+    render();
+    expect(selectedText()).toContain("Which layout?");
+    expect(useCockpitStore.getState().focusNeedsYouTarget.requestId).toBe("req-question");
+
+    // A jump that arrives while Triage is open selects its row, widening the filter if needed.
+    act(() => {
+      [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')][1]?.click();
+    });
+    act(() =>
+      useCockpitStore.getState().requestFocusNeedsYou({
+        requestId: "req-secret",
+        childKey: "child-1",
+        sourceAction: { threadId: "child-1", kind: "secret" },
+      }),
+    );
+    expect(selectedText()).toContain("Provide GITHUB_TOKEN");
+    expect(
+      container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-category"),
+    ).toBe("all");
+
+    act(() => root.render(<></>));
+    act(() =>
+      useCockpitStore.getState().requestFocusNeedsYou({
+        requestId: "req-gone",
+        sourceAction: { threadId: "thread-1", kind: "approval" },
+      }),
+    );
+    render();
+    expect(selectedText()).toContain("Run pnpm install");
+    expect(stage()?.textContent).toContain("The request you opened was already resolved.");
+  });
+
+  it("fails a stalled-seat steer closed when the child run already settled", async () => {
+    const NOW = T0_MS + 30 * 60_000;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+    seedShell([ROOT, makeChildShell("hung", { title: "Seat hung", activeRunId: null })]);
+    useCockpitStore.setState({
+      dispatchCommand,
+      subagentTelemetryByKey: {
+        hung: makeTelemetryEntry({
+          key: "hung",
+          subagentId: "sub-hung",
+          owningThreadId: "thread-1",
+          childThreadId: "hung",
+          title: "Seat hung",
+          lastTurnActivityAtMs: NOW - 4 * 60_000,
+        }),
+      },
+    });
+    render();
+    press("3");
+    expect(container.querySelector('[aria-label="Flatline seat"]')).not.toBeNull();
+
+    // Telemetry still reads running, but the child shell has no live run to steer.
+    press("S", window, { shiftKey: true });
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    expect(stage()?.textContent).toContain("Seat hung has no live run to steer.");
+
+    // Only the explicit Resume may launch a new run.
+    press("R", window, { shiftKey: true });
+    await flush();
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: "hung",
+        dispatchMode: { type: "start_immediately" },
+      }),
+    );
   });
 
   it("renders the inbox zero state when nothing is pending", () => {
