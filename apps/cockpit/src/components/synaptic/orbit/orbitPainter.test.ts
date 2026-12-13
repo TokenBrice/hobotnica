@@ -20,6 +20,7 @@ import {
   paintOrbitCrestLayer,
   paintOrbitFleet,
   paintOrbitLive,
+  paintOrbitShell,
   type OrbitCrestImage,
   type OrbitPaintOptions,
 } from "./orbitPainter.ts";
@@ -185,6 +186,10 @@ function recordingContext(width: number, height: number): Recording {
     drawImage: (...args) => {
       ops.push(["drawImage", state.globalCompositeOperation, [...matrix], args[1], args[2]]);
     },
+    createLinearGradient: (...args) => {
+      ops.push(["linear", ...args]);
+      return { addColorStop: (offset: number, color: string) => ops.push(["stop", offset, color]) };
+    },
     createRadialGradient: (...args) => {
       ops.push(["gradient", ...args]);
       return { addColorStop: (offset: number, color: string) => ops.push(["stop", offset, color]) };
@@ -210,6 +215,28 @@ const options = (rich: boolean, pixelScale = 1): OrbitPaintOptions => ({
   palette,
   pixelScale,
   rich,
+});
+
+it("feathers the static shell in both dimensions before the independent live layer", () => {
+  const { ctx, ops } = recordingContext(1500, 1110);
+  paintOrbitShell(ctx, options(false, 1.5));
+  expect(ops.slice(-14)).toEqual([
+    ["linear", 0, 0, 1500, 0],
+    ["stop", 0, "transparent"],
+    ["stop", 0.08, "black"],
+    ["stop", 0.92, "black"],
+    ["stop", 1, "transparent"],
+    ["fillRect", 0, 0, 1500, 1110],
+    ["fillRect", "destination-in", 1, 0, null, "gradient"],
+    ["linear", 0, 0, 0, 1110],
+    ["stop", 0, "transparent"],
+    ["stop", 0.04, "black"],
+    ["stop", 0.94, "black"],
+    ["stop", 1, "transparent"],
+    ["fillRect", 0, 0, 1500, 1110],
+    ["fillRect", "destination-in", 1, 0, null, "gradient"],
+  ]);
+  expect(ctx.globalCompositeOperation).toBe("source-over");
 });
 
 describe("orbit crest layers", () => {

@@ -353,6 +353,49 @@ function begin(
   );
 }
 
+/** Bake the full-width field once. WebKitGTK otherwise blends the gradient stack on every selection. */
+export function paintOrbitField(
+  ctx: CanvasRenderingContext2D,
+  options: OrbitPaintOptions,
+  scale: number,
+): void {
+  const { width, height } = ctx.canvas;
+  const { rich } = options;
+  const { css, flare } = createPen(ctx, options);
+  ctx.clearRect(0, 0, width, height);
+  const pitch = 48 * scale;
+  ctx.fillStyle = css(B, rich ? 0.065 : 0.05);
+  for (let x = ((width + pitch) / 2) % pitch; x < width; x += pitch)
+    ctx.fillRect(Math.floor(x), 0, 1, height);
+  for (let y = ((height + pitch) / 2) % pitch; y < height; y += pitch)
+    ctx.fillRect(0, Math.floor(y), width, 1);
+
+  const horizon = ctx.createLinearGradient(0, 0, width, 0);
+  horizon.addColorStop(0, css(C, 0));
+  horizon.addColorStop(0.18, css(C, rich ? 0.22 : 0.15));
+  horizon.addColorStop(0.82, css(V, rich ? 0.22 : 0.15));
+  horizon.addColorStop(1, css(V, 0));
+  ctx.fillStyle = horizon;
+  ctx.fillRect(0, Math.floor(height / 2), width, 1);
+
+  ctx.save();
+  ctx.scale(width, height);
+  flare(0.5, 0.5, 0.5, 0.44, B, rich ? 0.18 : 0.14);
+  flare(rich ? 0.2 : 0.22, 0.46, 0.36, 0.48, C, rich ? 0.12 : 0.085);
+  flare(rich ? 0.8 : 0.78, 0.54, 0.36, 0.48, V, rich ? 0.14 : 0.105);
+  ctx.restore();
+  for (const horizontal of [true, false]) {
+    const edge = ctx.createLinearGradient(0, 0, horizontal ? width : 0, horizontal ? 0 : height);
+    const span = Math.min(0.5, (96 * scale) / (horizontal ? width : height));
+    edge.addColorStop(0, "rgba(0,0,0,0.26)");
+    edge.addColorStop(span, "transparent");
+    edge.addColorStop(1 - span, "transparent");
+    edge.addColorStop(1, "rgba(0,0,0,0.26)");
+    ctx.fillStyle = edge;
+    ctx.fillRect(0, 0, width, height);
+  }
+}
+
 /** Static material. All fleet marks are composited above it on a separate surface. */
 export function paintOrbitShell(ctx: CanvasRenderingContext2D, options: OrbitPaintOptions): void {
   begin(ctx, options.pixelScale);
@@ -364,6 +407,22 @@ export function paintOrbitShell(ctx: CanvasRenderingContext2D, options: OrbitPai
   ctx.restore();
   paintProjector(pen, options.rich);
   paintSuspension(pen, options.rich);
+
+  // Feather the shell once in device pixels, leaving live marks and labels at full opacity.
+  const { width, height } = ctx.canvas;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.shadowBlur = 0;
+  ctx.globalCompositeOperation = "destination-in";
+  for (const horizontal of [true, false]) {
+    const edge = ctx.createLinearGradient(0, 0, horizontal ? width : 0, horizontal ? 0 : height);
+    edge.addColorStop(0, "transparent");
+    edge.addColorStop(horizontal ? 0.08 : 0.04, "black");
+    edge.addColorStop(horizontal ? 0.92 : 0.94, "black");
+    edge.addColorStop(1, "transparent");
+    ctx.fillStyle = edge;
+    ctx.fillRect(0, 0, width, height);
+  }
   ctx.globalCompositeOperation = "source-over";
 }
 

@@ -1273,7 +1273,10 @@ describe("ConstellationView", () => {
     expect(plot).toContain("background-color: transparent");
     expect(plot).toContain("box-shadow: none");
     expect(rule(ORBIT_CSS, ".syn-orbit-stage")).toContain("background-color: var(--orbit-ink)");
-    expect(rule(ORBIT_CSS, ".syn-orbit-canvas:first-of-type")).toContain("mask-image:");
+    expect(rule(ORBIT_CSS, ".syn-const-root:has(.syn-orbit-stage)")).toContain(
+      "background-image: none",
+    );
+    expect(ORBIT_CSS).not.toContain("mask-image:");
     expect(ORBIT_CSS).not.toMatch(/@keyframes|infinite|backdrop-filter/u);
     expect(ORBIT_CSS).toContain("@media (forced-colors: active)");
     expect(ORBIT_CSS).toContain("@media (prefers-reduced-motion: reduce)");

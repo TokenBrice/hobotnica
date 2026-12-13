@@ -27,6 +27,7 @@ import { HOBOTNICA_GLYPH } from "./hobotnicaGlyph.ts";
 import { OrbitalInstrument, type OrbitalInstrumentProps } from "./OrbitalInstrument.tsx";
 import {
   paintOrbitCrestLayer,
+  paintOrbitField,
   paintOrbitFleet,
   paintOrbitLive,
   paintOrbitShell,
@@ -39,6 +40,7 @@ vi.mock("./orbitPainter.ts", async (importOriginal) => {
     ...actual,
     paintOrbitShell: vi.fn(actual.paintOrbitShell),
     paintOrbitLive: vi.fn(actual.paintOrbitLive),
+    paintOrbitField: vi.fn(actual.paintOrbitField),
     paintOrbitFleet: vi.fn(actual.paintOrbitFleet),
     paintOrbitCrestLayer: vi.fn(actual.paintOrbitCrestLayer),
   };
@@ -142,7 +144,7 @@ function fakeContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
     get: (target, key) =>
       typeof key === "string" && key in target
         ? target[key]
-        : key === "createRadialGradient"
+        : key === "createRadialGradient" || key === "createLinearGradient"
           ? gradient
           : noop,
     set: (target, key, value) => {
@@ -465,6 +467,34 @@ describe("OrbitalInstrument", () => {
     expect(vi.mocked(paintOrbitCrestLayer)).toHaveBeenCalledTimes(3);
   });
 
+  it("caches the full field through selection changes and repaints it on a stage-only resize", () => {
+    const props = render();
+    const field = container.querySelector<HTMLCanvasElement>(".syn-orbit-field")!;
+    expect(field.width).toBe(1000);
+    expect(field.height).toBe(740);
+    expect(vi.mocked(paintOrbitField)).toHaveBeenCalledTimes(1);
+    act(() =>
+      root.render(
+        <OrbitalInstrument {...props} selection={{ kind: "project", projectId: "proj-b" }} />,
+      ),
+    );
+    flushFrames();
+    expect(vi.mocked(paintOrbitField)).toHaveBeenCalledTimes(1);
+    resizeTo(1800, 740);
+    flushFrames();
+    expect(field.width).toBe(1800);
+    expect(vi.mocked(paintOrbitField)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(1);
+    resizeTo(3700, 1600);
+    flushFrames();
+    expect(field.width * field.height).toBeLessThanOrEqual(4_000_000);
+    act(() => {
+      field.dispatchEvent(new Event("contextlost"));
+    });
+    expect(plot().dataset.material).toBe("svg");
+    expect(container.querySelector(".syn-orbit-field")).toBeNull();
+  });
+
   it("reuses the projection buffer and repaints it on data changes", () => {
     const props = render();
     flushFrames();
@@ -496,6 +526,7 @@ describe("OrbitalInstrument", () => {
     flushFrames();
     expect(vi.mocked(paintOrbitShell)).toHaveBeenCalledTimes(2);
     expect(vi.mocked(paintOrbitCrestLayer)).toHaveBeenCalledTimes(6);
+    expect(vi.mocked(paintOrbitField)).toHaveBeenCalledTimes(2);
   });
 
   it("repaints when a lazy theme stylesheet loads after the theme flips", async () => {

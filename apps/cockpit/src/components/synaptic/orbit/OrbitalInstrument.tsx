@@ -36,6 +36,7 @@ import {
   orbitCrestFrame,
   paintOrbitCrestLayer,
   paintOrbitLive,
+  paintOrbitField,
   paintOrbitFleet,
   paintOrbitShell,
   parseCssColor,
@@ -219,6 +220,8 @@ interface PaintedScene {
 }
 
 interface OrbitPaintRequest {
+  readonly field: HTMLCanvasElement;
+  readonly stage: ElementSize;
   readonly plot: HTMLElement;
   readonly shell: HTMLCanvasElement;
   readonly live: HTMLCanvasElement;
@@ -237,6 +240,7 @@ interface OrbitPaintCache {
     readonly key: string;
     readonly palette: OrbitPalette;
   } | null;
+  field: { readonly canvas: HTMLCanvasElement; readonly key: string } | null;
   shell: { readonly canvas: HTMLCanvasElement; readonly key: string } | null;
   fleet: { readonly canvas: HTMLCanvasElement; readonly key: string } | null;
   live: { readonly canvas: HTMLCanvasElement; readonly key: string } | null;
@@ -247,6 +251,7 @@ interface OrbitPaintCache {
 function createPaintCache(): OrbitPaintCache {
   return {
     tokens: null,
+    field: null,
     shell: null,
     fleet: null,
     live: null,
@@ -292,10 +297,12 @@ function crestImage(
 
 /** Repaints only the surfaces whose inputs changed; false when a 2D context is unavailable. */
 function paintOrbitFrame(cache: OrbitPaintCache, request: OrbitPaintRequest): boolean {
-  const { plot, shell, live, plotWidth, plotHeight, rich, themeKey, painted } = request;
+  const { field, stage, plot, shell, live, plotWidth, plotHeight, rich, themeKey, painted } =
+    request;
+  const fieldCtx = field.getContext("2d");
   const shellCtx = shell.getContext("2d");
   const liveCtx = live.getContext("2d");
-  if (shellCtx === null || liveCtx === null) return false;
+  if (fieldCtx === null || shellCtx === null || liveCtx === null) return false;
   const ratio = resolveBackingScale(plotWidth, plotHeight, globalThis.devicePixelRatio ?? 1);
   const width = Math.round(plotWidth * ratio);
   const height = Math.round(plotHeight * ratio);
@@ -308,6 +315,13 @@ function paintOrbitFrame(cache: OrbitPaintCache, request: OrbitPaintRequest): bo
   }
   const tokenKey = cache.tokens.key;
   const options: OrbitPaintOptions = { palette: cache.tokens.palette, pixelScale, rich };
+  const fieldKey = `${stage.width}x${stage.height}:${rich}:${tokenKey}`;
+  if (cache.field?.canvas !== field || cache.field.key !== fieldKey) {
+    const scale = resolveBackingScale(stage.width, stage.height, 1);
+    fitCanvas(field, Math.floor(stage.width * scale), Math.floor(stage.height * scale));
+    paintOrbitField(fieldCtx, options, scale);
+    cache.field = { canvas: field, key: fieldKey };
+  }
   const surfaceKey = `${width}x${height}:${rich}:${tokenKey}`;
   const shellResized = fitCanvas(shell, width, height);
   if (shellResized || cache.shell?.canvas !== shell || cache.shell.key !== surfaceKey) {
@@ -516,6 +530,7 @@ export function OrbitalInstrument({
   const t = useT("constellation");
   const stageRef = useRef<HTMLDivElement | null>(null);
   const plotRef = useRef<HTMLDivElement | null>(null);
+  const fieldRef = useRef<HTMLCanvasElement | null>(null);
   const shellRef = useRef<HTMLCanvasElement | null>(null);
   const liveRef = useRef<HTMLCanvasElement | null>(null);
   const transferRef = useRef<SVGPathElement | null>(null);
@@ -644,10 +659,19 @@ export function OrbitalInstrument({
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- paints canvases nothing has drawn yet in this commit, then folds later inputs into one pending frame
   useLayoutEffect(() => {
+    const field = fieldRef.current;
     const shell = shellRef.current;
     const live = liveRef.current;
     const plot = plotRef.current;
-    if (!material || !measured || !visible || shell === null || live === null || plot === null) {
+    if (
+      !material ||
+      !measured ||
+      !visible ||
+      field === null ||
+      shell === null ||
+      live === null ||
+      plot === null
+    ) {
       if (frameRef.current !== null) {
         cancelAnimationFrame(frameRef.current);
         frameRef.current = null;
@@ -658,6 +682,8 @@ export function OrbitalInstrument({
       return;
     }
     paintRequestRef.current = {
+      field,
+      stage,
       plot,
       shell,
       live,
@@ -675,7 +701,12 @@ export function OrbitalInstrument({
       if (!paintOrbitFrame(paintCacheRef.current, request)) setContextLost(true);
     };
     const cache = paintCacheRef.current;
-    if (cache === null || cache.shell?.canvas !== shell || cache.live?.canvas !== live) {
+    if (
+      cache === null ||
+      cache.field?.canvas !== field ||
+      cache.shell?.canvas !== shell ||
+      cache.live?.canvas !== live
+    ) {
       // Blank surfaces never reach the screen: mount, reveal and remount paint before this commit
       // shows. A size read in this commit re-renders synchronously, so that pass paints instead.
       const next = measuredStageRef.current;
@@ -702,7 +733,7 @@ export function OrbitalInstrument({
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- drops to the SVG tier when WebKit discards the canvas context
   useEffect(() => {
     if (!material) return;
-    const canvases = [shellRef.current, liveRef.current].filter(
+    const canvases = [fieldRef.current, shellRef.current, liveRef.current].filter(
       (canvas): canvas is HTMLCanvasElement => canvas !== null,
     );
     const onLost = () => setContextLost(true);
@@ -792,6 +823,7 @@ export function OrbitalInstrument({
   return (
     <div className="syn-orbit-instrument" data-slot="constellation-radar">
       <div ref={stageRef} className="syn-orbit-stage">
+        {material ? <canvas ref={fieldRef} className="syn-orbit-field" aria-hidden="true" /> : null}
         {showStageBridge ? (
           <span
             className="syn-orbit-stage-filament"
