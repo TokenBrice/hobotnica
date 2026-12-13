@@ -557,6 +557,90 @@ describe("buildOrbitScene", () => {
     }
   });
 
+  it("keeps dense 20-project leader lines ordered with their hexagons without crossing", () => {
+    const names = [
+      ...Array.from({ length: 19 }, (_, index) => ({
+        id: `proj-${String(index + 1).padStart(2, "0")}`,
+        title: `Project ${index + 1}`,
+      })),
+      { id: "pharosville", title: "Pharosville" },
+    ];
+    const projects = names.map(({ id, title }) =>
+      makeProject({ id, title, workspaceRoot: `/repo/${id}` }),
+    );
+    const threads = projects.map((project) => running(`${project.id}-run`, project.id));
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        projectsById: Object.fromEntries(projects.map((project) => [project.id, project])),
+        threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {},
+      threadSubagentsByThreadId: {},
+      providers: [],
+    };
+    const clusters = selectConstellationClusters(source, {});
+
+    type Point = { readonly x: number; readonly y: number };
+    const cross = (a: Point, b: Point, c: Point) =>
+      (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    const onSegment = (a: Point, b: Point, p: Point) =>
+      p.x >= Math.min(a.x, b.x) - 1e-6 &&
+      p.x <= Math.max(a.x, b.x) + 1e-6 &&
+      p.y >= Math.min(a.y, b.y) - 1e-6 &&
+      p.y <= Math.max(a.y, b.y) + 1e-6;
+    const segmentsIntersect = (a1: Point, a2: Point, b1: Point, b2: Point) => {
+      const d1 = cross(b1, b2, a1);
+      const d2 = cross(b1, b2, a2);
+      const d3 = cross(a1, a2, b1);
+      const d4 = cross(a1, a2, b2);
+      if (
+        ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+        ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+      ) {
+        return true;
+      }
+      return (
+        (Math.abs(d1) < 1e-6 && onSegment(b1, b2, a1)) ||
+        (Math.abs(d2) < 1e-6 && onSegment(b1, b2, a2)) ||
+        (Math.abs(d3) < 1e-6 && onSegment(a1, a2, b1)) ||
+        (Math.abs(d4) < 1e-6 && onSegment(a1, a2, b2))
+      );
+    };
+
+    for (const width of [610, 764, 816, 1000, 1107]) {
+      const scale = width / ORBIT_W;
+      const built = scene(clusters, { scale, seatBudget: seatBudgetForPlotWidth(width) });
+      const shown = built.projects.filter((mark) => mark.label.shown);
+      for (const side of ["left", "right"] as const) {
+        const byHex = shown
+          .filter((mark) => mark.label.side === side)
+          .toSorted((left, right) => left.point.y - right.point.y);
+        for (let index = 1; index < byHex.length; index += 1) {
+          expect(
+            byHex[index]!.label.y,
+            `${side} label order inverted at ${width}px between ${byHex[index - 1]!.title} and ${byHex[index]!.title}`,
+          ).toBeGreaterThan(byHex[index - 1]!.label.y);
+        }
+      }
+      for (let i = 0; i < shown.length; i += 1) {
+        for (let j = i + 1; j < shown.length; j += 1) {
+          const left = shown[i]!.label.leader;
+          const right = shown[j]!.label.leader;
+          for (let a = 1; a < left.length; a += 1) {
+            for (let b = 1; b < right.length; b += 1) {
+              expect(
+                segmentsIntersect(left[a - 1]!, left[a]!, right[b - 1]!, right[b]!),
+                `Leaders crossed at ${width}px between ${shown[i]!.title} and ${shown[j]!.title}`,
+              ).toBe(false);
+            }
+          }
+        }
+      }
+    }
+  });
+
   it("keeps every hit centre reachable across projected planes on a dense dial", () => {
     const threads = Array.from({ length: 20 }, (_, i) => running("t" + i, "p" + i));
     const telemetry = Array.from({ length: 100 }, (_, i) =>
