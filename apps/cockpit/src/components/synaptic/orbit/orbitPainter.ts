@@ -199,11 +199,11 @@ export interface OrbitPaintOptions {
   readonly rich: boolean;
 }
 
-function createPen(ctx: CanvasRenderingContext2D, options: OrbitPaintOptions, seed: number) {
+function createPen(ctx: CanvasRenderingContext2D, options: OrbitPaintOptions) {
   const { palette, pixelScale } = options;
   const tilt = ORBIT_TILT;
   const glowScale = (options.rich ? 1.6 : 1) * pixelScale;
-  let state = seed;
+  let state = 730127;
   const rand = () => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     return state / 4294967296;
@@ -276,15 +276,30 @@ function createPen(ctx: CanvasRenderingContext2D, options: OrbitPaintOptions, se
   const node = ([x, y]: Vec, sides: number, r: number, color: string, bright: boolean) => {
     ctx.save();
     ctx.translate(x, y);
+    const vertex = (index: number, radius: number) => {
+      const a = (index * TAU) / sides;
+      ctx.lineTo(radius * Math.sin(a), -radius * Math.cos(a));
+    };
     ctx.beginPath();
-    for (let index = 0; index < sides; index += 1) {
-      ctx.lineTo(r * Math.sin((index * TAU) / sides), -r * Math.cos((index * TAU) / sides));
-    }
+    for (let i = 0; i < sides; i += 1) vertex(i, r);
     ctx.closePath();
     ctx.fillStyle = palette.css("#030c1a");
     ctx.fill();
-    stroke(color, bright ? 2.5 : 1.5, 1, bright ? 12 : 4);
-    dot(0, 0, r * 0.34, color);
+    stroke("#02071c", 4.5);
+    stroke(color, bright ? 2.6 : 1.8, 1, bright ? 12 : 4);
+    if (sides === 6) {
+      for (const [i, light] of [0.54, 0.24, 0.09, 0.18, 0.36, 0.81].entries()) {
+        ctx.beginPath();
+        vertex(i, r - 1);
+        vertex(i + 1, r - 1);
+        vertex(i + 1, r - 5);
+        vertex(i, r - 5);
+        ctx.fillStyle = palette.css(color, light);
+        ctx.fill();
+      }
+    }
+    dot(0, 0, r * 0.38, color);
+    dot(-r * 0.08, -r * 0.12, r * 0.17, W, 0.88);
     ctx.restore();
   };
   return {
@@ -328,17 +343,24 @@ function begin(
   );
 }
 
-/** Static material: depth field, physical rim and ring assembly. Repaint on size, theme or tier change. */
+/** Static material. All fleet marks are composited above it on a separate surface. */
 export function paintOrbitShell(ctx: CanvasRenderingContext2D, options: OrbitPaintOptions): void {
   begin(ctx, options.pixelScale);
-  const pen = createPen(ctx, options, 730127);
-  const { rand, pt, path, arc, dot, flare, line } = pen;
-  const lift = ORBIT_LIFT;
-  const drop = ORBIT_DROP;
-  const rich = options.rich;
+  const pen = createPen(ctx, options);
+  paintAtmosphere(pen, options.rich);
+  ctx.save();
+  ctx.translate(0, ORBIT_DROP);
+  paintBase(pen, options.rich);
+  ctx.restore();
+  paintProjector(pen, options.rich);
+  paintSuspension(pen, options.rich);
+  ctx.globalCompositeOperation = "source-over";
+}
 
-  flare(-110, 0, 570, 420, "#133983", 0.5);
-  flare(170, 25, 470, 355, "#350879", 0.43);
+function paintAtmosphere(pen: Pen, rich: boolean) {
+  const { ctx, rand, path, arc, dot, flare, pt } = pen;
+  flare(-165, -72, 517, 358, "#093d85", 0.52);
+  flare(180, -26, 464, 355, "#3c0d85", 0.48);
   ctx.globalCompositeOperation = "lighter";
   for (let i = -22; i <= 22; i += 1)
     path(
@@ -346,9 +368,9 @@ export function paintOrbitShell(ctx: CanvasRenderingContext2D, options: OrbitPai
         [i * 13, -220],
         [i * 87, 390],
       ],
-      "#163785",
+      "#2454b5",
       1,
-      0.33,
+      0.19,
     );
   for (let i = 0; i < 32; i += 1) {
     const y = -220 + Math.pow(i / 31, 1.6) * 600;
@@ -357,175 +379,352 @@ export function paintOrbitShell(ctx: CanvasRenderingContext2D, options: OrbitPai
         [-500, y],
         [500, y],
       ],
-      "#184285",
+      "#305cbe",
       1,
-      0.26,
+      0.14,
     );
   }
-  flare(0, 88, 476, 320, "#25169e", 0.36);
-  for (let i = 0; i < 52; i += 1) {
-    const y = i / 52;
-    const strip: Vec[] = [];
-    for (let j = -131; j <= 131; j += 1) {
-      const x = j * 4;
-      const t = x / 500;
-      const t2 = Math.abs(t);
-      const height =
-        Math.sin(t * 13 + y * 3) * 21 +
-        Math.cos(t * 7 - y * 5) * 48 +
-        Math.sin(t * 27 + y * 5) * 10;
-      const z = 78 + y * 50 + height * Math.pow(t2, 1.6) - 90 * t2;
-      strip.push([x, z]);
-      if (i % 3 === 0 && j % 2 === 0)
-        dot(x, z, 0.48 + rand() * 0.6, j < 0 ? C : V, 0.15 + t2 * 0.27);
-    }
-    path(strip, i % 2 ? V : C, 0.46, 0.095);
-  }
-  for (let i = 0; i < 88; i += 1) {
-    const x = rand() * 1000 - 500;
-    const y = 30 + rand() * 210;
-    if (Math.abs(x) < 342) continue;
-    const length = rand() ** 3 * 170 + 5;
-    path(
-      [
-        [x, y],
-        [x, y - length],
-      ],
-      i % 2 ? C : V,
-      0.6,
-      rand() * 0.46,
-    );
-    dot(x, y - length, rand() * 1.6, i % 2 ? C : V, 0.54);
-  }
-  for (let i = 0; i < 2100; i += 1) {
+  for (let i = 0; i < (rich ? 2300 : 1500); i += 1) {
     const x = rand() * 1000 - 500;
     const y = rand() * 740 - 370;
-    dot(x, y, 0.18 + rand() ** 6 * 1.2, i % 3 ? B : V, rand() * 0.45);
+    const size = rand() ** 6;
+    dot(x, y, 0.33 + size * 1.05, i % 3 ? B : V, 0.12 + rand() * 0.55);
+    if (size > 0.94) flare(x, y, 8, 6, i % 3 ? B : V, 0.2);
   }
-  ctx.save();
-  ctx.translate(0, drop);
-  for (let j = 0; j < 18; j += 1) arc(345, 0, 180, j % 5 ? V : B, 1.3, 0.12, 0, 1.3 * j);
-  const ribs = rich ? 480 : 320;
-  for (let j = 0; j < ribs; j += 1) {
-    const a = 180 * rand();
-    const h = rand() * 20;
-    path([pt(345, a, 1), pt(345, a, h)], j % 5 ? B : V, rand() * 1.9, rand() * 0.55);
-  }
-  arc(345, 0, 180, V, 1.4, 0.7, 10, 23);
-  arc(345, 32, 148, C, 2.4, 0.68, 16, 18);
-  for (let j = 0; j < 12; j += 1) {
-    const a = j * 30;
-    arc(381, a + 2, a + 13, B, 2, 0.55, 4);
-    arc(388, a + 1, a + 6, V, 5, 0.55, 8);
-  }
-  for (const s of [-1, 1]) {
-    flare(s * 318, 0, 185, 3, "#277dff", 0.27);
-    flare(s * 298, 100, 240, 120, s === 1 ? "#492eb2" : "#0066b8", 0.16);
-    flare(s * 154, 235, 205, 65, "#0a52ba", 0.27);
-  }
-  for (let j = 0; j < 160; j += 1) {
-    const a = 4 + rand() * 172;
-    const d = rand() * 21;
-    arc(
-      325 + rand() * 11,
-      a,
-      a + 2 + rand() * 12,
-      j % 5 ? B : C,
-      0.4 + rand(),
-      0.04 + rand() * 0.16,
-      0,
-      d,
-    );
-  }
-  for (let j = 0; j < 9; j += 1)
-    arc(320 + j * 4, 5, 175, j === 8 ? B : C, 0.8, j === 8 ? 0.4 : 0.085, 0, 9 + j * 1.4);
-  for (let i = 0; i < 720; i += 1) {
-    const a = i * 0.5;
-    const major = i % 30 === 0;
-    const mid = i % 10 === 0;
-    line(
-      345,
-      major ? 363 : mid ? 355 : 349,
-      a,
-      B,
-      major ? 1.5 : 0.9,
-      major ? 0.86 : mid ? 0.65 : 0.36,
-    );
-  }
-  for (let i = 0; i < 48; i += 1) line(88, 339, i * 7.5, "#4379ce", 0.8, i % 6 ? 0.13 : 0.43);
-  for (const r of [
-    87, 102, 107, 127, 168, 172, 194, 220, 235, 241, 277, 291, 308, 326, 337, 341, 368,
-  ]) {
-    arc(r, 0, 360, r % 2 ? B : C, r === 241 || r === 341 ? 1.5 : 0.9, r === 241 ? 0.43 : 0.24);
-  }
-  for (let j = 0; j < 4; j += 1) {
-    const a = j * 90;
-    arc(334, a + 2, a + 88, V, 5, 0.28);
-    arc(334, a + 4, a + 32, V, 2, 0.95, 6);
-    arc(316, a + 2, a + 38, B, 2, 0.62);
-    arc(316, a + 41, a + 88, B, 0.7, 0.64);
-    arc(294, a + 18, a + 56, V, 1.2, 0.6, 4);
-    arc(215, a + 2, a + 67, C, 1, 0.31);
-    for (let i = 0; i < 36; i += 1) {
-      arc(
-        302,
-        a + 2 + i * 2.35,
-        a + 3.9 + i * 2.35,
-        i < 12 ? V : B,
-        i % 8 ? 5 : 9,
-        0.18 + rand() * 0.32,
-      );
+  for (const side of [-1, 1]) {
+    const tone = side < 0 ? C : V;
+    flare(side * 351, 3, 198, 105, tone, 0.08);
+    flare(side * 132, 288, 276, 64, side < 0 ? "#0576f1" : "#6e36f2", 0.26);
+    for (let i = 0; i < 32; i += 1) {
+      const strip: Vec[] = [];
+      for (let j = 0; j <= 62; j += 1) {
+        const x = side * (276 + j * 4);
+        const t = x / 500;
+        const f = i / 32;
+        const wave =
+          Math.sin(t * 13 + f * 3) * 21 +
+          Math.cos(t * 7 - f * 5) * 48 +
+          Math.sin(t * 27 + f * 5) * 10;
+        const y = 78 + f * 50 + wave * Math.abs(t) ** 1.6 - 90 * Math.abs(t);
+        strip.push([x, y]);
+        if (i % 3 === 0 && j % 2 === 0) dot(x, y, 0.55 + rand() * 0.6, tone, 0.46);
+      }
+      path(strip, tone, i % 8 ? 0.6 : 1, i % 8 ? 0.14 : 0.42);
     }
   }
-  for (let j = 0; j < 120; j += 1) {
-    const a = rand() * 360;
-    const r = 125 + rand() * 199;
-    arc(r, a, a + rand() * 16, j % 3 ? B : V, 0.7, rand() * 0.39);
+
+  // A split upper rim, with sight lines down to the same azimuth on the chassis.
+  for (const a of [196, 226, 256, 286, 316]) {
+    const color = a < 256 ? C : V;
+    const top = -66;
+    band(pen, 351, 351, top, ORBIT_DROP - top, a, a + 28, pen.css(color, 0.032));
+    band(pen, 351, 351, top, 9, a, a + 28, pen.css(color, 0.08));
+    for (const offset of [1, 22]) {
+      const start = a + offset;
+      const end = start + (offset === 1 ? 0.5 : 2.5);
+      band(pen, 351, 351, top, ORBIT_DROP - top, start, end, pen.css(color, 0.055));
+    }
+    arc(351, a, a + 28, color, 1.1, 0.43, 0, top);
+    arc(344, a + 1, a + 27, B, 0.8, 0.39, 0, top);
+    arc(351, a + 4, a + 14, color, 3, 0.54, 6, top);
+    for (let i = 0; i <= 28; i += 1) {
+      if (i % 7 === 0)
+        path([pt(351, a + i, top), pt(351, a + i, ORBIT_DROP)], color, 0.8, i % 14 ? 0.1 : 0.24);
+      if (rich)
+        path(
+          [pt(351, a + i, top + 10), pt(351, a + i, top + 14 + 4 * Math.sin((i / 28) * Math.PI))],
+          color,
+          1.4,
+          0.42,
+        );
+      if (rich || i % 2 === 0)
+        pen.line(354, i % 7 ? 358 : 364, a + i, color, 1, i % 7 ? 0.3 : 0.6, top);
+    }
   }
-  ctx.restore();
+  flare(-168, -188, 219, 108, "#0086ee", rich ? 0.46 : 0.29);
+  flare(168, -188, 219, 108, "#6f2aff", rich ? 0.5 : 0.34);
+  flare(0, -219, 321, 60, "#325afd", rich ? 0.49 : 0.32);
+  flare(0, -219, 436, 2, "#4f95ff", 0.54);
+  ctx.globalCompositeOperation = "source-over";
+}
+
+// Concentric ellipses form a flange. An equal-radius pair offset vertically forms its wall.
+function band(
+  pen: Pen,
+  outer: number,
+  inner: number,
+  y: number,
+  depth: number,
+  from: number,
+  to: number,
+  material: string | CanvasGradient,
+) {
+  const { ctx, tilt } = pen;
+  ctx.beginPath();
+  ctx.ellipse(0, y, outer, outer * tilt, 0, from * DEG, to * DEG);
+  ctx.ellipse(0, y + depth, inner, inner * tilt, 0, to * DEG, from * DEG, true);
+  ctx.closePath();
+  ctx.fillStyle = material;
+  ctx.fill();
+}
+
+// Broad grazing reflections across adjoining panels share a single light source.
+function titanium(pen: Pen, radius: number, opacity: number) {
+  const gradient = pen.ctx.createRadialGradient(
+    -radius * 1.4,
+    0,
+    0,
+    -radius * 1.4,
+    0,
+    radius * 2.5,
+  );
+  for (const [at, color] of [
+    [0.16, "#09112c"],
+    [0.21, "#205394"],
+    [0.24, "#609ede"],
+    [0.25, "#194273"],
+    [0.37, "#081531"],
+    [0.58, "#242c6c"],
+    [0.66, "#10112f"],
+    [0.84, "#4b3895"],
+    [0.87, "#8374e7"],
+    [0.9, "#362367"],
+    [1, "#100923"],
+  ] as const)
+    gradient.addColorStop(at, pen.css(color, opacity));
+  return gradient;
+}
+
+function paintRetainers(pen: Pen, metal: CanvasGradient, rich: boolean) {
+  const { ctx, css, pt, path, line } = pen;
+  for (const a of [45, 135, 225, 315]) {
+    const tone = a === 135 || a === 225 ? C : V;
+    const plate = (y: number, fill: string | CanvasGradient) => {
+      ctx.beginPath();
+      for (const [r, t] of [
+        [338, -3],
+        [363, -3],
+        [369, -4],
+        [385, -4],
+        [395, -2.6],
+        [395, 2.6],
+        [385, 4],
+        [369, 4],
+        [363, 3],
+        [338, 3],
+      ] as const) {
+        ctx.lineTo(...pt(r, a + t, y));
+      }
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.fillStyle = css("#05091d", 0.45);
+      ctx.fill();
+      pen.stroke("#03051a", 2);
+    };
+    plate(8, css("#111635"));
+    plate(-2, metal);
+    path(
+      [
+        pt(363, a - 3, -2),
+        pt(369, a - 4, -2),
+        pt(385, a - 4, -2),
+        pt(395, a - 2.6, -2),
+        pt(395, a + 2.6, -2),
+      ],
+      tone,
+      1.3,
+      0.94,
+    );
+    for (let j = -2; j <= 2; j += 1) {
+      const t = a + j * 0.93;
+      line(367, 388, t, "#02051d", 3.3, 0.96, -2);
+      if (rich) line(380, 388, t, tone, 1.6, 0.76, -2);
+    }
+    pen.arc(351, a - 2.5, a + 2.5, "#03051b", 7, 1, 0, -2);
+    pen.arc(351, a - 2, a + 2, tone, 2.2, 0.9, 4, -2);
+  }
+}
+
+function paintBase(pen: Pen, rich: boolean) {
+  const { ctx, css, pt, rand, arc, path, line, flare } = pen;
+  const metal = titanium(pen, 355, 1);
+  const black = css("#04091a");
+  const violet = "#915aff";
+  // Stepped underside, continuous luminous gasket, then the recessed ribbed wall.
+  band(pen, 345, 345, 0, 42, 0, 180, black);
+  arc(345, 0, 180, V, 1.6, 0.62, 7, 42);
+  arc(345, 0, 180, violet, 5, 0.65, 10, 36);
+  band(pen, 355, 355, 0, 30, 0, 180, metal);
+  band(pen, 355, 355, 6, 19, 0, 180, css("#02051b", 0.79));
   for (let j = 0; j < 240; j += 1) {
-    const a = j * 1.5;
-    if (j % 3 === 0)
-      path(
-        [pt(ORBIT_RADIUS.thread, a, 0), pt(ORBIT_RADIUS.thread, a, drop)],
-        C,
-        0.9,
-        j % 6 ? 0.1 : 0.28,
-      );
-    if (j % 6 === 0)
-      path([pt(ORBIT_RADIUS.seat, a, -lift), pt(ORBIT_RADIUS.seat, a, drop)], B, 1, 0.22);
+    const a = j * 0.75;
+    path([pt(355, a, 7), pt(355, a, 23)], j % 4 ? B : V, 1.2, j % 4 ? 0.38 : 0.74);
   }
-  arc(ORBIT_RADIUS.thread, 0, 360, C, 1, 0.65, 8);
-  for (let j = 0; j < 8; j += 1) {
-    arc(242, j * 45 + 2, j * 45 + 24, C, 2, 0.62, 6);
-    arc(ORBIT_RADIUS.seat, j * 45 + 1, j * 45 + 43, V, 1.25, 0.65, 5, -lift);
-    arc(174, j * 45 + 1, j * 45 + 43, V, 0.8, 0.5, 0, -lift + 4);
-  }
-  for (let j = 0; j < 192; j += 1) {
-    const a = (j * 360) / 192;
-    line(175, j % 4 ? 179 : 184, a, V, 1.4, j % 4 ? 0.39 : 0.8, -lift);
-  }
-  for (let i = 0; i < 1150; i += 1) {
-    const a = 360 * rand();
-    const [x, y] = pt(95 + rand() ** 2 * 80, a, -lift * rand());
-    dot(x, y, 0.25 + rand() * 0.95, i % 3 ? C : V, 0.06 + rand() * 0.39);
-  }
-  flare(0, -60, 211, 143, "#0665dd", 0.38);
-  flare(0, 52, 260, 120, "#5923d6", 0.33);
-  for (let j = 0; j < 360; j += 1)
-    line(226, j % 5 ? 230 : 235, j, C, j % 5 ? 0.8 : 1.5, j % 5 ? 0.28 : 0.65);
-  for (let j = 0; j < 4; j += 1) {
-    const a = j * 90;
-    line(72, 440, a, C, 1, 0.4);
-    for (const s of [1, -1]) {
-      path([pt(343, a + s * 2.4), pt(329, a + s * 1.5), pt(329, a + s * 4)], C, 2, 0.9, 4);
+  arc(355, 0, 180, V, 1.2, 0.88, 0, 30);
+  arc(355, 0, 180, violet, 2, 0.92, 6, 23);
+  for (let a = 0; a < 180; a += 30) {
+    band(pen, 357, 357, 0, 28, a + 3, a + 25, metal);
+    arc(357, a + 3, a + 25, B, 1.25, 0.75, 0, 27);
+    arc(357, a + 3, a + 25, "#040821", 9, 0.94, 0, 14);
+    arc(357, a + 4, a + 24, a < 90 ? V : C, 2.2, 0.94, 6, 14);
+    if (rich) {
+      for (let j = 0; j < 9; j += 1) {
+        const t = a + 17 + j * 0.78;
+        path([pt(357, t, 19), pt(357, t + 0.45, 25)], "#080a1a", 2, 0.84);
+      }
     }
   }
-  for (let i = 0; i < 1800; i += 1) {
-    const [x, y] = pt(309 + rand() ** 3 * 40, rand() * 360, rand() * 9);
-    dot(x, y, rand() * 0.95, i % 2 ? V : B, rand() * 0.65);
+  band(pen, 357, 293, 0, 0, 0, 360, black);
+  for (let a = 0; a < 360; a += 30) {
+    const color = a >= 90 && a < 270 ? C : V;
+    band(pen, 357, 335, 0, 0, a + 0.6, a + 29.4, metal);
+    arc(357, a + 0.6, a + 29.4, color, 1.3, 0.85);
+    arc(335, a + 0.6, a + 29.4, B, 1, 0.9);
+    arc(350, a + 2, a + 28, "#04091a", 6, 0.94);
+    arc(350, a + 3, a + 16, color, 2, 0.98, 6);
+    line(334, 357, a + 0.6, W, 1.2, 0.65);
+    for (let i = 0; i < 30; i += 1) {
+      line(361, i % 5 ? 366 : i % 15 ? 370 : 378, a + i, B, i % 5 ? 1 : 1.8, i % 5 ? 0.46 : 0.85);
+      if (i > 0) line(336, i % 5 ? 340 : 344, a + i, W, 1, i % 5 ? 0.35 : 0.7);
+    }
+  }
+  arc(360, 0, 360, B, 1, 0.55);
+  paintRetainers(pen, metal, rich);
+  arc(331, 0, 360, violet, 2, 0.91, 7);
+  arc(ORBIT_RADIUS.project, 0, 360, B, 1, 0.38);
+  arc(309, 0, 360, B, 1, 0.47);
+  for (let i = 0; i < 144; i += 1) {
+    const a = i * 2.5;
+    band(
+      pen,
+      306,
+      i % 6 ? 298 : 294,
+      0,
+      0,
+      a + 0.12,
+      a + 2.26,
+      css(i % 6 ? B : V, 0.21 + rand() * 0.32),
+    );
+  }
+  band(pen, 294, 1, 0, 0, 0, 360, css("#050a22", 0.9));
+  flare(-164, -25, 211, 172, "#093469", 0.68);
+  flare(178, -12, 206, 180, "#391479", 0.61);
+  for (let i = 0; i < 48; i += 1) line(88, 294, i * 7.5, B, 0.9, i % 6 ? 0.15 : 0.39);
+  for (const r of [136, 147, ORBIT_RADIUS.seat, 174, 201, 221, ORBIT_RADIUS.thread, 245, 277, 291])
+    arc(r, 0, 360, r % 2 ? B : C, 1, r === ORBIT_RADIUS.thread ? 0.5 : 0.26);
+  for (let j = 0; j < 4; j += 1) {
+    const a = j * 90;
+    line(110, 312, a, C, 1, 0.44);
+    arc(285, a + 2, a + 43, V, 1.4, 0.56);
+    arc(215, a + 2, a + 67, C, 1, 0.46);
+    for (const s of [1, -1]) {
+      path([pt(334, a + s * 2.4), pt(324, a + s * 1.5), pt(324, a + s * 4)], C, 1.6, 0.74);
+    }
+  }
+  ctx.globalCompositeOperation = "lighter";
+  for (const s of [-1, 1]) {
+    const tone = s < 0 ? C : V;
+    flare(s * 324, 0, 180, 2.5, tone, 0.4);
+    const [sx, sy] = pt(350, s < 0 ? 218 : 322);
+    flare(sx, sy, 127, 3, tone, 0.67);
+    flare(sx, sy, 41, 10, tone, 0.28);
+    flare(sx, sy, 4, 4, W, 0.94);
+    flare(s * 324, 0, 91, 78, tone, 0.14);
+    const [x, y] = pt(357, s < 0 ? 143 : 37, 14);
+    flare(x, y, 87, 31, tone, rich ? 0.32 : 0.19);
+    flare(x, y, 87, 1.7, W, 0.56);
   }
   ctx.globalCompositeOperation = "source-over";
+}
+
+function paintProjector(pen: Pen, rich: boolean) {
+  const { arc, ctx, pt, path, flare, css, dot, rand } = pen;
+  const metal = titanium(pen, 112, 0.94);
+  const ink = css("#050724");
+  flare(0, 89, 181, 92, "#020415", 0.98);
+  flare(0, 105, 165, 65, "#541bff", 0.5);
+  band(pen, 114, 114, 40, 22, 0, 180, metal);
+  arc(114, 0, 180, V, 1.7, 0.84, 6, 62);
+  arc(114, 0, 180, "#0b082c", 9, 0.94, 0, 53);
+  arc(114, 0, 180, V, 2, 0.96, 7, 53);
+  band(pen, 114, 1, 40, 0, 0, 360, ink);
+  arc(114, 0, 360, B, 1, 0.95, 0, 40);
+  for (let i = 0; i < 72; i += 1) {
+    const a = i * 5;
+    band(pen, 111, 99, 40, 0, a + 0.4, a + 4.6, metal);
+    pen.line(101, 108, a + 2.5, i % 3 ? V : W, 1.25, 0.76, 40);
+  }
+  arc(96, 0, 360, C, 2, 0.96, 6, 40);
+  band(pen, 90, 90, 20, 20, 0, 180, metal);
+  arc(90, 0, 180, "#071138", 10, 0.95, 0, 30);
+  for (let i = 0; i < 60; i += 1) {
+    const a = i * 3;
+    arc(90, a, a + 2.1, C, 5, 0.81, 0, 30);
+  }
+  band(pen, 90, 1, 20, 0, 0, 360, ink);
+  arc(90, 0, 360, C, 1.5, 0.97, 6, 20);
+  arc(80, 0, 360, V, 3, 0.75, 8, 20);
+  arc(71, 0, 360, C, 2, 0.91, 8, 20);
+  ctx.globalCompositeOperation = "lighter";
+  flare(0, 36, 101, 63, "#0575ff", 0.67);
+  flare(0, 55, 119, 34, C, rich ? 0.44 : 0.29);
+  for (let i = 0; i < 130; i += 1) {
+    const a = rand() * 180;
+    const p = pt(71, a, 20);
+    const q = pt(77 + rand() * 28, a, -ORBIT_LIFT - 39);
+    path([p, q], i % 3 ? C : V, 0.4 + rand(), 0.07 + 0.23 * rand());
+    dot(p[0], p[1], rand() * 1.4, W, 0.71);
+  }
+  flare(0, 54, 163, 2, W, 0.75);
+  flare(0, 54, 36, 6, C, 0.79);
+  ctx.globalCompositeOperation = "source-over";
+}
+
+function paintSuspension(pen: Pen, rich: boolean) {
+  const { ctx, arc, line, path, pt, flare, rand, dot, css } = pen;
+  const lift = ORBIT_LIFT;
+  const drop = ORBIT_DROP;
+  const { thread, seat } = ORBIT_RADIUS;
+  for (const [r, y, tone] of [
+    [thread, 0, C],
+    [seat, -lift, V],
+  ] as const) {
+    band(pen, r, r, y, drop - y, 0, 180, css(tone, 0.045));
+    for (let j = 0; j < 48; j += 1) {
+      const a = j * 7.5;
+      path([pt(r, a, y), pt(r, a, drop)], tone, 1, j % 3 ? 0.13 : 0.38);
+      if (j % 3 === 0) path([pt(r, a, y), pt(r, a, y + 7)], tone, 1.8, 0.67);
+    }
+    arc(r, 0, 360, tone, 1.1, 0.7, 5, y);
+    arc(r, 0, 180, tone, 1, 0.44, 0, y + 6);
+    for (let j = 0; j < 8; j += 1) {
+      const a = j * 45;
+      arc(r + 5, a + 1, a + 44, tone, 1.2, 0.47, 0, y);
+      arc(r + 5, a + 1, a + 24, tone, 2.4, 0.78, 5, y);
+    }
+    for (let j = 0; j < 192; j += 1)
+      line(r - 5, j % 4 ? r - 9 : r - 14, (j * 360) / 192, tone, 1.2, j % 4 ? 0.34 : 0.69, y);
+  }
+  ctx.globalCompositeOperation = "lighter";
+  for (const side of [-1, 1]) {
+    const tone = side < 0 ? C : V;
+    flare(side * 163, -lift, 112, 3, tone, 0.49);
+    flare(side * 163, -lift, 79, 46, tone, 0.13);
+    flare(side * 128, 82, 99, 95, side < 0 ? "#0857ee" : "#6922f5", rich ? 0.42 : 0.25);
+    if (rich) {
+      for (let j = 0; j < 36; j += 1) {
+        const a = side < 0 ? 132 + j : 12 + j;
+        path([pt(thread, a, 3), pt(thread, a, drop)], tone, 1.25, 0.26);
+      }
+    }
+  }
+  for (let i = 0; i < (rich ? 1740 : 840); i += 1) {
+    const [x, y] = pt(95 + rand() ** 2 * 89, rand() * 360, -lift * rand());
+    dot(x, y, 0.25 + rand() * 0.95, i % 3 ? C : V, 0.1 + rand() * 0.47);
+  }
+  flare(0, -86, 211, 143, "#0665dd", 0.32);
+  flare(0, 33, 245, 130, "#5028dd", 0.27);
 }
 
 const rel = (point: OrbitPoint): Vec => [point.x - ORBIT_CX, point.y - ORBIT_CY];
@@ -553,9 +752,6 @@ function seatColor(seat: Pick<OrbitSeatMark, "state">): string {
       return B;
   }
 }
-
-/* The live layer draws no random strokes before its crest, so a crest layer seeded alike matches. */
-const CREST_SEED = 194023;
 
 /* Crest extent around the dial centre in artboard units, bloom included. */
 const CREST_BOUNDS = { left: -186, top: -184, right: 186, bottom: 142 } as const;
@@ -587,7 +783,7 @@ export interface OrbitCrestLayerSpec {
   readonly composite: GlobalCompositeOperation;
 }
 
-/** Projection cone under the glyph, the glyph itself, then its additive glints. */
+/** Emitted light under the glyph, the glyph itself, then its additive glints. */
 export const ORBIT_CREST_LAYERS: ReadonlyArray<OrbitCrestLayerSpec> = [
   { layer: "under", composite: "lighter" },
   { layer: "body", composite: "source-over" },
@@ -611,7 +807,7 @@ export function paintOrbitCrestLayer(
   options: OrbitPaintOptions,
 ): void {
   begin(ctx, options.pixelScale, orbitCrestFrame(options.pixelScale));
-  const pen = createPen(ctx, options, CREST_SEED);
+  const pen = createPen(ctx, options);
   paintCrest(pen, severity, options.rich, layer);
   ctx.globalCompositeOperation = "source-over";
 }
@@ -634,7 +830,7 @@ function drawFleet(
   scene: OrbitScene,
   options: OrbitLivePaintOptions,
 ) {
-  const pen = createPen(ctx, options, CREST_SEED);
+  const pen = createPen(ctx, options);
   const { tilt, pt, path, arc, dot, flare, line, curve, node, stroke } = pen;
   const lift = ORBIT_LIFT;
   const drop = ORBIT_DROP;
@@ -769,6 +965,8 @@ function drawFleet(
       flare(p[0], p[1] - 66, 2, 89, color, 0.64);
     }
     flare(p[0], p[1], 22, 22, color, (active ? 0.55 : 0.28) * dim);
+    ctx.globalCompositeOperation = "source-over";
+    dot(p[0], p[1], 8.5, "#040a1c");
     if (seat.state === "failed") {
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
@@ -777,10 +975,11 @@ function drawFleet(
       ctx.setLineDash([]);
       dot(p[0], p[1], 2.2, RO);
     } else {
-      dot(p[0], p[1], 7, "#11253a");
-      dot(p[0], p[1], 4.3, color);
+      dot(p[0], p[1], 6.5, color, 0.3);
+      dot(p[0], p[1], 4.6, color);
       dot(p[0], p[1], 2.3, W);
     }
+    ctx.globalCompositeOperation = "lighter";
     if (active) {
       flare(p[0], p[1], 49, 2.3, W, 0.55);
       flare(p[0], p[1], 1.6, 41, W, 0.46);
@@ -882,7 +1081,7 @@ export function paintOrbitLive(
   if (!options.fleet || options.trace.size > 0) drawFleet(ctx, scene, options);
   const crest = options.crest;
   if (crest === undefined) {
-    paintCrest(createPen(ctx, options, CREST_SEED), scene.severity, options.rich);
+    paintCrest(createPen(ctx, options), scene.severity, options.rich);
     return;
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -894,21 +1093,14 @@ export function paintOrbitLive(
 }
 
 function paintCrest(pen: Pen, severity: OrbitSeverity, rich: boolean, only?: OrbitCrestLayer) {
-  const { ctx, rand, pt, path, arc, dot, flare } = pen;
+  const { ctx, flare } = pen;
   const signal = severity === "failed" ? RO : severity === "attention" ? A : C;
   const draws = (layer: OrbitCrestLayer) => only === undefined || only === layer;
   if (draws("under")) {
     ctx.globalCompositeOperation = "lighter";
-    for (let i = 0; i < 9; i += 1) arc(85 + i * 3, 0, 360, i % 3 ? B : C, 1, 0.27, 3, 48);
-    for (let i = 0; i < 155; i += 1) {
-      const angle = rand() * 360;
-      const p = pt(89, angle, 46);
-      const q = pt(50 + rand() * 24, angle, -ORBIT_LIFT);
-      path([p, q], i % 3 ? V : C, rand() * 1.5, 0.06 + 0.18 * rand());
-      dot(p[0], p[1], rand() * 1.4, C, 0.64);
-    }
-    flare(0, 63, 170, 60, "#4b52ff", rich ? 0.8 : 0.65);
-    flare(0, 67, 142, 9, C, 0.6);
+    flare(0, -40, 118, 119, "#3225a5", rich ? 0.38 : 0.2);
+    flare(0, -110, 108, 42, signal, rich ? 0.32 : 0.21);
+    flare(0, 22, 122, 34, signal, rich ? 0.39 : 0.28);
     ctx.globalCompositeOperation = "source-over";
   }
   if (only === "under") return;
@@ -970,13 +1162,21 @@ function paintCrestBody(pen: Pen, signal: string) {
   flare(0, -9, 118, 110, "#090721", 1);
   for (let i = 0; i < 3; i += 1) arc(96 + i * 3, 4, 176, V, 1.2, 0.84, 6, i * 3);
   const { cx, cy, r } = CREST_DISC;
+  dot(cx, cy + 4, r + 5, "#03031f");
+  ctx.beginPath();
+  ctx.arc(cx, cy + 3, r + 4, 0, TAU);
+  pen.stroke(V, 1.4, 0.72, 6);
+  dot(cx, cy, r + 3, "#0d1941");
   dot(cx, cy, r, "#040920");
-  flare(cx, cy - 7, 77, 88, "#3243ac", 0.6);
-  flare(cx, cy - 6, 100, 98, "#4324bc", 0.5);
+  flare(cx - 31, cy - 48, 75, 64, "#1649b0", 0.6);
+  flare(cx + 28, cy + 41, 84, 65, "#4324bc", 0.65);
   for (let i = 0; i < 8; i += 1) {
     ctx.beginPath();
     ctx.arc(cx, cy, r + 1, (i * TAU) / 8 + 0.04, ((i + 1) * TAU) / 8 - 0.04);
-    pen.stroke(i % 2 ? V : signal, 1.6, 0.86, 7);
+    pen.stroke(i % 2 ? V : signal, 2.1, 0.94, 7);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 4, (i * TAU) / 8 + 0.044, (i * TAU) / 8 + 0.36);
+    pen.stroke(i % 2 ? V : signal, 1, 0.84);
   }
   for (let i = 0; i < 96; i += 1) {
     const a = (i * TAU) / 96;
@@ -1155,6 +1355,9 @@ function paintCrestGlints(pen: Pen) {
   const cursor = glyphCellCenter(7, 4);
   const crown = glyphCellCenter(5, 0);
   flare(0, CREST_DISC.cy - 8, 158, 5, C, 0.18);
+  flare(-49, CREST_DISC.cy - 60, 35, 3, W, 0.75);
+  flare(-49, CREST_DISC.cy - 60, 9, 10, C, 0.55);
+  flare(53, CREST_DISC.cy + 60, 26, 3, V, 0.83);
   flare(chevron.x, chevron.y, 16, 20, W, 0.2);
   flare(cursor.x, cursor.y + 2, 24, 8, C, 0.38);
   flare(crown.x, crown.y - 6, 30, 10, CROWN, 0.32);
