@@ -1598,7 +1598,14 @@ describe("cockpitStore", () => {
       expect(accepted.get(prior.input.commandId)).toMatchObject({
         text: original === "unsent" ? "Edited task" : launchInput.initialMessage.text,
       });
-      expect(store.getState().activeThreadId).toBe(prior.input.threadId);
+      if (original === "unsent") expect(store.getState().activeThreadId).toBe(prior.input.threadId);
+      else {
+        expect(store.getState().activeThreadId).toBeNull();
+        expect(store.getState().workspace.order).toEqual([null, prior.input.threadId]);
+        expect(store.getState().rootThreadsById[prior.input.threadId]?.threadId).toBe(
+          prior.input.threadId,
+        );
+      }
       expect(store.getState().lastError).toBe(original === "unsent" ? null : notice);
       expect(store.getState().pendingLaunch).toBeNull();
       expect(store.getState().draftsByThreadId["__draft__"]?.text).toBe(
@@ -1679,16 +1686,6 @@ describe("cockpitStore", () => {
     store.getState().reset();
   });
 
-  function recordPlacement(store: ReturnType<ReturnType<typeof makeLaunchHarness>["createStore"]>) {
-    const placed: string[] = [];
-    store.setState({
-      completeDraftLaunch: (id) => void placed.push(`draft:${id}`),
-      openThreadBeside: (id) => void placed.push(`beside:${id}`),
-      selectThread: (id) => void placed.push(`select:${id}`),
-    });
-    return placed;
-  }
-
   async function replayAfterReconnect(
     sockets: FakeWebSocket[],
     ws: FakeWebSocket,
@@ -1716,7 +1713,6 @@ describe("cockpitStore", () => {
       const threadId = store.getState().pendingLaunch!.input.threadId;
       store.getState().openThreadBeside("live");
       expect(store.getState().workspace.order).toEqual([null, "live"]);
-      const placed = recordPlacement(store);
       if (mode === "replay") {
         ws = await replayAfterReconnect(
           sockets,
@@ -1729,13 +1725,42 @@ describe("cockpitStore", () => {
         finishLaunch(ws, false);
         await launch;
       }
-      expect(placed).toEqual([`draft:${threadId}`]);
+      expect(store.getState().workspace.order).toEqual([threadId, "live"]);
+      expect(store.getState().rootThreadsById[threadId]?.threadId).toBe(threadId);
       expect(store.getState().activeThreadId).toBe("live");
       expect(store.getState().draftsByThreadId["__draft__"]).toBeUndefined();
       expect(store.getState().pendingLaunch).toBeNull();
       store.getState().reset();
     },
   );
+
+  it("does not steal the keyboard or prompt when a delayed launch completes with three new panes", async () => {
+    const { createStore, initialize } = makeLaunchHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    syncLaunchShell(ws);
+    const state = store.getState();
+    state.setNewThreadDraftProjectId(launchInput.projectId);
+    state.updateThreadDraft("__draft__", () => launchInput.initialMessage);
+    const attempt = state.launchThread(launchInput);
+    state.setNewThreadDraftProjectId(null);
+    state.selectThread("one");
+    state.openThreadBeside("two");
+    state.openThreadBeside("three");
+    state.toggleFocus();
+    state.setActiveLens("grid");
+    finishLaunch(ws, false);
+    await attempt;
+    expect(store.getState().workspace).toMatchObject({
+      order: ["one", "two", "three"],
+      focus: true,
+      replacement: null,
+    });
+    expect(store.getState().activeThreadId).toBe("three");
+    expect(store.getState().activeLens).toBe("grid");
+    expect(store.getState().draftsByThreadId["__draft__"]).toBeUndefined();
+    store.getState().reset();
+  });
 
   it("opens beside a draft slot that holds newer edits instead of replacing it", async () => {
     const { createStore, initialize } = makeLaunchHarness();
@@ -1747,10 +1772,10 @@ describe("cockpitStore", () => {
     const launch = store.getState().launchThread(launchInput);
     const threadId = store.getState().pendingLaunch!.input.threadId;
     store.getState().updateThreadDraft("__draft__", () => ({ text: "Next idea", attachments: [] }));
-    const placed = recordPlacement(store);
     finishLaunch(ws, false);
     await launch;
-    expect(placed).toEqual([`beside:${threadId}`]);
+    expect(store.getState().workspace.order).toEqual([null, threadId]);
+    expect(store.getState().activeThreadId).toBeNull();
     expect(store.getState().draftsByThreadId["__draft__"]?.text).toBe("Next idea");
     store.getState().reset();
   });
@@ -1772,7 +1797,6 @@ describe("cockpitStore", () => {
       store.getState().selectThread(panes[0]);
       const launch = store.getState().launchThread(launchInput);
       const threadId = store.getState().pendingLaunch!.input.threadId;
-      const placed = recordPlacement(store);
       if (mode === "replay") {
         ws = await replayAfterReconnect(
           sockets,
@@ -1785,7 +1809,11 @@ describe("cockpitStore", () => {
         finishLaunch(ws, false);
         await launch;
       }
-      expect(placed).toEqual([`${expected}:${threadId}`]);
+      const keep = expected === "beside" && mode === "replay";
+      expect(store.getState().activeThreadId).toBe(keep ? panes[0] : threadId);
+      expect(store.getState().workspace.order).toContain(threadId);
+      if (expected === "beside")
+        for (const pane of panes) expect(store.getState().workspace.order).toContain(pane);
       expect(store.getState().pendingLaunch).toBeNull();
       store.getState().reset();
     },

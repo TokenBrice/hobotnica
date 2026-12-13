@@ -78,6 +78,7 @@ export function PaneHeading({
       </button>
       <button
         type="button"
+        data-pane-close=""
         title="Close pane, keep thread"
         aria-label={`Close pane ${slot}`}
         onClick={() => close(threadId)}

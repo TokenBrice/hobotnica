@@ -216,7 +216,11 @@ function buildThreadMenu(
             targetThreadId,
             sourcePoint: { type: "latest_stable" },
           },
-          () => selectAfterFork(targetThreadId),
+          () => {
+            const current = useCockpitStore.getState();
+            if (current.activeThreadId === state.activeThreadId) selectAfterFork(targetThreadId);
+            else current.addBackgroundThread(targetThreadId);
+          },
         );
       },
     },

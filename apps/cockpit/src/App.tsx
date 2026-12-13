@@ -318,6 +318,7 @@ function CockpitWorkspace() {
     setFanOpen(open);
   }, []);
   const [adding, setAdding] = useState(false);
+  if (adding && !navOverlayOpen) setAdding(false);
   const [gridProvider, setGridProvider] = useState<{ id: string } | null>(null);
   const openProvider = useCallback(
     (id: string) => {
@@ -340,7 +341,11 @@ function CockpitWorkspace() {
   const split = workspace.order.length > 1;
   const focusing = workspace.focus && activeLens === "synapse";
   const visible = visiblePanes(workspace, viewportWidth);
-  const openBeside = useCockpitStore((s) => s.openThreadBeside);
+  const openBeside = useCallback((id: string | null) => {
+    const state = useCockpitStore.getState();
+    if (state.navOverlayOpen) state.setNavOverlayOpen(false);
+    state.openThreadBeside(id);
+  }, []);
   const [topbarStreamSlot, setTopbarStreamSlot] = useState<HTMLDivElement | null>(null);
   const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
   const [draftSelectionNonce, setDraftSelectionNonce] = useState(0);
@@ -1092,7 +1097,10 @@ function CockpitWorkspace() {
   }, []);
   const toggleFocus = useCallback(() => {
     const state = useCockpitStore.getState();
-    if (state.activeLens !== "synapse") state.setActiveLens("synapse");
+    if (state.activeLens !== "synapse") {
+      state.setActiveLens("synapse");
+      if (state.workspace.focus) return;
+    }
     state.toggleFocus();
   }, []);
   const cyclePane = useCallback(
@@ -1427,7 +1435,12 @@ function CockpitWorkspace() {
                   >
                     {workspace.order.map((id, index) => {
                       const active = activeThreadId === id;
-                      const activate = () => {
+                      const activate = (event?: { target: EventTarget | null }) => {
+                        if (
+                          event?.target instanceof Element &&
+                          event.target.closest("[data-pane-close]")
+                        )
+                          return;
                         const state = useCockpitStore.getState();
                         if (state.activeThreadId !== id && state.workspace.order.includes(id))
                           state.selectThread(id);

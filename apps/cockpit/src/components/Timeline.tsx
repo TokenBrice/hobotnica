@@ -1726,17 +1726,20 @@ export const Timeline = memo(function Timeline({
               </div>
             ) : null}
 
-            {projection === null && activeThreadError ? (
+            {activeThreadError ? (
               <div
                 role="alert"
                 className="rounded-[var(--radius-card)] border border-[var(--status-failed)]/30 border-l-2 border-l-[var(--status-failed)] bg-[var(--status-failed-surface)]/40 px-3 py-2 text-xs break-words text-[var(--status-failed)]"
               >
                 {activeThreadError}
               </div>
-            ) : projection === null ? (
-              <p role="status" className="py-6 text-center text-xs text-[var(--ink-muted)]">
-                Synchronizing thread stream...
-              </p>
+            ) : null}
+            {projection === null ? (
+              activeThreadError ? null : (
+                <p role="status" className="py-6 text-center text-xs text-[var(--ink-muted)]">
+                  Synchronizing thread stream...
+                </p>
+              )
             ) : visibleRows.length === 0 ? (
               <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
                 No messages on this thread yet. Send a prompt below to start.

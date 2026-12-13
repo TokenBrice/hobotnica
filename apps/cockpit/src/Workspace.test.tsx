@@ -225,4 +225,19 @@ describe("independent conversation workspace", () => {
     expect(name().value).toBe("Ship review");
     expect(store.getState().activeThreadId).toBe("alpha");
   });
+  it("does not activate an unrelated conversation when closing its pane", async () => {
+    seed();
+    await mount();
+    act(() => button("Close pane 3").click());
+    expect(store.getState().activeThreadId).toBe("alpha");
+    expect(store.getState().workspace.order).toEqual(["alpha", "beta"]);
+    act(() =>
+      store.setState((s) => ({
+        rootThreadsById: {
+          beta: { ...s.rootThreadsById.beta!, unavailable: true, error: "Thread unavailable" },
+        },
+      })),
+    );
+    expect(button("Close pane 2")).toBeTruthy();
+  });
 });

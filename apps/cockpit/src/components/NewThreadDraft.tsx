@@ -201,7 +201,7 @@ export function NewThreadDraft({
     setNewThreadDraftProjectId(effectiveProjectId);
     return () => {
       draftProjectIdRef.current = undefined;
-      setNewThreadDraftProjectId(null);
+      // Preserve the project for receipts arriving while a draft is hidden or offscreen.
     };
   }, [effectiveProjectId]);
   const workspaceProjectKey = effectiveProject?.id ?? "__scratch__";

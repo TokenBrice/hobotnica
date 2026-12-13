@@ -139,7 +139,7 @@ export function ChatPane({
       .then(() => {
         const state = useCockpitStore.getState();
         if (state.activeThreadId === activeThreadId) selectThread(targetThreadId);
-        else state.openThreadBeside(targetThreadId);
+        else state.addBackgroundThread(targetThreadId);
       })
       .catch((error) => reportCommandFailure("fork thread", error));
   }, [activeThreadId, dispatchCommand, selectThread]);
@@ -153,10 +153,22 @@ export function ChatPane({
     }).catch((error) => reportCommandFailure("settle thread", error));
   }, [activeThreadId, dispatchCommand]);
 
-  if (!thread || unavailable)
+  const closePane = useCockpitStore((state) => state.closePane);
+  if (!thread || unavailable || thread.deletedAt !== null)
     return (
       <div className="m-auto space-y-3 p-4" role="status">
-        {error ?? "Loading thread..."}
+        {thread?.deletedAt ? "Thread removed" : (error ?? "Loading thread...")}
+        {split ? (
+          <button
+            type="button"
+            className="syn-strip-btn"
+            data-pane-close=""
+            aria-label={`Close pane ${slot}`}
+            onClick={() => closePane(activeThreadId)}
+          >
+            Close pane
+          </button>
+        ) : null}
         {error ? (
           <button
             type="button"

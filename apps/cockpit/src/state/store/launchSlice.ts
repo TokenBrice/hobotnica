@@ -65,6 +65,12 @@ export function createLaunchSlice(
       workspace.order.length === 1
     ) {
       state.selectThread(threadId);
+    } else if (
+      origin.sourcePane === undefined ||
+      origin.sourcePane !== activeThreadId ||
+      origin.fromDraft
+    ) {
+      state.addBackgroundThread(threadId);
     } else {
       state.openThreadBeside(threadId);
     }
@@ -112,7 +118,7 @@ export function createLaunchSlice(
       const draft = get().draftsByThreadId[NEW_THREAD_DRAFT_KEY];
       if (
         pending.draft !== undefined &&
-        newThreadDraftProjectId === input.projectId &&
+        (newThreadDraftProjectId === null || newThreadDraftProjectId === input.projectId) &&
         draft?.text === pending.draft.text &&
         sameDraftAttachments(draft, pending.draft.attachmentIds) &&
         !get().pendingUploadsByDraftKey[NEW_THREAD_DRAFT_KEY]?.length

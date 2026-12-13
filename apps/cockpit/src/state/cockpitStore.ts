@@ -1322,10 +1322,25 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       selectThread: (threadId, options) => selectThreadInternal(threadId, undefined, options),
 
       openThreadBeside: (id) => selectThreadInternal(id, undefined, { beside: true }),
+      addBackgroundThread: (id) => {
+        const { workspace, activeThreadId } = get();
+        if (workspace.order.length >= 3 || workspace.order.includes(id) || workspace.replacement)
+          return;
+        const order = [...workspace.order, id];
+        selectThreadInternal(activeThreadId, undefined, {
+          keepLens: true,
+          workspace: {
+            ...workspace,
+            order,
+            recent: [...workspace.recent, id],
+            count: order.length === 3 ? 3 : 2,
+          },
+        });
+      },
       completeDraftLaunch: (id) => {
         const { workspace, activeThreadId } = get();
         if (!workspace.order.includes(null)) {
-          get().openThreadBeside(id);
+          get().addBackgroundThread(id);
           return;
         }
         const order = workspace.order.includes(id)
@@ -1509,6 +1524,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const result = await ensureRpcClient().dispatchCommandWithRetry(command);
         if (command.type === "thread.delete" && !command.onlyIfUnused && epoch === runtime.epoch) {
           get().clearThreadDraft(command.threadId);
+          get().closePane(command.threadId);
           evictThreadSubagentsFor([command.threadId]);
         }
         return result;

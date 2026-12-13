@@ -269,7 +269,7 @@ export interface CockpitStoreState {
   readonly rootThreadsById: Readonly<Record<string, ActiveThreadState>>;
   readonly workspace: ChatWorkspace;
   readonly openThreadBeside: (threadId: PaneId) => void;
-  /** Fills the draft (null) pane with a launched thread in place, keeping focus where it is; opens beside when no draft pane is open. */
+  readonly addBackgroundThread: (threadId: string) => void;
   readonly completeDraftLaunch: (threadId: string) => void;
   readonly closePane: (threadId: PaneId) => void;
   readonly replacePane: (target: PaneId) => void;

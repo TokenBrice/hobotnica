@@ -1901,9 +1901,8 @@ export const NavRail = memo(function NavRail({
       })
         .then(() => {
           const state = useCockpitStore.getState();
-          if (state.activeThreadId === threadId) {
-            state.selectThread(null);
-          }
+          if (state.workspace.order.includes(threadId)) state.closePane(threadId);
+          else if (state.activeThreadId === threadId) state.selectThread(null);
         })
         .catch(() => undefined);
     },
