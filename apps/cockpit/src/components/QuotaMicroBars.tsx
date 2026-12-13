@@ -1,3 +1,4 @@
+import { useT } from "../i18n/index.ts";
 import { useSyncExternalStore } from "react";
 
 import { formatResetCountdown, type QuotaMicroBarWindow } from "../state/providerOptions.ts";
@@ -76,6 +77,7 @@ const TONE_INK: Readonly<Record<HudMeterTone, string>> = {
 };
 
 export function QuotaMicroBars({ windows, layout = "inline", className }: QuotaMicroBarsProps) {
+  const t = useT("shell");
   const live = windows.some((win) => typeof win.resetsAt === "string");
   // Minute buckets: the readout never shows seconds, so the shared tick re-renders once a minute.
   const nowMs = useSharedClock(live, 60_000);
@@ -97,9 +99,12 @@ export function QuotaMicroBars({ windows, layout = "inline", className }: QuotaM
         const resetCountdown = liveReset
           ? formatResetCountdown(win.resetsAt ?? undefined, nowMs)
           : win.resetCountdown;
-        const ariaLabel = `${win.label}: ${remainingRounded}% remaining${
-          resetCountdown ? `, resets in ${resetCountdown}` : ""
-        }`;
+        const ariaLabel = t(
+          resetCountdown
+            ? "{name}: {percent}% remaining, resets in {time}"
+            : "{name}: {percent}% remaining",
+          { name: win.label, percent: remainingRounded, time: resetCountdown ?? "" },
+        );
         const resetGlyph = liveReset
           ? `↻ ${formatCompactReset(resetMs - nowMs)}`
           : win.resetCountdown

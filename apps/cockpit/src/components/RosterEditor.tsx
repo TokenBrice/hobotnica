@@ -1,3 +1,4 @@
+import { HudSelect } from "./HudSelect.tsx";
 import type { WireProviderStatus, WireTeamRosterSeat } from "@hobotnica/contracts/cockpitWireTypes";
 import { AlertTriangle, Plus, Trash2 } from "lucide-react";
 import type { Ref } from "react";
@@ -162,7 +163,7 @@ export function RosterEditor({
               <div className="flex flex-wrap gap-2">
                 <label className={`${LABEL_CLASS} flex-1`}>
                   <span className={LABEL_TEXT_CLASS}>Provider</span>
-                  <select
+                  <HudSelect
                     aria-label={`Seat ${index + 1} provider`}
                     value={providerId ?? ""}
                     onChange={(event) =>
@@ -172,7 +173,7 @@ export function RosterEditor({
                         event.target.value === "" ? {} : { providerInstanceId: event.target.value },
                       )
                     }
-                    className={FIELD_CLASS}
+                    className="w-full"
                   >
                     <option value="">Inherit</option>
                     {providerMissing ? (
@@ -183,11 +184,11 @@ export function RosterEditor({
                         {entry.displayName ?? entry.instanceId}
                       </option>
                     ))}
-                  </select>
+                  </HudSelect>
                 </label>
                 <label className={`${LABEL_CLASS} flex-1`}>
                   <span className={LABEL_TEXT_CLASS}>Model</span>
-                  <select
+                  <HudSelect
                     aria-label={`Seat ${index + 1} model`}
                     value={model ?? ""}
                     disabled={providerId === undefined}
@@ -197,7 +198,7 @@ export function RosterEditor({
                         ...(event.target.value === "" ? {} : { model: event.target.value }),
                       })
                     }
-                    className={`${FIELD_CLASS} disabled:opacity-50`}
+                    className="w-full"
                   >
                     <option value="">Provider default</option>
                     {model !== undefined && (provider === null || modelMissing) ? (
@@ -211,12 +212,12 @@ export function RosterEditor({
                         {entry.name}
                       </option>
                     ))}
-                  </select>
+                  </HudSelect>
                 </label>
                 {descriptor !== null ? (
                   <label className={`${LABEL_CLASS} flex-1`}>
                     <span className={LABEL_TEXT_CLASS}>{descriptor.label}</span>
-                    <select
+                    <HudSelect
                       aria-label={`Seat ${index + 1} ${descriptor.label}`}
                       value={typeof effort === "string" ? effort : ""}
                       onChange={(event) => {
@@ -234,7 +235,7 @@ export function RosterEditor({
                           options.length > 0 ? { ...target, options } : target,
                         );
                       }}
-                      className={FIELD_CLASS}
+                      className="w-full"
                     >
                       <option value="">Default</option>
                       {descriptor.options.map((choice) => (
@@ -242,7 +243,7 @@ export function RosterEditor({
                           {choice.label}
                         </option>
                       ))}
-                    </select>
+                    </HudSelect>
                   </label>
                 ) : null}
                 <label className={`${LABEL_CLASS} w-20`}>

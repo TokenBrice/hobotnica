@@ -1,3 +1,4 @@
+import { HudSelect } from "../HudSelect.tsx";
 import type { WireRuntimeMode, WireThreadEnvMode } from "@hobotnica/contracts/cockpitWireTypes";
 import { Bot, FolderRoot, GitBranch, ListChecks, MessageSquare, Workflow } from "lucide-react";
 import { useMemo } from "react";
@@ -88,7 +89,7 @@ export function DefaultsSection({
           labelFor="settings-default-model"
           description="Automatic uses the first ready provider."
           control={
-            <select
+            <HudSelect
               id="settings-default-model"
               aria-label="Default model"
               value={currentModelValue}
@@ -97,7 +98,7 @@ export function DefaultsSection({
                 const selection = decodeModelSelectionKey(event.target.value);
                 void runPatch("defaultModelSelection", { defaultModelSelection: selection });
               }}
-              className="stg-input"
+              className="w-full"
             >
               <option value="">Automatic (first ready provider)</option>
               {!hasCurrentModelOption && settings?.defaultModelSelection ? (
@@ -124,7 +125,7 @@ export function DefaultsSection({
                   ))}
                 </optgroup>
               ))}
-            </select>
+            </HudSelect>
           }
         />
         <SettingsRow
@@ -132,7 +133,7 @@ export function DefaultsSection({
           labelFor="settings-default-permissions"
           description={currentRuntimeMeta?.description}
           control={
-            <select
+            <HudSelect
               id="settings-default-permissions"
               aria-label="Default permissions"
               value={currentRuntimeMode}
@@ -141,7 +142,7 @@ export function DefaultsSection({
                 const nextMode = event.target.value as WireRuntimeMode;
                 void runPatch("defaultRuntimeMode", { defaultRuntimeMode: nextMode });
               }}
-              className="stg-input"
+              className="w-full"
             >
               {GENERAL_RUNTIME_MODES.map((modeId) => {
                 const meta = RUNTIME_MODE_OPTIONS.find((item) => item.id === modeId);
@@ -151,7 +152,7 @@ export function DefaultsSection({
                   </option>
                 );
               })}
-            </select>
+            </HudSelect>
           }
         />
       </SettingsGroup>

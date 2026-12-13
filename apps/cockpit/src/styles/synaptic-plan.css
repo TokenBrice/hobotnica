@@ -22,6 +22,10 @@
   border-color: color-mix(in oklab, var(--status-needs-you) 44%, var(--hairline-subtle));
 }
 
+.syn-plan[data-expanded="true"] .syn-plan-active {
+  visibility: hidden;
+}
+
 .syn-plan[data-expanded="true"] {
   box-shadow:
     inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 24%, transparent),
@@ -336,6 +340,8 @@
 
 .syn-plan-note {
   margin: 0;
+  max-height: 5rem;
+  overflow-y: auto;
   padding: 0.4375rem 0.75rem 0;
   font-size: 0.75rem;
   line-height: 1.45;
@@ -347,6 +353,8 @@
 .syn-plan-objective {
   --plan-obj-c: var(--syn-cyan);
   margin: 0.5rem 0.625rem 0.125rem;
+  max-height: 7rem;
+  overflow-y: auto;
   padding: 0.5rem 0.6875rem;
   border: 1px solid color-mix(in oklab, var(--plan-obj-c) 38%, var(--hairline-subtle));
   border-left: 2px solid var(--plan-obj-c);
@@ -356,6 +364,15 @@
     color-mix(in oklab, var(--plan-obj-c) 12%, var(--surface-panel)) 0%,
     color-mix(in oklab, var(--accent-brand) 6%, var(--surface-panel)) 100%
   );
+}
+
+/* Reserve the pinned objective for scrolling plans. A short trace already shows the whole step. */
+@media (min-height: 800px) {
+  @container syn-plan (width >= 560px) {
+    .syn-plan-drawer:not(:has(li:nth-child(9))) .syn-plan-objective[data-tone="running"] {
+      display: none;
+    }
+  }
 }
 
 .syn-plan-objective[data-tone="failed"] {
@@ -545,8 +562,8 @@
 
 .syn-plan-step-text {
   min-width: 0;
-  font-size: 0.8125rem;
-  line-height: 1.42;
+  font-size: 0.875rem;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
@@ -651,7 +668,11 @@
 }
 
 /* Stealth mode strips decorative glows, corner brackets, and tinted washes while preserving hierarchy. */
-[data-hud="stealth"] .syn-plan[data-expanded="true"] {
+[data-hud="stealth"] .syn-plan[data-expanded="true"] .syn-plan-active {
+  visibility: hidden;
+}
+
+.syn-plan[data-expanded="true"] {
   box-shadow: none;
 }
 

@@ -165,7 +165,7 @@
 }
 
 /* Under 360 px of space in either dimension the fan becomes a linear sheet. */
-@media (max-width: 359.98px), (max-height: 359.98px) {
+@media (max-height: 359.98px) {
   .syn-fan {
     left: 0;
     bottom: 100%;

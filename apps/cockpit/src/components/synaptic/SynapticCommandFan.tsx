@@ -1,3 +1,4 @@
+import { useT } from "../../i18n/index.ts";
 import { useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
 
 import "../../styles/synaptic-fan.css";
@@ -66,6 +67,7 @@ export function SynapticCommandFan({
   onActivate,
   onDismiss,
 }: SynapticCommandFanProps) {
+  const t = useT("shell");
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focus handoff into the fan and back to the trigger on unmount
@@ -88,7 +90,7 @@ export function SynapticCommandFan({
       <button
         type="button"
         tabIndex={-1}
-        aria-label="Dismiss commands"
+        aria-label={t("Dismiss commands")}
         data-fan-backdrop="true"
         className="syn-fan-backdrop"
         onClick={onDismiss}
@@ -97,7 +99,7 @@ export function SynapticCommandFan({
         ref={rootRef}
         id={id}
         role="group"
-        aria-label="Commands"
+        aria-label={t("Commands")}
         data-highlighted={highlighted ?? undefined}
         className="syn-fan"
       >
@@ -145,7 +147,10 @@ export function SynapticCommandFan({
             >
               <span className="syn-fan-item-label">{item.label}</span>
               {item.badge !== null ? (
-                <span className="syn-fan-item-badge" aria-label={`${item.badge} pending`}>
+                <span
+                  className="syn-fan-item-badge"
+                  aria-label={t("{count} pending", { count: item.badge })}
+                >
                   {item.badge}
                 </span>
               ) : null}

@@ -1,3 +1,4 @@
+import { useT } from "../../i18n/index.ts";
 import { Command, MessagesSquare, Minimize2, PanelLeft, Settings, SquarePen } from "lucide-react";
 import {
   memo,
@@ -77,6 +78,7 @@ export const SynapticDock = memo(function SynapticDock({
   focusMode = false,
   children,
 }: SynapticDockProps) {
+  const t = useT("shell");
   const activeLens = useCockpitStore((state) => state.activeLens);
   const globalNeedsYouCount = useCockpitStore((state) => state.globalNeedsYouCount);
   const providers = useCockpitStore((state) => state.providers);
@@ -256,7 +258,7 @@ export const SynapticDock = memo(function SynapticDock({
   const fanItems: ReadonlyArray<SynapticCommandFanItem> = [
     {
       id: "threads",
-      label: "Threads",
+      label: t("Threads"),
       hint: SIDEBAR_SHORTCUT,
       current: false,
       pressed: navOpen,
@@ -265,7 +267,7 @@ export const SynapticDock = memo(function SynapticDock({
     },
     {
       id: "constellation",
-      label: "Constellation",
+      label: t("Constellation"),
       hint: "Alt+Q",
       current: activeLens === "constellation",
       disabled: false,
@@ -273,7 +275,7 @@ export const SynapticDock = memo(function SynapticDock({
     },
     {
       id: "grid",
-      label: "Neural Grid",
+      label: t("Neural Grid"),
       hint: "Alt+E",
       current: activeLens === "grid",
       disabled: false,
@@ -281,7 +283,7 @@ export const SynapticDock = memo(function SynapticDock({
     },
     {
       id: "triage",
-      label: "Triage",
+      label: t("Triage"),
       hint: "Alt+A",
       current: activeLens === "triage",
       disabled: false,
@@ -289,7 +291,7 @@ export const SynapticDock = memo(function SynapticDock({
     },
     {
       id: "focus",
-      label: focusMode ? "Exit focus" : "Focus",
+      label: t(focusMode ? "Exit focus" : "Focus"),
       hint: "",
       current: false,
       disabled: onToggleFocus === undefined,
@@ -299,7 +301,7 @@ export const SynapticDock = memo(function SynapticDock({
 
   return (
     <nav
-      aria-label="Command strip"
+      aria-label={t("Command strip")}
       data-slot="synaptic-dock"
       data-focus-mode={focusMode ? "true" : undefined}
       className="syn-strip"
@@ -332,8 +334,12 @@ export const SynapticDock = memo(function SynapticDock({
           data-fan-trigger="true"
           aria-expanded={open}
           aria-controls={open ? fanId : undefined}
-          aria-label={globalNeedsYouCount > 0 ? `Command, ${pendingLabel} pending` : "Command"}
-          title="Command (click, or press and drag toward a target)"
+          aria-label={
+            globalNeedsYouCount > 0
+              ? t("Command, {count} pending", { count: pendingLabel })
+              : t("Command")
+          }
+          title={t("Command (click, or press and drag toward a target)")}
           className="syn-crest-trigger"
           onPointerEnter={preloadCommandFan}
           onFocus={preloadCommandFan}
@@ -347,7 +353,7 @@ export const SynapticDock = memo(function SynapticDock({
           <span ref={crestRef} className="syn-crest-mark">
             <SynapticOctopusMark className="h-8 w-8" posture={posture} />
           </span>
-          <span className="syn-crest-label">Command</span>
+          <span className="syn-crest-label">{t("Command")}</span>
           {globalNeedsYouCount > 0 ? (
             <span aria-hidden="true" data-crest-pending="true" className="syn-crest-badge">
               {pendingLabel}
@@ -360,7 +366,7 @@ export const SynapticDock = memo(function SynapticDock({
         onToggleFocus ? (
           <button type="button" className="syn-strip-btn" onClick={onToggleFocus}>
             <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Exit focus</span>
+            <span>{t("Exit focus")}</span>
           </button>
         ) : null
       ) : (
@@ -369,23 +375,23 @@ export const SynapticDock = memo(function SynapticDock({
             type="button"
             className="syn-strip-btn"
             aria-pressed={navOpen}
-            aria-label={`Threads (${SIDEBAR_SHORTCUT})`}
-            title={`Threads (${SIDEBAR_SHORTCUT})`}
+            aria-label={`${t("Threads")} (${SIDEBAR_SHORTCUT})`}
+            title={`${t("Threads")} (${SIDEBAR_SHORTCUT})`}
             onClick={onToggleNav}
           >
             <PanelLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="syn-strip-label">Threads</span>
+            <span className="syn-strip-label">{t("Threads")}</span>
           </button>
           {activeLens !== "synapse" ? (
             <button
               type="button"
               className="syn-strip-btn"
-              aria-label="Back to workspace (Alt+W)"
-              title="Back to workspace (Alt+W)"
+              aria-label={t("Back to workspace (Alt+W)")}
+              title={t("Back to workspace (Alt+W)")}
               onClick={() => setActiveLens("synapse")}
             >
               <MessagesSquare className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="syn-strip-label">Workspace</span>
+              <span className="syn-strip-label">{t("Workspace")}</span>
             </button>
           ) : null}
         </>
@@ -398,18 +404,18 @@ export const SynapticDock = memo(function SynapticDock({
           <button
             type="button"
             className="syn-strip-btn"
-            aria-label="New thread"
-            title="New thread"
+            aria-label={t("New thread")}
+            title={t("New thread")}
             onClick={onStartDraft}
           >
             <SquarePen className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="syn-strip-label">New</span>
+            <span className="syn-strip-label">{t("New")}</span>
           </button>
           <button
             type="button"
             className="syn-strip-btn"
-            aria-label={`Command palette (${PALETTE_SHORTCUT})`}
-            title={`Command palette (${PALETTE_SHORTCUT})`}
+            aria-label={`${t("Command palette")} (${PALETTE_SHORTCUT})`}
+            title={`${t("Command palette")} (${PALETTE_SHORTCUT})`}
             onClick={() => setCommandPaletteOpen(true)}
           >
             <Command className="h-3.5 w-3.5" aria-hidden="true" />
@@ -421,13 +427,13 @@ export const SynapticDock = memo(function SynapticDock({
             onClick={() => openSettingsModal(hasProviderWarning ? "providers" : "general")}
             aria-label={
               hasProviderWarning
-                ? `Settings (${SETTINGS_SHORTCUT}), provider needs attention`
-                : `Settings (${SETTINGS_SHORTCUT})`
+                ? t("Settings ({keys}), provider needs attention", { keys: SETTINGS_SHORTCUT })
+                : `${t("Settings")} (${SETTINGS_SHORTCUT})`
             }
             title={
               hasProviderWarning
-                ? `Settings (${SETTINGS_SHORTCUT}) · provider needs attention`
-                : `Settings (${SETTINGS_SHORTCUT})`
+                ? t("Settings ({keys}) · provider needs attention", { keys: SETTINGS_SHORTCUT })
+                : `${t("Settings")} (${SETTINGS_SHORTCUT})`
             }
           >
             <Settings className="h-3.5 w-3.5" aria-hidden="true" />

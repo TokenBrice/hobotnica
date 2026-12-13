@@ -1,3 +1,4 @@
+import { useT } from "../i18n/index.ts";
 import { ChevronDown, ChevronUp, Code2, ExternalLink, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -252,6 +253,7 @@ export function HtmlRenderFrame({
   onInspectToolCall,
   inspectToolCallOpen,
 }: HtmlRenderFrameProps) {
+  const t = useT("shell");
   const mintAssetUrl = useCockpitStore((state) => state.mintAssetUrl);
   const openExternal = useCockpitStore((state) => state.openExternal);
   const setBoardSelection = useCockpitStore((state) => state.setBoardSelection);
@@ -660,7 +662,9 @@ export function HtmlRenderFrame({
   };
 
   const summary = summarizeBoardSelection(boardItems);
-  const guardTitle = guardActive ? "Selection just changed; review it before sending" : undefined;
+  const guardTitle = guardActive
+    ? t("Selection just changed; review it before sending")
+    : undefined;
 
   return (
     <div className="my-2 overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] shadow-[var(--edge-light)]">
@@ -676,11 +680,11 @@ export function HtmlRenderFrame({
               type="button"
               onClick={() => setCollapsed((prev) => !prev)}
               aria-expanded={!collapsed}
-              aria-label={collapsed ? "Expand rendered HTML" : "Collapse rendered HTML"}
+              aria-label={t(collapsed ? "Expand rendered HTML" : "Collapse rendered HTML")}
               className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)]"
             >
               {collapsed ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
-              {collapsed ? "Expand" : "Collapse"}
+              {t(collapsed ? "Expand" : "Collapse")}
             </button>
           ) : null}
           {onInspectToolCall ? (
@@ -688,7 +692,7 @@ export function HtmlRenderFrame({
               type="button"
               onClick={onInspectToolCall}
               aria-pressed={Boolean(inspectToolCallOpen)}
-              aria-label="Inspect tool call"
+              aria-label={t("Inspect tool call")}
               className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)] ${
                 inspectToolCallOpen
                   ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
@@ -696,17 +700,17 @@ export function HtmlRenderFrame({
               }`}
             >
               <Code2 className="h-3 w-3" />
-              Inspect
+              {t("Inspect")}
             </button>
           ) : null}
           <button
             type="button"
             onClick={handleReload}
-            aria-label="Reload rendered HTML"
+            aria-label={t("Reload rendered HTML")}
             className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)]"
           >
             <RefreshCw className="h-3 w-3" />
-            Reload
+            {t("Reload")}
           </button>
         </div>
       </div>
@@ -714,7 +718,7 @@ export function HtmlRenderFrame({
       {!collapsed && pendingExternalUrl !== null ? (
         <div className="flex items-center justify-between gap-2 border-b border-[var(--status-needs-you)]/40 bg-[var(--surface-panel)] px-3 py-1.5 text-[11px]">
           <span className="min-w-0 truncate text-[var(--ink-secondary)]">
-            Render wants to open{" "}
+            {t("Render wants to open")}{" "}
             <span className="font-mono text-[var(--ink-primary)]">{pendingExternalUrl}</span>
           </span>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -728,12 +732,12 @@ export function HtmlRenderFrame({
               className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
             >
               <ExternalLink className="h-3 w-3" />
-              Open link
+              {t("Open link")}
             </button>
             <button
               type="button"
               onClick={() => setPendingExternalLink(null)}
-              aria-label="Dismiss link request"
+              aria-label={t("Dismiss link request")}
               className="cursor-pointer rounded-[var(--radius-control)] p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
               <X className="h-3 w-3" />
@@ -745,7 +749,7 @@ export function HtmlRenderFrame({
       {showStrip ? (
         <div
           role="group"
-          aria-label="Board selection"
+          aria-label={t("Board selection")}
           className="border-b border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-1.5 text-[11px]"
         >
           <div className="flex items-center justify-between gap-2">
@@ -761,8 +765,13 @@ export function HtmlRenderFrame({
                 <ChevronDown className="h-3 w-3" />
               )}
               <span className="truncate">
-                Shortlisted: {summary.shortlisted.length} · Rejected: {summary.rejected.length}
-                {summary.notes.length > 0 ? ` · Notes: ${summary.notes.length}` : ""}
+                {t("Shortlisted: {picked} · Rejected: {rejected}", {
+                  picked: summary.shortlisted.length,
+                  rejected: summary.rejected.length,
+                })}
+                {summary.notes.length > 0
+                  ? ` · ${t("Notes: {count}", { count: summary.notes.length })}`
+                  : ""}
               </span>
             </button>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -773,7 +782,7 @@ export function HtmlRenderFrame({
                 title={routing?.insertDisabledReason ?? guardTitle}
                 className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Insert into draft
+                {t("Insert into draft")}
               </button>
               {routing?.send ? (
                 <button
@@ -783,7 +792,7 @@ export function HtmlRenderFrame({
                   title={guardTitle}
                   className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  Send feedback
+                  {t("Send feedback")}
                 </button>
               ) : null}
             </div>
@@ -792,12 +801,12 @@ export function HtmlRenderFrame({
             <div className="mt-1.5 space-y-1.5">
               {showAllItems ? (
                 <ul
-                  aria-label="All items included in feedback"
+                  aria-label={t("All items included in feedback")}
                   className="max-h-40 space-y-0.5 overflow-y-auto text-[var(--ink-secondary)]"
                 >
                   {boardItems.map((item) => (
                     <li key={item.id} className="break-words">
-                      {item.state}: {item.label ?? item.id}
+                      {t(item.state)}: {item.label ?? item.id}
                       {item.note ? (
                         <span className="text-[var(--ink-muted)]"> ({item.note})</span>
                       ) : null}
@@ -812,7 +821,7 @@ export function HtmlRenderFrame({
                       title={item.note}
                       className="max-w-full truncate rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] px-1.5 py-0.5 text-[var(--ink-secondary)]"
                     >
-                      {item.state}: {item.label ?? item.id}
+                      {t(item.state)}: {item.label ?? item.id}
                     </li>
                   ))}
                 </ul>
@@ -824,7 +833,9 @@ export function HtmlRenderFrame({
                   aria-expanded={showAllItems}
                   className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                 >
-                  {showAllItems ? "Show fewer" : `Show all ${boardItems.length}`}
+                  {showAllItems
+                    ? t("Show fewer")
+                    : t("Show all {count}", { count: boardItems.length })}
                 </button>
               ) : null}
               <textarea
@@ -833,8 +844,8 @@ export function HtmlRenderFrame({
                 onChange={(event) => {
                   if (boardKey !== null) setBoardOperatorNote(boardKey, event.target.value);
                 }}
-                aria-label="Feedback note"
-                placeholder="Optional note for the agent"
+                aria-label={t("Feedback note")}
+                placeholder={t("Optional note for the agent")}
                 className="block w-full resize-none overflow-x-hidden rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-2 py-1 text-[11px] text-[var(--ink-primary)] focus:outline-none"
               />
             </div>
@@ -854,7 +865,7 @@ export function HtmlRenderFrame({
             className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:border-[var(--ink-secondary)]"
           >
             <RefreshCw className="h-3 w-3" />
-            Retry
+            {t("Retry")}
           </button>
         </div>
       ) : iframeSrc === null ? (
@@ -863,7 +874,7 @@ export function HtmlRenderFrame({
             className="flex items-center justify-center text-xs text-[var(--ink-muted)]"
             style={{ height: Math.min(frameHeight, 160) }}
           >
-            Preparing sandboxed render...
+            {t("Preparing sandboxed render...")}
           </div>
         )
       ) : (

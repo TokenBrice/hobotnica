@@ -1,3 +1,4 @@
+import { HudSelect } from "../HudSelect.tsx";
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 import { Pin, Square, X } from "lucide-react";
 import {
@@ -568,7 +569,8 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
       <div className="syn-graph-toolbar">
         <span className="syn-section-title">Wave graph</span>
         {waves.length > 1 ? (
-          <select
+          <HudSelect
+            density="compact"
             aria-label="Select wave"
             value={wave.waveId}
             onChange={(event) => {
@@ -588,7 +590,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
                 </option>
               );
             })}
-          </select>
+          </HudSelect>
         ) : (
           <span
             title={displayLabel}

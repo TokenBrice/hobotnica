@@ -11,7 +11,7 @@ import { findProviderForCanonicalKey } from "../state/cockpitHelpers.ts";
 import { type SettingsModalTab, useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { errorMessageOf } from "../state/valueHelpers.ts";
-import { readViewportWidth } from "../state/workspaceLayout.ts";
+import { hudSelectOwnsEscape } from "./hudSelectModel.ts";
 import { ModalShell } from "./ModalShell.tsx";
 import { GeneralTab } from "./settings/GeneralTab.tsx";
 import { KeybindingsTab, NAV_TABS } from "./settings/KeybindingsTab.tsx";
@@ -35,8 +35,6 @@ export interface SettingsModalProps {
   readonly onTabChange: (tab: SettingsModalTab) => void;
   readonly onClose: () => void;
 }
-
-const NARROW_SETTINGS_BREAKPOINT_PX = 640;
 
 const FAILOVER_MODE_BADGES: Readonly<Record<string, SettingsSubnavBadge>> = {
   manual: { text: "Manual", tone: "muted" },
@@ -62,9 +60,6 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
 
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [isNarrow, setIsNarrow] = useState(
-    () => readViewportWidth() < NARROW_SETTINGS_BREAKPOINT_PX,
-  );
   const [generalSection, setGeneralSection] = useState<GeneralSectionId>(() =>
     tab === "bridge" ? "integrations" : "interface",
   );
@@ -105,24 +100,12 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
     else onTabChange(target);
   };
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- syncs tablist aria-orientation with responsive horizontal/vertical layout on viewport resize
-  useEffect(() => {
-    if (!open) return;
-    const handleResize = () => {
-      setIsNarrow(readViewportWidth() < NARROW_SETTINGS_BREAKPOINT_PX);
-    };
-    handleResize();
-    globalThis.window?.addEventListener("resize", handleResize);
-    return () => {
-      globalThis.window?.removeEventListener("resize", handleResize);
-    };
-  }, [open]);
-
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
         event.key === "Escape" &&
+        !hudSelectOwnsEscape(event.target) &&
         !event.altKey &&
         !event.ctrlKey &&
         !event.metaKey &&
@@ -269,7 +252,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
         <div
           role="tablist"
           aria-label="Settings tabs"
-          aria-orientation={isNarrow ? "horizontal" : "vertical"}
+          aria-orientation="vertical"
           className="stg-tablist"
         >
           {NAV_TABS.map((item, index) => {

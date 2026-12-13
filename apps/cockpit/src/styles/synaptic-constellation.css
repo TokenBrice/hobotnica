@@ -56,10 +56,6 @@
   max-width: 14rem;
 }
 
-.syn-const-project-select:focus-visible {
-  outline: 2px solid var(--ring-focus);
-  outline-offset: 1px;
-}
 .syn-const-chip {
   display: inline-flex;
   align-items: center;
@@ -471,14 +467,8 @@
 }
 
 .syn-const-select {
-  height: 26px;
-  max-width: 160px;
-  padding: 0 6px;
-  border: 1px solid var(--hairline-subtle);
-  border-radius: var(--radius-control);
-  background-color: var(--surface-rail);
-  color: var(--ink-secondary);
-  font-size: 12px;
+  flex: 0 1 auto;
+  max-width: 180px;
 }
 
 .syn-const-metric {
@@ -642,12 +632,6 @@
   }
 }
 
-@media (max-width: 760px) {
-  .syn-const-dock-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 @media (max-width: 860px) {
   .syn-const-projects {
     flex-basis: 100%;
@@ -657,18 +641,6 @@
   }
   .syn-const-body {
     padding-inline: 12px;
-  }
-}
-@media (max-width: 490px) {
-  .syn-const-filterbar {
-    gap: 6px;
-  }
-  .syn-const-chip {
-    padding-inline: 7px;
-    font-size: 11px;
-  }
-  .syn-const-body {
-    grid-template-areas: "field" "hud" "dock";
   }
 }
 @media (min-width: 1181px) and (max-height: 700px) {

@@ -120,15 +120,8 @@
   color: var(--ink-secondary);
 }
 
-.syn-grid-scope select {
-  min-height: 32px;
-  max-width: 220px;
-  border: 1px solid var(--hairline-strong);
-  border-radius: var(--radius-control);
-  background-color: var(--surface-canvas);
-  padding: 4px 8px;
-  font-size: 13px;
-  color: var(--ink-primary);
+.syn-grid-scope > .hud-select {
+  width: clamp(150px, 14vw, 230px);
 }
 
 .syn-grid-modes {

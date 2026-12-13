@@ -373,7 +373,7 @@ describe("independent conversation workspace", () => {
     expect(name().value).toBe("Ship review");
     expect(store.getState().activeThreadId).toBe("alpha");
   });
-  it("keeps a mission, its project and index search when tracing a provider to Grid and back", async () => {
+  it("keeps a mission and its project when tracing a provider to Grid and back", async () => {
     seed();
     await import("./components/synaptic/ConstellationView.tsx");
     await import("./components/synaptic/NeuralGridView.tsx");
@@ -383,11 +383,7 @@ describe("independent conversation workspace", () => {
       container.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
     const project = () =>
       container.querySelector<HTMLSelectElement>('select[aria-label="Mission project"]')!;
-    act(() =>
-      container.querySelector<HTMLButtonElement>('[data-mode="index"][type="button"]')!.click(),
-    );
     act(() => setNativeValue(field("Mission directive"), "Inspect the beta branch"));
-    act(() => setNativeValue(field("Search the constellation index"), "review"));
     expect(project().value).toBe("beta");
     await act(async () => {
       container
@@ -400,7 +396,6 @@ describe("independent conversation workspace", () => {
     act(() => store.getState().setActiveLens("constellation"));
     expect(field("Mission directive").value).toBe("Inspect the beta branch");
     expect(project().value).toBe("beta");
-    expect(field("Search the constellation index").value).toBe("review");
     expect(store.getState().activeThreadId).toBe("alpha");
   });
   it("does not activate an unrelated conversation when closing its pane", async () => {

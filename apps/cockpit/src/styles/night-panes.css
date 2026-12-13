@@ -170,21 +170,10 @@
     height: 65px;
   }
 }
-@media (max-width: 560px) {
-  .night-identity {
-    gap: 5px;
-    padding-inline: 8px;
-  }
-  .night-state {
-    font-size: 10px;
-  }
-}
-
 [data-chat-focus]
   :is(
     .hud-operator-head,
     .hud-operator-caret,
-    .hud-quota,
     [data-narrative-focus-toggle],
     [data-context-instrument-tone="default"]
   ) {
@@ -239,7 +228,7 @@
 [data-chat-pane][data-split] [aria-label="Quote into another draft"] {
   color: var(--syn-cyan);
 }
-[data-chat-pane][data-split] [aria-label="Open thread workspace in editor"] {
+[data-chat-pane][data-split] [data-checkout-drift] {
   color: var(--ink-secondary);
   background: color-mix(in oklab, var(--surface-rail) 82%, transparent);
 }

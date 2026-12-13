@@ -351,8 +351,11 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   position: absolute;
   bottom: calc(100% + 8px);
   z-index: var(--z-popover);
-  width: 304px;
+  width: 314px;
   max-width: calc(100vw - 32px);
+  max-height: max(150px, calc(100dvh - 240px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid transparent;
   border-radius: var(--radius-shell);
   background:
@@ -641,31 +644,15 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   background: color-mix(in oklab, var(--status-needs-you) 9%, var(--surface-panel));
 }
 
-/* Narrow 390px viewports and multi-pane split tiles. */
-@container composer (width < 420px) {
-  .hud-composer-bar {
-    gap: 5px 6px;
-    padding: 6px 8px 7px;
+/* Keep the menu inside its conversation when the selected mode or worktree takes extra space. */
+@container composer (width < 575px) {
+  .hud-composer-bar .hud-chip[data-chip="mode"] > :has(> .hud-perm) {
+    position: static;
   }
-
-  .hud-composer-deck-left {
-    gap: 4px;
-  }
-
-  .hud-bar-sep {
-    display: none;
-  }
-
-  .hud-perm {
-    gap: 5px;
-    padding: 0 7px 0 6px;
-  }
-}
-
-@container composer (width < 300px) {
-  .hud-perm[data-permissions-compact="true"] .hud-perm-label,
-  .hud-perm[data-permissions-compact="true"] .hud-perm-chevron {
-    display: none;
+  .hud-composer-bar .hud-perm-menu[data-align] {
+    left: 8px;
+    right: auto;
+    max-width: calc(100% - 16px);
   }
 }
 

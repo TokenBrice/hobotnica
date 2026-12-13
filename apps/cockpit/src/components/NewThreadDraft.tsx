@@ -1,3 +1,4 @@
+import { HudSelect } from "./HudSelect.tsx";
 import type {
   WireModelSelection,
   WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -819,13 +820,14 @@ export function NewThreadDraft({
                               {loadingRefs ? ` ${t("(loading...)")}` : ""}
                             </label>
                             {refs.length > 0 ? (
-                              <select
+                              <HudSelect
+                                mono
                                 id="draft-base-ref"
                                 value={workspaceConfig.baseRef}
                                 onChange={(event) =>
                                   updateWorkspaceConfig({ baseRef: event.target.value })
                                 }
-                                className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
+                                className="w-full"
                               >
                                 {refs.map((ref) => (
                                   <option
@@ -836,7 +838,7 @@ export function NewThreadDraft({
                                     {ref.isDefault ? ` ${t("(default)")}` : ""}
                                   </option>
                                 ))}
-                              </select>
+                              </HudSelect>
                             ) : (
                               <input
                                 id="draft-base-ref"

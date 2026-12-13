@@ -1,3 +1,4 @@
+import { HudSelect } from "../HudSelect.tsx";
 import type {
   WireOrchestrationProjectShell,
   WireTeamRoster,
@@ -133,7 +134,7 @@ function ReviewWaveBuilder({
       </div>
       <div className="syn-council-builder-grid">
         <label htmlFor={`${idBase}-project`}>{t("Project")}</label>
-        <select
+        <HudSelect
           id={`${idBase}-project`}
           value={project?.id ?? ""}
           disabled={projects.length === 0}
@@ -142,7 +143,7 @@ function ReviewWaveBuilder({
             setRosterChoice(null);
             setSeatOverride(null);
           }}
-          className="syn-council-builder-field"
+          className="w-full"
         >
           {projects.length === 0 ? <option value="">{t("No projects")}</option> : null}
           {projects.map((candidate) => (
@@ -150,16 +151,16 @@ function ReviewWaveBuilder({
               {candidate.title}
             </option>
           ))}
-        </select>
+        </HudSelect>
         <label htmlFor={`${idBase}-roster`}>{t("Roster")}</label>
-        <select
+        <HudSelect
           id={`${idBase}-roster`}
           value={roster?.id ?? ""}
           onChange={(event) => {
             setRosterChoice(event.target.value);
             setSeatOverride(null);
           }}
-          className="syn-council-builder-field"
+          className="w-full"
         >
           <option value="">{rosters.length === 0 ? t("No saved rosters") : t("No roster")}</option>
           {rosters.map((candidate) => (
@@ -170,7 +171,7 @@ function ReviewWaveBuilder({
               })}
             </option>
           ))}
-        </select>
+        </HudSelect>
         <label htmlFor={`${idBase}-seats`}>{t("Seats")}</label>
         <span className="syn-council-builder-seats">
           <input

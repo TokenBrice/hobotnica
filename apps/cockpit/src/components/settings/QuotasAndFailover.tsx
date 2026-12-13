@@ -1,3 +1,4 @@
+import { HudSelect } from "../HudSelect.tsx";
 import type {
   WireModelSelection,
   WireProviderStatus,
@@ -102,10 +103,10 @@ export function QuotasAndFailover({
           labelFor="quota-failover-mode"
           description={modeHint}
           control={
-            <select
+            <HudSelect
               id="quota-failover-mode"
               aria-label="Automatic failover"
-              className="stg-input"
+              className="w-full"
               value={settings.quotaFailoverMode}
               disabled={saving}
               onChange={(event) =>
@@ -118,7 +119,7 @@ export function QuotasAndFailover({
               <option value="manual">Manual only</option>
               <option value="same-driver">Same provider driver</option>
               <option value="cross-provider">Across eligible providers</option>
-            </select>
+            </HudSelect>
           }
         />
         <SettingsSwitchRow
@@ -200,9 +201,9 @@ export function QuotasAndFailover({
                   <div className="stg-route-fields">
                     <label className="stg-field">
                       <span className="stg-field-label">Provider</span>
-                      <select
+                      <HudSelect
                         aria-label={`Fallback ${index + 1} provider`}
-                        className="stg-input"
+                        className="w-full"
                         value={entry?.instanceId ?? ""}
                         disabled={slotDisabled}
                         onChange={(event) => {
@@ -235,13 +236,13 @@ export function QuotasAndFailover({
                             {candidate.displayName ?? candidate.instanceId}
                           </option>
                         ))}
-                      </select>
+                      </HudSelect>
                     </label>
                     <label className="stg-field">
                       <span className="stg-field-label">Model</span>
-                      <select
+                      <HudSelect
                         aria-label={`Fallback ${index + 1} model`}
-                        className="stg-input"
+                        className="w-full"
                         value={entry?.model ?? ""}
                         disabled={saving || entry === null}
                         onChange={(event) => {
@@ -263,13 +264,13 @@ export function QuotasAndFailover({
                             {candidate.name}
                           </option>
                         ))}
-                      </select>
+                      </HudSelect>
                     </label>
                     <label className="stg-field">
                       <span className="stg-field-label">{effortLabel}</span>
-                      <select
+                      <HudSelect
                         aria-label={`Fallback ${index + 1} ${effortLabel}`}
-                        className="stg-input"
+                        className="w-full"
                         value={typeof effort === "string" ? effort : ""}
                         disabled={saving || entry === null || descriptor === null}
                         onChange={(event) => {
@@ -305,7 +306,7 @@ export function QuotasAndFailover({
                             {choice.label}
                           </option>
                         ))}
-                      </select>
+                      </HudSelect>
                     </label>
                   </div>
                 </div>

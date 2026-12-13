@@ -1,3 +1,4 @@
+import { useT } from "../i18n/index.ts";
 import type {
   WireServerBuildInfo,
   WireServerDrainState,
@@ -82,6 +83,7 @@ function formatCountdown(remainingMs: number): string {
 }
 
 function DrainDeadline({ drain }: { readonly drain: WireServerDrainState }) {
+  const t = useT("shell");
   const deadlineMs = drain.deadlineAt === null ? null : Date.parse(drain.deadlineAt);
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -91,29 +93,35 @@ function DrainDeadline({ drain }: { readonly drain: WireServerDrainState }) {
   }, [deadlineMs, drain.reason]);
 
   if (drain.reason === "restart") {
-    return <span className="font-medium">Restarting server...</span>;
+    return <span className="font-medium">{t("Restarting server...")}</span>;
   }
   if (drain.reason === "deadline") {
-    return <span className="font-medium">Drain deadline reached</span>;
+    return <span className="font-medium">{t("Drain deadline reached")}</span>;
   }
   if (drain.reason !== null) {
     return (
       <span className="font-medium text-[var(--status-failed)]">
-        Restart failed: {drain.reason}
+        {t("Restart failed: {reason}", { reason: drain.reason })}
       </span>
     );
   }
   if (deadlineMs !== null && deadlineMs <= nowMs) {
-    return <span className="font-medium">Drain deadline reached</span>;
+    return <span className="font-medium">{t("Drain deadline reached")}</span>;
   }
-  if (deadlineMs === null || Number.isNaN(deadlineMs)) return <span>Restarts when idle</span>;
-  return <span className="tabular-nums">Deadline in {formatCountdown(deadlineMs - nowMs)}</span>;
+  if (deadlineMs === null || Number.isNaN(deadlineMs))
+    return <span>{t("Restarts when idle")}</span>;
+  return (
+    <span className="tabular-nums">
+      {t("Deadline in {time}", { time: formatCountdown(deadlineMs - nowMs) })}
+    </span>
+  );
 }
 
 const ACTION_BUTTON_CLASS =
   "shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] px-2 py-0.5 text-2xs font-medium hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50";
 
 export function AppStatusBanner() {
+  const t = useT("shell");
   const connectionState = useCockpitStore((state) => state.connectionState);
   const buildInfo = useCockpitStore((state) => state.serverConfig.config?.buildInfo);
   const drainState = useCockpitStore((state) => state.serverConfig.config?.drainState);
@@ -152,7 +160,9 @@ export function AppStatusBanner() {
       >
         <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span className="truncate">
-          Connection {status.connectionState}. Changes will resume automatically when reconnected.
+          {t("Connection {state}. Changes will resume automatically when reconnected.", {
+            state: t(status.connectionState),
+          })}
         </span>
       </div>
     );
@@ -163,18 +173,22 @@ export function AppStatusBanner() {
     return (
       <div
         role="region"
-        aria-label="Server drain status"
+        aria-label={t("Server drain status")}
         data-app-status="draining"
         className="shrink-0 space-y-1 border-b border-[var(--status-working)]/30 bg-[var(--status-working-surface)] px-4 py-1.5 text-xs text-[var(--status-working)]"
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <Hourglass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="font-medium">Draining for restart</span>
-            <span className="tabular-nums">· {drain.activeCount} active</span>
+            <span className="font-medium">{t("Draining for restart")}</span>
+            <span className="tabular-nums">
+              · {t("{count} active", { count: drain.activeCount })}
+            </span>
             <span>·</span>
             <DrainDeadline drain={drain} />
-            <span className="text-[var(--ink-muted)]">New messages queue until after restart.</span>
+            <span className="text-[var(--ink-muted)]">
+              {t("New messages queue until after restart.")}
+            </span>
           </span>
           <button
             type="button"
@@ -182,11 +196,11 @@ export function AppStatusBanner() {
             onClick={() => runAction(() => useCockpitStore.getState().cancelDrain())}
             className={`ml-auto ${ACTION_BUTTON_CLASS}`}
           >
-            Cancel drain
+            {t("Cancel drain")}
           </button>
         </div>
         {drain.blockers.length > 0 ? (
-          <ul aria-label="Drain blockers" className="flex flex-wrap gap-1.5">
+          <ul aria-label={t("Drain blockers")} className="flex flex-wrap gap-1.5">
             {drain.blockers.map((blocker) => (
               <li key={`${blocker.threadId}:${blocker.kind}`}>
                 <button
@@ -199,7 +213,7 @@ export function AppStatusBanner() {
                   </span>
                   <span className="text-[var(--ink-muted)]">
                     {" "}
-                    · {BLOCKER_KIND_LABELS[blocker.kind] ?? blocker.kind}
+                    · {t(BLOCKER_KIND_LABELS[blocker.kind] ?? blocker.kind)}
                   </span>
                 </button>
               </li>
@@ -218,15 +232,17 @@ export function AppStatusBanner() {
   const { staged, bundleStale, chunkReload: chunk } = status;
   const message = chunk
     ? chunk.reloadedRecently
-      ? "This panel is still missing after reloading. The server build may be incomplete."
-      : "App updated on server. Reload to open this panel."
+      ? t("This panel is still missing after reloading. The server build may be incomplete.")
+      : t("App updated on server. Reload to open this panel.")
     : bundleStale
-      ? "A new Hobotnica build is running. Reload to use it."
-      : `New build ready: ${shortSha(staged?.stagedCommitSha ?? staged?.stagedArtifactId ?? "")}`;
+      ? t("A new Hobotnica build is running. Reload to use it.")
+      : t("New build ready: {build}", {
+          build: shortSha(staged?.stagedCommitSha ?? staged?.stagedArtifactId ?? ""),
+        });
   return (
     <div
       role="region"
-      aria-label="Build update status"
+      aria-label={t("Build update status")}
       data-app-status="build-ready"
       className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--status-success)]/30 bg-[var(--status-success-surface)] px-4 py-1 text-xs text-[var(--status-success)]"
     >
@@ -252,11 +268,12 @@ export function AppStatusBanner() {
             }
             className={ACTION_BUTTON_CLASS}
           >
-            Drain & Restart when idle
+            {t("Drain & Restart when idle")}
           </button>
         ) : (
           <span className="text-2xs text-[var(--ink-muted)]">
-            Not service-managed: run <code>hobotnica update activate</code> and restart the server.
+            {t("Not service-managed: run")} <code>hobotnica update activate</code>{" "}
+            {t("and restart the server.")}
           </span>
         )
       ) : null}
@@ -266,7 +283,7 @@ export function AppStatusBanner() {
           onClick={() => useCockpitStore.getState().reloadUi()}
           className={ACTION_BUTTON_CLASS}
         >
-          Reload UI
+          {t("Reload UI")}
         </button>
       ) : null}
       {actionError ? (

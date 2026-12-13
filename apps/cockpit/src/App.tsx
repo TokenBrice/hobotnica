@@ -1,3 +1,5 @@
+import { hudSelectOwnsEscape } from "./components/hudSelectModel.ts";
+import { useT } from "./i18n/index.ts";
 import {
   resolveCurrentSynapsePanels,
   toggleThreadLibrary,
@@ -228,6 +230,7 @@ function VisitedLens({
 }
 
 function CockpitWorkspace() {
+  const t = useT("shell");
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const shellThread = useCockpitStore((state) =>
     state.activeThreadId ? (state.shell.threadsById[state.activeThreadId] ?? null) : null,
@@ -916,7 +919,7 @@ function CockpitWorkspace() {
       ) {
         return;
       }
-      if (!arbitrateEscape("overlays", event.target)) return;
+      if (hudSelectOwnsEscape(event.target) || !arbitrateEscape("overlays", event.target)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     };
@@ -1140,7 +1143,7 @@ function CockpitWorkspace() {
           setExpandedErrorText(null);
           setLastError(null);
         }}
-        aria-label="Dismiss error banner"
+        aria-label={t("Dismiss error banner")}
         className="shrink-0 cursor-pointer rounded-[var(--radius-chip)] p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
       >
         <X className="h-3.5 w-3.5" />
@@ -1265,7 +1268,7 @@ function CockpitWorkspace() {
                 <Suspense
                   fallback={
                     <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
-                      Loading Constellation...
+                      {t("Loading Constellation...")}
                     </div>
                   }
                 >
@@ -1290,7 +1293,7 @@ function CockpitWorkspace() {
                 <Suspense
                   fallback={
                     <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
-                      Loading Neural Grid...
+                      {t("Loading Neural Grid...")}
                     </div>
                   }
                 >
@@ -1320,7 +1323,7 @@ function CockpitWorkspace() {
                   <Suspense
                     fallback={
                       <div className="flex flex-1 items-center justify-center text-xs text-[var(--ink-muted)]">
-                        Loading Attention Triage...
+                        {t("Loading Attention Triage...")}
                       </div>
                     }
                   >
@@ -1418,7 +1421,7 @@ function CockpitWorkspace() {
                             data-pane-number={index + 1}
                             data-pane-active={active}
                             data-split={(split && !focusing) || undefined}
-                            aria-label={`Conversation ${index + 1}`}
+                            aria-label={t("Conversation {count}", { count: index + 1 })}
                             onFocusCapture={activate}
                             onPointerDownCapture={activate}
                             onClickCapture={activate}
@@ -1451,7 +1454,7 @@ function CockpitWorkspace() {
                                     <button
                                       type="button"
                                       onClick={handleOpenNav}
-                                      aria-label="Open navigation"
+                                      aria-label={t("Open navigation")}
                                       className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                                     >
                                       {isDesktopSidebarCollapsed ? (
@@ -1470,7 +1473,9 @@ function CockpitWorkspace() {
                                         className="space-y-1"
                                       >
                                         <h1 className="text-sm font-semibold">
-                                          {unavailable ? "Thread unavailable" : "Reconnecting..."}
+                                          {t(
+                                            unavailable ? "Thread unavailable" : "Reconnecting...",
+                                          )}
                                         </h1>
                                         {unavailable ? (
                                           <p className="text-xs break-words text-[var(--ink-secondary)]">
@@ -1484,7 +1489,7 @@ function CockpitWorkspace() {
                                           onClick={() => selectThread(activeThreadId)}
                                           className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium hover:border-[var(--ink-secondary)]"
                                         >
-                                          Retry
+                                          {t("Retry")}
                                         </button>
                                         {unavailable ? (
                                           <button
@@ -1492,14 +1497,14 @@ function CockpitWorkspace() {
                                             onClick={() => selectThread(null)}
                                             className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                                           >
-                                            New thread
+                                            {t("New thread")}
                                           </button>
                                         ) : null}
                                       </div>
                                     </section>
                                   ) : (
                                     <p role="status" className="text-xs text-[var(--ink-muted)]">
-                                      Loading thread...
+                                      {t("Loading thread...")}
                                     </p>
                                   )}
                                 </div>
@@ -1637,7 +1642,7 @@ function CockpitWorkspace() {
             ref={fleetOverlayDialogRef}
             role="dialog"
             aria-modal="true"
-            aria-label="Fleet rail"
+            aria-label={t("Fleet rail")}
             style={split ? { width: "min(94vw, 600px)" } : undefined}
             tabIndex={-1}
             className="flex h-full w-[min(92vw,380px)] flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface-rail)] shadow-[var(--shadow-dialog)] focus:outline-none"
@@ -1684,7 +1689,7 @@ function CockpitWorkspace() {
             ref={inspectorOverlayDialogRef}
             role="dialog"
             aria-modal="true"
-            aria-label="Live child inspector"
+            aria-label={t("Live child inspector")}
             tabIndex={-1}
             className="flex h-full w-[min(92vw,380px)] flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface-rail)] shadow-[var(--shadow-dialog)] focus:outline-none"
           >
@@ -1706,8 +1711,8 @@ function CockpitWorkspace() {
                           ? workspace.fleetDrawer
                           : fleetVisible
                     )
-                      ? "Fleet"
-                      : "Chat"
+                      ? t("Fleet")
+                      : t("Chat")
                   }
                   onBack={() => {
                     const state = useCockpitStore.getState();

@@ -1,3 +1,4 @@
+import { HudSelect } from "../HudSelect.tsx";
 import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
 import { ArrowUpRight, Columns2, Plus, SlidersHorizontal } from "lucide-react";
 import {
@@ -1553,7 +1554,7 @@ export function NeuralGridView({
           <span className="syn-grid-code">Neural grid</span>
           <label className="syn-grid-scope">
             <span className="sr-only">Project scope</span>
-            <select
+            <HudSelect
               aria-label="Project scope"
               data-grid-scope=""
               value={scopedProject?.id ?? ""}
@@ -1567,7 +1568,7 @@ export function NeuralGridView({
                   {project.title}
                 </option>
               ))}
-            </select>
+            </HudSelect>
           </label>
           <nav className="syn-grid-modes" aria-label="Grid mode">
             <button

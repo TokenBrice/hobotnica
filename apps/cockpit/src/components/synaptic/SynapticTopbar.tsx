@@ -1,3 +1,4 @@
+import { useT } from "../../i18n/index.ts";
 import { AlertTriangle, Search } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
@@ -59,6 +60,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
   streamSlotRef,
   compact = false,
 }: SynapticTopbarProps = {}) {
+  const t = useT("shell");
   const activeLens = useCockpitStore((state) => state.activeLens);
   const connectionState = useCockpitStore((state) => state.connectionState);
   const globalNeedsYouCount = useCockpitStore((state) => state.globalNeedsYouCount);
@@ -143,34 +145,40 @@ export const SynapticTopbar = memo(function SynapticTopbar({
         return {
           id: provider.instanceId,
           abbr: PROVIDER_ABBR[identity.key] ?? displayName.slice(0, 2).toUpperCase(),
-          label: `${displayName}: ${Math.round(tightest.remainingPercent)}% remaining`,
+          label: t("{name}: {percent}% remaining", {
+            name: displayName,
+            percent: Math.round(tightest.remainingPercent),
+          }),
           remaining: Math.round(tightest.remainingPercent),
           tone: quotaChipTone(tightest),
         };
       }),
-    [quotaProviders],
+    [quotaProviders, t],
   );
 
   const breadcrumb = useMemo(() => {
     switch (activeLens) {
       case "constellation":
-        return `CONSTELLATION // ${repoCount} REPOS · ${activeSeats} ACTIVE SEATS`;
+        return t("CONSTELLATION // {projects} REPOS · {seats} ACTIVE SEATS", {
+          projects: repoCount,
+          seats: activeSeats,
+        });
       case "synapse":
         if (activeThread) {
           const projectPrefix = activeProject ? `${activeProject.title} / ` : "";
-          return `SYNAPSE // ${projectPrefix}${activeThread.title || "Untitled thread"}`;
+          return `${t("SYNAPSE")} // ${projectPrefix}${activeThread.title || t("Untitled thread")}`;
         }
-        return "SYNAPSE // NEW MISSION";
+        return t("SYNAPSE // NEW MISSION");
       case "council":
         return activeThread
-          ? `COUNCIL ARENA // ${activeThread.title || "Wave Verdict Matrix"}`
-          : "COUNCIL ARENA // VERDICT MATRIX";
+          ? `${t("COUNCIL ARENA")} // ${activeThread.title || t("Wave Verdict Matrix")}`
+          : t("COUNCIL ARENA // VERDICT MATRIX");
       case "triage":
-        return `ATTENTION TRIAGE // ${globalNeedsYouCount} PENDING`;
+        return t("ATTENTION TRIAGE // {count} PENDING", { count: globalNeedsYouCount });
       case "grid":
-        return "NEURAL GRID // PROVIDERS & ROSTERS";
+        return t("NEURAL GRID // PROVIDERS & ROSTERS");
     }
-  }, [activeLens, activeProject, activeThread, activeSeats, repoCount, globalNeedsYouCount]);
+  }, [activeLens, activeProject, activeThread, activeSeats, repoCount, globalNeedsYouCount, t]);
 
   const hostLabel =
     typeof globalThis.window !== "undefined" && globalThis.window.location?.host
@@ -186,7 +194,9 @@ export const SynapticTopbar = memo(function SynapticTopbar({
 
   const showQuotaChips = !fusedStream && !compact && quotaChips.length > 0;
   const showHostInline = !fusedStream && !compact;
-  const needsYouLabel = compact ? String(globalNeedsYouCount) : `${globalNeedsYouCount} NEEDS YOU`;
+  const needsYouLabel = compact
+    ? String(globalNeedsYouCount)
+    : t("{count} NEEDS YOU", { count: globalNeedsYouCount });
 
   return (
     <header
@@ -229,12 +239,12 @@ export const SynapticTopbar = memo(function SynapticTopbar({
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          aria-label="Search fleet, threads, or spawn wave"
+          aria-label={t("Search fleet, threads, or spawn wave")}
           className="hidden h-7 w-full max-w-xs cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-2.5 text-2xs text-[var(--ink-muted)] transition-colors hover:border-[var(--syn-cyan-border)] hover:text-[var(--ink-primary)] md:flex"
         >
           <span className="flex min-w-0 items-center gap-1.5 truncate">
             <Search className="h-3 w-3 shrink-0 text-[var(--syn-cyan)]" aria-hidden="true" />
-            <span className="truncate">Search fleet, threads, or spawn wave...</span>
+            <span className="truncate">{t("Search fleet, threads, or spawn wave...")}</span>
           </span>
           <kbd className="cockpit-kbd shrink-0">{PALETTE_SHORTCUT}</kbd>
         </button>
@@ -243,7 +253,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
       <div className="flex shrink-0 items-center gap-2">
         {showQuotaChips ? (
           <div
-            title="View provider quota & failover mesh"
+            title={t("View provider quota & failover mesh")}
             data-slot="synaptic-quota-chips"
             className="inline-flex cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-2 py-1 transition-colors hover:border-[var(--syn-cyan-border)]"
           >
@@ -254,7 +264,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
                   if (onProvider) onProvider(chip.id);
                   else setActiveLens("grid");
                 }}
-                aria-label={`Open Neural Grid, ${chip.label}`}
+                aria-label={t("Open Neural Grid, {provider}", { provider: chip.label })}
                 key={chip.id}
                 title={chip.label}
                 data-quota-chip={chip.id}
@@ -281,7 +291,9 @@ export const SynapticTopbar = memo(function SynapticTopbar({
           <button
             type="button"
             onClick={() => setActiveLens("triage")}
-            aria-label={`Open Attention Triage (${globalNeedsYouCount} pending)`}
+            aria-label={t("Open Attention Triage ({count} pending)", {
+              count: globalNeedsYouCount,
+            })}
             className={`inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border px-2 font-mono text-[10px] font-semibold tabular-nums transition-colors ${
               globalNeedsYouCount > 0
                 ? "border-[var(--status-needs-you)]/45 bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:brightness-110"
@@ -300,8 +312,14 @@ export const SynapticTopbar = memo(function SynapticTopbar({
             onClick={() => setRuntimeOpen(!runtimeOpen)}
             aria-haspopup="dialog"
             aria-expanded={runtimeOpen}
-            aria-label={`Local runtime ${hostLabel} (${connectionState})`}
-            title={`Local runtime: ${hostLabel} (${connectionState})`}
+            aria-label={t("Local runtime {host} ({state})", {
+              host: hostLabel,
+              state: t(connectionState),
+            })}
+            title={t("Local runtime: {host} ({state})", {
+              host: hostLabel,
+              state: t(connectionState),
+            })}
             data-slot="synaptic-runtime-trigger"
             className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 font-mono text-[10px] transition-colors ${
               runtimeOpen
@@ -320,14 +338,14 @@ export const SynapticTopbar = memo(function SynapticTopbar({
           {runtimeOpen ? (
             <div
               role="dialog"
-              aria-label="Runtime status"
+              aria-label={t("Runtime status")}
               data-topmost-layer="runtime-popover"
               data-slot="synaptic-runtime-popover"
               className="absolute top-full right-0 z-[var(--z-popover)] mt-1.5 w-[264px] rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-3 shadow-[var(--shadow-popover)]"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-[10px] tracking-wider text-[var(--ink-secondary)]">
-                  LOCAL RUNTIME
+                  {t("LOCAL RUNTIME")}
                 </span>
                 <span
                   className="inline-flex items-center gap-1.5 font-mono text-2xs"
@@ -338,7 +356,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
                     className="h-1.5 w-1.5 shrink-0 rounded-full"
                     style={{ backgroundColor: connectionColor }}
                   />
-                  {connectionState}
+                  {t(connectionState)}
                 </span>
               </div>
               <p className="tabular-nums mt-2 font-mono text-xs text-[var(--ink-primary)]">
@@ -364,7 +382,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
                 }}
                 className="mt-3 inline-flex h-7 w-full cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] font-mono text-2xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--syn-cyan-border)] hover:text-[var(--ink-primary)]"
               >
-                Open Neural Grid
+                {t("Open Neural Grid")}
               </button>
             </div>
           ) : null}

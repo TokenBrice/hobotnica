@@ -1,3 +1,4 @@
+import { HudSelect } from "../HudSelect.tsx";
 import { attributeProvider } from "../../state/fleetIndex.ts";
 import type {
   WireOrchestrationProjectShell,
@@ -745,7 +746,8 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
         </button>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <select
+        <HudSelect
+          density="compact"
           className="syn-const-select"
           aria-label="Mission project"
           value={project?.id ?? ""}
@@ -764,7 +766,7 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
               {candidate.title}
             </option>
           ))}
-        </select>
+        </HudSelect>
         <button
           type="button"
           className="syn-const-chip"
@@ -779,7 +781,8 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
           <GitBranch className="h-3 w-3" aria-hidden="true" />
           {useWorktree ? "New worktree" : "Project root"}
         </button>
-        <select
+        <HudSelect
+          density="compact"
           className="syn-const-select"
           aria-label="Saved roster"
           value={roster?.id ?? ""}
@@ -795,7 +798,7 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
               {candidate.name}
             </option>
           ))}
-        </select>
+        </HudSelect>
         {error !== null ? (
           <span role="alert" className="min-w-0 truncate text-xs text-[var(--status-failed)]">
             {error}
@@ -1192,7 +1195,8 @@ function ProjectFilter({ projects, recents, selectedId, onChoose }: ProjectFilte
         </button>
       ))}
       {overflow.length > 0 ? (
-        <select
+        <HudSelect
+          density="compact"
           className="syn-const-select syn-const-project-select"
           aria-label="More projects"
           value=""
@@ -1206,7 +1210,7 @@ function ProjectFilter({ projects, recents, selectedId, onChoose }: ProjectFilte
               {project.title}
             </option>
           ))}
-        </select>
+        </HudSelect>
       ) : null}
     </div>
   );

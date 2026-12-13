@@ -1,3 +1,4 @@
+import { LanguagePicker } from "./LanguagePicker.tsx";
 import { BookOpenText, Crosshair, EyeOff, Palette, Zap } from "lucide-react";
 import type { CSSProperties } from "react";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
@@ -104,6 +105,7 @@ export function InterfaceSection({
         title="Display"
         description="Palette and chrome for the whole cockpit."
       >
+        <LanguagePicker />
         <SettingsRow
           stacked
           label="Theme"
