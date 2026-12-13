@@ -504,6 +504,88 @@ describe("ConstellationView", () => {
     expect(useCockpitStore.getState().selectedProjectFilterId).toBeNull();
   });
 
+  it("counts parent and child requests once and scopes the inspector to the map", () => {
+    const child = makeThreadShell("seat-asking", {
+      projectId: "proj-a",
+      lineage: {
+        parentThreadId: "alpha-run",
+        relationshipToParent: "subagent",
+        rootThreadId: "alpha-run",
+      },
+      pendingOperatorActionCount: 1,
+      pendingOperatorActions: [
+        { kind: "approval", id: "ask", summary: "Approve edit", createdAt: T0 },
+      ],
+    });
+    seed({
+      threads: [alphaRun, child, betaAsk],
+      telemetry: [
+        makeTelemetryEntry({
+          key: "seat-asking",
+          childThreadId: "seat-asking",
+          subagentId: "seat-asking",
+          owningThreadId: "alpha-run",
+          phase: "awaiting_approval",
+        }),
+      ],
+    });
+    render();
+    chooseMode("HOLO");
+    const legend = () => container.querySelector('[data-slot="constellation-radar-legend"]')!;
+    expect(inspector().textContent).toContain("2 needs you");
+    expect(legend().textContent).toContain("2 needs you");
+    act(() => findButtonByText(container, "Beta")!.click());
+    expect(inspector().textContent).toContain("1 needs you");
+    expect(legend().textContent).toContain("1 needs you");
+  });
+
+  it("offers only completed waves within the current project and leaves review on inspector filter", () => {
+    const done = makeTelemetryEntry({
+      key: "done",
+      subagentId: "done",
+      owningThreadId: "alpha-run",
+      waveId: "saved",
+      phase: "completed",
+      completedAtMs: T0_MS + 1,
+    });
+    seed({ threads: [{ ...alphaRun, settledAt: LATER }, betaDone], telemetry: [done] });
+    useCockpitStore.setState({ activeThreadId: "alpha-run", selectedProjectFilterId: "proj-b" });
+    render();
+    const review = () => exactButton(container, "Review completed wave");
+    expect(review()).toBeUndefined();
+    act(() => findButtonByText(container, "Alpha")!.click());
+    expect(review()).toBeDefined();
+    act(() => review()!.click());
+    chooseMode("HOLO");
+    act(() => mark("project:proj-a").click());
+    act(() => exactButton(inspector(), "Filter to project")!.click());
+    expect(container.querySelector('[data-slot="constellation-review"]')).toBeNull();
+    act(() => seed({ threads: [{ ...alphaRun, settledAt: LATER }], telemetry: [seatClaude] }));
+    expect(review()).toBeUndefined();
+  });
+
+  it("ignores archived filters and pages only the requested project's older threads", () => {
+    seed();
+    const load = vi.fn().mockResolvedValue(undefined);
+    const { shell } = useCockpitStore.getState();
+    useCockpitStore.setState({
+      selectedProjectFilterId: "proj-b",
+      loadOlderSettledThreads: load,
+      shell: {
+        ...shell,
+        projectsById: { "proj-a": ALPHA, "proj-b": { ...BETA, archivedAt: T0 } },
+        olderSettledCursor: { settledAt: T0 },
+      },
+    });
+    render();
+    expect(exactButton(container, "All projects")!.getAttribute("aria-pressed")).toBe("true");
+    expect(exactButton(container, "Load older threads")).toBeUndefined();
+    act(() => findButtonByText(container, "Alpha")!.click());
+    act(() => findButtonByText(container, "Settled")!.click());
+    act(() => exactButton(container, "Load older threads")!.click());
+    expect(load).toHaveBeenCalledWith(["proj-a"]);
+  });
+
   it("shows an empty state with Open a project and New thread when nothing is live", () => {
     seed({ threads: [betaDone], telemetry: [], projects: false });
     const spies = spyStore();
@@ -546,6 +628,10 @@ describe("ConstellationView", () => {
         workspaceStrategy: { type: "root" },
         initialMessage: { text: "Audit the alpha auth flow", attachments: [] },
       }),
+      expect.objectContaining({
+        activeLens: expect.any(String),
+        activeThreadId: useCockpitStore.getState().activeThreadId,
+      }),
     );
     expect(input.value).toBe("");
   });
@@ -583,6 +669,10 @@ describe("ConstellationView", () => {
       expect.objectContaining({
         workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true },
         initialMessage: { text: "review council: Check the release", attachments: [] },
+      }),
+      expect.objectContaining({
+        activeLens: expect.any(String),
+        activeThreadId: useCockpitStore.getState().activeThreadId,
       }),
     );
   });
@@ -696,6 +786,43 @@ describe("ConstellationView", () => {
       container.querySelector('[data-slot="constellation-mode"] [aria-pressed="true"]')
         ?.textContent,
     ).toBe("FLAT");
+  });
+
+  it("compares the returning fleet once and drops the visit baseline on disconnect", () => {
+    seed({ telemetry: [seatClaude] });
+    useCockpitStore.setState({ activeLens: "constellation", connectionState: "connected" });
+    render();
+    act(() => useCockpitStore.getState().setActiveLens("grid"));
+    act(() => seed({ telemetry: [seatCodex] }));
+    act(() => useCockpitStore.getState().setActiveLens("constellation"));
+    expect(container.textContent).toContain("1 new · 1 left live");
+    act(() => seed({ telemetry: [seatCodex, seatClaude] }));
+    expect(container.textContent).toContain("1 new · 1 left live");
+    act(() => useCockpitStore.setState({ connectionState: "idle" }));
+    expect(container.textContent).not.toContain("Since your visit");
+  });
+
+  it("keeps a mission in place when its project disappears until a destination is chosen", () => {
+    seed();
+    const spies = spyStore();
+    render();
+    const launcher = container.querySelector<HTMLFormElement>(
+      '[data-slot="constellation-launcher"]',
+    )!;
+    const input = launcher.querySelector<HTMLInputElement>("input")!;
+    act(() => setNativeValue(input, "Keep with Alpha"));
+    act(() =>
+      useCockpitStore.setState(({ shell }) => ({
+        shell: { ...shell, projectsById: { "proj-b": BETA } },
+      })),
+    );
+    expect(
+      launcher.querySelector<HTMLSelectElement>('select[aria-label="Mission project"]')!.value,
+    ).toBe("");
+    expect(launcher.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
+    act(() => launcher.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(spies.launchThread).not.toHaveBeenCalled();
+    expect(input.value).toBe("Keep with Alpha");
   });
 
   it("restores the last selection and scope on return within one auth session", () => {

@@ -345,6 +345,7 @@ export interface OrbitInspectorProps {
   readonly onSelect: (selection: OrbitSelection | null) => void;
   readonly attentionRows: ReadonlyArray<AttentionInboxRow>;
   readonly onLocateWave: (threadId: string) => void;
+  readonly onFilterProject: (projectId: string) => void;
   readonly canLocateWave: (threadId: string) => boolean;
   readonly onOpenProvider: (instanceId: string) => void;
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
@@ -681,6 +682,7 @@ function InspectorBody({
   onSelect,
   attentionRows,
   onLocateWave,
+  onFilterProject,
   canLocateWave,
   onOpenProvider,
   onOpenBeside,
@@ -725,7 +727,7 @@ function InspectorBody({
           <button
             type="button"
             className="syn-orbit-action"
-            onClick={() => useCockpitStore.getState().setSelectedProjectFilterId(cluster.projectId)}
+            onClick={() => onFilterProject(cluster.projectId)}
           >
             Filter to project
           </button>

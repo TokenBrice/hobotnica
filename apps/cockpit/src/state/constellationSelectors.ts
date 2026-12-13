@@ -253,10 +253,19 @@ export function selectConstellationClusters(
       worktreeBranch: featured.thread.branch,
       worktreePath: normalizePath(featured.thread.worktreePath),
       collisions: roots.flatMap((root) => root.sharedEditPaths.map(toCollision)),
-      needsYouCount: threads.reduce(
-        (total, node) => total + (node.tone === "needs_you" ? node.status.attentionCount : 0),
-        0,
-      ),
+      // The root shell already includes its children's pending requests. Telemetry can arrive first.
+      needsYouCount: roots.reduce((total, root) => {
+        const waiting = root.liveTasks.reduce(
+          (count, { agent }) =>
+            count +
+            Math.max(
+              agent.operatorPendingActionCount,
+              Number(agent.isPaused || agent.phase === "awaiting_approval"),
+            ),
+          0,
+        );
+        return total + Math.max(root.status.attentionCount, root.ownRequestCount + waiting);
+      }, 0),
       tokenTotal: agents.reduce((total, node) => total + (node.totalTokens ?? 0), 0),
     });
   }

@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import {
   memo,
-  useEffect,
+  useCallback,
   useMemo,
   useRef,
   useState,
@@ -591,10 +591,13 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
   const [error, setError] = useState<string | null>(null);
 
   const project =
-    projects.find((candidate) => candidate.id === projectChoice) ??
-    projects.find((candidate) => candidate.id === preferredProjectId) ??
-    projects[0] ??
-    null;
+    projectChoice !== null
+      ? (projects.find((candidate) => candidate.id === projectChoice) ?? null)
+      : (projects.find((candidate) => candidate.id === preferredProjectId) ?? projects[0] ?? null);
+  const missingProject = projectChoice !== null && project === null;
+  const keepDestination = () => {
+    if (projectChoice === null && project !== null) setProjectChoice(project.id);
+  };
   const overrides = project === null ? undefined : settings?.projectSettingsOverrides?.[project.id];
   const defaultWorktree =
     (overrides?.defaultThreadEnvMode ??
@@ -660,7 +663,7 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || missingProject) return;
     const trimmed = text.trim();
     if (trimmed.length > 0 && settings === null) {
       setError("Settings are still loading. Your directive is kept; launch again in a moment.");
@@ -688,24 +691,28 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
     setSubmitting(true);
     setError(null);
     try {
+      const { activeThreadId, activeLens } = useCockpitStore.getState();
       const workspaceStrategy = await resolveWorkspaceStrategy(project.workspaceRoot);
-      await useCockpitStore.getState().launchThread({
-        creationSource: "web",
-        projectId: project.id,
-        title: firstLine.slice(0, 72) || "New mission",
-        generateTitle: true,
-        modelSelection,
-        selectionSource: "default",
-        runtimeMode: resolveEffectiveDefaultRuntimeMode({
-          projectDefaultRuntimeMode: overrides?.defaultRuntimeMode,
-          settingsDefaultRuntimeMode: settings?.defaultRuntimeMode,
-        }),
-        ...(overrides?.defaultInteractionMode === undefined
-          ? {}
-          : { interactionMode: overrides.defaultInteractionMode }),
-        workspaceStrategy,
-        initialMessage: { text: message, attachments: [] },
-      });
+      await useCockpitStore.getState().launchThread(
+        {
+          creationSource: "web",
+          projectId: project.id,
+          title: firstLine.slice(0, 72) || "New mission",
+          generateTitle: true,
+          modelSelection,
+          selectionSource: "default",
+          runtimeMode: resolveEffectiveDefaultRuntimeMode({
+            projectDefaultRuntimeMode: overrides?.defaultRuntimeMode,
+            settingsDefaultRuntimeMode: settings?.defaultRuntimeMode,
+          }),
+          ...(overrides?.defaultInteractionMode === undefined
+            ? {}
+            : { interactionMode: overrides.defaultInteractionMode }),
+          workspaceStrategy,
+          initialMessage: { text: message, attachments: [] },
+        },
+        { activeThreadId, activeLens },
+      );
       setText("");
       setRosterId("");
     } catch (launchError) {
@@ -728,12 +735,15 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
           type="text"
           className="syn-const-input flex-1"
           value={text}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            keepDestination();
+            setText(event.target.value);
+          }}
           placeholder="Launch mission, steer fleet, or pick a roster..."
           aria-label="Mission directive"
           disabled={busy}
         />
-        <button type="submit" className="syn-const-cta" disabled={busy}>
+        <button type="submit" className="syn-const-cta" disabled={busy || missingProject}>
           {busy ? "Launching" : "Launch"}
         </button>
       </div>
@@ -743,9 +753,15 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
           aria-label="Mission project"
           value={project?.id ?? ""}
           onChange={(event) => setProjectChoice(event.target.value || null)}
-          disabled={projects.length === 0}
+          disabled={busy || projects.length === 0}
         >
-          {projects.length === 0 ? <option value="">No projects</option> : null}
+          {missingProject ? (
+            <option value="" disabled>
+              Project unavailable · choose another
+            </option>
+          ) : projects.length === 0 ? (
+            <option value="">No projects</option>
+          ) : null}
           {projects.map((candidate) => (
             <option key={candidate.id} value={candidate.id}>
               {candidate.title}
@@ -757,7 +773,11 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
           className="syn-const-chip"
           data-active={useWorktree ? "true" : "false"}
           aria-pressed={useWorktree}
-          onClick={() => setWorktreeOverride(!useWorktree)}
+          disabled={busy}
+          onClick={() => {
+            keepDestination();
+            setWorktreeOverride(!useWorktree);
+          }}
         >
           <GitBranch className="h-3 w-3" aria-hidden="true" />
           {useWorktree ? "New worktree" : "Project root"}
@@ -766,8 +786,11 @@ function OmniLauncher({ projects, preferredProjectId, onStartDraft }: OmniLaunch
           className="syn-const-select"
           aria-label="Saved roster"
           value={roster?.id ?? ""}
-          onChange={(event) => setRosterId(event.target.value)}
-          disabled={rosters.length === 0}
+          onChange={(event) => {
+            keepDestination();
+            setRosterId(event.target.value);
+          }}
+          disabled={busy || rosters.length === 0}
         >
           <option value="">{rosters.length === 0 ? "No saved rosters" : "No roster"}</option>
           {rosters.map((candidate) => (
@@ -927,8 +950,9 @@ function FleetPulseHud({ pulse, onOpenProvider, sinceLastVisit, children }: Flee
       ) : null}
       {sinceLastVisit !== null ? (
         <p className="syn-const-since" data-slot="constellation-since-visit">
-          Since your visit {sinceLastVisit.minutesAgo} min ago, {sinceLastVisit.added} new ·{" "}
-          {sinceLastVisit.settled} left live · {sinceLastVisit.waiting} newly waiting
+          All projects · Since your visit {sinceLastVisit.minutesAgo} min ago,{" "}
+          {sinceLastVisit.added} new · {sinceLastVisit.settled} left live · {sinceLastVisit.waiting}{" "}
+          newly waiting
           {sinceLastVisit.truncated ? " · partial baseline" : ""}
         </p>
       ) : null}
@@ -1017,6 +1041,7 @@ interface VisitDiff {
 }
 
 let lastVisitBaseline: VisitBaseline | null = null;
+let visitDelta: VisitDiff | null = null;
 
 /* Return restores the same selection and filters within one auth session. */
 let rememberedSelection: OrbitSelection | null = null;
@@ -1029,11 +1054,18 @@ useCockpitStore.subscribe((state, previous) => {
     rememberedSelection = null;
     rememberedScope = "live";
   }
-  if (
-    sessionChanged ||
-    (state.connectionState !== previous.connectionState && state.connectionState !== "connected")
-  ) {
+  if (sessionChanged || state.connectionState !== "connected") {
     lastVisitBaseline = null;
+    visitDelta = null;
+  } else if (state.activeLens !== previous.activeLens) {
+    if (previous.activeLens === "constellation") {
+      lastVisitBaseline = snapshotVisit(selectConstellationClusters(previous), Date.now());
+    } else if (state.activeLens === "constellation" && lastVisitBaseline !== null) {
+      visitDelta = diffVisit(
+        lastVisitBaseline,
+        snapshotVisit(selectConstellationClusters(state), Date.now()),
+      );
+    }
   }
 });
 
@@ -1051,8 +1083,7 @@ function snapshotVisit(clusters: ReadonlyArray<ConstellationCluster>, atMs: numb
   };
 }
 
-function diffVisit(baseline: VisitBaseline | null, current: VisitBaseline): VisitDiff | null {
-  if (baseline === null) return null;
+function diffVisit(baseline: VisitBaseline, current: VisitBaseline): VisitDiff {
   let added = 0;
   let waiting = 0;
   for (const key of current.seatKeys) if (!baseline.seatKeys.has(key)) added += 1;
@@ -1128,10 +1159,10 @@ export function ConstellationView({
     setPersistedView(next);
   };
 
-  const projectId =
-    selectedProjectFilterId !== null && shell.projectsById[selectedProjectFilterId] !== undefined
-      ? selectedProjectFilterId
-      : null;
+  const projects = useMemo(() => selectConstellationProjects({ shell }), [shell]);
+  const projectId = projects.some((project) => project.id === selectedProjectFilterId)
+    ? selectedProjectFilterId
+    : null;
   const source = useMemo(
     () => ({
       shell,
@@ -1159,24 +1190,28 @@ export function ConstellationView({
       }),
     [projectId, scope, source],
   );
-  const liveClusters = useMemo(() => selectConstellationClusters(source, {}), [source]);
   const pulse = useMemo(
     () => selectConstellationFleetPulse(source, { projectId }),
     [projectId, source],
   );
-  const projects = useMemo(() => selectConstellationProjects({ shell }), [shell]);
   const attentionRows = useMemo(() => deriveAttentionInbox(shell), [shell]);
 
-  const waveFor = (threadId: string): ReviewTarget | null => {
-    const waves = groupFleetAgentsByWave(
-      selectThreadFleet(source, threadId),
-      "all",
-      shell.threadsById,
-    );
-    const preferred = selectedWaveIdByThreadId[threadId];
-    const wave = waves.find((entry) => entry.waveId === preferred) ?? waves[0];
-    return wave === undefined ? null : { threadId, waveId: wave.waveId };
-  };
+  const waveFor = useCallback(
+    (threadId: string, completedOnly = false): ReviewTarget | null => {
+      const waves = groupFleetAgentsByWave(
+        selectThreadFleet(source, threadId),
+        "all",
+        shell.threadsById,
+      );
+      const eligible = completedOnly
+        ? waves.filter((wave) => wave.activeCount === 0 && wave.pausedCount === 0)
+        : waves;
+      const preferred = selectedWaveIdByThreadId[threadId];
+      const wave = eligible.find((entry) => entry.waveId === preferred) ?? eligible[0];
+      return wave === undefined ? null : { threadId, waveId: wave.waveId };
+    },
+    [source, shell.threadsById, selectedWaveIdByThreadId],
+  );
   const locate = (threadId: string) => {
     const target = waveFor(threadId);
     if (target === null) return;
@@ -1214,7 +1249,7 @@ export function ConstellationView({
           featured: threadNode,
           agents,
           collisions: [],
-          needsYouCount: wave.needsYouCount,
+          needsYouCount: wave.needsYouCount + wave.pausedCount,
           tokenTotal: agents.reduce((sum, node) => sum + (node.totalTokens ?? 0), 0),
         };
       }
@@ -1229,20 +1264,26 @@ export function ConstellationView({
     [clusters, reviewState],
   );
 
-  const [visitDiff] = useState(() =>
-    diffVisit(lastVisitBaseline, snapshotVisit(liveClusters, Date.now())),
-  );
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- refreshes the module-level last-visit baseline that outlives this lens
-  useEffect(() => {
-    lastVisitBaseline = snapshotVisit(liveClusters, Date.now());
-  }, [liveClusters]);
+  const visitDiff = useCockpitStore(() => visitDelta);
 
   const openProvider = (instanceId: string) => {
     if (onOpenProvider !== undefined) onOpenProvider(instanceId);
     else useCockpitStore.getState().setActiveLens("grid");
   };
-  const activeWave = activeThreadId === null ? null : waveFor(activeThreadId);
-  const launchProjectId = projectId ?? clusters[0]?.projectId ?? null;
+  const activeWave = useMemo(() => {
+    if (activeThreadId === null || shownClusters.length > 0 || inReview) return null;
+    const thread = shell.threadsById[activeThreadId];
+    if (
+      thread === undefined ||
+      (projectId !== null && thread.projectId !== projectId) ||
+      thread.archivedAt != null ||
+      thread.deletedAt != null
+    )
+      return null;
+    return waveFor(activeThreadId, true);
+  }, [activeThreadId, inReview, projectId, shell.threadsById, shownClusters.length, waveFor]);
+  const launchProjectId =
+    reviewState?.cluster?.projectId ?? projectId ?? clusters[0]?.projectId ?? null;
   const projectTitle =
     reviewState?.cluster?.title ??
     (projectId === null ? "All projects" : (shell.projectsById[projectId]?.title ?? "Project"));
@@ -1263,7 +1304,7 @@ export function ConstellationView({
     projects: shownClusters.length,
     threads: shownClusters.reduce((sum, cluster) => sum + cluster.threads.length, 0),
     seats: seatStates.length,
-    needsYou: seatStates.filter((state) => seatSeverity(state) === "attention").length,
+    needsYou: shownClusters.reduce((count, cluster) => count + cluster.needsYouCount, 0),
     failed: seatStates.filter((state) => state === "failed").length,
   };
 
@@ -1340,6 +1381,7 @@ export function ConstellationView({
         onSelect={setSelection}
         heading={heading}
         title={plotTitle}
+        attentionCount={overview.needsYou}
         index={index("rail")}
         showIndex={showIndexRail}
       />
@@ -1509,6 +1551,10 @@ export function ConstellationView({
               selection={selection}
               onSelect={setSelection}
               attentionRows={attentionRows}
+              onFilterProject={(id) => {
+                setReview(null);
+                setSelectedProjectFilterId(id);
+              }}
               onLocateWave={locate}
               canLocateWave={(threadId) => waveFor(threadId) !== null}
               onOpenProvider={openProvider}
