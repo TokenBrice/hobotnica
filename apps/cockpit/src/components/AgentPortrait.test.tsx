@@ -673,7 +673,7 @@ describe("AgentPortrait across fleet surfaces", () => {
               <LiveChildInspector />
             </div>
             <div data-surface="compare">
-              <CouncilCompare threadId="thread-portraits" />
+              <CouncilCompare threadId="thread-portraits" defaultViewMode="columns" />
             </div>
           </div>,
         );
@@ -826,7 +826,7 @@ describe("AgentPortrait across fleet surfaces", () => {
             <DelegationWaveCard threadId="thread-acp" wave={wave} fleetVisible={false} />
           </div>
           <div data-surface="compare">
-            <CouncilCompare threadId="thread-acp" />
+            <CouncilCompare threadId="thread-acp" defaultViewMode="columns" />
           </div>
         </div>,
       );
