@@ -7,15 +7,63 @@ import "../../styles/cyber-hud.css";
 import "../../styles/kbd.css";
 import "../../styles/synaptic-plan.css";
 import { getT, useT, type Translator } from "../../i18n/index.ts";
+import { reviewFleetAgent } from "../../state/attentionInbox.ts";
 import { rootSession } from "../../state/chatWorkspace.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { formatCompactDuration } from "../../state/elapsedTimer.ts";
+import {
+  groupFleetAgentsByWave,
+  selectFleetAgentsForThread,
+  type FleetAgentEntry,
+  type FleetWaveGroup,
+} from "../../state/fleetReducer.ts";
+import { describeAgentStatus } from "../../state/subagentFormat.ts";
 import { selectVisibleStickyTodoPlan, type StickyTodoPlan } from "../../state/threadSync.ts";
 import { ElapsedTimer } from "../ElapsedTimer.tsx";
 import { PlanStepIcon } from "../PlanStepIcon.tsx";
 
 export interface SynapticPlanStripProps {
   readonly threadId: string;
+}
+
+const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<never> = [];
+
+const KNOWN_AGENT_STATUS_LABELS: ReadonlySet<string> = new Set([
+  "Paused",
+  "Failed",
+  "Timed out",
+  "Rolled back",
+  "Stopped",
+  "Interrupted",
+  "Done",
+  "Needs input",
+  "Needs secret",
+  "Needs approval",
+  "Asked parent",
+  "Waiting on agents",
+  "Working",
+  "Starting",
+  "Thinking",
+  "Running command",
+  "Editing file",
+  "Reading file",
+  "Searching files",
+  "Searching web",
+  "Fetching web page",
+  "Running tool",
+  "Delegating task",
+]);
+
+function translateAgentStatusLabel(label: string, t: Translator): string {
+  if (KNOWN_AGENT_STATUS_LABELS.has(label)) return t(label);
+  const waitingMatch = /^Waiting on (\d+) agents?$/u.exec(label);
+  if (waitingMatch) {
+    const count = Number(waitingMatch[1]);
+    return count === 1
+      ? t("Waiting on {count} agent", { count })
+      : t("Waiting on {count} agents", { count });
+  }
+  return label;
 }
 
 // Above twelve steps per-step cells crowd a 440px StreamColumn, so cells start aggregating steps.
@@ -83,7 +131,7 @@ function stepBadgeLabel(status: PlanCellStatus, t: Translator): string | undefin
 function parseOptionalIsoMs(iso: string | null | undefined): number | null {
   if (!iso) return null;
   const parsed = Date.parse(iso);
-  return Number.isFinite(parsed) ? parsed : null;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
 function formatStepIndex(ordinal: number, total: number): string {
@@ -326,6 +374,49 @@ function StepTiming({ step }: { readonly step: WireOrchestrationV2PlanStep }) {
   return null;
 }
 
+function PlanStepAgentRow({
+  agent,
+  dotColorVar,
+  statusLabel,
+  needsAttention,
+  onInspect,
+  onReview,
+}: {
+  readonly agent: FleetAgentEntry;
+  readonly dotColorVar: string;
+  readonly statusLabel: string;
+  readonly needsAttention: boolean;
+  readonly onInspect: () => void;
+  readonly onReview: () => void;
+}) {
+  const t = useT("fleet");
+  return (
+    <div data-plan-step-agent={agent.key} className="syn-plan-agent-row">
+      <button type="button" onClick={onInspect} className="syn-plan-agent-btn">
+        <span
+          aria-hidden="true"
+          className="syn-plan-agent-dot"
+          style={{ backgroundColor: dotColorVar }}
+        />
+        <span className="syn-plan-agent-title">{agent.title}</span>
+        <span className="syn-plan-agent-status">{statusLabel}</span>
+      </button>
+      {needsAttention ? (
+        <button type="button" onClick={onReview} className="syn-plan-agent-review">
+          {t("Review")}
+        </button>
+      ) : (
+        <ElapsedTimer
+          startedAtMs={agent.startedAtMs}
+          completedAtMs={agent.completedAtMs}
+          format="compact"
+          className="syn-plan-agent-time"
+        />
+      )}
+    </div>
+  );
+}
+
 export const SynapticPlanStrip = memo(function SynapticPlanStrip({
   threadId,
 }: SynapticPlanStripProps) {
@@ -335,16 +426,21 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
       ? rootSession(state, threadId).projection
       : null,
   );
+  const threadsById = useCockpitStore((state) => state.shell.threadsById);
+  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
+  const threadSubagentsEntries = useCockpitStore(
+    (state) => state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_SUBAGENT_SUMMARIES,
+  );
   const dismissedPlanKey = useCockpitStore(
     (state) => state.dismissedCompletedPlanKeyByThreadId[threadId] ?? null,
   );
-  // Shares Ctrl+T expansion with the classic task bar so the shortcut drives both views.
   const expanded = useCockpitStore(
     (state) => state.runControlBarExpandedByThreadId[threadId] ?? false,
   );
   const toggleRunControlBar = useCockpitStore((state) => state.toggleRunControlBar);
   const setRunControlBarExpanded = useCockpitStore((state) => state.setRunControlBarExpanded);
   const dismissCompletedPlan = useCockpitStore((state) => state.dismissCompletedPlan);
+  const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
 
   const listId = useId();
   const toggleRef = useRef<HTMLButtonElement | null>(null);
@@ -353,7 +449,87 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
     [dismissedPlanKey, projection],
   );
 
+  const computedFleetAgents = useMemo(
+    () =>
+      expanded && plan !== null
+        ? selectFleetAgentsForThread({
+            threadId,
+            telemetryByKey: subagentTelemetryByKey,
+            summaries: threadSubagentsEntries,
+            projection,
+          })
+        : [],
+    [expanded, plan, projection, subagentTelemetryByKey, threadId, threadSubagentsEntries],
+  );
+
+  const computedFleetWaves = useMemo(
+    () =>
+      computedFleetAgents.length > 0
+        ? groupFleetAgentsByWave(computedFleetAgents, "all", threadsById)
+        : [],
+    [computedFleetAgents, threadsById],
+  );
+
+  const wavesByStepId = useMemo(() => {
+    const byStep = new Map<string, FleetWaveGroup[]>();
+    if (!expanded || plan === null || computedFleetWaves.length === 0) return byStep;
+
+    const runningStep = plan.activeSteps[0] ?? null;
+    for (const wave of computedFleetWaves) {
+      let matchedStepId: string | null = null;
+      if (wave.startedAtMs > 0) {
+        for (const step of plan.steps) {
+          if (step.status === "pending" || step.status === "skipped") continue;
+          const anchorMs = parseOptionalIsoMs(step.durationAnchorAt);
+          if (anchorMs === null) continue;
+          const endMs =
+            step.status === "running"
+              ? Number.POSITIVE_INFINITY
+              : step.durationMs !== undefined
+                ? anchorMs + step.durationMs
+                : anchorMs;
+          if (wave.startedAtMs >= anchorMs && wave.startedAtMs <= endMs) {
+            matchedStepId = step.id;
+            break;
+          }
+        }
+      }
+      if (
+        matchedStepId === null &&
+        runningStep !== null &&
+        (wave.activeCount > 0 || wave.needsYouCount > 0)
+      ) {
+        matchedStepId = runningStep.id;
+      }
+      if (matchedStepId !== null) {
+        const list = byStep.get(matchedStepId);
+        if (list === undefined) {
+          byStep.set(matchedStepId, [wave]);
+        } else {
+          list.push(wave);
+        }
+      }
+    }
+    return byStep;
+  }, [computedFleetWaves, expanded, plan]);
+
   if (plan === null) return null;
+
+  const handleInspectAgent = (agent: FleetAgentEntry) => {
+    inspectSubagent({
+      key: agent.key,
+      owningThreadId: agent.owningThreadId,
+      subagentId: agent.subagentId,
+      childThreadId: agent.childThreadId,
+      origin: agent.origin,
+    });
+    setRunControlBarExpanded(threadId, false);
+  };
+
+  const handleReviewAgent = (agent: FleetAgentEntry) => {
+    reviewFleetAgent(useCockpitStore.getState(), agent);
+    setRunControlBarExpanded(threadId, false);
+  };
 
   const canDismiss =
     !plan.isFromActiveRun && (plan.overallState === "completed" || plan.isFromEarlierTurn);
@@ -514,6 +690,7 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
               const traceOut =
                 nextStep !== undefined ? traceSegmentTone(step.status, nextStep.status) : undefined;
               const badgeLabel = stepBadgeLabel(step.status, t);
+              const stepWaves = wavesByStepId.get(step.id) ?? [];
 
               return (
                 <li
@@ -544,6 +721,30 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
                       </span>
                     ) : null}
                   </span>
+                  {stepWaves.length > 0 ? (
+                    <div data-plan-step-waves={step.id} className="syn-plan-step-agents">
+                      {stepWaves.flatMap((wave) =>
+                        wave.agents.map((agent) => {
+                          const childShell =
+                            agent.childThreadId !== null
+                              ? (threadsById[agent.childThreadId] ?? null)
+                              : null;
+                          const desc = describeAgentStatus(agent, childShell);
+                          return (
+                            <PlanStepAgentRow
+                              key={agent.key}
+                              agent={agent}
+                              dotColorVar={desc.dotColorVar}
+                              statusLabel={translateAgentStatusLabel(desc.label, t)}
+                              needsAttention={desc.needsOperatorAttention}
+                              onInspect={() => handleInspectAgent(agent)}
+                              onReview={() => handleReviewAgent(agent)}
+                            />
+                          );
+                        }),
+                      )}
+                    </div>
+                  ) : null}
                 </li>
               );
             })}

@@ -7,7 +7,7 @@ import { useCockpitTestRoot } from "../../testUtils/cockpitFixtures.ts";
 import { SynapticDock, type SynapticDockProps } from "./SynapticDock.tsx";
 import { resolveFanWedge } from "./synapticFan.ts";
 
-const FAN_ORDER = ["threads", "constellation", "grid", "triage", "focus"];
+const FAN_ORDER = ["threads", "constellation", "council", "grid", "triage", "focus"];
 
 function pointer(type: string, clientX: number, clientY: number, init: { button?: number } = {}) {
   const event = new MouseEvent(type, {
@@ -25,7 +25,10 @@ function pointer(type: string, clientX: number, clientY: number, init: { button?
 describe("resolveFanWedge", () => {
   it("maps directions from upward to rightward and reserves a cancel center", () => {
     expect(resolveFanWedge(0, -100)).toBe("threads");
+    expect(resolveFanWedge(34, -94)).toBe("constellation");
+    expect(resolveFanWedge(57, -82)).toBe("council");
     expect(resolveFanWedge(70, -70)).toBe("grid");
+    expect(resolveFanWedge(91, -41)).toBe("triage");
     expect(resolveFanWedge(100, -10)).toBe("focus");
     expect(resolveFanWedge(10, -10)).toBeNull();
     expect(resolveFanWedge(-100, 0)).toBeNull();
@@ -73,7 +76,7 @@ describe("SynapticDock command strip and fan", () => {
       }) as DOMRect;
   }
 
-  it("renders a labeled crest strip with no permanent lens column or Council button", async () => {
+  it("renders a labeled crest strip with no permanent lens column and exposes all core lenses in the fan", async () => {
     const setCommandPaletteOpen = vi.fn();
     const openSettingsModal = vi.fn();
     useCockpitStore.setState({ setCommandPaletteOpen, openSettingsModal, globalNeedsYouCount: 3 });
@@ -107,8 +110,11 @@ describe("SynapticDock command strip and fan", () => {
     act(() => trigger().click());
     await flushLazy();
     expect(fanItems().map((item) => item.dataset.fanItem)).toEqual(FAN_ORDER);
-    expect(container.textContent).not.toContain("Council");
+    expect(container.querySelector('[data-fan-item="council"]')?.textContent).toContain("Council");
     expect(container.querySelector('[data-fan-item="triage"]')!.textContent).toContain("3");
+    expect(container.querySelectorAll("[data-fan-tendon]")).toHaveLength(6);
+    expect(container.querySelectorAll("[data-fan-snap-tick]")).toHaveLength(6);
+    expect(container.querySelectorAll("[data-fan-tip]")).toHaveLength(6);
   });
 
   it("opens by click, cycles targets by keyboard and closes on Escape back to the trigger", async () => {
@@ -129,11 +135,11 @@ describe("SynapticDock command strip and fan", () => {
     press("ArrowDown");
     expect(document.activeElement).toBe(fanItems()[1]);
     press("End");
-    expect(document.activeElement).toBe(fanItems()[3]);
+    expect(document.activeElement).toBe(fanItems()[4]);
     press("Tab");
     expect(document.activeElement).toBe(fanItems()[0]);
     press("Tab", true);
-    expect(document.activeElement).toBe(fanItems()[3]);
+    expect(document.activeElement).toBe(fanItems()[4]);
     press("Escape");
 
     expect(fanItems()).toHaveLength(0);
@@ -157,11 +163,13 @@ describe("SynapticDock command strip and fan", () => {
 
     await openAndPick("constellation");
     expect(setActiveLens).toHaveBeenLastCalledWith("constellation");
+    await openAndPick("council");
+    expect(setActiveLens).toHaveBeenLastCalledWith("council");
     await openAndPick("grid");
     expect(setActiveLens).toHaveBeenLastCalledWith("grid");
     await openAndPick("triage");
     expect(setActiveLens).toHaveBeenLastCalledWith("triage");
-    expect(setActiveLens).toHaveBeenCalledTimes(3);
+    expect(setActiveLens).toHaveBeenCalledTimes(4);
     await openAndPick("threads");
     expect(props.onToggleNav).toHaveBeenCalledTimes(1);
     await openAndPick("focus");
@@ -183,6 +191,10 @@ describe("SynapticDock command strip and fan", () => {
     expect(Array.from(highlighted, (node) => (node as HTMLElement).dataset.fanItem)).toEqual([
       "grid",
     ]);
+    const litArm = container.querySelector<SVGGElement>('.syn-fan-arm[data-lit="true"]');
+    expect(litArm?.querySelector('[data-fan-tendon="grid"]')).not.toBeNull();
+    expect(litArm?.querySelector('[data-fan-snap-tick="grid"]')).not.toBeNull();
+    expect(litArm?.querySelector('[data-fan-tip="grid"]')).not.toBeNull();
 
     act(() => trigger().dispatchEvent(pointer("pointerup", 170, 430)));
     act(() => trigger().dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
@@ -263,14 +275,14 @@ describe("SynapticDock command strip and fan", () => {
     act(() => trigger().click());
     await flushLazy();
     expect(changes).toEqual([true]);
-    expect(fanItems()).toHaveLength(5);
+    expect(fanItems()).toHaveLength(6);
 
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     act(() => {
       document.activeElement!.dispatchEvent(escape);
     });
     expect(escape.defaultPrevented).toBe(false);
-    expect(fanItems()).toHaveLength(5);
+    expect(fanItems()).toHaveLength(6);
 
     act(() => trigger().click());
     expect(changes).toEqual([true, false]);

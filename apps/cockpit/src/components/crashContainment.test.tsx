@@ -61,9 +61,9 @@ vi.mock("./ContextMenu.tsx", () => ({
   },
 }));
 
-vi.mock("./RunControlBar.tsx", () => ({
-  get RunControlBar() {
-    throw new Error("Unable to preload run controls");
+vi.mock("./DelegationWaveCard.tsx", () => ({
+  get DelegationWaveCard() {
+    throw new Error("Unable to preload delegation wave");
   },
 }));
 
@@ -386,22 +386,22 @@ describe("cockpit crash containment", () => {
           text: "Keep this message visible",
           attachments: [],
         }),
+        projectRow({
+          ...ITEM_BASE,
+          id: "wave-seat-1",
+          type: "subagent",
+          ordinal: 4,
+          title: "Seat 1",
+          subagentId: "sub-1",
+          childThreadId: "child-1",
+          origin: "app_owned",
+          driver: "codex",
+          providerInstanceId: "codex",
+          prompt: "Check recovery",
+          result: null,
+        }),
       ]);
-      showThread("history", {
-        ...projection,
-        plans: [
-          {
-            id: "todo",
-            kind: "todo_list",
-            threadId: "history",
-            runId: "run-1",
-            nodeId: "todo-node",
-            status: "active",
-            explanation: "",
-            steps: [{ id: "step", text: "Check recovery", status: "running" }],
-          },
-        ],
-      });
+      showThread("history", projection);
 
       // Narrative focus would fold the lone row into a tool group; this case covers the Message boundary.
       useCockpitStore.setState({ synapseNarrativeFocus: false });
@@ -413,11 +413,17 @@ describe("cockpit crash containment", () => {
       if (grouped) await expandGroup();
 
       expect(container.textContent).toContain("Keep this message visible");
-      const [runControls, message] = container.querySelectorAll('[role="alert"]');
-      expect(runControls?.textContent).toContain("Hobotnica was updated");
-      expect(runControls?.textContent).toContain("Run controls: Unable to preload run controls");
+      const alerts = Array.from(container.querySelectorAll('[role="alert"]'));
+      const waveAlert = alerts.find((el) => el.textContent?.includes("Delegation Wave"));
+      const message = alerts.find((el) =>
+        el.textContent?.includes(`${grouped ? "Tool group" : "Message"}: Row render failed`),
+      );
+      expect(waveAlert?.textContent).toContain("Hobotnica was updated");
+      expect(waveAlert?.textContent).toContain(
+        "Delegation Wave: Unable to preload delegation wave",
+      );
       expect(
-        Array.from(runControls!.querySelectorAll("button"), (button) => button.textContent),
+        Array.from(waveAlert!.querySelectorAll("button"), (button) => button.textContent),
       ).toEqual(["Reload app", "Retry"]);
       const error = `${grouped ? "Tool group" : "Message"}: Row render failed`;
       expect(message?.textContent).toContain(error);

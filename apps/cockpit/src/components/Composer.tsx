@@ -200,7 +200,7 @@ function measurePaneComposerBudget(
     (Number.parseFloat(cardStyle.paddingBottom) || 0);
   let cardExtras = 0;
   for (const child of Array.from(card.children)) {
-    if (!(child instanceof HTMLElement) || child === textarea) continue;
+    if (!(child instanceof HTMLElement) || child === textarea || child.contains(textarea)) continue;
     const style = globalThis.getComputedStyle(child);
     if (style.position === "absolute" || style.position === "fixed" || style.display === "none") {
       continue;
@@ -328,9 +328,98 @@ export interface ComposerProps {
 
 interface PermissionsPillProps {
   readonly runtimeMode: WireRuntimeMode;
+  readonly defaultRuntimeMode: WireRuntimeMode;
   readonly align?: "left" | "right" | undefined;
   readonly compact?: boolean | undefined;
   readonly onChangeRuntimeMode?: ((mode: WireRuntimeMode) => void) | undefined;
+}
+
+interface ComposerHighlightSegment {
+  readonly kind: "plain" | "slash" | "roster";
+  readonly offset: number;
+  readonly text: string;
+}
+
+function escapeHighlightRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function tokenizeComposerHighlight(
+  text: string,
+  matchedRosters: ReadonlyArray<WireTeamRoster>,
+): ReadonlyArray<ComposerHighlightSegment> | null {
+  if (text.length === 0) return null;
+
+  const ranges: Array<{
+    readonly start: number;
+    readonly end: number;
+    readonly kind: "slash" | "roster";
+  }> = [];
+
+  const leadingSlash = /^\/[^\s]+/u.exec(text);
+  if (leadingSlash !== null) {
+    ranges.push({ start: 0, end: leadingSlash[0].length, kind: "slash" });
+  }
+
+  for (const match of text.matchAll(/(?:^|\s)(@[^\s@]+)/gu)) {
+    const token = match[1]!;
+    const start = match.index + match[0].length - token.length;
+    ranges.push({ start, end: start + token.length, kind: "roster" });
+  }
+
+  const keywords = [
+    ...new Set(
+      matchedRosters
+        .flatMap((roster) => roster.keywords)
+        .map((keyword) => keyword.trim())
+        .filter((keyword) => keyword.length > 0),
+    ),
+  ].sort((a, b) => b.length - a.length);
+
+  if (keywords.length > 0) {
+    const pattern = new RegExp(
+      `(?<![\\p{L}\\p{M}\\p{N}_])(?:${keywords.map(escapeHighlightRegex).join("|")})(?![\\p{L}\\p{M}\\p{N}_])`,
+      "giu",
+    );
+    for (const match of text.matchAll(pattern)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      ranges.push({ start, end, kind: "roster" });
+    }
+  }
+
+  if (ranges.length === 0) return null;
+
+  ranges.sort((a, b) => a.start - b.start || b.end - a.end);
+  const segments: ComposerHighlightSegment[] = [];
+  let cursor = 0;
+  for (const range of ranges) {
+    if (range.start < cursor) continue;
+    if (range.start > cursor) {
+      segments.push({ kind: "plain", offset: cursor, text: text.slice(cursor, range.start) });
+    }
+    segments.push({
+      kind: range.kind,
+      offset: range.start,
+      text: text.slice(range.start, range.end),
+    });
+    cursor = range.end;
+  }
+  if (cursor < text.length) {
+    segments.push({ kind: "plain", offset: cursor, text: text.slice(cursor) });
+  }
+  return segments;
+}
+
+function syncHighlightMirror(
+  textarea: HTMLTextAreaElement | null,
+  mirror: HTMLDivElement | null,
+): void {
+  if (!textarea || !mirror) return;
+  mirror.scrollTop = textarea.scrollTop;
+  mirror.scrollLeft = textarea.scrollLeft;
+  const scrollbarWidth = Math.max(0, textarea.offsetWidth - textarea.clientWidth);
+  mirror.style.paddingRight = scrollbarWidth > 0 ? `calc(1rem + ${scrollbarWidth}px)` : "";
 }
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [] };
@@ -541,11 +630,23 @@ function selectRunActivity(projection: WireOrchestrationV2ThreadProjection, time
   return activity;
 }
 
+type RuntimeSecurityPosture = "elevated" | "default-full" | "balanced" | "scoped" | "strict";
+
 interface RuntimeModeVisualMeta {
-  readonly security: "elevated" | "balanced" | "scoped" | "strict";
+  readonly security: Exclude<RuntimeSecurityPosture, "default-full">;
   readonly postureTag: string;
   readonly scopeCue: string;
   readonly cautionNote?: string;
+}
+
+function resolveRuntimeSecurity(
+  mode: WireRuntimeMode,
+  defaultMode: WireRuntimeMode,
+): RuntimeSecurityPosture {
+  if (mode === "full-access" && defaultMode === "full-access") {
+    return "default-full";
+  }
+  return RUNTIME_MODE_VISUALS[mode].security;
 }
 
 const RUNTIME_MODE_VISUALS: Readonly<Record<WireRuntimeMode, RuntimeModeVisualMeta>> = {
@@ -766,6 +867,7 @@ function useComposerPopup(
 
 function PermissionsPill({
   runtimeMode,
+  defaultRuntimeMode,
   align = "left",
   compact = false,
   onChangeRuntimeMode,
@@ -787,6 +889,8 @@ function PermissionsPill({
   const activeOption = RUNTIME_MODE_OPTIONS[activeIndex] ?? null;
   const label = activeOption ? t(activeOption.label) : runtimeMode;
   const activeVisual = RUNTIME_MODE_VISUALS[runtimeMode];
+  const activeSecurity = resolveRuntimeSecurity(runtimeMode, defaultRuntimeMode);
+  const activePostureTag = activeSecurity === "default-full" ? "Default" : activeVisual.postureTag;
 
   const openMenuAt = (index: number) => {
     setFocusedIndex(index);
@@ -842,7 +946,7 @@ function PermissionsPill({
     return (
       <span
         data-runtime-mode={runtimeMode}
-        data-security={activeVisual.security}
+        data-security={activeSecurity}
         data-permissions-compact={compact ? "true" : undefined}
         title={t("Permissions: {mode} · {cue}", { mode: label, cue: t(activeVisual.scopeCue) })}
         className="hud-perm"
@@ -931,7 +1035,7 @@ function PermissionsPill({
         ref={triggerRef}
         type="button"
         data-runtime-mode={runtimeMode}
-        data-security={activeVisual.security}
+        data-security={activeSecurity}
         data-permissions-compact={compact ? "true" : undefined}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
@@ -955,19 +1059,20 @@ function PermissionsPill({
           role="menu"
           aria-label={t("Permissions mode")}
           data-align={align}
-          data-active-security={activeVisual.security}
+          data-active-security={activeSecurity}
           onKeyDown={handleMenuKeyDown}
           className="hud-perm-menu"
         >
           <div className="hud-perm-menu-head" aria-hidden="true">
             <span className="hud-perm-menu-title">{t("Permissions")}</span>
-            <span className="hud-perm-menu-posture">{t(activeVisual.postureTag)}</span>
+            <span className="hud-perm-menu-posture">{t(activePostureTag)}</span>
           </div>
 
           <div className="hud-perm-menu-list">
             {RUNTIME_MODE_OPTIONS.map((option, idx) => {
               const selected = option.id === runtimeMode;
               const visual = RUNTIME_MODE_VISUALS[option.id];
+              const optionSecurity = resolveRuntimeSecurity(option.id, defaultRuntimeMode);
               return (
                 <button
                   key={option.id}
@@ -979,7 +1084,7 @@ function PermissionsPill({
                   aria-checked={selected}
                   tabIndex={idx === focusedIndex ? 0 : -1}
                   data-option-mode={option.id}
-                  data-security={visual.security}
+                  data-security={optionSecurity}
                   onFocus={() => setFocusedIndex(idx)}
                   onClick={() => selectMode(option.id)}
                   className="hud-perm-option"
@@ -1087,8 +1192,10 @@ export const Composer = memo(function Composer({
   const [slashIndex, setSlashIndex] = useState(0);
   const [dismissedSlash, setDismissedSlash] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [isComposing, setIsComposing] = useState(false);
   const [inspectedRosterId, setInspectedRosterId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const highlightMirrorRef = useRef<HTMLDivElement | null>(null);
   const slashMenuRef = useRef<HTMLDivElement | null>(null);
   const rosterPopoverRef = useRef<HTMLDivElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -1220,16 +1327,17 @@ export const Composer = memo(function Composer({
   };
 
   const activeThreadProjectId = projectedThreadProjectId ?? shellThread?.projectId ?? null;
+  const effectiveProjectId = projectId ?? activeThreadProjectId;
   const defaultRuntimeMode = useMemo(
     () =>
       resolveEffectiveDefaultRuntimeMode({
         projectDefaultRuntimeMode:
-          activeThreadProjectId !== null
-            ? settings?.projectSettingsOverrides?.[activeThreadProjectId]?.defaultRuntimeMode
+          effectiveProjectId !== null
+            ? settings?.projectSettingsOverrides?.[effectiveProjectId]?.defaultRuntimeMode
             : undefined,
         settingsDefaultRuntimeMode: settings?.defaultRuntimeMode,
       }),
-    [activeThreadProjectId, settings?.defaultRuntimeMode, settings?.projectSettingsOverrides],
+    [effectiveProjectId, settings?.defaultRuntimeMode, settings?.projectSettingsOverrides],
   );
 
   const providerSlashCommands = useMemo(() => {
@@ -1341,6 +1449,7 @@ export const Composer = memo(function Composer({
       cardRef.current,
       textareaRef.current,
     );
+    syncHighlightMirror(textareaRef.current, highlightMirrorRef.current);
     const hasReview = runChangeReview !== null;
     if (needsScroll && hasReview && !wasReviewOpenRef.current) {
       reviewRef.current?.scrollIntoView?.({ block: "nearest" });
@@ -1802,8 +1911,16 @@ export const Composer = memo(function Composer({
   const showPermissions = shouldRenderFullPermissionsPill || shouldRenderCompactPermissionsIcon;
   const deckSecurity =
     showPermissions && runtimeMode !== undefined
-      ? RUNTIME_MODE_VISUALS[runtimeMode].security
+      ? resolveRuntimeSecurity(runtimeMode, defaultRuntimeMode)
       : undefined;
+  const highlightSegments = useMemo(
+    () => tokenizeComposerHighlight(storedDraft.text, matchedRosters),
+    [matchedRosters, storedDraft.text],
+  );
+  const syntaxHighlightActive = highlightSegments !== null && !isComposing;
+  const cardStyle = ultrathinkEnabled
+    ? ({ "--hud-ultrathink-c": providerMeta.colorVar } as CSSProperties)
+    : undefined;
   const hasSplitCta = hasActiveRun && !showCircularStopCta && activeAction !== "queue";
   const hasTelemetry =
     hasUploadingAttachments ||
@@ -2093,6 +2210,7 @@ export const Composer = memo(function Composer({
           data-ultrathink={ultrathinkEnabled ? "true" : undefined}
           data-interaction-mode={interactionMode === "plan" ? "plan" : undefined}
           data-run-change={runChangeReview?.kind}
+          style={cardStyle}
           onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
@@ -2293,50 +2411,85 @@ export const Composer = memo(function Composer({
             </div>
           ) : null}
 
-          <textarea
-            ref={textareaRef}
-            value={storedDraft.text}
-            onChange={(event) => {
-              const nextValue = event.target.value;
-              setDismissedSlash(false);
-              setSentMessageId(draftKey, null);
-              setSlashIndex(0);
-              updateDraft(
-                nextValue === "" ? { text: "", suppressedRosterIds: [] } : { text: nextValue },
-              );
-              if (
-                nextValue.trim().length > 0 ||
-                storedDraft.attachments.length > 0 ||
-                pendingUploads.length > 0
-              ) {
-                ensureDraftRunAnchor(draftKey, currentRunIdentity);
-              } else {
-                clearDraftRunAnchor(draftKey);
+          <div className="hud-composer-input-wrap">
+            {syntaxHighlightActive ? (
+              <div
+                ref={highlightMirrorRef}
+                aria-hidden="true"
+                data-composer-highlight="true"
+                className="hud-composer-highlight"
+              >
+                {highlightSegments.map((segment) =>
+                  segment.kind === "plain" ? (
+                    <span key={`p:${segment.offset}`}>{segment.text}</span>
+                  ) : (
+                    <span
+                      key={`${segment.kind}:${segment.offset}`}
+                      data-highlight-token={segment.kind}
+                      className={
+                        segment.kind === "slash"
+                          ? "hud-composer-tok-slash"
+                          : "hud-composer-tok-roster"
+                      }
+                    >
+                      {segment.text}
+                    </span>
+                  ),
+                )}
+                {storedDraft.text.endsWith("\n") ? "\u200b" : null}
+              </div>
+            ) : null}
+            <textarea
+              ref={textareaRef}
+              value={storedDraft.text}
+              data-syntax-active={syntaxHighlightActive ? "true" : undefined}
+              onChange={(event) => {
+                const nextValue = event.target.value;
+                setDismissedSlash(false);
+                setSentMessageId(draftKey, null);
+                setSlashIndex(0);
+                updateDraft(
+                  nextValue === "" ? { text: "", suppressedRosterIds: [] } : { text: nextValue },
+                );
+                if (
+                  nextValue.trim().length > 0 ||
+                  storedDraft.attachments.length > 0 ||
+                  pendingUploads.length > 0
+                ) {
+                  ensureDraftRunAnchor(draftKey, currentRunIdentity);
+                } else {
+                  clearDraftRunAnchor(draftKey);
+                }
+              }}
+              onScroll={(event) =>
+                syncHighlightMirror(event.currentTarget, highlightMirrorRef.current)
               }
-            }}
-            onKeyDown={handleKeyDown}
-            onPaste={handlePaste}
-            style={textareaStyle}
-            placeholder={
-              placeholder ??
-              (hasActiveRun
-                ? activeAction === "restart"
-                  ? t("Queue follow-up (↵) · {action} ({shortcut})", {
-                      action: actionLabel,
-                      shortcut: steerShortcutHint,
-                    })
-                  : t("Write a follow-up…")
-                : t("Ask anything · / commands · paste or drop image"))
-            }
-            aria-label={t("Prompt composer")}
-            aria-describedby={recipient ? recipientId : undefined}
-            aria-autocomplete="list"
-            aria-controls={showSlashMenu || showRosterMenu ? menuId : undefined}
-            aria-activedescendant={
-              showSlashMenu || showRosterMenu ? `${menuId}-${clampedSlashIndex}` : undefined
-            }
-            className="hud-composer-input block min-h-[48px] min-w-0 w-full resize-none overflow-x-hidden overflow-y-auto break-words bg-transparent px-4 pt-3.5 pb-2 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
-          />
+              onCompositionStart={() => setIsComposing(true)}
+              onCompositionEnd={() => setIsComposing(false)}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              style={textareaStyle}
+              placeholder={
+                placeholder ??
+                (hasActiveRun
+                  ? activeAction === "restart"
+                    ? t("Queue follow-up (↵) · {action} ({shortcut})", {
+                        action: actionLabel,
+                        shortcut: steerShortcutHint,
+                      })
+                    : t("Write a follow-up…")
+                  : t("Ask anything · / commands · paste or drop image"))
+              }
+              aria-label={t("Prompt composer")}
+              aria-describedby={recipient ? recipientId : undefined}
+              aria-autocomplete="list"
+              aria-controls={showSlashMenu || showRosterMenu ? menuId : undefined}
+              aria-activedescendant={
+                showSlashMenu || showRosterMenu ? `${menuId}-${clampedSlashIndex}` : undefined
+              }
+              className="hud-composer-input block min-h-[48px] min-w-0 w-full resize-none overflow-x-hidden overflow-y-auto break-words bg-transparent px-4 pt-3.5 pb-2 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+            />
+          </div>
 
           <div ref={barRef} className="hud-composer-bar">
             {hasTelemetry ? (
@@ -2458,6 +2611,7 @@ export const Composer = memo(function Composer({
                 <div className="hud-deck-seg hud-deck-perm" data-deck-seg="perm">
                   <PermissionsPill
                     runtimeMode={runtimeMode}
+                    defaultRuntimeMode={defaultRuntimeMode}
                     align="left"
                     compact={shouldRenderCompactPermissionsIcon}
                     onChangeRuntimeMode={onChangeRuntimeMode}
@@ -2485,14 +2639,21 @@ export const Composer = memo(function Composer({
                   onChangeInteractionMode={onChangeInteractionMode}
                 />
                 {interactionMode === "plan" ? (
-                  <span
+                  <button
+                    type="button"
                     data-plan-indicator="true"
-                    title={t("Plan mode")}
+                    aria-pressed={true}
+                    aria-label={t("Plan mode · click to switch to Default")}
+                    title={t("Plan mode · click to switch to Default")}
+                    disabled={onChangeInteractionMode === undefined}
+                    onClick={() =>
+                      onChangeInteractionMode?.(interactionMode === "plan" ? "default" : "plan")
+                    }
                     className="hud-plan-beacon"
                   >
                     <span className="hud-plan-beacon-dot" aria-hidden="true" />
                     <span>{t("Plan")}</span>
-                  </span>
+                  </button>
                 ) : null}
               </div>
 

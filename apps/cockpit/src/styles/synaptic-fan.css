@@ -69,6 +69,27 @@
   fill: var(--syn-cyan);
 }
 
+.syn-fan-tendon-trail {
+  stroke: color-mix(in oklab, var(--syn-cyan) 88%, white);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  opacity: 0;
+}
+
+.syn-fan-snap-tick {
+  stroke: var(--syn-cyan);
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0;
+}
+
+.syn-fan-tip {
+  fill: color-mix(in oklab, var(--syn-cyan) 72%, var(--accent-brand));
+  stroke: var(--surface-panel);
+  stroke-width: 1;
+  opacity: 0.55;
+}
+
 .syn-fan-arm[data-lit="true"] .syn-fan-arm-glow {
   stroke-width: 10;
   opacity: 0.3;
@@ -80,12 +101,40 @@
   opacity: 1;
 }
 
+.syn-fan-arm[data-lit="true"] .syn-fan-tendon-trail {
+  opacity: 0.92;
+  filter: drop-shadow(0 0 calc(4px * var(--hud-glow-scale)) var(--fan-glow));
+}
+
+.syn-fan-arm[data-lit="true"] .syn-fan-snap-tick {
+  opacity: 1;
+  filter: drop-shadow(0 0 calc(3px * var(--hud-glow-scale)) var(--fan-glow));
+}
+
 .syn-fan-arm[data-lit="true"] .syn-fan-node {
-  filter: drop-shadow(0 0 5px var(--fan-glow));
+  filter: drop-shadow(0 0 calc(5px * var(--hud-glow-scale)) var(--fan-glow));
+}
+
+.syn-fan-arm[data-lit="true"] .syn-fan-tip {
+  fill: var(--syn-cyan);
+  opacity: 1;
+  filter: drop-shadow(0 0 calc(6px * var(--hud-glow-scale)) var(--fan-glow));
 }
 
 .syn-fan[data-highlighted] .syn-fan-arm:not([data-lit="true"]) {
   opacity: 0.4;
+}
+
+[data-hud="stealth"] .syn-fan-tendon-trail,
+[data-hud="stealth"] .syn-fan-arm[data-lit="true"] .syn-fan-arm-glow {
+  opacity: 0;
+}
+
+[data-hud="stealth"] .syn-fan-arm[data-lit="true"] .syn-fan-tendon-trail,
+[data-hud="stealth"] .syn-fan-arm[data-lit="true"] .syn-fan-snap-tick,
+[data-hud="stealth"] .syn-fan-arm[data-lit="true"] .syn-fan-node,
+[data-hud="stealth"] .syn-fan-arm[data-lit="true"] .syn-fan-tip {
+  filter: none;
 }
 
 .syn-fan-cancel {
@@ -152,6 +201,7 @@
 .syn-fan-item-hint {
   color: var(--ink-muted);
   font: 10px/1 var(--font-mono);
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
   letter-spacing: 0.04em;
 }
 
@@ -161,6 +211,28 @@
       background-color 120ms ease,
       border-color 120ms ease,
       box-shadow 120ms ease;
+  }
+
+  .syn-fan-arm,
+  .syn-fan-arm-glow,
+  .syn-fan-arm-core,
+  .syn-fan-tendon-trail,
+  .syn-fan-snap-tick,
+  .syn-fan-tip {
+    transition:
+      opacity 120ms ease,
+      stroke-width 120ms ease;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .syn-fan-tendon-trail {
+    opacity: 0;
+  }
+
+  .syn-fan-arm[data-lit="true"] .syn-fan-tendon-trail {
+    opacity: 0.65;
+    filter: none;
   }
 }
 

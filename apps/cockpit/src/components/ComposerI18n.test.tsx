@@ -31,7 +31,7 @@ import { ModelPicker } from "./ModelPicker.tsx";
 import { ModelPickerPopover } from "./ModelPickerPopover.tsx";
 import { NewThreadDraft } from "./NewThreadDraft.tsx";
 import { QueueTray } from "./QueueTray.tsx";
-import { RunControlBar } from "./RunControlBar.tsx";
+import { SynapticPlanStrip } from "./synaptic/SynapticPlanStrip.tsx";
 import { WorktreeSetupStrip } from "./WorktreeSetupStrip.tsx";
 
 async function switchLanguage(next: "en" | "sr-Cyrl") {
@@ -334,7 +334,7 @@ describe("Composer domain Serbian Cyrillic localization", () => {
     expect(trigger.isConnected).toBe(false);
   });
 
-  it("localizes ContextBreakdownPopover, QueueTray, RunControlBar, and WorktreeSetupStrip with Serbian plural forms", async () => {
+  it("localizes ContextBreakdownPopover, QueueTray, SynapticPlanStrip, and WorktreeSetupStrip with Serbian plural forms", async () => {
     // 1. ContextBreakdownPopover with 2 runs + 2 paused + cold cache
     act(() => {
       root.render(
@@ -421,7 +421,7 @@ describe("Composer domain Serbian Cyrillic localization", () => {
     expect(container.textContent).toContain("Keep user prompt intact");
     expect(container.textContent).toContain("Прикажи још 5 порука у реду");
 
-    // 3. RunControlBar with active step and expanded drawer
+    // 3. SynapticPlanStrip with active step and expanded mission drawer
     const activePlanRun = makeActiveRun("thread-plan", "run-p");
     const plan: WireOrchestrationV2ThreadProjection["plans"][number] = {
       id: "plan-1",
@@ -449,12 +449,13 @@ describe("Composer domain Serbian Cyrillic localization", () => {
           projection: planProjection,
         },
       });
-      root.render(<RunControlBar threadId="thread-plan" />);
+      root.render(<SynapticPlanStrip threadId="thread-plan" />);
     });
-    expect(container.querySelector("section")?.getAttribute("aria-label")).toBe("Листа задатака");
+    expect(container.querySelector("section")?.getAttribute("aria-label")).toBe("План мисије");
     expect(container.textContent).toContain("Run tests");
-    expect(container.textContent).toContain("+1 активан");
-    expect(container.textContent).toContain("1 завршен · 2 активна");
+    expect(container.textContent).toContain("+1 у току");
+    expect(container.textContent).toContain("1 завршен");
+    expect(container.textContent).toContain("2 активна");
 
     // 4. WorktreeSetupStrip with 2 log lines ("few") and custom unknown stage
     const snapshot: WireWorktreeSetupSnapshot = {

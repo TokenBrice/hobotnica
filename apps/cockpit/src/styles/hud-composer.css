@@ -73,8 +73,58 @@
   flex-shrink: 0;
 }
 
-.hud-composer-shell .hud-composer > :not(.hud-composer-input):not(.hud-composer-attachments) {
+.hud-composer-shell
+  .hud-composer
+  > :not(.hud-composer-input-wrap):not(.hud-composer-input):not(.hud-composer-attachments) {
   flex-shrink: 0;
+}
+
+.hud-composer-input-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.hud-composer-highlight {
+  position: absolute;
+  inset: 0;
+  padding: 0.875rem 1rem 0.5rem;
+  overflow: hidden;
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  pointer-events: none;
+  user-select: none;
+}
+
+.hud-composer-tok-slash {
+  border-radius: 3px;
+  background-color: color-mix(in oklab, var(--syn-cyan) 12%, transparent);
+  color: var(--syn-cyan);
+}
+
+.hud-composer-tok-roster {
+  border-radius: 3px;
+  background-color: color-mix(in oklab, var(--accent-brand) 14%, transparent);
+  color: var(--accent-brand);
+}
+
+.hud-composer-input[data-syntax-active="true"] {
+  position: relative;
+  z-index: 1;
+  color: transparent;
+  caret-color: var(--ink-primary);
+}
+
+.hud-composer-input[data-syntax-active="true"]::selection {
+  background: color-mix(in oklab, var(--accent-brand) 32%, transparent);
+  color: transparent;
 }
 
 .hud-composer-attachments {
@@ -131,10 +181,15 @@
   gap: 4px;
   height: 20px;
   padding: 0 7px;
-  border: 1px solid color-mix(in oklab, var(--provider-claude) 46%, transparent);
+  border: 1px solid
+    color-mix(in oklab, var(--hud-ultrathink-c, var(--provider-claude)) 46%, transparent);
   border-radius: var(--radius-chip);
-  background-color: color-mix(in oklab, var(--provider-claude) 13%, transparent);
-  color: var(--provider-claude);
+  background-color: color-mix(
+    in oklab,
+    var(--hud-ultrathink-c, var(--provider-claude)) 13%,
+    transparent
+  );
+  color: var(--hud-ultrathink-c, var(--provider-claude));
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 500;
@@ -146,8 +201,16 @@
 }
 
 .hud-ultrathink-chip:hover {
-  border-color: color-mix(in oklab, var(--provider-claude) 76%, transparent);
-  background-color: color-mix(in oklab, var(--provider-claude) 22%, transparent);
+  border-color: color-mix(
+    in oklab,
+    var(--hud-ultrathink-c, var(--provider-claude)) 76%,
+    transparent
+  );
+  background-color: color-mix(
+    in oklab,
+    var(--hud-ultrathink-c, var(--provider-claude)) 22%,
+    transparent
+  );
 }
 
 .hud-ultrathink-chip:focus-visible {
@@ -461,7 +524,13 @@ button.hud-perm {
   --hud-perm-top: color-mix(in oklab, var(--status-success) 62%, transparent);
 }
 
-.hud-perm[data-runtime-mode="full-access"],
+.hud-perm[data-security="default-full"] {
+  --hud-perm-c: color-mix(in oklab, var(--syn-cyan) 42%, var(--ink-secondary));
+  --hud-perm-fill: color-mix(in oklab, var(--surface-elevated) 38%, transparent);
+  --hud-perm-top: color-mix(in oklab, var(--syn-cyan) 28%, var(--hairline-strong));
+  color: var(--ink-secondary);
+}
+
 .hud-perm[data-security="elevated"] {
   --hud-perm-c: var(--status-needs-you);
   --hud-perm-fill: color-mix(in oklab, var(--status-needs-you) 13%, var(--surface-panel));
@@ -650,13 +719,15 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   transform: rotate(180deg);
 }
 
-/* Active Plan mode readout docked inside the model bay (toggled via ModelPicker or /plan). */
+/* Active Plan mode readout docked inside the model bay (click to exit, or toggle via /plan). */
 .hud-plan-beacon {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
   gap: 5px;
+  height: 100%;
   padding: 0 9px;
+  border: 0;
   border-left: 1px solid color-mix(in oklab, var(--status-working) 32%, transparent);
   background-color: color-mix(in oklab, var(--status-working) 11%, transparent);
   color: var(--status-working);
@@ -668,6 +739,25 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   text-transform: uppercase;
   white-space: nowrap;
   user-select: none;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.hud-plan-beacon:hover:not(:disabled) {
+  background-color: color-mix(in oklab, var(--status-working) 20%, transparent);
+  color: var(--ink-primary);
+}
+
+.hud-plan-beacon:focus-visible {
+  z-index: 2;
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+}
+
+.hud-plan-beacon:disabled {
+  cursor: default;
 }
 
 .hud-plan-beacon-dot {
@@ -1039,6 +1129,10 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
   right: 0;
 }
 
+.hud-perm-menu[data-active-security="default-full"] {
+  --hud-menu-accent: color-mix(in oklab, var(--syn-cyan) 48%, var(--ink-secondary));
+}
+
 .hud-perm-menu[data-active-security="elevated"] {
   --hud-menu-accent: var(--status-needs-you);
 }
@@ -1107,6 +1201,10 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
     background-color 110ms ease,
     border-color 110ms ease,
     color 110ms ease;
+}
+
+.hud-perm-option[data-security="default-full"] {
+  --hud-opt-c: color-mix(in oklab, var(--syn-cyan) 48%, var(--ink-secondary));
 }
 
 .hud-perm-option[data-security="elevated"] {
@@ -1562,7 +1660,8 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
     overscroll-behavior: contain;
   }
 
-  .hud-composer-shell .hud-composer-input {
+  .hud-composer-shell .hud-composer-input,
+  .hud-composer-shell .hud-composer-highlight {
     min-height: 44px;
     padding-top: 8px;
     padding-bottom: 6px;
@@ -1571,6 +1670,7 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
 
 @media (prefers-reduced-motion: reduce) {
   .hud-ultrathink-chip,
+  .hud-plan-beacon,
   .hud-attach,
   .hud-attach::before,
   .hud-attach::after,
@@ -1588,6 +1688,15 @@ button.hud-perm[aria-expanded="true"] .hud-perm-chevron {
 }
 
 @media (forced-colors: active) {
+  .hud-composer-highlight {
+    display: none;
+  }
+
+  .hud-composer-input[data-syntax-active="true"] {
+    color: FieldText;
+    caret-color: FieldText;
+  }
+
   .hud-composer-bar {
     border-top: 1px solid CanvasText;
     background: Canvas;

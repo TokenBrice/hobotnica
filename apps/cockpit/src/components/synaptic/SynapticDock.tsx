@@ -132,6 +132,7 @@ export const SynapticDock = memo(function SynapticDock({
         onToggleNav();
         return;
       case "constellation":
+      case "council":
       case "grid":
       case "triage":
         setActiveLens(id);
@@ -270,6 +271,14 @@ export const SynapticDock = memo(function SynapticDock({
       label: t("Constellation"),
       hint: SHORTCUT.constellation,
       current: activeLens === "constellation",
+      disabled: false,
+      badge: null,
+    },
+    {
+      id: "council",
+      label: t("Council"),
+      hint: SHORTCUT.council,
+      current: activeLens === "council",
       disabled: false,
       badge: null,
     },

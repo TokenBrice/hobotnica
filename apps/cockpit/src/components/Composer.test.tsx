@@ -284,7 +284,7 @@ describe("default interaction mode", () => {
     expect(payload.interactionMode).toBe("default");
   });
 
-  it("removes the composer Plan button while keeping /plan, ModelPicker interaction mode, and an active Plan beacon", async () => {
+  it("renders a clickable Plan beacon in Plan mode while keeping /plan and ModelPicker interaction mode", async () => {
     const onChangeInteractionMode = vi.fn();
     const textareaRef = createRef<HTMLTextAreaElement>();
     const renderComposer = (interactionMode: "default" | "plan") =>
@@ -306,11 +306,6 @@ describe("default interaction mode", () => {
       });
 
     renderComposer("default");
-    expect(
-      container.querySelector(
-        'button[aria-label="Plan mode"], button[aria-label="Plan mode active, click to switch to Default"]',
-      ),
-    ).toBeNull();
     expect(container.querySelector('[data-plan-indicator="true"]')).toBeNull();
     expect(
       container.querySelector('[data-chip="mdl"]')?.getAttribute("data-interaction-mode"),
@@ -329,20 +324,23 @@ describe("default interaction mode", () => {
     });
     expect(onChangeInteractionMode).toHaveBeenCalledWith("plan");
 
-    // Active Plan mode shows a non-button beacon inside the model bay, localized in sr-Cyrl.
+    // Active Plan mode shows an interactive button beacon inside the model bay, localized in sr-Cyrl.
     renderComposer("plan");
-    expect(
-      container.querySelector(
-        'button[aria-label="Plan mode"], button[aria-label="Plan mode active, click to switch to Default"]',
-      ),
-    ).toBeNull();
-    const beacon = container.querySelector<HTMLElement>(
-      '[data-chip="mdl"][data-interaction-mode="plan"] [data-plan-indicator="true"]',
+    const beacon = container.querySelector<HTMLButtonElement>(
+      '[data-chip="mdl"][data-interaction-mode="plan"] button[data-plan-indicator="true"]',
     )!;
     expect(beacon).not.toBeNull();
-    expect(beacon.tagName).toBe("SPAN");
+    expect(beacon.tagName).toBe("BUTTON");
+    expect(beacon.type).toBe("button");
+    expect(beacon.getAttribute("aria-pressed")).toBe("true");
     expect(beacon.textContent).toBe("Plan");
     expect(beacon.closest("[class*='@container/composer']")).not.toBeNull();
+
+    // Clicking the Plan beacon directly toggles Plan mode back to Default.
+    act(() => {
+      beacon.click();
+    });
+    expect(onChangeInteractionMode).toHaveBeenLastCalledWith("default");
 
     await act(async () => {
       await setLanguage("sr-Cyrl");
@@ -729,6 +727,82 @@ describe("tactical composer instruments", () => {
     const readonlyBadge = container.querySelector<HTMLElement>("span.hud-perm")!;
     expect(readonlyBadge.getAttribute("data-security")).toBe("strict");
     expect(readonlyBadge.querySelector('[data-perm-glyph="approval-required"]')).not.toBeNull();
+
+    // When full-access matches the configured default, mark it calm default-full instead of elevated amber.
+    act(() => {
+      useCockpitStore.setState({
+        settings: { defaultRuntimeMode: "full-access" } as unknown as WireServerSettings,
+      });
+    });
+    renderWithMode("full-access");
+    expect(
+      container.querySelector<HTMLElement>('[data-cmd-deck="true"]')?.getAttribute("data-security"),
+    ).toBe("default-full");
+    expect(trigger().getAttribute("data-security")).toBe("default-full");
+  });
+
+  it("tints ultrathink from the active provider token and highlights leading /slash and @roster syntax", () => {
+    seedThread(20_000);
+    const geminiProvider: WireProviderStatus = {
+      ...quotaProvider,
+      instanceId: "antigravity",
+      driver: "antigravity",
+      displayName: "Antigravity",
+      models: [
+        {
+          slug: "gemini-3-pro",
+          name: "Gemini 3 Pro",
+          shortName: "Gemini 3 Pro",
+          isDefault: true,
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+    };
+    useCockpitStore.setState({
+      providers: [geminiProvider],
+      draftsByThreadId: {
+        "thread-hud": {
+          text: "/plan review with @council team",
+          attachments: [],
+          ultrathink: true,
+        },
+      },
+    });
+    act(() => {
+      root.render(
+        <Composer
+          draftKey="thread-hud"
+          threadId="thread-hud"
+          providers={[geminiProvider]}
+          modelSelection={{ instanceId: "antigravity", model: "gemini-3-pro" }}
+          runtimeMode="auto"
+          interactionMode="default"
+          hasActiveRun={false}
+          textareaRef={createRef<HTMLTextAreaElement>()}
+          onChangeModelSelection={vi.fn()}
+          onSubmitMessage={vi.fn()}
+        />,
+      );
+    });
+
+    const card = container.querySelector<HTMLElement>('[data-composer-card="true"]')!;
+    expect(card.getAttribute("data-ultrathink")).toBe("true");
+    expect(card.style.getPropertyValue("--hud-ultrathink-c")).toBe("var(--provider-gemini)");
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(textarea.getAttribute("data-syntax-active")).toBe("true");
+    const slashTokens = container.querySelectorAll('[data-highlight-token="slash"]');
+    const rosterTokens = container.querySelectorAll('[data-highlight-token="roster"]');
+    expect(Array.from(slashTokens, (el) => el.textContent)).toEqual(["/plan"]);
+    expect(Array.from(rosterTokens, (el) => el.textContent)).toEqual(["@council"]);
+
+    // Plain prose unmounts the mirror so normal editing stays untouched.
+    act(() => {
+      setNativeValue(textarea, "Just regular text without tokens");
+    });
+    expect(container.querySelector('[data-composer-highlight="true"]')).toBeNull();
+    expect(textarea.getAttribute("data-syntax-active")).toBeNull();
   });
 
   it("reflects staged, uploading, and error attachment feedback on the custom attach button", () => {
@@ -988,12 +1062,12 @@ describe("tactical composer CTA stylesheet", () => {
         expect(part.trim()).toMatch(/::(?:before|after)$/u);
       }
     }
-    expect(composerCss).toMatch(
-      /\.hud-perm\[data-runtime-mode="full-access"\][^}]*--status-needs-you/su,
-    );
+    expect(composerCss).toMatch(/\.hud-perm\[data-security="elevated"\][^}]*--status-needs-you/su);
+    expect(composerCss).toContain('.hud-perm[data-security="default-full"]');
     expect(composerCss).toMatch(
       /\.hud-cmd-deck\[data-security="elevated"\][^}]*--status-needs-you/su,
     );
+    expect(workspaceCss).toContain("--hud-ultrathink-c");
     expect(composerCss).toContain(".hud-cmd-deck .hud-deck-model [data-model-trigger]");
     expect(composerCss).toContain(".hud-plan-beacon");
     expect(composerCss).toContain('[data-hud="stealth"]');

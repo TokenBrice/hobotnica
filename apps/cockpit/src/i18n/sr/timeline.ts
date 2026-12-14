@@ -89,7 +89,6 @@ export default {
   "Delegation Wave": "Талас делегирања",
   "Tool group": "Група алата",
   Message: "Порука",
-  "Run controls": "Контроле извршавања",
   "Thread history": "Историја нити",
   "Loading earlier history...": "Учитавање раније историје...",
   "Load earlier history": "Учитај ранију историју",

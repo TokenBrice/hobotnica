@@ -40,7 +40,6 @@ export interface StreamColumnProps extends TimelineProps {
   readonly errorBanner: ReactNode;
   readonly hasNeedsYou: boolean;
   readonly fleetVisible: boolean;
-  readonly showSynapticPlanStrip?: boolean | undefined;
   readonly pendingComposerFocusRef: RefObject<string | null>;
   readonly header: Omit<StreamHeaderProps, "fleetVisible">;
   readonly composer: Omit<ComposerProps, "draftKey" | "threadId">;
@@ -128,7 +127,6 @@ export function StreamColumn({
   errorBanner,
   hasNeedsYou,
   fleetVisible,
-  showSynapticPlanStrip = false,
   pendingComposerFocusRef,
   header,
   composer,
@@ -201,18 +199,15 @@ export function StreamColumn({
           </Suspense>
         </PanelErrorBoundary>
       ) : null}
-      {showSynapticPlanStrip ? (
-        <PanelErrorBoundary panelName={t("Mission Plan")} inline={true}>
-          <Suspense fallback={null}>
-            <SynapticPlanStrip threadId={threadId} />
-          </Suspense>
-        </PanelErrorBoundary>
-      ) : null}
+      <PanelErrorBoundary panelName={t("Mission Plan")} inline={true}>
+        <Suspense fallback={null}>
+          <SynapticPlanStrip threadId={threadId} />
+        </Suspense>
+      </PanelErrorBoundary>
       <Timeline
         key={`timeline:${threadId}`}
         threadId={threadId}
         fleetVisible={fleetVisible}
-        hideRunControlBar={showSynapticPlanStrip}
         {...timeline}
       />
       {hasNeedsYou ? (
