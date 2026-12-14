@@ -1006,13 +1006,16 @@ const awaitReadiness = Effect.fn("ReleaseUpdate.awaitReadiness")(function* (
     if (url.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)) {
       return yield* failure("Release readiness requires a loopback HTTP origin.");
     }
-    return yield* HttpClient.get(url).pipe(
+    const httpClient = yield* Effect.serviceOption(HttpClient.HttpClient);
+    const probe = HttpClient.get(url).pipe(
       Effect.flatMap((response) => response.arrayBuffer.pipe(Effect.as(response.status === 200))),
-      Effect.provide(FetchHttpClient.layer),
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
       Effect.timeout("2 seconds"),
       Effect.orElseSucceed(() => false),
     );
+    return yield* Option.isSome(httpClient)
+      ? probe.pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value))
+      : probe.pipe(Effect.provide(FetchHttpClient.layer));
   });
   return yield* Effect.gen(function* () {
     while (!(yield* check)) {

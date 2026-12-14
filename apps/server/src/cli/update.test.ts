@@ -11,6 +11,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
@@ -19,6 +21,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import {
   activate,
   assertManagedRestart,
@@ -542,7 +545,7 @@ it.effect.each(["activate", "handoff", "crash"] as const)(
       const bin = `
         import { createServer } from "node:http";
         const server = createServer((_, response) => response.end("{}"));
-        server.listen(0, "127.0.0.1", () => console.log(server.address().port));
+        server.listen(0, "127.0.0.1", () => process.stdout.write(String(server.address().port) + "\\n"));
       `;
       yield* Effect.gen(function* () {
         const config = yield* ServerConfig.ServerConfig;
@@ -570,6 +573,7 @@ it.effect.each(["activate", "handoff", "crash"] as const)(
           );
           yield* fs.writeFileString(marker, "");
         }
+        const bootedPorts = new Set<number>();
         const boot = Effect.fnUntraced(function* (sha: string) {
           const cwd = NodePath.join(releases, sha);
           const child = yield* nativeSpawner.spawn(
@@ -580,6 +584,8 @@ it.effect.each(["activate", "handoff", "crash"] as const)(
               yield* child.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead),
             ),
           );
+          assert.isTrue(Number.isInteger(port) && port > 0);
+          bootedPorts.add(port);
           return fs.writeFileString(
             config.serverRuntimeStatePath,
             JSON.stringify({
@@ -591,6 +597,33 @@ it.effect.each(["activate", "handoff", "crash"] as const)(
             }),
           );
         });
+        // Avoid racing real ps/fetch OS I/O against TestClock 2s timeouts during readiness loops.
+        const deterministicProcessRunner = ProcessRunner.ProcessRunner.of({
+          run: () =>
+            Effect.succeed({
+              stdout: "Mon Jan  1 00:00:00 2024\n",
+              stderr: "",
+              code: ChildProcessSpawner.ExitCode(0),
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            }),
+        });
+        const deterministicHttpClient = HttpClient.make((request) =>
+          Effect.sync(() => {
+            const parsed = new NodeURL.URL(request.url);
+            const ok =
+              parsed.hostname === "127.0.0.1" &&
+              parsed.pathname === "/.well-known/hobotnica/environment" &&
+              bootedPorts.has(Number(parsed.port));
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(ok ? "{}" : "not found", { status: ok ? 200 : 404 }),
+            );
+          }),
+        );
         const publishPrevious = mode === "crash" ? yield* boot(oldSha) : Effect.void;
         const checked = yield* Deferred.make<void>();
         const actions: string[] = [];
@@ -625,6 +658,8 @@ it.effect.each(["activate", "handoff", "crash"] as const)(
         });
         const wait = yield* (mode === "handoff" ? checkHandoff(false) : activate(newSha)).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(ProcessRunner.ProcessRunner, deterministicProcessRunner),
+          Effect.provideService(HttpClient.HttpClient, deterministicHttpClient),
           Effect.provideService(Console.Console, {
             ...globalThis.console,
             log: (...args: ReadonlyArray<unknown>) => {

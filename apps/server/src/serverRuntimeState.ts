@@ -187,9 +187,14 @@ export const readLiveServerRuntimeState = Effect.fn(
   const record = yield* readPersistedServerRuntimeState(path);
   if (Option.isNone(record)) return record;
   const state = record.value;
+  const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
   const live =
     state.ownerId === undefined
-      ? yield* legacyOwnerIsLive(state).pipe(Effect.provide(ProcessRunner.layer))
+      ? yield* Option.isSome(processRunner)
+          ? legacyOwnerIsLive(state).pipe(
+              Effect.provideService(ProcessRunner.ProcessRunner, processRunner.value),
+            )
+          : legacyOwnerIsLive(state).pipe(Effect.provide(ProcessRunner.layer))
       : isProcessAlive(state.pid) &&
         isServerOwnershipHeld(path) &&
         (state.processStartedAt === undefined ||
