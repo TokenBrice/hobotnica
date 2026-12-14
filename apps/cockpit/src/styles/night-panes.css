@@ -200,6 +200,14 @@
   [data-split] .night-checkout [data-blocked-stage] .tabular-nums {
     display: none;
   }
+  [data-split] .night-checkout {
+    flex: none;
+    overflow: visible;
+  }
+  [data-split] .night-checkout [data-thread-checkout],
+  [data-split] .night-checkout [data-blocked-stage] {
+    flex-shrink: 0;
+  }
   [data-split] .night-checkout [data-thread-checkout],
   [data-split] .night-checkout [data-blocked-stage] > button {
     padding-inline: 4px;
