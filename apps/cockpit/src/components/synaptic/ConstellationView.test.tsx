@@ -808,7 +808,7 @@ describe("ConstellationView", () => {
     );
   });
 
-  it("anchors the narrow <=720px bottom-sheet inspector port to the card top edge", () => {
+  it("unifies the 720px viewport breakpoint across Inspector port, tether routing, and bottom-sheet measurement", () => {
     const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element> }> = [];
     vi.stubGlobal(
       "ResizeObserver",
@@ -831,7 +831,8 @@ describe("ConstellationView", () => {
       },
     );
 
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+    // 1. Narrow 680px stage inside a wide 1440px window stays left-docked everywhere (no top-edge mismatch).
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(680);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(720);
     seedFleet();
     renderView();
@@ -839,9 +840,9 @@ describe("ConstellationView", () => {
     vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
       left: 0,
       top: 0,
-      width: 640,
+      width: 680,
       height: 720,
-      right: 640,
+      right: 680,
       bottom: 720,
       x: 0,
       y: 0,
@@ -853,6 +854,48 @@ describe("ConstellationView", () => {
     });
 
     const card = container.querySelector<HTMLElement>('[data-slot="constellation-inspector"]')!;
+    const portSpan = container.querySelector<HTMLElement>(
+      '[data-slot="constellation-inspector-port"]',
+    )!;
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue({
+      left: 360,
+      top: 56,
+      width: 304,
+      height: 288,
+      right: 664,
+      bottom: 344,
+      x: 360,
+      y: 56,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(portSpan, "getBoundingClientRect").mockReturnValue({
+      left: 357,
+      top: 79,
+      width: 6,
+      height: 6,
+      right: 363,
+      bottom: 85,
+      x: 357,
+      y: 79,
+      toJSON: () => ({}),
+    });
+    act(() => {
+      for (const obs of observers) {
+        if (obs.targets.has(card)) obs.callback([], obs as unknown as ResizeObserver);
+      }
+    });
+
+    expect(portSpan.dataset.portEdge).toBe("left");
+    const desktopTether = container.querySelector<SVGGElement>(
+      '[data-slot="constellation-svg-tether"]',
+    )!;
+    expect(desktopTether).not.toBeNull();
+    expect(desktopTether.dataset.anchorEdge).toBe("left");
+    const desktopPortDot = desktopTether.querySelector(".syn-star-svg-tether-port")!;
+    expect(desktopPortDot.getAttribute("cx")).toBe("360");
+    expect(desktopPortDot.getAttribute("cy")).toBe("82");
+
+    // 2. Resizing the viewport to <=720px switches Inspector port, card measurement, and tether together to top edge.
     vi.spyOn(card, "getBoundingClientRect").mockReturnValue({
       left: 12,
       top: 420,
@@ -864,17 +907,81 @@ describe("ConstellationView", () => {
       y: 420,
       toJSON: () => ({}),
     });
+    Object.defineProperty(window, "innerWidth", { value: 640, configurable: true, writable: true });
     act(() => {
-      for (const obs of observers) {
-        if (obs.targets.has(card)) obs.callback([], obs as unknown as ResizeObserver);
-      }
+      window.dispatchEvent(new Event("resize"));
     });
 
-    const tether = container.querySelector<SVGGElement>('[data-slot="constellation-svg-tether"]')!;
-    expect(tether).not.toBeNull();
-    expect(tether.dataset.anchorEdge).toBe("top");
-    const portDot = tether.querySelector(".syn-star-svg-tether-port")!;
-    expect(portDot.getAttribute("cx")).toBe("320");
-    expect(portDot.getAttribute("cy")).toBe("420");
+    expect(portSpan.dataset.portEdge).toBe("top");
+    const mobileTether = container.querySelector<SVGGElement>(
+      '[data-slot="constellation-svg-tether"]',
+    )!;
+    expect(mobileTether).not.toBeNull();
+    expect(mobileTether.dataset.anchorEdge).toBe("top");
+    const mobilePortDot = mobileTether.querySelector(".syn-star-svg-tether-port")!;
+    expect(mobilePortDot.getAttribute("cx")).toBe("320");
+    expect(mobilePortDot.getAttribute("cy")).toBe("420");
+  });
+
+  it("opens all overflow collision paths from the core overflow badge and drills into each hidden path", () => {
+    // 14 subagents on alpha-run: exceeds the 10-seat cap so overflow writers collide on multiple hidden paths.
+    const seats: WireSubagentTelemetryEntry[] = Array.from({ length: 14 }, (_, i) =>
+      makeTelemetryEntry({
+        key: `w-${String(i).padStart(2, "0")}`,
+        subagentId: `w-${String(i).padStart(2, "0")}`,
+        owningThreadId: "alpha-run",
+        childThreadId: null,
+        title: `Worker ${i}`,
+        phase: "tool_running",
+        workingSet:
+          i < 11
+            ? editing("src/shared-visible.ts")
+            : [
+                ...editing("src/shared-visible.ts"),
+                ...editing("src/hidden-alpha.ts"),
+                ...editing("src/hidden-beta.ts"),
+              ],
+      }),
+    );
+    seedFleet({ seats });
+    renderView();
+
+    // Both the visible shared-edit chord AND the core overflow collision badge exist as distinct interactive buttons.
+    expect(
+      container.querySelector('[data-star-id="path:alpha-run:src/shared-visible.ts"]'),
+    ).not.toBeNull();
+    const overflowBadgeBtn = container.querySelector<HTMLButtonElement>(
+      '[data-star-id="overflow-collisions:alpha-run"]',
+    )!;
+    expect(overflowBadgeBtn).not.toBeNull();
+
+    act(() => overflowBadgeBtn.click());
+    const inspector = container.querySelector<HTMLElement>(
+      '[data-slot="constellation-inspector"]',
+    )!;
+    expect(inspector.dataset.selection).toBe("overflow-collisions:alpha-run");
+    const overflowList = inspector.querySelector(
+      '[data-slot="constellation-overflow-collisions"]',
+    )!;
+    expect(overflowList).not.toBeNull();
+    const paths = Array.from(
+      overflowList.querySelectorAll<HTMLButtonElement>("[data-overflow-collision-path]"),
+    ).map((btn) => btn.dataset.overflowCollisionPath);
+    expect(paths).toContain("src/shared-visible.ts");
+    expect(paths).toContain("src/hidden-alpha.ts");
+    expect(paths).toContain("src/hidden-beta.ts");
+
+    // Clicking a hidden-only path drills into its PathDetailBody with its hidden editors.
+    const hiddenBetaBtn = overflowList.querySelector<HTMLButtonElement>(
+      '[data-overflow-collision-path="src/hidden-beta.ts"]',
+    )!;
+    act(() => hiddenBetaBtn.click());
+    expect(
+      container.querySelector<HTMLElement>('[data-slot="constellation-inspector"]')?.dataset
+        .selection,
+    ).toBe("path:alpha-run:src/hidden-beta.ts");
+    expect(container.textContent).toContain("src/hidden-beta.ts");
+    expect(container.textContent).toContain("Worker 11");
+    expect(container.textContent).toContain("Worker 12");
   });
 });

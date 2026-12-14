@@ -1,14 +1,19 @@
 import type { CanonicalProviderKey } from "../../../state/providerOptions.ts";
 import {
   resolveMarkAnchor,
+  type CollisionMark,
   type ConstellationScene,
+  type LiveCollisionChord,
   type LiveSatellitePosition,
   type NodeSeverity,
   type OrbitalFrame,
   type RepoConstellationLink,
   type StarPoint,
+  type StarScreenRect,
   type StarSystemMark,
 } from "./constellationScene.ts";
+
+export type { StarScreenRect };
 
 /* Pure Canvas 2D renderer for the full-screen 2D Astronomical Star-Chart Constellation.
  * Layer 1 (backdrop) is cached until resize/camera/theme changes; Layer 2 (live) renders
@@ -79,6 +84,8 @@ export interface LivePaintOptions {
   readonly projectLogos?: ReadonlyMap<string, StarCoreLogo>;
   /** Measured screen-space DOM plate bounding rects for tether & collision-pill avoidance. */
   readonly plateRects?: ReadonlyArray<StarScreenRect>;
+  /** Precomputed shared collision-pill layout so Canvas drawing & hit-testing share exact rects. */
+  readonly collisionPillLayout?: CollisionPillLayout;
 }
 
 export interface StarPlatePlacement {
@@ -91,11 +98,23 @@ export interface StarPlatePlacement {
   readonly above: boolean;
 }
 
-export interface StarScreenRect {
-  readonly x: number;
-  readonly y: number;
-  readonly w: number;
-  readonly h: number;
+export interface PlacedCollisionPill {
+  readonly id: string;
+  readonly threadId: string;
+  readonly mark: CollisionMark;
+  readonly chord: LiveCollisionChord;
+  readonly midScreen: StarPoint;
+  readonly rect: StarScreenRect;
+  readonly pathText: string;
+  readonly kickerWidth: number;
+  readonly pathWidth: number;
+}
+
+export interface CollisionPillLayout {
+  readonly obstacles: ReadonlyArray<StarScreenRect>;
+  readonly plateObstacles: ReadonlyArray<StarScreenRect>;
+  readonly pills: ReadonlyArray<PlacedCollisionPill>;
+  readonly pillById: ReadonlyMap<string, PlacedCollisionPill>;
 }
 
 export interface RepoSightlineArc {
@@ -125,11 +144,60 @@ export const STAR_PLATE_WIDTH = 240;
 export const STAR_LOGO_CLIP_INSET = 1.5;
 export const STAR_LOGO_BOX_RATIO = 1.58;
 export const NARROW_VIEWPORT_MAX_WIDTH = 720;
+export const NARROW_VIEWPORT_MEDIA_QUERY = `(max-width: ${NARROW_VIEWPORT_MAX_WIDTH}px)`;
+export const COLLISION_PILL_HEIGHT = 26;
+const COLLISION_KICKER_FONT = `600 8.5px ${MONO_FONT}`;
+const COLLISION_PATH_FONT = `500 9.5px ${MONO_FONT}`;
 const STAR_PLATE_ESTIMATED_HEIGHT = 88;
 const STAR_PLATE_MIN_SCALE = 0.72;
 const STAR_PLATE_SCALE_THRESHOLD_ZOOM = 0.85;
 const TETHER_PLATE_PAD = 10;
 const TETHER_CORNER_RADIUS = 10;
+const TETHER_CACHE_MAX_ENTRIES = 32;
+
+/** Single source of truth for the <=720px viewport bottom-sheet breakpoint across CSS, Inspector port, and tether routing. */
+export function isNarrowConstellationViewport(): boolean {
+  const mql = globalThis.matchMedia?.(NARROW_VIEWPORT_MEDIA_QUERY);
+  if (mql !== undefined && mql.matches) return true;
+  return typeof globalThis.innerWidth === "number" && globalThis.innerWidth > 0
+    ? globalThis.innerWidth <= NARROW_VIEWPORT_MAX_WIDTH
+    : false;
+}
+
+export function subscribeNarrowConstellationViewport(onChange: () => void): () => void {
+  const list = globalThis.matchMedia?.(NARROW_VIEWPORT_MEDIA_QUERY);
+  list?.addEventListener("change", onChange);
+  globalThis.addEventListener?.("resize", onChange);
+  return () => {
+    list?.removeEventListener("change", onChange);
+    globalThis.removeEventListener?.("resize", onChange);
+  };
+}
+
+const tetherRouteCache = new Map<string, InspectorTetherRoute>();
+const plateRectsKeyCache = new WeakMap<ReadonlyArray<StarScreenRect>, string>();
+
+function serializePlateRects(rects: ReadonlyArray<StarScreenRect>): string {
+  if (rects.length === 0) return "";
+  const cached = plateRectsKeyCache.get(rects);
+  if (cached !== undefined) return cached;
+  let key = "";
+  for (let i = 0; i < rects.length; i += 1) {
+    const r = rects[i]!;
+    key += `${round2(r.x)},${round2(r.y)},${round2(r.w)},${round2(r.h)};`;
+  }
+  plateRectsKeyCache.set(rects, key);
+  return key;
+}
+
+function cacheTetherRoute(key: string, route: InspectorTetherRoute): InspectorTetherRoute {
+  if (tetherRouteCache.size >= TETHER_CACHE_MAX_ENTRIES) {
+    const oldest = tetherRouteCache.keys().next().value;
+    if (oldest !== undefined) tetherRouteCache.delete(oldest);
+  }
+  tetherRouteCache.set(key, route);
+  return route;
+}
 
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
@@ -546,7 +614,8 @@ function traceRoundedPolyline(
 
 /**
  * Routes the live Inspector sightline tether around measured DOM plate bounding rects with
- * clean rounded elbows, anchoring to the top edge of the bottom sheet on narrow (<=720px) viewports.
+ * clean rounded elbows, short-circuiting on a clear direct 2-point segment in O(n) and caching
+ * identical routes across frames.
  */
 export function computeInspectorTetherRoute(
   anchorCenter: StarPoint,
@@ -574,113 +643,184 @@ export function computeInspectorTetherRoute(
           ),
           y: round2(anchorCenter.y),
         };
+  const roundedPort: StarPoint = { x: round2(port.x), y: round2(port.y) };
+
+  const cacheKey = `${start.x},${start.y}|${roundedPort.x},${roundedPort.y}|${anchorEdge}|${Math.round(viewportWidth)}x${Math.round(viewportHeight)}|${serializePlateRects(plateObstacles)}`;
+  const cachedRoute = tetherRouteCache.get(cacheKey);
+  if (cachedRoute !== undefined) return cachedRoute;
+
+  const obstaclePad = TETHER_PLATE_PAD - 2;
+  const segmentClear = (a: StarPoint, b: StarPoint): boolean => {
+    for (let i = 0; i < plateObstacles.length; i += 1) {
+      if (segmentIntersectsRect(a, b, plateObstacles[i]!, obstaclePad)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // Stage 1: Direct 2-point segment (O(n)) — return immediately when clear before generating corridor detours.
+  if (segmentClear(start, roundedPort)) {
+    const directPoints = simplifyWaypoints([start, roundedPort]);
+    return cacheTetherRoute(cacheKey, {
+      points: directPoints,
+      svgPath: buildRoundedPolylineSvgPath(directPoints),
+      anchorEdge,
+      port: roundedPort,
+    });
+  }
 
   const approach: StarPoint =
     anchorEdge === "top"
       ? {
-          x: round2(port.x),
+          x: roundedPort.x,
           y: round2(
-            port.y >= start.y
-              ? Math.max(Math.min(start.y, port.y - 8), port.y - 24)
-              : Math.min(Math.max(start.y, port.y + 8), port.y + 24),
+            roundedPort.y >= start.y
+              ? Math.max(Math.min(start.y, roundedPort.y - 8), roundedPort.y - 24)
+              : Math.min(Math.max(start.y, roundedPort.y + 8), roundedPort.y + 24),
           ),
         }
       : {
           x: round2(
-            port.x >= start.x
-              ? Math.max(Math.min(start.x + 14, port.x - 10), port.x - 28)
-              : Math.min(Math.max(start.x - 14, port.x + 10), port.x + 28),
+            roundedPort.x >= start.x
+              ? Math.max(Math.min(start.x + 14, roundedPort.x - 10), roundedPort.x - 28)
+              : Math.min(Math.max(start.x - 14, roundedPort.x + 10), roundedPort.x + 28),
           ),
-          y: round2(port.y),
+          y: roundedPort.y,
         };
 
-  const clampX = (x: number) => Math.max(10, Math.min(viewportWidth - 10, x));
-  const clampY = (y: number) => Math.max(10, Math.min(viewportHeight - 10, y));
-  const candidates: Array<ReadonlyArray<StarPoint>> = [];
-
-  if (anchorEdge === "top") {
-    const midY = (start.y + approach.y) / 2;
-    candidates.push([start, { x: start.x, y: approach.y }, approach, port]);
-    candidates.push([start, { x: approach.x, y: start.y }, approach, port]);
-    candidates.push([start, { x: start.x, y: midY }, { x: approach.x, y: midY }, approach, port]);
-  } else {
-    const midX = (start.x + approach.x) / 2;
-    candidates.push([start, { x: approach.x, y: start.y }, approach, port]);
-    candidates.push([start, { x: start.x, y: approach.y }, approach, port]);
-    candidates.push([start, { x: midX, y: start.y }, { x: midX, y: approach.y }, approach, port]);
-  }
-
-  const corridorYs = new Set<number>([14, Math.max(14, viewportHeight - 14)]);
-  const corridorXs = new Set<number>([14, Math.max(14, viewportWidth - 14)]);
-  for (const rect of plateObstacles) {
-    corridorYs.add(round2(clampY(rect.y - TETHER_PLATE_PAD)));
-    corridorYs.add(round2(clampY(rect.y + rect.h + TETHER_PLATE_PAD)));
-    corridorXs.add(round2(clampX(rect.x - TETHER_PLATE_PAD)));
-    corridorXs.add(round2(clampX(rect.x + rect.w + TETHER_PLATE_PAD)));
-  }
-
-  for (const cy of corridorYs) {
-    candidates.push([start, { x: start.x, y: cy }, { x: approach.x, y: cy }, approach, port]);
-  }
-  for (const cx of corridorXs) {
-    candidates.push([start, { x: cx, y: start.y }, { x: cx, y: approach.y }, approach, port]);
-  }
-  // 2-axis escape corridors handle plates sitting directly below/beside the selected star itself.
-  for (const cx of corridorXs) {
-    for (const cy of corridorYs) {
-      candidates.push([
-        start,
-        { x: cx, y: start.y },
-        { x: cx, y: cy },
-        { x: approach.x, y: cy },
-        approach,
-        port,
-      ]);
-      candidates.push([
-        start,
-        { x: start.x, y: cy },
-        { x: cx, y: cy },
-        { x: cx, y: approach.y },
-        approach,
-        port,
-      ]);
-    }
-  }
-
-  const scoreRoute = (pts: ReadonlyArray<StarPoint>): number => {
+  const scoreRoute = (
+    pts: ReadonlyArray<StarPoint>,
+  ): { readonly hits: number; readonly score: number } => {
     let hits = 0;
     let length = 0;
     for (let i = 0; i < pts.length - 1; i += 1) {
       const a = pts[i]!;
       const b = pts[i + 1]!;
       length += Math.hypot(b.x - a.x, b.y - a.y);
-      for (const rect of plateObstacles) {
-        if (segmentIntersectsRect(a, b, rect, TETHER_PLATE_PAD - 2)) {
+      for (let j = 0; j < plateObstacles.length; j += 1) {
+        if (segmentIntersectsRect(a, b, plateObstacles[j]!, obstaclePad)) {
           hits += 1;
         }
       }
     }
     const bends = Math.max(0, pts.length - 2);
-    return hits * 100_000 + length + bends * 24;
+    return { hits, score: hits * 100_000 + length + bends * 24 };
   };
 
-  let bestPoints = simplifyWaypoints(candidates[0]!);
-  let bestScore = scoreRoute(bestPoints);
-  for (let i = 1; i < candidates.length; i += 1) {
-    const simplified = simplifyWaypoints(candidates[i]!);
-    const score = scoreRoute(simplified);
-    if (score < bestScore) {
-      bestScore = score;
+  let bestPoints: ReadonlyArray<StarPoint> = [];
+  let bestHits = Number.POSITIVE_INFINITY;
+  let bestScore = Number.POSITIVE_INFINITY;
+
+  const consider = (raw: ReadonlyArray<StarPoint>): void => {
+    const simplified = simplifyWaypoints(raw);
+    const result = scoreRoute(simplified);
+    if (result.score < bestScore) {
+      bestScore = result.score;
+      bestHits = result.hits;
       bestPoints = simplified;
+    }
+  };
+
+  // Stage 2: Simple O(1) L/Z elbows around the approach axis.
+  if (anchorEdge === "top") {
+    const midY = (start.y + approach.y) / 2;
+    consider([start, { x: start.x, y: approach.y }, approach, roundedPort]);
+    consider([start, { x: approach.x, y: start.y }, approach, roundedPort]);
+    consider([start, { x: start.x, y: midY }, { x: approach.x, y: midY }, approach, roundedPort]);
+  } else {
+    const midX = (start.x + approach.x) / 2;
+    consider([start, { x: approach.x, y: start.y }, approach, roundedPort]);
+    consider([start, { x: start.x, y: approach.y }, approach, roundedPort]);
+    consider([start, { x: midX, y: start.y }, { x: midX, y: approach.y }, approach, roundedPort]);
+  }
+
+  if (bestHits > 0) {
+    // Stage 3: 1-axis corridor detours around plate edges.
+    const clampX = (x: number) => Math.max(10, Math.min(viewportWidth - 10, x));
+    const clampY = (y: number) => Math.max(10, Math.min(viewportHeight - 10, y));
+    const corridorYs = new Set<number>([14, Math.max(14, viewportHeight - 14)]);
+    const corridorXs = new Set<number>([14, Math.max(14, viewportWidth - 14)]);
+    for (const rect of plateObstacles) {
+      corridorYs.add(round2(clampY(rect.y - TETHER_PLATE_PAD)));
+      corridorYs.add(round2(clampY(rect.y + rect.h + TETHER_PLATE_PAD)));
+      corridorXs.add(round2(clampX(rect.x - TETHER_PLATE_PAD)));
+      corridorXs.add(round2(clampX(rect.x + rect.w + TETHER_PLATE_PAD)));
+    }
+
+    for (const cy of corridorYs) {
+      consider([start, { x: start.x, y: cy }, { x: approach.x, y: cy }, approach, roundedPort]);
+    }
+    for (const cx of corridorXs) {
+      consider([start, { x: cx, y: start.y }, { x: cx, y: approach.y }, approach, roundedPort]);
+    }
+
+    // Stage 4: 2-axis escape corridors only when no 1-axis detour is clear, pruned by clear entry/exit legs.
+    if (bestHits > 0) {
+      const xs = [...corridorXs];
+      const ys = [...corridorYs];
+      const clearStartXs = xs.filter((cx) => segmentClear(start, { x: cx, y: start.y }));
+      const clearApproachYs = ys.filter((cy) => segmentClear({ x: approach.x, y: cy }, approach));
+      const routeAXs = clearStartXs.length > 0 ? clearStartXs : xs;
+      const routeAYs = clearApproachYs.length > 0 ? clearApproachYs : ys;
+      for (const cx of routeAXs) {
+        for (const cy of routeAYs) {
+          if (
+            bestHits === 0 &&
+            Math.abs(cx - start.x) +
+              Math.abs(cy - start.y) +
+              Math.abs(approach.x - cx) +
+              Math.abs(approach.y - cy) >=
+              bestScore
+          ) {
+            continue;
+          }
+          consider([
+            start,
+            { x: cx, y: start.y },
+            { x: cx, y: cy },
+            { x: approach.x, y: cy },
+            approach,
+            roundedPort,
+          ]);
+        }
+      }
+
+      const clearStartYs = ys.filter((cy) => segmentClear(start, { x: start.x, y: cy }));
+      const clearApproachXs = xs.filter((cx) => segmentClear({ x: cx, y: approach.y }, approach));
+      const routeBXs = clearApproachXs.length > 0 ? clearApproachXs : xs;
+      const routeBYs = clearStartYs.length > 0 ? clearStartYs : ys;
+      for (const cy of routeBYs) {
+        for (const cx of routeBXs) {
+          if (
+            bestHits === 0 &&
+            Math.abs(cy - start.y) +
+              Math.abs(cx - start.x) +
+              Math.abs(approach.y - cy) +
+              Math.abs(approach.x - cx) >=
+              bestScore
+          ) {
+            continue;
+          }
+          consider([
+            start,
+            { x: start.x, y: cy },
+            { x: cx, y: cy },
+            { x: cx, y: approach.y },
+            approach,
+            roundedPort,
+          ]);
+        }
+      }
     }
   }
 
-  return {
+  return cacheTetherRoute(cacheKey, {
     points: bestPoints,
     svgPath: buildRoundedPolylineSvgPath(bestPoints),
     anchorEdge,
-    port: { x: round2(port.x), y: round2(port.y) },
-  };
+    port: roundedPort,
+  });
 }
 
 /** Places a shared-edit collision pill clear of star cores, satellites, and DOM plates. */
@@ -732,6 +872,106 @@ export function placeCollisionPillRect(
     }
   }
   return bestRect;
+}
+
+/**
+ * Shared final screen-space collision-pill layout helper used by Canvas drawing,
+ * Canvas click/hover hit-testing, and SVG collision-pill & hit-button placement.
+ */
+export function computeCollisionPillLayout(
+  frame: OrbitalFrame,
+  camera: StarCamera,
+  viewportWidth: number,
+  viewportHeight: number,
+  sharedEditLabel: string,
+  plateRects?: ReadonlyArray<StarScreenRect>,
+  measureTextWidth?: (text: string, font: string) => number,
+): CollisionPillLayout {
+  const obstacles: StarScreenRect[] = [];
+  for (const liveSys of frame.systems) {
+    const sys = liveSys.mark;
+    const coreScreen = worldToScreen(sys.center, camera);
+    const coreR = (sys.coreRadius + 6) * camera.zoom;
+    obstacles.push({
+      x: coreScreen.x - coreR,
+      y: coreScreen.y - coreR,
+      w: coreR * 2,
+      h: coreR * 2,
+    });
+    for (const sat of liveSys.satellites) {
+      const satScreen = worldToScreen(sat.point, camera);
+      const r = 13;
+      obstacles.push({ x: satScreen.x - r, y: satScreen.y - r, w: r * 2, h: r * 2 });
+    }
+    if (sys.overflow !== null) {
+      const ovScreen = worldToScreen(sys.overflow.point, camera);
+      obstacles.push({ x: ovScreen.x - 20, y: ovScreen.y - 12, w: 40, h: 24 });
+    }
+    if (sys.overflowCollision !== null) {
+      const ovColScreen = worldToScreen(sys.overflowCollision.point, camera);
+      obstacles.push({ x: ovColScreen.x - 16, y: ovColScreen.y - 11, w: 32, h: 22 });
+    }
+  }
+
+  const plateObstacles: ReadonlyArray<StarScreenRect> =
+    plateRects !== undefined && plateRects.length > 0
+      ? plateRects
+      : frame.systems.map((liveSys) => {
+          const plate = computeStarPlatePlacement(
+            liveSys.mark,
+            camera,
+            viewportWidth,
+            viewportHeight,
+          );
+          return { x: plate.x, y: plate.y, w: plate.width, h: plate.height };
+        });
+
+  const placed: StarScreenRect[] = [...plateObstacles];
+  const pills: PlacedCollisionPill[] = [];
+  const pillById = new Map<string, PlacedCollisionPill>();
+
+  const kickerWidth =
+    measureTextWidth !== undefined
+      ? measureTextWidth(sharedEditLabel, COLLISION_KICKER_FONT)
+      : sharedEditLabel.length * 5.8;
+
+  for (const liveSys of frame.systems) {
+    const threadId = liveSys.mark.threadId;
+    for (const chord of liveSys.collisions) {
+      const midScreen = worldToScreen(chord.mid, camera);
+      const pathText = compactCollisionPath(chord.mark.path, 22);
+      const pathWidth =
+        measureTextWidth !== undefined
+          ? measureTextWidth(pathText, COLLISION_PATH_FONT)
+          : pathText.length * 6.2;
+      const pillW = Math.max(82, Math.round(Math.max(kickerWidth, pathWidth) + 18));
+      const rect = placeCollisionPillRect(
+        midScreen,
+        pillW,
+        COLLISION_PILL_HEIGHT,
+        obstacles,
+        placed,
+        viewportWidth,
+        viewportHeight,
+      );
+      placed.push(rect);
+      const item: PlacedCollisionPill = {
+        id: chord.mark.id,
+        threadId,
+        mark: chord.mark,
+        chord,
+        midScreen,
+        rect,
+        pathText,
+        kickerWidth,
+        pathWidth,
+      };
+      pills.push(item);
+      pillById.set(item.id, item);
+    }
+  }
+
+  return { obstacles, plateObstacles, pills, pillById };
 }
 
 function drawChamferedRect(
@@ -1212,6 +1452,7 @@ export function paintConstellationLive(
     labels,
     projectLogos,
     plateRects,
+    collisionPillLayout,
   } = options;
   const { tokens, rgba } = palette;
 
@@ -1491,105 +1732,70 @@ export function paintConstellationLive(
   ctx.restore(); // end world transform
 
   // 2. Screen-space label placement pass (avoids covering star cores, satellites, beacons, or edges).
-  const obstacles: StarScreenRect[] = [];
-  for (const liveSys of frame.systems) {
-    const sys = liveSys.mark;
-    const coreScreen = worldToScreen(sys.center, camera);
-    const coreR = (sys.coreRadius + 6) * camera.zoom;
-    obstacles.push({
-      x: coreScreen.x - coreR,
-      y: coreScreen.y - coreR,
-      w: coreR * 2,
-      h: coreR * 2,
-    });
-    for (const sat of liveSys.satellites) {
-      const satScreen = worldToScreen(sat.point, camera);
-      const r = 13;
-      obstacles.push({ x: satScreen.x - r, y: satScreen.y - r, w: r * 2, h: r * 2 });
-    }
-    if (sys.overflow !== null) {
-      const ovScreen = worldToScreen(sys.overflow.point, camera);
-      obstacles.push({ x: ovScreen.x - 20, y: ovScreen.y - 12, w: 40, h: 24 });
-    }
-    if (sys.overflowCollision !== null) {
-      const ovColScreen = worldToScreen(sys.overflowCollision.point, camera);
-      obstacles.push({ x: ovColScreen.x - 16, y: ovColScreen.y - 11, w: 32, h: 22 });
-    }
-  }
-
-  const plateObstacles: ReadonlyArray<StarScreenRect> =
-    plateRects !== undefined && plateRects.length > 0
-      ? plateRects
-      : frame.systems.map((liveSys) => {
-          const plate = computeStarPlatePlacement(liveSys.mark, camera, width, height);
-          return { x: plate.x, y: plate.y, w: plate.width, h: plate.height };
-        });
-
-  const placedLabels: StarScreenRect[] = [...plateObstacles];
+  const measureCtxText = (text: string, font: string): number => {
+    ctx.font = font;
+    return ctx.measureText(text).width;
+  };
+  const pillLayout =
+    collisionPillLayout ??
+    computeCollisionPillLayout(
+      frame,
+      camera,
+      width,
+      height,
+      labels.sharedEdit,
+      plateRects,
+      measureCtxText,
+    );
+  const { obstacles, plateObstacles } = pillLayout;
+  const placedLabels: StarScreenRect[] = [
+    ...plateObstacles,
+    ...pillLayout.pills.map((pill) => pill.rect),
+  ];
   const showSatelliteLabels = camera.zoom >= 0.72 && scene.systems.length <= 6;
 
-  // Place chamfered/notched shared-edit file-path pills clear of DOM plates and star cores.
-  for (const liveSys of frame.systems) {
-    const sys = liveSys.mark;
-    const isSystemSelected = selectedThreadId === sys.threadId;
+  // Paint chamfered/notched shared-edit file-path pills using the shared de-overlapped screen rects.
+  for (const pill of pillLayout.pills) {
+    const isSystemSelected = selectedThreadId === pill.threadId;
     const dim = selectedThreadId !== null && !isSystemSelected ? 0.34 : 1;
-    for (const chord of liveSys.collisions) {
-      const chordSelected = selectedId === chord.mark.id;
-      const chordHovered = hoveredId === chord.mark.id;
-      const emphasized = chordSelected || chordHovered;
-      const midScreen = worldToScreen(chord.mid, camera);
-      const pathText = compactCollisionPath(chord.mark.path, 22);
-      ctx.font = `600 8.5px ${MONO_FONT}`;
-      const kickerW = ctx.measureText(labels.sharedEdit).width;
-      ctx.font = `500 9.5px ${MONO_FONT}`;
-      const pathW = ctx.measureText(pathText).width;
-      const pillW = Math.max(kickerW, pathW) + 18;
-      const pillH = 26;
-      const pillRect = placeCollisionPillRect(
-        midScreen,
-        pillW,
-        pillH,
-        obstacles,
-        placedLabels,
-        width,
-        height,
-      );
-      placedLabels.push(pillRect);
+    const chordSelected = selectedId === pill.id;
+    const chordHovered = hoveredId === pill.id;
+    const emphasized = chordSelected || chordHovered;
+    const { midScreen, rect: pillRect, pathText, kickerWidth: kickerW, pathWidth: pathW } = pill;
 
-      const pillCenterX = pillRect.x + pillRect.w / 2;
-      const pillCenterY = pillRect.y + pillRect.h / 2;
+    const pillCenterX = pillRect.x + pillRect.w / 2;
+    const pillCenterY = pillRect.y + pillRect.h / 2;
 
-      ctx.save();
-      ctx.globalAlpha = dim;
-      if (Math.hypot(pillCenterX - midScreen.x, pillCenterY - midScreen.y) > 8) {
-        ctx.beginPath();
-        ctx.moveTo(midScreen.x, midScreen.y);
-        ctx.lineTo(pillCenterX, pillCenterY);
-        ctx.strokeStyle = rgba(tokens.amber, 0.55);
-        ctx.lineWidth = 1;
-        ctx.stroke();
-      }
-      drawChamferedRect(ctx, pillRect.x, pillRect.y, pillRect.w, pillRect.h, 5);
-      ctx.fillStyle = rgba(tokens.panel, 0.96);
-      ctx.fill();
-      ctx.strokeStyle = rgba(tokens.rose, emphasized ? 0.98 : 0.78);
-      ctx.lineWidth = emphasized ? 1.8 : 1.3;
+    ctx.save();
+    ctx.globalAlpha = dim;
+    if (Math.hypot(pillCenterX - midScreen.x, pillCenterY - midScreen.y) > 8) {
+      ctx.beginPath();
+      ctx.moveTo(midScreen.x, midScreen.y);
+      ctx.lineTo(pillCenterX, pillCenterY);
+      ctx.strokeStyle = rgba(tokens.amber, 0.55);
+      ctx.lineWidth = 1;
       ctx.stroke();
-
-      drawChamferedRect(ctx, pillRect.x + 1.5, pillRect.y + 1.5, pillRect.w - 3, pillRect.h - 3, 4);
-      ctx.strokeStyle = rgba(tokens.amber, emphasized ? 0.95 : 0.65);
-      ctx.lineWidth = 0.8;
-      ctx.stroke();
-
-      ctx.textBaseline = "middle";
-      ctx.font = `600 8.5px ${MONO_FONT}`;
-      ctx.fillStyle = rgba(tokens.rose, 0.96);
-      ctx.fillText(labels.sharedEdit, pillCenterX - kickerW / 2, pillRect.y + 8.5);
-      ctx.font = `500 9.5px ${MONO_FONT}`;
-      ctx.fillStyle = rgba(tokens.amber, 0.98);
-      ctx.fillText(pathText, pillCenterX - pathW / 2, pillRect.y + 19);
-      ctx.restore();
     }
+    drawChamferedRect(ctx, pillRect.x, pillRect.y, pillRect.w, pillRect.h, 5);
+    ctx.fillStyle = rgba(tokens.panel, 0.96);
+    ctx.fill();
+    ctx.strokeStyle = rgba(tokens.rose, emphasized ? 0.98 : 0.78);
+    ctx.lineWidth = emphasized ? 1.8 : 1.3;
+    ctx.stroke();
+
+    drawChamferedRect(ctx, pillRect.x + 1.5, pillRect.y + 1.5, pillRect.w - 3, pillRect.h - 3, 4);
+    ctx.strokeStyle = rgba(tokens.amber, emphasized ? 0.95 : 0.65);
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+
+    ctx.textBaseline = "middle";
+    ctx.font = COLLISION_KICKER_FONT;
+    ctx.fillStyle = rgba(tokens.rose, 0.96);
+    ctx.fillText(labels.sharedEdit, pillCenterX - kickerW / 2, pillRect.y + 8.5);
+    ctx.font = COLLISION_PATH_FONT;
+    ctx.fillStyle = rgba(tokens.amber, 0.98);
+    ctx.fillText(pathText, pillCenterX - pathW / 2, pillRect.y + 19);
+    ctx.restore();
   }
 
   // Place satellite callouts (eliding low-priority ones only if they would collide with a mark/plate).

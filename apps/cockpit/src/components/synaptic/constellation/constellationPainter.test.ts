@@ -16,6 +16,7 @@ import {
   makeThreadShell,
 } from "../../../testUtils/cockpitFixtures.ts";
 import {
+  computeCollisionPillLayout,
   computeInspectorTetherRoute,
   computeRepoSightlineArc,
   computeStarPlatePlacement,
@@ -648,5 +649,177 @@ describe("constellationPainter", () => {
       placed.y < ownPlate[0]!.y + ownPlate[0]!.h &&
       placed.y + placed.h > ownPlate[0]!.y;
     expect(overlapsPlate).toBe(false);
+  });
+
+  it("short-circuits direct 2-point tether routing in O(n) across 40 non-blocking plates, caches identical routes, and respects explicit edgeOverride", () => {
+    // 40 non-blocking plates placed below y=300 so the direct line from y=120 to y=140 is completely clear.
+    const fortyPlates: ReadonlyArray<StarScreenRect> = Array.from({ length: 40 }, (_, i) => ({
+      x: 40 + (i % 10) * 116,
+      y: 320 + Math.floor(i / 10) * 96,
+      w: 100,
+      h: 72,
+    }));
+
+    const directRoute = computeInspectorTetherRoute(
+      { x: 100, y: 120 },
+      28,
+      { x: 960, y: 140 },
+      fortyPlates,
+      1280,
+      720,
+      "left",
+    );
+    expect(directRoute.anchorEdge).toBe("left");
+    // Direct 2-point segment returns immediately without generating corridor detour waypoints.
+    expect(directRoute.points).toHaveLength(2);
+    expect(directRoute.points[0]).toEqual({ x: 132, y: 120 });
+    expect(directRoute.points[1]).toEqual({ x: 960, y: 140 });
+
+    // Unchanged start, port, edge, and plate rects return the exact cached route object.
+    const cachedSameRef = computeInspectorTetherRoute(
+      { x: 100, y: 120 },
+      28,
+      { x: 960, y: 140 },
+      fortyPlates,
+      1280,
+      720,
+      "left",
+    );
+    expect(cachedSameRef).toBe(directRoute);
+
+    // Fresh plate array with identical coordinates still hits the route cache.
+    const cachedFreshCopy = computeInspectorTetherRoute(
+      { x: 100, y: 120 },
+      28,
+      { x: 960, y: 140 },
+      fortyPlates.map((rect) => ({ ...rect })),
+      1280,
+      720,
+      "left",
+    );
+    expect(cachedFreshCopy).toBe(directRoute);
+
+    // Narrow 680px stage inside a wide desktop window honors explicit edgeOverride="left".
+    const narrowStageDesktopRoute = computeInspectorTetherRoute(
+      { x: 140, y: 160 },
+      24,
+      { x: 380, y: 160 },
+      [],
+      680,
+      720,
+      "left",
+    );
+    expect(narrowStageDesktopRoute.anchorEdge).toBe("left");
+    expect(narrowStageDesktopRoute.points).toHaveLength(2);
+
+    // Adding a plate that intersects the direct line invalidates the cache and routes around it cleanly.
+    const blockingPlates: ReadonlyArray<StarScreenRect> = [
+      ...fortyPlates,
+      { x: 420, y: 80, w: 220, h: 110 },
+    ];
+    const detoured = computeInspectorTetherRoute(
+      { x: 100, y: 120 },
+      28,
+      { x: 960, y: 140 },
+      blockingPlates,
+      1280,
+      720,
+      "left",
+    );
+    expect(detoured).not.toBe(directRoute);
+    expect(detoured.points.length).toBeGreaterThan(2);
+    for (let i = 0; i < detoured.points.length - 1; i += 1) {
+      for (const plate of blockingPlates) {
+        expect(segmentIntersectsRect(detoured.points[i]!, detoured.points[i + 1]!, plate, 0)).toBe(
+          false,
+        );
+      }
+    }
+  });
+
+  it("shares final shifted collision-pill rects between computeCollisionPillLayout and Canvas drawing", () => {
+    const t1 = makeThreadShell("t1", { projectId: "proj-a", title: "Core", status: "running" });
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-a": makeProject({ id: "proj-a", title: "hobotnica" }) },
+        threadsById: { t1 },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {
+        s1: makeTelemetryEntry({
+          key: "s1",
+          owningThreadId: "t1",
+          subagentId: "s1",
+          childThreadId: null,
+          title: "writer-1",
+          phase: "tool_running",
+          workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+        s2: makeTelemetryEntry({
+          key: "s2",
+          owningThreadId: "t1",
+          subagentId: "s2",
+          childThreadId: null,
+          title: "writer-2",
+          phase: "tool_running",
+          workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+      },
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    };
+    const scene = buildConstellationScene(selectConstellationSystems(source), {
+      width: 1280,
+      height: 720,
+    });
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    const chord = frame.systems[0]!.collisions[0]!;
+    const midScreen = worldToScreen(chord.mid, IDENTITY_CAMERA);
+
+    // Block the chord's unshifted midpoint with a measured plate rect to force a vertical de-overlap shift.
+    const blockingPlate: ReadonlyArray<StarScreenRect> = [
+      { x: midScreen.x - 100, y: midScreen.y - 16, w: 200, h: 32 },
+    ];
+    const layout = computeCollisionPillLayout(
+      frame,
+      IDENTITY_CAMERA,
+      1280,
+      720,
+      "shared edit",
+      blockingPlate,
+    );
+    expect(layout.pills).toHaveLength(1);
+    const pill = layout.pills[0]!;
+    expect(Math.abs(pill.rect.y + pill.rect.h / 2 - midScreen.y)).toBeGreaterThanOrEqual(30);
+
+    const liveMock = makeMockCanvasContext();
+    paintConstellationLive(liveMock.ctx, 1280, 720, scene, frame, {
+      palette: createStarPalette(),
+      rich: false,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels: {
+        sharedEdit: "shared edit",
+        needsYou: "NEEDS YOU",
+        paused: "PAUSED",
+        failed: "FAILED",
+      },
+      plateRects: blockingPlate,
+      collisionPillLayout: layout,
+    });
+
+    const fillCalls = (liveMock.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls as Array<
+      [string, number, number]
+    >;
+    const pathCall = fillCalls.find(([text]) => text === "src/shared.ts");
+    expect(pathCall).toBeDefined();
+    expect(pathCall![2]).toBeCloseTo(pill.rect.y + 19, 1);
   });
 });

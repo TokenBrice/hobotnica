@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type RefObject,
   type UIEvent,
@@ -47,6 +48,10 @@ import {
   useNowMinute,
 } from "../ThreadCardParts.tsx";
 import { ConstellationField } from "./constellation/ConstellationField.tsx";
+import {
+  isNarrowConstellationViewport,
+  subscribeNarrowConstellationViewport,
+} from "./constellation/constellationPainter.ts";
 import {
   ConstellationInspector,
   inspectSeat,
@@ -137,6 +142,7 @@ function useInspectorPort(
   portRef: RefObject<HTMLSpanElement | null>,
   active: boolean,
   inspectorKey: string | null,
+  narrowViewport: boolean,
 ): StarPoint | null {
   const measure = useCallback((): StarPoint | undefined => {
     const currentHost = stageRef.current;
@@ -145,7 +151,7 @@ function useInspectorPort(
     const hostRect = currentHost.getBoundingClientRect();
     const dotRect = currentDot.getBoundingClientRect();
     if (hostRect.width === 0 || hostRect.height === 0) return undefined;
-    if (hostRect.width <= 720) {
+    if (narrowViewport) {
       const cardRect = currentDot.parentElement?.getBoundingClientRect();
       if (cardRect !== undefined && cardRect.width > 0) {
         return {
@@ -158,24 +164,27 @@ function useInspectorPort(
       x: Math.round(dotRect.left + dotRect.width / 2 - hostRect.left),
       y: Math.round(dotRect.top + dotRect.height / 2 - hostRect.top),
     };
-  }, [portRef, stageRef]);
+  }, [narrowViewport, portRef, stageRef]);
   const targets = useCallback(
     () => [stageRef.current, portRef.current?.parentElement],
     [portRef, stageRef],
   );
+  const resetKey =
+    inspectorKey === null ? null : `${inspectorKey}|${narrowViewport ? "top" : "left"}`;
   const port = useObservedMeasurement<StarPoint | null>({
     enabled: active && inspectorKey !== null,
-    resetKey: inspectorKey,
+    resetKey,
     initialValue: null,
     measure,
     equals: sameStarPoint,
     targets,
+    observeWindowResize: true,
   });
   return active ? port : null;
 }
 
 type FocusRestoreTarget =
-  | { readonly kind: "star"; readonly id: string }
+  | { readonly kind: "star"; readonly id: string; readonly fallbackId?: string }
   | { readonly kind: "card-thread"; readonly threadId: string }
   | { readonly kind: "card-seat"; readonly taskId: string }
   | { readonly kind: "unowned-pill" }
@@ -185,6 +194,11 @@ function findRestoreElement(stage: HTMLElement, target: FocusRestoreTarget): HTM
   if (target.kind === "star") {
     for (const el of stage.querySelectorAll<HTMLElement>("[data-star-id]")) {
       if (el.dataset.starId === target.id) return el;
+    }
+    if (target.fallbackId !== undefined) {
+      for (const el of stage.querySelectorAll<HTMLElement>("[data-star-id]")) {
+        if (el.dataset.starId === target.fallbackId) return el;
+      }
     }
     return null;
   }
@@ -757,6 +771,9 @@ function selectionPresentInSystems(
   if (selection.kind === "path") {
     return system.collisions.some((entry) => entry.path === selection.path);
   }
+  if (selection.kind === "overflow-collisions") {
+    return system.collisions.length > 0;
+  }
   return true;
 }
 
@@ -789,6 +806,12 @@ export function ConstellationView({
   const portRef = useRef<HTMLSpanElement | null>(null);
   const pendingFocusRestoreRef = useRef<FocusRestoreTarget | null>(null);
   const stageSize = useElementSize(stageRef);
+  const narrowViewport = useSyncExternalStore(
+    subscribeNarrowConstellationViewport,
+    isNarrowConstellationViewport,
+    () => false,
+  );
+  const inspectorPortEdge: "left" | "top" = narrowViewport ? "top" : "left";
 
   const [scope, setScopeState] = useState<SettledScope>(rememberedScope);
   const [view, setView] = useState<ConstellationMode>(readPersistedView);
@@ -834,7 +857,13 @@ export function ConstellationView({
           if (selection !== null) {
             pendingFocusRestoreRef.current =
               view === "holo"
-                ? { kind: "star", id: selectionMarkId(selection) }
+                ? {
+                    kind: "star",
+                    id: selectionMarkId(selection),
+                    ...(selection.kind === "path"
+                      ? { fallbackId: `overflow-collisions:${selection.threadId}` }
+                      : {}),
+                  }
                 : selection.kind === "seat"
                   ? { kind: "card-seat", taskId: selection.taskId }
                   : { kind: "card-thread", threadId: selection.threadId };
@@ -1022,22 +1051,31 @@ export function ConstellationView({
   );
   const paneSlots = useMemo(() => paneSlotsFromOrder(effectivePaneOrder), [effectivePaneOrder]);
 
-  // Derive omitted seats only when an overflow +N mark is selected.
-  const hiddenSeatIdsByThread = useMemo(() => {
-    if (view !== "holo" || selection?.kind !== "seats") return undefined;
+  // Derive omitted seats & overflow collisions only when an overflow mark is selected.
+  const holoOverflow = useMemo(() => {
+    if (
+      view !== "holo" ||
+      (selection?.kind !== "seats" && selection?.kind !== "overflow-collisions")
+    ) {
+      return null;
+    }
     const scene = buildConstellationScene(shownSystems, {
       width: stageSize.width > 0 ? stageSize.width : 1200,
       height: stageSize.height > 0 ? stageSize.height : 720,
       selection,
       t,
     });
-    const map = new Map<string, ReadonlyArray<string>>();
+    const hiddenSeatIdsByThread = new Map<string, ReadonlyArray<string>>();
+    const overflowCollisionsByThread = new Map<string, ReadonlyArray<ConstellationCollision>>();
     for (const mark of scene.systems) {
       if (mark.overflow !== null) {
-        map.set(mark.threadId, mark.overflow.hiddenTaskIds);
+        hiddenSeatIdsByThread.set(mark.threadId, mark.overflow.hiddenTaskIds);
+      }
+      if (mark.overflowCollision !== null) {
+        overflowCollisionsByThread.set(mark.threadId, mark.overflowCollision.collisions);
       }
     }
-    return map;
+    return { hiddenSeatIdsByThread, overflowCollisionsByThread };
   }, [selection, shownSystems, stageSize.height, stageSize.width, t, view]);
 
   const missingContext = useMemo<MissingSelectionContext | null>(() => {
@@ -1199,6 +1237,7 @@ export function ConstellationView({
     portRef,
     view === "holo" && selection !== null && missingContext === null,
     inspectorKey,
+    narrowViewport,
   );
 
   const wave = reviewState?.wave ?? null;
@@ -1305,6 +1344,7 @@ export function ConstellationView({
         onInspectSeat={inspectSeat}
         paneSlots={paneSlots}
         inspectorPort={inspectorPort}
+        inspectorPortEdge={inspectorPortEdge}
         unownedCount={unownedTasks.length}
         onSelectUnowned={() => setSelectedUnowned("__list__")}
       />
@@ -1450,7 +1490,8 @@ export function ConstellationView({
         canLocateWave={(threadId) => waveFor(threadId) !== null}
         onOpenProvider={openProvider}
         onOpenBeside={onOpenBeside}
-        hiddenSeatIdsByThread={hiddenSeatIdsByThread}
+        hiddenSeatIdsByThread={holoOverflow?.hiddenSeatIdsByThread}
+        overflowCollisionsByThread={holoOverflow?.overflowCollisionsByThread}
         unownedTasks={unownedTasks}
         selectedUnownedTaskId={selectedUnownedTaskId}
         onSelectUnowned={setSelectedUnowned}

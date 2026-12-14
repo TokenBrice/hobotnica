@@ -38,18 +38,20 @@ import {
   STAR_LOGO_CLIP_INSET,
   STAR_PLATE_WIDTH,
   chamferedPolygonAttr,
-  compactCollisionPath,
+  computeCollisionPillLayout,
   computeInspectorTetherRoute,
   computeRepoSightlineArc,
   computeStarPlatePlacement,
   createStarPalette,
+  isNarrowConstellationViewport,
   paintConstellationLive,
   paintStarfieldBackdrop,
   parseCssColor,
-  placeCollisionPillRect,
   resolveBackingScale,
   screenToWorld,
+  subscribeNarrowConstellationViewport,
   worldToScreen,
+  type CollisionPillLayout,
   type StarCamera,
   type StarCoreLogo,
   type StarPaintLabels,
@@ -70,6 +72,7 @@ import {
   seatStateLabel,
   selectionThreadId,
   threadStatusLabel,
+  type CollisionPillHitTarget,
   type ConstellationFocusItem,
   type ConstellationHit,
   type ConstellationSelection,
@@ -341,6 +344,7 @@ export interface ConstellationFieldProps {
   readonly onInspectSeat: (node: ConstellationAgentNode) => void;
   readonly paneSlots: Readonly<Record<string, 1 | 2 | 3>>;
   readonly inspectorPort: StarPoint | null;
+  readonly inspectorPortEdge?: "left" | "top";
   readonly unownedCount?: number;
   readonly onSelectUnowned?: () => void;
 }
@@ -354,6 +358,7 @@ export function ConstellationField({
   onInspectSeat,
   paneSlots,
   inspectorPort,
+  inspectorPortEdge,
   unownedCount = 0,
   onSelectUnowned,
 }: ConstellationFieldProps) {
@@ -375,7 +380,12 @@ export function ConstellationField({
   );
   const forcedColors = useMediaQuery("(forced-colors: active)");
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
-  const narrowViewport = useMediaQuery("(max-width: 720px)");
+  const narrowViewport = useSyncExternalStore(
+    subscribeNarrowConstellationViewport,
+    isNarrowConstellationViewport,
+    () => false,
+  );
+  const effectivePortEdge: "left" | "top" = inspectorPortEdge ?? (narrowViewport ? "top" : "left");
   const visible = useSyncExternalStore(
     subscribeVisibility,
     () => globalThis.document?.visibilityState !== "hidden",
@@ -541,6 +551,15 @@ export function ConstellationField({
   const hoveredEnvelopeRef = useRef<string | null>(null);
   const focusedThreadRef = useRef<string | null>(null);
   const liveFrameRef = useRef<OrbitalFrame>(evaluateOrbitalFrame(scene, EMPTY_OFFSETS));
+  const livePillLayoutRef = useRef<{
+    readonly frame: OrbitalFrame;
+    readonly camera: StarCamera;
+    readonly plateRects: ReadonlyArray<StarScreenRect>;
+    readonly sharedEdit: string;
+    readonly width: number;
+    readonly height: number;
+    readonly layout: CollisionPillLayout;
+  } | null>(null);
   const paletteCacheRef = useRef<{ readonly key: string; readonly palette: StarPalette } | null>(
     null,
   );
@@ -570,6 +589,51 @@ export function ConstellationField({
     };
   }, [faviconUrlsByKey, readyLogosByKey, scene.systems]);
 
+  const measurePlateRects = useCallback((): ReadonlyArray<StarScreenRect> => {
+    const stageEl = stageRef.current;
+    const stageRect = stageEl?.getBoundingClientRect() ?? null;
+    const hasStageBox = stageRect !== null && stageRect.width > 0 && stageRect.height > 0;
+    return scene.systems.map((sys) => {
+      if (hasStageBox) {
+        const el = plateRefs.current.get(sys.id);
+        if (el !== undefined) {
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            return {
+              x: r.left - stageRect.left,
+              y: r.top - stageRect.top,
+              w: r.width,
+              h: r.height,
+            };
+          }
+        }
+      }
+      const fallback = computeStarPlatePlacement(sys, camera, stageWidth, stageHeight);
+      return { x: fallback.x, y: fallback.y, w: fallback.width, h: fallback.height };
+    });
+  }, [camera, scene.systems, stageHeight, stageWidth]);
+
+  const plateResetKey = `${stageWidth}x${stageHeight}|${camera.panX.toFixed(1)},${camera.panY.toFixed(1)},${camera.zoom.toFixed(3)}|${scene.systems.map((sys) => sys.id).join(",")}`;
+  const plateTargets = useCallback(() => [stageRef.current, ...plateRefs.current.values()], []);
+  const measuredPlateRects = useObservedMeasurement<ReadonlyArray<StarScreenRect>>({
+    enabled: scene.systems.length > 0,
+    resetKey: plateResetKey,
+    initialValue: EMPTY_PLATE_RECTS,
+    measure: measurePlateRects,
+    equals: sameScreenRects,
+    targets: plateTargets,
+  });
+
+  const resolvedPlateRects = useMemo<ReadonlyArray<StarScreenRect>>(() => {
+    if (measuredPlateRects.length === scene.systems.length && measuredPlateRects.length > 0) {
+      return measuredPlateRects;
+    }
+    return scene.systems.map((sys) => {
+      const plate = computeStarPlatePlacement(sys, camera, stageWidth, stageHeight);
+      return { x: plate.x, y: plate.y, w: plate.width, h: plate.height };
+    });
+  }, [camera, measuredPlateRects, scene.systems, stageHeight, stageWidth]);
+
   const latestPropsRef = useRef({
     scene,
     camera,
@@ -580,11 +644,12 @@ export function ConstellationField({
     hoveredId,
     hoveredThreadId,
     inspectorPort,
+    inspectorPortEdge: effectivePortEdge,
     paintLabels,
     projectLogosById,
+    plateRects: resolvedPlateRects,
     stageWidth,
     stageHeight,
-    narrowViewport,
     themeKey,
     allowMotion,
     selectionKind: selection?.kind ?? null,
@@ -629,47 +694,6 @@ export function ConstellationField({
     return true;
   }, [resolvePalette]);
 
-  const measurePlateRects = useCallback((): ReadonlyArray<StarScreenRect> => {
-    const props = latestPropsRef.current;
-    const stageEl = stageRef.current;
-    const stageRect = stageEl?.getBoundingClientRect() ?? null;
-    const hasStageBox = stageRect !== null && stageRect.width > 0 && stageRect.height > 0;
-    return props.scene.systems.map((sys) => {
-      if (hasStageBox) {
-        const el = plateRefs.current.get(sys.id);
-        if (el !== undefined) {
-          const r = el.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) {
-            return {
-              x: r.left - stageRect.left,
-              y: r.top - stageRect.top,
-              w: r.width,
-              h: r.height,
-            };
-          }
-        }
-      }
-      const fallback = computeStarPlatePlacement(
-        sys,
-        props.camera,
-        props.stageWidth,
-        props.stageHeight,
-      );
-      return { x: fallback.x, y: fallback.y, w: fallback.width, h: fallback.height };
-    });
-  }, []);
-
-  const svgPlateResetKey = `${stageWidth}x${stageHeight}|${camera.panX.toFixed(1)},${camera.panY.toFixed(1)},${camera.zoom.toFixed(3)}|${scene.systems.map((sys) => sys.id).join(",")}`;
-  const svgPlateTargets = useCallback(() => [stageRef.current, ...plateRefs.current.values()], []);
-  const measuredSvgPlateRects = useObservedMeasurement<ReadonlyArray<StarScreenRect>>({
-    enabled: !material && scene.systems.length > 0,
-    resetKey: svgPlateResetKey,
-    initialValue: EMPTY_PLATE_RECTS,
-    measure: measurePlateRects,
-    equals: sameScreenRects,
-    targets: svgPlateTargets,
-  });
-
   const paintLiveNow = useCallback(
     (frame: OrbitalFrame) => {
       const canvas = liveRef.current;
@@ -686,6 +710,28 @@ export function ConstellationField({
       const backingH = Math.round(props.stageHeight * dpr);
       fitCanvas(canvas, backingW, backingH);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const measureCtxText = (text: string, font: string): number => {
+        ctx.font = font;
+        return ctx.measureText(text).width;
+      };
+      const pillLayout = computeCollisionPillLayout(
+        frame,
+        props.camera,
+        props.stageWidth,
+        props.stageHeight,
+        props.paintLabels.sharedEdit,
+        props.plateRects,
+        measureCtxText,
+      );
+      livePillLayoutRef.current = {
+        frame,
+        camera: props.camera,
+        plateRects: props.plateRects,
+        sharedEdit: props.paintLabels.sharedEdit,
+        width: props.stageWidth,
+        height: props.stageHeight,
+        layout: pillLayout,
+      };
       paintConstellationLive(ctx, props.stageWidth, props.stageHeight, props.scene, frame, {
         palette: resolvePalette(),
         rich: props.rich,
@@ -696,14 +742,15 @@ export function ConstellationField({
         hoveredId: props.hoveredId,
         hoveredThreadId: props.hoveredThreadId,
         inspectorPort: props.inspectorPort,
-        inspectorPortEdge: props.narrowViewport || props.stageWidth <= 720 ? "top" : "left",
+        inspectorPortEdge: props.inspectorPortEdge,
         labels: props.paintLabels,
         projectLogos: props.projectLogosById,
-        plateRects: measurePlateRects(),
+        plateRects: props.plateRects,
+        collisionPillLayout: pillLayout,
       });
       return true;
     },
-    [measurePlateRects, resolvePalette],
+    [resolvePalette],
   );
 
   /** Determines whether any moving system is unbraked or still easing its brake factor. */
@@ -819,11 +866,12 @@ export function ConstellationField({
       hoveredId,
       hoveredThreadId,
       inspectorPort,
+      inspectorPortEdge: effectivePortEdge,
       paintLabels,
       projectLogosById,
+      plateRects: resolvedPlateRects,
       stageWidth,
       stageHeight,
-      narrowViewport,
       themeKey,
       allowMotion,
       selectionKind: selection?.kind ?? null,
@@ -864,6 +912,7 @@ export function ConstellationField({
   }, [
     allowMotion,
     camera,
+    effectivePortEdge,
     focusedMarkId,
     hasActiveKinematics,
     hoveredId,
@@ -872,11 +921,11 @@ export function ConstellationField({
     material,
     measured,
     measuredStageRef,
-    narrowViewport,
     paintBackdropNow,
     paintLabels,
     paintLiveNow,
     projectLogosById,
+    resolvedPlateRects,
     rich,
     scene,
     selectedId,
@@ -1003,10 +1052,64 @@ export function ConstellationField({
     } else if (hit.kind === "path") {
       onSelect({ kind: "path", threadId: hit.mark.threadId, path: hit.mark.path });
     } else if (hit.kind === "overflow-collision") {
-      onSelect({ kind: "path", threadId: hit.mark.threadId, path: hit.mark.primaryPath });
+      onSelect({ kind: "overflow-collisions", threadId: hit.mark.threadId });
     } else {
       onSelect({ kind: "seats", threadId: hit.mark.threadId });
     }
+  };
+
+  const resolveLiveCollisionPillHits = (
+    frame: OrbitalFrame,
+    cam: StarCamera,
+  ): ReadonlyArray<CollisionPillHitTarget> => {
+    const cached = livePillLayoutRef.current;
+    let layout: CollisionPillLayout;
+    if (
+      cached !== null &&
+      cached.frame === frame &&
+      cached.camera === cam &&
+      cached.plateRects === resolvedPlateRects &&
+      cached.sharedEdit === paintLabels.sharedEdit &&
+      cached.width === stageWidth &&
+      cached.height === stageHeight
+    ) {
+      layout = cached.layout;
+    } else {
+      const ctx = liveRef.current?.getContext("2d") ?? null;
+      const measureCtxText =
+        ctx !== null
+          ? (text: string, font: string): number => {
+              ctx.font = font;
+              return ctx.measureText(text).width;
+            }
+          : undefined;
+      layout = computeCollisionPillLayout(
+        frame,
+        cam,
+        stageWidth,
+        stageHeight,
+        paintLabels.sharedEdit,
+        resolvedPlateRects,
+        measureCtxText,
+      );
+      livePillLayoutRef.current = {
+        frame,
+        camera: cam,
+        plateRects: resolvedPlateRects,
+        sharedEdit: paintLabels.sharedEdit,
+        width: stageWidth,
+        height: stageHeight,
+        layout,
+      };
+    }
+    return layout.pills.map((pill) => ({
+      mark: pill.mark,
+      rect: pill.rect,
+      centerWorld: screenToWorld(
+        { x: pill.rect.x + pill.rect.w / 2, y: pill.rect.y + pill.rect.h / 2 },
+        cam,
+      ),
+    }));
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1020,7 +1123,10 @@ export function ConstellationField({
     if (pt === null) return;
     if (material) {
       const world = screenToWorld(pt, camera);
-      const hit = hitTestConstellation(scene, liveFrameRef.current, world, camera.zoom);
+      const hit = hitTestConstellation(scene, liveFrameRef.current, world, camera.zoom, {
+        screenPoint: pt,
+        collisionPillRects: resolveLiveCollisionPillHits(liveFrameRef.current, camera),
+      });
       if (hit !== null) {
         activateHit(hit);
         return;
@@ -1067,7 +1173,10 @@ export function ConstellationField({
     if (prevEnvelope !== envelope) {
       startMotionLoopIfNeeded();
     }
-    const hit = hitTestConstellation(scene, liveFrameRef.current, world, camera.zoom);
+    const hit = hitTestConstellation(scene, liveFrameRef.current, world, camera.zoom, {
+      screenPoint: pt,
+      collisionPillRects: resolveLiveCollisionPillHits(liveFrameRef.current, camera),
+    });
     const nextHoverId = hit?.mark.id ?? null;
     const nextHoverThread = hit?.mark.threadId ?? envelope;
 
@@ -1185,89 +1294,37 @@ export function ConstellationField({
   const svgSelectedScreen =
     svgSelectedAnchor !== null ? worldToScreen(svgSelectedAnchor.point, camera) : null;
 
-  const svgPlateRects = useMemo<ReadonlyArray<StarScreenRect>>(() => {
-    if (measuredSvgPlateRects.length === scene.systems.length && measuredSvgPlateRects.length > 0) {
-      return measuredSvgPlateRects;
-    }
-    return scene.systems.map((sys) => {
-      const plate = computeStarPlatePlacement(sys, camera, stageWidth, stageHeight);
-      return { x: plate.x, y: plate.y, w: plate.width, h: plate.height };
-    });
-  }, [camera, measuredSvgPlateRects, scene.systems, stageHeight, stageWidth]);
-
-  const svgCollisionPills = useMemo(() => {
-    if (material) return [];
-    const obstacles: StarScreenRect[] = [];
-    for (const liveSys of frameForSvg.systems) {
-      const sys = liveSys.mark;
-      const coreScreen = worldToScreen(sys.center, camera);
-      const coreR = (sys.coreRadius + 6) * camera.zoom;
-      obstacles.push({
-        x: coreScreen.x - coreR,
-        y: coreScreen.y - coreR,
-        w: coreR * 2,
-        h: coreR * 2,
-      });
-      for (const sat of liveSys.satellites) {
-        const satScreen = worldToScreen(sat.point, camera);
-        obstacles.push({ x: satScreen.x - 13, y: satScreen.y - 13, w: 26, h: 26 });
-      }
-      if (sys.overflow !== null) {
-        const ovScreen = worldToScreen(sys.overflow.point, camera);
-        obstacles.push({ x: ovScreen.x - 20, y: ovScreen.y - 12, w: 40, h: 24 });
-      }
-      if (sys.overflowCollision !== null) {
-        const ovColScreen = worldToScreen(sys.overflowCollision.point, camera);
-        obstacles.push({ x: ovColScreen.x - 16, y: ovColScreen.y - 11, w: 32, h: 22 });
-      }
-    }
-    const placed: StarScreenRect[] = [...svgPlateRects];
-    const items: Array<{
-      readonly id: string;
-      readonly dimmed: boolean;
-      readonly selected: boolean;
-      readonly midScreen: StarPoint;
-      readonly rect: StarScreenRect;
-      readonly pathText: string;
-    }> = [];
-    for (const liveSys of frameForSvg.systems) {
-      const dimmed = selectedThread !== null && selectedThread !== liveSys.mark.threadId;
-      for (const chord of liveSys.collisions) {
-        const midScreen = worldToScreen(chord.mid, camera);
-        const pathText = compactCollisionPath(chord.mark.path, 22);
-        const estW = Math.max(paintLabels.sharedEdit.length * 5.8, pathText.length * 6.2) + 18;
-        const rect = placeCollisionPillRect(
-          midScreen,
-          Math.max(82, Math.round(estW)),
-          26,
-          obstacles,
-          placed,
-          stageWidth,
-          stageHeight,
-        );
-        placed.push(rect);
-        items.push({
-          id: chord.mark.id,
-          dimmed,
-          selected: selectedId === chord.mark.id,
-          midScreen,
-          rect,
-          pathText,
-        });
-      }
-    }
-    return items;
+  const svgCollisionPillLayout = useMemo<CollisionPillLayout | null>(() => {
+    if (material) return null;
+    return computeCollisionPillLayout(
+      frameForSvg,
+      camera,
+      stageWidth,
+      stageHeight,
+      paintLabels.sharedEdit,
+      resolvedPlateRects,
+    );
   }, [
     camera,
-    frameForSvg.systems,
+    frameForSvg,
     material,
     paintLabels.sharedEdit,
-    selectedId,
-    selectedThread,
+    resolvedPlateRects,
     stageHeight,
     stageWidth,
-    svgPlateRects,
   ]);
+
+  const svgCollisionPills = useMemo(() => {
+    if (svgCollisionPillLayout === null) return [];
+    return svgCollisionPillLayout.pills.map((pill) => ({
+      id: pill.id,
+      dimmed: selectedThread !== null && selectedThread !== pill.threadId,
+      selected: selectedId === pill.id,
+      midScreen: pill.midScreen,
+      rect: pill.rect,
+      pathText: pill.pathText,
+    }));
+  }, [selectedId, selectedThread, svgCollisionPillLayout]);
 
   const svgTetherRoute = useMemo(() => {
     if (
@@ -1282,18 +1339,18 @@ export function ConstellationField({
       svgSelectedScreen,
       svgSelectedAnchor.half,
       inspectorPort,
-      svgPlateRects,
+      resolvedPlateRects,
       stageWidth,
       stageHeight,
-      narrowViewport || stageWidth <= 720 ? "top" : "left",
+      effectivePortEdge,
     );
   }, [
+    effectivePortEdge,
     inspectorPort,
     material,
-    narrowViewport,
+    resolvedPlateRects,
     stageHeight,
     stageWidth,
-    svgPlateRects,
     svgSelectedAnchor,
     svgSelectedScreen,
   ]);
@@ -1676,6 +1733,8 @@ export function ConstellationField({
           const isSelected = selectedId === item.id;
           let worldPt: StarPoint = { x: stageWidth / 2, y: stageHeight / 2 };
           const sys = scene.systems.find((entry) => entry.threadId === item.threadId);
+          const placedPill =
+            item.kind === "path" ? svgCollisionPillLayout?.pillById.get(item.id) : undefined;
           if (item.kind === "thread" && sys !== undefined) {
             worldPt = sys.center;
           } else if (item.kind === "seat") {
@@ -1685,10 +1744,21 @@ export function ConstellationField({
               frameForSvg.collisionById.get(item.id)?.mid ??
               sys?.overflowCollision?.point ??
               worldPt;
+          } else if (item.kind === "overflow-collisions" && sys?.overflowCollision != null) {
+            worldPt = sys.overflowCollision.point;
           } else if (item.kind === "seats" && sys?.overflow != null) {
             worldPt = sys.overflow.point;
           }
           const screenPt = worldToScreen(worldPt, camera);
+          const hitStyle: CSSProperties =
+            placedPill !== undefined
+              ? {
+                  left: `${placedPill.rect.x}px`,
+                  top: `${placedPill.rect.y}px`,
+                  width: `${placedPill.rect.w}px`,
+                  height: `${placedPill.rect.h}px`,
+                }
+              : { left: `${screenPt.x}px`, top: `${screenPt.y}px` };
           return (
             <button
               key={item.id}
@@ -1698,9 +1768,10 @@ export function ConstellationField({
               className="syn-star-hit"
               data-star-id={item.id}
               data-star-kind={item.kind}
+              data-hit-box={placedPill !== undefined ? "rect" : undefined}
               aria-pressed={isSelected}
               aria-label={item.label}
-              style={{ left: `${screenPt.x}px`, top: `${screenPt.y}px` }}
+              style={hitStyle}
               onClick={() => onSelect(item.selection)}
               onDoubleClick={() => {
                 if (item.kind === "thread") {
