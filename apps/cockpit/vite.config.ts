@@ -12,6 +12,10 @@ const backendPort =
     : 13873;
 const proxyTarget = `http://127.0.0.1:${backendPort}`;
 
+// Re-evaluating sanitizeHtml.ts adds another DOMPurify hook to the shared singleton, and the stale
+// hook drops the media this file collects.
+const ISOLATED_TS_TESTS = ["src/markdown/sanitizeHtml.test.ts"];
+
 export default defineConfig({
   run: {
     tasks: {
@@ -66,7 +70,26 @@ export default defineConfig({
   test: {
     ...sharedTestDefaults,
     environment: "jsdom",
-    include: ["src/**/*.test.{ts,tsx,mts,mjs,js,cjs}"],
     setupFiles: [...sharedTestDefaults.setupFiles, "./src/testSetup.ts"],
+    // Non-JSX tests share one jsdom and module graph per worker; component tests keep their own.
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "cockpit-shared",
+          include: ["src/**/*.test.ts"],
+          exclude: ISOLATED_TS_TESTS,
+          isolate: false,
+          setupFiles: ["./src/testSharedSetup.ts"],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "cockpit-isolated",
+          include: ["src/**/*.test.{tsx,mts,mjs,js,cjs}", ...ISOLATED_TS_TESTS],
+        },
+      },
+    ],
   },
 });

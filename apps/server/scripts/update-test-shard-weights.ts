@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-const SHARDED_PROJECTS = ["--project", "parallel", "--project", "serial"];
+const SHARDED_PROJECTS = ["--project", "parallel", "--project", "isolated", "--project", "serial"];
 // Vitest path filters, such as new or renamed files: only they are measured and the other
 // weights are kept. Without any, every sharded file is measured.
 const args = process.argv.slice(2);

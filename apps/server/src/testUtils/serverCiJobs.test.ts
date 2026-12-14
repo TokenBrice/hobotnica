@@ -5,7 +5,7 @@ import * as NodeURL from "node:url";
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { PARALLEL_SERVER_TESTS } from "./parallelServerTests.ts";
+import { ISOLATED_SERVER_TESTS, PARALLEL_SERVER_TESTS } from "./parallelServerTests.ts";
 import {
   SERVER_BROWSER_TEST_FILTER,
   SERVER_CI_EXCLUDES,
@@ -52,7 +52,7 @@ const runCommand = (step: string) => {
 
 const shardCommand = runCommand("Test server");
 const shardCommandMatch =
-  /^--shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\} --project parallel --project serial --maxWorkers=(1|2)$/.exec(
+  /^--shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\} --project parallel --project isolated --project serial --maxWorkers=(1|2)$/.exec(
     shardCommand,
   );
 const shardWorkers = shardCommandMatch?.[1] ?? "2";
@@ -84,7 +84,14 @@ describe("server CI test jobs", () => {
     expect(PARALLEL_SERVER_TESTS).toEqual([...new Set(PARALLEL_SERVER_TESTS)].toSorted());
     expect(PARALLEL_SERVER_TESTS.filter(outsideShards)).toEqual([]);
     expect(PARALLEL_SERVER_TESTS.filter((file) => !files.includes(file))).toEqual([]);
-    expect(listedFiles("--project", "parallel").sort()).toEqual(PARALLEL_SERVER_TESTS);
+    expect(ISOLATED_SERVER_TESTS).toEqual([...new Set(ISOLATED_SERVER_TESTS)].toSorted());
+    expect(ISOLATED_SERVER_TESTS.filter((file) => !PARALLEL_SERVER_TESTS.includes(file))).toEqual(
+      [],
+    );
+    expect(listedFiles("--project", "parallel").sort()).toEqual(
+      PARALLEL_SERVER_TESTS.filter((file) => !ISOLATED_SERVER_TESTS.includes(file)),
+    );
+    expect(listedFiles("--project", "isolated").sort()).toEqual(ISOLATED_SERVER_TESTS);
   });
 
   it("covers every ordinary file exactly once across the four actual CI shards", () => {
@@ -92,6 +99,8 @@ describe("server CI test jobs", () => {
       listedFiles(
         "--project",
         "parallel",
+        "--project",
+        "isolated",
         "--project",
         "serial",
         `--maxWorkers=${shardWorkers}`,

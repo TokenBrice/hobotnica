@@ -6,7 +6,10 @@ import { defineConfig, mergeConfig } from "vite-plus";
 import baseConfig from "../../vite.config.ts";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
 import packageJson from "./package.json" with { type: "json" };
-import { PARALLEL_SERVER_TESTS } from "./src/testUtils/parallelServerTests.ts";
+import {
+  ISOLATED_SERVER_TESTS,
+  PARALLEL_SERVER_TESTS,
+} from "./src/testUtils/parallelServerTests.ts";
 import {
   SERVER_BROWSER_TEST_GLOB,
   SERVER_CI_EXCLUDES,
@@ -102,6 +105,18 @@ export default mergeConfig(
           test: {
             name: "parallel",
             include: [...PARALLEL_SERVER_TESTS],
+            exclude: [...SERVER_CI_EXCLUDES, ...ISOLATED_SERVER_TESTS],
+            pool: "forks",
+            isolate: false,
+            fileParallelism: true,
+            maxWorkers: 4,
+            sequence: { groupOrder: 1 },
+          },
+        },
+        {
+          test: {
+            name: "isolated",
+            include: [...ISOLATED_SERVER_TESTS],
             exclude: [...SERVER_CI_EXCLUDES],
             pool: "forks",
             isolate: true,

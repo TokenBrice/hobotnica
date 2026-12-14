@@ -195,7 +195,7 @@ jobs:
 
       - name: Test server
         working-directory: apps/server
-        run: vp test run --shard ${{ matrix.shard }}/${{ strategy.job-total }} --project parallel --project serial --maxWorkers=2
+        run: vp test run --shard ${{ matrix.shard }}/${{ strategy.job-total }} --project parallel --project isolated --project serial --maxWorkers=2
 
       - name: Check orchestration transfer budgets
         if: matrix.shard == 4

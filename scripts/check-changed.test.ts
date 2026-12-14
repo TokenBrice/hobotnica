@@ -245,6 +245,58 @@ describe("check:changed", () => {
     }),
   );
 
+  it.effect.each([
+    {
+      failFast: true,
+      ran: ["slow", "fails"],
+      expected: [
+        ["slow", "cancelled", "killed after an earlier FAIL at 1.0s"],
+        ["fails", "FAIL", "1.0s"],
+        ["queued", "cancelled", "not started after an earlier FAIL"],
+      ],
+    },
+    {
+      failFast: false,
+      ran: ["slow", "fails", "queued"],
+      expected: [
+        ["slow", "pass", "20.0s"],
+        ["fails", "FAIL", "1.0s"],
+        ["queued", "pass", "1.0s"],
+      ],
+    },
+  ])("with failFast $failFast, a FAIL decides whether the other steps finish", (row) =>
+    Effect.gen(function* () {
+      const ran: Array<string> = [];
+      let interrupted = false;
+      const sleeps = (name: string, seconds: number, ok = true): Step<never> => ({
+        name,
+        run: Effect.sync(() => ran.push(name)).pipe(
+          Effect.andThen(Effect.sleep(`${seconds} seconds`)),
+          Effect.as({ ok, output: "" }),
+          Effect.onInterrupt(() => Effect.sync(() => (interrupted = true))),
+        ),
+      });
+      // "queued" waits on the lock "slow" holds, so it is still queued when "fails" fails.
+      const fiber = yield* runSteps(
+        [
+          { ...sleeps("slow", 20), lock: "vitest" },
+          sleeps("fails", 1, false),
+          { ...sleeps("queued", 1), lock: "vitest" },
+        ],
+        { concurrency: 3, timeoutSeconds: 60, failFast: row.failFast },
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust("60 seconds");
+      const results = yield* Fiber.join(fiber);
+
+      assert.strictEqual(interrupted, row.failFast);
+      assert.deepStrictEqual(ran, row.ran);
+      assert.deepStrictEqual(
+        results.map(({ name, outcome, time }) => [name, outcome, time]),
+        row.expected,
+      );
+    }),
+  );
+
   it("reports files added, removed, and changed between two snapshots", () => {
     const snapshot = (digests: Record<string, string>) => ({
       key: JSON.stringify(digests),
@@ -1224,7 +1276,10 @@ it("batches by predicted time, isolates an overweight file and leaves a failed m
   for (const file of [...serialFiles, "packages/example/changed.test.ts"]) {
     project.write(file, "export {};\n");
   }
-  const result = project.run("", { env: { FAIL_TEST: serialFiles[2]! } });
+  const result = project.run("", {
+    args: ["--no-fail-fast"],
+    env: { FAIL_TEST: serialFiles[2]! },
+  });
   expect(result.status, result.stdout + result.stderr).toBe(1);
   const calls = project.calls().map(({ args }) => args);
   const list = calls.find((args) => args[0] === "test" && args[1] === "list");
@@ -1250,6 +1305,14 @@ it("batches by predicted time, isolates an overweight file and leaves a failed m
     /pass  test \(serial, 1 files\).*\n  FAIL  test \(serial, 1 files\).*\n  pass  test \(serial, 1 files\)/,
   );
   expect(project.cached()).toBe(false);
+
+  // By default the FAIL cancels the batch still queued behind it on the Vitest lock.
+  const failFast = project.run("", { env: { FAIL_TEST: serialFiles[2]! } });
+  expect(failFast.status, failFast.stdout + failFast.stderr).toBe(1);
+  expect(failFast.stdout).toMatch(
+    /FAIL  test \(serial, 1 files\).*\n  cancelled  test \(serial, 1 files\)  not started after an earlier FAIL\n/,
+  );
+  expect(failFast.stdout).toContain("pass --no-fail-fast to run every step");
 });
 
 it.each(["install", "lint"])("reports a failing %s step with its output", (step) => {
@@ -1259,7 +1322,7 @@ it.each(["install", "lint"])("reports a failing %s step with its output", (step)
     "packages/example/package.json",
     JSON.stringify({ name: "example", version: "1.0.1" }),
   );
-  const result = project.run(step);
+  const result = project.run(step, { args: ["--no-fail-fast"] });
   expect(result.status, result.stdout + result.stderr).toBe(1);
   const install = project.calls().find(({ args }) => args[0] === "install");
   expect(install?.args, result.stdout + result.stderr).toEqual([

@@ -9,15 +9,18 @@
 //   vp run check:changed <ref>            compare against the merge base with <ref>
 //   vp run check:changed --exact-base <ref>  compare against <ref> itself, as the pre-push hook does
 //   vp run check:changed --concurrency 1  run the steps one at a time
+//   vp run check:changed --no-fail-fast   finish every step after one fails
 //
 // Uncommitted and untracked files count. Affected packages come from
 // .github/scripts/ci-changes.cjs, the same mapping CI uses to gate its jobs.
 // The steps run side by side within a budget derived from the machine's cores
 // and available memory, and each prints its output when it finishes. A step
 // running past the timeout is killed with its process group and reported as
-// TIMEOUT; --total-timeout bounds the whole run, listing and hashing included. A rerun on exactly
-// the files of the last passing run prints that run's summary. Exit codes: 0 pass,
-// 1 fail, 2 files changed during the run (not cached; rerun to check them).
+// TIMEOUT; --total-timeout bounds the whole run, listing and hashing included. The first FAIL
+// kills the running steps the same way and reports them and the queued ones as cancelled, unless
+// --no-fail-fast is passed. A rerun on exactly the files of the last passing run prints that
+// run's summary. Exit codes: 0 pass, 1 fail, 2 files changed during the run (not cached; rerun
+// to check them).
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 
@@ -27,6 +30,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -49,7 +53,7 @@ const GiB = 1024 ** 3;
 export const defaultConcurrency = (cores: number, availableBytes: number) =>
   Math.max(1, Math.min(Math.floor(cores / 2), Math.floor(availableBytes / (6 * GiB))));
 
-export type Outcome = "pass" | "FAIL" | "TIMEOUT";
+export type Outcome = "pass" | "FAIL" | "TIMEOUT" | "cancelled";
 
 export interface Step<R> {
   readonly name: string;
@@ -64,12 +68,14 @@ export interface Step<R> {
 // Interrupting a step at its timeout closes the scopes of the processes it
 // spawned, which kills each one's process group. No step runs past the deadline,
 // an epoch time in milliseconds; one still queued then is reported as TIMEOUT.
+// With failFast, the first FAIL interrupts the others the same way; they report cancelled.
 export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
   steps: ReadonlyArray<Step<R>>,
   options: {
     readonly concurrency: number;
     readonly timeoutSeconds: number;
     readonly deadline?: number;
+    readonly failFast?: boolean;
   },
 ) {
   const budget = yield* Semaphore.make(options.concurrency);
@@ -77,11 +83,14 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
   // take free slots ahead of a waiting heavier one, which would delay typecheck.
   const admission = yield* Semaphore.make(1);
   const locks = { vitest: yield* Semaphore.make(1), cargo: yield* Semaphore.make(1) };
+  const failed = yield* Deferred.make<void>();
   return yield* Effect.forEach(
     steps,
     (step) => {
+      let startedAt: number | undefined;
       const timed = Effect.gen(function* () {
         const started = yield* Clock.currentTimeMillis;
+        startedAt = started;
         const stepLimit = options.timeoutSeconds * 1000;
         const limit = Math.min(stepLimit, (options.deadline ?? Infinity) - started);
         const result =
@@ -112,7 +121,26 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
         () => timed,
         () => budget.release(slots),
       );
-      return step.lock ? locks[step.lock].withPermit(limited) : limited;
+      const locked = step.lock ? locks[step.lock].withPermit(limited) : limited;
+      const cancelled = Effect.gen(function* () {
+        const outcome: Outcome = "cancelled";
+        const seconds = ((yield* Clock.currentTimeMillis) - (startedAt ?? 0)) / 1000;
+        const time =
+          startedAt === undefined
+            ? "not started after an earlier FAIL"
+            : `killed after an earlier FAIL at ${seconds.toFixed(1)}s`;
+        yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
+        return { name: step.name, outcome, time };
+      });
+      const raced = options.failFast
+        ? Effect.raceFirst(locked, Deferred.await(failed).pipe(Effect.andThen(cancelled)))
+        : locked;
+      // Signal only once this step's own race has settled, so a FAIL never cancels itself.
+      return raced.pipe(
+        Effect.tap(({ outcome }) =>
+          outcome === "FAIL" ? Deferred.succeed(failed, undefined) : Effect.void,
+        ),
+      );
     },
     { concurrency: "unbounded" },
   );
@@ -754,6 +782,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly concurrency: Option.Option<number>;
   readonly timeout: Option.Option<number>;
   readonly totalTimeout: Option.Option<number>;
+  readonly failFast: boolean;
 }) {
   const startedAt = yield* Clock.currentTimeMillis;
   const fs = yield* FileSystem.FileSystem;
@@ -1032,6 +1061,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     concurrency,
     timeoutSeconds,
     ...(deadline === undefined ? {} : { deadline }),
+    failFast: input.failFast,
   });
 
   const summary = ["check:changed summary"];
@@ -1042,6 +1072,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     summary.push(
       "  TIMEOUT: ran past --timeout or --total-timeout and was killed; this is not a check " +
         "failure. Raise the timeout or lower --concurrency.",
+    );
+  }
+  if (results.some((result) => result.outcome === "cancelled")) {
+    summary.push(
+      "  cancelled: stopped after the first FAIL; pass --no-fail-fast to run every step.",
     );
   }
   if (plan.ciOnly.length > 0) summary.push(`  CI also runs: ${plan.ciOnly.join(", ")}`);
@@ -1112,6 +1147,12 @@ export const checkChangedCommand = Command.make(
         "Seconds the whole run may take, listing and hashing included; steps still running then are killed and steps not yet started are skipped, both reported as TIMEOUT.",
       ),
       Flag.optional,
+    ),
+    failFast: Flag.Boolean("fail-fast").pipe(
+      Flag.withDescription(
+        "Kill the running steps and skip the queued ones after the first FAIL (not TIMEOUT). On by default; --no-fail-fast runs every step.",
+      ),
+      Flag.withDefault(true),
     ),
   },
   (input) =>

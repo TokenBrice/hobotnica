@@ -66,10 +66,15 @@ Server tests that launch Chromium are named `*.browser.test.ts`. CI runs them in
 
 ## Server test projects
 
-Vitest 5.1.1 drops CLI `--exclude` across declared `test.projects`. The server declares four
-disjoint projects selected with `--project`. The four CI shards combine `parallel` and `serial`.
-Only allowlisted files run in `parallel`, with at most four workers locally and two on CI. New
-files default to `serial` unless they match the dedicated `browser` or `transfer` project.
+Vitest 5.1.1 drops CLI `--exclude` across declared `test.projects`. The server declares five
+disjoint projects selected with `--project`. The four CI shards combine `parallel`, `isolated` and
+`serial`. Only allowlisted files run in `parallel` or `isolated`, with at most four workers locally
+and two on CI. New files default to `serial` unless they match the dedicated `browser` or
+`transfer` project. `parallel` runs with `isolate: false`, so each worker reuses one module graph
+across files. Allowlisted files with module-level `vi.mock` or `vi.stubEnv`, or that import a testkit
+which registers hooks at import, go in `ISOLATED_SERVER_TESTS` instead. The cockpit splits the same
+way: non-JSX `*.test.ts` files run in its `shared` project, and `*.test.tsx` files plus listed
+exceptions stay isolated.
 Pass `--maxWorkers=1` to roll CI back to sequential execution. Shard costs use each project's
 resolved worker count, so the rollback restores full per-file costs.
 
