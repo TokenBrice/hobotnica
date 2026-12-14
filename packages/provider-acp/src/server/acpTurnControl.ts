@@ -52,12 +52,15 @@ const isBusyPromptError = (error: AcpPromptError) =>
 
 function sendPromptWhenIdle<A>(
   turn: Pick<ActiveAcpTurn, "interrupted" | "finalized" | "promptDispatched">,
+  assertPolicy: () => Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>,
   prompt: () => Effect.Effect<A, AcpPromptError>,
   superseded: () => boolean = () => false,
 ): Effect.Effect<A, AcpPromptError> {
-  // A Stop or a prompt-steer can land during the wait, so both are rechecked before each resend.
+  // A Stop, mode change, or prompt-steer can land before or during a busy wait,
+  // so policy and stop state are rechecked before every outbound attempt.
   const stopped = () => turn.interrupted || turn.finalized || superseded();
-  return prompt().pipe(
+  return assertPolicy().pipe(
+    Effect.flatMap(() => prompt()),
     Effect.tapError((error) =>
       isBusyPromptError(error) ? Deferred.succeed(turn.promptDispatched, undefined) : Effect.void,
     ),
@@ -67,7 +70,9 @@ function sendPromptWhenIdle<A>(
         Effect.sleep(ACP_BUSY_PROMPT_RETRY_INTERVAL).pipe(
           Effect.andThen(
             Effect.suspend(() =>
-              stopped() ? Effect.fail(error) : sendPromptWhenIdle(turn, prompt, superseded),
+              stopped()
+                ? Effect.fail(error)
+                : sendPromptWhenIdle(turn, assertPolicy, prompt, superseded),
             ),
           ),
         ),
@@ -841,16 +846,8 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
           (superseded) =>
             sendPromptWhenIdle(
               context,
-              // The agent can leave the policy's mode while this turn awaits admission or
-              // retries a busy agent, so every attempt rechecks it before sending.
-              () =>
-                ctx.ops
-                  .assertPolicyModePermitted(turnInput.runtimePolicy)
-                  .pipe(
-                    Effect.andThen(
-                      ctx.cell.runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
-                    ),
-                  ),
+              () => ctx.ops.assertPolicyModePermitted(context.input.runtimePolicy),
+              () => ctx.cell.runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
               superseded,
             ),
           {
@@ -936,7 +933,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
       text,
       turnInput.message.attachments,
     );
-    const [dispatched, context] = yield* runtimeTransitionPermit.withPermit(
+    const [dispatched, dispatchFailed, context] = yield* runtimeTransitionPermit.withPermit(
       Effect.gen(function* () {
         const context = yield* Ref.get(activeTurn);
         if (
@@ -956,6 +953,10 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
             ? undefined
             : yield* flavor.watchPromptOutcome(context.nativeThreadId);
         const dispatched = yield* Deferred.make<void, never>();
+        const dispatchFailed = yield* Deferred.make<
+          never,
+          ProviderAdapter.ProviderAdapterProtocolError
+        >();
         const steered = yield* ctx.ops.runRuntimeCallbackAtGeneration(
           generation,
           Effect.gen(function* () {
@@ -1029,6 +1030,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
               (superseded) =>
                 sendPromptWhenIdle(
                   context,
+                  () => ctx.ops.assertPolicyModePermitted(context.input.runtimePolicy),
                   () =>
                     ctx.cell.runtime.prompt(
                       { prompt: steerPrompt },
@@ -1039,6 +1041,12 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
                       },
                     ),
                   superseded,
+                ).pipe(
+                  Effect.tapError((error) =>
+                    error._tag === "ProviderAdapterProtocolError"
+                      ? Deferred.fail(dispatchFailed, error).pipe(Effect.asVoid)
+                      : Effect.void,
+                  ),
                 ),
               {
                 generation,
@@ -1057,10 +1065,10 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
             detail: `Provider turn ${turnInput.providerTurnId} ended before it could be steered.`,
           });
         }
-        return [dispatched, context] as const;
+        return [dispatched, dispatchFailed, context] as const;
       }),
     );
-    yield* Deferred.await(dispatched);
+    yield* Effect.raceFirst(Deferred.await(dispatched), Deferred.await(dispatchFailed));
     // A wake run sent no prompt, so its inactivity watchdog waits for this one.
     yield* Deferred.succeed(context.promptDispatched, undefined);
   });

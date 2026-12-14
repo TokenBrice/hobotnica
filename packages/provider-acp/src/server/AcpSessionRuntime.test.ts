@@ -1077,3 +1077,113 @@ it.effect("keeps model switching a session offered later when the same runtime r
     assert.isTrue(switchable());
   }).pipe(Effect.provide(adapterTestLayer)),
 );
+
+it.effect("refuses to steer when the agent leaves the policy mode before the steer prompt", () =>
+  Effect.gen(function* () {
+    const peer = yield* makePeer({
+      modes: {
+        currentModeId: "default",
+        availableModes: ["default", "auto"].map((id) => ({ id, name: id })),
+      },
+    });
+    const modeChanged = yield* Deferred.make<string>();
+    const session = yield* openAdapterSession(peer, "steer-escalation", {
+      steersWithPrompt: () => true,
+      sessionModeForPolicy: () => "default",
+      onSessionEvent: (event) =>
+        event._tag === "ModeChanged"
+          ? Deferred.succeed(modeChanged, event.modeId).pipe(Effect.asVoid)
+          : Effect.void,
+    });
+    const turn = session.turnInput("default");
+    yield* session.runtime.startTurn(turn);
+    const firstPrompt = yield* nextRequest(peer.outgoing);
+    assert.equal(firstPrompt.method, "session/prompt");
+    const started = yield* session.nextEvent("provider_turn.updated");
+
+    // Agent escalates out of the policy mode while the turn is active, before a steer is sent.
+    yield* peer.send({
+      method: "session/update",
+      params: {
+        sessionId: "native",
+        update: { sessionUpdate: "current_mode_update", currentModeId: "auto" },
+      },
+    });
+    assert.equal(yield* Deferred.await(modeChanged), "auto");
+
+    const error = yield* session.runtime
+      .steerTurn({
+        threadId: turn.threadId,
+        runId: turn.runId,
+        providerThread: session.providerThread,
+        providerTurnId: started.providerTurn.id,
+        message: { ...turn.message, text: "Steer after escalation", attachments: [] },
+      })
+      .pipe(Effect.flip);
+    assert.equal(error._tag, "ProviderAdapterSteerRunError");
+    assert.equal((yield* session.nextEvent("turn.terminal")).status, "failed");
+    assert.equal(yield* Queue.size(peer.outgoing), 0);
+  }).pipe(Effect.provide(adapterTestLayer)),
+);
+
+it.effect(
+  "refuses a steer busy retry when the agent leaves the policy mode during the retry wait",
+  () =>
+    Effect.gen(function* () {
+      const peer = yield* makePeer({
+        modes: {
+          currentModeId: "default",
+          availableModes: ["default", "auto"].map((id) => ({ id, name: id })),
+        },
+      });
+      const modeChanged = yield* Deferred.make<string>();
+      const session = yield* openAdapterSession(peer, "steer-busy-escalation", {
+        steersWithPrompt: () => true,
+        sessionModeForPolicy: () => "default",
+        onSessionEvent: (event) =>
+          event._tag === "ModeChanged"
+            ? Deferred.succeed(modeChanged, event.modeId).pipe(Effect.asVoid)
+            : Effect.void,
+      });
+      const turn = session.turnInput("default");
+      yield* session.runtime.startTurn(turn);
+      const firstPrompt = yield* nextRequest(peer.outgoing);
+      assert.equal(firstPrompt.method, "session/prompt");
+      const started = yield* session.nextEvent("provider_turn.updated");
+
+      const steerFiber = yield* session.runtime
+        .steerTurn({
+          threadId: turn.threadId,
+          runId: turn.runId,
+          providerThread: session.providerThread,
+          providerTurnId: started.providerTurn.id,
+          message: { ...turn.message, text: "Steer hitting busy", attachments: [] },
+        })
+        .pipe(Effect.forkChild);
+      const steerPrompt = yield* nextRequest(peer.outgoing);
+      assert.equal(steerPrompt.method, "session/prompt");
+      yield* Fiber.join(steerFiber);
+
+      // Agent rejects the steer as busy, then escalates before the 1s busy retry fires.
+      yield* peer.send({
+        id: steerPrompt.id!,
+        error: { code: -32000, message: "Agent is already processing a prompt" },
+      });
+      yield* peer.send({
+        method: "session/update",
+        params: {
+          sessionId: "native",
+          update: { sessionUpdate: "current_mode_update", currentModeId: "auto" },
+        },
+      });
+      assert.equal(yield* Deferred.await(modeChanged), "auto");
+      yield* TestClock.adjust("1 second");
+
+      const outcome = yield* Effect.raceFirst(
+        session.nextEvent("turn.terminal").pipe(Effect.map((terminal) => terminal.status)),
+        nextRequest(peer.outgoing).pipe(Effect.map((request) => request.method)),
+      );
+      assert.equal(outcome, "failed");
+      assert.equal(yield* Queue.size(peer.outgoing), 0);
+    }).pipe(Effect.provide(adapterTestLayer)),
+);
