@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   ContextTransferId,
   EnvironmentId,
   NodeId,
@@ -19,10 +20,13 @@ import {
   WAVE_PAGE_NEXT_PAGE,
   WAVE_PAGE_NEXT_PAGE_DETAIL,
   WAVE_PAGE_NEXT_TRUNCATED,
+  batchEnvelope,
+  batchWake,
   compactTaskResult,
   compactWaveMemberWithin,
   jsonBytes,
   oversizedBatchTask,
+  pausedTaskNext,
   waveMemberWithin,
   toolResultBytes,
   wavePageUnlisted,
@@ -459,5 +463,40 @@ describe("wave page hints", () => {
       WAVE_PAGE_NEXT_PAGE_DETAIL,
       "More members remain: call task_status({ waveId, cursor: nextCursor, detail: true }).",
     );
+  });
+});
+
+describe("paused task hints", () => {
+  const resumable = pause({ requiredNativeSessionId: "native-session" });
+  const paused = (overrides: Partial<Pause>) =>
+    fullRecord({ status: "paused", workState: "working", pause: { ...resumable, ...overrides } });
+
+  it("recommend task_resume only for a pause its session can continue", () => {
+    assert.equal(
+      pausedTaskNext(paused({})),
+      `Paused. Continue with task_resume({ taskId, expectedSourceRunId: "${runId}", clientRequestId }).`,
+    );
+    assert.isUndefined(pausedTaskNext(paused({ canContinueInSession: false })));
+    assert.isUndefined(pausedTaskNext(paused({ requiredNativeSessionId: null })));
+    assert.isUndefined(pausedTaskNext(paused({ remainingContinuations: 0 })));
+    assert.isUndefined(pausedTaskNext(fullRecord({ pause: resumable })));
+  });
+
+  it("keep a task's resume hint off the batch page while the running hint rises to it", () => {
+    const resume = pausedTaskNext(paused({}));
+    assert.isUndefined(batchWake(resume));
+    assert.deepEqual(batchEnvelope(undefined, false, batchWake(resume)), {});
+    assert.equal(batchWake(ORCHESTRATOR_MCP_RUNNING_TASK_NEXT), ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+    assert.deepEqual(
+      batchEnvelope(undefined, false, batchWake(ORCHESTRATOR_MCP_RUNNING_TASK_NEXT)),
+      { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT },
+    );
+    // The compact row still names the pause it belongs to.
+    assert.deepEqual(compactTaskResult(paused({})).pause, {
+      sourceRunId: runId,
+      reason: "turn_limit",
+      canContinueInSession: true,
+      remainingContinuations: 2,
+    });
   });
 });

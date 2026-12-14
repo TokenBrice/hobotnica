@@ -299,6 +299,54 @@ it.effect("admits another parent's delegated start ahead of a large wave's queue
   }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))),
 );
 
+it.effect("keeps unrelated effects claimable when a delegated thread row is malformed", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const workerId = "malformed-thread-worker";
+    const delegatedThread = ThreadId.make("thread:malformed");
+    const delegatedRun = RunId.make("run:malformed");
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, created_at, updated_at, payload_json)
+      VALUES (${delegatedThread}, 'project', 'malformed', '2026-01-01', '2026-01-01', '{not json')
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+      VALUES (${delegatedRun}, ${delegatedThread}, 1, 'codex', 'pooled', 'starting', '2026-01-01',
+        '{"delegatedAdmissionLimit":1}')
+    `;
+    yield* outbox.enqueue([
+      {
+        id: "start-malformed",
+        commandId: CommandId.make("command:start-malformed"),
+        threadId: delegatedThread,
+        request: { type: "provider-turn.start", runId: delegatedRun },
+      },
+      {
+        id: "unrelated",
+        commandId: CommandId.make("command:unrelated"),
+        threadId: ThreadId.make("thread:unrelated"),
+        request: {
+          type: "runtime-request.respond",
+          requestId: RuntimeRequestId.make("request:unrelated"),
+          providerSessionId: ProviderSessionId.make("session:unrelated"),
+          decision: "accept",
+        },
+      },
+    ]);
+
+    // The malformed row falls back to its own thread as the parent and is still admitted.
+    assert.isFalse(yield* outbox.awaitsDelegatedAdmission(delegatedRun));
+    const claimed = new Set<string>();
+    for (let index = 0; index < 2; index++) {
+      claimed.add(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id);
+    }
+    assert.deepEqual([...claimed].toSorted(), ["start-malformed", "unrelated"]);
+  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))),
+);
+
 it.effect("admits past a waiting start its own thread blocks and admits none while draining", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

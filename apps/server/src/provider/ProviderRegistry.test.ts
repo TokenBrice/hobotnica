@@ -18,6 +18,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
@@ -3030,6 +3031,74 @@ it.layer(
           assert.strictEqual(yield* Ref.get(refreshCalls), 2);
         }).pipe(Effect.provide(runtimeServices));
       }),
+    );
+
+    it.effect(
+      "an interruption at any point before the probe starts never strands later refreshes",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("codex");
+          const instanceId = ProviderInstanceId.make("codex");
+          const provider = {
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "1.0.0",
+            models: [],
+            slashCommands: [],
+            skills: [],
+          } as const satisfies ServerProvider;
+          const instances = [
+            makeProviderInstance(
+              instanceId,
+              driver,
+              "codex:instance:codex",
+              Effect.succeed(provider),
+              { snapshot: { refresh: Effect.succeed(provider) } },
+            ),
+          ] satisfies ReadonlyArray<ProviderInstance>;
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const runtimeServices = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(layerStaticInstanceRegistry(instances)),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-interrupted-claim-",
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            // Warm the cached PATH refresh so every later step runs synchronously.
+            yield* registry.refreshInstance(instanceId);
+            // One op per slice makes each parent yield advance the refresh by one instruction,
+            // so the sweep interrupts it at every boundary, including between claim and fork.
+            for (const refresh of [registry.refreshInstance(instanceId), registry.refresh()]) {
+              for (let steps = 0; steps < 120; steps++) {
+                const victim = yield* refresh.pipe(
+                  Effect.provideService(Scheduler.MaxOpsBeforeYield, 1),
+                  Effect.forkChild,
+                );
+                for (let step = 0; step < steps; step++) yield* Effect.yieldNow;
+                yield* Fiber.interrupt(victim);
+                // A stranded claim would leave these joining a completion nothing settles.
+                expect(yield* registry.refreshInstance(instanceId)).toEqual([
+                  expect.objectContaining(provider),
+                ]);
+                expect(yield* registry.refresh()).toEqual([expect.objectContaining(provider)]);
+              }
+            }
+          }).pipe(Effect.provide(runtimeServices));
+        }),
     );
 
     it.effect(

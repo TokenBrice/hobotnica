@@ -1803,7 +1803,7 @@ describe("OrchestratorMcpService", () => {
             sourceRunId: cutRun,
             reason: "turn_limit" as const,
             partialSummary,
-            requiredNativeSessionId: null,
+            requiredNativeSessionId: "native-session:mcp-compact",
             canContinueInSession: true,
             remainingContinuations: 3,
           },

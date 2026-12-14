@@ -2657,10 +2657,16 @@ describe("source control tools", () => {
           nextCursor: null,
         },
       };
+      const revisions: Array<unknown> = [];
       const harness = yield* makeHarness({
         thread: branchThread,
         pullRequests: {
-          diff: (input) => Effect.succeed(pages[input.cursor ?? "first"]!),
+          detail: () => Effect.succeed({ ...detail, headSha: "head-1", baseSha: "base-1" }),
+          diff: (input) =>
+            Effect.sync(() => {
+              revisions.push(input.revision);
+              return pages[input.cursor ?? "first"]!;
+            }),
           submitReview: (input) => Effect.sync(() => void reviews.push(input)),
         },
       });
@@ -2686,6 +2692,11 @@ describe("source control tools", () => {
             { path: "a.ts", position: { kind: "deleted", oldLine: 1 } },
           ],
         },
+      ]);
+      // Every page is read at the detail's revision, so it reuses pull_request_read's cache.
+      expect(revisions).toEqual([
+        { headSha: "head-1", baseSha: "base-1" },
+        { headSha: "head-1", baseSha: "base-1" },
       ]);
 
       // A line the diff never shows fails before anything is posted.

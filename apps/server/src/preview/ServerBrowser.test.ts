@@ -698,6 +698,93 @@ it.effect("stops typing long text at the request's deadline and says how far it 
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a short wait that asks for a snapshot keeps half its time for the wait", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
+      yield* Effect.addFinalizer(() => Effect.sync(() => clock.mockRestore()));
+      const failure = yield* broker
+        .invoke<void>({
+          scope,
+          tabId,
+          operation: "waitFor",
+          input: { urlIncludes: "never", timeoutMs: 40, snapshot: {} },
+          timeoutMs: 40,
+        })
+        .pipe(Effect.flip);
+      // A fixed 2.5s reserve would have left this wait 1ms.
+      expect(failure).toMatchObject({ _tag: "PreviewAutomationTimeoutError", timeoutMs: 20 });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "an action stops at its share of the deadline and skips a snapshot the deadline has passed",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { broker, tabId } = yield* ready;
+        const page = contexts[0]!.page;
+        let now = 1_000;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+        yield* Effect.addFinalizer(() => Effect.sync(() => clock.mockRestore()));
+        const timeouts: Array<number | undefined> = [];
+        page.locator.mockImplementation(() => ({
+          evaluate: async (_probe: unknown, _arg: unknown, options?: { timeout?: number }) => {
+            timeouts.push(options?.timeout);
+            return [{ value: "a", label: "A" }];
+          },
+          selectOption: async (values: string[], options?: { timeout?: number }) => {
+            timeouts.push(options?.timeout);
+            // The selection lands, but only after the whole request's deadline.
+            now += 20_000;
+            return values;
+          },
+        }));
+        const result = yield* broker.invoke<Record<string, unknown>>({
+          scope,
+          tabId,
+          operation: "select",
+          input: { selector: "#pick", values: ["a"], timeoutMs: 10_000, snapshot: {} },
+          timeoutMs: 10_000,
+        });
+        // 10s less the 2.5s snapshot reserve, not the 15s default.
+        expect(timeouts).toEqual([7_500, 7_500]);
+        expect(result).toMatchObject({
+          selected: ["a"],
+          pageUrl: page.url(),
+          snapshotError: expect.stringMatching(/deadline passed/),
+        });
+        expect(result).not.toHaveProperty("snapshot");
+        expect(page.ariaSnapshot).not.toHaveBeenCalled();
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a click that navigates keeps its result when its snapshot's locator went stale", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const page = contexts[0]!.page;
+      const click = vi.fn(async () => page.commit("https://example.com/next"));
+      Object.assign(page, { mouse: { click }, off: vi.fn() });
+      const result = yield* broker.invoke<Record<string, unknown>>({
+        scope,
+        tabId,
+        operation: "click",
+        input: { x: 10, y: 20, snapshot: { locator: "aria-ref=e9" } },
+      });
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({
+        pageUrl: "https://example.com/next",
+        snapshotError: expect.stringMatching(/stale/),
+      });
+      expect(result).not.toHaveProperty("snapshot");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("reports a pending dialog without evaluating the page and resolves it explicitly", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1293,7 +1380,13 @@ it.effect("reports the latest file picker and uploads through the broker", () =>
     });
     yield* upload([absolute]);
     expect(firstFiles).not.toHaveBeenCalled();
-    expect(secondFiles).toHaveBeenCalledExactlyOnceWith([absolute], { timeout: 15_000 });
+    // The picker gets what is left of the request's 15s deadline.
+    expect(secondFiles).toHaveBeenCalledExactlyOnceWith([absolute], {
+      timeout: expect.any(Number),
+    });
+    const [[, { timeout }]] = secondFiles.mock.calls as unknown as [[unknown, { timeout: number }]];
+    expect(timeout).toBeGreaterThan(0);
+    expect(timeout).toBeLessThanOrEqual(15_000);
     expect((yield* status).fileChooser).toBeNull();
   }).pipe(Effect.provide(layer)),
 );

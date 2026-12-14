@@ -25,7 +25,7 @@ const HtmlPath = Schema.String.annotate({
 const PAGE_RULES = "Inline CSS/JS. Embeds absolute local image paths. Loads remote URLs as-is.";
 
 export const HtmlPreviewTool = Tool.make("html_preview", {
-  description: `Preview HTML (PNG, contentHeight, logs). ${PAGE_RULES} ${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE} Choices: data-hbt-choice="<id>" (optional data-hbt-label) or window.hobotnicaBoard.setSelection({items:[{id,state:"pick"|"reject"|"like"|"note",note?:"text"}]}).`,
+  description: `Preview HTML (PNG, contentHeight, logs). ${PAGE_RULES} ${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE}`,
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),
@@ -70,9 +70,7 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
   ],
 })
   .annotate(Tool.Title, "Preview HTML")
-  .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 

@@ -669,7 +669,7 @@ const ThreadResponse = Schema.Struct({
 
 const RespondToPullRequestTool = Tool.make("pull_request_respond", {
   description:
-    "Reply, resolve, or reopen review threads (`responses` batches). Omit `reviewThreadId` for a PR comment.",
+    "Reply, resolve, or reopen review threads (`responses` batches; each item reports its own `error`). Omit `reviewThreadId` for a PR comment.",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     reviewThreadId: Schema.optional(TrimmedNonEmptyString),

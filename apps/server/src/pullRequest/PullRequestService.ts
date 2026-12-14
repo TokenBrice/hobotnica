@@ -1748,10 +1748,12 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  /** `raw` keeps long lines whole and says which source a slice came from, for paging by bytes. */
+  /**
+   * Raw reads keep long lines whole and say which source a slice came from, for paging by bytes;
+   * pinned and unpinned reads alike, so a withheld file's patch is never cut or unlabeled.
+   */
   const diffUncached = (
     input: PullRequestDiffInput,
-    raw: boolean,
   ): Effect.Effect<PullRequestDiffResult, PullRequestError> =>
     requireProject(input).pipe(
       Effect.flatMap((project) =>
@@ -1770,7 +1772,7 @@ export const make = Effect.gen(function* () {
                   host: project.host,
                   number: input.number,
                   ...(input.path === undefined ? {} : { path: input.path }),
-                  ...(raw ? { raw: true } : {}),
+                  raw: true,
                   ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
                 })
                 .pipe(Effect.mapError(toPullRequestError("diff")))
@@ -2697,14 +2699,11 @@ export const make = Effect.gen(function* () {
   const diffCache = yield* Cache.makeWith(
     (key: string) => {
       const [reference, , , cursor, path] = JSON.parse(key) as DiffKey;
-      return diffUncached(
-        {
-          ...refOfCacheKey(reference),
-          ...(path === null ? {} : { path }),
-          ...(cursor === null ? {} : { cursor }),
-        },
-        true,
-      );
+      return diffUncached({
+        ...refOfCacheKey(reference),
+        ...(path === null ? {} : { path }),
+        ...(cursor === null ? {} : { cursor }),
+      });
     },
     {
       capacity: DIFF_CACHE_CAPACITY,
@@ -2727,7 +2726,7 @@ export const make = Effect.gen(function* () {
       );
     });
   const diff: PullRequestService["Service"]["diff"] = ({ revision, ...input }) => {
-    if (revision === undefined) return diffUncached(input, false);
+    if (revision === undefined) return diffUncached(input);
     const key = JSON.stringify([
       diffReferenceKey(input),
       revision.headSha,

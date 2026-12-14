@@ -46,6 +46,8 @@ const actionFields = {
   newPopupTabId: PreviewAutomationTabTargetInput.fields.tabId,
   // Bounded preview_snapshot metadata, present when the call asked for `snapshot`.
   snapshot: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  // Set instead of `snapshot` when the action succeeded but its follow-up snapshot failed.
+  snapshotError: Schema.optional(Schema.String),
 };
 const PreviewActionResult = Schema.Struct(actionFields);
 

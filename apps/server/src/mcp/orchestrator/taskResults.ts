@@ -44,7 +44,7 @@ import {
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import type { McpThreadInvocationScope } from "../McpInvocationContext.ts";
 import { errorMessage, failure, mapThreadManagementFailure, stableCommandId } from "./access.ts";
-import { runExecutedModel } from "./resultFormat.ts";
+import { pausedTaskNext, runExecutedModel } from "./resultFormat.ts";
 import type { makeAccess } from "./access.ts";
 
 const MAX_LISTED_TASKS = 10;
@@ -841,11 +841,9 @@ export const makeTaskResults = (
     wakes: boolean,
   ): OrchestratorMcpDelegateTaskResult => {
     const { result } = prepared;
-    if (result.status === "paused" && result.pause !== undefined && !prepared.autoContinuing) {
-      return {
-        ...result,
-        next: `Paused. Continue with task_resume({ taskId, expectedSourceRunId: "${result.pause.sourceRunId}", clientRequestId }).`,
-      };
+    if (result.status === "paused" && !prepared.autoContinuing) {
+      const next = pausedTaskNext(result);
+      return next === undefined ? result : { ...result, next };
     }
     return wakes &&
       prepared.canWake &&

@@ -547,8 +547,11 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         }
       `;
 
+    // One malformed thread row must not make json_extract throw for every claim sharing this CTE.
     const delegatingParent = sql`COALESCE(
-      json_extract(thread.payload_json, '$.lineage.parentThreadId'), run.thread_id
+      CASE WHEN json_valid(thread.payload_json)
+        THEN json_extract(thread.payload_json, '$.lineage.parentThreadId') END,
+      run.thread_id
     )`;
     const delegatedAdmissionState = sql`
       delegated_waiting AS MATERIALIZED (

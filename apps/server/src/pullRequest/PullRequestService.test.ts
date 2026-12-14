@@ -2953,6 +2953,7 @@ it.effect("a refused merge notifies readers so they re-read the conflicting stat
 it.effect("caches a diff page by the revision it was read at, until the PR is invalidated", () =>
   Effect.gen(function* () {
     const reads: Array<string> = [];
+    const raw: Array<boolean | undefined> = [];
     const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
     const service = yield* makeService({
       projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
@@ -2961,6 +2962,7 @@ it.effect("caches a diff page by the revision it was read at, until the PR is in
           getDiff: (input) =>
             Effect.sync(() => {
               reads.push(input.cursor ?? "first");
+              raw.push(input.raw);
               return {
                 patch: `page ${input.cursor ?? "first"}`,
                 truncated: false,
@@ -2982,6 +2984,8 @@ it.effect("caches a diff page by the revision it was read at, until the PR is in
     // Without a revision there is nothing to pin a cached patch to.
     yield* service.diff(reference);
     assert.deepStrictEqual(reads, ["first", "2", "first", "first"]);
+    // Unpinned reads stay raw too, so a withheld file's patch keeps its whole lines and source.
+    assert.deepStrictEqual(raw, [true, true, true, true]);
 
     yield* service.invalidate({ reference });
     assert.strictEqual((yield* service.diff(at("head-1"))).patch, "page first");

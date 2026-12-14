@@ -17,6 +17,7 @@ import {
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadTimelineItem,
   type ThreadId,
+  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   isTerminalDelegatedTaskStatus,
   latestProviderTurnForAttempt,
 } from "@hobotnica/contracts";
@@ -626,6 +627,23 @@ function waveHandleTail(
   if (toolResultBytes(handle) <= maxBytes) return handle;
   const unlabeled = { ...handle, label: null };
   return toolResultBytes(unlabeled) <= maxBytes ? unlabeled : { ...unlabeled, task: null };
+}
+
+/** Only a pause its session can still continue gets a resume hint; the reducer refuses others. */
+export function pausedTaskNext(result: OrchestratorMcpDelegateTaskResult): string | undefined {
+  const { pause } = result;
+  return result.status === "paused" &&
+    pause !== undefined &&
+    pause.canContinueInSession &&
+    pause.requiredNativeSessionId !== null &&
+    pause.remainingContinuations > 0
+    ? `Paused. Continue with task_resume({ taskId, expectedSourceRunId: "${pause.sourceRunId}", clientRequestId }).`
+    : undefined;
+}
+
+/** A batch page's `next` covers every row, so only the shared running-task hint rises to it. */
+export function batchWake(next: string | undefined): string | undefined {
+  return next === ORCHESTRATOR_MCP_RUNNING_TASK_NEXT ? next : undefined;
 }
 
 export function batchEnvelope(

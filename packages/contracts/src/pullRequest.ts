@@ -707,12 +707,6 @@ export const PullRequestUnavailableReason = Schema.Literals([
 ]);
 export type PullRequestUnavailableReason = typeof PullRequestUnavailableReason.Type;
 
-/**
- * `author:me` names whoever is signed in to the host being read, GitHub's `@me` spelled either
- * way. A host's own search would answer it, but the page and the server both re-check an author
- * against the row's login, so the name is resolved before either comparison rather than being
- * matched as the literal login "me".
- */
 export class PullRequestUnavailableError extends Schema.TaggedError<PullRequestUnavailableError>()(
   "PullRequestUnavailableError",
   {

@@ -70,32 +70,45 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
   return { ...source, localImageRoot } satisfies HtmlRender.HtmlRenderSource;
 });
 
+interface PreviewInput {
+  readonly path?: string | undefined;
+  readonly html?: string | undefined;
+  readonly width?: number | undefined;
+  readonly appearance?: "dark" | "light" | undefined;
+  readonly save?: boolean | undefined;
+}
+
+// Local-file access limits this host browser to T3-launched agents.
+const previewHtml = Effect.fn("HtmlToolkit.preview")(function* (input: PreviewInput) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_preview");
+  const htmlRender = yield* HtmlRender.HtmlRender;
+  const source = yield* pageSource(input);
+  const { png, ...preview } = yield* htmlRender
+    .preview({
+      ...source,
+      threadId: thread.threadId,
+      width: input.width,
+      appearance: input.appearance,
+    })
+    .pipe(Effect.mapError(toFailure));
+  return {
+    ...preview,
+    screenshot: {
+      mimeType: "image/png" as const,
+      data: png,
+      width: preview.width,
+      height: preview.capturedHeight,
+    },
+  };
+});
+
 const handlers = {
-  // Local-file access limits this host browser to T3-launched agents.
-  html_preview: McpToolAccess.readsAsCaller((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_preview");
-      const htmlRender = yield* HtmlRender.HtmlRender;
-      const source = yield* pageSource(input);
-      const { png, ...preview } = yield* htmlRender
-        .preview({
-          ...source,
-          threadId: thread.threadId,
-          width: input.width,
-          appearance: input.appearance,
-        })
-        .pipe(Effect.mapError(toFailure));
-      return {
-        ...preview,
-        screenshot: {
-          mimeType: "image/png" as const,
-          data: png,
-          width: preview.width,
-          height: preview.capturedHeight,
-        },
-      };
-    }),
+  // Saving writes a PNG to disk, so it needs a live caller with write access; a look does not.
+  html_preview: McpToolAccess.either(
+    (input: PreviewInput) => input.save === true,
+    McpToolAccess.actsAsCaller(previewHtml),
+    McpToolAccess.readsAsCaller(previewHtml),
   ),
   html_render: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {

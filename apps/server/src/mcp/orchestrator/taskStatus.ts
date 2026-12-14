@@ -42,6 +42,7 @@ import {
   WAVE_PAGE_NEXT_TRUNCATED,
   type WaveStatusMember,
   batchEnvelope,
+  batchWake,
   callToolResultBytes,
   compactTaskResult,
   compactWaveMemberWithin,
@@ -327,7 +328,7 @@ export const makeTaskStatus = (
       const offset = start + tasks.length + 1;
       const nextCursor =
         offset < taskIds.length ? encodeStatusCursor(selection, offset) : undefined;
-      if (!detail) wake ??= response.next;
+      if (!detail) wake ??= batchWake(response.next);
       const candidate = batchEnvelope(nextCursor, detail, wake);
       const row = detail ? response : compactTaskResult(response);
       const bytes = toolResultBytes(row);
@@ -337,7 +338,7 @@ export const makeTaskStatus = (
       ) {
         if (tasks.length > 0) break;
         // An oversized first record gets a page to itself, keeping the cursor moving.
-        const envelope = batchEnvelope(nextCursor, detail, response.next, true);
+        const envelope = batchEnvelope(nextCursor, detail, batchWake(response.next), true);
         const budget =
           THREAD_READ_RESULT_MAX_BYTES - callToolResultBytes({ ...envelope, tasks: [] });
         const fitted = oversizedBatchTask(response, detail, budget);

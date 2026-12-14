@@ -193,8 +193,15 @@ const READ_OPERATIONS: ReadonlySet<PreviewAutomationRequest["operation"]> = new 
   "waitFor",
 ]);
 
-/** Of an action's or wait's deadline, the part left for the snapshot it asked for afterwards. */
+/** Of an action's or wait's deadline, the most left for the snapshot it asked for afterwards. */
 const FOLLOW_UP_SNAPSHOT_RESERVE_MS = 2_500;
+
+/** A short request splits its time evenly instead of leaving the action almost none. */
+const followUpSnapshotReserveMs = (availableMs: number) =>
+  Math.min(FOLLOW_UP_SNAPSHOT_RESERVE_MS, Math.max(0, Math.floor(availableMs / 2)));
+
+/** Playwright reads a timeout of 0 as none, so an expired deadline still gets 1ms. */
+const remainingMs = (deadlineMs: number) => Math.max(1, Math.floor(deadlineMs - performance.now()));
 
 const AGENT_TAB_LIMIT = 8;
 const SERVER_TAB_LIMIT = 32;
@@ -1424,9 +1431,19 @@ const make = Effect.gen(function* () {
     assertNavigationSucceeded(tab);
   };
 
-  const withCaptureLock = <A>(tab: ServerTab, operation: () => Promise<A>): Promise<A> => {
+  const withCaptureLock = <A>(
+    tab: ServerTab,
+    deadlineMs: number,
+    operation: () => Promise<A>,
+  ): Promise<A> => {
     const run = tab.captureLock.then(() => {
       if (tab.closing) throw new Error("The preview tab closed.");
+      if (performance.now() >= deadlineMs)
+        throw new ServerBrowserPage.ServerBrowserOperationError({
+          tag: "PreviewAutomationTimeoutError",
+          message:
+            "The request's deadline passed while its snapshot waited for another capture. Take another snapshot.",
+        });
       return operation();
     });
     tab.captureLock = run.then(constVoid, constVoid);
@@ -1764,25 +1781,31 @@ const make = Effect.gen(function* () {
     };
     if (snapshot === undefined || request.operation === "snapshot")
       return executeTabOperation(tab, request, deadlineMs);
-    const actionDeadlineMs = deadlineMs - FOLLOW_UP_SNAPSHOT_RESERVE_MS;
-    const remainingMs = Math.max(1, Math.floor(actionDeadlineMs - performance.now()));
+    const actionDeadlineMs = deadlineMs - followUpSnapshotReserveMs(deadlineMs - performance.now());
+    const actionMs = remainingMs(actionDeadlineMs);
     const result = await executeTabOperation(
       tab,
       {
         ...request,
         input:
           request.operation === "waitFor"
-            ? { ...input, timeoutMs: Math.min(input.timeoutMs ?? remainingMs, remainingMs) }
+            ? { ...input, timeoutMs: Math.min(input.timeoutMs ?? actionMs, actionMs) }
             : input,
       },
       actionDeadlineMs,
     );
-    const observed = await executeTabOperation(
-      tab,
-      { ...request, operation: "snapshot", input: snapshot },
-      deadlineMs,
-    );
-    return { ...(typeof result === "object" && result !== null ? result : {}), snapshot: observed };
+    const fields = typeof result === "object" && result !== null ? result : {};
+    // The action already happened: report a failed look separately so a retry cannot repeat it.
+    try {
+      const observed = await executeTabOperation(
+        tab,
+        { ...request, operation: "snapshot", input: snapshot },
+        deadlineMs,
+      );
+      return { ...fields, snapshot: observed };
+    } catch (cause) {
+      return { ...fields, snapshotError: ServerBrowserPage.toOperationError(cause).message };
+    }
   };
 
   const executeTabOperation = async (
@@ -1826,7 +1849,7 @@ const make = Effect.gen(function* () {
       }
       case "snapshot": {
         const snapshotInput = input as PreviewAutomationSnapshotInput | undefined;
-        return withCaptureLock(tab, async () => {
+        return withCaptureLock(tab, deadlineMs, async () => {
           const previous = tab.lastSnapshot;
           const console = new Set(tab.consoleEntries);
           const network = new Map(
@@ -1835,6 +1858,7 @@ const make = Effect.gen(function* () {
           const actions = new Set(tab.actionTimeline);
           const rendering = {
             ...tab,
+            deadline: Date.now() + (deadlineMs - performance.now()),
             renderScale: RENDER_SCALE,
             exactViewportSize: tab.zoomFactor === 1 && tab.page.viewportSize() !== null,
             ...snapshotInput,
@@ -1869,33 +1893,46 @@ const make = Effect.gen(function* () {
         // Time spent queued behind other work on this tab counts against the broker's deadline.
         const clickInput = {
           ...(input as PreviewAutomationClickInput),
-          timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
+          timeoutMs: remainingMs(deadlineMs),
         };
         await recordAction(tab, "click", () => ServerBrowserPage.click(tab.page, clickInput));
         return undefined;
       }
+      // Like click, every timed action stops at the deadline its caller was given.
       case "hover":
         return recordAction(tab, "hover", () =>
-          ServerBrowserPage.hover(tab.page, input as PreviewAutomationHoverInput),
+          ServerBrowserPage.hover(tab.page, {
+            ...(input as PreviewAutomationHoverInput),
+            timeoutMs: remainingMs(deadlineMs),
+          }),
         );
       case "select":
         return recordAction(tab, "select", () =>
-          ServerBrowserPage.select(tab.page, input as PreviewAutomationSelectInput),
+          ServerBrowserPage.select(tab.page, {
+            ...(input as PreviewAutomationSelectInput),
+            timeoutMs: remainingMs(deadlineMs),
+          }),
         );
       case "drag":
         return recordAction(tab, "drag", () =>
-          ServerBrowserPage.drag(tab.page, input as PreviewAutomationDragInput),
+          ServerBrowserPage.drag(tab.page, {
+            ...(input as PreviewAutomationDragInput),
+            timeoutMs: remainingMs(deadlineMs),
+          }),
         );
       case "upload":
         return recordAction(tab, "upload", () =>
-          uploadFiles(tab, input as PreviewAutomationUploadInput),
+          uploadFiles(tab, {
+            ...(input as PreviewAutomationUploadInput),
+            timeoutMs: remainingMs(deadlineMs),
+          }),
         );
       case "fill": {
         const fillInput = input as PreviewAutomationFillInput;
         return recordAction(tab, "fill", () =>
           ServerBrowserPage.fill(tab.page, {
             ...fillInput,
-            timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
+            timeoutMs: remainingMs(deadlineMs),
           }),
         );
       }
@@ -1903,7 +1940,7 @@ const make = Effect.gen(function* () {
         // As for click: typing stops at the broker's deadline instead of running on after the reply.
         const typeInput = {
           ...(input as PreviewAutomationTypeInput),
-          timeoutMs: Math.max(1, Math.floor(deadlineMs - performance.now())),
+          timeoutMs: remainingMs(deadlineMs),
         };
         return recordAction(tab, "type", () => ServerBrowserPage.type(tab.page, typeInput));
       }

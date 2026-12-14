@@ -296,12 +296,12 @@ interface SnapshotStages {
   readonly timedOut: Set<SnapshotStage>;
 }
 
-const snapshotTimedOut = (stages?: SnapshotStages) =>
+const snapshotTimedOut = (stages?: SnapshotStages, timeoutMs = SNAPSHOT_TIMEOUT_MS) =>
   new ServerBrowserOperationError({
     tag: "PreviewAutomationTimeoutError",
-    message: `Snapshot capture timed out after ${SNAPSHOT_TIMEOUT_MS}ms. Try the snapshot again.`,
+    message: `Snapshot capture timed out after ${timeoutMs}ms. Try the snapshot again.`,
     detail: {
-      timeoutMs: SNAPSHOT_TIMEOUT_MS,
+      timeoutMs,
       pendingStages: stages ? [...new Set([...stages.timedOut, ...stages.running.keys()])] : [],
     },
   });
@@ -638,6 +638,8 @@ type SnapshotInput = PreviewAutomationSnapshotInput & {
   readonly consoleEntries: ReadonlyArray<PreviewAutomationConsoleEntry>;
   readonly networkEntries: ReadonlyArray<PreviewAutomationNetworkEntry>;
   readonly actionTimeline: PreviewAutomationSnapshot["actionTimeline"];
+  /** The caller's absolute deadline (`Date.now()` epoch ms); the capture never runs past it. */
+  readonly deadline?: number | undefined;
 };
 
 /** The scale a page renders at and its viewport in device-independent pixels. */
@@ -680,6 +682,7 @@ const fullPageCapture = async (cdp: CDPSession) => {
 const capture = async (
   input: SnapshotInput,
   deadline: number,
+  budgetMs: number,
   stages: SnapshotStages,
   metadataOnly: boolean,
 ) => {
@@ -710,7 +713,7 @@ const capture = async (
   };
   const scale = viewportPixels ? Math.min(1, MAX_SCREENSHOT_WIDTH / viewportPixels.width) : 1;
   // A late metrics reply must not begin a capture after viewers have resumed.
-  if (Date.now() >= deadline) throw snapshotTimedOut();
+  if (Date.now() >= deadline) throw snapshotTimedOut(undefined, budgetMs);
   const target = targetLocator(input.page, input);
   const state = refsFor(input.page);
   invalidateRefs(input.page);
@@ -838,26 +841,36 @@ const capture = async (
 const snapshotTurns = new WeakMap<Page, number>();
 
 const runSnapshot = async (input: SnapshotInput, metadataOnly: boolean) => {
-  const deadline = Date.now() + SNAPSHOT_TIMEOUT_MS;
+  const started = Date.now();
+  const deadline = Math.min(started + SNAPSHOT_TIMEOUT_MS, input.deadline ?? Infinity);
+  const budgetMs = Math.max(0, Math.floor(deadline - started));
+  // An expired capture starts nothing, so it leaves the page's refs and turn untouched.
+  if (budgetMs <= 0)
+    throw new ServerBrowserOperationError({
+      tag: "PreviewAutomationTimeoutError",
+      message:
+        "The request's deadline passed before its snapshot could start. Take another snapshot.",
+    });
   const stages: SnapshotStages = { running: new Map(), timedOut: new Set() };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(snapshotTimedOut(stages)), SNAPSHOT_TIMEOUT_MS);
+    timer = setTimeout(() => reject(snapshotTimedOut(stages, budgetMs)), budgetMs);
   });
   const turn = (snapshotTurns.get(input.page) ?? 0) + 1;
   snapshotTurns.set(input.page, turn);
   // Retry only before the deadline and the next snapshot, whose refs a later retry would revoke.
-  const captured = capture(input, deadline, stages, metadataOnly).catch((cause: unknown) =>
-    Date.now() < deadline &&
-    snapshotTurns.get(input.page) === turn &&
-    !(cause instanceof Error && cause.message === VALUE_TOO_LONG)
-      ? capture(input, deadline, stages, metadataOnly)
-      : Promise.reject(cause),
+  const captured = capture(input, deadline, budgetMs, stages, metadataOnly).catch(
+    (cause: unknown) =>
+      Date.now() < deadline &&
+      snapshotTurns.get(input.page) === turn &&
+      !(cause instanceof Error && cause.message === VALUE_TOO_LONG)
+        ? capture(input, deadline, budgetMs, stages, metadataOnly)
+        : Promise.reject(cause),
   );
   try {
     return await Promise.race([captured, expired]);
   } catch (cause) {
-    throw isTimeout(cause) ? snapshotTimedOut(stages) : cause;
+    throw isTimeout(cause) ? snapshotTimedOut(stages, budgetMs) : cause;
   } finally {
     clearTimeout(timer);
   }
@@ -1297,6 +1310,7 @@ export const waitFor = async (page: Page, input: PreviewAutomationWaitForInput) 
           new ServerBrowserOperationError({
             tag: "PreviewAutomationTimeoutError",
             message: `Waited ${timeoutMs}ms without every condition holding.`,
+            detail: { timeoutMs },
           }),
         ),
       timeoutMs,

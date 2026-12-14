@@ -28,8 +28,11 @@ describe("snapshot deadline diagnostics", () => {
     readonly stalled?: "metrics";
     readonly page?: Partial<Record<keyof Page, unknown>>;
     readonly advanceMs: number;
+    readonly deadlineInMs?: number;
   }) => {
     vi.useFakeTimers();
+    // A caller's deadline is absolute; starting the clock at 0 makes it the delay.
+    vi.setSystemTime(0);
     try {
       const frame = {};
       const page = {
@@ -63,6 +66,7 @@ describe("snapshot deadline diagnostics", () => {
         consoleEntries: [],
         networkEntries: [],
         actionTimeline: [],
+        ...(options.deadlineInMs === undefined ? {} : { deadline: options.deadlineInMs }),
       }).catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(options.advanceMs);
       return await captured;
@@ -76,6 +80,41 @@ describe("snapshot deadline diagnostics", () => {
       tag: "PreviewAutomationTimeoutError",
       detail: { timeoutMs: 10_000, pendingStages: ["metrics"] },
     });
+  });
+
+  it("stops at the caller's deadline when it is earlier than the snapshot's own", async () => {
+    expect(
+      await stalledSnapshot({ stalled: "metrics", advanceMs: 1_500, deadlineInMs: 1_500 }),
+    ).toMatchObject({
+      tag: "PreviewAutomationTimeoutError",
+      detail: { timeoutMs: 1_500, pendingStages: ["metrics"] },
+    });
+  });
+
+  it("starts nothing and keeps the page's refs once the caller's deadline has passed", async () => {
+    const page = {
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      // Ref tracking subscribes on a page's first capture, before revoking its refs.
+      on: vi.fn(),
+      evaluate: vi.fn(),
+      ariaSnapshot: vi.fn(),
+    };
+    const cdp = { send: vi.fn() };
+    const error = await ServerBrowserPage.snapshot({
+      page: page as unknown as Page,
+      cdp: cdp as unknown as CDPSession,
+      renderScale: 1,
+      consoleEntries: [],
+      networkEntries: [],
+      actionTimeline: [],
+      // The epoch is long past.
+      deadline: 0,
+    }).catch((cause: unknown) => cause);
+    expect(error).toMatchObject({ tag: "PreviewAutomationTimeoutError" });
+    expect(cdp.send).not.toHaveBeenCalled();
+    expect(page.evaluate).not.toHaveBeenCalled();
+    expect(page.ariaSnapshot).not.toHaveBeenCalled();
+    expect(page.on).not.toHaveBeenCalled();
   });
 
   it("keeps an accessibility tree that hit its own timeout", async () => {

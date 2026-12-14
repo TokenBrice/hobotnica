@@ -773,80 +773,94 @@ export const layer = Layer.effect(
     const refreshOneSourceShared = Effect.fn("refreshOneSourceShared")(function* (
       instance: ProviderInstance,
     ) {
-      const claimed = yield* Ref.modify(
-        refreshInstanceInFlightRef,
-        (
-          inFlight,
-        ): readonly [
-          { readonly owner: boolean; readonly completion: RefreshCompletion },
-          ReadonlyMap<ProviderInstance, RefreshCompletion>,
-        ] => {
-          const existing = inFlight.get(instance);
-          if (existing !== undefined) {
-            return [{ owner: false, completion: existing }, inFlight];
-          }
-          const completion = Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>();
-          const next = new Map(inFlight);
-          next.set(instance, completion);
-          return [{ owner: true, completion }, next];
-        },
-      );
-      if (claimed.owner) {
-        // Detach shared probes so one caller's interruption cannot cancel another caller's wait.
-        yield* refreshOneSource(instance).pipe(
-          Effect.onExit((exit) =>
-            Ref.update(refreshInstanceInFlightRef, (inFlight) => {
-              if (inFlight.get(instance) !== claimed.completion) return inFlight;
+      // Claim and fork together: an interruption between them would strand the published
+      // completion with no probe to settle it, hanging every later refresh. The wait stays
+      // interruptible.
+      const claimed = yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const claimed = yield* Ref.modify(
+            refreshInstanceInFlightRef,
+            (
+              inFlight,
+            ): readonly [
+              { readonly owner: boolean; readonly completion: RefreshCompletion },
+              ReadonlyMap<ProviderInstance, RefreshCompletion>,
+            ] => {
+              const existing = inFlight.get(instance);
+              if (existing !== undefined) {
+                return [{ owner: false, completion: existing }, inFlight];
+              }
+              const completion = Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>();
               const next = new Map(inFlight);
-              next.delete(instance);
-              return next;
-            }).pipe(Effect.andThen(Deferred.done(claimed.completion, exit))),
-          ),
-          Effect.forkDetach,
-        );
-      }
+              next.set(instance, completion);
+              return [{ owner: true, completion }, next];
+            },
+          );
+          if (claimed.owner) {
+            // Detach shared probes so one caller's interruption cannot cancel another caller's wait.
+            yield* refreshOneSource(instance).pipe(
+              Effect.onExit((exit) =>
+                Ref.update(refreshInstanceInFlightRef, (inFlight) => {
+                  if (inFlight.get(instance) !== claimed.completion) return inFlight;
+                  const next = new Map(inFlight);
+                  next.delete(instance);
+                  return next;
+                }).pipe(Effect.andThen(Deferred.done(claimed.completion, exit))),
+              ),
+              Effect.forkDetach,
+            );
+          }
+          return claimed;
+        }),
+      );
       return yield* Deferred.await(claimed.completion);
     });
 
     const refreshAll = Effect.fn("refreshAll")(function* () {
       yield* refreshHostPath;
-      const claimed = yield* Ref.modify(
-        refreshAllInFlightRef,
-        (
-          inFlight,
-        ): readonly [
-          { readonly owner: boolean; readonly completion: RefreshCompletion },
-          Option.Option<RefreshCompletion>,
-        ] => {
-          if (Option.isSome(inFlight)) {
-            return [{ owner: false, completion: inFlight.value }, inFlight];
+      // Same claim-and-fork atomicity as refreshOneSourceShared.
+      const claimed = yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const claimed = yield* Ref.modify(
+            refreshAllInFlightRef,
+            (
+              inFlight,
+            ): readonly [
+              { readonly owner: boolean; readonly completion: RefreshCompletion },
+              Option.Option<RefreshCompletion>,
+            ] => {
+              if (Option.isSome(inFlight)) {
+                return [{ owner: false, completion: inFlight.value }, inFlight];
+              }
+              const completion = Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>();
+              return [{ owner: true, completion }, Option.some(completion)];
+            },
+          );
+          if (claimed.owner) {
+            // Detach shared passes so the first caller's interruption cannot cancel other callers' work.
+            // Syncing first keeps a refresh right after a rebuild from probing the replaced instance.
+            yield* syncLiveSourcesAndContinue.pipe(
+              Effect.andThen(Ref.get(liveSubsRef)),
+              Effect.flatMap((instances) =>
+                Effect.forEach(instances.values(), (instance) => refreshOneSourceShared(instance), {
+                  concurrency: "unbounded",
+                  discard: true,
+                }),
+              ),
+              Effect.andThen(Ref.get(providersRef)),
+              Effect.onExit((exit) =>
+                Ref.update(refreshAllInFlightRef, (inFlight) =>
+                  Option.isSome(inFlight) && inFlight.value === claimed.completion
+                    ? Option.none()
+                    : inFlight,
+                ).pipe(Effect.andThen(Deferred.done(claimed.completion, exit))),
+              ),
+              Effect.forkDetach,
+            );
           }
-          const completion = Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>();
-          return [{ owner: true, completion }, Option.some(completion)];
-        },
+          return claimed;
+        }),
       );
-      if (claimed.owner) {
-        // Detach shared passes so the first caller's interruption cannot cancel other callers' work.
-        // Syncing first keeps a refresh right after a rebuild from probing the replaced instance.
-        yield* syncLiveSourcesAndContinue.pipe(
-          Effect.andThen(Ref.get(liveSubsRef)),
-          Effect.flatMap((instances) =>
-            Effect.forEach(instances.values(), (instance) => refreshOneSourceShared(instance), {
-              concurrency: "unbounded",
-              discard: true,
-            }),
-          ),
-          Effect.andThen(Ref.get(providersRef)),
-          Effect.onExit((exit) =>
-            Ref.update(refreshAllInFlightRef, (inFlight) =>
-              Option.isSome(inFlight) && inFlight.value === claimed.completion
-                ? Option.none()
-                : inFlight,
-            ).pipe(Effect.andThen(Deferred.done(claimed.completion, exit))),
-          ),
-          Effect.forkDetach,
-        );
-      }
       return yield* Deferred.await(claimed.completion);
     });
 

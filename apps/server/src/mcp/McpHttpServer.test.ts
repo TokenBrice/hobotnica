@@ -51,6 +51,7 @@ import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 
 import * as GitManager from "../git/GitManager.ts";
+import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerConfig from "../config.ts";
@@ -531,6 +532,64 @@ it.effect("names the screenshot destination when saving it fails", () =>
       });
     }),
   ).pipe(Effect.provide(layerTest)),
+);
+
+const layerHtmlPreviewTest = McpHttpServer.layerHtmlToolkitRegistration.pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+  Layer.provideMerge(
+    Layer.mock(HtmlRender.HtmlRender)({
+      preview: () =>
+        Effect.succeed({
+          png: snapshotResult.screenshot.data,
+          width: 10,
+          contentHeight: 5,
+          capturedHeight: 5,
+          consoleMessages: [],
+        }),
+    }),
+  ),
+  Layer.provideMerge(
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-html-test-" }),
+  ),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+it.effect("html_preview looks for read-only callers and saves only for writable ones", () =>
+  Effect.gen(function* () {
+    const readOnly = { ...invocation, workspaceAccess: "read_only" as const };
+    const look = yield* callTool("html_preview", { html: "<p>hi</p>" }, readOnly);
+    expect(look.isError).toBe(false);
+    expect(look.structuredContent).not.toHaveProperty("screenshotPath");
+
+    const refused = yield* callTool("html_preview", { html: "<p>hi</p>", save: true }, readOnly);
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain("read-only workspace access");
+    const config = yield* ServerConfig.ServerConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+    expect(yield* fileSystem.exists(config.browserArtifactsDir)).toBe(false);
+
+    const path = yield* Path.Path;
+    const saved = [];
+    for (const page of ["../x.html", "/tmp/Ünïcödé page.html", "/tmp/页面.html"]) {
+      const result = yield* callTool("html_preview", { path: page, save: true });
+      expect(result.isError).toBe(false);
+      const { screenshotPath } = result.structuredContent as { readonly screenshotPath: string };
+      expect(path.dirname(path.dirname(screenshotPath))).toBe(
+        yield* fileSystem.realPath(config.browserArtifactsDir),
+      );
+      expect(path.basename(path.dirname(screenshotPath))).toMatch(/^t-[a-f0-9]{64}$/);
+      expect(Buffer.from(yield* fileSystem.readFile(screenshotPath)).toString("base64")).toBe(
+        snapshotResult.screenshot.data,
+      );
+      saved.push(path.basename(screenshotPath));
+    }
+    expect(saved).toEqual([
+      expect.stringMatching(/^html-preview-x-[a-z0-9]+-[a-f0-9]{8}\.png$/),
+      expect.stringMatching(/^html-preview-n-c-d-page-[a-z0-9]+-[a-f0-9]{8}\.png$/),
+      expect.stringMatching(/^html-preview-page-[a-z0-9]+-[a-f0-9]{8}\.png$/),
+    ]);
+  }).pipe(Effect.provide(layerHtmlPreviewTest)),
 );
 
 it.effect("refuses preview tools to a client outside a thread before they run", () =>

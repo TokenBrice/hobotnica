@@ -513,14 +513,24 @@ const make = Effect.gen(function* () {
     ref: PullRequestRef,
     comments: ReadonlyArray<ReviewLineComment>,
   ) {
+    if (comments.length === 0) return [];
     const placed = new Map<ReviewLineComment, PullRequestReviewCommentDraft>();
     // Comments whose end line some page showed, so a failure names the line that is missing.
     const lineShown = new Set<ReviewLineComment>();
     const unplaced = () => comments.filter((comment) => !placed.has(comment));
+    // Pinned like pull_request_read's diff, so placement reuses the patch that read cached.
+    const { headSha, baseSha } = yield* pullRequests
+      .detail({ ...ref, allowStale: false })
+      .pipe(Effect.mapError(forgeFailure));
+    const revision = headSha == null || baseSha == null ? undefined : { headSha, baseSha };
     let cursor: string | undefined;
     for (let page = 0; page < REVIEW_DIFF_PAGES && unplaced().length > 0; page += 1) {
       const diff = yield* pullRequests
-        .diff({ ...ref, ...(cursor === undefined ? {} : { cursor }) })
+        .diff({
+          ...ref,
+          ...(revision === undefined ? {} : { revision }),
+          ...(cursor === undefined ? {} : { cursor }),
+        })
         .pipe(Effect.mapError(forgeFailure));
       for (const comment of unplaced()) {
         const side = comment.side ?? "new";
