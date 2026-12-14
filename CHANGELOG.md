@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-14
+
+Hobotnica 0.4.1 turns Constellation into a full-screen orbital star chart and hardens multi-pane reading continuity, Council reviews, Attention Triage and Neural Grid diagnostics across desktop layouts.
+
+> Upgrading from `v0.4.0` requires no SQLite migrations or configuration changes.
+
+### Added
+
+- **Full-screen Constellation star chart:** orchestrating threads render directly as star cores with repository tags and same-repo dotted sightlines (no project hub nodes, top project bar or permanent sidebar). Actively working subagents orbit on concentric rings with luminous wakes, approvals and pauses halt as amber beacons, failures halt in rose, nested delegates orbit their parent as sub-moons, and shared-edit paths arc between colliding editors.
+- **Star-chart navigation and floating inspector:** hover a star system to brake its orbit, drag to pan, scroll to zoom, use arrow keys to move between orchestrators and subagents, and press `0` or **Reset view** to return to the fitted camera. Selecting any mark opens a floating inspector card with a leader line (`Escape` or clicking empty space dismisses it); double-clicking opens the thread or subagent directly. Stealth, forced-colors and canvas fallback render the full chart in SVG with pan, zoom and keyboard support intact.
+- **Council and Fleet review continuity:** Council remembers your wave, topic, open columns and synthesis selections across inspection and Triage detours, adds blocker jump controls and draft insertion previews, and keeps wave seat identities stable with **First blocker** / **Next blocker** stepping in the execution stage.
+- **Neural Grid alternatives and Diagnostics links:** compare alternative providers or models for individual planned roster seats with keyboard navigation, and jump from Diagnostics straight to the affected provider's **Connection** or **Limits** settings.
+- **Reading passage anchors:** conversations retain your exact reading anchor, expanded code blocks and boundaries across layout shifts, interruptions, clearing and reconnects, with markers to jump back to earlier passages.
+
+### Changed
+
+- **Diagnostics and capacity truth:** Neural Grid separates provider capacity warnings, account health, failed probes, expired readings and roster blockers, sharing localized Serbian labels across the Grid.
+- **Constellation topbar and controls:** the topbar now reports `ORCHESTRATORS` and `ACTIVE AGENTS` (excluding paused seats and archived projects while counting unresolved-owner seats), and compact floating corner pills switch **Live / All / Settled** and **Star map / Cards**.
+
+### Fixed
+
+- **Triage and palette approval identity:** Triage actions and `!ap` inline palette approvals stay bound to the exact visible request and reviewed batch, requiring deliberate re-selection if an item changes underneath.
+- **Short split panes and desktop zoom:** coalesced timeline reflows at fractional desktop zoom, kept following replies when WebKit clamps a pending scroll, and kept decisions, steering controls, blocker evidence and menus reachable in short split panes.
+- **Keyboard focus and shortcuts:** restored focus cleanly to Grid settings triggers, Council actions and Constellation star triggers after dismissing overlays, and kept single-press `Ctrl+Space` switching directly to the Synapse composer even with the Constellation inspector open.
+- **Roster saves and review races:** prevented stale model/save races, kept roster comparison targets fixed while saving, isolated Council cache keys against late obsolete reports, and guarded provider restarts and pending turn starts.
+
 ## [0.4.0] - 2026-12-13
 
 Hobotnica 0.4.0 brings independent conversations into one desktop workspace. Choose **Two** or **Three** on the command strip to work across projects. Use **Focus** to concentrate on one conversation while keeping its agents within reach.
@@ -552,7 +578,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/TokenBrice/hobotnica/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/TokenBrice/hobotnica/compare/v0.3.9...v0.4.0
 [0.3.9]: https://github.com/TokenBrice/hobotnica/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/TokenBrice/hobotnica/compare/v0.3.7...v0.3.8
