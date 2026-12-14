@@ -145,13 +145,62 @@
   text-decoration-color: currentColor;
 }
 
-.cockpit-prose a[href^="file:///"],
-.cockpit-prose a[href^="/"],
-.cockpit-prose a[href^="./"],
-.cockpit-prose a[href^="../"] {
-  font-family: var(--font-mono);
-  font-size: 0.875em;
+.cockpit-prose a[href^="file:///"]:not(.cockpit-path-pill),
+.cockpit-prose a[href^="/"]:not(.cockpit-path-pill),
+.cockpit-prose a[href^="./"]:not(.cockpit-path-pill),
+.cockpit-prose a[href^="../"]:not(.cockpit-path-pill) {
   text-decoration-style: dotted;
+}
+
+.cockpit-prose a.cockpit-path-pill {
+  display: inline;
+  border-radius: var(--radius-chip);
+  border: 1px solid color-mix(in oklab, var(--hairline-strong) 82%, transparent);
+  background-color: color-mix(in oklab, var(--surface-panel) 84%, var(--surface-code));
+  padding: 0.06em 0.36em;
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  line-height: 1.45;
+  text-decoration: none;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.cockpit-prose a.cockpit-path-pill:hover {
+  border-color: color-mix(in oklab, var(--syn-cyan) 42%, var(--hairline-strong));
+  background-color: color-mix(in oklab, var(--syn-cyan) 9%, var(--surface-panel));
+}
+
+.cockpit-prose .cockpit-path-dir {
+  color: var(--ink-muted);
+}
+
+.cockpit-prose .cockpit-path-file {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.cockpit-prose .cockpit-path-line {
+  margin-left: 0.14em;
+  padding: 0.02em 0.24em;
+  border-radius: calc(var(--radius-chip) - 1px);
+  background-color: color-mix(in oklab, var(--syn-cyan) 12%, transparent);
+  color: color-mix(in oklab, var(--syn-cyan) 76%, var(--ink-primary));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+[data-hud="stealth"] .cockpit-prose a.cockpit-path-pill:hover {
+  border-color: var(--hairline-strong);
+  background-color: var(--surface-hover);
+}
+
+[data-hud="stealth"] .cockpit-prose .cockpit-path-line {
+  background-color: var(--surface-chip);
+  color: var(--ink-secondary);
 }
 
 .cockpit-prose a[href^="hobotnica-thread://"] {
@@ -171,14 +220,20 @@
 
 .cockpit-prose :not(pre) > code {
   border-radius: var(--radius-chip);
-  background-color: color-mix(in oklab, var(--ink-primary) 5.5%, transparent);
-  border: 1px solid var(--hairline-subtle);
-  color: var(--ink-primary);
-  padding: 0.1em 0.34em;
+  background-color: color-mix(in oklab, var(--syn-cyan) 7%, var(--surface-code));
+  border: 1px solid color-mix(in oklab, var(--syn-cyan) 22%, var(--hairline-subtle));
+  color: color-mix(in oklab, var(--syn-cyan) 14%, var(--ink-primary));
+  padding: 0.08em 0.36em;
   font-family: var(--font-mono);
   font-size: 0.867em;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+}
+
+[data-hud="stealth"] .cockpit-prose :not(pre) > code {
+  background-color: color-mix(in oklab, var(--ink-primary) 5.5%, transparent);
+  border-color: var(--hairline-subtle);
+  color: var(--ink-primary);
 }
 
 .cockpit-prose pre {

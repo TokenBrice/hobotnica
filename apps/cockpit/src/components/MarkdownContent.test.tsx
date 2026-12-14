@@ -967,6 +967,125 @@ describe("MarkdownContent XSS and link hardening", () => {
     expect(container.querySelector("[data-code-block] span[style]")).not.toBeNull();
     expect(container.textContent).toContain("export const beta = 2;");
   });
+
+  it("enhances local file:line path links into compact path pills while preserving textContent, openInEditor click handling, and prose-labeled links", async () => {
+    await loadWordsMarkdown();
+    const openInEditor = vi.fn(async () => undefined);
+    const previousOpenInEditor = useCockpitStore.getState().openInEditor;
+    useCockpitStore.setState({ openInEditor });
+
+    try {
+      const markdown = [
+        "Inspect [apps/cockpit/src/components/Timeline.tsx:42](/repo/apps/cockpit/src/components/Timeline.tsx:42),",
+        "[Timeline.tsx:42-58](file:///repo/apps/cockpit/src/components/Timeline.tsx#L42-L58),",
+        "[src/foo.ts#L10-L20](./src/foo.ts#L10-L20),",
+        "[packages/shared/src/foo.ts](../packages/shared/src/foo.ts),",
+        "[`dir/file.ts:10-20`](/repo/dir/file.ts:10),",
+        "[see the docs](/abs/path/README.md),",
+        "[docs](/abs/path/README.md),",
+        "[before/after](/abs/path/diff.png),",
+        "and [src/remote.ts:9](https://example.com/src/remote.ts).",
+      ].join(" ");
+
+      act(() => {
+        root.render(<MarkdownContent markdown={markdown} projectRoot="/repo" />);
+      });
+
+      const anchors = Array.from(container.querySelectorAll<HTMLAnchorElement>("a[href]"));
+      const byHref = (href: string) => anchors.find((a) => a.getAttribute("href") === href);
+
+      const fullPathPill = byHref("/repo/apps/cockpit/src/components/Timeline.tsx:42");
+      expect(fullPathPill?.classList.contains("cockpit-path-pill")).toBe(true);
+      expect(fullPathPill?.textContent).toBe("apps/cockpit/src/components/Timeline.tsx:42");
+      expect(fullPathPill?.querySelector(".cockpit-path-dir")?.textContent).toBe(
+        "apps/cockpit/src/components/",
+      );
+      expect(fullPathPill?.querySelector(".cockpit-path-file")?.textContent).toBe("Timeline.tsx");
+      expect(fullPathPill?.querySelector(".cockpit-path-line")?.textContent).toBe(":42");
+
+      const rangePill = byHref("file:///repo/apps/cockpit/src/components/Timeline.tsx#L42-L58");
+      expect(rangePill?.classList.contains("cockpit-path-pill")).toBe(true);
+      expect(rangePill?.textContent).toBe("Timeline.tsx:42-58");
+      expect(rangePill?.querySelector(".cockpit-path-dir")).toBeNull();
+      expect(rangePill?.querySelector(".cockpit-path-file")?.textContent).toBe("Timeline.tsx");
+      expect(rangePill?.querySelector(".cockpit-path-line")?.textContent).toBe(":42-58");
+
+      const hashLinePill = byHref("./src/foo.ts#L10-L20");
+      expect(hashLinePill?.classList.contains("cockpit-path-pill")).toBe(true);
+      expect(hashLinePill?.textContent).toBe("src/foo.ts#L10-L20");
+      expect(hashLinePill?.querySelector(".cockpit-path-dir")?.textContent).toBe("src/");
+      expect(hashLinePill?.querySelector(".cockpit-path-file")?.textContent).toBe("foo.ts");
+      expect(hashLinePill?.querySelector(".cockpit-path-line")?.textContent).toBe("#L10-L20");
+
+      const plainFilePill = byHref("../packages/shared/src/foo.ts");
+      expect(plainFilePill?.classList.contains("cockpit-path-pill")).toBe(true);
+      expect(plainFilePill?.textContent).toBe("packages/shared/src/foo.ts");
+      expect(plainFilePill?.querySelector(".cockpit-path-dir")?.textContent).toBe(
+        "packages/shared/src/",
+      );
+      expect(plainFilePill?.querySelector(".cockpit-path-file")?.textContent).toBe("foo.ts");
+      expect(plainFilePill?.querySelector(".cockpit-path-line")).toBeNull();
+
+      const codeWrappedPill = byHref("/repo/dir/file.ts:10");
+      expect(codeWrappedPill?.classList.contains("cockpit-path-pill")).toBe(true);
+      expect(codeWrappedPill?.querySelector("code")).toBeNull();
+      expect(codeWrappedPill?.textContent).toBe("dir/file.ts:10-20");
+      expect(codeWrappedPill?.querySelector(".cockpit-path-dir")?.textContent).toBe("dir/");
+      expect(codeWrappedPill?.querySelector(".cockpit-path-file")?.textContent).toBe("file.ts");
+      expect(codeWrappedPill?.querySelector(".cockpit-path-line")?.textContent).toBe(":10-20");
+
+      // Clicking a nested pill span still opens the target path and line via openInEditor.
+      const lineBadge = fullPathPill?.querySelector<HTMLSpanElement>(".cockpit-path-line");
+      expect(lineBadge).not.toBeNull();
+      act(() => {
+        lineBadge!.click();
+      });
+      expect(openInEditor).toHaveBeenCalledTimes(1);
+      expect(openInEditor).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cwd: "/repo/apps/cockpit/src/components/Timeline.tsx",
+          position: { line: 42 },
+          projectRoot: "/repo",
+        }),
+      );
+
+      // Descriptive prose-labeled local links and external links stay unmangled.
+      const proseDocsLink = anchors.find(
+        (a) => a.getAttribute("href") === "/abs/path/README.md" && a.textContent === "see the docs",
+      );
+      expect(proseDocsLink).toBeDefined();
+      expect(proseDocsLink?.classList.contains("cockpit-path-pill")).toBe(false);
+      expect(proseDocsLink?.querySelector(".cockpit-path-file")).toBeNull();
+
+      const singleWordLink = anchors.find(
+        (a) => a.getAttribute("href") === "/abs/path/README.md" && a.textContent === "docs",
+      );
+      expect(singleWordLink).toBeDefined();
+      expect(singleWordLink?.classList.contains("cockpit-path-pill")).toBe(false);
+
+      const slashPhraseLink = byHref("/abs/path/diff.png");
+      expect(slashPhraseLink?.textContent).toBe("before/after");
+      expect(slashPhraseLink?.classList.contains("cockpit-path-pill")).toBe(false);
+
+      const remoteLink = byHref("https://example.com/src/remote.ts");
+      expect(remoteLink?.textContent).toBe("src/remote.ts:9");
+      expect(remoteLink?.classList.contains("cockpit-path-pill")).toBe(false);
+
+      // Prose-labeled local link still opens in editor when clicked.
+      act(() => {
+        proseDocsLink!.click();
+      });
+      expect(openInEditor).toHaveBeenCalledTimes(2);
+      expect(openInEditor).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          cwd: "/abs/path/README.md",
+          projectRoot: "/repo",
+        }),
+      );
+    } finally {
+      useCockpitStore.setState({ openInEditor: previousOpenInEditor });
+    }
+  });
 });
 
 describe("MermaidDiagram in MarkdownContent", () => {

@@ -29,6 +29,24 @@
   color: color-mix(in oklab, var(--status-failed) 26%, var(--ink-primary));
 }
 
+.cockpit-diff-add .cockpit-diff-sign {
+  color: var(--status-success);
+  opacity: 0.95;
+}
+
+.cockpit-diff-del .cockpit-diff-sign {
+  color: var(--status-failed);
+  opacity: 0.95;
+}
+
+.cockpit-diff-code-hl {
+  color: var(--ink-prose);
+}
+
+.cockpit-diff-del .cockpit-diff-code-hl {
+  opacity: 0.92;
+}
+
 .cockpit-diff-hunk {
   background-color: var(--surface-diff-hunk);
   color: var(--ink-muted);
