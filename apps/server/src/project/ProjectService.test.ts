@@ -31,7 +31,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -105,7 +105,7 @@ const layerTestFor = (
     Layer.provideMerge(ProjectEnrichmentService.layer),
     Layer.provideMerge(layerWorkspacePaths),
     Layer.provideMerge(projectMetadataLayer),
-    Layer.provideMerge(SqlitePersistence.layerMemory),
+    Layer.provideMerge(SqliteTestkit.layerMemory),
     Layer.provideMerge(ServerSettings.layerTest()),
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "project-service-test-" })),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -206,7 +206,7 @@ const layerProjectServiceDependencies = Layer.mergeAll(
   Layer.provideMerge(ProjectEnrichmentService.layer),
   Layer.provideMerge(layerWorkspacePaths),
   Layer.provideMerge(layerMetadata),
-  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqliteTestkit.layerMemory),
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "project-service-race-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -1092,7 +1092,7 @@ it.effect("refuses stock ~/.t3 home paths on create, update, and bootstrap", () 
       Layer.provideMerge(ProjectEnrichmentService.layer),
       Layer.provideMerge(WorkspacePaths.layer),
       Layer.provideMerge(layerMetadata),
-      Layer.provideMerge(SqlitePersistence.layerMemory),
+      Layer.provideMerge(SqliteTestkit.layerMemory),
       Layer.provideMerge(ServerSettings.layerTest()),
       Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "project-t3-guard-" })),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

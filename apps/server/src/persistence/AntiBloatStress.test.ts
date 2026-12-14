@@ -26,7 +26,9 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ServerConfig from "../config.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as EventSinkTestkit from "../orchestration-v2/EventSink.testkit.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as EventStoreTestkit from "../orchestration-v2/EventStore.testkit.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { capSubagentForStorage, capTurnItemForStorage } from "../orchestration-v2/storageCaps.ts";
@@ -96,14 +98,14 @@ it.effect(
       const dbLayer = SqlitePersistence.layerFromPath(dbPath).pipe(
         Layer.provide(NodeServices.layer),
       );
-      const eventStoreLayer = EventStore.layer.pipe(Layer.provideMerge(dbLayer));
+      const eventStoreLayer = EventStoreTestkit.layer.pipe(Layer.provideMerge(dbLayer));
       const projectionStoreLayer = ProjectionStore.layer.pipe(Layer.provideMerge(dbLayer));
       const stores = Layer.mergeAll(dbLayer, eventStoreLayer, projectionStoreLayer);
       const appLayer = Layer.mergeAll(
         stores,
         configLayer,
         OrchestrationEventStore.layer.pipe(Layer.provide(dbLayer)),
-        EventSink.layer.pipe(Layer.provide(stores)),
+        EventSinkTestkit.layer.pipe(Layer.provide(stores)),
         ProjectionMaintenance.layer.pipe(Layer.provide(stores)),
         DatabaseStorage.layer.pipe(
           Layer.provide(ProjectionMaintenance.layer),

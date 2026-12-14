@@ -4,7 +4,10 @@ import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { expect } from "vite-plus/test";
-import * as GitManager from "./GitManager.ts";
+import {
+  matchesBranchHeadContext,
+  parseRepositoryNameWithOwnerFromRemoteUrl,
+} from "./GitManager.prMatching.ts";
 import {
   type FakeChangeRequest,
   type FakeProviderScenario,
@@ -991,7 +994,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           headRepositoryNameWithOwner: `${owner}/project`,
           headRepositoryOwnerLogin: owner,
         };
-        const repository = GitManager.parseRepositoryNameWithOwnerFromRemoteUrl(
+        const repository = parseRepositoryNameWithOwnerFromRemoteUrl(
           `https://forgejo.example/forgejo/${owner}/project.git`,
           { repositoryNameFromRemoteUrl },
         );
@@ -1002,9 +1005,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           headRepositoryOwnerLogin: repository?.split("/")[0] ?? null,
           isCrossRepository: owner !== "maria",
         };
-        expect(GitManager.matchesBranchHeadContext(pr, context)).toBe(true);
+        expect(matchesBranchHeadContext(pr, context)).toBe(true);
         expect(
-          GitManager.matchesBranchHeadContext(pr, {
+          matchesBranchHeadContext(pr, {
             ...context,
             headRepositoryNameWithOwner: "other/project",
             headRepositoryOwnerLogin: "other",
@@ -1012,7 +1015,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         ).toBe(false);
       }
       expect(
-        GitManager.parseRepositoryNameWithOwnerFromRemoteUrl(
+        parseRepositoryNameWithOwnerFromRemoteUrl(
           "https://gitlab.example/group/maria/project.git",
           {},
         ),
@@ -1030,7 +1033,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       };
 
       expect(
-        GitManager.matchesBranchHeadContext(
+        matchesBranchHeadContext(
           {
             number: 41,
             title: "Same-repo PR",
@@ -1048,7 +1051,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       ).toBe(false);
 
       expect(
-        GitManager.matchesBranchHeadContext(
+        matchesBranchHeadContext(
           {
             number: 142,
             title: "Fork PR",
@@ -1077,7 +1080,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       };
 
       expect(
-        GitManager.matchesBranchHeadContext(
+        matchesBranchHeadContext(
           {
             number: 2284,
             title: "Improve branch mismatch warnings",

@@ -39,6 +39,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
+import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
@@ -47,7 +48,7 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { CLAUDE_PROVIDER } from "./Adapters/claudeIdentity.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
@@ -58,10 +59,11 @@ import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { pendingStoppedDelegatedTasks } from "./RestartBackgroundNote.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ThreadManagementServiceTestkit from "./ThreadManagementService.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -86,16 +88,16 @@ const adapter = {
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Runs here never reach a provider"),
 } as ProviderAdapter.ProviderAdapterV2["Service"];
-const layerDatabase = SqlitePersistence.layerMemory;
-const layerTest = ThreadManagementService.layer.pipe(
+const layerDatabase = SqliteTestkit.layerMemory;
+const layerTest = ThreadManagementServiceTestkit.layer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
       layerDatabase,
-      EventStore.layer.pipe(Layer.provide(layerDatabase)),
+      EventStoreTestkit.layer.pipe(Layer.provide(layerDatabase)),
       EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
       ProviderReplayHarness.layerWithRegistry(
         { name: "thread-stop" },
-        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
         {
           databaseLayer: layerDatabase,
           runEffectWorker: false,
@@ -2236,16 +2238,16 @@ it.effect.each([
           });
         }),
       );
-      const layerLive = ThreadManagementService.layer.pipe(
+      const layerLive = ThreadManagementServiceTestkit.layer.pipe(
         Layer.provide(layerSessionsStartingFollowUpFirst),
         Layer.provideMerge(
           Layer.mergeAll(
             layerDatabase,
-            EventStore.layer.pipe(Layer.provide(layerDatabase)),
+            EventStoreTestkit.layer.pipe(Layer.provide(layerDatabase)),
             EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
             ProviderReplayHarness.layerWithRegistry(
               { name: "thread-stop-force-stop-follow-up" },
-              ProviderAdapterRegistry.layerFromAdapters([
+              ProviderAdapterRegistryTestkit.layerFromAdapters([
                 liveAdapter(instanceId),
                 liveAdapter(otherInstanceId),
               ]),

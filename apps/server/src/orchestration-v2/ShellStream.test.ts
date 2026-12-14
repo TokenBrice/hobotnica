@@ -25,7 +25,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import {
   bufferShellLiveStream,
@@ -189,7 +189,7 @@ const loadShellFixtures = Effect.fnUntraced(function* (
     latestSequence: Effect.succeed(7),
     options,
   });
-}, Effect.provide(SqlitePersistence.layerMemory));
+}, Effect.provide(SqliteTestkit.layerMemory));
 
 describe("subscribers that omit idle subagents", () => {
   const row = (
@@ -683,8 +683,8 @@ describe("subscribers that omit older settled threads", () => {
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
-            ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
-            SqlitePersistence.layerMemory,
+            ProjectionStore.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)),
+            SqliteTestkit.layerMemory,
           ),
         ),
       ),

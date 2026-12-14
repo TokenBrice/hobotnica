@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
-import { acpPerTurnPromptUsage } from "@hobotnica/provider-acp/server/adapter";
+import { acpPerTurnPromptUsage } from "@hobotnica/provider-acp/testing";
 import { makeDeepSeekUsage } from "./usage.ts";
 
 const start = (turn: number, sessionId = "a", promptId = "first") => ({

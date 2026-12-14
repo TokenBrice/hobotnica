@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import * as WorkspaceFolders from "./WorkspaceFolders.ts";
 
@@ -42,7 +42,7 @@ const layerFor = (project?: {
               }),
       }),
     ),
-    Layer.provideMerge(TaskFolderStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+    Layer.provideMerge(TaskFolderStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
   );
 
 // Resolved, so a symlinked temp directory does not show up as a second spelling of each path.

@@ -30,7 +30,6 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
 import type { ProviderReplayGate } from "@hobotnica/provider-testing/replayGate";
 import {
-  ACP_PROTOCOL,
   type AcpAdapterV2RuntimeInput,
   AcpProviderCapabilitiesV2,
   makeAcpAdapterV2,
@@ -65,7 +64,7 @@ export {
 
 export const AcpReplayTranscript = Schema.Struct({
   provider: ProviderDriverKind,
-  protocol: Schema.Literal(ACP_PROTOCOL),
+  protocol: Schema.Literal("acp.ndjson-jsonrpc"),
   version: Schema.String,
   scenario: Schema.String,
   metadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),

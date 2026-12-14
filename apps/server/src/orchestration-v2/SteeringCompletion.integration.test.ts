@@ -39,12 +39,13 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import { markHistoricalSideChat } from "./testkit/HistoricalSideChat.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ThreadManagementServiceTestkit from "./ThreadManagementService.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
@@ -481,7 +482,7 @@ it.effect.each(
       Effect.provide(
         ProviderReplayHarness.layerWithRegistry(
           { name: `steering-completion-${timing}` },
-          ProviderAdapterRegistry.layerSingle(adapter),
+          ProviderAdapterRegistryTestkit.layerSingle(adapter),
           { runEffectWorker: false },
         ),
       ),
@@ -641,7 +642,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   };
   const layer = ProviderReplayHarness.layerWithRegistry(
     { name },
-    ProviderAdapterRegistry.layerFromAdapters([adapter, ...extraAdapters]),
+    ProviderAdapterRegistryTestkit.layerFromAdapters([adapter, ...extraAdapters]),
     { runEffectWorker: false },
   );
   const startFirstTurn = Effect.gen(function* () {
@@ -3905,12 +3906,10 @@ it.effect("reports a restart that stops the running turn as restarted", () =>
       assert.deepEqual([sent.delivery, replayed.delivery], ["restarted", "restarted"]);
     }).pipe(
       Effect.provide(
-        ThreadManagementService.layer.pipe(
+        ThreadManagementServiceTestkit.layer.pipe(
           Layer.provideMerge(layer),
           Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(
-            CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-          ),
+          Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
         ),
       ),
     );
@@ -3994,12 +3993,10 @@ it.effect("replays an accepted steer after its target turn completes", () =>
       assert.lengthOf(started, 1);
     }).pipe(
       Effect.provide(
-        ThreadManagementService.layer.pipe(
+        ThreadManagementServiceTestkit.layer.pipe(
           Layer.provideMerge(layer),
           Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(
-            CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-          ),
+          Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
         ),
       ),
     );
@@ -4455,12 +4452,10 @@ it.effect("an agent's auto send steers past its own explicitly queued message", 
       );
     }).pipe(
       Effect.provide(
-        ThreadManagementService.layer.pipe(
+        ThreadManagementServiceTestkit.layer.pipe(
           Layer.provideMerge(layer),
           Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(
-            CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-          ),
+          Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
         ),
       ),
     );

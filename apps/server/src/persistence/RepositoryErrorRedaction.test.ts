@@ -8,10 +8,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as PersistenceErrors from "./Errors.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
-import * as SqlitePersistence from "./Sqlite.ts";
+import * as SqliteTestkit from "./Sqlite.testkit.ts";
 
 const layerCommandReceipts = CommandReceiptStore.layer.pipe(
-  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqliteTestkit.layerMemory),
 );
 const isReceiptWriteError = Schema.is(CommandReceiptStore.CommandReceiptStoreWriteError);
 const isPersistenceSqlError = Schema.is(PersistenceErrors.PersistenceSqlError);

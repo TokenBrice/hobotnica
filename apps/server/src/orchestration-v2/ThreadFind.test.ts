@@ -30,10 +30,11 @@ import { vi } from "vite-plus/test";
 
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as EventStore from "./EventStore.ts";
+import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import {
   encodeThreadHistoryCursor,
   selectHistoryPageFromCursor,
@@ -49,9 +50,11 @@ import {
 
 vi.mock("@hobotnica/shared/threadFindText", { spy: true });
 
-const layerTest = Layer.mergeAll(EventStore.layer, ProjectionStore.layer, ProjectStore.layer).pipe(
-  Layer.provideMerge(SqlitePersistence.layerMemory),
-);
+const layerTest = Layer.mergeAll(
+  EventStoreTestkit.layer,
+  ProjectionStore.layer,
+  ProjectStore.layer,
+).pipe(Layer.provideMerge(SqliteTestkit.layerMemory));
 
 const providerInstanceId = ProviderInstanceId.make("codex");
 const at = (minute: number) => DateTime.makeUnsafe(Date.UTC(2026, 8, 27, 0, minute));

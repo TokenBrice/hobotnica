@@ -167,7 +167,7 @@ const commitToolActivation = (activation: ToolActivation, data: string) => {
   );
 };
 
-const withToolListChanged = (
+export const withToolListChanged = (
   response: HttpServerResponse.HttpServerResponse,
   activation: ToolActivation,
 ) => {
@@ -1459,5 +1459,3 @@ export const layerToolSearch = toolkitRegistration(
 ).pipe(Layer.provide(layerToolExposure));
 
 export const layer = layerMcpTransport(Layer.merge(layerTools, layerToolSearch));
-
-export const __testing = { withToolListChanged };

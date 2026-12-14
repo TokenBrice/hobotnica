@@ -36,7 +36,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
-import * as ModelManifest from "../ModelManifest.ts";
+import * as ModelManifestTestkit from "../ModelManifest.testkit.ts";
 import {
   createProviderVersionAdvisory,
   resolveLatestProviderVersion,
@@ -81,7 +81,7 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
     }),
   ),
   Layer.provideMerge(ServerSettings.layerTest()),
-  Layer.provideMerge(ModelManifest.layerTest),
+  Layer.provideMerge(ModelManifestTestkit.layerTest),
   Layer.provideMerge(
     Layer.mock(BackgroundPolicy.BackgroundPolicy)({
       shouldRunScopeWork: () => Effect.succeed(false),

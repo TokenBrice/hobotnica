@@ -50,11 +50,6 @@ export const VcsStatusSubscriptionInput = Schema.Struct({
 });
 export type VcsStatusSubscriptionInput = typeof VcsStatusSubscriptionInput.Type;
 
-export const VcsPullInput = Schema.Struct({
-  cwd: TrimmedNonEmptyStringSchema,
-});
-export type VcsPullInput = typeof VcsPullInput.Type;
-
 export const VcsListRefsInput = Schema.Struct({
   cwd: TrimmedNonEmptyStringSchema,
   query: Schema.optional(TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(256))),

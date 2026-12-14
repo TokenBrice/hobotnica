@@ -98,7 +98,7 @@ import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { projectIdentitiesDigest } from "./orchestration-v2/ShellStream.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
-import * as SqlitePersistence from "./persistence/Sqlite.ts";
+import * as SqliteTestkit from "./persistence/Sqlite.testkit.ts";
 import { PersistenceDecodeError } from "./persistence/Errors.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
@@ -200,7 +200,7 @@ it.effect("resolves editors and reveal kind side by side", () =>
 );
 
 const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
-  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqliteTestkit.layerMemory),
 );
 
 const domainStreamError = (threadId: ThreadId, cause: unknown) =>
@@ -1046,7 +1046,7 @@ const layerConfigSources = Layer.mergeAll(
   WorkspacePreviewRevisions.layer,
   ServerSettings.layer.pipe(Layer.provide(ServerSecretStore.layer)),
 ).pipe(
-  Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+  Layer.provideMerge(Layer.fresh(SqliteTestkit.layerMemory)),
   Layer.provideMerge(
     Layer.fresh(
       ServerConfigModule.layerTest(process.cwd(), { prefix: "t3-config-subscription-test-" }),

@@ -62,21 +62,6 @@ export const AuthEnvironmentScope = Schema.Literals([
 ]);
 export type AuthEnvironmentScope = typeof AuthEnvironmentScope.Type;
 
-const legacyScopes = new Set<AuthEnvironmentScope>([
-  AuthOrchestrationReadScope,
-  AuthOrchestrationOperateScope,
-  AuthTerminalOperateScope,
-  AuthReviewWriteScope,
-  AuthAccessReadScope,
-  AuthAccessWriteScope,
-  AuthRelayReadScope,
-  AuthRelayWriteScope,
-]);
-
-export function authScopeResponse(scopes: ReadonlyArray<AuthEnvironmentScope>) {
-  return { scopes: scopes.filter((scope) => legacyScopes.has(scope)), permissions: scopes };
-}
-
 // Client-only fallback for old servers. Servers never expand grants; empty permissions grant nothing.
 const legacyParents: Partial<Record<AuthEnvironmentScope, AuthEnvironmentScope>> = {
   [AuthFilesystemReadScope]: AuthOrchestrationReadScope,

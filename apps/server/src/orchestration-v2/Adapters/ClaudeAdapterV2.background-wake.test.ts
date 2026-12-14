@@ -27,7 +27,8 @@ import { backgroundWorkHoldsCompletion } from "@hobotnica/shared/orchestrationV2
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
-import { CLAUDE_DEFAULT_INSTANCE_ID, CLAUDE_PROVIDER } from "./claudeIdentity.ts";
+import { CLAUDE_PROVIDER } from "./claudeIdentity.ts";
+import { CLAUDE_DEFAULT_INSTANCE_ID } from "./ClaudeAdapterV2.testkit.ts";
 import { ClaudeAgentSdkQueryRunnerError } from "./claudeQueryErrors.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {

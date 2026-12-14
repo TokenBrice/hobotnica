@@ -20,7 +20,7 @@ import {
   mergeToolCallState,
   parseSessionUpdateEvent,
 } from "@hobotnica/provider-acp/server/runtimeModel";
-import { acpToolCallDiffPatch } from "@hobotnica/provider-acp/server/adapter";
+import { acpToolCallDiffPatch } from "@hobotnica/provider-acp/testing";
 import { acpChangedPathsOfToolCall } from "@hobotnica/provider-acp/server/clientPolicy";
 
 const isSessionNotification = Schema.is(AcpWireSchema.SessionNotification);

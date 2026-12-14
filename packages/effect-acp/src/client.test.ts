@@ -28,8 +28,8 @@ import {
   jsonRpcNotification,
   jsonRpcRequest,
   jsonRpcResponse,
-} from "./_internal/shared.ts";
-import { makeInMemoryStdio } from "./_internal/stdio.ts";
+} from "./testing/jsonRpc.ts";
+import { makeInMemoryStdio } from "./testing/stdio.ts";
 
 import antigravityInitialize from "../test/fixtures/antigravity-initialize.json" with { type: "json" };
 

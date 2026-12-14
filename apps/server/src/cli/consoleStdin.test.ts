@@ -40,16 +40,15 @@ afterEach(() => {
 
 describe("attachConsoleStdin", () => {
   it("reopens the console when Node replaces missing Windows stdin with NUL", async () => {
-    const { attachConsoleStdin, interactiveStdin } = await import("./consoleStdin.ts");
+    const { attachConsoleStdin } = await import("./consoleStdin.ts");
 
     expect(attachConsoleStdin()).toBe(42);
     expect(process.stdin.isTTY).toBe(true);
-    expect(interactiveStdin()).toBe(42);
     expect(process.env.HOBOTNICA_DESKTOP_CLI_LAUNCHER).toBeUndefined();
   });
 
   it("releases console reads when the picker pauses stdin before launching an agent", async () => {
-    const { attachConsoleStdin, interactiveStdin } = await import("./consoleStdin.ts");
+    const { attachConsoleStdin } = await import("./consoleStdin.ts");
     attachConsoleStdin();
     const stdin = process.stdin as unknown as {
       emit(event: string): boolean;
@@ -60,7 +59,6 @@ describe("attachConsoleStdin", () => {
     expect(stdin._readableState.reading).toBe(false);
     expect(stdin._handle.reading).toBe(false);
     expect(stdin._handle.readStop).toHaveBeenCalledOnce();
-    expect(interactiveStdin()).toBe(42);
   });
 
   it("can pause after the reopened stream's handle has been closed", async () => {
@@ -78,18 +76,16 @@ describe("attachConsoleStdin", () => {
     io.stat.mockImplementation(() => {
       throw new Error("EBADF");
     });
-    const { attachConsoleStdin, interactiveStdin } = await import("./consoleStdin.ts");
+    const { attachConsoleStdin } = await import("./consoleStdin.ts");
     expect(attachConsoleStdin()).toBe(42);
-    expect(interactiveStdin()).toBe(42);
   });
 
   it.each(["pipe"])("preserves redirected %s input", async () => {
     io.stat.mockReturnValue({ isCharacterDevice: () => false });
     const stdin = process.stdin;
-    const { attachConsoleStdin, interactiveStdin } = await import("./consoleStdin.ts");
+    const { attachConsoleStdin } = await import("./consoleStdin.ts");
     expect(attachConsoleStdin()).toBeUndefined();
     expect(process.stdin).toBe(stdin);
-    expect(interactiveStdin()).toBe("inherit");
     expect(io.open).not.toHaveBeenCalled();
   });
 
@@ -100,9 +96,8 @@ describe("attachConsoleStdin", () => {
       if (scenario === "redirected output") io.isatty.mockReturnValue(false);
       if (scenario === "unmarked process") delete process.env.HOBOTNICA_DESKTOP_CLI_LAUNCHER;
       if (scenario === "non-Windows") io.platform.mockReturnValue("darwin");
-      const { attachConsoleStdin, interactiveStdin } = await import("./consoleStdin.ts");
+      const { attachConsoleStdin } = await import("./consoleStdin.ts");
       expect(attachConsoleStdin()).toBeUndefined();
-      expect(interactiveStdin()).toBe("inherit");
       expect(io.open).not.toHaveBeenCalled();
       expect(process.env.HOBOTNICA_DESKTOP_CLI_LAUNCHER).toBeUndefined();
     },
@@ -112,16 +107,14 @@ describe("attachConsoleStdin", () => {
     io.open.mockImplementation(() => {
       throw new Error("ENOENT");
     });
-    const { attachConsoleStdin, interactiveStdin } = await import("./consoleStdin.ts");
+    const { attachConsoleStdin } = await import("./consoleStdin.ts");
     expect(attachConsoleStdin()).toBeUndefined();
-    expect(interactiveStdin()).toBe("inherit");
   });
 
   it("closes a reopened descriptor that is not a console", async () => {
     io.isatty.mockImplementation((fd) => fd === 1);
-    const { attachConsoleStdin, interactiveStdin } = await import("./consoleStdin.ts");
+    const { attachConsoleStdin } = await import("./consoleStdin.ts");
     expect(attachConsoleStdin()).toBeUndefined();
-    expect(interactiveStdin()).toBe("inherit");
     expect(io.close).toHaveBeenCalledWith(42);
   });
 });

@@ -86,16 +86,14 @@ it.live("never rehydrates persisted v0.2.8 worker credentials with the pilot opt
 
 // Without `now`, the registry reads the Effect Clock (TestClock in these tests).
 const makeRegistry = (now: (() => number) | undefined, httpServer = fakeHttpServer) =>
-  McpSessionRegistry.__testing
-    .make({
-      ...(now ? { now } : {}),
-      livenessWindowMs: 100,
-    })
-    .pipe(
-      Effect.provideService(HttpServer.HttpServer, httpServer),
-      Effect.provideService(ServerEnvironment.ServerEnvironment, fakeEnvironment),
-      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    );
+  McpSessionRegistry.make({
+    ...(now ? { now } : {}),
+    livenessWindowMs: 100,
+  }).pipe(
+    Effect.provideService(HttpServer.HttpServer, httpServer),
+    Effect.provideService(ServerEnvironment.ServerEnvironment, fakeEnvironment),
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
 
 it.effect("stores only a token hash, resolves the bearer token, and revokes by thread", () =>
   Effect.gen(function* () {

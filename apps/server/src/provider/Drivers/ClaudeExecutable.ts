@@ -53,8 +53,7 @@ export const resolveClaudeSdkExecutablePath = Effect.fn("resolveClaudeSdkExecuta
     const resolved =
       (yield* Effect.promise(async () => resolveExecutable(binaryPath, platform, environment))) ??
       binaryPath;
-    const extension = NodePath.win32.extname(resolved).toLowerCase();
-    if (!WINDOWS_SHIM_EXTENSIONS.has(extension)) {
+    if (!isWindowsClaudeLauncherShimPath(resolved)) {
       return resolved;
     }
 

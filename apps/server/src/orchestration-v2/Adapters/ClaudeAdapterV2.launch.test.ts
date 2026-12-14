@@ -42,7 +42,7 @@ import {
   loggedClaudeQueryOptions,
   withoutClaudeCanUseToolShadowedWarning,
 } from "./claudeQueryRunner.ts";
-import { CLAUDE_DEFAULT_INSTANCE_ID } from "./claudeIdentity.ts";
+import { CLAUDE_DEFAULT_INSTANCE_ID } from "./ClaudeAdapterV2.testkit.ts";
 import {
   ClaudeAgentSdkQueryRunnerError,
   ClaudeAppendSystemPromptFileError,

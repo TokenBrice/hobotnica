@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import * as CodexClient from "effect-codex-app-server/client";
-import * as CodexReplay from "effect-codex-app-server/replay";
+import * as CodexReplay from "effect-codex-app-server/testing/replay";
 import * as Effect from "effect/Effect";
 
 import { revertCodexThread } from "./CodexThreadRevert.ts";

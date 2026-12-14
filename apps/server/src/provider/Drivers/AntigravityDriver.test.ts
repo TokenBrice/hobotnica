@@ -41,6 +41,7 @@ import {
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ModelManifest from "../ModelManifest.ts";
+import * as ModelManifestTestkit from "../ModelManifest.testkit.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { knownProviderFailureMessage } from "@hobotnica/provider-core/server/failure";
@@ -313,7 +314,7 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
       ProviderEventLoggers.NoOpProviderEventLoggers,
     ),
   ),
-  Layer.provideMerge(ModelManifest.layerTest),
+  Layer.provideMerge(ModelManifestTestkit.layerTest),
   Layer.provideMerge(IdAllocator.layer),
   Layer.provideMerge(McpProviderSessions.layer),
 );

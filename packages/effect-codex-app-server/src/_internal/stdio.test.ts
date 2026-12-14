@@ -14,10 +14,10 @@ import {
   appendStderrTail,
   makeTerminationError,
   stderrExcerpt,
-  makeInMemoryStdio,
   makeStderrTail,
   makeChildStdio,
 } from "./stdio.ts";
+import { makeInMemoryStdio } from "../testing/stdio.ts";
 
 describe("Codex App Server child process termination", () => {
   it.effect("retains exit diagnostics when stderr stays open after stdout ends", () =>

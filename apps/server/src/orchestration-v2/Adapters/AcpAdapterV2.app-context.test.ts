@@ -25,9 +25,9 @@ import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
   AcpProviderCapabilitiesV2,
-  acpScopedNativeId,
   makeAcpAdapterV2,
 } from "@hobotnica/provider-acp/server/adapter";
+import { acpScopedNativeId } from "@hobotnica/provider-acp/testing";
 import {
   openAcpTestSession,
   makeTurnInput,

@@ -7,7 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
-import * as GitManager from "./GitManager.ts";
+import { pullRequestRepositoryKey } from "./GitManager.prMatching.ts";
 import {
   type FakeChangeRequest,
   listed,
@@ -726,7 +726,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     ],
     ["https://github.example.com/team/repository/issues/42", null],
   ] as const)("reads the repository from the returned PR URL %s", (url, expected) => {
-    expect(GitManager.pullRequestRepositoryKey(url)).toBe(expected);
+    expect(pullRequestRepositoryKey(url)).toBe(expected);
   });
 
   it.effect("branch PR lookup ignores the PR of a local branch the branch tracks", () =>

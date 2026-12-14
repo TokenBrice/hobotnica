@@ -1,12 +1,6 @@
-import {
-  defaultInstanceIdForDriver,
-  type OrchestrationV2ProviderCapabilities,
-  ProviderDriverKind,
-} from "@hobotnica/contracts";
+import { type OrchestrationV2ProviderCapabilities, ProviderDriverKind } from "@hobotnica/contracts";
 
 export const CLAUDE_PROVIDER = ProviderDriverKind.make("claudeAgent");
-
-export const CLAUDE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CLAUDE_PROVIDER);
 
 export const ClaudeProviderCapabilitiesV2 = {
   sessions: {

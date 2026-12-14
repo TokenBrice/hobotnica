@@ -32,13 +32,14 @@ import * as TestClock from "effect/testing/TestClock";
 import { AgentScope } from "@hobotnica/shared/AgentScope";
 
 import * as ServerSettings from "../serverSettings.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { OrchestratorCommandPreviouslyRejectedError } from "./orchestrator/errors.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ThreadManagementServiceTestkit from "./ThreadManagementService.testkit.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import {
   ThreadWorktreeRestore,
@@ -91,13 +92,11 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("workflowRun");
 });
 
-const layerReceiptsTest = CommandReceiptStore.layer.pipe(
-  Layer.provide(SqlitePersistence.layerMemory),
-);
+const layerReceiptsTest = CommandReceiptStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory));
 
 const layerDispatchChokepointTest =
   (settingsLayer: ReturnType<typeof ServerSettings.layerTest>) => (dispatched: Array<string>) =>
-    ThreadManagementService.layer.pipe(
+    ThreadManagementServiceTestkit.layer.pipe(
       Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
       Layer.provide(
         Layer.mock(Orchestrator.OrchestratorV2)({
@@ -320,7 +319,7 @@ it.effect("waitForThread follows a restart continuation instead of the cut run",
     let pending = true;
     const stored = (sequence: number, event: object) =>
       ({ sequence, event: { threadId, ...event } }) as unknown as OrchestrationV2StoredEvent;
-    const layerTest = ThreadManagementService.layer.pipe(
+    const layerTest = ThreadManagementServiceTestkit.layer.pipe(
       Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
       Layer.provide(
         Layer.mock(Orchestrator.OrchestratorV2)({
@@ -402,7 +401,7 @@ it.effect.each(["task", "wave before its first seat"] as const)(
       const eventType = wave ? "wave.settled" : "subagent.updated";
       const stored = (sequence: number, event: object) =>
         ({ sequence, event: { threadId, ...event } }) as unknown as OrchestrationV2StoredEvent;
-      const layerTest = ThreadManagementService.layer.pipe(
+      const layerTest = ThreadManagementServiceTestkit.layer.pipe(
         Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
         Layer.provide(
           Layer.mock(Orchestrator.OrchestratorV2)({
@@ -487,7 +486,7 @@ it.effect(
       const submitted: Array<unknown> = [];
       const stored = (sequence: number, event: object) =>
         ({ sequence, event: { threadId, ...event } }) as unknown as OrchestrationV2StoredEvent;
-      const layerTest = ThreadManagementService.layer.pipe(
+      const layerTest = ThreadManagementServiceTestkit.layer.pipe(
         Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
         Layer.provide(
           Layer.mock(Orchestrator.OrchestratorV2)({
@@ -588,7 +587,7 @@ it.effect("only the active task-owned run takes delegated output and enforces it
     const submitted: Array<unknown> = [];
     const service = yield* ThreadManagementService.ThreadManagementService.pipe(
       Effect.provide(
-        ThreadManagementService.layer.pipe(
+        ThreadManagementServiceTestkit.layer.pipe(
           Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
           Layer.provide(
             Layer.mock(Orchestrator.OrchestratorV2)({
@@ -637,7 +636,7 @@ it.effect("hydrates structured output from the parent task on getTurnItem", () =
     } as const;
     const service = yield* ThreadManagementService.ThreadManagementService.pipe(
       Effect.provide(
-        ThreadManagementService.layer.pipe(
+        ThreadManagementServiceTestkit.layer.pipe(
           Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
           Layer.provide(
             Layer.mock(Orchestrator.OrchestratorV2)({
@@ -684,7 +683,7 @@ it.effect("waitForThread settles delegated work on a thread rolled back past its
       startedAt: DateTime.makeUnsafe(0),
       completedAt: DateTime.makeUnsafe(1_000),
     } as unknown as OrchestrationV2Run;
-    const layerTest = ThreadManagementService.layer.pipe(
+    const layerTest = ThreadManagementServiceTestkit.layer.pipe(
       Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
       Layer.provide(
         Layer.mock(Orchestrator.OrchestratorV2)({
@@ -735,7 +734,7 @@ it.effect("waitForThread waits for output only from a run that was asked for one
     const threadId = ThreadId.make("thread:thread-management:wait-output");
     const askedRunId = RunId.make("run:thread-management:wait-output:asked");
     const plainRunId = RunId.make("run:thread-management:wait-output:plain");
-    const layerTest = ThreadManagementService.layer.pipe(
+    const layerTest = ThreadManagementServiceTestkit.layer.pipe(
       Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
       Layer.provide(
         Layer.mock(Orchestrator.OrchestratorV2)({
@@ -784,7 +783,7 @@ it.effect("waitForThread returns the cut run once its continuation is declined",
     const subscribed = yield* Deferred.make<void>();
     const declined = yield* Deferred.make<void>();
     let pending = true;
-    const layerTest = ThreadManagementService.layer.pipe(
+    const layerTest = ThreadManagementServiceTestkit.layer.pipe(
       Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
       Layer.provide(
         Layer.mock(Orchestrator.OrchestratorV2)({
@@ -874,7 +873,7 @@ it.effect.each([
                 }),
             }),
       } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
-      const layerTest = ThreadManagementService.layer.pipe(
+      const layerTest = ThreadManagementServiceTestkit.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
             Layer.mock(Orchestrator.OrchestratorV2)({
@@ -980,7 +979,7 @@ it.effect.each([
     const dispatched: Array<string> = [];
     // The notification starts after the completed run was observed, before settlement commits.
     let raced = false;
-    const layerTest = ThreadManagementService.layer.pipe(
+    const layerTest = ThreadManagementServiceTestkit.layer.pipe(
       Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
       Layer.provide(
         Layer.mock(Orchestrator.OrchestratorV2)({
@@ -1105,7 +1104,7 @@ it.effect.each(["steer", "promoted_queued_to_steer"] as const)(
       const runId = RunId.make("run:thread-management:settle-after-steer");
       yield* TestClock.adjust(Duration.millis(60_000));
       const dispatched: Array<string> = [];
-      const layerTest = ThreadManagementService.layer.pipe(
+      const layerTest = ThreadManagementServiceTestkit.layer.pipe(
         Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
         Layer.provide(
           Layer.mock(Orchestrator.OrchestratorV2)({
@@ -1203,7 +1202,7 @@ it.effect.each([
     const dispatched: Array<OrchestrationV2Command | { readonly type: string }> = [];
     const teardowns: Array<string> = [];
     const tornDown = yield* Deferred.make<void>();
-    const layerTest = ThreadManagementService.layer.pipe(
+    const layerTest = ThreadManagementServiceTestkit.layer.pipe(
       Layer.provide(
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           isLive: () => Effect.succeed(true),
@@ -1285,7 +1284,7 @@ it.effect("Force stop refuses once a newer run has started, before killing anyth
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:thread-management:force-stop-superseded");
     let killed = false;
-    const layerTest = ThreadManagementService.layer.pipe(
+    const layerTest = ThreadManagementServiceTestkit.layer.pipe(
       Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
       Layer.provide(
         Layer.mock(Orchestrator.OrchestratorV2)({

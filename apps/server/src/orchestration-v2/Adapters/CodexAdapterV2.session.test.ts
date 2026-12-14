@@ -16,7 +16,7 @@ import {
 } from "@hobotnica/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as CodexClient from "effect-codex-app-server/client";
-import * as CodexReplay from "effect-codex-app-server/replay";
+import * as CodexReplay from "effect-codex-app-server/testing/replay";
 import * as CodexError from "effect-codex-app-server/errors";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -47,7 +47,7 @@ import * as Orchestrator from "../Orchestrator.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
-import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../../provider/CodexDeveloperInstructions.ts";
+import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../../provider/CodexDeveloperInstructions.testkit.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
 import { type CodexAdapterV2Options } from "./CodexAdapterV2.types.ts";
@@ -59,7 +59,8 @@ import {
   makeCodexAppServerSpawnCommand,
 } from "./codexAppServer.ts";
 import { CODEX_THREAD_CONFIG, buildCodexTurnStartParams } from "./codexTurnStart.ts";
-import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./codexIdentity.ts";
+import { CODEX_DRIVER_KIND } from "./codexIdentity.ts";
+import { CODEX_DEFAULT_INSTANCE_ID } from "./CodexAdapterV2.testkit.ts";
 import * as CodexAdapterV2Testkit from "./CodexAdapterV2.testkit.ts";
 import {
   encodeReplayTranscriptJson,

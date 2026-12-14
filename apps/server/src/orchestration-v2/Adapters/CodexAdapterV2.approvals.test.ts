@@ -4,7 +4,7 @@ import {
   RunAttemptId,
 } from "@hobotnica/contracts";
 import { assert, describe, it } from "@effect/vitest";
-import * as CodexReplay from "effect-codex-app-server/replay";
+import * as CodexReplay from "effect-codex-app-server/testing/replay";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -36,20 +36,23 @@ import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import { makeTurnInput } from "../orchestration-v2/Adapters/AcpAdapterV2.testkit.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
-import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as EventSinkTestkit from "../orchestration-v2/EventSink.testkit.ts";
+import * as EventStoreTestkit from "../orchestration-v2/EventStore.testkit.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "../orchestration-v2/ProviderAdapterRegistry.testkit.ts";
 import * as ProviderEventIngestor from "../orchestration-v2/ProviderEventIngestor.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
-import * as Sqlite from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 
-const sqlite = Sqlite.layerMemory;
-const stores = Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(Layer.provide(sqlite));
-const eventSink = EventSink.layer.pipe(Layer.provide(Layer.merge(stores, sqlite)));
+const sqlite = SqliteTestkit.layerMemory;
+const stores = Layer.merge(EventStoreTestkit.layer, ProjectionStore.layer).pipe(
+  Layer.provide(sqlite),
+);
+const eventSink = EventSinkTestkit.layer.pipe(Layer.provide(Layer.merge(stores, sqlite)));
 const mcpRegistry = Layer.effect(
   McpSessionRegistry.McpSessionRegistry,
-  McpSessionRegistry.__testing.make(),
+  McpSessionRegistry.make(),
 ).pipe(
   Layer.provide(
     Layer.merge(
@@ -187,7 +190,7 @@ it.live(
         },
       });
       const layers = ProviderSessionManager.layerWithOptions().pipe(
-        Layer.provide(ProviderAdapterRegistry.layerSingle(adapter)),
+        Layer.provide(ProviderAdapterRegistryTestkit.layerSingle(adapter)),
       );
       yield* Effect.gen(function* () {
         const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;

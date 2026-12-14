@@ -73,7 +73,6 @@ import {
   ServerConfig,
   ServerConfigStreamEvent,
   ServerProvider,
-  applyServerProviderDeltas,
   serverProviderDeltas,
 } from "./server.ts";
 import { DEFAULT_SERVER_SETTINGS } from "./settings.ts";
@@ -3406,15 +3405,11 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
       expect(decodedConfigSnapshot.config.drainState?.blockers).toEqual([
         { threadId: THREAD_ID, kind: "background_command" },
       ]);
-      const rebuilt = applyServerProviderDeltas(
-        decodedConfigSnapshot.config.providers,
-        decodedConfigDeltas.payload.providers,
-      );
-      expect(rebuilt[0]).toMatchObject({
+      expect(decodedConfigDeltas.payload.providers[0]).toMatchObject({
         instanceId: CODEX_INSTANCE,
         status: "warning",
-        models: decodedConfigSnapshot.config.providers[0]?.models,
       });
+      expect(decodedConfigDeltas.payload.providers[0]).not.toHaveProperty("models");
     }
 
     // Auxiliary retained shapes

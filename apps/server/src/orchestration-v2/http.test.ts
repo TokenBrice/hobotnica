@@ -23,7 +23,7 @@ import * as Etag from "effect/http/Etag";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -35,7 +35,8 @@ import { EventSinkV2 } from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ThreadManagementServiceTestkit from "./ThreadManagementService.testkit.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { events } from "./testkit/OrchestrationBuilders.ts";
 
@@ -96,20 +97,20 @@ const serveOrchestrationHttp = (
   Effect.gen(function* () {
     const runtime = ProviderReplayHarness.layerWithRegistry(
       { name: "thread-transcript" },
-      ProviderAdapterRegistry.layerFromAdapters([]),
+      ProviderAdapterRegistryTestkit.layerFromAdapters([]),
       { runEffectWorker: false },
     );
     const services = yield* Layer.build(
       Layer.mergeAll(
         runtime,
-        ThreadManagementService.layer.pipe(
+        ThreadManagementServiceTestkit.layer.pipe(
           Layer.provide(
             Layer.mergeAll(runtime, CommandReceiptStore.layer, ServerSettings.layerTest({})),
           ),
         ),
         OrchestrationEventStore.layer,
         ProjectStore.layer,
-      ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+      ).pipe(Layer.provideMerge(SqliteTestkit.layerMemory)),
     );
     const eventSink = Context.get(services, EventSinkV2);
     yield* eventSink.write({

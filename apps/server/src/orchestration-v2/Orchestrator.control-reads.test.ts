@@ -41,7 +41,7 @@ import {
   orchestrationCommandDuration,
   orchestrationCommandsTotal,
 } from "../observability/Metrics.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -53,7 +53,7 @@ import {
 } from "./orchestrator/errors.ts";
 import { providerTurnForRun } from "./orchestrator/helpers.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import { restartStopRequested } from "./RestartContinuation.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -82,14 +82,14 @@ const adapter = {
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("No provider process needed for metadata controls"),
 } as ProviderAdapter.ProviderAdapterV2["Service"];
-const layerDatabase = SqlitePersistence.layerMemory;
+const layerDatabase = SqliteTestkit.layerMemory;
 const layerTest = Layer.mergeAll(
   layerDatabase,
   ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
   EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
     { name: "control-reads" },
-    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
     { databaseLayer: layerDatabase, runEffectWorker: false },
   ),
 );
@@ -249,7 +249,7 @@ it.effect.each(
         EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
         ProviderReplayHarness.layerWithRegistry(
           { name: "instance-switch" },
-          ProviderAdapterRegistry.layerFromAdapters([
+          ProviderAdapterRegistryTestkit.layerFromAdapters([
             {
               ...adapter,
               planSelectionTransition: () =>
@@ -2304,7 +2304,7 @@ it.effect("a user message dispatched first stays run 1 when its lineage read is 
   let gateArmed = false;
   const layerGatedLineageRead = ProviderReplayHarness.layerWithRegistry(
     { name: "dispatch-order" },
-    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
     {
       runEffectWorker: false,
       wrapProjectionStore: (store) => ({

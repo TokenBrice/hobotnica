@@ -5,7 +5,6 @@ import * as NodeOS from "node:os";
 import { formatHostForUrl, isWildcardHost } from "@hobotnica/shared/hostClassification";
 import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
-import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerConfig from "./config.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
@@ -30,11 +29,6 @@ export const isLoopbackHost = (host: string | undefined): boolean => {
     (NodeNet.isIPv4(normalized) && normalized.startsWith("127."))
   );
 };
-
-export const loopbackUrlHostForAddress = (address: NetAddress.InetAddress): string =>
-  NetAddress.isUnspecified(address.address)
-    ? "127.0.0.1"
-    : NetAddress.formatUrlHostString(NetAddress.formatIp(address.address));
 
 const normalizeHost = (host: string): string =>
   host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;

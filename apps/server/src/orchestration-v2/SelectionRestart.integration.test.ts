@@ -33,10 +33,12 @@ import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ThreadManagementServiceTestkit from "./ThreadManagementService.testkit.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -306,7 +308,7 @@ it.live("retries a failed selection restart session open before completing", () 
       closedSessionCount: 0,
       failedReplacementOpen: false,
     });
-    const layerRegistry = ProviderAdapterRegistry.layerSingle(makeRestartAdapter(state));
+    const layerRegistry = ProviderAdapterRegistryTestkit.layerSingle(makeRestartAdapter(state));
 
     const result = yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -511,7 +513,7 @@ it.live.each(["pooled", "exclusive"] as const)(
                   };
                 }),
             };
-      const layerRegistry = ProviderAdapterRegistry.layerSingle(adapter);
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerSingle(adapter);
 
       const projection = yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1040,11 +1042,11 @@ it.effect.each([
         for (const call of calls) assert.deepEqual(call, [oldSessionId, original.providerTurnId]);
       }).pipe(
         Effect.provide(
-          ThreadManagementService.layer.pipe(
+          ThreadManagementServiceTestkit.layer.pipe(
             Layer.provideMerge(
               ProviderReplayHarness.layerWithRegistry(
                 { name: "selection-restart-stop" },
-                ProviderAdapterRegistry.layerSingle(adapter),
+                ProviderAdapterRegistryTestkit.layerSingle(adapter),
                 { runEffectWorker: false },
               ),
             ),
@@ -1070,7 +1072,7 @@ it.live(
         closedSessionCount: 0,
         failedReplacementOpen: true,
       });
-      const layerRegistry = ProviderAdapterRegistry.layerSingle(
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerSingle(
         makeRestartAdapter(state, exclusiveCapabilities),
       );
 

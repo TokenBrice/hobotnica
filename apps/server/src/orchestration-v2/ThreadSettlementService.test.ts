@@ -44,6 +44,7 @@ import { TestClock } from "effect/testing";
 
 import * as GitManager from "../git/GitManager.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
@@ -53,7 +54,7 @@ import * as EffectWorker from "./EffectWorker.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
@@ -759,7 +760,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
         Layer.mock(SecretRequests.SecretRequests)({ revokeThreadSecrets: () => Effect.void }),
       ),
       Layer.provide(layerDependencies),
-      Layer.provideMerge(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+      Layer.provideMerge(EffectOutbox.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
     ),
     layer: Layer.effect(
       ThreadSettlementService.ThreadSettlementServiceV2,
@@ -780,7 +781,7 @@ const startHarness = Effect.fn("startThreadSettlementHarness")(function* (
 });
 
 const projectionStoreSql = ProjectionStore.layer.pipe(
-  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqliteTestkit.layerMemory),
 );
 
 const appThread = (
@@ -852,7 +853,7 @@ const makeSettlementReplayLayer = (
 ) =>
   ProviderReplayHarness.layerWithRegistry(
     { name: "thread-settlement" },
-    ProviderAdapterRegistry.layerFromAdapters([]),
+    ProviderAdapterRegistryTestkit.layerFromAdapters([]),
     { ...options, runEffectWorker: false },
   );
 

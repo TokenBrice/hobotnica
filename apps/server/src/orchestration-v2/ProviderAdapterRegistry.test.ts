@@ -18,7 +18,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderAuthFlow from "@hobotnica/provider-core/server/providerAuthFlow";
 import type { ProviderAuthController } from "../provider/ProviderAuthService.ts";
 import type { ProviderInstance } from "@hobotnica/provider-core/server/driver";
-import * as ModelManifest from "../provider/ModelManifest.ts";
+import * as ModelManifestTestkit from "../provider/ModelManifest.testkit.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -75,7 +75,7 @@ const layerInstanceRegistry = Layer.succeed(ProviderInstanceRegistry.ProviderIns
   subscribeChanges: Effect.never,
 });
 const layerRegistry = ProviderAdapterRegistry.layerFromProviderInstanceRegistry.pipe(
-  Layer.provide(ModelManifest.layerTest),
+  Layer.provide(ModelManifestTestkit.layerTest),
 );
 const layerTest = layerRegistry.pipe(Layer.provide(layerInstanceRegistry));
 

@@ -16,8 +16,6 @@ import {
 import { makeStatus } from "./GitVcsDriverCore.status.ts";
 import { makeWorktrees } from "./GitVcsDriverCore.worktrees.ts";
 
-export { windowsLongPathConfigEnv } from "./GitVcsDriverCore.process.ts";
-export { parseGitCheckoutProgressLine } from "./GitVcsDriverCore.parsing.ts";
 export { worktreeOperationMarkers, isNonRepositoryGitStderr } from "./GitVcsDriverCore.failures.ts";
 
 export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* () {

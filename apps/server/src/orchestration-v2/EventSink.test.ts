@@ -21,11 +21,12 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
+import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
@@ -90,8 +91,8 @@ function makeTestEventSink(options: {
   readonly releaseFirstPublish: Deferred.Deferred<void>;
   readonly secondInTransaction: Deferred.Deferred<void>;
 }) {
-  const database = SqlitePersistence.layerMemory;
-  const eventStore = EventStore.layer.pipe(Layer.provideMerge(database));
+  const database = SqliteTestkit.layerMemory;
+  const eventStore = EventStoreTestkit.layer.pipe(Layer.provideMerge(database));
   const projectionStore = ProjectionStore.layer.pipe(Layer.provideMerge(database));
   const instrumentedEventStore = Layer.effect(
     EventStore.EventStoreV2,

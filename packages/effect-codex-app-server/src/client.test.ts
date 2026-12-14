@@ -15,7 +15,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
 
 import * as CodexClient from "./client.ts";
-import { makeInMemoryStdio } from "./_internal/stdio.ts";
+import { makeInMemoryStdio } from "./testing/stdio.ts";
 import * as CodexError from "./errors.ts";
 
 const mockPeerPath = Effect.map(Effect.service(Path.Path), (path) =>

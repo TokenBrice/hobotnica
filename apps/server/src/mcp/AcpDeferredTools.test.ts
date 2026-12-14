@@ -10,6 +10,7 @@ import {
 } from "@hobotnica/contracts";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
 import { makeAcpMcpOverAcpBridge } from "@hobotnica/provider-acp/server/mcpOverAcpBridge";
+import { makeAcpSessionRuntimeWithCertifiedTransport } from "@hobotnica/provider-acp/testing";
 import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 import {
   ACP_MCP_AUTHORIZATION_ENV,
@@ -65,7 +66,7 @@ const registrySchema = Schema.Struct({
   listChanged: Schema.Number,
 });
 
-const makeRegistry = McpSessionRegistry.__testing.make().pipe(
+const makeRegistry = McpSessionRegistry.make().pipe(
   Effect.provideService(ServerEnvironment.ServerEnvironment, {
     getEnvironmentId: Effect.succeed(environmentId),
     getDescriptor: Effect.die("unused"),
@@ -205,7 +206,7 @@ const openAgent = Effect.fn("AcpDeferredTools.openAgent")(function* (
   };
   const runtime = yield* certified === undefined
     ? AcpSessionRuntime.make(options)
-    : AcpSessionRuntime.__testing.makeWithCertifiedTransport(options, process.execPath, certified);
+    : makeAcpSessionRuntimeWithCertifiedTransport(options, process.execPath, certified);
   const bridge = yield* makeAcpMcpOverAcpBridge({ allocateConnectionId: random.uuidV4() });
   const activate = (next: Credential) =>
     bridge

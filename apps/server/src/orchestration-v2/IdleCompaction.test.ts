@@ -30,14 +30,14 @@ import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeProviderCapabilitiesV2 } from "./Adapters/claudeIdentity.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdleCompactionService from "./IdleCompactionService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 
 import { idleCompactionWindow, type IdleCompactionRecords } from "./IdleCompaction.ts";
@@ -475,7 +475,7 @@ describe("IdleCompactionService", () => {
   );
 });
 
-const database = SqlitePersistence.layerMemory;
+const database = SqliteTestkit.layerMemory;
 const idleSettings = ServerSettings.layerTest({ idleCompaction: "beforeCacheExpires" });
 const claude = {
   instanceId,
@@ -489,7 +489,7 @@ const dispatchLayer = Layer.mergeAll(
   idleSettings,
   ProviderReplayHarness.layerWithRegistry(
     { name: "idle-compaction-dispatch" },
-    ProviderAdapterRegistry.layerFromAdapters([claude]),
+    ProviderAdapterRegistryTestkit.layerFromAdapters([claude]),
     { databaseLayer: database, runEffectWorker: false, serverSettingsLayer: idleSettings },
   ),
 );

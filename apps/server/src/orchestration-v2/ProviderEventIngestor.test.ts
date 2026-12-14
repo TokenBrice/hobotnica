@@ -39,11 +39,13 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
 import { toolOutputImages } from "@hobotnica/shared/toolOutput";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EventSinkTestkit from "./EventSink.testkit.ts";
 import * as EventStore from "./EventStore.ts";
+import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
@@ -69,12 +71,12 @@ import {
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
 
-const layerTestDatabase = SqlitePersistence.layerMemory;
-const layerTestStores = Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(
+const layerTestDatabase = SqliteTestkit.layerMemory;
+const layerTestStores = Layer.merge(EventStoreTestkit.layer, ProjectionStore.layer).pipe(
   Layer.provide(layerTestDatabase),
 );
 
-const layerTestEventSink = EventSink.layer.pipe(
+const layerTestEventSink = EventSinkTestkit.layer.pipe(
   Layer.provide(Layer.mergeAll(layerTestStores, layerTestDatabase)),
 );
 

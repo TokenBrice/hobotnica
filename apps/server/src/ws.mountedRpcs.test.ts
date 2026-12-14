@@ -64,7 +64,7 @@ import * as SubagentActivityHub from "./orchestration-v2/SubagentActivityHub.ts"
 import { subagentFixture } from "./orchestration-v2/testkit/OrchestrationBuilders.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
-import * as SqlitePersistence from "./persistence/Sqlite.ts";
+import * as SqliteTestkit from "./persistence/Sqlite.testkit.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
@@ -526,7 +526,7 @@ describe("server.refreshProviders", () => {
     readonly backgroundPolicy?: Layer.Layer<BackgroundPolicy.BackgroundPolicy>;
   }) =>
     Layer.mergeAll(
-      Layer.fresh(SqlitePersistence.layerMemory),
+      Layer.fresh(SqliteTestkit.layerMemory),
       Layer.mock(DocumentText.DocumentText)({}),
       Layer.mock(ServerSecretStore.ServerSecretStore)({}),
       Layer.mock(WorkspacePaths.WorkspacePaths)({}),

@@ -1,6 +1,7 @@
 // The Claude replay recorder imports this module outside Vitest.
 import {
   ClaudeSettings,
+  defaultInstanceIdForDriver,
   ProviderReplayEntry,
   type ProviderReplayTranscript,
   MessageId,
@@ -36,7 +37,9 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ServerConfig from "../../config.ts";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
-import { CLAUDE_DEFAULT_INSTANCE_ID, CLAUDE_PROVIDER } from "./claudeIdentity.ts";
+import { CLAUDE_PROVIDER } from "./claudeIdentity.ts";
+
+export const CLAUDE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CLAUDE_PROVIDER);
 import { type ClaudeAdapterV2Options } from "./ClaudeAdapterV2.types.ts";
 import {
   type ClaudeAgentSdkQueryOpenInput,
@@ -52,7 +55,7 @@ import { claudeTaskOutputRoot } from "./ClaudeTaskOutputTail.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import { ProviderAdapterDriverCreateError } from "@hobotnica/provider-core/server/adapterDriver";
-import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "../ProviderAdapterRegistry.testkit.ts";
 import {
   makeReplayServerConfig,
   type OrchestratorV2ProviderReplayHarness,
@@ -1091,7 +1094,7 @@ function layerClaudeProviderAdapterRegistryReplay(
     writeReplayTaskOutputFiles(transcript).pipe(
       Effect.orDie,
       Effect.map((tmpRoot) =>
-        ProviderAdapterRegistry.layerFromAdaptersEffect(
+        ProviderAdapterRegistryTestkit.layerFromAdaptersEffect(
           ClaudeAdapterV2.createClaudeAdapterV2(
             {
               instanceId: CLAUDE_DEFAULT_INSTANCE_ID,

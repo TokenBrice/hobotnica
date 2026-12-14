@@ -64,7 +64,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { withInlineContext } from "./ContextHandoffDelivery.ts";
 import * as EventSink from "./EventSink.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
@@ -1579,7 +1579,7 @@ function layerStartEffectWorker(
   );
   return EffectWorker.layerWithOptions({ maxAttempts: 2 }).pipe(
     Layer.provideMerge(
-      Layer.merge(executor, EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+      Layer.merge(executor, EffectOutbox.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
     ),
   );
 }

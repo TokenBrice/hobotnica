@@ -141,13 +141,6 @@ export const ProviderAuthState = Schema.Struct({
 });
 export type ProviderAuthState = typeof ProviderAuthState.Type;
 
-export const ProviderAuthCompleteInput = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  flowId: SetupOperationId,
-  callbackUrl: TrimmedNonEmptyString.check(Schema.isMaxLength(16_384)),
-});
-export type ProviderAuthCompleteInput = typeof ProviderAuthCompleteInput.Type;
-
 export const ProviderAuthCancelInput = Schema.Struct({
   instanceId: ProviderInstanceId,
   flowId: SetupOperationId,

@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import { windowsLongPathConfigEnv } from "./GitVcsDriverCore.ts";
+import { windowsLongPathConfigEnv } from "./GitVcsDriverCore.process.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { gitConfigEnv } from "./VcsProcess.ts";
 import {

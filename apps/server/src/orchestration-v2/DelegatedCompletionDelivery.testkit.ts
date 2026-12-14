@@ -26,11 +26,11 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import type { ProviderInstance } from "@hobotnica/provider-core/server/driver";
-import * as ModelManifest from "../provider/ModelManifest.ts";
+import * as ModelManifestTestkit from "../provider/ModelManifest.testkit.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
@@ -41,6 +41,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
+import * as RuntimeLayerTestkit from "./runtimeLayer.testkit.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartService.testkit.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -100,7 +101,7 @@ const providerInstance = {
 } satisfies ProviderInstance;
 
 const layerTestProviderInstanceRegistry = Layer.merge(
-  ModelManifest.layerTest,
+  ModelManifestTestkit.layerTest,
   Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
     getInstance: (instanceId) =>
       Effect.succeed(instanceId === providerInstance.instanceId ? providerInstance : undefined),
@@ -111,7 +112,7 @@ const layerTestProviderInstanceRegistry = Layer.merge(
   }),
 );
 
-export const layerSql = SqlitePersistence.layerMemory;
+export const layerSql = SqliteTestkit.layerMemory;
 
 export function layerOrchestratorOverSql(
   lifecycleOracle: ReturnType<typeof makeDelegatedTaskLifecycleOracle>,
@@ -126,7 +127,7 @@ export function layerOrchestratorOverSql(
   ).pipe(Layer.provide(Layer.merge(ProjectionStore.layer, RuntimeLayer.layerEventSink)));
 
   return Layer.mergeAll(
-    RuntimeLayer.layer,
+    RuntimeLayerTestkit.layer,
     RuntimeLayer.layerEventSink,
     ProjectionStore.layer,
     ThreadCommandExecutor.layer,

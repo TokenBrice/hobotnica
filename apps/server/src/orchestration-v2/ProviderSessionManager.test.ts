@@ -45,16 +45,18 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSession from "@hobotnica/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { normalizeCodexThreadLoadModelSelection } from "./Adapters/CodexAdapterV2.threads.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EventSinkTestkit from "./EventSink.testkit.ts";
 import * as EventStore from "./EventStore.ts";
+import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -78,11 +80,11 @@ import {
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
 
-const layerTestDatabase = SqlitePersistence.layerMemory;
-const layerTestStores = Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(
+const layerTestDatabase = SqliteTestkit.layerMemory;
+const layerTestStores = Layer.merge(EventStoreTestkit.layer, ProjectionStore.layer).pipe(
   Layer.provide(layerTestDatabase),
 );
-const layerTestEventSink = EventSink.layer.pipe(
+const layerTestEventSink = EventSinkTestkit.layer.pipe(
   Layer.provide(Layer.mergeAll(layerTestStores, layerTestDatabase)),
 );
 const layerFailingReleaseEventSink = Layer.effect(
@@ -721,7 +723,7 @@ function layerTest(input: {
       ...(input.eventStreamsEnded === undefined
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
-    }).pipe(Effect.map(ProviderAdapterRegistry.layerSingle)),
+    }).pipe(Effect.map(ProviderAdapterRegistryTestkit.layerSingle)),
   );
   const layerConfiguredMcpRegistry =
     input.pauseResolve === undefined
@@ -786,7 +788,7 @@ const fakeEnvironment = ServerEnvironment.ServerEnvironment.of({
 
 const layerTestMcpRegistry = Layer.effect(
   McpSessionRegistry.McpSessionRegistry,
-  McpSessionRegistry.__testing.make(),
+  McpSessionRegistry.make(),
 ).pipe(
   Layer.provide(Layer.succeed(HttpServer.HttpServer, fakeHttpServer)),
   Layer.provide(Layer.succeed(ServerEnvironment.ServerEnvironment, fakeEnvironment)),

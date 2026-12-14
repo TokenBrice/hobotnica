@@ -1,9 +1,7 @@
-import { defaultInstanceIdForDriver, ProviderDriverKind } from "@hobotnica/contracts";
+import { ProviderDriverKind } from "@hobotnica/contracts";
 import type { OrchestrationV2ProviderCapabilities } from "@hobotnica/contracts";
 
 export const CODEX_DRIVER_KIND = ProviderDriverKind.make("codex");
-
-export const CODEX_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CODEX_DRIVER_KIND);
 
 export const CodexProviderCapabilitiesV2 = {
   sessions: {

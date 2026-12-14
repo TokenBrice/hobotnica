@@ -11,7 +11,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
-import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "../ProviderAdapterRegistry.testkit.ts";
 import type { ProviderReplayGate } from "@hobotnica/provider-testing/replayGate";
 import type { OrchestratorV2ProviderReplayHarness } from "../testkit/ProviderReplayHarness.ts";
 import {
@@ -41,7 +41,7 @@ function layerAcpRegistryProviderAdapterRegistryReplay(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
-  return ProviderAdapterRegistry.layerFromAdaptersEffect(
+  return ProviderAdapterRegistryTestkit.layerFromAdaptersEffect(
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;

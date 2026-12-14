@@ -40,7 +40,7 @@ import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { runFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const threadId = ThreadId.make("thread:effect-worker-restart");
@@ -243,10 +243,7 @@ it.effect.each([
     });
     const layer = EffectWorker.layerWithOptions({ maxAttempts: 2 }).pipe(
       Layer.provideMerge(
-        Layer.merge(
-          executor,
-          EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-        ),
+        Layer.merge(executor, EffectOutbox.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
       ),
     );
     yield* Effect.gen(function* () {

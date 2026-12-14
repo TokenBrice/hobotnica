@@ -20,12 +20,11 @@ import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapte
 import type * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import {
   AcpProviderCapabilitiesV2,
-  acpScopedNativeId,
-  acpPostSettleWakeEvidence,
   makeAcpAdapterV2,
   type AcpAdapterV2ExtensionContext,
   type AcpAdapterV2SubagentUpdate,
 } from "@hobotnica/provider-acp/server/adapter";
+import { acpPostSettleWakeEvidence, acpScopedNativeId } from "@hobotnica/provider-acp/testing";
 import {
   openAcpTestSession,
   makeTurnInput,

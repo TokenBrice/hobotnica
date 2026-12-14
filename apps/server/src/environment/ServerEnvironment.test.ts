@@ -120,7 +120,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
   it.effect.each([
     { platform: "darwin", architecture: "arm64" },
     { platform: "linux", architecture: "x64" },
-    { platform: "linux", architecture: "x64", libc: "musl" },
     { platform: "win32", architecture: "arm64" },
     { platform: "linux", architecture: "arm" },
   ] as const)("advertises voice transcription disabled on $platform-$architecture", (host) =>
@@ -136,7 +135,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         Effect.provide(layerServerEnvironment(baseDir)),
         Effect.provideService(HostProcess.Platform, host.platform),
         Effect.provideService(HostProcess.Architecture, host.architecture),
-        Effect.provideService(HostProcess.LinuxLibc, "libc" in host ? host.libc : "gnu"),
       );
       expect(descriptor.capabilities.voiceTranscription).toBe(false);
     }),

@@ -209,7 +209,7 @@ export const recoverRequestTemps = Effect.fn("ServerSecretStore.recoverRequestTe
 });
 
 /** @public */
-const makeAt = Effect.fn("ServerSecretStore.makeAt")(function* (secretsDir: string) {
+export const makeAt = Effect.fn("ServerSecretStore.makeAt")(function* (secretsDir: string) {
   const crypto = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -424,4 +424,3 @@ export const make = Effect.flatMap(ServerConfig.ServerConfig, (config) =>
   makeAt(config.secretsDir),
 );
 export const layer = Layer.effect(ServerSecretStore, make);
-export const layerAt = (directory: string) => Layer.effect(ServerSecretStore, makeAt(directory));

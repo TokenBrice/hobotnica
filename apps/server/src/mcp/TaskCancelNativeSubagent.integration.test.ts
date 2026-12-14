@@ -34,12 +34,14 @@ import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "../orchestration-v2/ProviderAdapterRegistry.testkit.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadManagementServiceTestkit from "../orchestration-v2/ThreadManagementService.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -160,7 +162,7 @@ const cancelBackgroundOnlyTask = (
             };
           }),
       };
-      const layerAdapters = ProviderAdapterRegistry.layerSingle(adapter);
+      const layerAdapters = ProviderAdapterRegistryTestkit.layerSingle(adapter);
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-task-cancel-" });
@@ -201,19 +203,17 @@ const cancelBackgroundOnlyTask = (
           ),
         ).pipe(
           Layer.provide(
-            ThreadManagementService.layer.pipe(
+            ThreadManagementServiceTestkit.layer.pipe(
               Layer.provide(layerOrchestrator),
               Layer.provide(ServerSettings.layerTest()),
               Layer.provide(
-                CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+                CommandReceiptStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory)),
               ),
             ),
           ),
           Layer.provide(layerOrchestrator),
           Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(
-            CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-          ),
+          Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
         ),
       );
       const layerTest = layerOrchestratorService.pipe(

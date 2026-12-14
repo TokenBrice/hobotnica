@@ -14,7 +14,6 @@ import * as ServerConfig from "./config.ts";
 import {
   headlessServeOutput,
   isLoopbackHost,
-  loopbackUrlHostForAddress,
   resolveHeadlessConnectionString,
   resolveLocalOrigin,
 } from "./startupAccess.ts";
@@ -75,18 +74,6 @@ it("names the bound loopback address instead of localhost", () => {
   expect(resolveLocalOrigin("0.0.0.0", 3773)).toBe("http://127.0.0.1:3773");
   expect(resolveLocalOrigin("[::]", 3773)).toBe("http://[::1]:3773");
   expect(resolveLocalOrigin("192.168.1.42", 3773)).toBe("http://192.168.1.42:3773");
-});
-
-it("targets the bound interface when the listener binds a specific address", () => {
-  const hostFor = (ip: string) =>
-    loopbackUrlHostForAddress(NetAddress.inetAddressFromIpStringUnsafe(ip, 3773));
-
-  expect(hostFor("0.0.0.0")).toBe("127.0.0.1");
-  expect(hostFor("::")).toBe("127.0.0.1");
-  expect(hostFor("::1")).toBe("[::1]");
-  expect(hostFor("127.0.0.1")).toBe("127.0.0.1");
-  expect(hostFor("127.0.0.2")).toBe("127.0.0.2");
-  expect(hostFor("100.101.102.103")).toBe("100.101.102.103");
 });
 
 describe("headlessServeOutput", () => {

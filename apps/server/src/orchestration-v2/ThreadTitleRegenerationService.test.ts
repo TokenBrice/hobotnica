@@ -22,7 +22,7 @@ import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@hobotnica/shared/composerContextReferences";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -30,13 +30,13 @@ import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import * as ThreadManagementServiceTestkit from "./ThreadManagementService.testkit.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import { formatThreadTitleContext } from "@hobotnica/provider-core/server/threadTitleContext";
 import { markHistoricalSideChat } from "./testkit/HistoricalSideChat.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
-import { placeholderThreadTitle } from "./placeholderThreadTitle.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
   commands,
@@ -65,15 +65,15 @@ function makeHarness(
     readonly generateTitle?: TextGeneration.TextGeneration["Service"]["generateThreadTitle"];
   } = {},
 ) {
-  const layerDatabase = SqlitePersistence.layerMemory;
-  const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([adapter]);
+  const layerDatabase = SqliteTestkit.layerMemory;
+  const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]);
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-title-regeneration" },
     layerRegistry,
     { databaseLayer: layerDatabase, runEffectWorker: false },
   );
   const layerServerSettings = ServerSettings.layerTest({});
-  const layerThreadManagement = ThreadManagement.layer.pipe(
+  const layerThreadManagement = ThreadManagementServiceTestkit.layer.pipe(
     Layer.provide(layerOrchestrator),
     Layer.provide(layerServerSettings),
     Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
@@ -338,7 +338,7 @@ describe("ThreadTitleRegenerationService", () => {
             undefined,
             false,
           ],
-          ["placeholder", placeholderThreadTitle("Parent", 0), false, false, seed, true],
+          ["placeholder", "Parent thread 1", false, false, seed, true],
           ["named like a placeholder", "Release thread 2", true, false, undefined, false],
           ["named, then compacted", "Release notes", true, true, undefined, false],
           ["draft titled by its /compact", "/compact", false, true, seed, true],

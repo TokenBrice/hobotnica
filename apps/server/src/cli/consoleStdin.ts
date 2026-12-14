@@ -67,10 +67,5 @@ export function attachConsoleStdin(): number | undefined {
     handle.readStop();
   });
   Object.defineProperty(process, "stdin", { value: stdin, configurable: true, enumerable: true });
-  consoleStdinFd = fd;
   return fd;
 }
-
-let consoleStdinFd: number | undefined;
-
-export const interactiveStdin = (): number | "inherit" => consoleStdinFd ?? "inherit";

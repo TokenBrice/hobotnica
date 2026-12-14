@@ -25,7 +25,7 @@ import { getModelSelectionStringOptionValue } from "@hobotnica/shared/model";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
-import { CLAUDE_DEFAULT_INSTANCE_ID } from "./claudeIdentity.ts";
+import { CLAUDE_DEFAULT_INSTANCE_ID } from "./ClaudeAdapterV2.testkit.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {
   makeStubClaudeQueryRunner,

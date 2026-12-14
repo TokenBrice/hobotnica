@@ -3,7 +3,6 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   OrchestrationDispatchCommandError,
   ProjectId,
-  projectCloneProgressSummary,
   type SourceControlCloneProtocol,
   SourceControlRepositoryError,
 } from "@hobotnica/contracts";
@@ -132,8 +131,7 @@ describe("ProjectCloneTracker", () => {
       expect((yield* tracker.get(projectId))?.stalled).toBe(false);
       yield* TestClock.adjust("1 second");
       const stalled = yield* tracker.get(projectId);
-      expect(stalled).toMatchObject({ stalled: true, percent: 24 });
-      expect(projectCloneProgressSummary(stalled!)).toBe("Receiving objects · 24% · Stalled");
+      expect(stalled).toMatchObject({ stalled: true, stage: "receiving", percent: 24 });
 
       yield* Deferred.succeed(resumed, undefined);
       yield* Effect.yieldNow;

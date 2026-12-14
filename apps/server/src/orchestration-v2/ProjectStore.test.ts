@@ -11,12 +11,12 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
 const decodeProjectCreatedEvent = Schema.decodeEffect(ApplicationProjectCreatedEvent);
 
-it.layer(ProjectStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)))(
+it.layer(ProjectStore.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))(
   "ProjectStoreV2",
   (it) => {
     it.effect("reads legacy script fields from project events and SQLite rows", () =>

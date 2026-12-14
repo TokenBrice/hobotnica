@@ -90,7 +90,7 @@ const getHttpMcpEndpointHost = (address: NetAddress.IpAddress): string =>
     ? "127.0.0.1"
     : NetAddress.formatUrlHostString(NetAddress.formatIp(address));
 
-const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
+export const make = Effect.fn("McpSessionRegistry.make")(function* (
   options: McpSessionRegistryOptions = {},
 ) {
   const random = yield* SecureRandom.SecureRandom;
@@ -247,7 +247,7 @@ let activeMcpSessionRegistry: McpSessionRegistryShape | undefined;
 
 const acquire = (options: McpSessionRegistryOptions = {}) =>
   Effect.acquireRelease(
-    makeWithOptions(options).pipe(
+    make(options).pipe(
       Effect.tap((registry) =>
         Effect.sync(() => {
           activeMcpSessionRegistry = registry;
@@ -266,7 +266,3 @@ export const layer = Layer.effect(McpSessionRegistry, acquire());
 
 export const touchActiveMcpThread = (threadId: ThreadId): Effect.Effect<void> =>
   activeMcpSessionRegistry ? activeMcpSessionRegistry.touch(threadId) : Effect.void;
-
-export const __testing = {
-  make: makeWithOptions,
-};

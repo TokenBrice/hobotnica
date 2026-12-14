@@ -258,7 +258,7 @@ const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.laye
     ),
   ),
 );
-const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
+export const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
   Layer.provide(
     Layer.mergeAll(
       layerRunFinalizationServiceProvided,
@@ -273,11 +273,11 @@ const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
     ),
   ),
 );
-const makeWorkerLayer = <R>(
+export const makeWorkerLayer = <R>(
   executor: Layer.Layer<EffectWorker.OrchestrationEffectExecutorV2, never, R>,
 ) => EffectWorker.layer.pipe(Layer.provide(Layer.merge(layerStores, executor)));
 
-const makeRecoveryLayer = <R>(
+export const makeRecoveryLayer = <R>(
   worker: Layer.Layer<EffectWorker.OrchestrationEffectWorkerV2, never, R>,
 ) =>
   ProviderRuntimeRecoveryService.layer.pipe(
@@ -286,11 +286,10 @@ const makeRecoveryLayer = <R>(
     ),
   );
 
-const worker = makeWorkerLayer(layerEffectExecutorProvided);
 const productionWorker = makeWorkerLayer(
   layerEffectExecutorProvided.pipe(Layer.provide(layerThreadLaunchProvided)),
 );
-const coreLayer = Layer.mergeAll(
+export const coreLayer = Layer.mergeAll(
   layerCommandOutputHubProvided,
   layerSubagentActivityHubProvided,
   layerOrchestratorProvided,
@@ -299,8 +298,6 @@ const coreLayer = Layer.mergeAll(
   layerProviderAuthServiceProvided,
   layerProjectionMaintenanceProvided,
 );
-
-export const layer = Layer.mergeAll(coreLayer, worker, makeRecoveryLayer(worker));
 
 export const layerProduction = Layer.mergeAll(
   WorktreeBranchSync.layer.pipe(

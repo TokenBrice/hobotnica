@@ -10,8 +10,8 @@ import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 
-import * as CodexClient from "./client.ts";
-import * as CodexError from "./errors.ts";
+import * as CodexClient from "../client.ts";
+import * as CodexError from "../errors.ts";
 
 export const CodexAppServerReplayEntry = Schema.Union([
   Schema.Struct({

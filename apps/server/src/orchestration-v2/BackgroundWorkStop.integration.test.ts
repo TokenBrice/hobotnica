@@ -26,7 +26,7 @@ import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
@@ -1049,7 +1049,7 @@ const stopEarlierBackgroundWork = ({
       Effect.provide(
         ProviderReplayHarness.layerWithRegistry(
           { name: "background-work-stop" },
-          ProviderAdapterRegistry.layerSingle(adapter),
+          ProviderAdapterRegistryTestkit.layerSingle(adapter),
           { runEffectWorker: false },
         ),
       ),

@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { layerIdAllocator } from "./ProviderOrchestrationAdapterInfrastructure.ts";
 
 it.effect("subagent threads stored under a legacy id keep it when re-derived", () =>
@@ -28,7 +28,7 @@ it.effect("subagent threads stored under a legacy id keep it when re-derived", (
           )
         `;
       }),
-    ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
+    ).pipe(Layer.provideMerge(SqliteTestkit.layerMemory));
     const ids = yield* IdAllocator.IdAllocatorV2.pipe(
       Effect.provide(layerIdAllocator.pipe(Layer.provide(layerStored))),
     );

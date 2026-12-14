@@ -13,7 +13,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as DatabaseStorage from "./DatabaseStorage.ts";
-import * as Sqlite from "./Sqlite.ts";
+import * as SqliteTestkit from "./Sqlite.testkit.ts";
 
 const freePages = Effect.map(
   Effect.flatMap(
@@ -28,7 +28,7 @@ const storageLayer = <E>(
 ) =>
   DatabaseStorage.layer.pipe(
     Layer.provide(ProjectionMaintenance.layer),
-    Layer.provideMerge(Sqlite.layerMemory),
+    Layer.provideMerge(SqliteTestkit.layerMemory),
     Layer.provideMerge(config),
     Layer.provide(NodeServices.layer),
   );
@@ -80,7 +80,7 @@ const compactionLayer = (
         purgeDeletedThread: () => Effect.succeed(0),
       }),
     ),
-    Layer.provide(Sqlite.layerMemory),
+    Layer.provide(SqliteTestkit.layerMemory),
   );
 
 const minute = 60_000;
@@ -208,7 +208,7 @@ it.effect(
         Effect.provide(
           DatabaseStorage.layer.pipe(
             Layer.provide(ProjectionMaintenance.layer),
-            Layer.provideMerge(Sqlite.layerMemory),
+            Layer.provideMerge(SqliteTestkit.layerMemory),
           ),
         ),
       );

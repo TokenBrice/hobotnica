@@ -13,13 +13,13 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { messageFixture, runFixture, threadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const layerDatabase = Layer.mergeAll(
-  SqlitePersistence.layerMemory,
-  ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+  SqliteTestkit.layerMemory,
+  ProjectionStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory)),
 );
 
 it.effect.each(["sqlite"] as const)(

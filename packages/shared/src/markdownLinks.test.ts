@@ -3,8 +3,14 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   extractInlineCodeSpans,
   extractMarkdownLinkHrefs,
-  resolveMarkdownFileLinkTarget,
+  resolveMarkdownFileLink,
 } from "./markdownLinks.ts";
+
+const resolveMarkdownFileLinkTarget = (
+  href: string | undefined,
+  cwd?: string,
+  baseDir: string | undefined = cwd,
+) => resolveMarkdownFileLink(href, cwd, baseDir)?.targetPath ?? null;
 
 import {
   inlineCodeFilePathCandidate,

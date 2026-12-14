@@ -1,12 +1,6 @@
 import type { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
 import type * as Effect from "effect/Effect";
 
-/**
- * Sent by MCP clients that cannot defer tools themselves. The Hobotnica MCP server then
- * lists only a core set plus `tool_search`, which lists the rest on demand.
- */
-export { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
-
 export interface McpProviderSessionConfig {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;

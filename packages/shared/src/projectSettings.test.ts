@@ -7,7 +7,6 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import { createModelSelection } from "./model.ts";
 import {
-  clearProjectSettingsOverrides,
   hasProjectSettingsOverrides,
   resolveProjectSettings,
   resolveWorktreeCleanup,
@@ -335,7 +334,7 @@ describe("resolveWorktreeCleanup", () => {
     expect(custom.storageCleanup.logsAfterDays).toBe(3);
     const reset = applyServerSettingsPatch(custom, {
       projectSettingsOverrides: {
-        [projectId]: clearProjectSettingsOverrides(custom, projectId, ["worktreeCleanup"]),
+        [projectId]: null,
       },
     });
     expect(resolveWorktreeCleanup(reset, projectId)).toEqual(inherited);

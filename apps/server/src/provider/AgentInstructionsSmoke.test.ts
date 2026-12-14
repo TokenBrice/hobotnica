@@ -15,10 +15,8 @@ import { WorktreeToolkit } from "../mcp/toolkits/worktree/tools.ts";
 import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/claudeQueryOptions.ts";
 import { CLAUDE_PROVIDER } from "../orchestration-v2/Adapters/claudeIdentity.ts";
 import { ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS } from "./acp/AntigravityAcpSupport.ts";
-import {
-  buildCodexAdditionalContext,
-  CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
-} from "./CodexDeveloperInstructions.ts";
+import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
+import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "./CodexDeveloperInstructions.testkit.ts";
 
 const CORE_ORCHESTRATION_TOKENS = [
   "orchestrator_capabilities",

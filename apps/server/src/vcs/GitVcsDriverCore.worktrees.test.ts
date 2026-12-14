@@ -23,7 +23,8 @@ import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { type WorktreeSubmodules } from "@hobotnica/contracts";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
-import { makeGitVcsDriverCore, parseGitCheckoutProgressLine } from "./GitVcsDriverCore.ts";
+import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
+import { parseGitCheckoutProgressLine } from "./GitVcsDriverCore.parsing.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import {
   layerServerConfig,

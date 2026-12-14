@@ -18,12 +18,13 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
-import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as EventSinkTestkit from "../orchestration-v2/EventSink.testkit.ts";
+import * as EventStoreTestkit from "../orchestration-v2/EventStore.testkit.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectSettingsOverrideSweep from "../provider/ProjectSettingsOverrideSweep.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -33,8 +34,8 @@ import * as ProjectService from "./ProjectService.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 import { threadFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
-const layerEventPersistence = EventSink.layer.pipe(
-  Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+const layerEventPersistence = EventSinkTestkit.layer.pipe(
+  Layer.provideMerge(Layer.merge(EventStoreTestkit.layer, ProjectionStore.layer)),
 );
 const layerServices = Layer.mergeAll(
   layerEventPersistence,
@@ -64,7 +65,7 @@ const layerServices = Layer.mergeAll(
   ),
   Layer.provideMerge(ServerSettings.layerTest()),
 );
-const layerDatabase = SqlitePersistence.layerMemory.pipe(
+const layerDatabase = SqliteTestkit.layerMemory.pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "project-deletion-test-" })),
   Layer.provideMerge(NodeServices.layer),
 );

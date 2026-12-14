@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AcpRegistryUrlAuthAction } from "./acpRegistry.ts";
-import { type EnvironmentMachineKind, ExecutionEnvironmentDescriptor } from "./environment.ts";
+import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import { ServerAuthDescriptor } from "./auth.ts";
 import {
   ForwardCompatibleArray,
@@ -345,22 +345,6 @@ export function serverProviderDeltas(
   });
 }
 
-/** Rebuilds the provider list `serverProviderDeltas` was made from. */
-export function applyServerProviderDeltas(
-  previous: ReadonlyArray<ServerProvider>,
-  deltas: ReadonlyArray<ServerProviderDelta>,
-): ServerProvider[] {
-  const held = new Map(previous.map((provider) => [provider.instanceId, provider]));
-  return deltas.flatMap((delta) => {
-    const base = held.get(delta.instanceId);
-    const models = delta.models ?? base?.models;
-    const slashCommands = delta.slashCommands ?? base?.slashCommands;
-    const skills = delta.skills ?? base?.skills;
-    // A list this reader never held cannot be rebuilt; drop the provider like an unreadable one.
-    return models && slashCommands && skills ? [{ ...delta, models, slashCommands, skills }] : [];
-  });
-}
-
 export const ServerProviders = ForwardCompatibleArray(ServerProvider);
 export type ServerProviders = typeof ServerProviders.Type;
 
@@ -570,15 +554,6 @@ export const ServerConfig = Schema.Struct({
 });
 export type ServerConfig = typeof ServerConfig.Type;
 
-export function resolveEnvironmentMachineKind(
-  config: {
-    readonly environment: Pick<ExecutionEnvironmentDescriptor, "platform">;
-    readonly settings?: Pick<ServerSettings, "environmentIcon">;
-  } | null,
-): EnvironmentMachineKind {
-  return config?.settings?.environmentIcon ?? config?.environment.platform.machine ?? "server";
-}
-
 export const ServerConfigProviderStatusesPayload = Schema.Struct({
   providers: ServerProviders,
 });
@@ -670,26 +645,6 @@ export const ServerProviderUpdatedPayload = Schema.Struct({
   modelRefreshErrors: Schema.optionalKey(Schema.Record(ProviderInstanceId, Schema.String)),
 });
 export type ServerProviderUpdatedPayload = typeof ServerProviderUpdatedPayload.Type;
-
-export const ServerProviderUpdateInput = Schema.Struct({
-  provider: ProviderDriverKind,
-  targetVersion: Schema.optionalKey(TrimmedNonEmptyString),
-  instanceId: Schema.optionalKey(ProviderInstanceId),
-});
-export type ServerProviderUpdateInput = typeof ServerProviderUpdateInput.Type;
-
-export class ServerProviderUpdateError extends Schema.TaggedError<ServerProviderUpdateError>()(
-  "ServerProviderUpdateError",
-  {
-    provider: ProviderDriverKind,
-    reason: TrimmedNonEmptyString,
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {
-  override get message(): string {
-    return `Provider update failed for ${this.provider}: ${this.reason}`;
-  }
-}
 
 export const DatabaseMigrationProgress = Schema.Struct({
   current: Schema.Int.check(Schema.isGreaterThan(0)),

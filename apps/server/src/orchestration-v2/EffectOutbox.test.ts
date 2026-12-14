@@ -16,7 +16,7 @@ import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 
 it.effect("cancels every process-bound effect a previous server process left behind", () =>
@@ -47,7 +47,7 @@ it.effect("cancels every process-bound effect a previous server process left beh
       assert.equal(Option.getOrThrow(yield* outbox.get(id)).status, "cancelled", id);
     }
     assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "after-restart" })));
-  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)))),
+  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provide(SqliteTestkit.layerMemory)))),
 );
 
 it.effect("prunes succeeded settlement cleanup claims and keeps running claims", () =>
@@ -82,7 +82,7 @@ it.effect("prunes succeeded settlement cleanup claims and keeps running claims",
     const running = Option.getOrThrow(yield* outbox.get(runningId));
     assert.equal(running.status, "running");
     assert.deepInclude(running.request, { scriptClaimed: true });
-  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)))),
+  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provide(SqliteTestkit.layerMemory)))),
 );
 
 it.effect("claims an answer past held starts and preserves their order when drain ends", () =>
@@ -114,9 +114,7 @@ it.effect("claims an answer past held starts and preserves their order when drai
     assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id, "start-1");
     assert.isTrue(yield* outbox.succeed({ effectId: "start-1", workerId }));
     assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id, "start-2");
-  }).pipe(
-    Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
-  ),
+  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))),
 );
 
 it.effect("never holds a thread's work behind a turn checkpoint recorded before the upgrade", () =>
@@ -150,9 +148,7 @@ it.effect("never holds a thread's work behind a turn checkpoint recorded before 
     yield* outbox.succeed({ effectId: continuation.id, workerId: "first" });
     const finalizer = Option.getOrThrow(yield* outbox.claimNext({ workerId: "first" }));
     assert.equal(finalizer.request.type, "run.finalize");
-  }).pipe(
-    Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
-  ),
+  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))),
 );
 
 it.effect(
@@ -245,9 +241,7 @@ it.effect(
       assert.equal(Option.getOrThrow(yield* outbox.get("start-ungated")).status, "cancelled");
       yield* settleRun(seats[3]!.runId, "failed");
       assert.deepEqual(yield* claim, Option.some("start-s5"));
-    }).pipe(
-      Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
-    ),
+    }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))),
 );
 
 it.effect("admits past a waiting start its own thread blocks and admits none while draining", () =>
@@ -309,9 +303,7 @@ it.effect("admits past a waiting start its own thread blocks and admits none whi
     // The blocked head does not stall the instance: the next ready start takes the free slot.
     assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id, "start-ready");
     assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId })));
-  }).pipe(
-    Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
-  ),
+  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))),
 );
 
 it.effect(
@@ -332,7 +324,5 @@ it.effect(
       assert.isFalse(yield* outbox.awaitsDelegatedAdmission(RunId.make("run:preparing")));
       yield* run("second", "running");
       assert.isTrue(yield* outbox.awaitsDelegatedAdmission(RunId.make("run:preparing")));
-    }).pipe(
-      Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
-    ),
+    }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))),
 );

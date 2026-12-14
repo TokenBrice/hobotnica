@@ -136,30 +136,3 @@ export function hobotnicaAcpPromptWithInstructions(input: {
   }
   return `<hobotnica_instructions>\n${instructions.join("\n\n")}\n</hobotnica_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
-
-function prependHobotnicaOrchestrationInstructions(prompt: string, instructions: string): string {
-  return `<hobotnica_orchestration_instructions>${instructions.trim()}</hobotnica_orchestration_instructions>\n\n<user_request>\n${prompt}\n</user_request>`;
-}
-
-/** For providers whose instructions ride on the prompt, so a compacted conversation loses them. */
-export function hobotnicaOrchestrationPrompt(input: {
-  readonly prompt: string;
-  readonly hasHobotnicaMcp: boolean;
-  readonly orchestrationDelivered: boolean;
-  /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
-  readonly providerInstructions?: string;
-  readonly providerInstructionsDelivered?: boolean;
-}): string {
-  if (!input.hasHobotnicaMcp) return input.prompt;
-  const instructions = [
-    !input.orchestrationDelivered ? HOBOTNICA_ORCHESTRATION_INSTRUCTIONS : undefined,
-    input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
-  ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
-  return instructions.length === 0
-    ? input.prompt
-    : prependHobotnicaOrchestrationInstructions(input.prompt, instructions.join("\n\n"));
-}
-
-export function hobotnicaOrchestrationSystemPrompt(hasHobotnicaMcp: boolean): string | undefined {
-  return hasHobotnicaMcp ? HOBOTNICA_ORCHESTRATION_INSTRUCTIONS : undefined;
-}

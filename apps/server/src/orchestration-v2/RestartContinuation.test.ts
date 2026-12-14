@@ -26,7 +26,7 @@ import { restartContinuationRun, continueRestartedRun } from "./RestartContinuat
 import { continuationStartRetryDelayMs } from "./RestartBackgroundNote.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -150,7 +150,7 @@ it("continues a live turn whose session the adapter never marked running", () =>
 });
 
 const makeRecovery = Effect.gen(function* () {
-  const sqlite = yield* Layer.buildWithScope(SqlitePersistence.layerMemory, yield* Effect.scope);
+  const sqlite = yield* Layer.buildWithScope(SqliteTestkit.layerMemory, yield* Effect.scope);
   return yield* ProviderRuntimeRecovery.make.pipe(Effect.provideContext(sqlite));
 });
 

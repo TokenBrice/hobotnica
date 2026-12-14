@@ -23,7 +23,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { threadFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const projectId = ProjectId.make("project:runtime-policy");
@@ -125,7 +125,7 @@ const layerTest = layerWithFolders();
 
 // The real folder resolution over a recorded task folder, for a project that tracks `/tracked/api`.
 const layerTaskFolderStore = TaskFolderStore.layer.pipe(
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(SqliteTestkit.layerMemory),
   Layer.provide(NodeServices.layer),
 );
 const layerTaskFolderPolicy = layerWithFolders(

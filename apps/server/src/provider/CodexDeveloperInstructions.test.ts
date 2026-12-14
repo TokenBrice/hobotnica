@@ -3,10 +3,8 @@ import * as NodeAssert from "node:assert/strict";
 import { HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS } from "@hobotnica/provider-core/server/orchestrationInstructions";
 import { describe, it } from "vite-plus/test";
 
-import {
-  buildCodexAdditionalContext,
-  CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
-} from "./CodexDeveloperInstructions.ts";
+import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
+import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "./CodexDeveloperInstructions.testkit.ts";
 
 describe("buildCodexAdditionalContext", () => {
   describe.each([

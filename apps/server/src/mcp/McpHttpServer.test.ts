@@ -2341,7 +2341,7 @@ it.effect("inserts list_changed only at the matching complete SSE event", () =>
       ),
       { contentType: "text/event-stream", headers: { "mcp-session-id": "a" } },
     );
-    const response = McpHttpServer.__testing.withToolListChanged(upstream, activation);
+    const response = McpHttpServer.withToolListChanged(upstream, activation);
     expect(response.headers["mcp-session-id"]).toBe("a");
     if (response.body._tag !== "Stream") return yield* Effect.die("Expected SSE stream");
     const chunks: string[] = [];
@@ -2382,7 +2382,7 @@ it.effect.each([
       ],
     ] as const) {
       const exposure = { activated: new Set<string>(), revoked: false };
-      const response = McpHttpServer.__testing.withToolListChanged(upstream, {
+      const response = McpHttpServer.withToolListChanged(upstream, {
         id: "search",
         exposure,
         names: ["preview_open"],
@@ -2397,7 +2397,7 @@ it.effect.each([
 it.effect("lists optional tools to a deferring client only after tool_search loads them", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const registry = yield* McpSessionRegistry.__testing.make().pipe(
+      const registry = yield* McpSessionRegistry.make().pipe(
         Effect.provideService(ServerEnvironment.ServerEnvironment, {
           getEnvironmentId: Effect.succeed(environmentId),
           getDescriptor: Effect.die("unused"),

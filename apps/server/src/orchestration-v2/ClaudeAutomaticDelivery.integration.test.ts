@@ -34,7 +34,7 @@ import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import * as Orchestrator from "./Orchestrator.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
@@ -375,7 +375,7 @@ it.effect.each(deliveries)(
         Effect.provide(
           ProviderReplayHarness.layerWithRegistry(
             { name: "claude-automatic-delivery" },
-            ProviderAdapterRegistry.layerSingle(adapter),
+            ProviderAdapterRegistryTestkit.layerSingle(adapter),
             { runEffectWorker: false },
           ),
         ),
@@ -485,7 +485,7 @@ it.effect("applies an effort change to the running Claude query without waiting 
       Effect.provide(
         ProviderReplayHarness.layerWithRegistry(
           { name: "claude-live-effort" },
-          ProviderAdapterRegistry.layerSingle(adapter),
+          ProviderAdapterRegistryTestkit.layerSingle(adapter),
           { runEffectWorker: false },
         ),
       ),
@@ -604,7 +604,7 @@ const renamedClaudeSessionTitles = (options: { readonly renameDuringStartup: boo
       Effect.provide(
         ProviderReplayHarness.layerWithRegistry(
           { name: "claude-live-rename" },
-          ProviderAdapterRegistry.layerSingle({
+          ProviderAdapterRegistryTestkit.layerSingle({
             ...adapter,
             openSession: (input) =>
               options.renameDuringStartup
@@ -709,7 +709,7 @@ it.effect("offers a continuation for a later wake after a queued continuation is
       yield* Effect.context<
         Effect.Services<ReturnType<typeof ClaudeAdapterV2.makeClaudeAdapterV2>>
       >();
-    const registry = ProviderAdapterRegistry.layerFromAdaptersEffect(
+    const registry = ProviderAdapterRegistryTestkit.layerFromAdaptersEffect(
       Effect.gen(function* () {
         const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
         const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
@@ -1246,7 +1246,7 @@ it.effect.each([
       Effect.provide(
         ProviderReplayHarness.layerWithRegistry(
           { name: "claude-unread-steer" },
-          ProviderAdapterRegistry.layerSingle(adapter),
+          ProviderAdapterRegistryTestkit.layerSingle(adapter),
           { runEffectWorker: false },
         ),
       ),
@@ -1321,7 +1321,7 @@ const exitWhileIdle = (options: {
               assertComplete: Effect.void,
             },
           });
-          return ProviderAdapterRegistry.layerSingle(adapter);
+          return ProviderAdapterRegistryTestkit.layerSingle(adapter);
         }),
       ).pipe(
         Layer.provide(Layer.mergeAll(IdAllocator.layer, NodeServices.layer, NodeCrypto.layer)),

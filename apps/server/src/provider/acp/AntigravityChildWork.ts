@@ -182,7 +182,7 @@ const ORCHESTRATOR_MODEL = /(?:^|-)orchestrator(?:-|$)/i;
 const ORCHESTRATOR_WORKER_MODEL = /(?:^|-)flash-worker(?:-|$)/i;
 
 /** What a child last ran on, starting from `prior` since earlier steps can fall out of the tail. */
-function stepsExecutedModel(
+export function stepsExecutedModel(
   steps: ReadonlyArray<TranscriptStep>,
   catalog: AntigravityModelCatalog | undefined,
   prior: AcpSubagentExecutedModel | undefined,
@@ -201,14 +201,6 @@ function stepsExecutedModel(
     executed = reported;
   }
   return executed;
-}
-
-export function transcriptExecutedModel(
-  contents: string,
-  catalog?: AntigravityModelCatalog,
-  prior?: AcpSubagentExecutedModel,
-): AcpSubagentExecutedModel | undefined {
-  return stepsExecutedModel(decodeTranscriptSteps(contents), catalog, prior);
 }
 
 const sameExecutedModel = (left: AcpSubagentExecutedModel, right: AcpSubagentExecutedModel) =>
@@ -488,7 +480,7 @@ const TranscriptLine = Schema.Struct({
 });
 type TranscriptStep = Schema.Schema.Type<typeof TranscriptLine>;
 const decodeTranscriptLine = Schema.decodeUnknownOption(Schema.fromJsonString(TranscriptLine));
-const decodeTranscriptSteps = (contents: string): ReadonlyArray<TranscriptStep> =>
+export const decodeTranscriptSteps = (contents: string): ReadonlyArray<TranscriptStep> =>
   contents.split("\n").flatMap((line) => {
     const decoded = decodeTranscriptLine(line);
     return Option.isSome(decoded) ? [decoded.value] : [];
@@ -848,18 +840,6 @@ function transcriptToolCallToAcpState(input: {
   };
 }
 
-/**
- * Projects an Antigravity child conversation's `transcript.jsonl` into standard ACP subagent
- * timeline entries (thinking, typed tool calls paired with their results, follow-up user messages,
- * assistant messages, and errors).
- */
-export function transcriptToSubagentEntries(
-  contents: string,
-  options: TranscriptEntryOptions,
-): ReadonlyArray<AcpSubagentTranscriptEntry> {
-  return stepsToSubagentEntries(decodeTranscriptSteps(contents), options);
-}
-
 interface TranscriptEntryOptions {
   readonly prompt: string;
   readonly childPrefix?: string | undefined;
@@ -867,7 +847,12 @@ interface TranscriptEntryOptions {
   readonly finalize?: boolean | undefined;
 }
 
-function stepsToSubagentEntries(
+/**
+ * Projects an Antigravity child conversation's decoded `transcript.jsonl` steps into standard ACP
+ * subagent timeline entries (thinking, typed tool calls paired with their results, follow-up user
+ * messages, assistant messages, and errors).
+ */
+export function stepsToSubagentEntries(
   steps: ReadonlyArray<TranscriptStep>,
   options: TranscriptEntryOptions,
 ): ReadonlyArray<AcpSubagentTranscriptEntry> {

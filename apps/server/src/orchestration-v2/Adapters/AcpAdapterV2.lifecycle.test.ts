@@ -39,11 +39,11 @@ import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
   AcpProviderCapabilitiesV2,
-  acpScopedNativeId,
   makeAcpAdapterV2,
   type AcpAdapterV2ExtensionContext,
   type AcpAdapterV2RuntimeInput,
 } from "@hobotnica/provider-acp/server/adapter";
+import { acpScopedNativeId, parseUnifiedCgroupPath } from "@hobotnica/provider-acp/testing";
 import {
   openAcpTestSession,
   makeTurnInput,
@@ -1710,9 +1710,7 @@ describe("AcpAdapterV2", () => {
       const leasePath = yield* fileSystem.makeTempDirectoryScoped();
       const procsPath = path.join(leasePath, "cgroup.procs");
       yield* fileSystem.writeFileString(procsPath, "");
-      const relativePath = AcpSessionRuntime.parseUnifiedCgroupPath(
-        NodeFS.readFileSync("/proc/self/cgroup", "utf8"),
-      );
+      const relativePath = parseUnifiedCgroupPath(NodeFS.readFileSync("/proc/self/cgroup", "utf8"));
       // No unified cgroup on this host means no lease is possible, so there is
       // nothing for this test to exercise.
       if (relativePath === undefined) return;

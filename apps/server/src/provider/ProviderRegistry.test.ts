@@ -58,6 +58,7 @@ import { checkClaudeProviderStatus } from "./ClaudeProvider.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
+import * as ModelManifestTestkit from "./ModelManifest.testkit.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
@@ -66,7 +67,7 @@ import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistryHydration from "./ProviderInstanceRegistryHydration.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import {
   readProviderStatusCache,
   resolveProviderStatusCachePath,
@@ -124,7 +125,7 @@ const layerTestHttpClient = Layer.succeed(
   HttpClient.make((request) =>
     Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ version: "0.0.0" }))),
   ),
-).pipe(Layer.provideMerge(ModelManifest.layerTest));
+).pipe(Layer.provideMerge(ModelManifestTestkit.layerTest));
 
 const layerBackgroundPolicyAlwaysRun = Layer.mock(BackgroundPolicy.BackgroundPolicy)({
   shouldRunScopeWork: () => Effect.succeed(true),
@@ -3707,7 +3708,7 @@ it.layer(
           Layer.provideMerge(
             ProviderInstanceRegistryHydration.layer.pipe(
               Layer.provide(
-                Layer.mergeAll(ProviderInstallationGate.layer, SqlitePersistence.layerMemory),
+                Layer.mergeAll(ProviderInstallationGate.layer, SqliteTestkit.layerMemory),
               ),
             ),
           ),
@@ -3730,7 +3731,7 @@ it.layer(
           ),
           Layer.provideMerge(ProviderLatestVersions.layer),
           Layer.provideMerge(McpProviderSessions.layer),
-          Layer.provideMerge(ModelManifest.layerTest),
+          Layer.provideMerge(ModelManifestTestkit.layerTest),
           Layer.updateService(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
             ChildProcessSpawner.make((command) => {
               if (command._tag !== "StandardCommand") return spawner.spawn(command);
@@ -3836,7 +3837,7 @@ it.layer(
           Layer.provideMerge(
             ProviderInstanceRegistryHydration.layer.pipe(
               Layer.provide(
-                Layer.mergeAll(ProviderInstallationGate.layer, SqlitePersistence.layerMemory),
+                Layer.mergeAll(ProviderInstallationGate.layer, SqliteTestkit.layerMemory),
               ),
             ),
           ),
@@ -3859,7 +3860,7 @@ it.layer(
           ),
           Layer.provideMerge(ProviderLatestVersions.layer),
           Layer.provideMerge(McpProviderSessions.layer),
-          Layer.provideMerge(ModelManifest.layerTest),
+          Layer.provideMerge(ModelManifestTestkit.layerTest),
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
         );
@@ -3968,9 +3969,7 @@ it.layer(
       readSeed = false;
       const services = yield* Layer.build(
         ProviderInstanceRegistryHydration.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(ProviderInstallationGate.layer, SqlitePersistence.layerMemory),
-          ),
+          Layer.provide(Layer.mergeAll(ProviderInstallationGate.layer, SqliteTestkit.layerMemory)),
         ),
       ).pipe(Effect.provide(dependencies));
       failCurrentRead = input.failCurrentRead ?? false;

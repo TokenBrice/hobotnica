@@ -36,7 +36,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 
-import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../../persistence/Sqlite.testkit.ts";
 import { CommandPolicyCapabilityUnsupportedError } from "../CommandPolicy.ts";
 import {
   ClaudeAgentSdkQueryRunnerError,
@@ -52,6 +52,7 @@ import * as Orchestrator from "../Orchestrator.ts";
 import * as EffectWorker from "../EffectWorker.ts";
 import * as EffectOutbox from "../EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "../ProviderAdapterRegistry.testkit.ts";
 import * as ProviderSessionManager from "../ProviderSessionManager.ts";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import {
@@ -592,7 +593,7 @@ describe("orchestration v2 provider switching", () => {
                 ? { options: [{ id: "contextWindow", value: "1m" }] }
                 : { model: `${CLAUDE_MODEL_SELECTION.model}-large` }),
           };
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: CODEX_MODEL_SELECTION.instanceId,
           driver: CODEX_DRIVER,
@@ -1161,7 +1162,7 @@ describe("orchestration v2 provider switching", () => {
         const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
         const failOnce = yield* Ref.make(true);
         const generation = yield* Ref.make(0);
-        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
           makeTestAdapter({
             instanceId: CODEX_MODEL_SELECTION.instanceId,
             driver: CODEX_DRIVER,
@@ -1338,7 +1339,7 @@ describe("orchestration v2 provider switching", () => {
       const generation = yield* Ref.make(0);
       // About 112 KB of ordinary English is about 25k tokens: a quarter of a 128k window.
       const prose = "The quick brown fox jumps over the lazy dog. ".repeat(2_500);
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: CODEX_MODEL_SELECTION.instanceId,
           driver: CODEX_DRIVER,
@@ -1443,7 +1444,7 @@ describe("orchestration v2 provider switching", () => {
             : scenario === "other-error"
               ? "serverOverloaded"
               : "invalid_encrypted_content";
-        const registry = ProviderAdapterRegistry.layerFromAdapters([
+        const registry = ProviderAdapterRegistryTestkit.layerFromAdapters([
           makeTestAdapter({
             instanceId: CODEX_MODEL_SELECTION.instanceId,
             driver: CODEX_DRIVER,
@@ -1643,7 +1644,7 @@ describe("orchestration v2 provider switching", () => {
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const failResumeOnce = yield* Ref.make(false);
         const generation = yield* Ref.make(0);
-        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
           makeTestAdapter({
             instanceId: CLAUDE_MODEL_SELECTION.instanceId,
             driver: CLAUDE_DRIVER,
@@ -1771,7 +1772,7 @@ describe("orchestration v2 provider switching", () => {
         const cwd = yield* checkpointWorkspace("dropped-native-handle");
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const generation = yield* Ref.make(0);
-        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
           makeTestAdapter({
             instanceId: CLAUDE_MODEL_SELECTION.instanceId,
             driver: CLAUDE_DRIVER,
@@ -1958,7 +1959,7 @@ describe("orchestration v2 provider switching", () => {
                   sandboxPolicy: { type: "readOnly" },
                 },
               },
-              ProviderAdapterRegistry.layerFromAdapters(adapters),
+              ProviderAdapterRegistryTestkit.layerFromAdapters(adapters),
             ),
           ),
         );
@@ -2232,7 +2233,7 @@ describe("orchestration v2 provider switching", () => {
         const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
         const oldResult = `old result ${"o".repeat(2_500)}`;
         const latestResult = `latest result ${"l".repeat(2_500)}`;
-        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
           makeTestAdapter({
             instanceId: CLAUDE_MODEL_SELECTION.instanceId,
             driver: CLAUDE_DRIVER,
@@ -2393,7 +2394,7 @@ describe("orchestration v2 provider switching", () => {
       const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
       const refuseStarts = yield* Ref.make(0);
       const generation = yield* Ref.make(0);
-      const registry = ProviderAdapterRegistry.layerFromAdapters([
+      const registry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: CLAUDE_MODEL_SELECTION.instanceId,
           driver: CLAUDE_DRIVER,
@@ -2516,7 +2517,7 @@ describe("orchestration v2 provider switching", () => {
       const generation = yield* Ref.make(0);
       const originalPrompt = "Keep the release marker violet and preserve the existing API.";
       const partialResponse = "I checked the API and found the release configuration.";
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters(
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters(
         (
           [
             [CODEX_MODEL_SELECTION, CODEX_DRIVER, CodexProviderCapabilitiesV2],
@@ -2698,7 +2699,7 @@ describe("orchestration v2 provider switching", () => {
       const started = yield* Deferred.make<void>();
       const toolCallId = TurnItemId.make(`turn-item:${key}`);
       const scenarioThreadId = ThreadId.make(`thread:${key}`);
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: CLAUDE_MODEL_SELECTION.instanceId,
           driver: CLAUDE_DRIVER,
@@ -2808,7 +2809,7 @@ describe("orchestration v2 provider switching", () => {
           const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
           const originalPrompt = "Keep the release marker violet and preserve the existing API.";
           const codexResponse = "I checked the API and found the release configuration.";
-          const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+          const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
             makeTestAdapter({
               instanceId: CODEX_MODEL_SELECTION.instanceId,
               driver: CODEX_DRIVER,
@@ -2917,7 +2918,7 @@ describe("orchestration v2 provider switching", () => {
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const started = yield* Deferred.make<void>();
         const scenarioThreadId = ThreadId.make(`thread:queued-capability:${key}`);
-        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
           makeTestAdapter({
             instanceId: CODEX_MODEL_SELECTION.instanceId,
             driver: CODEX_DRIVER,
@@ -3028,7 +3029,7 @@ describe("orchestration v2 provider switching", () => {
     const started = yield* Deferred.make<void>();
     const release = yield* Deferred.make<void>();
     const threadId = ThreadId.make(`thread:steer-provider-switch:${key}`);
-    const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+    const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
       makeTestAdapter({
         instanceId: CLAUDE_MODEL_SELECTION.instanceId,
         driver: CLAUDE_DRIVER,
@@ -3287,7 +3288,7 @@ describe("orchestration v2 provider switching", () => {
       const cwd = yield* checkpointWorkspace("queued-steer-provider-switch");
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const started = yield* Deferred.make<void>();
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: CODEX_MODEL_SELECTION.instanceId,
           driver: CODEX_DRIVER,
@@ -3660,7 +3661,7 @@ describe("orchestration v2 provider switching", () => {
       const cwd = yield* checkpointWorkspace("queued-provider-switch");
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const started = yield* Deferred.make<void>();
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: ProviderInstanceId.make("codex"),
           driver: CODEX_DRIVER,
@@ -3684,7 +3685,7 @@ describe("orchestration v2 provider switching", () => {
         }),
       ]);
       const queuedThreadId = ThreadId.make("thread:queued-provider-switch");
-      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerDatabase = SqliteTestkit.layerMemory;
       const layerOutboxProvided = EffectOutbox.layer.pipe(Layer.provide(layerDatabase));
       const projection = yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -3955,7 +3956,7 @@ describe("orchestration v2 provider switching", () => {
                 }),
             }),
           )
-        : ProviderAdapterRegistry.layerFromAdapters(adapters);
+        : ProviderAdapterRegistryTestkit.layerFromAdapters(adapters);
       const handoffThreadId = ThreadId.make("thread:handoff-releases-session");
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -4204,7 +4205,7 @@ describe("orchestration v2 provider switching", () => {
                 },
               },
             },
-            ProviderAdapterRegistry.layerFromAdapters([
+            ProviderAdapterRegistryTestkit.layerFromAdapters([
               makeTestAdapter({
                 instanceId: CLAUDE_MODEL_SELECTION.instanceId,
                 driver: CLAUDE_DRIVER,
@@ -4325,7 +4326,7 @@ describe("orchestration v2 provider switching", () => {
                   },
                 },
               },
-              ProviderAdapterRegistry.layerFromAdapters([
+              ProviderAdapterRegistryTestkit.layerFromAdapters([
                 makeTestAdapter({
                   instanceId: CODEX_MODEL_SELECTION.instanceId,
                   driver: CODEX_DRIVER,
@@ -4381,7 +4382,7 @@ describe("orchestration v2 provider switching", () => {
         const backgroundWork = yield* Ref.make(queued);
         const started = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
-        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
           makeTestAdapter({
             instanceId: CLAUDE_MODEL_SELECTION.instanceId,
             driver: CLAUDE_DRIVER,
@@ -4592,7 +4593,7 @@ describe("orchestration v2 provider switching", () => {
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const closedSessions = yield* Ref.make<ReadonlyArray<string>>([]);
         const backgroundWork = yield* Ref.make(false);
-        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
           makeTestAdapter({
             instanceId: CLAUDE_MODEL_SELECTION.instanceId,
             driver: CLAUDE_DRIVER,
@@ -4674,7 +4675,7 @@ describe("orchestration v2 provider switching", () => {
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("scheduled-fresh-user-chat");
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: CLAUDE_MODEL_SELECTION.instanceId,
           driver: CLAUDE_DRIVER,
@@ -4818,7 +4819,7 @@ describe("orchestration v2 provider switching", () => {
         const backgroundWork = yield* Ref.make(false);
         const started = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
-        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
           makeTestAdapter({
             instanceId: CLAUDE_MODEL_SELECTION.instanceId,
             driver: CLAUDE_DRIVER,
@@ -4938,7 +4939,7 @@ describe("orchestration v2 provider switching", () => {
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const started = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: CLAUDE_MODEL_SELECTION.instanceId,
           driver: CLAUDE_DRIVER,
@@ -5128,7 +5129,7 @@ describe("orchestration v2 provider switching", () => {
                   }),
               }),
             )
-          : ProviderAdapterRegistry.layerFromAdapters(adapters);
+          : ProviderAdapterRegistryTestkit.layerFromAdapters(adapters);
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -5284,7 +5285,7 @@ describe("orchestration v2 provider switching", () => {
           canConsumeHandoffSummaries: false,
         },
       };
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: CODEX_MODEL_SELECTION.instanceId,
           driver: CODEX_DRIVER,
@@ -5529,7 +5530,7 @@ describe("orchestration v2 provider switching", () => {
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const started = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
-        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
           makeTestAdapter({
             instanceId: CODEX_MODEL_SELECTION.instanceId,
             driver: CODEX_DRIVER,
@@ -5675,7 +5676,7 @@ describe("orchestration v2 provider switching", () => {
       const cutByRestart = variant === "cancelled-by-restart";
       const dropped = variant !== "persisted-failure" && !cutByRestart;
       const cancelled = variant === "cancelled-dropped" || cutByRestart;
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: CODEX_MODEL_SELECTION.instanceId,
           driver: CODEX_DRIVER,
@@ -5830,7 +5831,7 @@ describe("orchestration v2 provider switching", () => {
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("stopped-request-dropped");
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: CODEX_MODEL_SELECTION.instanceId,
           driver: CODEX_DRIVER,
@@ -5916,7 +5917,7 @@ describe("orchestration v2 provider switching", () => {
       const cwd = yield* checkpointWorkspace("carried-handoff-cut-by-restart");
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const refuseStarts = yield* Ref.make(0);
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeTestAdapter({
           instanceId: CODEX_MODEL_SELECTION.instanceId,
           driver: CODEX_DRIVER,

@@ -26,13 +26,14 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as EventSink from "./EventSink.ts";
+import * as EventSinkTestkit from "./EventSink.testkit.ts";
 import * as EventStore from "./EventStore.ts";
+import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import { restartContinuationRun } from "./RestartContinuation.ts";
@@ -44,18 +45,18 @@ import {
 } from "./testkit/OrchestrationBuilders.ts";
 
 const layerTest = Layer.mergeAll(ProjectionStore.layer, EffectOutbox.layer).pipe(
-  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqliteTestkit.layerMemory),
 );
 const layerRecoveryTest = ProviderRuntimeRecovery.layer.pipe(
   Layer.provideMerge(
-    EventSink.layer.pipe(
+    EventSinkTestkit.layer.pipe(
       Layer.provideMerge(
         Layer.mergeAll(
-          EventStore.layer,
+          EventStoreTestkit.layer,
           ProjectionStore.layer,
           EffectOutbox.layer,
           IdAllocator.layer,
-        ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+        ).pipe(Layer.provideMerge(SqliteTestkit.layerMemory)),
       ),
     ),
   ),

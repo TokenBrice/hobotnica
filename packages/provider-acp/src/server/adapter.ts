@@ -53,8 +53,6 @@ import { makeAcpRuntimeLifecycleOps, closeAcpSession } from "./acpRuntimeLifecyc
 import { makeAcpTurnFinalizeOps, makeAcpDeferredFinalizeOps } from "./acpTurnFinalize.ts";
 import { makeAcpSessionOperations } from "./acpSessionOperations.ts";
 
-export { ACP_PROTOCOL } from "./acpSessionOperations.ts";
-export { acpScopedNativeId, nativeSubagentModelSelection } from "./acpAdapterHelpers.ts";
 export type {
   AcpAdapterV2RuntimeInput,
   AcpAdapterV2NativeLogging,
@@ -67,13 +65,7 @@ export type {
   AcpSubagentTranscriptEntry,
   AcpAdapterV2Options,
 } from "./acpAdapter.types.ts";
-export {
-  acpPostSettleWakeEvidence,
-  acpPostSettleContinuationOfferEvidence,
-} from "./acpPostSettle.ts";
-export { acpPerTurnPromptUsage } from "./acpUsage.ts";
 export { AcpProviderCapabilitiesV2 } from "./acpCapabilities.ts";
-export { acpToolCallDiffPatch, acpToolCallSnippetEdit } from "./acpToolProjection.ts";
 
 export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   options: AcpAdapterV2Options,

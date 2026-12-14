@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { acpPostSettleContinuationOfferEvidence } from "./adapter.ts";
+import { acpPostSettleContinuationOfferEvidence } from "./acpPostSettle.ts";
 
 describe("acpPostSettleContinuationOfferEvidence", () => {
   const sessionId = "session-wake-offer";

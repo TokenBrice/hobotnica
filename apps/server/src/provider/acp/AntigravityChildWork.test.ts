@@ -10,15 +10,27 @@ import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
   antigravityExecutedModel,
   antigravityRequestedSubagentModel,
-  transcriptExecutedModel,
   antigravitySubagentLaunches,
+  decodeTranscriptSteps,
   describeAntigravitySubagentLaunches,
   readAntigravityChildrenAtWork,
   readAntigravityChildWork,
   readAntigravityPendingReply,
   readAntigravitySubagentTranscript,
-  transcriptToSubagentEntries,
+  stepsExecutedModel,
+  stepsToSubagentEntries,
 } from "./AntigravityChildWork.ts";
+
+const transcriptExecutedModel = (
+  contents: string,
+  catalog?: Parameters<typeof stepsExecutedModel>[1],
+  prior?: Parameters<typeof stepsExecutedModel>[2],
+) => stepsExecutedModel(decodeTranscriptSteps(contents), catalog, prior);
+
+const transcriptToSubagentEntries = (
+  contents: string,
+  options: Parameters<typeof stepsToSubagentEntries>[1],
+) => stepsToSubagentEntries(decodeTranscriptSteps(contents), options);
 import { antigravitySubagentModelCatalog } from "./AntigravityAcpSupport.ts";
 import {
   antigravitySwarmAddModel,

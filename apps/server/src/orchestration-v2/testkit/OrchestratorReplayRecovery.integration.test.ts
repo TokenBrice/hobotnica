@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as CodexReplay from "effect-codex-app-server/replay";
+import * as CodexReplay from "effect-codex-app-server/testing/replay";
 import {
   type OrchestrationV2ThreadProjection,
   ProviderDriverKind,

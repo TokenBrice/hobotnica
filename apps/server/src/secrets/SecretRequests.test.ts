@@ -27,6 +27,7 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
+import { layerAt as layerSecretStoreAt } from "../security/ServerSecretStore.testkit.ts";
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SecretRequests from "./SecretRequests.ts";
@@ -78,7 +79,7 @@ const withService = <A, E>(
         ? Layer.empty
         : Layer.succeed(FileSystem.FileSystem, options.fileSystem),
       options.realStoreDirectory !== undefined
-        ? ServerSecretStore.layerAt(options.realStoreDirectory).pipe(
+        ? layerSecretStoreAt(options.realStoreDirectory).pipe(
             Layer.provide(
               Layer.mergeAll(
                 NodeServices.layer,

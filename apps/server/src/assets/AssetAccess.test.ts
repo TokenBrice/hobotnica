@@ -42,7 +42,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -2470,7 +2470,7 @@ it.effect.runIf(symlinksSupported)(
           layerTest,
           ServerSettings.layerTest(),
           TaskFolderStore.layer.pipe(
-            Layer.provide(SqlitePersistence.layerMemory),
+            Layer.provide(SqliteTestkit.layerMemory),
             Layer.provide(NodeServices.layer),
           ),
           Layer.mock(ProjectService.ProjectService)({}),

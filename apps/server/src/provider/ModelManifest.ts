@@ -148,10 +148,6 @@ export class ModelManifest extends Context.Service<
 
 export const layerBundledOnly = Layer.succeed(ModelManifest, { current: BUNDLED_MODEL_MANIFEST });
 
-export const layerTest = Layer.suspend(() =>
-  layerModelCatalog.pipe(Layer.provideMerge(layerBundledOnly)),
-);
-
 export const layerModelCatalog = Layer.effect(
   ModelCatalog.ModelCatalog,
   Effect.gen(function* () {

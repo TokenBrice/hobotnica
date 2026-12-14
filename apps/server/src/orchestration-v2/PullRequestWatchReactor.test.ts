@@ -21,11 +21,12 @@ import * as Ref from "effect/Ref";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { TestClock } from "effect/testing";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { threadPullRequestKeyOf } from "../sourceControl/threadPullRequests.ts";
 import * as EventSink from "./EventSink.ts";
-import * as EventStore from "./EventStore.ts";
+import * as EventSinkTestkit from "./EventSink.testkit.ts";
+import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { make as makeWatchReactor, subscribeWatchBaselines } from "./PullRequestWatchReactor.ts";
@@ -116,9 +117,9 @@ it.effect("queues only distinct PRs during a transcript burst", () =>
     assert.equal(yield* baselines.take, threadPullRequestKeyOf(first));
   }).pipe(
     Effect.provide(
-      EventSink.layer.pipe(
-        Layer.provide(Layer.merge(EventStore.layer, ProjectionStore.layer)),
-        Layer.provide(SqlitePersistence.layerMemory),
+      EventSinkTestkit.layer.pipe(
+        Layer.provide(Layer.merge(EventStoreTestkit.layer, ProjectionStore.layer)),
+        Layer.provide(SqliteTestkit.layerMemory),
       ),
     ),
   ),

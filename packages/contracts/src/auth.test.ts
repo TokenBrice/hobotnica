@@ -5,7 +5,6 @@ import {
   AuthEnvironmentScope,
   authScopeRequiredResponse,
   AuthStandardClientScopes,
-  authScopeResponse,
   LocalAuthCreateSessionRequest,
   LocalAuthSessionState,
 } from "./auth.ts";
@@ -42,13 +41,6 @@ describe("authorization grants", () => {
       expect(response.requiredPermission).toBe(scope);
     },
   );
-
-  it("keeps old clients able to decode grants with new permissions", () => {
-    const response = authScopeResponse(AuthStandardClientScopes);
-    expect(decodeOldScopes(response.scopes)).toEqual(response.scopes);
-    expect(response.permissions).toEqual(AuthStandardClientScopes);
-    expect(response.scopes).not.toContain("filesystem:read");
-  });
 
   it("decodes local auth session state and creation payloads", () => {
     const decodeState = Schema.decodeUnknownSync(LocalAuthSessionState);

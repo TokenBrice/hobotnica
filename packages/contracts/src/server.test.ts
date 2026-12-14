@@ -3,15 +3,12 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import {
-  applyServerProviderDeltas,
-  resolveEnvironmentMachineKind,
   ServerConfigProviderStatusDeltasPayload,
   ServerObservability,
   ServerProvider,
   serverProviderDeltas,
   ServerProviders,
 } from "./server.ts";
-import { ServerSettings } from "./settings.ts";
 
 const decodeServerProvider = Schema.decodeUnknownSync(ServerProvider);
 const decodeServerProviders = Schema.decodeUnknownSync(ServerProviders);
@@ -69,10 +66,10 @@ describe("provider status deltas", () => {
     const wire = JSON.parse(JSON.stringify(Schema.encodeSync(codec)({ providers: deltas })));
     const received = Schema.decodeUnknownSync(codec)(wire).providers;
     // A decoding default would turn the absent slash commands into an empty list.
+    expect(received[0]).toEqual(claude);
+    expect(received[1]).not.toHaveProperty("models");
     expect(received[1]).not.toHaveProperty("slashCommands");
-    expect(applyServerProviderDeltas(previous, received)).toEqual(next);
-    // Without the provider the delta builds on, its lists are unknown.
-    expect(applyServerProviderDeltas([], received)).toEqual([claude]);
+    expect(received[1]).toMatchObject({ skills: [], message: "Checked" });
   });
 });
 
@@ -124,9 +121,8 @@ describe("ServerObservability", () => {
   });
 });
 
-describe("resolveEnvironmentMachineKind", () => {
+describe("ExecutionEnvironmentDescriptor", () => {
   const decodeDescriptor = Schema.decodeUnknownSync(ExecutionEnvironmentDescriptor);
-  const decodeSettings = Schema.decodeUnknownSync(ServerSettings);
   const descriptor = (platform: Record<string, unknown>) =>
     decodeDescriptor({
       environmentId: "env-1",
@@ -136,21 +132,9 @@ describe("resolveEnvironmentMachineKind", () => {
       capabilities: {},
     });
 
-  it("prefers the user's pick over what the server detected", () => {
-    expect(
-      resolveEnvironmentMachineKind({
-        environment: descriptor({ machine: "mac-mini" }),
-        settings: decodeSettings({ environmentIcon: "laptop" }),
-      }),
-    ).toBe("laptop");
-  });
-
   it("drops a machine kind this build does not know instead of failing the descriptor", () => {
     const parsed = descriptor({ machine: "toaster" });
 
     expect(parsed.platform.machine).toBeUndefined();
-    expect(
-      resolveEnvironmentMachineKind({ environment: parsed, settings: decodeSettings({}) }),
-    ).toBe("server");
   });
 });

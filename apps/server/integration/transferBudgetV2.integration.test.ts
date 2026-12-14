@@ -55,10 +55,11 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { HttpRouter, HttpServer } from "effect/http";
 import { Rpc, RpcGroup, RpcServer, RpcSerialization } from "effect/rpc";
 import * as ServerEnvironment from "../src/environment/ServerEnvironment.ts";
-import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
+import * as SqliteTestkit from "../src/persistence/Sqlite.testkit.ts";
 import * as OrchestrationEventStore from "../src/persistence/OrchestrationEventStore.ts";
 import * as EventStore from "../src/orchestration-v2/EventStore.ts";
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
+import * as EventSinkTestkit from "../src/orchestration-v2/EventSink.testkit.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../src/orchestration-v2/ThreadManagementService.ts";
 import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
@@ -130,11 +131,11 @@ const decodeShellResumable = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ShellResumable)),
 );
 
-const layerPersistence = EventSink.layer.pipe(
+const layerPersistence = EventSinkTestkit.layer.pipe(
   Layer.provideMerge(EventStore.layerFromOrchestrationEventStore),
   Layer.provideMerge(ProjectionStore.layer),
   Layer.provideMerge(OrchestrationEventStore.layer),
-  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqliteTestkit.layerMemory),
 );
 const layerManagement = Layer.unwrap(
   Effect.gen(function* () {

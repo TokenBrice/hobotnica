@@ -19,9 +19,4 @@ const OfflineProviderLatestVersions: ProviderLatestVersions["Service"] = {
   invalidate: () => Effect.void,
 };
 
-export const make = (
-  _seed: Iterable<readonly [key: string, version: string | null]> = [],
-): Effect.Effect<ProviderLatestVersions["Service"]> =>
-  Effect.succeed(ProviderLatestVersions.of(OfflineProviderLatestVersions));
-
 export const layer = Layer.succeed(ProviderLatestVersions, OfflineProviderLatestVersions);

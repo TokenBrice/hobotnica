@@ -42,9 +42,10 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadManagementServiceTestkit from "../orchestration-v2/ThreadManagementService.testkit.ts";
 import { turnItemFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
@@ -398,11 +399,11 @@ describe("orchestrator MCP toolkit", () => {
           }),
         ).pipe(
           Layer.provide(
-            ThreadManagementService.layer.pipe(
+            ThreadManagementServiceTestkit.layer.pipe(
               Layer.provide(layerOrchestrator),
               Layer.provide(ServerSettings.layerTest()),
               Layer.provide(
-                CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+                CommandReceiptStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory)),
               ),
             ),
           ),

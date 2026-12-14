@@ -17,10 +17,6 @@ describe("ProviderLatestVersions", () => {
       expect(yield* fromLayer.cached("@example/cli", lookup, { fresh: true })).toBeNull();
       yield* fromLayer.invalidate("@example/cli");
 
-      const fromMake = yield* ProviderLatestVersions.make([["@example/cli", "1.0.0"]]);
-      expect(yield* fromMake.cached("@example/cli", lookup)).toBeNull();
-      yield* fromMake.invalidate("@example/cli");
-
       expect(lookups).toBe(0);
     }).pipe(Effect.provide(ProviderLatestVersions.layer)),
   );

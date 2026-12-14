@@ -80,7 +80,8 @@ import {
   type ClaudeAgentSdkQuerySession,
   layerQueryRunner,
 } from "./claudeQueryRunner.ts";
-import { CLAUDE_DEFAULT_INSTANCE_ID, CLAUDE_PROVIDER } from "./claudeIdentity.ts";
+import { CLAUDE_PROVIDER } from "./claudeIdentity.ts";
+import { CLAUDE_DEFAULT_INSTANCE_ID } from "./ClaudeAdapterV2.testkit.ts";
 import { ClaudeAgentSdkQueryRunnerError } from "./claudeQueryErrors.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {

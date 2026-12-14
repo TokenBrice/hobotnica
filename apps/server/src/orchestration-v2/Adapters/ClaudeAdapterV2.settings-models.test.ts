@@ -59,7 +59,8 @@ import {
   claudeRuntimeQueryPolicyForRuntimePolicy,
   resolveClaudeModeAvailability,
 } from "./claudeRuntimePolicy.ts";
-import { CLAUDE_DEFAULT_INSTANCE_ID, CLAUDE_PROVIDER } from "./claudeIdentity.ts";
+import { CLAUDE_PROVIDER } from "./claudeIdentity.ts";
+import { CLAUDE_DEFAULT_INSTANCE_ID } from "./ClaudeAdapterV2.testkit.ts";
 import {
   ClaudeAgentSdkQueryRunnerError,
   ClaudeBackgroundWorkBlocksQueryReplacementError,

@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { listLinkedIssueThreads } from "./linkedThreads.ts";
 
 const encodePayload = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -52,7 +52,7 @@ it.effect("finds every thread linked to exactly one issue, newest activity first
       ["newer", false, null],
       ["older", false, null],
     ]);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
 );
 
 it.effect("finds legacy rows stored as #9 when asked for 9, and the reverse", () =>
@@ -101,5 +101,5 @@ it.effect("finds legacy rows stored as #9 when asked for 9, and the reverse", ()
         "legacy",
       ]);
     }
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
 );

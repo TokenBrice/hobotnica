@@ -53,14 +53,16 @@ import {
   OrchestratorProjectionError,
 } from "../orchestration-v2/orchestrator/errors.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "../orchestration-v2/ProviderAdapterRegistry.testkit.ts";
 import { REVIEW_OUTPUT_SCHEMA } from "../orchestration-v2/runOutput.ts";
 import * as ServerConfig from "../config.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadManagementServiceTestkit from "../orchestration-v2/ThreadManagementService.testkit.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -3725,7 +3727,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     (exit) =>
       Effect.gen(function* () {
         const driver = ProviderDriverKind.make("codex");
-        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
           {
             instanceId: codexInstanceId,
             driver,
@@ -3734,7 +3736,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             openSession: () => Effect.die("The child never starts: the effect worker is off."),
           },
         ]);
-        const layerDatabase = SqlitePersistence.layerMemory;
+        const layerDatabase = SqliteTestkit.layerMemory;
         const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
           { name: "mcp-wait-cancelled" },
           layerRegistry,
@@ -3747,7 +3749,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         const layerSettings = ServerSettings.layerTest({
           providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
         });
-        const layerThreads = ThreadManagementService.layer.pipe(
+        const layerThreads = ThreadManagementServiceTestkit.layer.pipe(
           Layer.provideMerge(layerOrchestrator),
           Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
           Layer.provideMerge(layerSettings),

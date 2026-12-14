@@ -25,7 +25,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -564,7 +564,7 @@ describe("SubagentActivityHub", () => {
   it.effect(
     "populates batched activeSubagentCount and pendingOperatorActionCount on thread shells and paginates getThreadSubagents",
     () => {
-      const layerDb = SqlitePersistence.layerMemory;
+      const layerDb = SqliteTestkit.layerMemory;
       const layerStore = ProjectionStore.layer.pipe(Layer.provide(layerDb));
       return Effect.gen(function* () {
         const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -803,7 +803,7 @@ describe("SubagentActivityHub", () => {
   it.effect(
     "does not create phantom starting entries for idle threads and resolves cached metadata and dynamic project names when real work begins",
     () => {
-      const layerDb = SqlitePersistence.layerMemory;
+      const layerDb = SqliteTestkit.layerMemory;
       const layerProjects = ProjectStore.layer.pipe(Layer.provide(layerDb));
       return Effect.gen(function* () {
         const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -1143,7 +1143,7 @@ describe("SubagentActivityHub", () => {
   it.effect(
     "computes deterministic waveId in ProjectionStore.listThreadSubagentsPage and matches rolled_back shell counter parity",
     () => {
-      const layerDb = SqlitePersistence.layerMemory;
+      const layerDb = SqliteTestkit.layerMemory;
       const layerStore = ProjectionStore.layer.pipe(Layer.provide(layerDb));
       return Effect.gen(function* () {
         const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -1679,7 +1679,7 @@ describe("SubagentActivityHub", () => {
   it.effect(
     "enriches ProjectionStore.listThreadSubagentsPage with persisted effort, toolCallCount, failure diagnostics, planProgress.steps, and tokenUsage",
     () => {
-      const layerDb = SqlitePersistence.layerMemory;
+      const layerDb = SqliteTestkit.layerMemory;
       const layerStore = ProjectionStore.layer.pipe(Layer.provide(layerDb));
       return Effect.gen(function* () {
         const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -1937,7 +1937,7 @@ describe("SubagentActivityHub", () => {
   it.effect(
     "populates bounded pendingOperatorActions on thread shells (excluding parent-audience questions and capping at 8)",
     () => {
-      const layerDb = SqlitePersistence.layerMemory;
+      const layerDb = SqliteTestkit.layerMemory;
       const layerStore = ProjectionStore.layer.pipe(Layer.provide(layerDb));
       return Effect.gen(function* () {
         const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -2665,7 +2665,7 @@ describe("SubagentActivityHub", () => {
     "hydrates active and resumed delegated subagents across restarts and routes live child activity to the parent",
     () =>
       Effect.gen(function* () {
-        const layerDb = SqlitePersistence.layerMemory;
+        const layerDb = SqliteTestkit.layerMemory;
         const layerStore = ProjectionStore.layer.pipe(Layer.provide(layerDb));
         yield* Effect.gen(function* () {
           const store = yield* ProjectionStore.ProjectionStoreV2;

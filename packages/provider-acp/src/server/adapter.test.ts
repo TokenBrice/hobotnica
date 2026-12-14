@@ -2,7 +2,8 @@ import { parsePatch } from "diff";
 import { ProviderInstanceId } from "@hobotnica/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { acpToolCallDiffPatch, nativeSubagentModelSelection } from "./adapter.ts";
+import { nativeSubagentModelSelection } from "./acpAdapterHelpers.ts";
+import { acpToolCallDiffPatch } from "./acpToolProjection.ts";
 
 describe("acpToolCallDiffPatch", () => {
   it("round-trips Unicode filenames in generated create and edit patches", () => {

@@ -53,9 +53,9 @@ import {
   makeTurnInput,
 } from "./AcpAdapterV2.testkit.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import { AcpRegistryAdapterV2Driver } from "@hobotnica/provider-acp-registry/server";
 import {
   ACP_REGISTRY_PROVIDER,
+  AcpRegistryAdapterV2Driver,
   makeAcpRegistryAdapterV2,
   acpRegistryPromptFailure,
   acpRegistryProbeResult,

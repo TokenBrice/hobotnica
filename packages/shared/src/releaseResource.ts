@@ -1,15 +1,6 @@
 export type CliReleaseChannel = "stable" | "nightly" | "preview";
 
-const cliReleaseChannelOf = (version: string): CliReleaseChannel => {
-  const channel = /^[^-+]+-(nightly|preview)\.\d{8}\.\d+$/.exec(version)?.[1];
-  return channel === "nightly" || channel === "preview" ? channel : "stable";
-};
-
 export type ReleaseChannel = "dev" | CliReleaseChannel;
-
-// Desktop PR preview builds are stamped `X.Y.Z-pr.<number>.<run>`; the CLI updater must not see them as preview.
-export const releaseChannelOf = (version: string): ReleaseChannel =>
-  /-pr\.\d+\.\d+$/.test(version) ? "preview" : cliReleaseChannelOf(version);
 
 // Effect lets code attributes beat OTEL_RESOURCE_ATTRIBUTES, so the operator value is applied here.
 export const releaseResourceAttributes = (

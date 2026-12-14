@@ -29,15 +29,15 @@ import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "../orchestration-v2/ProviderAdapterRegistry.testkit.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as UsageLimitRecoveryWorker from "../orchestration-v2/UsageLimitRecoveryWorker.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadManagementServiceTestkit from "../orchestration-v2/ThreadManagementService.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -150,7 +150,7 @@ it.effect.each([
             };
           }),
       };
-      const layerAdapters = ProviderAdapterRegistry.layerSingle(adapter);
+      const layerAdapters = ProviderAdapterRegistryTestkit.layerSingle(adapter);
       const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
         { name: "task-cancel-usage-limit" },
         layerAdapters,
@@ -158,18 +158,16 @@ it.effect.each([
       );
       const layerOrchestration = Layer.merge(
         layerOrchestrator,
-        ThreadManagementService.layer.pipe(
+        ThreadManagementServiceTestkit.layer.pipe(
           Layer.provide(layerOrchestrator),
           Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(
-            CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-          ),
+          Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
         ),
       );
       const layerRecovery = UsageLimitRecoveryWorker.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
-            ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+            ProjectionStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory)),
             ServerSettings.layerTest({ autoResumeLimitedThreads: true }),
           ),
         ),

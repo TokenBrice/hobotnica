@@ -1,4 +1,4 @@
-import { defaultInstanceIdForDriver, ProviderDriverKind } from "@hobotnica/contracts";
+import { ProviderDriverKind } from "@hobotnica/contracts";
 import { readCustomModelEntries } from "@hobotnica/shared/model";
 import { AcpRegistrySettings } from "../settings.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -61,7 +61,6 @@ import {
 } from "@hobotnica/provider-acp/server/adapter";
 
 export const ACP_REGISTRY_PROVIDER = ProviderDriverKind.make("acpRegistry");
-export const ACP_REGISTRY_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(ACP_REGISTRY_PROVIDER);
 
 const DEFAULT_ACP_REGISTRY_SETTINGS = Schema.decodeSync(AcpRegistrySettings)({});
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);

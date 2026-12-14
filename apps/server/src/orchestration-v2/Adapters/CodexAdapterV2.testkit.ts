@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CodexSettings,
+  defaultInstanceIdForDriver,
   type ProviderReplayTranscript,
   MessageId,
   type ModelSelection,
@@ -16,7 +17,7 @@ import {
 } from "@hobotnica/contracts";
 import * as CodexClient from "effect-codex-app-server/client";
 import type * as CodexError from "effect-codex-app-server/errors";
-import * as CodexReplay from "effect-codex-app-server/replay";
+import * as CodexReplay from "effect-codex-app-server/testing/replay";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
@@ -25,7 +26,7 @@ import * as ServerConfig from "../../config.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { ProviderAdapterDriverCreateError } from "@hobotnica/provider-core/server/adapterDriver";
-import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "../ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import {
   makeReplayServerConfig,
@@ -33,7 +34,9 @@ import {
 } from "../testkit/ProviderReplayHarness.ts";
 import type { ProviderReplayGate } from "@hobotnica/provider-testing/replayGate";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
-import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./codexIdentity.ts";
+import { CODEX_DRIVER_KIND } from "./codexIdentity.ts";
+
+export const CODEX_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CODEX_DRIVER_KIND);
 import { type CodexAdapterV2Options } from "./CodexAdapterV2.types.ts";
 import { CodexAppServerClientFactory } from "./codexAppServer.ts";
 import * as DateTime from "effect/DateTime";
@@ -153,7 +156,7 @@ export function layer(input: {
     ServerConfig.ServerConfig,
     makeReplayServerConfig(input.transcript.scenario).pipe(Effect.orDie),
   ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
-  const layerRegistry = ProviderAdapterRegistry.layerFromAdaptersEffect(
+  const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdaptersEffect(
     CodexAdapterV2.createCodexAdapterV2({
       instanceId: CODEX_DEFAULT_INSTANCE_ID,
       displayName: undefined,

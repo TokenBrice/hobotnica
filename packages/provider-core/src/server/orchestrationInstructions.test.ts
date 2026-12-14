@@ -7,8 +7,6 @@ import {
   HOBOTNICA_ORCHESTRATION_INSTRUCTIONS,
   HOBOTNICA_ORCHESTRATION_SECTIONS,
   hobotnicaAcpPromptWithInstructions,
-  hobotnicaOrchestrationPrompt,
-  hobotnicaOrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
 
 describe("Hobotnica orchestration instructions", () => {
@@ -159,39 +157,6 @@ describe("Hobotnica orchestration instructions", () => {
     ]) {
       assert.notInclude(readOnly, forbidden);
     }
-  });
-
-  it("delivers system and prompt instructions once, then adds provider guidance when needed", () => {
-    assert.equal(hobotnicaOrchestrationSystemPrompt(true), HOBOTNICA_ORCHESTRATION_INSTRUCTIONS);
-    assert.isUndefined(hobotnicaOrchestrationSystemPrompt(false));
-
-    const firstRun = hobotnicaOrchestrationPrompt({
-      prompt: "Check the login screen.",
-      hasHobotnicaMcp: true,
-      orchestrationDelivered: false,
-    });
-    assert.include(firstRun, "<hobotnica_orchestration_instructions>");
-    assert.include(firstRun, HOBOTNICA_ORCHESTRATION_INSTRUCTIONS.trim());
-
-    const alreadyDelivered = hobotnicaOrchestrationPrompt({
-      prompt: "Check the login screen.",
-      hasHobotnicaMcp: true,
-      orchestrationDelivered: true,
-    });
-    assert.equal(alreadyDelivered, "Check the login screen.");
-
-    // A provider's own guidance reaches a conversation that already had the rest.
-    const providerRun = (providerInstructionsDelivered: boolean) =>
-      hobotnicaOrchestrationPrompt({
-        prompt: "Check the login screen.",
-        hasHobotnicaMcp: true,
-        orchestrationDelivered: true,
-        providerInstructions: "Mark awaited shells.",
-        providerInstructionsDelivered,
-      });
-    assert.include(providerRun(false), "Mark awaited shells.");
-    assert.notInclude(providerRun(false), HOBOTNICA_ORCHESTRATION_INSTRUCTIONS.trim());
-    assert.equal(providerRun(true), "Check the login screen.");
   });
 
   it("delivers ACP instructions with HOBOTNICA_ACP_MCP_CALL fallback and deduplicates steady state", () => {

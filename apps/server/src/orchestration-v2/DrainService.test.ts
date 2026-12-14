@@ -25,15 +25,16 @@ import * as TestClock from "effect/testing/TestClock";
 import type * as Tracer from "effect/Tracer";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as DrainService from "./DrainService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { commands } from "./testkit/OrchestrationBuilders.ts";
 
-const database = SqlitePersistence.layerMemory;
+const database = SqliteTestkit.layerMemory;
 const outbox = EffectOutbox.layer.pipe(Layer.provideMerge(database));
 const buildInfo = Effect.succeed({
   commitSha: "a".repeat(40),
@@ -88,7 +89,7 @@ const layer = Layer.merge(
   outbox,
   ProviderReplayHarness.layerWithRegistry(
     { name: "drain-admission" },
-    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
     { databaseLayer: database, runEffectWorker: false },
   ),
 );

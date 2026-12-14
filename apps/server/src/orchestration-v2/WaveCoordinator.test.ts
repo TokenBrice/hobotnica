@@ -78,7 +78,9 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ThreadManagementServiceTestkit from "./ThreadManagementService.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
@@ -94,7 +96,7 @@ import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import { rootTurnRunning } from "./ProviderTurnStartService.testkit.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import { matchedRosterContext } from "./MatchedRosterContext.ts";
@@ -172,9 +174,9 @@ const nestedAdapter = {
   instanceId: nestedInstanceId,
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 
-const database = SqlitePersistence.layerMemory;
+const database = SqliteTestkit.layerMemory;
 const settingsLayer = ServerSettings.layerTest({ continueThreadsAfterServerUpdate: false });
-const adapters = ProviderAdapterRegistry.layerFromAdapters([
+const adapters = ProviderAdapterRegistryTestkit.layerFromAdapters([
   adapter,
   altAdapter,
   readOnlyAdapter,
@@ -529,7 +531,7 @@ it.effect.each(
     });
     const runtime = ProviderReplayHarness.layerWithRegistry(
       { name: `workspace-${outcome}-${wave}` },
-      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
       { databaseLayer: database, runEffectWorker: false, finalizationGitLayer },
     );
     yield* Effect.gen(function* () {
@@ -1110,7 +1112,7 @@ const makeMcpLayer = (
             },
           ]),
         }),
-        ProviderAdapterRegistry.layerFromAdapters([target]),
+        ProviderAdapterRegistryTestkit.layerFromAdapters([target]),
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
@@ -1125,7 +1127,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const instances = [instanceId];
-      const adapters = ProviderAdapterRegistry.layerFromAdapters([adapter]);
+      const adapters = ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]);
       const settings = ServerSettings.layerTest({});
       const snapshots = (spent: readonly ProviderInstanceId[]) =>
         Effect.gen(function* () {
@@ -2934,7 +2936,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       // opens no provider session.
       const runtime = ProviderReplayHarness.layerWithRegistry(
         { name: key },
-        ProviderAdapterRegistry.layerFromAdapters([promptAdapter]),
+        ProviderAdapterRegistryTestkit.layerFromAdapters([promptAdapter]),
         {
           databaseLayer: database,
           runEffectWorker: false,
@@ -3393,7 +3395,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 refreshInstance: () => providers,
                 refreshWorkspaceSnapshot: () => providers,
               }),
-              ProviderAdapterRegistry.layerFromAdapters([
+              ProviderAdapterRegistryTestkit.layerFromAdapters([
                 adapter,
                 altAdapter,
                 glmAdapter,
@@ -5038,7 +5040,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         }),
       ).pipe(
         Effect.provide(
-          ThreadManagementService.layer.pipe(Layer.provide(CommandReceiptStore.layer)),
+          ThreadManagementServiceTestkit.layer.pipe(Layer.provide(CommandReceiptStore.layer)),
         ),
         Effect.provideService(DispatchModeLimit, stopRequest.modeLimit),
       );
@@ -6980,7 +6982,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           Effect.provide(
             Layer.mergeAll(
               McpToolAccess.HandlersLayer.layer(ThreadMcpHandlers.layer),
-              ThreadManagementService.layer.pipe(Layer.provide(CommandReceiptStore.layer)),
+              ThreadManagementServiceTestkit.layer.pipe(Layer.provide(CommandReceiptStore.layer)),
               NodeCrypto.layer,
             ),
           ),

@@ -25,8 +25,6 @@ import { emptySnapshotState, type AcpSessionContext } from "./acpSession.ts";
 
 import { acpSubagentHasPendingBackgroundWork } from "./acpSubagents.ts";
 
-export const ACP_PROTOCOL = "acp.ndjson-jsonrpc" as const;
-
 const STEER_DELIVERY_BOUND = "2 seconds";
 export function makeAcpSessionOperations(
   ctx: AcpSessionContext,

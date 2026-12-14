@@ -28,10 +28,10 @@ import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRun
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {
   AcpProviderCapabilitiesV2,
-  acpScopedNativeId,
   makeAcpAdapterV2,
   type AcpAdapterV2RuntimeInput,
 } from "@hobotnica/provider-acp/server/adapter";
+import { acpScopedNativeId } from "@hobotnica/provider-acp/testing";
 import {
   openAcpTestSession,
   makeTurnInput,

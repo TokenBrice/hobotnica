@@ -59,12 +59,14 @@ import {
 import { MCP_APP_OUTPUT_KEY } from "@hobotnica/shared/mcpApp";
 import { applyOrchestrationV2ProjectionEvent } from "../../../../apps/cockpit/src/state/orchestrationV2Projection.ts";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import * as EventStore from "./EventStore.ts";
+import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EventSinkTestkit from "./EventSink.testkit.ts";
 import { rootTurnRunning } from "./ProviderTurnStartService.testkit.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import {
@@ -98,8 +100,8 @@ declare module "node:sqlite" {
 }
 
 const layerTest = Layer.mergeAll(
-  ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
-  SqlitePersistence.layerMemory,
+  ProjectionStore.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)),
+  SqliteTestkit.layerMemory,
 );
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -146,7 +148,7 @@ it.effect("decodes and replays persisted v1_import thread history metadata", () 
     yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`;
     yield* store.apply(recorded.event);
     assert.deepEqual((yield* store.getThreadRecords(threadId, [])).thread, thread);
-  }).pipe(Effect.provide(EventStore.layer.pipe(Layer.provideMerge(layerTest)))),
+  }).pipe(Effect.provide(EventStoreTestkit.layer.pipe(Layer.provideMerge(layerTest)))),
 );
 
 it.effect("A10 SQL task reads follow lifecycle, parent status, and window membership", () =>
@@ -546,7 +548,10 @@ it.effect.each([
     );
   }).pipe(
     Effect.provide(
-      EventSink.layer.pipe(Layer.provideMerge(EventStore.layer), Layer.provideMerge(layerTest)),
+      EventSinkTestkit.layer.pipe(
+        Layer.provideMerge(EventStoreTestkit.layer),
+        Layer.provideMerge(layerTest),
+      ),
     ),
   ),
 );
@@ -778,7 +783,7 @@ it.effect("inherits the recorded checkpoint fork membership when run 3 executes 
       const shell = (yield* store.getShellSnapshot()).threads.find(({ id }) => id === forkId);
       assert.equal(shell?.visibleItemCount, runIds.length + 1);
     }
-  }).pipe(Effect.provide(EventStore.layer.pipe(Layer.provideMerge(layerTest)))),
+  }).pipe(Effect.provide(EventStoreTestkit.layer.pipe(Layer.provideMerge(layerTest)))),
 );
 
 it.effect("settles a rewound delegate with an open parent and omits the disposed task", () =>

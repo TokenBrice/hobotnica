@@ -21,7 +21,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import { describe, expect, it } from "@effect/vitest";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import {
   encodeThreadHistoryCursor,
@@ -263,7 +263,7 @@ describe("thread transport payload budget", () => {
       const detail = yield* store.getTurnItem({ threadId: THREAD_ID, itemId: oversized.id });
       expect(detail).toMatchObject({ type: "command_execution", output: fullOutput });
     }).pipe(
-      Effect.provide(ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+      Effect.provide(ProjectionStore.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory))),
     ),
   );
 });

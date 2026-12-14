@@ -20,9 +20,10 @@ import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as EventSink from "./EventSink.ts";
-import * as EventStore from "./EventStore.ts";
+import * as EventSinkTestkit from "./EventSink.testkit.ts";
+import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { makeRunOutcomeRecorder } from "./RunMetrics.ts";
 import {
@@ -205,11 +206,11 @@ describe("EventSink run outcomes", () => {
           };
         }),
       );
-      const layer = EventSink.layer.pipe(
+      const layer = EventSinkTestkit.layer.pipe(
         Layer.provideMerge(pausedLookup),
         Layer.provideMerge(
-          Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(
-            Layer.provideMerge(SqlitePersistence.layerMemory),
+          Layer.mergeAll(EventStoreTestkit.layer, ProjectionStore.layer).pipe(
+            Layer.provideMerge(SqliteTestkit.layerMemory),
           ),
         ),
       );

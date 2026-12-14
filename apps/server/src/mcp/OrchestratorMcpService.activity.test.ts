@@ -32,7 +32,7 @@ import { expect, it } from "vite-plus/test";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -495,7 +495,7 @@ it("readThread pages matching excerpts and preserves emoji across text pages", a
         ).pipe(
           Layer.provide(
             Layer.merge(ProjectionStore.layer, ProjectStore.layer).pipe(
-              Layer.provide(SqlitePersistence.layerMemory),
+              Layer.provide(SqliteTestkit.layerMemory),
             ),
           ),
         ),

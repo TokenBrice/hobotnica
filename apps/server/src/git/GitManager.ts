@@ -23,11 +23,6 @@ import { type GitPushHooksUnapprovedError, makePullRequests } from "./GitManager
 import { type GitManagerOps, makeGitManagerSession } from "./GitManager.session.ts";
 import { makeStatus } from "./GitManager.status.ts";
 
-export {
-  pullRequestRepositoryKey,
-  parseRepositoryNameWithOwnerFromRemoteUrl,
-  matchesBranchHeadContext,
-} from "./GitManager.prMatching.ts";
 export { GitPushHooksUnapprovedError } from "./GitManager.pullRequests.ts";
 
 export interface GitLocalStatusOptions {

@@ -28,7 +28,7 @@ import { ClaudeProviderCapabilitiesV2 } from "./Adapters/claudeIdentity.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import { markHistoricalSideChat } from "./testkit/HistoricalSideChat.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -61,7 +61,7 @@ const forkCases = (
   };
   const layer = ProviderReplayHarness.layerWithRegistry(
     { name: `fork-boundary-${driver}` },
-    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
     { runEffectWorker: false },
   );
 
@@ -564,7 +564,7 @@ it.effect.each([
       Effect.provide(
         ProviderReplayHarness.layerWithRegistry(
           { name: `fork-compact-${execution}` },
-          ProviderAdapterRegistry.layerFromAdapters(
+          ProviderAdapterRegistryTestkit.layerFromAdapters(
             target === claude ? [claude] : [claude, target],
           ),
         ),
@@ -1308,7 +1308,7 @@ const runForkWithFailingNativeSource = (forkFailures: number) => {
     Effect.provide(
       ProviderReplayHarness.layerWithRegistry(
         { name: "fork-missing-native-source" },
-        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
         { runEffectWorker: false },
       ),
     ),

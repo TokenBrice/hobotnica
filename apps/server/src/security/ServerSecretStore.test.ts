@@ -12,6 +12,7 @@ import * as PlatformError from "effect/PlatformError";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
+import { layerAt } from "./ServerSecretStore.testkit.ts";
 
 const layerServerConfig = () =>
   ServerConfig.layerTest(process.cwd(), { prefix: "t3-secret-store-test-" });
@@ -292,7 +293,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStor
         assert.instanceOf(recoveryError, ServerSecretStore.SecretStoreSecureError);
 
         const initError = yield* ServerSecretStore.ServerSecretStore.use(() => Effect.void).pipe(
-          Effect.provide(ServerSecretStore.layerAt(symlink)),
+          Effect.provide(layerAt(symlink)),
           Effect.flip,
         );
         assert.instanceOf(initError, ServerSecretStore.SecretStoreSecureError);

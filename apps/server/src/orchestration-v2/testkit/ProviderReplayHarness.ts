@@ -16,10 +16,11 @@ import type { SqlError } from "effect/sql/SqlError";
 
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
 import * as ServerConfig from "../../config.ts";
-import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../../persistence/Sqlite.testkit.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as ThreadManagementService from "../ThreadManagementService.ts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
+import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as CommandPolicy from "../CommandPolicy.ts";
@@ -29,7 +30,7 @@ import * as EffectOutbox from "../EffectOutbox.ts";
 import * as EffectWorker from "../EffectWorker.ts";
 import * as EventSink from "../EventSink.ts";
 import * as ThreadViewers from "../ThreadViewers.ts";
-import * as EventStore from "../EventStore.ts";
+import * as EventStoreTestkit from "../EventStore.testkit.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProjectionMaintenance from "../ProjectionMaintenance.ts";
@@ -328,10 +329,34 @@ export function layerWithRegistry<Error>(
   const layerRuntimeBase =
     scenario.runtimePolicyOverride === undefined
       ? layerScenarioWorkspacePolicy
-      : RuntimePolicy.layerWithOverride(scenario.runtimePolicyOverride).pipe(
-          Layer.provide(layerScenarioWorkspacePolicy),
-        );
-  const layerDatabase = options.databaseLayer ?? SqlitePersistence.layerMemory;
+      : Layer.effect(
+          RuntimePolicy.RuntimePolicyV2,
+          Effect.gen(function* () {
+            const base = yield* RuntimePolicy.RuntimePolicyV2;
+            const override = scenario.runtimePolicyOverride!;
+            return {
+              resolve: (input) =>
+                base.resolve(input).pipe(
+                  Effect.map((policy) =>
+                    ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                      ...policy,
+                      ...(override.cwd === undefined ? {} : { cwd: override.cwd }),
+                      ...(override.approvalPolicy === undefined
+                        ? {}
+                        : { approvalPolicy: override.approvalPolicy }),
+                      ...(override.sandboxPolicy === undefined
+                        ? {}
+                        : { sandboxPolicy: override.sandboxPolicy }),
+                      ...(override.reasoningEffort === undefined
+                        ? {}
+                        : { reasoningEffort: override.reasoningEffort }),
+                    }),
+                  ),
+                ),
+            } satisfies RuntimePolicy.RuntimePolicyV2Shape;
+          }),
+        ).pipe(Layer.provide(layerScenarioWorkspacePolicy));
+  const layerDatabase = options.databaseLayer ?? SqliteTestkit.layerMemory;
   // Share one continuation queue across adapters, orchestrator, and worker through layer memoization.
   const layerContinuationRequests =
     options.runContinuationWorker === true ? ProviderContinuationRequests.layer : Layer.empty;
@@ -358,7 +383,7 @@ export function layerWithRegistry<Error>(
           }),
         ).pipe(Layer.provide(ProjectionStore.layer));
   const layerStores = Layer.mergeAll(
-    EventStore.layer,
+    EventStoreTestkit.layer,
     layerProjectionStore,
     ProjectStore.layer,
     CommandReceiptStore.layer,

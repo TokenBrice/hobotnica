@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 
-import * as Sqlite from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import {
   extendedSearchBackfillPage,
   extractActivitySearchText,
@@ -248,7 +248,7 @@ it.effect("resumes committed pages around live inserts, edits, deletes, and rowi
     assert.isFalse(yield* page);
     yield* sql`UPDATE orchestration_v2_projection_turn_items SET extended_search_text = extended_search_text`;
     assert.lengthOf(yield* matching("historical"), 62);
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
+  }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
 );
 
 it.effect("advances past large denied tool rows without returning their payloads", () =>
@@ -337,5 +337,5 @@ it.effect("advances past large denied tool rows without returning their payloads
         WHERE orchestration_v2_turn_item_search MATCH 'oversizedsecret'`,
       [],
     );
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
+  }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
 );

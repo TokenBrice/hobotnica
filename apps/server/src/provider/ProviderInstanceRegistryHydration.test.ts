@@ -19,12 +19,12 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { assert, describe, expect, it } from "vite-plus/test";
-import { AcpRegistryAdapterV2Driver } from "@hobotnica/provider-acp-registry/server";
+import { AcpRegistryAdapterV2Driver } from "@hobotnica/provider-acp-registry/testing";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -908,7 +908,7 @@ const decodeAcpRegistryConfig = Schema.decodeUnknownSync(AcpRegistryAdapterV2Dri
 describe("v0.3.3 GLM upgrade", () => {
   const layerWithSecrets = ServerSettingsModule.layer.pipe(
     Layer.provideMerge(ServerSecretStore.layer),
-    Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+    Layer.provideMerge(Layer.fresh(SqliteTestkit.layerMemory)),
     Layer.provideMerge(
       Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "t3-glm-upgrade-" })),
     ),

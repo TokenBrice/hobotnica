@@ -31,7 +31,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { EventId } from "@hobotnica/contracts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadPullRequestService from "./ThreadPullRequestService.ts";
@@ -1024,7 +1024,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
                 return snapshot;
               }).pipe(
                 Effect.provide(
-                  ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+                  ProjectionStore.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)),
                 ),
                 Effect.orDie,
               ),

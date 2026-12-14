@@ -315,7 +315,6 @@
   "src/provider/ProviderRegistry.test.ts": 1.265,
   "src/provider/TurnTokenUsage.test.ts": 0.006,
   "src/provider/acp/AcpJsonRpcConnection.test.ts": 6.459,
-  "src/provider/acp/AcpSessionRuntime.processTree.test.ts": 0.905,
   "src/provider/acp/AntigravityAcpSupport.test.ts": 0.059,
   "src/provider/acp/AntigravityChildWork.test.ts": 0.469,
   "src/provider/acp/AntigravityEditLocation.test.ts": 0.162,

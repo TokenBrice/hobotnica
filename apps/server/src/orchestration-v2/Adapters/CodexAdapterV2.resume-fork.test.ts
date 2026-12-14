@@ -21,7 +21,7 @@ import {
   withMessageSenderNote,
 } from "@hobotnica/contracts";
 import { assert, describe, it, vi } from "@effect/vitest";
-import * as CodexReplay from "effect-codex-app-server/replay";
+import * as CodexReplay from "effect-codex-app-server/testing/replay";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

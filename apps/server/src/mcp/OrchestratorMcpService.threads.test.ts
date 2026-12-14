@@ -31,9 +31,11 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "../orchestration-v2/ProviderAdapterRegistry.testkit.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadManagementServiceTestkit from "../orchestration-v2/ThreadManagementService.testkit.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -722,8 +724,8 @@ describe("OrchestratorMcpService thread stop", () => {
   ])("t3_thread_interrupt stop reports the run it interrupted on $name", ({ queued, stop }) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("mcp-thread-stop");
-      const layerAdapters = ProviderAdapterRegistry.layerSingle(liveAdapter(cwd));
-      const layerDatabase = SqlitePersistence.layerMemory;
+      const layerAdapters = ProviderAdapterRegistryTestkit.layerSingle(liveAdapter(cwd));
+      const layerDatabase = SqliteTestkit.layerMemory;
       const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
         { name: "mcp-thread-stop" },
         layerAdapters,
@@ -733,7 +735,7 @@ describe("OrchestratorMcpService thread stop", () => {
           wrapProjectionStore: lifecycleOracle.wrapProjectionStore,
         },
       );
-      const layerThreads = ThreadManagementService.layer.pipe(
+      const layerThreads = ThreadManagementServiceTestkit.layer.pipe(
         Layer.provideMerge(layerOrchestrator),
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),

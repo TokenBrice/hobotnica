@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { acpToolCallDiffPatch, acpToolCallSnippetEdit } from "./adapter.ts";
+import { acpToolCallDiffPatch, acpToolCallSnippetEdit } from "./acpToolProjection.ts";
 
 describe("acpToolCallDiffPatch", () => {
   it("keeps an unplaced snippet as recorded text instead of numbering it from line 1", () => {

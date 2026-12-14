@@ -29,8 +29,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EventSinkTestkit from "./EventSink.testkit.ts";
 import * as EventStore from "./EventStore.ts";
+import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -42,14 +45,14 @@ import {
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
 
-const database = SqlitePersistence.layerMemory;
-const eventStoreProvided = EventStore.layer.pipe(Layer.provideMerge(database));
+const database = SqliteTestkit.layerMemory;
+const eventStoreProvided = EventStoreTestkit.layer.pipe(Layer.provideMerge(database));
 const projectionStoreProvided = ProjectionStore.layer.pipe(Layer.provideMerge(database));
 const stores = Layer.mergeAll(database, eventStoreProvided, projectionStoreProvided);
 const layerTest = Layer.mergeAll(
   stores,
   OrchestrationEventStore.layer.pipe(Layer.provide(database)),
-  EventSink.layer.pipe(Layer.provide(stores)),
+  EventSinkTestkit.layer.pipe(Layer.provide(stores)),
   ProjectionMaintenance.layer.pipe(Layer.provide(stores)),
 );
 
@@ -1420,7 +1423,7 @@ it.effect(
         Layer.mergeAll(
           stores,
           OrchestrationEventStore.layer.pipe(Layer.provide(database)),
-          EventSink.layer.pipe(Layer.provide(stores)),
+          EventSinkTestkit.layer.pipe(Layer.provide(stores)),
         ),
       ),
     ),

@@ -24,7 +24,7 @@ import { ClaudeProviderCapabilitiesV2 } from "./Adapters/claudeIdentity.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { commands, providerThreadFixture } from "./testkit/OrchestrationBuilders.ts";
 
@@ -137,7 +137,7 @@ const runDelegation = (input: {
     };
     const layerTest = ProviderReplayHarness.layerWithRegistry(
       { name: input.name },
-      ProviderAdapterRegistry.layerSingle(adapter),
+      ProviderAdapterRegistryTestkit.layerSingle(adapter),
       {
         runEffectWorker: false,
         runContinuationWorker: true,
@@ -432,7 +432,7 @@ it.effect("stopping a delegated child with a queued message does not report the 
     };
     const layerTest = ProviderReplayHarness.layerWithRegistry(
       { name: "delegated-stop-race" },
-      ProviderAdapterRegistry.layerSingle(adapter),
+      ProviderAdapterRegistryTestkit.layerSingle(adapter),
       { runEffectWorker: false, runContinuationWorker: true },
     );
 

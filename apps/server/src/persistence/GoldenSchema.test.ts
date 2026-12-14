@@ -38,15 +38,16 @@ import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "../orchestration-v2/ProviderAdapterRegistry.testkit.ts";
 import { buildBoundedThreadProjection } from "../orchestration-v2/threadHistoryPaging.ts";
-import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadManagementServiceTestkit from "../orchestration-v2/ThreadManagementService.testkit.ts";
 import * as ProjectionReplay from "../orchestration-v2/testkit/ProjectionReplay.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import * as OrchestrationEventStore from "./OrchestrationEventStore.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
+import * as SqliteTestkit from "./Sqlite.testkit.ts";
 import { turnItemFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 const WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
@@ -293,7 +294,7 @@ describe("GoldenSchema", () => {
         )
       `;
       assert.deepEqual(retired, []);
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+    }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
   );
 
   it.effect(
@@ -325,7 +326,7 @@ describe("GoldenSchema", () => {
           return stmt;
         });
 
-      const layerDb = SqlitePersistence.layerMemory;
+      const layerDb = SqliteTestkit.layerMemory;
       const layerEventStore = OrchestrationEventStore.layer.pipe(Layer.provide(layerDb));
       const layerProjectionStore = ProjectionStore.layer.pipe(Layer.provide(layerDb));
       const layerMaintenance = ProjectionMaintenance.layer.pipe(Layer.provide(layerDb));
@@ -958,7 +959,7 @@ describe("GoldenSchema", () => {
         yield* sql`SELECT * FROM orchestration_v2_projection_thread_item_counts WHERE thread_id = ${tid}`,
         [],
       );
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+    }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
   );
 
   it.effect(
@@ -1018,8 +1019,8 @@ describe("GoldenSchema", () => {
       const modelSelection = { instanceId, model };
       const replyText = "Golden lifecycle reply with Hobotnica verification.";
 
-      const layerDatabase = SqlitePersistence.layerMemory;
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+      const layerDatabase = SqliteTestkit.layerMemory;
+      const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeLifecycleAdapter({ instanceId, driver, model, replyText }),
       ]);
       const layerHarness = ProviderReplayHarness.layerWithRegistry(
@@ -1041,7 +1042,7 @@ describe("GoldenSchema", () => {
       const layerSettings = ServerSettings.layerTest({
         providerInstances: { [instanceId]: { driver: "codex", enabled: true } },
       });
-      const layerThreadManagement = ThreadManagementService.layer.pipe(
+      const layerThreadManagement = ThreadManagementServiceTestkit.layer.pipe(
         Layer.provideMerge(layerHarness),
         Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
         Layer.provideMerge(layerSettings),

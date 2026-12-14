@@ -13,6 +13,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./TaskFolders.ts";
@@ -155,6 +156,6 @@ export const layerTaskFoldersWithGit = (
         ServerSettings.layerTest(),
       ),
     ),
-    Layer.provideMerge((options?.persistence ?? SqlitePersistence.layerMemory).pipe(Layer.orDie)),
+    Layer.provideMerge((options?.persistence ?? SqliteTestkit.layerMemory).pipe(Layer.orDie)),
   );
 };

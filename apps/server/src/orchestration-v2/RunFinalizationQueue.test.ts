@@ -15,7 +15,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectEnrichment from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -127,7 +127,7 @@ const makeWorker = (
       ),
     ),
   );
-  const outbox = EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory));
+  const outbox = EffectOutbox.layer.pipe(Layer.provide(SqliteTestkit.layerMemory));
   return Layer.fresh(
     EffectWorker.layerWithOptions(exhaust ? { maxAttempts: 1 } : {}).pipe(
       Layer.provideMerge(Layer.merge(executor, outbox)),

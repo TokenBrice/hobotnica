@@ -4,7 +4,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { OrchestratorProjectionError } from "./orchestrator/errors.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
@@ -32,7 +32,7 @@ describe("ThreadIssueService", () => {
         ThreadIssueService.layer.pipe(
           Layer.provide(
             Layer.mergeAll(
-              SqlitePersistence.layerMemory,
+              SqliteTestkit.layerMemory,
               Layer.mock(Orchestrator.OrchestratorV2)({
                 getThreadShell: (threadId) =>
                   Effect.fail(new OrchestratorProjectionError({ threadId })),

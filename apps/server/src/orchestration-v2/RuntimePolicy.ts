@@ -166,34 +166,3 @@ export const layerFromProjectStore: Layer.Layer<
     });
   }),
 );
-
-export function layerWithOverride(
-  override: RuntimePolicyV2Override,
-): Layer.Layer<RuntimePolicyV2, never, RuntimePolicyV2> {
-  return Layer.effect(
-    RuntimePolicyV2,
-    Effect.gen(function* () {
-      const base = yield* RuntimePolicyV2;
-      return {
-        resolve: (input) =>
-          base.resolve(input).pipe(
-            Effect.map((policy) =>
-              ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-                ...policy,
-                ...(override.cwd === undefined ? {} : { cwd: override.cwd }),
-                ...(override.approvalPolicy === undefined
-                  ? {}
-                  : { approvalPolicy: override.approvalPolicy }),
-                ...(override.sandboxPolicy === undefined
-                  ? {}
-                  : { sandboxPolicy: override.sandboxPolicy }),
-                ...(override.reasoningEffort === undefined
-                  ? {}
-                  : { reasoningEffort: override.reasoningEffort }),
-              }),
-            ),
-          ),
-      } satisfies RuntimePolicyV2Shape;
-    }),
-  );
-}

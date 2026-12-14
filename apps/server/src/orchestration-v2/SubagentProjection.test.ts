@@ -32,7 +32,7 @@ import {
 } from "@hobotnica/provider-core/server/subagentProjection";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 import { runFixture, threadFixture } from "./testkit/OrchestrationBuilders.ts";
@@ -181,7 +181,7 @@ it.effect.each(["provider", "mcp"] as const)(
       });
       assert.equal(settledAt && DateTime.formatIso(settledAt), DateTime.formatIso(childCreatedAt));
     }).pipe(
-      Effect.provide(ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+      Effect.provide(ProjectionStore.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory))),
     ),
 );
 

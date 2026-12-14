@@ -26,8 +26,9 @@ import {
   jsonRpcNotification,
   jsonRpcRequest,
   jsonRpcResponse,
-} from "./_internal/shared.ts";
-import { makeInMemoryStdio, makeTerminationError, makeChildStdio } from "./_internal/stdio.ts";
+} from "./testing/jsonRpc.ts";
+import { makeTerminationError, makeChildStdio } from "./_internal/stdio.ts";
+import { makeInMemoryStdio } from "./testing/stdio.ts";
 
 const SessionCancelNotification = jsonRpcNotification(
   "session/cancel",

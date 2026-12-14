@@ -68,22 +68,10 @@ export {
   type AcpLinuxCgroupLease,
   type AcpLinuxCgroupController,
   type AcpPosixOwnershipRoot,
-  parseUnifiedCgroupPath,
-  isSafeCgroupPath,
-  parseCgroup2Mounts,
-  wrapCommandForLinuxCgroup,
-  resolveLinuxCgroupTargetCommand,
   type SweepStaleLinuxCgroupSiblingsOptions,
-  sweepStaleLinuxCgroupSiblings,
-  makeLinuxCgroupController,
-  terminateLinuxCgroupLease,
-  signalLinuxCgroupRootTerm,
   posixProcessIsZombie,
-  observePosixOwnershipLedger,
   makePosixProcessTreeController,
   type AcpOwnedPosixProcess,
-  capturePosixOwnershipLedger,
-  terminatePosixOwnedProcessTree,
 } from "./acpProcessTree.ts";
 
 type AcpMcpTransport = "acp" | "http" | "stdio";
@@ -419,7 +407,7 @@ const awaitPromptQueued = (prompt: AcpActivePrompt) =>
 
 export const ACP_USAGE_PROMPT_META_KEY = "hobotnica/usagePromptId";
 
-const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
+export const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
   options: RuntimeOptions,
   certifiedTransports: ReadonlyMap<string, ReadonlySet<AcpMcpTransport>>,
 ): Effect.fn.Return<
@@ -2199,14 +2187,6 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
 
 export const make = (options: RuntimeOptions) =>
   makeRuntime(options, certifiedDeferredMcpTransports);
-
-export const __testing = {
-  makeWithCertifiedTransport: (
-    options: RuntimeOptions,
-    executable: string,
-    transport: AcpMcpTransport,
-  ) => makeRuntime(options, new Map([[executable, new Set([transport])]])),
-};
 
 export const layer = (
   options: RuntimeOptions,

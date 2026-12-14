@@ -24,13 +24,11 @@ import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { assertDelegatedTaskEventPayloads } from "./testkit/delegatedTaskLifecycleOracle.ts";
 import { subagentFixture } from "./testkit/OrchestrationBuilders.ts";
 
-const recoveryLayer = ProviderRuntimeRecovery.layer.pipe(
-  Layer.provide(SqlitePersistence.layerMemory),
-);
+const recoveryLayer = ProviderRuntimeRecovery.layer.pipe(Layer.provide(SqliteTestkit.layerMemory));
 
 it.effect("expires orphaned runtime requests before command readiness", () => {
   const threadId = ThreadId.make("thread_recovery_requests");

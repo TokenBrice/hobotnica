@@ -31,7 +31,7 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import { layerGitHobotnicaDraftRoute } from "../http.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as CockpitUiCommandHub from "./CockpitUiCommandHub.ts";
 import * as GitHobotnicaDraft from "./GitHobotnicaDraft.ts";
@@ -61,7 +61,7 @@ it.live(
         updatedAt: "2026-01-01T00:00:00.000Z",
       };
       const deps = Layer.mergeAll(
-        ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+        ProjectionStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory)),
         CockpitUiCommandHub.layer,
         ServerConfig.layerTest(base, base),
         Layer.mock(ProjectService.ProjectService)({

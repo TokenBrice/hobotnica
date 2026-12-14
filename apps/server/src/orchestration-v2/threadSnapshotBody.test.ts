@@ -21,7 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { encodeThreadSnapshotBody } from "./threadSnapshotBody.ts";
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
@@ -207,7 +207,7 @@ const seed = Effect.gen(function* () {
 const seededStore = <E>(events: Effect.Effect<void, E, ProjectionStore.ProjectionStoreV2>) =>
   Layer.effectDiscard(events).pipe(
     Layer.provideMerge(ProjectionStore.layer),
-    Layer.provideMerge(SqlitePersistence.layerMemory),
+    Layer.provideMerge(SqliteTestkit.layerMemory),
   );
 
 const TestLayer = seededStore(seed);

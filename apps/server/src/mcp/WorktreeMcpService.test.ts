@@ -43,7 +43,7 @@ import * as ServerConfig from "../config.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import { OrchestratorProjectionError } from "../orchestration-v2/orchestrator/errors.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -435,7 +435,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     },
   );
 
-  const sqlLayer = SqlitePersistence.layerMemory.pipe(Layer.orDie);
+  const sqlLayer = SqliteTestkit.layerMemory.pipe(Layer.orDie);
   // The mocks and the invocation scope reach the test too: the check reads the caller through the
   // thread service, as it does inside the MCP handler environment.
   const services = Layer.mergeAll(
@@ -2471,7 +2471,7 @@ it.live(
       });
       const childId = ThreadId.make("receipt-fail-child");
       state.thread = { worktreePath, branch: "merged" };
-      const sqlLayer = SqlitePersistence.layerMemory.pipe(Layer.orDie);
+      const sqlLayer = SqliteTestkit.layerMemory.pipe(Layer.orDie);
       const childProjection = () => ({
         ...makeProjection(state.thread!),
         thread: {

@@ -36,12 +36,12 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as MessageHandlers from "../../mcp/toolkits/message/handlers.ts";
 import { MessageToolkit } from "../../mcp/toolkits/message/tools.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import * as ModelManifest from "../../provider/ModelManifest.ts";
+import * as ModelManifestTestkit from "../../provider/ModelManifest.testkit.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as EffectWorker from "../EffectWorker.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
-import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "../ProviderAdapterRegistry.testkit.ts";
 import * as ThreadManagementService from "../ThreadManagementService.ts";
 import * as WaveCoordinator from "../WaveCoordinator.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
@@ -98,7 +98,7 @@ const assertReadOnlyMcpGate = Effect.fn("DeepSeekWave.assertReadOnlyMcpGate")(
   function* (child: ThreadId, takeover?: Effect.Effect<void, Orchestrator.OrchestratorV2Error>) {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const registry = yield* McpSessionRegistry.__testing.make().pipe(
+    const registry = yield* McpSessionRegistry.make().pipe(
       Effect.provideService(ServerEnvironment.ServerEnvironment, {
         getEnvironmentId: Effect.succeed(EnvironmentId.make("wave-test")),
         getDescriptor: Effect.die("Unused in wave test"),
@@ -237,7 +237,7 @@ it.live(
       });
       const takeoverOpening = yield* Deferred.make<void>();
       const finishTakeover = yield* Deferred.make<void>();
-      const registry = ProviderAdapterRegistry.layerFromAdaptersEffect(
+      const registry = ProviderAdapterRegistryTestkit.layerFromAdaptersEffect(
         DeepSeekDriver.create({
           instanceId,
           displayName: undefined,
@@ -268,7 +268,7 @@ it.live(
         Layer.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            ModelManifest.layerTest,
+            ModelManifestTestkit.layerTest,
             TestProviderHost.layer({ runBackgroundWork: false }),
             Layer.succeed(
               ProviderEventLoggers.ProviderEventLoggers,

@@ -71,13 +71,21 @@
     "packages/effect-acp": {
       "includeEntryExports": true,
       "entry": ["test/fixtures/*.ts"],
-      "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", "!{scripts,test}/**!"],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!{scripts,test}/**!",
+        "!src/**/{testing,testFixtures}/**!",
+      ],
       "ignoreIssues": { "src/_generated/**": ["exports", "types"] },
     },
     "packages/effect-codex-app-server": {
       "includeEntryExports": true,
       "entry": ["test/fixtures/*.ts"],
-      "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", "!{scripts,test}/**!"],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!{scripts,test}/**!",
+        "!src/**/{testing,testFixtures}/**!",
+      ],
       "ignoreIssues": { "src/_generated/**": ["exports", "types"] },
     },
     "packages/source-control-github": {
