@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-14
+
+Hobotnica 0.4.2 focuses on runtime hardening, agent orchestration ergonomics, server and Cockpit efficiency, and documentation parity across the codebase.
+
+> Upgrading from `v0.4.1` requires no SQLite migrations or configuration changes.
+
+### Added
+
+- **Agent orchestration and MCP ergonomics:** unified direct-load tools across providers (keeping `delegate_wave` direct and adding `hobotnica_background_wait`), added fair per-parent wave admission across shared provider instances, single-seat reads via `task_status({ waveId, seatIndex })`, act-then-observe snapshots in `preview_act`, optional persistent PNG saving in `html_preview({ save: true })` for write-enabled callers, and batched replies in `pull_request_respond`.
+- **Constellation thread cards:** the Constellation map now reuses the sidebar thread card for orchestrator inspection and locks session nameplates below active orbits.
+- **Documentation and agent tooling:** added dedicated user guides for Constellation/Neural Grid and multi-agent orchestration, internal owner docs for Cockpit views and preview automation, new repository skills (`mcp-tool-change`, `cockpit-ui-change`), `check:changed --server-suite`, Knip baseline pruning (`knip:check:production --prune`), a local Cockpit bundle budget gate (`check:cockpit-budgets`), and a deterministic cross-driver structured-output parity suite across all six built-in drivers plus GLM.
+
+### Changed
+
+- **Cockpit bundle and runtime consolidation:** reclaimed 12.9 KB gzip from the Cockpit entry JS bundle (`173.9 KB` to `160.9 KB`) and trimmed entry CSS (`13.8 KB` to `13.3 KB`), retired the legacy `AttentionInboxModal` in favor of Attention Triage, removed dead CSS/i18n entries, consolidated approval resolution, provider capacity, shared clock and element sizing logic, and decomposed `NeuralGridView` and `CommandPalette`.
+- **Agent context diet:** split child subagent instructions from top-level orchestrator guidance (~40% smaller per-turn child instructions), defaulted `preview_snapshot` to omit `visibleText` unless requested or scoped, trimmed redundant schema fields, and slimmed `AGENTS.md`.
+- **Server hotpaths and architecture:** coalesced concurrent provider registry refreshes, reduced SQLite query counts across idle WebSocket resumes, startup migrations and storage cleanup, pruned unmounted PR/issue UI residue and unused GraphQL fields with revision-keyed diff caching, unified contract turn-item/event builders, and decomposed `PullRequestService`, `GitHubPullRequestApi`, `Orchestrator` delegated recovery and `ClaudeVilleBridge`.
+- **Linux desktop idle probing:** reduced idle HTTP health checks by verifying process identity and non-zombie state via `/proc/<pid>/stat` with periodic HTTP re-checks, and hardened the D-Bus tray watcher lifecycle.
+
+### Fixed
+
+- **Server ownership and provider safety:** rejected ownership lock replacement immediately during server acquisition, bounded all ACP session setup RPCs with deadlines, enforced live permission-mode policy across admission waits, plan writes, prompt-steer and busy retries (including Antigravity native mode mapping and Grok model retry guards), and capped Codex diagnostic payload memory.
+- **Delegated orchestration and PR tools:** self-healed lost child completions on `task_status` and `hobotnica_thread_wait`, typed orchestrator dispatch rejections for clearer agent retryability, fixed `ci_logs` ignoring `failedStepOnly` when a check name was given, fixed team reviewer validation in `pull_request_update`, bounded browser preview capture-lock waits and `select` deadlines while returning `snapshotError` without losing successful clicks, and gated `html_preview(save=true)` behind write access.
+- **DeepSeek model list:** removed `deepseek-v4-pro` from selectable DeepSeek models.
+
 ## [0.4.1] - 2026-12-14
 
 Hobotnica 0.4.1 turns Constellation into a full-screen orbital star chart and hardens multi-pane reading continuity, Council reviews, Attention Triage and Neural Grid diagnostics across desktop layouts.
@@ -578,7 +603,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/TokenBrice/hobotnica/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/TokenBrice/hobotnica/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/TokenBrice/hobotnica/compare/v0.3.9...v0.4.0
 [0.3.9]: https://github.com/TokenBrice/hobotnica/compare/v0.3.8...v0.3.9
