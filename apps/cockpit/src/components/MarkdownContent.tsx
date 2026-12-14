@@ -206,8 +206,107 @@ interface MediaNodes {
   readonly ancestors: WeakSet<Element>;
 }
 
-function wrapSanitizedTables(safeHtml: string): string {
-  if (typeof globalThis.DOMParser === "undefined" || !/<table\b/i.test(safeHtml)) {
+const LOCAL_FILE_HREF_PATTERN = /^(?:file:\/\/\/|\/(?![/\\])|\.\/|\.\.\/)/i;
+const PATH_LINE_SUFFIX_PATTERN =
+  /(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/i;
+const PATH_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
+const PATH_FILE_EXTENSION_PATTERN = /^[^/]+\.[a-z0-9_-]*[a-z][a-z0-9_-]*$/i;
+const PATH_SEGMENT_PATTERN = /^[a-zA-Z0-9._@+~[\]-]+$/u;
+
+interface ParsedFilePillLabel {
+  readonly dir: string;
+  readonly file: string;
+  readonly line: string;
+}
+
+function extractHrefBasename(href: string): string {
+  const withoutFragment =
+    href
+      .trim()
+      .replace(/^file:\/\//i, "")
+      .split("#")[0]
+      ?.split("?")[0]
+      ?.replace(/:\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/u, "") ?? "";
+  let decoded = withoutFragment;
+  try {
+    decoded = decodeURIComponent(withoutFragment);
+  } catch {
+    decoded = withoutFragment;
+  }
+  return decoded.split("/").at(-1) ?? "";
+}
+
+function parseLocalFilePillLabel(label: string, href: string): ParsedFilePillLabel | null {
+  if (!LOCAL_FILE_HREF_PATTERN.test(href.trim())) return null;
+  if (label.length === 0 || /\s/u.test(label) || PATH_SCHEME_PATTERN.test(label)) {
+    return null;
+  }
+
+  const lineMatch = PATH_LINE_SUFFIX_PATTERN.exec(label);
+  const line = lineMatch?.[0] ?? "";
+  const pathPart = line.length > 0 ? label.slice(0, -line.length) : label;
+  if (pathPart.length === 0 || pathPart.endsWith("/")) return null;
+
+  const lastSlash = pathPart.lastIndexOf("/");
+  const dir = lastSlash >= 0 ? pathPart.slice(0, lastSlash + 1) : "";
+  const file = lastSlash >= 0 ? pathPart.slice(lastSlash + 1) : pathPart;
+  if (
+    file.length === 0 ||
+    file === "." ||
+    file === ".." ||
+    !PATH_SEGMENT_PATTERN.test(file) ||
+    !/[a-z0-9]/i.test(file)
+  ) {
+    return null;
+  }
+
+  const hasExtension = PATH_FILE_EXTENSION_PATTERN.test(file);
+  const hasLine = line.length > 0;
+  const hasExplicitPathPrefix =
+    dir.startsWith("/") || dir.startsWith("./") || dir.startsWith("../");
+  const hasMultipleSlashes = lastSlash >= 0 && pathPart.indexOf("/") !== lastSlash;
+  const matchesHrefBasename = extractHrefBasename(href) === file;
+  const isDotfile = file.startsWith(".") && file.length > 1 && matchesHrefBasename;
+
+  if (
+    !hasLine &&
+    !hasExtension &&
+    !hasExplicitPathPrefix &&
+    !hasMultipleSlashes &&
+    !isDotfile &&
+    !(dir.length > 0 && matchesHrefBasename)
+  ) {
+    return null;
+  }
+
+  return { dir, file, line };
+}
+
+function extractLinkPillLabel(anchor: Element): string | null {
+  if (anchor.closest("pre") !== null) return null;
+  const children = Array.from(anchor.childNodes);
+  if (children.length === 0) return null;
+  if (children.every((node) => node.nodeType === 3)) {
+    return anchor.textContent ?? "";
+  }
+  const meaningful = children.filter(
+    (node) => node.nodeType !== 3 || (node.textContent ?? "").length > 0,
+  );
+  if (
+    meaningful.length === 1 &&
+    meaningful[0]?.nodeType === 1 &&
+    (meaningful[0] as Element).tagName.toLowerCase() === "code" &&
+    Array.from(meaningful[0].childNodes).every((node) => node.nodeType === 3)
+  ) {
+    return meaningful[0].textContent ?? "";
+  }
+  return null;
+}
+
+function enhanceSanitizedHtml(safeHtml: string): string {
+  const hasTable = /<table\b/i.test(safeHtml);
+  const hasLink = /<a\b/i.test(safeHtml);
+  if (typeof globalThis.DOMParser === "undefined" || (!hasTable && !hasLink)) {
     return safeHtml;
   }
   const parser = new globalThis.DOMParser();
@@ -216,21 +315,54 @@ function wrapSanitizedTables(safeHtml: string): string {
   if (!wrapper) {
     return safeHtml;
   }
-  const tables = Array.from(wrapper.querySelectorAll("table"));
-  if (tables.length === 0) {
-    return safeHtml;
+  let mutated = false;
+
+  if (hasTable) {
+    for (const table of Array.from(wrapper.querySelectorAll("table"))) {
+      const parent = table.parentElement;
+      if (!parent) continue;
+      if (parent.classList.contains("md-table-scroll")) continue;
+      if (parent.closest("table") !== null) continue;
+      const scrollBox = doc.createElement("div");
+      scrollBox.setAttribute("class", "md-table-scroll");
+      parent.insertBefore(scrollBox, table);
+      scrollBox.appendChild(table);
+      mutated = true;
+    }
   }
-  for (const table of tables) {
-    const parent = table.parentElement;
-    if (!parent) continue;
-    if (parent.classList.contains("md-table-scroll")) continue;
-    if (parent.closest("table") !== null) continue;
-    const scrollBox = doc.createElement("div");
-    scrollBox.setAttribute("class", "md-table-scroll");
-    parent.insertBefore(scrollBox, table);
-    scrollBox.appendChild(table);
+
+  if (hasLink) {
+    for (const anchor of Array.from(wrapper.querySelectorAll("a[href]"))) {
+      if (anchor.classList.contains("cockpit-path-pill")) continue;
+      const href = anchor.getAttribute("href") ?? "";
+      const label = extractLinkPillLabel(anchor);
+      if (label === null) continue;
+      const parsed = parseLocalFilePillLabel(label, href);
+      if (parsed === null) continue;
+
+      anchor.classList.add("cockpit-path-pill");
+      anchor.textContent = "";
+      if (parsed.dir.length > 0) {
+        const dirSpan = doc.createElement("span");
+        dirSpan.setAttribute("class", "cockpit-path-dir");
+        dirSpan.textContent = parsed.dir;
+        anchor.appendChild(dirSpan);
+      }
+      const fileSpan = doc.createElement("span");
+      fileSpan.setAttribute("class", "cockpit-path-file");
+      fileSpan.textContent = parsed.file;
+      anchor.appendChild(fileSpan);
+      if (parsed.line.length > 0) {
+        const lineSpan = doc.createElement("span");
+        lineSpan.setAttribute("class", "cockpit-path-line");
+        lineSpan.textContent = parsed.line;
+        anchor.appendChild(lineSpan);
+      }
+      mutated = true;
+    }
   }
-  return wrapper.innerHTML;
+
+  return mutated ? wrapper.innerHTML : safeHtml;
 }
 
 function extractPreSegment(
@@ -262,10 +394,10 @@ function resanitizeSliceForParent(rawHtml: string, parentTag: string): string {
     const safeWrapped = sanitizeHtmlFailClosed(`<ul><li>${rawHtml}</li></ul>`);
     const doc = new globalThis.DOMParser().parseFromString(safeWrapped, "text/html");
     const liInner = doc.body.querySelector("li")?.innerHTML ?? "";
-    return wrapSanitizedTables(liInner);
+    return enhanceSanitizedHtml(liInner);
   }
   const safeSlice = sanitizeHtmlFailClosed(rawHtml);
-  return safeSlice.length > 0 ? wrapSanitizedTables(safeSlice) : "";
+  return safeSlice.length > 0 ? enhanceSanitizedHtml(safeSlice) : "";
 }
 
 function extractSegmentsFromParent(
@@ -453,13 +585,13 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
     return [{ key: "html-0", kind: "html", html: sanitizedHtml }];
   }
   if (!sanitizedHtml.includes("<pre")) {
-    return [{ key: "html-0", kind: "html", html: wrapSanitizedTables(sanitizedHtml) }];
+    return [{ key: "html-0", kind: "html", html: enhanceSanitizedHtml(sanitizedHtml) }];
   }
   const parser = new globalThis.DOMParser();
   const doc = parser.parseFromString(`<div>${sanitizedHtml}</div>`, "text/html");
   const wrapper = doc.body.firstElementChild;
   if (!wrapper) {
-    return [{ key: "html-0", kind: "html", html: wrapSanitizedTables(sanitizedHtml) }];
+    return [{ key: "html-0", kind: "html", html: enhanceSanitizedHtml(sanitizedHtml) }];
   }
 
   const hasNestedPre = Array.from(wrapper.querySelectorAll("pre")).some(
@@ -469,7 +601,7 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
     const nestedSegments = extractSegmentsFromParent(wrapper, "div", "seg");
     return nestedSegments.length > 0
       ? nestedSegments
-      : [{ key: "html-0", kind: "html", html: wrapSanitizedTables(sanitizedHtml) }];
+      : [{ key: "html-0", kind: "html", html: enhanceSanitizedHtml(sanitizedHtml) }];
   }
 
   const segments: MarkdownSegment[] = [];
@@ -484,7 +616,7 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
       segments.push({
         key: `html-${segmentIndex++}`,
         kind: "html",
-        html: wrapSanitizedTables(safeSlice),
+        html: enhanceSanitizedHtml(safeSlice),
       });
     }
     htmlBuffer = "";
@@ -511,7 +643,7 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
   flushHtml();
   return segments.length > 0
     ? segments
-    : [{ key: "html-0", kind: "html", html: wrapSanitizedTables(sanitizedHtml) }];
+    : [{ key: "html-0", kind: "html", html: enhanceSanitizedHtml(sanitizedHtml) }];
 }
 
 function parseMarkdownSegments(rawHtml: string, allowLocalMedia: boolean) {

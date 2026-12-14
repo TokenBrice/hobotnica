@@ -1,7 +1,9 @@
 import { Check, Copy, WrapText } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
 import { useT } from "../i18n/index.ts";
+import type { HighlightsEngine } from "../markdown/highlightBridge.ts";
+import { escapeHtmlText, getCachedMarkdownSanitizer } from "../markdown/sanitizeBridge.ts";
 
 import "../styles/diff.css";
 
@@ -25,6 +27,206 @@ export interface UnifiedDiffViewProps {
 }
 
 const DIFF_FOLD_THRESHOLD = 120;
+const DIFF_HIGHLIGHT_MAX_LINES = 400;
+const DIFF_HIGHLIGHT_MAX_CHARS = 64_000;
+const PLAIN_DIFF_EXTENSIONS = new Set(["txt", "text", "plain", "log", "lock"]);
+const DIFF_EXT_ALIASES: Readonly<Record<string, string>> = {
+  pyi: "py",
+  conf: "ini",
+  cfg: "ini",
+};
+const DIFF_BASENAME_LANGS: Readonly<Record<string, string>> = {
+  dockerfile: "dockerfile",
+  makefile: "makefile",
+  gnumakefile: "makefile",
+  ".bashrc": "bash",
+  ".zshrc": "zsh",
+  ".profile": "sh",
+  ".bash_profile": "bash",
+  ".env": "dotenv",
+};
+
+type HighlightBridgeModule = typeof import("../markdown/highlightBridge.ts");
+
+let cachedHighlightBridge: HighlightBridgeModule | null = null;
+let pendingHighlightEngine: Promise<HighlightsEngine> | null = null;
+
+function getLoadedHighlightsEngine(): HighlightsEngine | null {
+  return cachedHighlightBridge?.getCachedHighlightsEngine() ?? null;
+}
+
+function loadLazyHighlightsEngine(): Promise<HighlightsEngine> {
+  const existing = getLoadedHighlightsEngine();
+  if (existing !== null) {
+    return Promise.resolve(existing);
+  }
+  if (pendingHighlightEngine !== null) {
+    return pendingHighlightEngine;
+  }
+  const loading = (
+    cachedHighlightBridge !== null
+      ? Promise.resolve(cachedHighlightBridge)
+      : import("../markdown/highlightBridge.ts").then((mod) => {
+          cachedHighlightBridge = mod;
+          return mod;
+        })
+  )
+    .then((mod) => mod.loadHighlightsEngine())
+    .finally(() => {
+      if (pendingHighlightEngine === loading) {
+        pendingHighlightEngine = null;
+      }
+    });
+  pendingHighlightEngine = loading;
+  return loading;
+}
+
+function inferDiffLanguage(fileName: string | null | undefined): string | null {
+  if (!fileName) return null;
+  const trimmed = fileName.trim();
+  if (trimmed.length === 0) return null;
+  const withoutFragment =
+    trimmed.split("#")[0]?.replace(/:\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/u, "") ?? "";
+  const base = (withoutFragment.split(/[\\/]/u).at(-1) ?? "").toLowerCase();
+  if (base.length === 0) return null;
+
+  const exact = DIFF_BASENAME_LANGS[base];
+  if (exact !== undefined) return exact;
+  if (base.startsWith("dockerfile.")) return "dockerfile";
+  if (base.startsWith(".env.")) return "dotenv";
+
+  const dotIdx = base.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx === base.length - 1) return null;
+  const ext = base.slice(dotIdx + 1);
+  if (PLAIN_DIFF_EXTENSIONS.has(ext)) return null;
+  return DIFF_EXT_ALIASES[ext] ?? ext;
+}
+
+function sanitizeDiffHighlightHtml(rawHtml: string): string {
+  const sanitize = getCachedMarkdownSanitizer();
+  return sanitize !== null ? sanitize(rawHtml) : escapeHtmlText(rawHtml);
+}
+
+function splitHighlightedDiffLines(sanitizedPreHtml: string): ReadonlyArray<string> | null {
+  if (typeof globalThis.DOMParser === "undefined") return null;
+  const doc = new globalThis.DOMParser().parseFromString(sanitizedPreHtml, "text/html");
+  const codeEl = doc.body.querySelector("code");
+  if (!codeEl) return null;
+
+  const lines: string[] = [""];
+  const appendNode = (node: Node) => {
+    if (node.nodeType === 3) {
+      const parts = (node.textContent ?? "").split("\n");
+      for (let idx = 0; idx < parts.length; idx += 1) {
+        if (idx > 0) lines.push("");
+        lines[lines.length - 1] =
+          `${lines[lines.length - 1] ?? ""}${escapeHtmlText(parts[idx] ?? "")}`;
+      }
+      return;
+    }
+    if (node.nodeType === 1) {
+      const el = node as Element;
+      if (el.tagName.toLowerCase() === "span") {
+        const style = el.getAttribute("style");
+        const openTag = style ? `<span style="${escapeHtmlText(style)}">` : "<span>";
+        const parts = (el.textContent ?? "").split("\n");
+        for (let idx = 0; idx < parts.length; idx += 1) {
+          if (idx > 0) lines.push("");
+          const chunk = parts[idx] ?? "";
+          if (chunk.length > 0) {
+            lines[lines.length - 1] =
+              `${lines[lines.length - 1] ?? ""}${openTag}${escapeHtmlText(chunk)}</span>`;
+          }
+        }
+        return;
+      }
+      for (const child of Array.from(el.childNodes)) {
+        appendNode(child);
+      }
+    }
+  };
+
+  for (const child of Array.from(codeEl.childNodes)) {
+    appendNode(child);
+  }
+  return lines;
+}
+
+function highlightDiffStream(
+  lines: ReadonlyArray<ParsedDiffLine>,
+  indices: ReadonlyArray<number>,
+  lang: string,
+  engine: HighlightsEngine,
+): ReadonlyArray<string> | null {
+  if (indices.length === 0) return null;
+  const source = indices.map((idx) => lines[idx]?.text ?? "").join("\n");
+  try {
+    const safeHtml = sanitizeDiffHighlightHtml(engine.highlightCodeToHtml(source, lang));
+    const slices = splitHighlightedDiffLines(safeHtml);
+    if (slices === null || slices.length !== indices.length) return null;
+    return slices;
+  } catch {
+    return null;
+  }
+}
+
+function highlightDiffLines(
+  lines: ReadonlyArray<ParsedDiffLine>,
+  lang: string,
+  engine: HighlightsEngine,
+): ReadonlyMap<number, string> | null {
+  const newIndices: number[] = [];
+  const oldIndices: number[] = [];
+  let hasAdd = false;
+  let hasDel = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const kind = lines[i]!.kind;
+    if (kind === "context") {
+      newIndices.push(i);
+      oldIndices.push(i);
+    } else if (kind === "add") {
+      hasAdd = true;
+      newIndices.push(i);
+    } else if (kind === "del") {
+      hasDel = true;
+      oldIndices.push(i);
+    }
+  }
+
+  const result = new Map<number, string>();
+
+  if (hasAdd || !hasDel) {
+    const highlighted = highlightDiffStream(lines, newIndices, lang, engine);
+    if (highlighted !== null) {
+      for (let j = 0; j < newIndices.length; j += 1) {
+        const lineIdx = newIndices[j]!;
+        const html = highlighted[j];
+        if (html !== undefined) {
+          result.set(lineIdx, html);
+        }
+      }
+    }
+  }
+
+  if (hasDel) {
+    const highlighted = highlightDiffStream(lines, oldIndices, lang, engine);
+    if (highlighted !== null) {
+      for (let j = 0; j < oldIndices.length; j += 1) {
+        const lineIdx = oldIndices[j]!;
+        const line = lines[lineIdx]!;
+        if (line.kind === "del" || !result.has(lineIdx)) {
+          const html = highlighted[j];
+          if (html !== undefined) {
+            result.set(lineIdx, html);
+          }
+        }
+      }
+    }
+  }
+
+  return result.size > 0 ? result : null;
+}
 const HUNK_HEADER_PATTERN = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
 const DIFF_META_PREFIXES = [
   "diff --git ",
@@ -311,6 +513,9 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
   const [wrapped, setWrapped] = useState(false);
   const { copied, copy } = useCopyFeedback(1_600);
   const [showFull, setShowFull] = useState(false);
+  const [highlightsEngine, setHighlightsEngine] = useState<HighlightsEngine | null>(() =>
+    getLoadedHighlightsEngine(),
+  );
 
   const parsedLines = useMemo(
     () => parseUnifiedDiffLines({ diffStr, oldStr, newStr }),
@@ -334,13 +539,56 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
       .join("\n");
   }, [diffStr, parsedLines]);
 
+  const inferredLang = useMemo(() => inferDiffLanguage(fileName), [fileName]);
+  const isFoldable = parsedLines.length > DIFF_FOLD_THRESHOLD;
+  const visibleLines = useMemo(
+    () => (isFoldable && !showFull ? parsedLines.slice(0, DIFF_FOLD_THRESHOLD) : parsedLines),
+    [isFoldable, parsedLines, showFull],
+  );
+
+  const shouldHighlight = useMemo(() => {
+    if (
+      inferredLang === null ||
+      parsedLines.length === 0 ||
+      parsedLines.length > DIFF_HIGHLIGHT_MAX_LINES
+    ) {
+      return false;
+    }
+    let codeLineCount = 0;
+    let totalChars = 0;
+    for (const line of visibleLines) {
+      if (line.kind === "hunk" || line.kind === "meta") continue;
+      codeLineCount += 1;
+      totalChars += line.text.length;
+      if (totalChars > DIFF_HIGHLIGHT_MAX_CHARS) return false;
+    }
+    return codeLineCount > 0;
+  }, [inferredLang, parsedLines.length, visibleLines]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- lazily loads highlightBridge and the WASM syntax highlighter for diff code lines on cold first mount
+  useEffect(() => {
+    if (!shouldHighlight || highlightsEngine !== null) return;
+    let cancelled = false;
+    void loadLazyHighlightsEngine()
+      .then((engine) => {
+        if (!cancelled) setHighlightsEngine(engine);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [highlightsEngine, shouldHighlight]);
+
+  const activeEngine = highlightsEngine ?? getLoadedHighlightsEngine();
+  const highlightedLineMap = useMemo(() => {
+    if (!shouldHighlight || inferredLang === null || activeEngine === null) return null;
+    if (!activeEngine.isSupportedLanguage(inferredLang)) return null;
+    return highlightDiffLines(visibleLines, inferredLang, activeEngine);
+  }, [activeEngine, inferredLang, shouldHighlight, visibleLines]);
+
   if (parsedLines.length === 0) {
     return null;
   }
-
-  const isFoldable = parsedLines.length > DIFF_FOLD_THRESHOLD;
-  const visibleLines =
-    isFoldable && !showFull ? parsedLines.slice(0, DIFF_FOLD_THRESHOLD) : parsedLines;
 
   return (
     <div className="group/diff overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] shadow-[var(--edge-light)]">
@@ -414,42 +662,54 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
       </div>
 
       <div className={`cockpit-diff overflow-auto ${showFull ? "" : "max-h-96"}`}>
-        {visibleLines.map((line) => (
-          <div key={line.key} className={`cockpit-diff-line ${lineKindClass(line.kind)}`}>
-            {diffStr ? (
-              <>
-                <span className="w-9 shrink-0 select-none px-1.5 text-right tabular-nums text-[var(--ink-muted)]">
-                  {line.oldLine ?? ""}
-                </span>
-                <span className="w-9 shrink-0 select-none border-r border-[var(--hairline-subtle)] px-1.5 text-right tabular-nums text-[var(--ink-muted)]">
-                  {line.newLine ?? ""}
-                </span>
-              </>
-            ) : null}
-            {line.kind === "hunk" || line.kind === "meta" ? (
-              <span
-                className={`min-w-0 flex-1 px-2 ${
-                  wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
-                }`}
-              >
-                {line.text}
-              </span>
-            ) : (
-              <>
-                <span className="w-5 shrink-0 select-none text-center opacity-80">
-                  {line.prefix}
-                </span>
+        {visibleLines.map((line, index) => {
+          const highlightedHtml = line.text.length > 0 ? highlightedLineMap?.get(index) : undefined;
+          return (
+            <div key={line.key} className={`cockpit-diff-line ${lineKindClass(line.kind)}`}>
+              {diffStr ? (
+                <>
+                  <span className="w-9 shrink-0 select-none px-1.5 text-right tabular-nums text-[var(--ink-muted)]">
+                    {line.oldLine ?? ""}
+                  </span>
+                  <span className="w-9 shrink-0 select-none border-r border-[var(--hairline-subtle)] px-1.5 text-right tabular-nums text-[var(--ink-muted)]">
+                    {line.newLine ?? ""}
+                  </span>
+                </>
+              ) : null}
+              {line.kind === "hunk" || line.kind === "meta" ? (
                 <span
-                  className={`min-w-0 flex-1 pr-3 ${
+                  className={`min-w-0 flex-1 px-2 ${
                     wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
                   }`}
                 >
-                  {line.text.length > 0 ? line.text : " "}
+                  {line.text}
                 </span>
-              </>
-            )}
-          </div>
-        ))}
+              ) : (
+                <>
+                  <span className="cockpit-diff-sign w-5 shrink-0 select-none text-center opacity-80">
+                    {line.prefix}
+                  </span>
+                  {highlightedHtml !== undefined ? (
+                    <span
+                      className={`cockpit-diff-code-hl min-w-0 flex-1 pr-3 ${
+                        wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
+                      }`}
+                      dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+                    />
+                  ) : (
+                    <span
+                      className={`min-w-0 flex-1 pr-3 ${
+                        wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
+                      }`}
+                    >
+                      {line.text.length > 0 ? line.text : " "}
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })}
       </div>
 
       {isFoldable ? (
