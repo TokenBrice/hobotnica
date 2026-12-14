@@ -29,6 +29,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 
+import { isExcludedDeepSeekModel } from "@hobotnica/provider-deepseek/server";
 import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 import * as ModelManifest from "./ModelManifest.ts";
 import { isAntigravityGoogleModel } from "./acp/AntigravityAcpSupport.ts";
@@ -254,12 +255,14 @@ const mergeProviderModels = (
     ),
   );
   const isAntigravity = provider.driver === ProviderDriverKind.make("antigravity");
+  const isDeepSeek = provider.driver === ProviderDriverKind.make("deepseek");
   const retainablePreviousModels = previousModels.filter(
     (model) =>
       !model.isCustom &&
       !updateRequiredSlugs.has(model.slug) &&
       !unavailableSubProviders.has(model.subProvider ?? "") &&
-      (!isAntigravity || isAntigravityGoogleModel(model.slug)),
+      (!isAntigravity || isAntigravityGoogleModel(model.slug)) &&
+      (!isDeepSeek || !isExcludedDeepSeekModel(model.slug)),
   );
 
   if (shouldRetainMissingModels && nextModels.length === 0 && retainablePreviousModels.length > 0) {

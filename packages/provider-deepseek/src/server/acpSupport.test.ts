@@ -10,6 +10,7 @@ import type * as Wire from "effect-acp/compat";
 import {
   applyDeepSeekModelSelection,
   deepSeekEnvironment,
+  isExcludedDeepSeekModel,
   prepareDeepSeekHome,
   resolveDeepSeekBinary,
 } from "./acpSupport.ts";
@@ -152,4 +153,87 @@ it.effect("selects the official duplicate, then uses only refreshed effort choic
     );
     assert.deepEqual(calls, []);
   }),
+);
+
+it.effect(
+  "hard-rejects retired DeepSeek V4 Pro selections and switches away from it on default",
+  () =>
+    Effect.gen(function* () {
+      for (const slug of [
+        "deepseek-v4-pro",
+        "DeepSeek-V4-Pro",
+        route("deepseek-official", "deepseek-v4-pro"),
+        route("deepseek-account", "deepseek-v4-pro"),
+        "deepseek/deepseek-v4-pro",
+      ]) {
+        assert.isTrue(isExcludedDeepSeekModel(slug), slug);
+      }
+      for (const slug of [
+        "deepseek-flash",
+        route("deepseek-official", "deepseek-flash"),
+        "default",
+        "",
+      ]) {
+        assert.isFalse(isExcludedDeepSeekModel(slug), slug);
+      }
+
+      const v4Pro = route("deepseek-official", "deepseek-v4-pro");
+      const flash = route("deepseek-official", "deepseek-flash");
+      const retiredModelOption: Wire.SessionConfigOption = {
+        id: "model",
+        name: "Model",
+        type: "select",
+        category: "model",
+        currentValue: v4Pro,
+        options: [
+          {
+            groupId: "deepseek-official",
+            name: "DeepSeek",
+            options: [
+              { value: flash, name: "DeepSeek-V4.1-Flash" },
+              { value: v4Pro, name: "DeepSeek-V4-Pro" },
+            ],
+          },
+        ],
+      };
+
+      const calls: Array<unknown> = [];
+      for (const requested of ["deepseek-v4-pro", v4Pro]) {
+        const error = yield* applyDeepSeekModelSelection({
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("deepseek"),
+            model: requested,
+          },
+          startResult: { sessionId: "session" },
+          runtime: {
+            getConfigOptions: Effect.succeed([retiredModelOption]),
+            setConfigOption: (id, value) =>
+              Effect.sync(() => {
+                calls.push([id, value]);
+                return { configOptions: [retiredModelOption] };
+              }),
+          },
+        }).pipe(Effect.flip);
+        assert.include(error.message, "retired");
+        assert.deepEqual(calls, []);
+      }
+
+      const fallbackSlug = yield* applyDeepSeekModelSelection({
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("deepseek"),
+          model: "default",
+        },
+        startResult: { sessionId: "session" },
+        runtime: {
+          getConfigOptions: Effect.succeed([retiredModelOption]),
+          setConfigOption: (id, value) =>
+            Effect.sync(() => {
+              calls.push([id, value]);
+              return { configOptions: [retiredModelOption] };
+            }),
+        },
+      });
+      assert.equal(fallbackSlug, "deepseek-flash");
+      assert.deepEqual(calls, [["model", flash]]);
+    }),
 );

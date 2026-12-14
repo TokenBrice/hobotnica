@@ -27,10 +27,13 @@ import {
   DEEPSEEK_SUPPORTED_RUNTIME_MODES,
   deepSeekModelChoices,
   deepSeekSelectOption,
+  isExcludedDeepSeekModel,
 } from "./acpSupport.ts";
 
 export const deepSeekOfflineModels = (catalog: ProviderCatalog | undefined) =>
-  catalog?.models.map((entry) => catalogServerModel(catalog, entry)) ?? [];
+  catalog?.models
+    .filter((entry) => !isExcludedDeepSeekModel(entry.slug))
+    .map((entry) => catalogServerModel(catalog, entry)) ?? [];
 
 export function deepSeekLiveModels(
   options: ReadonlyArray<Wire.SessionConfigOption>,
@@ -45,6 +48,7 @@ export function deepSeekLiveModels(
   });
   const models = new Map<string, ServerProviderModel>();
   for (const choice of deepSeekModelChoices(model)) {
+    if (isExcludedDeepSeekModel(choice.model)) continue;
     const bundled = offline.find(({ slug }) => slug === choice.slug);
     const known = previous.find(({ slug }) => slug === choice.slug);
     models.set(choice.slug, {
@@ -59,7 +63,8 @@ export function deepSeekLiveModels(
           : (known?.capabilities ?? bundled?.capabilities ?? null),
     });
   }
-  return models.size === 0 ? previous : [...models.values()];
+  const fallback = previous.filter((entry) => !isExcludedDeepSeekModel(entry.slug));
+  return models.size === 0 ? fallback : [...models.values()];
 }
 
 export const deepSeekSnapshot = Effect.fn("DeepSeek.snapshot")(function* (
@@ -84,7 +89,13 @@ export const deepSeekSnapshot = Effect.fn("DeepSeek.snapshot")(function* (
         reportsContextWindow: true,
         supportedRuntimeModes: DEEPSEEK_SUPPORTED_RUNTIME_MODES,
       },
-      models: providerModelsFromSettings(models, settings.customModels, null),
+      models: providerModelsFromSettings(
+        models.filter((entry) => !isExcludedDeepSeekModel(entry.slug)),
+        settings.customModels.filter(
+          (entry) => !isExcludedDeepSeekModel(typeof entry === "string" ? entry : entry.slug),
+        ),
+        null,
+      ),
       probe,
     }),
     supportsTextGeneration: false,

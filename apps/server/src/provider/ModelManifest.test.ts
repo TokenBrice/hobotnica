@@ -129,4 +129,19 @@ describe("resolveProviderCatalog", () => {
       );
     }
   });
+
+  it("omits retired deepseek-v4-pro from the bundled DeepSeek catalog", () => {
+    const deepseekCatalog = ModelManifest.resolveProviderCatalog(
+      ModelManifest.BUNDLED_MODEL_MANIFEST,
+      ProviderDriverKind.make("deepseek"),
+    );
+    assert.isNotNull(deepseekCatalog);
+    assert.deepStrictEqual(
+      deepseekCatalog.models.map((model) => model.slug),
+      ["deepseek-flash"],
+    );
+    assert.deepStrictEqual(ModelManifest.BUNDLED_MODEL_MANIFEST.currentModels["deepseek"], [
+      "deepseek-flash",
+    ]);
+  });
 });

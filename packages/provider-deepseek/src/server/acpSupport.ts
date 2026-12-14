@@ -30,6 +30,7 @@ export const DEEPSEEK_SUPPORTED_RUNTIME_MODES = [
 export const DEEPSEEK_API_KEY = "DEEPSEEK_API_KEY";
 export const DEEPSEEK_REASONING_EFFORT = "reasoning_effort";
 const OFFICIAL_PROVIDER = "deepseek-official";
+const EXCLUDED_DEEPSEEK_MODELS = new Set(["deepseek-v4-pro"]);
 
 function reservedEnvironmentName(name: string) {
   const upper = name.toUpperCase();
@@ -130,6 +131,16 @@ const decodeModelRoute = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])),
 );
 
+/** DeepSeek V4 Pro is retired from Hobotnica's selectable DeepSeek catalog in favor of DeepSeek Flash. */
+export function isExcludedDeepSeekModel(slug: string): boolean {
+  const trimmed = slug.trim();
+  const route = Option.getOrUndefined(decodeModelRoute(trimmed));
+  const rawModel = (route?.[1] ?? trimmed).trim().toLowerCase();
+  const slashIndex = rawModel.lastIndexOf("/");
+  const model = slashIndex === -1 ? rawModel : rawModel.slice(slashIndex + 1);
+  return EXCLUDED_DEEPSEEK_MODELS.has(model);
+}
+
 export function deepSeekSelectOption(
   options: ReadonlyArray<Wire.SessionConfigOption> | null | undefined,
   id: string,
@@ -173,12 +184,23 @@ export const applyDeepSeekModelSelection = Effect.fn("DeepSeek.applyModelSelecti
 }) {
   let options = yield* runtime.getConfigOptions;
   const requested = modelSelection.model;
+  if (isExcludedDeepSeekModel(requested)) {
+    return yield* AcpRequestError.invalidParams(
+      `DeepSeek model "${requested}" is retired in Hobotnica. Use "deepseek-flash" instead.`,
+    );
+  }
   const model = deepSeekSelectOption(options, "model");
-  const choices = model === undefined ? [] : deepSeekModelChoices(model);
+  const choices =
+    model === undefined
+      ? []
+      : deepSeekModelChoices(model).filter((choice) => !isExcludedDeepSeekModel(choice.model));
   const isDefault = requested === "" || requested.toLowerCase() === "default";
   const matching = choices.filter((choice) => choice.model === requested);
   const selected = isDefault
-    ? choices.find(({ value }) => value === "")
+    ? (choices.find(({ value }) => value === "") ??
+      (model !== undefined && isExcludedDeepSeekModel(model.currentValue)
+        ? (choices.find(({ slug }) => slug === "deepseek-flash") ?? choices[0])
+        : undefined))
     : (matching.find(({ provider }) => provider === OFFICIAL_PROVIDER) ??
       choices.find(({ value }) => value === requested) ??
       (matching.length === 1 ? matching[0] : undefined));

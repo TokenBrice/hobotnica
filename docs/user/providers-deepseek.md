@@ -37,7 +37,7 @@ The plugin reports counters and identifiers only, never prompt or response text.
 
 ## Models and options
 
-- Hobotnica lists the models DSH advertises, and you can switch models mid-thread.
+- Hobotnica lists the models DSH advertises (omitting `deepseek-v4-pro`), and you can switch models mid-thread.
 - If two DSH providers advertise the same model name, Hobotnica prefers the official DeepSeek provider. Configure custom models in DSH first, then pick their provider-qualified entry.
 - Hobotnica shows the reasoning effort levels DSH advertises for the selected model.
 

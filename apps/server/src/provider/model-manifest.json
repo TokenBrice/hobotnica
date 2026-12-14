@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-11T12:00:00Z",
+  "updatedAt": "2026-12-14T15:00:00Z",
   "compatibility": [
     {
       "driver": "codex",
@@ -51,7 +51,7 @@
       "gpt-daybreak-red-latest"
     ],
     "claudeAgent": ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-    "deepseek": ["deepseek-flash", "deepseek-v4-pro"],
+    "deepseek": ["deepseek-flash"],
     "antigravity": [
       "gemini-4-carbon",
       "gemini-4-argon",
@@ -106,12 +106,6 @@
         {
           "slug": "deepseek-flash",
           "name": "DeepSeek Flash",
-          "status": "current",
-          "profile": "v4"
-        },
-        {
-          "slug": "deepseek-v4-pro",
-          "name": "DeepSeek V4 Pro",
           "status": "current",
           "profile": "v4"
         }

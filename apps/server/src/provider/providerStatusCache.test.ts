@@ -253,4 +253,53 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
     assert.strictEqual(hydrated.models[0]?.isDefault, true);
     assert.deepStrictEqual(hydrated.models[0]?.aliases, [ANTIGRAVITY_DEFAULT_MODEL]);
   });
+
+  it("drops cached deepseek-v4-pro entries when hydrating DeepSeek", () => {
+    const deepseekDriver = ProviderDriverKind.make("deepseek");
+    const cachedDeepSeek = makeProvider(deepseekDriver, {
+      models: [
+        {
+          slug: "deepseek-flash",
+          name: "DeepSeek Flash",
+          isCustom: false,
+          isDefault: true,
+          capabilities: emptyCapabilities,
+        },
+        {
+          slug: "deepseek-v4-pro",
+          name: "DeepSeek V4 Pro",
+          isCustom: false,
+          capabilities: emptyCapabilities,
+        },
+        {
+          slug: '["deepseek-account","deepseek-v4-pro"]',
+          name: "DeepSeek V4 Pro",
+          isCustom: false,
+          capabilities: emptyCapabilities,
+        },
+      ],
+    });
+    const fallbackDeepSeek = makeProvider(deepseekDriver, {
+      status: "warning",
+      auth: { status: "unknown" },
+      models: [
+        {
+          slug: "deepseek-flash",
+          name: "DeepSeek Flash",
+          isCustom: false,
+          isDefault: true,
+          capabilities: emptyCapabilities,
+        },
+      ],
+    });
+
+    const hydrated = hydrateCachedProvider({
+      cachedProvider: cachedDeepSeek,
+      fallbackProvider: fallbackDeepSeek,
+    });
+    assert.deepStrictEqual(
+      hydrated.models.map((model) => model.slug),
+      ["deepseek-flash"],
+    );
+  });
 });

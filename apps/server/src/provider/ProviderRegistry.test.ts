@@ -1854,6 +1854,49 @@ it.layer(
           ["gemini-3.1-pro-high", "gemini-3-flash"],
         );
       });
+
+      it("drops stale deepseek-v4-pro when retaining DeepSeek inventory across non-ready checks", () => {
+        const deepseekDriver = ProviderDriverKind.make("deepseek");
+        const previousDeepSeek = {
+          instanceId: ProviderInstanceId.make("deepseek"),
+          driver: deepseekDriver,
+          status: "ready",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated", type: "api-key" },
+          checkedAt: "2026-12-14T00:00:00.000Z",
+          version: "0.2.2",
+          models: [
+            {
+              slug: "deepseek-flash",
+              name: "DeepSeek Flash",
+              isCustom: false,
+              isDefault: true,
+              capabilities: null,
+            },
+            {
+              slug: "deepseek-v4-pro",
+              name: "DeepSeek V4 Pro",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+        } satisfies ServerProvider;
+        const failedCheck = {
+          ...previousDeepSeek,
+          status: "error",
+          checkedAt: "2026-12-14T00:01:00.000Z",
+          models: [],
+        } satisfies ServerProvider;
+
+        const merged = ProviderRegistry.mergeProviderSnapshot(previousDeepSeek, failedCheck);
+        assert.deepStrictEqual(
+          merged.models.map((model) => model.slug),
+          ["deepseek-flash"],
+        );
+      });
     });
 
     describe("Antigravity saved account", () => {

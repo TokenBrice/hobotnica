@@ -11,10 +11,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { isExcludedDeepSeekModel } from "@hobotnica/provider-deepseek/server";
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
 import { isAntigravityGoogleModel } from "./acp/AntigravityAcpSupport.ts";
 
 const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
+const DEEPSEEK_DRIVER = ProviderDriverKind.make("deepseek");
 
 const decodeProviderStatusCache = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ServerProviderSchema),
@@ -82,7 +84,9 @@ export const hydrateCachedProvider = (input: {
   const cachedModels =
     input.fallbackProvider.driver === ANTIGRAVITY_DRIVER
       ? input.cachedProvider.models.filter((model) => isAntigravityGoogleModel(model.slug))
-      : input.cachedProvider.models;
+      : input.fallbackProvider.driver === DEEPSEEK_DRIVER
+        ? input.cachedProvider.models.filter((model) => !isExcludedDeepSeekModel(model.slug))
+        : input.cachedProvider.models;
   const mergedModels = mergeProviderModels(input.fallbackProvider.models, cachedModels);
   const models =
     input.fallbackProvider.driver === ANTIGRAVITY_DRIVER &&
