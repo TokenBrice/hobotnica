@@ -527,13 +527,6 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  // Large snapshots take seconds; use the reader worker instead of blocking the event loop.
-  const readThreads = Effect.fn("StorageCleanup.readThreads")(function* () {
-    const snapshot = yield* projections.getShellSnapshot().pipe(NodeSqliteClient.readOnly);
-    const projects = yield* projectStore.listShells();
-    return { projects, threads: [...snapshot.threads, ...snapshot.archivedThreads] };
-  });
-
   const containsProjectRoot = Effect.fn("StorageCleanup.containsProjectRoot")(function* (
     worktreePaths: ReadonlyArray<string>,
     projects: ReadonlyArray<{ readonly workspaceRoot: string }>,
@@ -1196,8 +1189,11 @@ export const make = Effect.gen(function* () {
         Effect.map((thread) => ({ ...thread, workspaceRoot: row.workspaceRoot })),
       ),
     )).filter((thread) => thread.worktreePath !== null && thread.branch !== null);
-    const snapshot = yield* readThreads();
-    const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
+    // Large snapshots take seconds; use the reader worker instead of blocking the event loop.
+    const shellSnapshot = yield* projections.getShellSnapshot().pipe(NodeSqliteClient.readOnly);
+    const projects = yield* projectStore.listShells();
+    const threads = [...shellSnapshot.threads, ...shellSnapshot.archivedThreads];
+    const threadsById = new Map(threads.map((thread) => [thread.id, thread]));
     // Failures are cached too, so one broken repository costs one fetch per sweep.
     const refreshedDefaultRefs = new Map<string, Map<string, Exit.Exit<void, GitCommandError>>>();
     const defaultBranches = new Map<string, string | null>();
@@ -1223,7 +1219,7 @@ export const make = Effect.gen(function* () {
         targets.some((cwd) => pathKey(cwd) === pathKey(worktree) || inside(worktree, cwd)),
       );
     });
-    const liveThreads = snapshot.threads.filter((thread) => thread.worktreePath !== null);
+    const liveThreads = threads.filter((thread) => thread.worktreePath !== null);
     const liveKeys = yield* Effect.forEach(liveThreads, (thread) =>
       canonical(thread.worktreePath!),
     );
@@ -1271,7 +1267,7 @@ export const make = Effect.gen(function* () {
       const members = deleted ? [thread, ...group] : group;
       const project = deleted
         ? { workspaceRoot: thread.workspaceRoot }
-        : snapshot.projects.find((entry) => entry.id === thread.projectId);
+        : projects.find((entry) => entry.id === thread.projectId);
       const entry: StorageCleanupReportEntry = {
         kind: "worktree",
         outcome: "kept",
@@ -1398,10 +1394,31 @@ export const make = Effect.gen(function* () {
               return waitForStop("thread deletion is still pending");
             if (pendingCleanup.length > 0) return "thread deletion is still pending";
           }
-          const latestShells = yield* Effect.forEach(latest, (entry) =>
-            projections.getThreadShell(entry.threadId),
-          );
-          const latestGroup = latestShells.filter((shell) => shell !== null);
+          // Load the union of bound threads and settlement ancestors through one strict filtered snapshot.
+          const requestedIds = [
+            ...new Set([
+              ...latest.map((entry) => entry.threadId),
+              ...settlementChain.slice(1).map((ancestor) => ancestor.id),
+            ]),
+          ];
+          const latestShellsById =
+            requestedIds.length === 0
+              ? new Map<ThreadId, OrchestrationV2ThreadShell>()
+              : yield* projections.getShellSnapshot({ threadIds: requestedIds }).pipe(
+                  NodeSqliteClient.readOnly,
+                  Effect.map(
+                    (revalidated) =>
+                      new Map(
+                        [...revalidated.threads, ...revalidated.archivedThreads].map(
+                          (shell) => [shell.id, shell] as const,
+                        ),
+                      ),
+                  ),
+                );
+          const latestGroup = latest.flatMap((entry) => {
+            const shell = latestShellsById.get(entry.threadId);
+            return shell === undefined ? [] : [shell];
+          });
           const latestKeys = yield* Effect.forEach(latestGroup, (shell) =>
             shell.worktreePath === null ? Effect.succeed(null) : canonical(shell.worktreePath),
           );
@@ -1425,16 +1442,9 @@ export const make = Effect.gen(function* () {
           )
             return waitForStop("thread activity or shared worktree changed since check");
           if (settlementChain.length > 1) {
-            const ancestors = yield* Effect.forEach(settlementChain.slice(1), (ancestor) =>
-              projections.getThreadShell(ancestor.id),
-            );
             const latestSettlement = worktreeSettlementChain(
               latestGroup.find((shell) => shell.id === thread.id)!,
-              new Map(
-                [...latestGroup, ...ancestors.filter((ancestor) => ancestor !== null)].map(
-                  (ancestor) => [ancestor.id, ancestor],
-                ),
-              ),
+              latestShellsById,
               now,
               serverSettings,
             ).at(-1);
@@ -1580,7 +1590,7 @@ export const make = Effect.gen(function* () {
         }
         const pathReason = yield* worktreePathReason(worktreePath);
         if (pathReason !== null) return keep(pathReason);
-        if (yield* containsProjectRoot(worktreePaths, [project, ...snapshot.projects]))
+        if (yield* containsProjectRoot(worktreePaths, [project, ...projects]))
           return keep("contains a project checkout");
         if (yield* branchChanged(worktreePath, thread.branch)) {
           // A deleted owner cannot follow, so its remaining subagents stay on its branch.

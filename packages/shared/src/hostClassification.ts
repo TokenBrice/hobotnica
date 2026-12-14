@@ -12,6 +12,17 @@ const parseIpv4Address = (host: string): readonly number[] | null => {
     : null;
 };
 
+const STRICT_LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "::1"]);
+
+/** Strict URL loopback host check (`localhost`, `127.0.0.1`, `::1`, or `[::1]`). */
+export const isLoopbackHostname = (hostname: string): boolean => {
+  const normalized = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[(.*)\]$/, "$1");
+  return STRICT_LOOPBACK_HOSTNAMES.has(normalized);
+};
+
 export const isLocalLoopbackHost = (host: string): boolean => {
   const normalized = normalizeHostname(host);
   if (normalized === "localhost" || normalized === "::1") return true;

@@ -6,6 +6,7 @@ import {
   injectMcpAppThemeBootstrap,
 } from "@hobotnica/shared/mcpApp";
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@hobotnica/shared/htmlRender";
+import { isLoopbackHostname } from "@hobotnica/shared/hostClassification";
 import { hostPreviewMimeTypeFromExtension } from "@hobotnica/shared/filePreview";
 import * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
@@ -71,7 +72,6 @@ function isDevProxiedPath(pathname: string): boolean {
 export const COCKPIT_FOCUS_PATH = "/api/cockpit/focus";
 export const CLAUDEVILLE_STATUS_PATH = "/api/claudeville/status";
 export const CLAUDEVILLE_PORTRAIT_PATH = "/api/claudeville/portrait";
-const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 // Opaque origin blocks cookies, storage and API access while allowing scripts.
 // Agent HTML can open without a click, so disallow blocking modals.
 const HTML_CONTENT_SECURITY_POLICY =
@@ -339,14 +339,6 @@ export const layerBrowserApiCors = Layer.unwrap(
   }),
 );
 
-function isLoopbackHostname(hostname: string): boolean {
-  const normalizedHostname = hostname
-    .trim()
-    .toLowerCase()
-    .replace(/^\[(.*)\]$/, "$1");
-  return LOOPBACK_HOSTNAMES.has(normalizedHostname);
-}
-
 function resolveDevRedirectUrl(devUrl: URL, requestUrl: URL): string {
   const redirectUrl = new URL(devUrl.toString());
   redirectUrl.pathname = requestUrl.pathname;
@@ -370,20 +362,8 @@ export const layerServerEnvironmentHttpApi = HttpApiBuilder.group(
   }),
 );
 
-const UNTRACED_REQUEST_PATHS: ReadonlySet<string> = new Set();
-
-// HttpRouter.serve builds routes privately; provide the server-wide TracerDisabledWhen to the served layer.
-const layerUntracedRequests = Layer.succeed(HttpMiddleware.TracerDisabledWhen)((request) => {
-  const queryIndex = request.url.indexOf("?");
-  return UNTRACED_REQUEST_PATHS.has(
-    queryIndex === -1 ? request.url : request.url.slice(0, queryIndex),
-  );
-});
-
 // Signed URLs carry their bearer token in the path; spans and request logs record it as REDACTED.
 const SIGNED_URL_ROUTE_OPTIONS = { redactedParams: ["*"] };
-
-export const withUntracedRequests = Layer.provide(layerUntracedRequests);
 
 // Request spans otherwise parent to the server's lifetime span, so every request shares one trace id.
 export const withRootRequestSpans = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
@@ -787,29 +767,13 @@ export const layerCockpitFocusRoute = Layer.unwrap(
         return json({ error: "unauthorized" }, 401);
       }
 
-      if (Number(request.headers["content-length"]) > COCKPIT_FOCUS_MAX_BYTES) {
-        return json({ error: "body_too_large" }, 413);
-      }
-      const bytes = new Uint8Array(COCKPIT_FOCUS_MAX_BYTES);
-      let size = 0;
-      const read = yield* request.stream.pipe(
-        Stream.runForEach((chunk) => {
-          if (size + chunk.byteLength > bytes.length) return Effect.fail("body_too_large" as const);
-          bytes.set(chunk, size);
-          size += chunk.byteLength;
-          return Effect.void;
-        }),
-        Effect.result,
-      );
-      if (read._tag === "Failure") {
-        return read.failure === "body_too_large"
+      const body = yield* readBoundedUtf8Body(request, COCKPIT_FOCUS_MAX_BYTES).pipe(Effect.result);
+      if (body._tag === "Failure") {
+        return body.failure._tag === "BoundedUtf8BodyError" && body.failure.reason === "too_large"
           ? json({ error: "body_too_large" }, 413)
           : json({ error: "invalid_request" }, 400);
       }
-      const parsed = yield* Effect.try({
-        try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size)),
-        catch: () => "invalid_utf8" as const,
-      }).pipe(Effect.flatMap(decodeCockpitFocusRequest), Effect.option);
+      const parsed = yield* decodeCockpitFocusRequest(body.success).pipe(Effect.option);
       if (Option.isNone(parsed)) return json({ error: "invalid_request" }, 400);
       if (owner) {
         for (const threadId of [parsed.value.threadId, parsed.value.childThreadId]) {
@@ -838,10 +802,41 @@ export const layerCockpitFocusRoute = Layer.unwrap(
   }),
 );
 
-class GitHobotnicaDraftBodyError extends Schema.TaggedError<GitHobotnicaDraftBodyError>()(
-  "GitHobotnicaDraftBodyError",
+class BoundedUtf8BodyError extends Schema.TaggedError<BoundedUtf8BodyError>()(
+  "BoundedUtf8BodyError",
   { reason: Schema.Literals(["too_large", "invalid_utf8"]) },
 ) {}
+
+// Shared by small loopback JSON POST routes; callers keep peer and credential checks explicit.
+const readBoundedUtf8Body = Effect.fnUntraced(function* (
+  request: HttpServerRequest.HttpServerRequest,
+  maxBytes: number,
+) {
+  if (Number(request.headers["content-length"]) > maxBytes) {
+    return yield* new BoundedUtf8BodyError({ reason: "too_large" });
+  }
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let body = "";
+  let bytes = 0;
+  yield* request.stream.pipe(
+    Stream.runForEach((chunk) => {
+      bytes += chunk.byteLength;
+      if (bytes > maxBytes) {
+        return Effect.fail(new BoundedUtf8BodyError({ reason: "too_large" }));
+      }
+      return Effect.try({
+        try: () => {
+          body += decoder.decode(chunk, { stream: true });
+        },
+        catch: () => new BoundedUtf8BodyError({ reason: "invalid_utf8" }),
+      });
+    }),
+  );
+  return yield* Effect.try({
+    try: () => body + decoder.decode(),
+    catch: () => new BoundedUtf8BodyError({ reason: "invalid_utf8" }),
+  });
+});
 
 export const layerGitHobotnicaDraftRoute = Layer.unwrap(
   Effect.gen(function* () {
@@ -873,40 +868,16 @@ export const layerGitHobotnicaDraftRoute = Layer.unwrap(
           return json({ error: "unauthorized" }, 401);
         }
 
-        const maxBytes = GitHobotnicaDraft.GITHOBOTNICA_DRAFT_MAX_BYTES;
-        if (Number(request.headers["content-length"]) > maxBytes) {
-          return json({ error: "body_too_large" }, 413);
-        }
-        const decoder = new TextDecoder("utf-8", { fatal: true });
-        let body = "";
-        let bytes = 0;
-        const read = yield* request.stream.pipe(
-          Stream.runForEach((chunk) => {
-            bytes += chunk.byteLength;
-            if (bytes > maxBytes)
-              return Effect.fail(new GitHobotnicaDraftBodyError({ reason: "too_large" }));
-            return Effect.try({
-              try: () => {
-                body += decoder.decode(chunk, { stream: true });
-              },
-              catch: () => new GitHobotnicaDraftBodyError({ reason: "invalid_utf8" }),
-            });
-          }),
-          Effect.andThen(
-            Effect.try({
-              try: () => body + decoder.decode(),
-              catch: () => new GitHobotnicaDraftBodyError({ reason: "invalid_utf8" }),
-            }),
-          ),
-          Effect.result,
-        );
-        if (read._tag === "Failure") {
-          return read.failure._tag === "GitHobotnicaDraftBodyError" &&
-            read.failure.reason === "too_large"
+        const body = yield* readBoundedUtf8Body(
+          request,
+          GitHobotnicaDraft.GITHOBOTNICA_DRAFT_MAX_BYTES,
+        ).pipe(Effect.result);
+        if (body._tag === "Failure") {
+          return body.failure._tag === "BoundedUtf8BodyError" && body.failure.reason === "too_large"
             ? json({ error: "body_too_large" }, 413)
             : json({ error: "invalid_request" }, 400);
         }
-        const result = yield* bridge.receive(read.success);
+        const result = yield* bridge.receive(body.success);
         return json(result, result.ok ? 200 : result.status);
       }),
     );

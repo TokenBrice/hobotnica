@@ -353,6 +353,8 @@ const cleanupFixture = (
     let statusCommands = 0;
     let gitInspections = 0;
     let snapshotReads = 0;
+    let getThreadShellCalls = 0;
+    const revalidationBatches: Array<ReadonlyArray<ThreadId>> = [];
     let taskFolders: Pick<TaskFolders.TaskFolders["Service"], "find" | "remove"> = {
       find: () => Effect.succeed(null),
       remove: () => Effect.succeed({ removed: [], kept: [] }),
@@ -401,10 +403,18 @@ const cleanupFixture = (
           ),
       } as unknown as ProjectStore.ProjectStoreV2["Service"]),
       Effect.provideService(ProjectionStore.ProjectionStoreV2, {
-        getShellSnapshot: (input?: { location?: string }) =>
+        getShellSnapshot: (input?: { location?: string; threadIds?: ReadonlyArray<ThreadId> }) =>
           Effect.sync(() => {
-            snapshotReads++;
-            const visible = threads.filter((thread) => thread.deletedAt === null);
+            if (input?.threadIds === undefined) {
+              snapshotReads++;
+            } else {
+              revalidationBatches.push([...input.threadIds]);
+            }
+            const visible = threads.filter(
+              (thread) =>
+                thread.deletedAt === null &&
+                (input?.threadIds === undefined || input.threadIds.includes(thread.id)),
+            );
             return {
               threads:
                 input?.location === "archive"
@@ -427,7 +437,10 @@ const cleanupFixture = (
             ),
           ),
         getThreadShell: (threadId: ThreadId) =>
-          Effect.sync(() => threads.find((thread) => thread.id === threadId) ?? null),
+          Effect.sync(() => {
+            getThreadShellCalls++;
+            return threads.find((thread) => thread.id === threadId) ?? null;
+          }),
       } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
       Effect.provideService(ThreadManagement.ThreadManagementService, {
         getShellSnapshot: (input?: { threadIds?: ReadonlyArray<ThreadId> }) =>
@@ -596,6 +609,8 @@ const cleanupFixture = (
       fullStatusCalls: () => fullStatusCalls,
       statusCommands: () => statusCommands,
       snapshotReads: () => snapshotReads,
+      getThreadShellCalls: () => getThreadShellCalls,
+      revalidationBatches: () => revalidationBatches,
       sessionLiveChecks: () => sessionLiveChecks,
       activate: (domainEvents: Stream.Stream<OrchestrationV2DomainEvent>) => {
         events = domainEvents;
@@ -3728,6 +3743,132 @@ describe("settled worktree rechecks", () => {
             "Thread activity or shared worktree changed since check",
           );
           expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+        }),
+      ),
+  );
+  it.effect(
+    "batches shared worktree bindings and settlement ancestors into one filtered snapshot per revalidation",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* pausedMeasurementFixture();
+          const parentId = ThreadId.make("thread-parent");
+          const ownerId = ThreadId.make("thread-child-owner");
+          const archivedSiblingId = ThreadId.make("thread-child-archived");
+          const parent = shell({
+            id: parentId,
+            lineage: {
+              rootThreadId: parentId,
+              parentThreadId: null,
+              relationshipToParent: null,
+            },
+            settledAt: at(0),
+            updatedAt: at(-2 * DAY_MS),
+          });
+          const owner = shell({
+            id: ownerId,
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            lineage: {
+              rootThreadId: parentId,
+              parentThreadId: parentId,
+              relationshipToParent: "subagent",
+            },
+            settledAt: null,
+            updatedAt: at(-2 * DAY_MS),
+          });
+          const archivedSibling = shell({
+            id: archivedSiblingId,
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            lineage: {
+              rootThreadId: parentId,
+              parentThreadId: ownerId,
+              relationshipToParent: "subagent",
+            },
+            archivedAt: at(-DAY_MS),
+            settledAt: null,
+            updatedAt: at(-2 * DAY_MS),
+          });
+          fixture.setSettings({
+            storageCleanup: {
+              ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+              worktreeSettledAfterDays: 0,
+            },
+          });
+          fixture.setThreads([parent, owner, archivedSibling]);
+          const run = yield* fixture.service.sweepNow.pipe(Effect.forkChild);
+          yield* Deferred.await(fixture.measuring);
+          // Mutate the archived sibling sharing the path during measurement.
+          fixture.setThreads([
+            parent,
+            owner,
+            { ...archivedSibling, latestUserMessageAt: at(DAY_MS) },
+          ]);
+          yield* Deferred.succeed(fixture.resume, undefined);
+          const report = yield* Fiber.join(run);
+          expect(report.entries[0]?.reason).toBe(
+            "Thread activity or shared worktree changed since check",
+          );
+          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+          expect(fixture.getThreadShellCalls()).toBe(0);
+          expect(fixture.revalidationBatches().length).toBeGreaterThanOrEqual(2);
+          for (const batch of fixture.revalidationBatches()) {
+            expect(new Set(batch)).toEqual(new Set([ownerId, archivedSiblingId, parentId]));
+          }
+        }),
+      ),
+  );
+  it.effect(
+    "keeps a checkout when parent settlement changes during measurement via batched revalidation",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* pausedMeasurementFixture();
+          const parentId = ThreadId.make("thread-parent-settle");
+          const childId = ThreadId.make("thread-child-settle");
+          const parent = shell({
+            id: parentId,
+            lineage: {
+              rootThreadId: parentId,
+              parentThreadId: null,
+              relationshipToParent: null,
+            },
+            settledAt: at(0),
+            updatedAt: at(-2 * DAY_MS),
+          });
+          const child = shell({
+            id: childId,
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            lineage: {
+              rootThreadId: parentId,
+              parentThreadId: parentId,
+              relationshipToParent: "subagent",
+            },
+            settledAt: null,
+            updatedAt: at(-2 * DAY_MS),
+          });
+          fixture.setSettings({
+            storageCleanup: {
+              ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+              worktreeSettledAfterDays: 0,
+            },
+          });
+          fixture.setThreads([parent, child]);
+          const run = yield* fixture.service.sweepNow.pipe(Effect.forkChild);
+          yield* Deferred.await(fixture.measuring);
+          fixture.setThreads([{ ...parent, settledAt: null }, child]);
+          yield* Deferred.succeed(fixture.resume, undefined);
+          const report = yield* Fiber.join(run);
+          expect(report.entries[0]?.reason).toBe("Parent settlement changed since check");
+          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+          expect(fixture.getThreadShellCalls()).toBe(0);
+          for (const batch of fixture.revalidationBatches()) {
+            expect(new Set(batch)).toEqual(new Set([childId, parentId]));
+          }
         }),
       ),
   );

@@ -3032,6 +3032,258 @@ it.layer(
       }),
     );
 
+    it.effect(
+      "coalesces overlapping targeted refreshes, survives first-caller interruption, and shares probes with full refreshes",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("codex");
+          const instanceId = ProviderInstanceId.make("codex");
+          const otherDriver = ProviderDriverKind.make("claudeAgent");
+          const otherInstanceId = ProviderInstanceId.make("claudeAgent");
+          const codexProvider = {
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "1.0.0",
+            models: [],
+            slashCommands: [],
+            skills: [],
+          } as const satisfies ServerProvider;
+          const claudeProvider = {
+            ...codexProvider,
+            instanceId: otherInstanceId,
+            driver: otherDriver,
+          } as const satisfies ServerProvider;
+          const codexRefreshCalls = yield* Ref.make(0);
+          const claudeRefreshCalls = yield* Ref.make(0);
+          const claudeProbed = yield* Deferred.make<void>();
+          const probeStarted = yield* Ref.make(yield* Deferred.make<void>());
+          const releaseProbe = yield* Ref.make(yield* Deferred.make<void>());
+          const instances = [
+            makeProviderInstance(
+              instanceId,
+              driver,
+              "codex:instance:codex",
+              Effect.succeed(codexProvider),
+              {
+                snapshot: {
+                  refresh: Effect.gen(function* () {
+                    yield* Ref.update(codexRefreshCalls, (count) => count + 1);
+                    yield* Deferred.succeed(yield* Ref.get(probeStarted), undefined);
+                    yield* Deferred.await(yield* Ref.get(releaseProbe));
+                    return codexProvider;
+                  }),
+                },
+              },
+            ),
+            makeProviderInstance(
+              otherInstanceId,
+              otherDriver,
+              "claudeAgent:instance:claudeAgent",
+              Effect.succeed(claudeProvider),
+              {
+                snapshot: {
+                  refresh: Ref.update(claudeRefreshCalls, (count) => count + 1).pipe(
+                    Effect.andThen(Deferred.succeed(claudeProbed, undefined)),
+                    Effect.as(claudeProvider),
+                  ),
+                },
+              },
+            ),
+          ] satisfies ReadonlyArray<ProviderInstance>;
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const runtimeServices = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(layerStaticInstanceRegistry(instances)),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-shared-targeted-",
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+
+            // Overlapping targeted refreshes + full refresh share one probe, and interrupting
+            // the first caller does not cancel remaining waiters.
+            const first = yield* registry.refreshInstance(instanceId).pipe(Effect.forkChild);
+            yield* Deferred.await(yield* Ref.get(probeStarted));
+            const second = yield* registry.refreshInstance(instanceId).pipe(Effect.forkChild);
+            const full = yield* registry.refresh().pipe(Effect.forkChild);
+            // Waiting for claudeProbed proves full (and second ahead of it on syncSemaphore)
+            // have completed syncLiveSourcesAndContinue and entered refreshOneSourceShared.
+            yield* Deferred.await(claudeProbed);
+            yield* Effect.yieldNow;
+            assert.strictEqual(yield* Ref.get(codexRefreshCalls), 1);
+            yield* Fiber.interrupt(first);
+            yield* Deferred.succeed(yield* Ref.get(releaseProbe), undefined);
+            expect(yield* Fiber.join(second)).toEqual(
+              expect.arrayContaining([expect.objectContaining(codexProvider)]),
+            );
+            expect(yield* Fiber.join(full)).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining(codexProvider),
+                expect.objectContaining(claudeProvider),
+              ]),
+            );
+            assert.strictEqual(yield* Ref.get(codexRefreshCalls), 1);
+            assert.strictEqual(yield* Ref.get(claudeRefreshCalls), 1);
+
+            // Explicit invalidation and refreshAfterUpdate never join a pre-invalidation probe.
+            const staleStarted = yield* Deferred.make<void>();
+            const releaseStale = yield* Deferred.make<void>();
+            yield* Ref.set(probeStarted, staleStarted);
+            yield* Ref.set(releaseProbe, releaseStale);
+            const preInvalidation = yield* registry
+              .refreshInstance(instanceId)
+              .pipe(Effect.forkChild);
+            yield* Deferred.await(staleStarted);
+            assert.strictEqual(yield* Ref.get(codexRefreshCalls), 2);
+
+            const postUpdateStarted = yield* Deferred.make<void>();
+            const releasePostUpdate = yield* Deferred.make<void>();
+            yield* Ref.set(probeStarted, postUpdateStarted);
+            yield* Ref.set(releaseProbe, releasePostUpdate);
+            const postUpdate = yield* registry
+              .refreshAfterUpdate(driver, instanceId)
+              .pipe(Effect.forkChild);
+            yield* Deferred.await(postUpdateStarted);
+            assert.strictEqual(yield* Ref.get(codexRefreshCalls), 3);
+
+            // After invalidation cleared the stale in-flight slot, a new targeted refresh starts
+            // its own probe instead of joining the pre-invalidation one.
+            const freshStarted = yield* Deferred.make<void>();
+            const releaseFresh = yield* Deferred.make<void>();
+            yield* Ref.set(probeStarted, freshStarted);
+            yield* Ref.set(releaseProbe, releaseFresh);
+            const afterInvalidation = yield* registry
+              .refreshInstance(instanceId)
+              .pipe(Effect.forkChild);
+            yield* Deferred.await(freshStarted);
+            assert.strictEqual(yield* Ref.get(codexRefreshCalls), 4);
+
+            yield* Deferred.succeed(releaseStale, undefined);
+            yield* Deferred.succeed(releasePostUpdate, undefined);
+            yield* Deferred.succeed(releaseFresh, undefined);
+            yield* Fiber.join(preInvalidation);
+            yield* Fiber.join(postUpdate);
+            yield* Fiber.join(afterInvalidation);
+          }).pipe(Effect.provide(runtimeServices));
+        }),
+    );
+
+    it.effect(
+      "probes a replacement instance immediately instead of joining a retired instance's in-flight refresh",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("codex");
+          const instanceId = ProviderInstanceId.make("codex");
+          const oldProvider = {
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "1.0.0",
+            models: [],
+            slashCommands: [],
+            skills: [],
+          } as const satisfies ServerProvider;
+          const newProvider = {
+            ...oldProvider,
+            version: "2.0.0",
+          } as const satisfies ServerProvider;
+          const oldProbeStarted = yield* Deferred.make<void>();
+          const releaseOldProbe = yield* Deferred.make<void>();
+          const newRefreshCalls = yield* Ref.make(0);
+          const oldInstance = makeProviderInstance(
+            instanceId,
+            driver,
+            "codex:instance:old",
+            Effect.succeed(oldProvider),
+            {
+              snapshot: {
+                refresh: Deferred.succeed(oldProbeStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseOldProbe)),
+                  Effect.as(oldProvider),
+                ),
+              },
+            },
+          );
+          const newInstance = makeProviderInstance(
+            instanceId,
+            driver,
+            "codex:instance:new",
+            Effect.succeed(newProvider),
+            {
+              snapshot: {
+                refresh: Ref.update(newRefreshCalls, (count) => count + 1).pipe(
+                  Effect.as(newProvider),
+                ),
+              },
+            },
+          );
+          const currentInstanceRef = yield* Ref.make<ProviderInstance>(oldInstance);
+          const changesPubSub = yield* PubSub.unbounded<void>();
+          const dynamicRegistryLayer = Layer.succeed(
+            ProviderInstanceRegistry.ProviderInstanceRegistry,
+            {
+              listInstances: Ref.get(currentInstanceRef).pipe(Effect.map((inst) => [inst])),
+              listUnavailable: Effect.succeed([]),
+              getInstance: (id) =>
+                Ref.get(currentInstanceRef).pipe(
+                  Effect.map((inst) => (inst.instanceId === id ? inst : undefined)),
+                ),
+              subscribeChanges: PubSub.subscribe(changesPubSub),
+              streamChanges: Stream.fromPubSub(changesPubSub),
+            } satisfies ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
+          );
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const runtimeServices = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(dynamicRegistryLayer),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-replace-targeted-",
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            const oldRefresh = yield* registry.refreshInstance(instanceId).pipe(Effect.forkChild);
+            yield* Deferred.await(oldProbeStarted);
+
+            // Replace the instance while the old probe is still running.
+            yield* Ref.set(currentInstanceRef, newInstance);
+            yield* PubSub.publish(changesPubSub, undefined);
+
+            const refreshed = yield* registry.refreshInstance(instanceId);
+            assert.strictEqual(yield* Ref.get(newRefreshCalls), 1);
+            expect(refreshed).toEqual([expect.objectContaining(newProvider)]);
+
+            yield* Deferred.succeed(releaseOldProbe, undefined);
+            yield* Fiber.join(oldRefresh);
+            expect(yield* registry.getProviders).toEqual([expect.objectContaining(newProvider)]);
+          }).pipe(Effect.provide(runtimeServices));
+        }),
+    );
+
     it.effect("ignores a probe from an instance that settings replaced mid-refresh", () =>
       Effect.gen(function* () {
         const scenario = Effect.fn(function* (

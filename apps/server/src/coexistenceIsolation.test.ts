@@ -815,7 +815,10 @@ describe("Stage 0.1 hard coexistence isolation", () => {
 
         // Synthetic ~/.t3 tree MUST remain byte-for-byte, mode-for-mode, mtime-for-mtime identical.
         expect(snapshotTree(stockT3Dir)).toEqual(initialSnapshot);
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCryptoLayer.layer)),
+      ),
   );
 
   it.effect(

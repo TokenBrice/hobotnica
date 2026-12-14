@@ -8,13 +8,14 @@ import * as TestClock from "effect/testing/TestClock";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as Ref from "effect/Ref";
 import { ThreadId, type DatabaseMigrationProgress as Progress } from "@hobotnica/contracts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import { hasPendingMigrations, migrationManifest, runMigrations } from "./Migrations.ts";
+import { migrationManifest, runMigrations } from "./Migrations.ts";
 
 const newerMigrationId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
 
@@ -40,9 +41,7 @@ describe("runMigrations", () => {
       const sql = yield* SqlClient.SqlClient;
       const current = yield* Ref.make<Progress | null>(null);
 
-      assert.isTrue(yield* hasPendingMigrations());
       assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 0 }), []);
-      assert.isTrue(yield* hasPendingMigrations());
 
       assert.deepStrictEqual(
         yield* runMigrations().pipe(
@@ -51,16 +50,24 @@ describe("runMigrations", () => {
         migrationManifest,
       );
       assert.isNull(yield* Ref.get(current));
-      assert.isFalse(yield* hasPendingMigrations());
       assert.deepStrictEqual(yield* history, migrationManifest);
       assert.isAbove(yield* v2TableCount, 0);
 
+      const queries: Array<string> = [];
+      const recordQuery: Statement.Transformer = (statement) => {
+        const [query] = statement.compile();
+        queries.push(query);
+        return Effect.succeed(statement);
+      };
       assert.deepStrictEqual(
         yield* runMigrations().pipe(
           Effect.provideService(DatabaseMigrationProgress.DatabaseMigrationProgress, { current }),
+          Effect.provideService(Statement.CurrentTransformer, recordQuery),
         ),
         [],
       );
+      // Up-to-date DB reads sqlite_master once and effect_sql_migrations once (6 -> 2).
+      assert.strictEqual(queries.length, 2);
       assert.isNull(yield* Ref.get(current));
 
       // query_only rejects BEGIN IMMEDIATE, which CLI startup would otherwise take on the live database.

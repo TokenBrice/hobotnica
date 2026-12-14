@@ -1056,13 +1056,13 @@ const layerConfigSources = Layer.mergeAll(
 );
 
 it.live.each([
-  { subject: "desktop-bootstrap", extensions: "", framed: false },
-  { subject: "desktop-bootstrap", extensions: "", framed: true },
-  { subject: "one-time-token", extensions: "permessage-deflate", framed: false },
-  { subject: "cloud-connect", extensions: "permessage-deflate", framed: false },
-])(
+  { subject: "local-owner", method: "bearer-access-token", framed: false },
+  { subject: "local-owner", method: "bearer-access-token", framed: true },
+  { subject: "local-browser", method: "browser-session-cookie", framed: false },
+  { subject: "local-browser", method: "browser-session-cookie", framed: true },
+] as const)(
   "negotiates compression for $subject sessions (framed=$framed)",
-  ({ subject, extensions, framed }) =>
+  ({ subject, method, framed }) =>
     Effect.gen(function* () {
       const services = Layer.mergeAll(
         layerUnusedConfigRpcServices,
@@ -1071,7 +1071,7 @@ it.live.each([
             Effect.succeed({
               sessionId: AuthSessionId.make("compression-test"),
               subject,
-              method: "bearer-access-token",
+              method,
               scopes: [],
             }),
           awaitSessionInvalidation: () => Effect.never,
@@ -1129,7 +1129,7 @@ it.live.each([
             socket.once("error", reject);
           }),
       );
-      assert.equal(socket.extensions, extensions);
+      assert.equal(socket.extensions, "permessage-deflate");
     }).pipe(Effect.scoped),
 );
 
@@ -1200,7 +1200,7 @@ it.effect("preserves initial config and updates through discovery and ACK", () =
         layerWsRpc(
           {
             sessionId: AuthSessionId.make("config-test"),
-            subject: "config-test",
+            subject: "local-owner",
             method: "browser-session-cookie",
             scopes: [],
           },
@@ -1362,7 +1362,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
         layerWsRpc(
           {
             sessionId: AuthSessionId.make("config-test"),
-            subject: "config-test",
+            subject: "local-owner",
             method: "browser-session-cookie",
             scopes: [],
           },
@@ -1707,7 +1707,7 @@ it.effect("config snapshots, provider deltas, and refreshes carry dashboard read
         layerWsRpc(
           {
             sessionId: AuthSessionId.make("config-test"),
-            subject: "config-test",
+            subject: "local-owner",
             method: "browser-session-cookie",
             scopes: [],
           },
@@ -1906,7 +1906,7 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
         layerWsRpc(
           {
             sessionId: AuthSessionId.make("worktree-skills-test"),
-            subject: "worktree-skills-test",
+            subject: "local-owner",
             method: "browser-session-cookie",
             scopes: [],
           },
@@ -2144,7 +2144,7 @@ it.effect.each(["thread", "shell"] as const)(
 // a snapshot. The shell cases are a client that just loaded the HTTP snapshot of a pruned
 // database: it gets the marker, and the project identities only when it does not name them.
 it.effect.each([
-  { scope: "thread", knowsIdentities: false, isRepository: true, kinds: [] },
+  { scope: "thread", knowsIdentities: false, isRepository: true, kinds: ["synchronized"] },
   {
     scope: "shell",
     knowsIdentities: false,
@@ -2200,12 +2200,24 @@ it.effect.each([
         createdAt: now,
         updatedAt: now,
       } satisfies OrchestrationProjectShell;
+      const threadSqlQueries: Array<string> = [];
+      const recordThreadSql: Statement.Transformer = (statement) => {
+        const [query] = statement.compile();
+        threadSqlQueries.push(query);
+        return Effect.succeed(statement);
+      };
       const subscription = Effect.gen(function* () {
         if (scope === "thread") {
-          return yield* subscribeOrchestrationV2Thread({
+          const stream = yield* subscribeOrchestrationV2Thread({
             threadId,
             afterSequence: last!.sequence,
-          }).pipe(Effect.as([]));
+            requestCompletionMarker: true,
+          }).pipe(Effect.provideService(Statement.CurrentTransformer, recordThreadSql));
+          return yield* stream.pipe(
+            Stream.takeUntil((item) => item.kind === "synchronized"),
+            Stream.map((item) => item.kind),
+            Stream.runCollect,
+          );
         }
         const stream = yield* subscribeOrchestrationV2Shell({
           afterSequence: last!.sequence,
@@ -2255,5 +2267,9 @@ it.effect.each([
         Exit.isFailure(exit) ? Cause.squash(exit.cause) : Array.from(exit.value),
         kinds,
       );
+      if (scope === "thread") {
+        // Only latestAgentSequence runs; pruned-boundary, stats, and replay reads are all skipped.
+        assert.equal(threadSqlQueries.length, 1);
+      }
     }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );

@@ -29,10 +29,6 @@ import {
 } from "@hobotnica/provider-core/server/subagentProjection";
 import {
   acpMcpToolCallOutput,
-  textFromUnknown,
-  commandExitCode,
-  structuredFileChanges,
-  acpToolCallDiffPatch,
   toolStatus,
   type ProjectedToolStatus,
   buildAcpStandardToolTurnItem,
@@ -60,7 +56,7 @@ import type {
   ActiveAcpTurn,
 } from "./acpSession.ts";
 
-import { stoppedToolStatus, shouldPersistToolUpdate, pathFromToolCall } from "./acpToolEmission.ts";
+import { stoppedToolStatus, shouldPersistToolUpdate } from "./acpToolEmission.ts";
 
 // Subagent messages are stored as finished, so they skip the server's paragraph
 // throttle and every snapshot is persisted. Match that throttle's 400 ms cadence.
@@ -491,30 +487,9 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
           completedAt,
           updatedAt: now,
         } as const;
-        const rawInput = toolCall.data.rawInput;
         const rawOutput = toolCall.data.rawOutput ?? toolCall.data.content;
-        const changes = structuredFileChanges(toolCall);
-        const path = changes[0]?.path ?? pathFromToolCall(toolCall);
-        const diffText = acpToolCallDiffPatch(toolCall.data.content) ?? textFromUnknown(rawOutput);
-        const rawInputRecord = unknownRecord(rawInput);
-        const inputVariant =
-          typeof rawInputRecord?.variant === "string"
-            ? rawInputRecord.variant.trim().toLowerCase()
-            : "";
+        const rawInputRecord = unknownRecord(toolCall.data.rawInput);
         const rawOutputRecord = unknownRecord(rawOutput);
-        const outputCommand =
-          typeof rawOutputRecord?.command === "string" && rawOutputRecord.command.trim().length > 0
-            ? rawOutputRecord.command.trim()
-            : undefined;
-        const monitorCommand =
-          (typeof rawInputRecord?.command === "string" && rawInputRecord.command.trim().length > 0
-            ? rawInputRecord.command.trim()
-            : undefined) ?? outputCommand;
-        const outputIsBashResult =
-          typeof rawOutputRecord?.type === "string" &&
-          rawOutputRecord.type.trim().toLowerCase() === "bash" &&
-          commandExitCode(rawOutput) !== undefined;
-        const projectAsCommandExecution = inputVariant === "monitor" || outputIsBashResult;
         const mcpIdentity = extractMcpToolCallIdentity(toolCall);
         const turnItem: OrchestrationV2TurnItem =
           mcpIdentity !== undefined
@@ -536,21 +511,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
                   {},
                 ...(rawOutput === undefined ? {} : { output: acpMcpToolCallOutput(rawOutput) }),
               }
-            : buildAcpStandardToolTurnItem({
-                base,
-                toolCall,
-                status,
-                title,
-                rawInput,
-                rawInputRecord,
-                rawOutput,
-                changes,
-                path,
-                diffText,
-                monitorCommand,
-                projectAsCommandExecution,
-                inputVariant,
-              });
+            : buildAcpStandardToolTurnItem({ base, toolCall, status, title });
         yield* ctx.ops.emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
         return true;
       }

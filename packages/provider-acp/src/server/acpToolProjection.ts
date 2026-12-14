@@ -101,7 +101,7 @@ export function textFromUnknown(value: unknown): string | undefined {
   return undefined;
 }
 
-export function commandExitCode(value: unknown): number | undefined {
+function commandExitCode(value: unknown): number | undefined {
   const record = unknownRecord(value);
   for (const key of ["exitCode", "exit_code", "code"]) {
     const candidate = record?.[key];
@@ -126,7 +126,7 @@ function acpProjectedCommandExitCode(
   return commandExitCode(rawOutput);
 }
 
-export function structuredFileChanges(toolCall: AcpToolCallState) {
+function structuredFileChanges(toolCall: AcpToolCallState) {
   const content = toolCall.data.content;
   if (!Array.isArray(content)) return [];
   return content.flatMap((entry) => {
@@ -258,7 +258,7 @@ export function acpToolCallDiffPatch(content: unknown): string | undefined {
         .join("\n");
 }
 
-export function resolvedPathInfo(
+function resolvedPathInfo(
   toolCall: AcpToolCallState,
 ): { readonly path: string; readonly fromQuery: boolean } | undefined {
   const locations = toolCall.data.locations;
@@ -416,31 +416,30 @@ export function buildAcpStandardToolTurnItem(input: {
   readonly toolCall: AcpToolCallState;
   readonly status: ProjectedToolStatus;
   readonly title: string | null;
-  readonly rawInput: unknown;
-  readonly rawInputRecord: Record<string, unknown> | undefined;
-  readonly rawOutput: unknown;
-  readonly changes: ReturnType<typeof structuredFileChanges>;
-  readonly path: string | undefined;
-  readonly diffText: string | undefined;
-  readonly monitorCommand: string | undefined;
-  readonly projectAsCommandExecution: boolean;
-  readonly inputVariant: string;
 }): OrchestrationV2TurnItem {
-  const {
-    base,
-    toolCall,
-    status,
-    title,
-    rawInput,
-    rawInputRecord,
-    rawOutput,
-    changes,
-    path,
-    diffText,
-    monitorCommand,
-    projectAsCommandExecution,
-    inputVariant,
-  } = input;
+  const { base, toolCall, status, title } = input;
+  const rawInput = toolCall.data.rawInput;
+  const rawOutput = toolCall.data.rawOutput ?? toolCall.data.content;
+  const changes = structuredFileChanges(toolCall);
+  const path = changes[0]?.path ?? resolvedPathInfo(toolCall)?.path;
+  const diffText = acpToolCallDiffPatch(toolCall.data.content) ?? textFromUnknown(rawOutput);
+  const rawInputRecord = unknownRecord(rawInput);
+  const inputVariant =
+    typeof rawInputRecord?.variant === "string" ? rawInputRecord.variant.trim().toLowerCase() : "";
+  const rawOutputRecord = unknownRecord(rawOutput);
+  const outputCommand =
+    typeof rawOutputRecord?.command === "string" && rawOutputRecord.command.trim().length > 0
+      ? rawOutputRecord.command.trim()
+      : undefined;
+  const monitorCommand =
+    (typeof rawInputRecord?.command === "string" && rawInputRecord.command.trim().length > 0
+      ? rawInputRecord.command.trim()
+      : undefined) ?? outputCommand;
+  const outputIsBashResult =
+    typeof rawOutputRecord?.type === "string" &&
+    rawOutputRecord.type.trim().toLowerCase() === "bash" &&
+    commandExitCode(rawOutput) !== undefined;
+  const projectAsCommandExecution = inputVariant === "monitor" || outputIsBashResult;
   if (changes.length > 0) {
     return {
       ...base,

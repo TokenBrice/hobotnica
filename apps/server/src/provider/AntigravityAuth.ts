@@ -169,6 +169,7 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
 >(
   options: AntigravityAuthOptions<Runtime>,
 ): Effect.fn.Return<AntigravityAuth, never, SecureRandom.SecureRandom | Scope.Scope> {
+  const secureRandom = yield* SecureRandom.SecureRandom;
   const usesBrowser = options.usesBrowser ?? true;
   const authMethod: AntigravityAuthMethod =
     options.authMethod ?? (usesBrowser ? "oauth-personal" : "gemini-api-key");
@@ -466,7 +467,13 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
           : "Checking credentials.",
     authenticate: (methodId, context) => {
       const importing = methodId === AGY_CLI_IMPORT_METHOD_ID;
-      return (importing ? runAgyCliImport(context) : runSignIn(context)).pipe(
+      return (
+        importing
+          ? runAgyCliImport(context).pipe(
+              Effect.provideService(SecureRandom.SecureRandom, secureRandom),
+            )
+          : runSignIn(context)
+      ).pipe(
         Effect.catchCause((cause) =>
           Effect.fail(
             setupError(

@@ -12912,3 +12912,57 @@ it.effect("preserves a completed worktree cleanup across stale full-thread metad
     assert.deepEqual((yield* store.getThreadShell(threadId))?.worktreeCleanupState, completed);
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect(
+  "rejects corrupted current run payloads consistently in getThreadShell and filtered getShellSnapshot",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:corrupt-current-run");
+      const runId = RunId.make("run:corrupt-current-run");
+      yield* store.apply({
+        id: EventId.make("event:corrupt-current-run:thread"),
+        type: "thread.created",
+        threadId,
+        occurredAt: now,
+        payload: threadFixture({
+          id: threadId,
+          projectId: ProjectId.make("project:corrupt"),
+          title: "Corrupt current run",
+          providerInstanceId,
+          modelSelection,
+          createdAt: now,
+        }),
+      });
+      yield* store.apply({
+        id: EventId.make("event:corrupt-current-run:run"),
+        type: "run.created",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: runFixture({
+          id: runId,
+          threadId,
+          providerInstanceId,
+          modelSelection,
+          userMessageId: MessageId.make("message:corrupt-current-run"),
+          rootNodeId: NodeId.make("node:corrupt-current-run"),
+          status: "completed" as const,
+          requestedAt: now,
+          startedAt: now,
+          completedAt: now,
+        }),
+      });
+      yield* sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = '{not valid json'
+        WHERE run_id = ${runId}
+      `;
+      const singleError = yield* Effect.flip(store.getThreadShell(threadId));
+      const batchError = yield* Effect.flip(store.getShellSnapshot({ threadIds: [threadId] }));
+      assert.equal(singleError._tag, "ProjectionStoreReadError");
+      assert.equal(batchError._tag, "ProjectionStoreReadError");
+    }).pipe(Effect.provide(layerTest)),
+);

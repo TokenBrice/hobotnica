@@ -66,19 +66,42 @@ const makeMigrationLoader = (throughId?: number) =>
 
 export const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
 
-// Mirrors the Migrator, which runs only ids above the highest recorded.
-export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
+const readMigrationLedger = Effect.fnUntraced(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return true;
-  const rows = yield* sql<{ readonly latestId: number | null }>`
-    SELECT MAX(migration_id) AS latestId
-    FROM effect_sql_migrations
-  `;
-  return (rows[0]?.latestId ?? 0) < latestMigrationId;
+  if (tables.length === 0) return null;
+  return yield* sql<{
+    readonly migration_id: number;
+    readonly name: string;
+  }>`SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
 });
+
+const verifyRecordedHistory = (
+  recorded: ReadonlyArray<{ readonly migration_id: number; readonly name: string }>,
+) => {
+  const divergent = recorded.flatMap((row, index) => {
+    const expected = migrationManifest[index];
+    if (expected === undefined) {
+      return [`${row.migration_id}:${row.name} (unknown to this build)`];
+    }
+    if (expected[0] !== row.migration_id) {
+      return [`${row.migration_id}:${row.name} (expected migration ${expected[0]})`];
+    }
+    return expected[1] === row.name
+      ? []
+      : [`${row.migration_id}:${row.name} (this build: ${expected[1]})`];
+  });
+  return divergent.length > 0
+    ? Effect.fail(
+        new Migrator.MigrationError({
+          kind: "BadState",
+          message: `Database migration history diverges from Hobotnica's clean-break schema (${divergent.join(", ")}). Refusing to open an incompatible or legacy database; use a fresh Hobotnica database directory instead.`,
+        }),
+      )
+    : Effect.void;
+};
 
 const run = Migrator.make({});
 
@@ -90,49 +113,16 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
+  const recorded = yield* readMigrationLedger();
+  const latestRecordedId = recorded?.at(-1)?.migration_id ?? 0;
   // The desktop waits past its readiness budget until the finished line follows this one.
-  const hasPending = yield* hasPendingMigrations();
-  if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
-  const sql = yield* SqlClient.SqlClient;
-  const ledger = yield* sql`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-  `;
-  const verifyRecordedHistory = Effect.gen(function* () {
-    const recorded = yield* sql<{
-      readonly migration_id: number;
-      readonly name: string;
-    }>`SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
-    const divergent = recorded.flatMap((row, index) => {
-      const expected = migrationManifest[index];
-      if (expected === undefined) {
-        return [`${row.migration_id}:${row.name} (unknown to this build)`];
-      }
-      if (expected[0] !== row.migration_id) {
-        return [`${row.migration_id}:${row.name} (expected migration ${expected[0]})`];
-      }
-      return expected[1] === row.name
-        ? []
-        : [`${row.migration_id}:${row.name} (this build: ${expected[1]})`];
-    });
-    if (divergent.length > 0) {
-      return yield* new Migrator.MigrationError({
-        kind: "BadState",
-        message: `Database migration history diverges from Hobotnica's clean-break schema (${divergent.join(", ")}). Refusing to open an incompatible or legacy database; use a fresh Hobotnica database directory instead.`,
-      });
-    }
-  });
-
-  if (ledger.length > 0) {
-    yield* verifyRecordedHistory;
+  if (recorded === null || latestRecordedId < latestMigrationId) {
+    yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
+  }
+  if (recorded !== null) {
+    yield* verifyRecordedHistory(recorded);
   }
 
-  const [latest] =
-    ledger.length === 0
-      ? []
-      : yield* sql<{
-          readonly id: number | null;
-        }>`SELECT MAX(migration_id) AS id FROM effect_sql_migrations`;
-  const latestRecordedId = latest?.id ?? 0;
   const pending = migrationEntries.filter(
     ([id]) =>
       id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
@@ -165,10 +155,11 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     ? Effect.logDebug("Database schema is current")
     : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
 
-  if (ledger.length === 0 && executedMigrations.length === 0) {
-    return executedMigrations;
+  if (executedMigrations.length > 0) {
+    const updated = yield* readMigrationLedger();
+    if (updated !== null) {
+      yield* verifyRecordedHistory(updated);
+    }
   }
-
-  yield* verifyRecordedHistory;
   return executedMigrations;
 });

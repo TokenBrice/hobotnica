@@ -746,9 +746,13 @@ describe("server.refreshProviders", () => {
       }).pipe(Effect.scoped),
   );
 
-  it.effect.each(["local-owner", "limited"] as const)(
-    "holds Cockpit window presence for the UI command stream's lifetime (%s)",
-    (subject) =>
+  it.effect.each([
+    { subject: "local-owner" as const, isLocalOwner: true },
+    { subject: "local-browser" as const, isLocalOwner: true },
+    { subject: "limited" as unknown as LocalAuth.LocalAuthSession["subject"], isLocalOwner: false },
+  ])(
+    "holds Cockpit window presence for the UI command stream's lifetime ($subject)",
+    ({ subject, isLocalOwner }) =>
       Effect.gen(function* () {
         const policy = yield* BackgroundPolicy.make().pipe(
           Effect.provide(ServerSettings.layerTest()),
@@ -801,8 +805,8 @@ describe("server.refreshProviders", () => {
           headers: Headers.empty,
         });
         // Only the local owner can later report visibility, so only it starts visible.
-        expect(yield* Queue.take(retained)).toBe(subject === "local-owner");
-        expect(yield* policy.shouldRunScopeWork(vcs)).toBe(subject === "local-owner");
+        expect(yield* Queue.take(retained)).toBe(isLocalOwner);
+        expect(yield* policy.shouldRunScopeWork(vcs)).toBe(isLocalOwner);
 
         for (const visible of [false, true]) {
           yield* server.write(0, {
@@ -812,8 +816,8 @@ describe("server.refreshProviders", () => {
             payload: { windowId: "window-1", visible, focused: visible },
             headers: Headers.empty,
           });
-          expect(Exit.isSuccess(yield* Queue.take(exits))).toBe(subject === "local-owner");
-          expect(yield* policy.shouldRunScopeWork(vcs)).toBe(subject === "local-owner" && visible);
+          expect(Exit.isSuccess(yield* Queue.take(exits))).toBe(isLocalOwner);
+          expect(yield* policy.shouldRunScopeWork(vcs)).toBe(isLocalOwner && visible);
         }
 
         yield* server.write(0, { _tag: "Interrupt", requestId: subscription, interruptors: [] });
@@ -975,7 +979,7 @@ describe("server.refreshProviders", () => {
           layerWsRpc(
             {
               sessionId: AuthSessionId.make("refresh-isolation-test"),
-              subject: "refresh-isolation-test",
+              subject: "local-owner",
               method: "browser-session-cookie",
               scopes: [],
             },
@@ -1062,7 +1066,7 @@ describe("server.refreshProviders", () => {
             layerWsRpc(
               {
                 sessionId: AuthSessionId.make("refresh-glm-seed-test"),
-                subject: "refresh-glm-seed-test",
+                subject: "local-owner",
                 method: "browser-session-cookie",
                 scopes: [],
               },
@@ -1144,7 +1148,7 @@ describe("server.refreshProviders", () => {
             layerWsRpc(
               {
                 sessionId: AuthSessionId.make("update-settings-reconcile-test"),
-                subject: "update-settings-reconcile-test",
+                subject: "local-owner",
                 method: "browser-session-cookie",
                 scopes: [],
               },

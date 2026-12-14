@@ -67,7 +67,7 @@ export class LocalAuthCredentialError extends Schema.TaggedError<LocalAuthCreden
 
 export interface LocalAuthSession {
   readonly sessionId: AuthSessionId;
-  readonly subject: string;
+  readonly subject: "local-owner" | "local-browser";
   readonly method: ServerAuthSessionMethod;
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly expiresAt?: DateTime.Utc;

@@ -1910,8 +1910,8 @@ export interface WireOrchestrationV2WorkflowAgent {
   readonly prompt?: string;
   readonly completedAt?: number;
   readonly toolCalls?: number;
-  readonly attempt?: number;
   readonly result?: string;
+  readonly attempt?: number;
   readonly effort?: string;
   readonly totalTokens?: number;
   readonly agentId?: string;
@@ -2010,11 +2010,11 @@ export interface WireOrchestrationV2Subagent {
   readonly structuredResult?: WireDelegatedStructuredResult;
   readonly wakeGroup?: string;
   readonly workspace?: WireChildWorkspaceArtifact;
-  readonly completionWake?: "always" | "group_barrier" | "settled_only" | "wave_barrier";
-  readonly remoteChild?: WireOrchestrationV2RemoteTaskChild;
-  readonly progress?: string;
   readonly promptOmitted?: true;
   readonly resultOmitted?: true;
+  readonly remoteChild?: WireOrchestrationV2RemoteTaskChild;
+  readonly progress?: string;
+  readonly completionWake?: "always" | "group_barrier" | "settled_only" | "wave_barrier";
   readonly rosterName?: string;
   readonly seatIndex?: number;
   readonly workState?: "paused";
@@ -2704,9 +2704,9 @@ export interface WireOrchestrationV2UserMessageTurnItem {
   readonly providerThreadId: string | null;
   readonly completedAt: string | null;
   readonly ordinal: number;
+  readonly inputIntent: WireOrchestrationV2UserMessageInputIntent;
   readonly nativeItemRef: WireOrchestrationV2ProviderRef | null;
   readonly parentItemId: string | null;
-  readonly inputIntent: WireOrchestrationV2UserMessageInputIntent;
   readonly idleCompaction?: WireOrchestrationV2IdleCompaction;
   readonly context?: WireOrchestrationMessageContext;
   readonly scheduledTaskId?: string;
@@ -2714,13 +2714,13 @@ export interface WireOrchestrationV2UserMessageTurnItem {
   readonly linkedSender?: WireOrchestrationV2DelegatedFrom;
   readonly freshContext?: boolean;
   readonly workflowScript?: boolean;
+  readonly textOmitted?: true;
+  readonly modelSwitch?: WireOrchestrationV2ModelSwitch;
   readonly deferredWork?: WireOrchestrationV2TurnItemDeferredWork;
   readonly toolNonExecutionKind?: string;
   readonly toolSurface?: WireToolActivitySurface;
   readonly toolIcon?: WireToolActivityIcon;
   readonly toolSource?: WireToolActivitySource;
-  readonly modelSwitch?: WireOrchestrationV2ModelSwitch;
-  readonly textOmitted?: true;
 }
 
 export interface WireOrchestrationV2AssistantMessageTurnItem {
@@ -2744,13 +2744,13 @@ export interface WireOrchestrationV2AssistantMessageTurnItem {
   readonly parentItemId: string | null;
   readonly phase?: "commentary" | "final_answer" | "partial_answer";
   readonly attachments?: ReadonlyArray<WireChatAttachment>;
+  readonly delivery?: "async";
+  readonly textOmitted?: true;
   readonly deferredWork?: WireOrchestrationV2TurnItemDeferredWork;
   readonly toolNonExecutionKind?: string;
   readonly toolSurface?: WireToolActivitySurface;
   readonly toolIcon?: WireToolActivityIcon;
   readonly toolSource?: WireToolActivitySource;
-  readonly delivery?: "async";
-  readonly textOmitted?: true;
 }
 
 export interface WireOrchestrationV2ReasoningTurnItem {
@@ -2881,10 +2881,10 @@ export interface WireOrchestrationV2FileChangeTurnItem {
   readonly toolSurface?: WireToolActivitySurface;
   readonly toolIcon?: WireToolActivityIcon;
   readonly toolSource?: WireToolActivitySource;
+  readonly changes?: ReadonlyArray<WireOrchestrationV2FileChangeDetail>;
   readonly diffStr?: string;
   readonly oldStr?: string;
   readonly newStr?: string;
-  readonly changes?: ReadonlyArray<WireOrchestrationV2FileChangeDetail>;
 }
 
 export interface WireOrchestrationV2CommandExecutionTurnItem {
@@ -3138,9 +3138,9 @@ export interface WireOrchestrationV2HandoffTurnItem {
   readonly providerThreadId: string | null;
   readonly completedAt: string | null;
   readonly ordinal: number;
+  readonly contextHandoffId: string;
   readonly nativeItemRef: WireOrchestrationV2ProviderRef | null;
   readonly parentItemId: string | null;
-  readonly contextHandoffId: string;
   readonly fromProviderThreadIds: ReadonlyArray<string>;
   readonly fromProviderInstanceIds: ReadonlyArray<string>;
   readonly strategy: WireOrchestrationV2ContextHandoffStrategy;
@@ -3230,12 +3230,12 @@ export interface WireOrchestrationV2SecretRequestTurnItem {
   readonly url?: string;
   readonly fields?: ReadonlyArray<WireOrchestrationV2SecretRequestField>;
   readonly placeholder?: string;
+  readonly delivery?: "file";
   readonly deferredWork?: WireOrchestrationV2TurnItemDeferredWork;
   readonly toolNonExecutionKind?: string;
   readonly toolSurface?: WireToolActivitySurface;
   readonly toolIcon?: WireToolActivityIcon;
   readonly toolSource?: WireToolActivitySource;
-  readonly delivery?: "file";
   readonly referenceDelivery?: true;
   readonly answerGeneration?: number;
 }
@@ -3388,11 +3388,11 @@ export interface WireOrchestrationV2SubagentTurnItem {
   readonly toolSurface?: WireToolActivitySurface;
   readonly toolIcon?: WireToolActivityIcon;
   readonly toolSource?: WireToolActivitySource;
+  readonly promptOmitted?: true;
+  readonly resultOmitted?: true;
   readonly remoteChild?: WireOrchestrationV2RemoteTaskChild;
   readonly progress?: string;
   readonly structuredVerdict?: WireDelegatedVerdict;
-  readonly promptOmitted?: true;
-  readonly resultOmitted?: true;
 }
 
 export interface WireOrchestrationV2DynamicToolTurnItem {

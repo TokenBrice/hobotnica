@@ -11,7 +11,6 @@ import {
   isDelegatedTaskLifecyclePaused,
   observeDelegatedTaskLifecycle,
 } from "@hobotnica/shared/delegatedTaskLifecycle";
-import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -56,6 +55,8 @@ import {
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2Subagent,
   type OrchestrationV2SubagentSummary,
+  type OrchestrationV2SubscribeShellInput,
+  type OrchestrationV2SubscribeThreadInput,
   type OrchestrationV2ThreadStreamItem,
   type SubagentActivityPhase,
   type SubagentTelemetryEntry,
@@ -73,7 +74,6 @@ import {
   AssetWorkspaceContextNotFoundError,
   AssetWorkspaceContextResolutionError,
   SOURCE_CONTROL_MEDIA_ASSET,
-  type ThreadId,
   type PullRequestRef,
   WS_METHODS,
   WsRpcGroup,
@@ -669,17 +669,7 @@ const THREAD_LAUNCH_FAILURE_OPERATIONS: Partial<Record<string, string>> = {
 };
 
 export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
-  function* (input: {
-    readonly threadId: ThreadId;
-    readonly afterSequence?: number;
-    readonly requestCompletionMarker?: boolean;
-    readonly acceptBoundedSnapshot?: boolean;
-    readonly acceptDeferredWork?: boolean;
-    readonly acceptCompactTurnItems?: boolean;
-    readonly acceptDedupedBodies?: boolean;
-    readonly acceptCompactIds?: boolean;
-    readonly acceptRunLedgerUpdates?: boolean;
-  }) {
+  function* (input: OrchestrationV2SubscribeThreadInput) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const dedupeBodies = input.acceptDedupedBodies === true;
     // Replay, snapshot, and live tail share one deduper: it must see every delivered record.
@@ -853,6 +843,13 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
               }),
           ),
         );
+        // An idle thread's cursor sits at its own high-water: nothing was missed, so skip replay reads.
+        if (input.afterSequence === highWater) {
+          return Stream.concat(completionMarker, liveWithSnapshotRecovery(highWater));
+        }
+        if (input.afterSequence > highWater) {
+          return yield* snapshotThenLive();
+        }
         const prunedThrough = yield* applicationEvents.prunedThroughSequence.pipe(
           Effect.mapError(
             (cause) =>
@@ -863,11 +860,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
               }),
           ),
         );
-        // An idle thread's cursor sits at its own high-water: nothing was missed, so replay nothing.
-        if (
-          input.afterSequence > highWater ||
-          (input.afterSequence < highWater && input.afterSequence < prunedThrough)
-        ) {
+        if (input.afterSequence < prunedThrough) {
           return yield* snapshotThenLive();
         }
         const stats = yield* applicationEvents
@@ -954,14 +947,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
 );
 
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
-  function* (input: {
-    readonly afterSequence?: number;
-    readonly httpSnapshotFallback?: true;
-    readonly knownProjectIdentities?: string;
-    readonly requestCompletionMarker?: boolean;
-    readonly omitIdleSubagents?: boolean;
-    readonly omitOlderSettled?: boolean;
-  }) {
+  function* (input: OrchestrationV2SubscribeShellInput) {
     const sql = yield* SqlClient.SqlClient;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -2467,12 +2453,6 @@ export const layer = Layer.unwrap(
             LocalAuthCredentialError: (error) => failEnvironmentAuthInvalid(error.reason),
           }),
         );
-        // Desktop bootstrap sessions connect to their own backend, including same-machine WSL.
-        if (session.subject === "desktop-bootstrap") {
-          delete NodeHttpServerRequest.toIncomingMessage(request).headers[
-            "sec-websocket-extensions"
-          ];
-        }
         const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
           const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
           yield* RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(

@@ -9,6 +9,7 @@ import {
 } from "@hobotnica/contracts";
 import { isDelegatedTaskObservationPaused } from "@hobotnica/shared/delegatedTaskLifecycle";
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
+import { isLoopbackHostname } from "@hobotnica/shared/hostClassification";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
@@ -54,7 +55,6 @@ const CLAUDEVILLE_BRIDGE_ID_MAX_CHARS = 256;
 const CLAUDEVILLE_BRIDGE_CWD_MAX_CHARS = 512;
 const CLAUDEVILLE_BRIDGE_PENDING_ACTIONS_MAX_ENTRIES = 16;
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const LEVEL_05_HOOK_PROVIDERS = new Set(["claude", "codex", "antigravity"]);
 const FOCUS_TIMEOUT_MS = 2_000;
 const PUSH_TIMEOUT_MS = 2_000;
@@ -332,8 +332,7 @@ export function resolveLoopbackClaudeVilleUrl(rawUrl: string | undefined): strin
   }
   try {
     const parsed = new URL(rawUrl.trim());
-    const hostname = parsed.hostname.toLowerCase();
-    if (parsed.protocol !== "http:" || !LOOPBACK_HOSTS.has(hostname)) {
+    if (parsed.protocol !== "http:" || !isLoopbackHostname(parsed.hostname)) {
       return DEFAULT_CLAUDEVILLE_BASE_URL;
     }
     return parsed.origin;

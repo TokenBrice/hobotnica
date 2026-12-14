@@ -723,7 +723,7 @@ export const layer = Layer.effect(
       );
     });
 
-    type RefreshAllCompletion = Deferred.Deferred<ReadonlyArray<ServerProvider>>;
+    type RefreshCompletion = Deferred.Deferred<ReadonlyArray<ServerProvider>>;
     // A refresh is how a user asks T3 to see a CLI installed since launch; a burst shares one probe.
     // Drivers copy the environment when built, so instances still missing their CLI are rebuilt
     // on the new PATH. They cannot have live sessions, and installed ones keep theirs.
@@ -756,9 +756,57 @@ export const layer = Layer.effect(
       ),
       Effect.cachedWithTTL(Duration.seconds(10)),
     );
-    const refreshAllInFlightRef = yield* Ref.make<Option.Option<RefreshAllCompletion>>(
-      Option.none(),
-    );
+    const refreshAllInFlightRef = yield* Ref.make<Option.Option<RefreshCompletion>>(Option.none());
+    const refreshInstanceInFlightRef = yield* Ref.make<
+      ReadonlyMap<ProviderInstance, RefreshCompletion>
+    >(new Map());
+
+    // Explicit invalidation and post-update refreshes must not join a pre-invalidation probe.
+    const clearInFlightRefresh = (instance: ProviderInstance) =>
+      Ref.update(refreshInstanceInFlightRef, (inFlight) => {
+        if (!inFlight.has(instance)) return inFlight;
+        const next = new Map(inFlight);
+        next.delete(instance);
+        return next;
+      }).pipe(Effect.andThen(Ref.set(refreshAllInFlightRef, Option.none())));
+
+    const refreshOneSourceShared = Effect.fn("refreshOneSourceShared")(function* (
+      instance: ProviderInstance,
+    ) {
+      const claimed = yield* Ref.modify(
+        refreshInstanceInFlightRef,
+        (
+          inFlight,
+        ): readonly [
+          { readonly owner: boolean; readonly completion: RefreshCompletion },
+          ReadonlyMap<ProviderInstance, RefreshCompletion>,
+        ] => {
+          const existing = inFlight.get(instance);
+          if (existing !== undefined) {
+            return [{ owner: false, completion: existing }, inFlight];
+          }
+          const completion = Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>();
+          const next = new Map(inFlight);
+          next.set(instance, completion);
+          return [{ owner: true, completion }, next];
+        },
+      );
+      if (claimed.owner) {
+        // Detach shared probes so one caller's interruption cannot cancel another caller's wait.
+        yield* refreshOneSource(instance).pipe(
+          Effect.onExit((exit) =>
+            Ref.update(refreshInstanceInFlightRef, (inFlight) => {
+              if (inFlight.get(instance) !== claimed.completion) return inFlight;
+              const next = new Map(inFlight);
+              next.delete(instance);
+              return next;
+            }).pipe(Effect.andThen(Deferred.done(claimed.completion, exit))),
+          ),
+          Effect.forkDetach,
+        );
+      }
+      return yield* Deferred.await(claimed.completion);
+    });
 
     const refreshAll = Effect.fn("refreshAll")(function* () {
       yield* refreshHostPath;
@@ -767,8 +815,8 @@ export const layer = Layer.effect(
         (
           inFlight,
         ): readonly [
-          { readonly owner: boolean; readonly completion: RefreshAllCompletion },
-          Option.Option<RefreshAllCompletion>,
+          { readonly owner: boolean; readonly completion: RefreshCompletion },
+          Option.Option<RefreshCompletion>,
         ] => {
           if (Option.isSome(inFlight)) {
             return [{ owner: false, completion: inFlight.value }, inFlight];
@@ -783,16 +831,18 @@ export const layer = Layer.effect(
         yield* syncLiveSourcesAndContinue.pipe(
           Effect.andThen(Ref.get(liveSubsRef)),
           Effect.flatMap((instances) =>
-            Effect.forEach(instances.values(), (instance) => refreshOneSource(instance), {
+            Effect.forEach(instances.values(), (instance) => refreshOneSourceShared(instance), {
               concurrency: "unbounded",
               discard: true,
             }),
           ),
           Effect.andThen(Ref.get(providersRef)),
           Effect.onExit((exit) =>
-            Ref.set(refreshAllInFlightRef, Option.none()).pipe(
-              Effect.andThen(Deferred.done(claimed.completion, exit)),
-            ),
+            Ref.update(refreshAllInFlightRef, (inFlight) =>
+              Option.isSome(inFlight) && inFlight.value === claimed.completion
+                ? Option.none()
+                : inFlight,
+            ).pipe(Effect.andThen(Deferred.done(claimed.completion, exit))),
           ),
           Effect.forkDetach,
         );
@@ -816,7 +866,7 @@ export const layer = Layer.effect(
       if (!instance) {
         return yield* Ref.get(providersRef);
       }
-      return yield* refreshOneSource(instance);
+      return yield* refreshOneSourceShared(instance);
     });
 
     // Only instances whose CLI was not found are rebuilt; installed ones may have live sessions.
@@ -903,6 +953,7 @@ export const layer = Layer.effect(
         (instance) =>
           Effect.gen(function* () {
             yield* instance.invalidateCaches ?? Effect.void;
+            yield* clearInFlightRefresh(instance);
             const maintenance = yield* instance.snapshot.resolveMaintenance({ fresh: true });
             yield* Effect.forEach(
               latestProviderVersionCacheKeys(maintenance),
@@ -1203,6 +1254,7 @@ export const layer = Layer.effect(
       // A machine refresh can change this cwd's snapshot, so the scan publishes against the result.
       const refreshMachineSnapshot = input.fresh
         ? (instance.invalidateCaches ?? Effect.void).pipe(
+            Effect.andThen(clearInFlightRefresh(instance)),
             Effect.andThen(refreshInstance(input.instanceId)),
             Effect.andThen(Ref.get(providersRef)),
             Effect.map((current) =>
@@ -1323,6 +1375,7 @@ export const layer = Layer.effect(
         (instance) =>
           Effect.gen(function* () {
             yield* instance.invalidateCaches ?? Effect.void;
+            yield* clearInFlightRefresh(instance);
             // Instance and full refreshes resolve installer metadata fresh
             // themselves; a cached workspace refresh needs it resolved here.
             const maintenance = yield* instance.snapshot.resolveMaintenance({

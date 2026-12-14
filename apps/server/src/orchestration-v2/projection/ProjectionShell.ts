@@ -1072,36 +1072,11 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
   const shellSnapshotReadError = (cause: unknown) =>
     new ProjectionStoreReadError({ threadId: ThreadId.make("thread:shell"), cause });
 
-  const readShellSnapshotRows = Effect.fn("ProjectionStore.readShellSnapshotRows")(function* (
-    options: ShellSnapshotOptions | undefined,
+  // Shared by single-thread and snapshot shell reads; outer callers own the span.
+  const loadShellRowsWithForkSources = Effect.fnUntraced(function* (
+    targetThreadRows: ReadonlyArray<ShellThreadRow>,
+    includeSequence: boolean,
   ) {
-    const worktreeKey =
-      options?.worktreePath === undefined
-        ? undefined
-        : normalizeProjectPathForComparison(options.worktreePath);
-    // The path index cannot match a row whose stored worktree is unreadable.
-    if (worktreeKey !== undefined && options?.isolateUnreadable !== true) {
-      const [unclassified] = yield* sql<PayloadRow>`
-          SELECT t.payload_json FROM orchestration_v2_projection_threads t
-          WHERE t.deleted_at IS NULL
-            ${options?.location === "active" ? sql`AND t.archived_at IS NULL` : sql``}
-            ${options?.location === "archive" ? sql`AND t.archived_at IS NOT NULL` : sql``}
-            ${options?.projectId === undefined ? sql`` : sql`AND t.project_id = ${options.projectId}`}
-            ${options?.threadIds === undefined ? sql`` : sql`AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(options.threadIds)}))`}
-            AND CASE WHEN json_valid(t.payload_json) THEN
-              json_type(t.payload_json, '$.worktreePath') IN ('text', 'null')
-                AND trim(${displayJsonField("t.payload_json", "$.worktreePath")}) IS NOT ''
-            END IS NOT TRUE
-          LIMIT 1
-        `;
-      if (unclassified !== undefined) yield* decodeThreadPayload(unclassified.payload_json);
-    }
-    const targetThreadRows = (yield* selectShellThreadRows(undefined, options)).filter(
-      (row) =>
-        worktreeKey === undefined ||
-        (typeof row.worktree_path === "string" &&
-          normalizeProjectPathForComparison(row.worktree_path) === worktreeKey),
-    );
     const targetThreadIds = new Set(targetThreadRows.map((row) => ThreadId.make(row.thread_id)));
     const rowsByThreadId = new Map(
       targetThreadRows.map((row) => [ThreadId.make(row.thread_id), row] as const),
@@ -1141,12 +1116,14 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
       readForThreadIds(selectShellRunRows, forkSourceIds),
       readForThreadIds(selectShellRunItemCounts, forkSourceIds),
       readForThreadIds(selectShellItemCounts),
-      sql<{ readonly snapshot_sequence: number | null }>`
-        SELECT MAX(sequence) AS snapshot_sequence
-        FROM orchestration_events
-        WHERE application_event_version = 2
-          AND aggregate_kind = 'thread'
-      `,
+      includeSequence
+        ? sql<{ readonly snapshot_sequence: number | null }>`
+            SELECT MAX(sequence) AS snapshot_sequence
+            FROM orchestration_events
+            WHERE application_event_version = 2
+              AND aggregate_kind = 'thread'
+          `
+        : Effect.succeed([] as ReadonlyArray<{ readonly snapshot_sequence: number | null }>),
       readForThreadIds(selectShellProviderThreadRows),
       readForThreadIds((ids) =>
         selectShellPendingTurnItemRows(
@@ -1175,19 +1152,19 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
     };
   });
 
-  const decodeShellSnapshot = Effect.fn("ProjectionStore.decodeShellSnapshot")(function* (
+  // Shared by single-thread and batch shell reads so both validate invalid_current_run_payload identically.
+  const decodeShellRows = Effect.fnUntraced(function* (
     {
       targetThreadIds,
       threadRows,
       runRows,
       itemCountRows,
       shellItemCountRows,
-      sequenceRows,
       providerThreadRows,
       pendingTurnItemRows,
       activeSubagentCountRows,
       pendingOperatorActionRows,
-    }: Effect.Success<ReturnType<typeof readShellSnapshotRows>>,
+    }: Effect.Success<ReturnType<typeof loadShellRowsWithForkSources>>,
     strict: boolean,
   ) {
     const unreadableThreads = strict ? undefined : new Set<ThreadId>();
@@ -1231,7 +1208,7 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
     })).filter((state) => state !== null);
     const statesByThreadId = new Map(states.map((state) => [state.thread.id, state]));
 
-    const shells = states
+    return states
       .filter((state) => targetThreadIds.has(state.thread.id))
       .map((state) =>
         shellFromState({
@@ -1242,10 +1219,49 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
           }),
         }),
       );
+  });
 
+  const readShellSnapshotRows = Effect.fn("ProjectionStore.readShellSnapshotRows")(function* (
+    options: ShellSnapshotOptions | undefined,
+  ) {
+    const worktreeKey =
+      options?.worktreePath === undefined
+        ? undefined
+        : normalizeProjectPathForComparison(options.worktreePath);
+    // The path index cannot match a row whose stored worktree is unreadable.
+    if (worktreeKey !== undefined && options?.isolateUnreadable !== true) {
+      const [unclassified] = yield* sql<PayloadRow>`
+          SELECT t.payload_json FROM orchestration_v2_projection_threads t
+          WHERE t.deleted_at IS NULL
+            ${options?.location === "active" ? sql`AND t.archived_at IS NULL` : sql``}
+            ${options?.location === "archive" ? sql`AND t.archived_at IS NOT NULL` : sql``}
+            ${options?.projectId === undefined ? sql`` : sql`AND t.project_id = ${options.projectId}`}
+            ${options?.threadIds === undefined ? sql`` : sql`AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(options.threadIds)}))`}
+            AND CASE WHEN json_valid(t.payload_json) THEN
+              json_type(t.payload_json, '$.worktreePath') IN ('text', 'null')
+                AND trim(${displayJsonField("t.payload_json", "$.worktreePath")}) IS NOT ''
+            END IS NOT TRUE
+          LIMIT 1
+        `;
+      if (unclassified !== undefined) yield* decodeThreadPayload(unclassified.payload_json);
+    }
+    const targetThreadRows = (yield* selectShellThreadRows(undefined, options)).filter(
+      (row) =>
+        worktreeKey === undefined ||
+        (typeof row.worktree_path === "string" &&
+          normalizeProjectPathForComparison(row.worktree_path) === worktreeKey),
+    );
+    return yield* loadShellRowsWithForkSources(targetThreadRows, true);
+  });
+
+  const decodeShellSnapshot = Effect.fn("ProjectionStore.decodeShellSnapshot")(function* (
+    rows: Effect.Success<ReturnType<typeof readShellSnapshotRows>>,
+    strict: boolean,
+  ) {
+    const shells = yield* decodeShellRows(rows, strict);
     return {
       schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
-      snapshotSequence: sequenceRows[0]?.snapshot_sequence ?? 0,
+      snapshotSequence: rows.sequenceRows[0]?.snapshot_sequence ?? 0,
       threads: shells.filter((thread) => thread.archivedAt === null),
       archivedThreads: shells.filter((thread) => thread.archivedAt !== null),
     };
@@ -1581,91 +1597,11 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
     sql
       .withTransaction(
         Effect.gen(function* () {
-          const rowsByThreadId = new Map<ThreadId, ShellThreadRow>();
-          const pending: Array<ThreadId> = [threadId];
-          while (pending.length > 0) {
-            const nextId = pending.pop();
-            if (nextId === undefined || rowsByThreadId.has(nextId)) {
-              continue;
-            }
-            const rows = yield* selectShellThreadRows(nextId, {
-              includeDeleted: nextId !== threadId,
-            });
-            const row = rows[0];
-            if (row === undefined) {
-              continue;
-            }
-            rowsByThreadId.set(nextId, row);
-            if (isThreadId(row.forked_from_run_source_thread_id)) {
-              pending.push(row.forked_from_run_source_thread_id);
-            }
-          }
-          if (!rowsByThreadId.has(threadId)) {
-            return null;
-          }
-
-          const threadIds = [...rowsByThreadId.keys()];
-          const forkSourceIds = shellForkSourceIds([...rowsByThreadId.values()]);
-          const [
-            runRows,
-            itemCountRows,
-            shellItemCountRows,
-            providerThreadRows,
-            pendingTurnItemRows,
-            activeSubagentCountRows,
-            pendingOperatorActionRows,
-          ] = yield* Effect.all([
-            forkSourceIds.length === 0
-              ? Effect.succeed([] as ReadonlyArray<ShellRunRow>)
-              : selectShellRunRows(forkSourceIds),
-            forkSourceIds.length === 0
-              ? Effect.succeed([] as ReadonlyArray<ShellRunItemCountRow>)
-              : selectShellRunItemCounts(forkSourceIds),
-            selectShellItemCounts(threadIds),
-            selectShellProviderThreadRows(threadIds),
-            selectShellPendingTurnItemRows(
-              threadIds,
-              [...rowsByThreadId.values()].flatMap((row) =>
-                row.active_run_id !== null && row.active_run_status === "running"
-                  ? [row.active_run_id]
-                  : [],
-              ),
-            ),
-            selectShellActiveSubagentCounts(threadIds),
-            selectShellPendingOperatorActions(threadIds),
-          ]);
-          const { runsByThreadId, itemCountsByThreadId } = yield* runMapsByThreadId({
-            runRows,
-            itemCountRows,
-          });
-          const shellItemCountsByThreadId = shellItemCountMap(shellItemCountRows);
-          const activeSubagentCountsByThreadId = shellThreadCountMap(activeSubagentCountRows);
-          const pendingOperatorActionsByThreadId =
-            yield* pendingOperatorActionsByThreadIdFromRows(pendingOperatorActionRows);
-          const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
-            yield* pendingBackgroundDataByThreadId({ providerThreadRows, pendingTurnItemRows });
-
-          const states = yield* Effect.forEach([...rowsByThreadId.values()], (row) =>
-            shellThreadStateFromRow({
-              row,
-              runsByThreadId,
-              itemCountsByThreadId,
-              shellItemCountsByThreadId,
-              providerThreadsByThreadId,
-              pendingTurnItemsByThreadId,
-              activeSubagentCountsByThreadId,
-              pendingOperatorActionsByThreadId,
-            }),
-          );
-          const statesByThreadId = new Map(states.map((state) => [state.thread.id, state]));
-          const state = statesByThreadId.get(threadId);
-          if (state === undefined) {
-            return null;
-          }
-          return shellFromState({
-            state,
-            visibleItemCount: visibleItemCountForShell({ threadId, statesByThreadId }),
-          });
+          const initialRows = yield* selectShellThreadRows(threadId);
+          if (initialRows.length === 0) return null;
+          const rows = yield* loadShellRowsWithForkSources(initialRows, false);
+          const shells = yield* decodeShellRows(rows, true);
+          return shells[0] ?? null;
         }),
       )
       .pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })));

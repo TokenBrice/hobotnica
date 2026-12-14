@@ -56,10 +56,15 @@ export const ensurePrivateDirectory = Effect.fn("PrivateFile.ensureDirectory")(f
 
 export const writePrivateFileAtomically = Effect.fn("PrivateFile.writeAtomically")(function* (
   path: string,
-  contents: string,
+  contents: string | Uint8Array,
+  options?: {
+    readonly platform?: NodeJS.Platform;
+    readonly sync?: boolean;
+  },
 ) {
   const random = yield* SecureRandom.SecureRandom;
   const temp = `${path}.${yield* random.uuidV4().pipe(Effect.orDie)}.tmp`;
+  const platform = options?.platform;
   yield* Effect.tryPromise({
     try: async () => {
       const file = await NodeFS.promises.open(
@@ -67,13 +72,18 @@ export const writePrivateFileAtomically = Effect.fn("PrivateFile.writeAtomically
         NodeFS.constants.O_WRONLY |
           NodeFS.constants.O_CREAT |
           NodeFS.constants.O_EXCL |
-          NodeFS.constants.O_NOFOLLOW,
+          (NodeFS.constants.O_NOFOLLOW ?? 0),
         0o600,
       );
       try {
         try {
-          await file.chmod(0o600);
+          if (platform !== "win32") {
+            await file.chmod(0o600);
+          }
           await file.writeFile(contents);
+          if (options?.sync === true) {
+            await file.sync();
+          }
         } finally {
           await file.close();
         }

@@ -25,10 +25,6 @@ import { unknownRecord } from "./clientPolicy.ts";
 import {
   acpMcpToolCallOutput,
   textFromUnknown,
-  commandExitCode,
-  structuredFileChanges,
-  acpToolCallDiffPatch,
-  resolvedPathInfo,
   toolStatus,
   type ProjectedToolStatus,
   buildAcpStandardToolTurnItem,
@@ -40,10 +36,6 @@ import {
   type AcpSessionContext,
   type ActiveAcpTurn,
 } from "./acpSession.ts";
-
-export function pathFromToolCall(toolCall: AcpToolCallState): string | undefined {
-  return resolvedPathInfo(toolCall)?.path;
-}
 
 /**
  * Some agents answer Stop's `session/cancel` by failing the tools and subagents
@@ -316,30 +308,9 @@ export function makeAcpToolEmissionOps(ctx: AcpSessionContext) {
     });
     yield* ctx.ops.emitProviderEvent({ type: "node.updated", driver, node });
 
-    const rawInput = toolCall.data.rawInput;
     const rawOutput = toolCall.data.rawOutput ?? toolCall.data.content;
-    const changes = structuredFileChanges(toolCall);
-    const path = changes[0]?.path ?? pathFromToolCall(toolCall);
-    const diffText = acpToolCallDiffPatch(toolCall.data.content) ?? textFromUnknown(rawOutput);
-    const rawInputRecord = unknownRecord(rawInput);
-    const inputVariant =
-      typeof rawInputRecord?.variant === "string"
-        ? rawInputRecord.variant.trim().toLowerCase()
-        : "";
+    const rawInputRecord = unknownRecord(toolCall.data.rawInput);
     const rawOutputRecord = unknownRecord(rawOutput);
-    const outputCommand =
-      typeof rawOutputRecord?.command === "string" && rawOutputRecord.command.trim().length > 0
-        ? rawOutputRecord.command.trim()
-        : undefined;
-    const monitorCommand =
-      (typeof rawInputRecord?.command === "string" && rawInputRecord.command.trim().length > 0
-        ? rawInputRecord.command.trim()
-        : undefined) ?? outputCommand;
-    const outputIsBashResult =
-      typeof rawOutputRecord?.type === "string" &&
-      rawOutputRecord.type.trim().toLowerCase() === "bash" &&
-      commandExitCode(rawOutput) !== undefined;
-    const projectAsCommandExecution = inputVariant === "monitor" || outputIsBashResult;
     const mcpIdentity = extractMcpToolCallIdentity(toolCall, {
       embeddedTerminalCommands: ctx.ops.embeddedTerminalCommands(
         context.nativeThreadId,
@@ -526,21 +497,7 @@ export function makeAcpToolEmissionOps(ctx: AcpSessionContext) {
       yield* ctx.ops.rearmDeferredFinalize(context);
       return;
     } else {
-      turnItem = buildAcpStandardToolTurnItem({
-        base,
-        toolCall,
-        status,
-        title,
-        rawInput,
-        rawInputRecord,
-        rawOutput,
-        changes,
-        path,
-        diffText,
-        monitorCommand,
-        projectAsCommandExecution,
-        inputVariant,
-      });
+      turnItem = buildAcpStandardToolTurnItem({ base, toolCall, status, title });
     }
     yield* ctx.ops.emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
     yield* ctx.ops.rearmDeferredFinalize(context);

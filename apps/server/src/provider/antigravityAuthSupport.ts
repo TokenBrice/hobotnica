@@ -1,5 +1,3 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Cryptographic temp-file suffixes for atomic 0o600 writes.
-import * as NodeCrypto from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - O_RDONLY/O_NOFOLLOW flags for TOCTOU-safe symlink-free token reads.
 import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink has no type argument, Windows needs a junction, and token import needs lstat/fstat/O_NOFOLLOW/realpath.
@@ -14,8 +12,10 @@ import {
   resolveNodeExecutable,
   nodeRuntimeUnavailableMessage,
 } from "@hobotnica/shared/nodeRuntime";
+import { writePrivateFileAtomically as writeSharedPrivateFileAtomically } from "@hobotnica/shared/privateFile";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Hex from "effect/encoding/Hex";
@@ -1024,67 +1024,14 @@ const readValidatedAgyCliTokenFile = Effect.fn(
   };
 });
 
-const writePrivateFileAtomically = Effect.fn("antigravityAuthSupport.writePrivateFileAtomically")(
-  function* (
-    destinationPath: string,
-    contents: Uint8Array | string,
-    platform: NodeJS.Platform,
-  ): Effect.fn.Return<void, AgyCliTokenImportError> {
-    const dir = NodePath.dirname(destinationPath);
-    const base = NodePath.basename(destinationPath);
-    const tempPath = NodePath.join(
-      dir,
-      `.${base}.${NodeCrypto.randomBytes(8).toString("hex")}.tmp`,
-    );
-    const flags =
-      NodeFS.constants.O_WRONLY |
-      NodeFS.constants.O_CREAT |
-      NodeFS.constants.O_EXCL |
-      (NodeFS.constants.O_NOFOLLOW ?? 0);
-    let renamed = false;
-    yield* Effect.onExit(
-      Effect.gen(function* () {
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const handle = yield* Effect.acquireRelease(
-              Effect.tryPromise({
-                try: () => NodeFSP.open(tempPath, flags, 0o600),
-                catch: (cause) => new AgyCliTokenImportError({ reason: "io-error", cause }),
-              }),
-              (fh) => Effect.promise(() => fh.close().catch(() => undefined)),
-            );
-            yield* Effect.tryPromise({
-              try: () =>
-                typeof contents === "string"
-                  ? handle.writeFile(contents, "utf8")
-                  : handle.writeFile(contents),
-              catch: (cause) => new AgyCliTokenImportError({ reason: "io-error", cause }),
-            });
-            if (platform !== "win32") {
-              yield* Effect.tryPromise({
-                try: () => handle.chmod(0o600),
-                catch: (cause) => new AgyCliTokenImportError({ reason: "io-error", cause }),
-              });
-            }
-            yield* Effect.tryPromise({
-              try: () => handle.sync(),
-              catch: (cause) => new AgyCliTokenImportError({ reason: "io-error", cause }),
-            });
-          }),
-        );
-        yield* Effect.tryPromise({
-          try: () => NodeFSP.rename(tempPath, destinationPath),
-          catch: (cause) => new AgyCliTokenImportError({ reason: "io-error", cause }),
-        });
-        renamed = true;
-      }),
-      () =>
-        renamed
-          ? Effect.void
-          : Effect.promise(() => NodeFSP.unlink(tempPath).catch(() => undefined)),
-    );
-  },
-);
+const writePrivateFileAtomically = (
+  destinationPath: string,
+  contents: Uint8Array | string,
+  platform: NodeJS.Platform,
+) =>
+  writeSharedPrivateFileAtomically(destinationPath, contents, { platform, sync: true }).pipe(
+    Effect.mapError((cause) => new AgyCliTokenImportError({ reason: "io-error", cause })),
+  );
 
 export const inspectAgyCliTokenFile = Effect.fn("antigravityAuthSupport.inspectAgyCliTokenFile")(
   function* (
@@ -1216,7 +1163,11 @@ export const restoreAntigravityTokenBackup = Effect.fn(
   profileDirectory: string,
   backup: AntigravityTokenBackup,
   options?: { readonly homeDir?: string; readonly platform?: NodeJS.Platform },
-): Effect.fn.Return<void, StockT3HomeForbiddenError | AgyCliTokenImportError> {
+): Effect.fn.Return<
+  void,
+  StockT3HomeForbiddenError | AgyCliTokenImportError,
+  SecureRandom.SecureRandom
+> {
   const platform = options?.platform ?? (yield* HostProcess.Platform);
   const profileDir = NodePath.resolve(profileDirectory);
   const acpDir = NodePath.join(profileDir, "antigravity-acp");
@@ -1248,7 +1199,7 @@ export const restoreAntigravityTokenBackup = Effect.fn(
   }
 
   let firstError: AgyCliTokenImportError | undefined;
-  const recordFailure = (effect: Effect.Effect<void, AgyCliTokenImportError>) =>
+  const recordFailure = <R>(effect: Effect.Effect<void, AgyCliTokenImportError, R>) =>
     effect.pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
@@ -1289,7 +1240,8 @@ export const importAgyCliTokenToProfile = Effect.fn(
     readonly backup: AntigravityTokenBackup;
     readonly accountEmail?: string;
   },
-  StockT3HomeForbiddenError | AgyCliTokenImportError
+  StockT3HomeForbiddenError | AgyCliTokenImportError,
+  SecureRandom.SecureRandom
 > {
   const platform = input.platform ?? (yield* HostProcess.Platform);
   const stockCheckOptions = input.homeDir ? { homeDir: input.homeDir } : undefined;
