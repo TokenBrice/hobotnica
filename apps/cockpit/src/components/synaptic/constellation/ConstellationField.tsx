@@ -22,7 +22,7 @@ import {
   resolveProjectFaviconKey,
   useProjectFaviconUrls,
 } from "../../../state/projectFaviconCache.ts";
-import { useElementSizeWithRef } from "../../../state/useElementSize.ts";
+import { useElementSizeWithRef, useObservedMeasurement } from "../../../state/useElementSize.ts";
 import type {
   ConstellationAgentNode,
   ConstellationSystem,
@@ -37,11 +37,16 @@ import {
   STAR_LOGO_BOX_RATIO,
   STAR_LOGO_CLIP_INSET,
   STAR_PLATE_WIDTH,
+  chamferedPolygonAttr,
+  compactCollisionPath,
+  computeInspectorTetherRoute,
+  computeRepoSightlineArc,
   computeStarPlatePlacement,
   createStarPalette,
   paintConstellationLive,
   paintStarfieldBackdrop,
   parseCssColor,
+  placeCollisionPillRect,
   resolveBackingScale,
   screenToWorld,
   worldToScreen,
@@ -51,6 +56,7 @@ import {
   type StarPalette,
   type StarPaletteTokens,
   type StarRgb,
+  type StarScreenRect,
 } from "./constellationPainter.ts";
 import {
   advanceOrbitalOffsets,
@@ -249,6 +255,50 @@ function svgBracketPath(center: StarPoint, half: number): string {
   ].join(" ");
 }
 
+function svgTargetCrosshairPath(center: StarPoint, half: number): string {
+  const inner = half + 2;
+  const outer = half + 8;
+  const { x, y } = center;
+  return [
+    `M ${x} ${y - outer} V ${y - inner}`,
+    `M ${x + inner} ${y} H ${x + outer}`,
+    `M ${x} ${y + inner} V ${y + outer}`,
+    `M ${x - outer} ${y} H ${x - inner}`,
+  ].join(" ");
+}
+
+function svgCoreCrosshairPath(center: StarPoint, coreRadius: number): string {
+  const r0 = coreRadius + 3;
+  const r1 = coreRadius + 8;
+  const { x, y } = center;
+  return [
+    `M ${x} ${y - r1} V ${y - r0}`,
+    `M ${x + r0} ${y} H ${x + r1}`,
+    `M ${x} ${y + r0} V ${y + r1}`,
+    `M ${x - r1} ${y} H ${x - r0}`,
+  ].join(" ");
+}
+
+function sameScreenRects(
+  left: ReadonlyArray<StarScreenRect>,
+  right: ReadonlyArray<StarScreenRect>,
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (
+      Math.abs(a.x - b.x) > 0.5 ||
+      Math.abs(a.y - b.y) > 0.5 ||
+      Math.abs(a.w - b.w) > 0.5 ||
+      Math.abs(a.h - b.h) > 0.5
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 interface HoverTooltipData {
   readonly id: string;
   readonly x: number;
@@ -279,6 +329,7 @@ interface ReadyStarLogo {
 }
 
 const EMPTY_PROJECT_LOGOS: ReadonlyMap<string, StarCoreLogo> = new Map();
+const EMPTY_PLATE_RECTS: ReadonlyArray<StarScreenRect> = [];
 
 export interface ConstellationFieldProps {
   readonly systems: ReadonlyArray<ConstellationSystem>;
@@ -312,6 +363,7 @@ export function ConstellationField({
   const backdropRef = useRef<HTMLCanvasElement | null>(null);
   const liveRef = useRef<HTMLCanvasElement | null>(null);
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
+  const plateRefs = useRef(new Map<string, HTMLDivElement>());
   const [stage, measuredStageRef] = useElementSizeWithRef(stageRef);
 
   const intensity = useCockpitStore((state) => state.hudIntensity);
@@ -323,6 +375,7 @@ export function ConstellationField({
   );
   const forcedColors = useMediaQuery("(forced-colors: active)");
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const narrowViewport = useMediaQuery("(max-width: 720px)");
   const visible = useSyncExternalStore(
     subscribeVisibility,
     () => globalThis.document?.visibilityState !== "hidden",
@@ -531,6 +584,7 @@ export function ConstellationField({
     projectLogosById,
     stageWidth,
     stageHeight,
+    narrowViewport,
     themeKey,
     allowMotion,
     selectionKind: selection?.kind ?? null,
@@ -575,6 +629,47 @@ export function ConstellationField({
     return true;
   }, [resolvePalette]);
 
+  const measurePlateRects = useCallback((): ReadonlyArray<StarScreenRect> => {
+    const props = latestPropsRef.current;
+    const stageEl = stageRef.current;
+    const stageRect = stageEl?.getBoundingClientRect() ?? null;
+    const hasStageBox = stageRect !== null && stageRect.width > 0 && stageRect.height > 0;
+    return props.scene.systems.map((sys) => {
+      if (hasStageBox) {
+        const el = plateRefs.current.get(sys.id);
+        if (el !== undefined) {
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            return {
+              x: r.left - stageRect.left,
+              y: r.top - stageRect.top,
+              w: r.width,
+              h: r.height,
+            };
+          }
+        }
+      }
+      const fallback = computeStarPlatePlacement(
+        sys,
+        props.camera,
+        props.stageWidth,
+        props.stageHeight,
+      );
+      return { x: fallback.x, y: fallback.y, w: fallback.width, h: fallback.height };
+    });
+  }, []);
+
+  const svgPlateResetKey = `${stageWidth}x${stageHeight}|${camera.panX.toFixed(1)},${camera.panY.toFixed(1)},${camera.zoom.toFixed(3)}|${scene.systems.map((sys) => sys.id).join(",")}`;
+  const svgPlateTargets = useCallback(() => [stageRef.current, ...plateRefs.current.values()], []);
+  const measuredSvgPlateRects = useObservedMeasurement<ReadonlyArray<StarScreenRect>>({
+    enabled: !material && scene.systems.length > 0,
+    resetKey: svgPlateResetKey,
+    initialValue: EMPTY_PLATE_RECTS,
+    measure: measurePlateRects,
+    equals: sameScreenRects,
+    targets: svgPlateTargets,
+  });
+
   const paintLiveNow = useCallback(
     (frame: OrbitalFrame) => {
       const canvas = liveRef.current;
@@ -601,12 +696,14 @@ export function ConstellationField({
         hoveredId: props.hoveredId,
         hoveredThreadId: props.hoveredThreadId,
         inspectorPort: props.inspectorPort,
+        inspectorPortEdge: props.narrowViewport || props.stageWidth <= 720 ? "top" : "left",
         labels: props.paintLabels,
         projectLogos: props.projectLogosById,
+        plateRects: measurePlateRects(),
       });
       return true;
     },
-    [resolvePalette],
+    [measurePlateRects, resolvePalette],
   );
 
   /** Determines whether any moving system is unbraked or still easing its brake factor. */
@@ -726,6 +823,7 @@ export function ConstellationField({
       projectLogosById,
       stageWidth,
       stageHeight,
+      narrowViewport,
       themeKey,
       allowMotion,
       selectionKind: selection?.kind ?? null,
@@ -774,6 +872,7 @@ export function ConstellationField({
     material,
     measured,
     measuredStageRef,
+    narrowViewport,
     paintBackdropNow,
     paintLabels,
     paintLiveNow,
@@ -855,6 +954,18 @@ export function ConstellationField({
         tone: "attention",
       };
     }
+    if (hit.kind === "overflow-collision") {
+      const extra = hit.mark.collisionCount > 1 ? ` (+${hit.mark.collisionCount - 1})` : "";
+      return {
+        id: hit.mark.id,
+        x: screenPt.x,
+        y: screenPt.y,
+        kicker: t("Shared edit in overflow"),
+        title: `${hit.mark.primaryPath}${extra}`,
+        meta: hit.mark.primaryCollision.seatTitles.join(" · "),
+        tone: "attention",
+      };
+    }
     return {
       id: hit.mark.id,
       x: screenPt.x,
@@ -891,6 +1002,8 @@ export function ConstellationField({
       onSelect({ kind: "seat", threadId: hit.mark.threadId, taskId: hit.mark.taskId });
     } else if (hit.kind === "path") {
       onSelect({ kind: "path", threadId: hit.mark.threadId, path: hit.mark.path });
+    } else if (hit.kind === "overflow-collision") {
+      onSelect({ kind: "path", threadId: hit.mark.threadId, path: hit.mark.primaryPath });
     } else {
       onSelect({ kind: "seats", threadId: hit.mark.threadId });
     }
@@ -1044,6 +1157,11 @@ export function ConstellationField({
     else itemRefs.current.set(id, el);
   };
 
+  const registerPlate = (id: string) => (el: HTMLDivElement | null) => {
+    if (el === null) plateRefs.current.delete(id);
+    else plateRefs.current.set(id, el);
+  };
+
   const handleStageKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "0" && cameraMoved) {
       event.preventDefault();
@@ -1064,6 +1182,128 @@ export function ConstellationField({
     !material && selectedId !== null
       ? resolveMarkAnchor(scene, frameForSvg, selectedId, camera.zoom)
       : null;
+  const svgSelectedScreen =
+    svgSelectedAnchor !== null ? worldToScreen(svgSelectedAnchor.point, camera) : null;
+
+  const svgPlateRects = useMemo<ReadonlyArray<StarScreenRect>>(() => {
+    if (measuredSvgPlateRects.length === scene.systems.length && measuredSvgPlateRects.length > 0) {
+      return measuredSvgPlateRects;
+    }
+    return scene.systems.map((sys) => {
+      const plate = computeStarPlatePlacement(sys, camera, stageWidth, stageHeight);
+      return { x: plate.x, y: plate.y, w: plate.width, h: plate.height };
+    });
+  }, [camera, measuredSvgPlateRects, scene.systems, stageHeight, stageWidth]);
+
+  const svgCollisionPills = useMemo(() => {
+    if (material) return [];
+    const obstacles: StarScreenRect[] = [];
+    for (const liveSys of frameForSvg.systems) {
+      const sys = liveSys.mark;
+      const coreScreen = worldToScreen(sys.center, camera);
+      const coreR = (sys.coreRadius + 6) * camera.zoom;
+      obstacles.push({
+        x: coreScreen.x - coreR,
+        y: coreScreen.y - coreR,
+        w: coreR * 2,
+        h: coreR * 2,
+      });
+      for (const sat of liveSys.satellites) {
+        const satScreen = worldToScreen(sat.point, camera);
+        obstacles.push({ x: satScreen.x - 13, y: satScreen.y - 13, w: 26, h: 26 });
+      }
+      if (sys.overflow !== null) {
+        const ovScreen = worldToScreen(sys.overflow.point, camera);
+        obstacles.push({ x: ovScreen.x - 20, y: ovScreen.y - 12, w: 40, h: 24 });
+      }
+      if (sys.overflowCollision !== null) {
+        const ovColScreen = worldToScreen(sys.overflowCollision.point, camera);
+        obstacles.push({ x: ovColScreen.x - 16, y: ovColScreen.y - 11, w: 32, h: 22 });
+      }
+    }
+    const placed: StarScreenRect[] = [...svgPlateRects];
+    const items: Array<{
+      readonly id: string;
+      readonly dimmed: boolean;
+      readonly selected: boolean;
+      readonly midScreen: StarPoint;
+      readonly rect: StarScreenRect;
+      readonly pathText: string;
+    }> = [];
+    for (const liveSys of frameForSvg.systems) {
+      const dimmed = selectedThread !== null && selectedThread !== liveSys.mark.threadId;
+      for (const chord of liveSys.collisions) {
+        const midScreen = worldToScreen(chord.mid, camera);
+        const pathText = compactCollisionPath(chord.mark.path, 22);
+        const estW = Math.max(paintLabels.sharedEdit.length * 5.8, pathText.length * 6.2) + 18;
+        const rect = placeCollisionPillRect(
+          midScreen,
+          Math.max(82, Math.round(estW)),
+          26,
+          obstacles,
+          placed,
+          stageWidth,
+          stageHeight,
+        );
+        placed.push(rect);
+        items.push({
+          id: chord.mark.id,
+          dimmed,
+          selected: selectedId === chord.mark.id,
+          midScreen,
+          rect,
+          pathText,
+        });
+      }
+    }
+    return items;
+  }, [
+    camera,
+    frameForSvg.systems,
+    material,
+    paintLabels.sharedEdit,
+    selectedId,
+    selectedThread,
+    stageHeight,
+    stageWidth,
+    svgPlateRects,
+  ]);
+
+  const svgTetherRoute = useMemo(() => {
+    if (
+      material ||
+      svgSelectedAnchor === null ||
+      svgSelectedScreen === null ||
+      inspectorPort === null
+    ) {
+      return null;
+    }
+    return computeInspectorTetherRoute(
+      svgSelectedScreen,
+      svgSelectedAnchor.half,
+      inspectorPort,
+      svgPlateRects,
+      stageWidth,
+      stageHeight,
+      narrowViewport || stageWidth <= 720 ? "top" : "left",
+    );
+  }, [
+    inspectorPort,
+    material,
+    narrowViewport,
+    stageHeight,
+    stageWidth,
+    svgPlateRects,
+    svgSelectedAnchor,
+    svgSelectedScreen,
+  ]);
+
+  const svgSystemByThread = useMemo(
+    () => new Map(scene.systems.map((sys) => [sys.threadId, sys])),
+    [scene.systems],
+  );
+  const blueprintGridId = `${svgClipPrefix}-blueprint-grid`;
+  const collisionHatchId = `${svgClipPrefix}-collision-hatch`;
 
   return (
     <div
@@ -1103,17 +1343,52 @@ export function ConstellationField({
           viewBox={`0 0 ${stageWidth} ${stageHeight}`}
           aria-hidden="true"
         >
+          <defs>
+            <pattern
+              id={blueprintGridId}
+              width={48}
+              height={48}
+              patternUnits="userSpaceOnUse"
+              data-slot="constellation-svg-blueprint-pattern"
+            >
+              <path d="M 48 0 L 0 0 0 48" className="syn-star-svg-grid-line" />
+              <path d="M -3 0 H 3 M 0 -3 V 3" className="syn-star-svg-grid-cross" />
+            </pattern>
+            <pattern
+              id={collisionHatchId}
+              width={6}
+              height={6}
+              patternUnits="userSpaceOnUse"
+              patternTransform="rotate(45)"
+              data-slot="constellation-svg-collision-hatch"
+            >
+              <rect width={6} height={6} className="syn-star-svg-hatch-bg" />
+              <line x1={0} y1={0} x2={0} y2={6} className="syn-star-svg-hatch-line" />
+              <line x1={3} y1={0} x2={3} y2={6} className="syn-star-svg-hatch-accent" />
+            </pattern>
+          </defs>
+          <rect
+            x={0}
+            y={0}
+            width={stageWidth}
+            height={stageHeight}
+            fill={`url(#${blueprintGridId})`}
+            className="syn-star-svg-blueprint-bg"
+          />
           <g transform={`translate(${camera.panX} ${camera.panY}) scale(${camera.zoom})`}>
-            {scene.repoLinks.map((link) => (
-              <line
-                key={link.id}
-                x1={link.from.x}
-                y1={link.from.y}
-                x2={link.to.x}
-                y2={link.to.y}
-                className="syn-star-svg-repo-link"
-              />
-            ))}
+            {scene.repoLinks.map((link) => {
+              const fromSys = svgSystemByThread.get(link.fromThreadId);
+              const toSys = svgSystemByThread.get(link.toThreadId);
+              if (fromSys === undefined || toSys === undefined) return null;
+              const arc = computeRepoSightlineArc(link, fromSys.coreRadius, toSys.coreRadius);
+              if (arc === null) return null;
+              return (
+                <g key={link.id} className="syn-star-svg-repo-group">
+                  <path d={arc.arcPath} className="syn-star-svg-repo-link" />
+                  <path d={arc.chevronPath} className="syn-star-svg-repo-chevron" />
+                </g>
+              );
+            })}
             {frameForSvg.systems.map((liveSys, sysIndex) => {
               const sys = liveSys.mark;
               const isSelected = selectedThread === sys.threadId;
@@ -1137,21 +1412,27 @@ export function ConstellationField({
                       className="syn-star-svg-corona"
                     />
                   ) : (
-                    sys.shellRadii.map((r) => (
+                    sys.shellRadii.map((r, shellIndex) => (
                       <circle
                         key={r}
                         cx={sys.center.x}
                         cy={sys.center.y}
                         r={r}
                         className="syn-star-svg-orbit"
+                        data-ring-tier={shellIndex === 0 ? "inner" : "outer"}
                       />
                     ))
                   )}
+                  <path
+                    d={svgCoreCrosshairPath(sys.center, sys.coreRadius)}
+                    className="syn-star-svg-crosshair"
+                  />
                   <circle
                     cx={sys.center.x}
                     cy={sys.center.y}
                     r={sys.coreRadius}
                     className="syn-star-svg-core"
+                    data-selected={isSelected ? "true" : undefined}
                   />
                   {logoUrl !== undefined ? (
                     <>
@@ -1182,29 +1463,15 @@ export function ConstellationField({
                   )}
                   {liveSys.collisions.map((chord) => (
                     <g key={chord.mark.id} className="syn-star-svg-collision-group">
-                      {chord.segments.map((seg) => (
-                        <path
-                          key={`${seg.from.x}:${seg.from.y}:${seg.to.x}:${seg.to.y}`}
-                          d={`M ${seg.from.x} ${seg.from.y} Q ${seg.control.x} ${seg.control.y} ${seg.to.x} ${seg.to.y}`}
-                          className="syn-star-svg-collision"
-                        />
-                      ))}
-                      <rect
-                        x={chord.mid.x - 36}
-                        y={chord.mid.y - 8}
-                        width={72}
-                        height={16}
-                        rx={4}
-                        className="syn-star-svg-collision-pill"
-                      />
-                      <text
-                        x={chord.mid.x}
-                        y={chord.mid.y + 3}
-                        textAnchor="middle"
-                        className="syn-star-svg-collision-label"
-                      >
-                        {paintLabels.sharedEdit}
-                      </text>
+                      {chord.segments.map((seg) => {
+                        const segD = `M ${seg.from.x} ${seg.from.y} Q ${seg.control.x} ${seg.control.y} ${seg.to.x} ${seg.to.y}`;
+                        return (
+                          <g key={`${seg.from.x}:${seg.from.y}:${seg.to.x}:${seg.to.y}`}>
+                            <path d={segD} className="syn-star-svg-collision-outer" />
+                            <path d={segD} className="syn-star-svg-collision" />
+                          </g>
+                        );
+                      })}
                     </g>
                   ))}
                   {liveSys.satellites.map((liveSat) => {
@@ -1219,6 +1486,14 @@ export function ConstellationField({
                         className="syn-star-svg-sat"
                         data-state={liveSat.mark.state}
                       >
+                        {liveSat.mark.parentSeatId !== null ? (
+                          <circle
+                            cx={liveSat.center.x}
+                            cy={liveSat.center.y}
+                            r={liveSat.mark.orbitRadius}
+                            className="syn-star-svg-moon-orbit"
+                          />
+                        ) : null}
                         {isAttention ? (
                           <polygon
                             points={diamondPolygonPoints(x, y, 7)}
@@ -1249,8 +1524,39 @@ export function ConstellationField({
                       </g>
                     );
                   })}
+                  {sys.overflowCollision !== null ? (
+                    <g
+                      className="syn-star-svg-overflow-collision"
+                      data-slot="constellation-svg-overflow-collision"
+                      data-collision-count={sys.overflowCollision.collisionCount}
+                    >
+                      <polygon
+                        points={chamferedPolygonAttr(
+                          sys.overflowCollision.point.x - 13,
+                          sys.overflowCollision.point.y - 9,
+                          26,
+                          18,
+                          4,
+                        )}
+                        fill={`url(#${collisionHatchId})`}
+                        className="syn-star-svg-overflow-collision-pill"
+                      />
+                      <text
+                        x={sys.overflowCollision.point.x}
+                        y={sys.overflowCollision.point.y + 3.5}
+                        textAnchor="middle"
+                        className="syn-star-svg-overflow-collision-text"
+                      >
+                        !{sys.overflowCollision.collisionCount}
+                      </text>
+                    </g>
+                  ) : null}
                   {sys.overflow !== null ? (
-                    <g className="syn-star-svg-overflow" data-slot="constellation-svg-overflow">
+                    <g
+                      className="syn-star-svg-overflow"
+                      data-slot="constellation-svg-overflow"
+                      data-has-collision={sys.overflowCollision !== null ? "true" : undefined}
+                    >
                       <rect
                         x={sys.overflow.point.x - 18}
                         y={sys.overflow.point.y - 10}
@@ -1273,15 +1579,86 @@ export function ConstellationField({
               );
             })}
           </g>
-          {svgSelectedAnchor !== null ? (
-            <path
-              d={svgBracketPath(
-                worldToScreen(svgSelectedAnchor.point, camera),
-                svgSelectedAnchor.half,
-              )}
-              className="syn-star-svg-bracket"
-              data-slot="constellation-svg-bracket"
-            />
+          {svgCollisionPills.map((pill) => {
+            const cx = pill.rect.x + pill.rect.w / 2;
+            const cy = pill.rect.y + pill.rect.h / 2;
+            const shifted = Math.hypot(cx - pill.midScreen.x, cy - pill.midScreen.y) > 8;
+            return (
+              <g
+                key={pill.id}
+                className="syn-star-svg-collision-pill-group"
+                data-dimmed={pill.dimmed ? "true" : undefined}
+                data-selected={pill.selected ? "true" : undefined}
+              >
+                {shifted ? (
+                  <line
+                    x1={pill.midScreen.x}
+                    y1={pill.midScreen.y}
+                    x2={cx}
+                    y2={cy}
+                    className="syn-star-svg-collision-leader"
+                  />
+                ) : null}
+                <polygon
+                  points={chamferedPolygonAttr(
+                    pill.rect.x,
+                    pill.rect.y,
+                    pill.rect.w,
+                    pill.rect.h,
+                    5,
+                  )}
+                  fill={`url(#${collisionHatchId})`}
+                  className="syn-star-svg-collision-pill"
+                  data-slot="constellation-svg-collision-pill"
+                />
+                <text
+                  x={cx}
+                  y={pill.rect.y + 10}
+                  textAnchor="middle"
+                  className="syn-star-svg-collision-label"
+                >
+                  {paintLabels.sharedEdit}
+                </text>
+                <text
+                  x={cx}
+                  y={pill.rect.y + 21}
+                  textAnchor="middle"
+                  className="syn-star-svg-collision-path"
+                >
+                  {pill.pathText}
+                </text>
+              </g>
+            );
+          })}
+          {svgSelectedAnchor !== null && svgSelectedScreen !== null ? (
+            <g className="syn-star-svg-target" data-slot="constellation-svg-target">
+              <path
+                d={svgBracketPath(svgSelectedScreen, svgSelectedAnchor.half)}
+                className="syn-star-svg-bracket"
+                data-slot="constellation-svg-bracket"
+              />
+              <path
+                d={svgTargetCrosshairPath(svgSelectedScreen, svgSelectedAnchor.half)}
+                className="syn-star-svg-target-crosshair"
+                data-slot="constellation-svg-target-crosshair"
+              />
+            </g>
+          ) : null}
+          {svgTetherRoute !== null ? (
+            <g
+              className="syn-star-svg-tether-group"
+              data-slot="constellation-svg-tether"
+              data-anchor-edge={svgTetherRoute.anchorEdge}
+            >
+              <path d={svgTetherRoute.svgPath} className="syn-star-svg-tether-halo" />
+              <path d={svgTetherRoute.svgPath} className="syn-star-svg-tether" />
+              <circle
+                cx={svgTetherRoute.port.x}
+                cy={svgTetherRoute.port.y}
+                r={3.2}
+                className="syn-star-svg-tether-port"
+              />
+            </g>
           ) : null}
         </svg>
       )}
@@ -1304,7 +1681,10 @@ export function ConstellationField({
           } else if (item.kind === "seat") {
             worldPt = frameForSvg.satelliteById.get(item.id)?.point ?? worldPt;
           } else if (item.kind === "path") {
-            worldPt = frameForSvg.collisionById.get(item.id)?.mid ?? worldPt;
+            worldPt =
+              frameForSvg.collisionById.get(item.id)?.mid ??
+              sys?.overflowCollision?.point ??
+              worldPt;
           } else if (item.kind === "seats" && sys?.overflow != null) {
             worldPt = sys.overflow.point;
           }
@@ -1375,6 +1755,7 @@ export function ConstellationField({
           return (
             <div
               key={sys.id}
+              ref={registerPlate(sys.id)}
               className="syn-star-plate-anchor"
               data-dimmed={dimmed ? "true" : undefined}
               data-elevated={isSystemSelected || isSystemHovered ? "true" : undefined}

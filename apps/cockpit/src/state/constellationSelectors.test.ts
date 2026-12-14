@@ -20,6 +20,7 @@ import {
   fiberCurvePath,
   fiberPacketOffsets,
   fiberStrokeWidth,
+  formatConstellationTokens,
   openMissionDraft,
   resolveFiberPhase,
   selectConstellationSystems,
@@ -746,5 +747,18 @@ describe("mission drafts", () => {
 
     openMissionDraft(state as never, { projectId: null, rosterKeyword: "council" });
     expect(state.setSelectedProjectFilterId).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("formatConstellationTokens", () => {
+  it("returns unknown marker '--' when token telemetry is missing and formats reported counts", () => {
+    expect(formatConstellationTokens(null)).toBe("--");
+    expect(formatConstellationTokens(undefined)).toBe("--");
+    expect(formatConstellationTokens(Number.NaN)).toBe("--");
+    expect(formatConstellationTokens(-5)).toBe("--");
+    expect(formatConstellationTokens(0)).toBe("0");
+    expect(formatConstellationTokens(850)).toBe("850");
+    expect(formatConstellationTokens(1_200)).toBe("1.2k");
+    expect(formatConstellationTokens(2_400_000)).toBe("2.4M");
   });
 });

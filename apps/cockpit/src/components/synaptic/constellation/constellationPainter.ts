@@ -5,6 +5,7 @@ import {
   type LiveSatellitePosition,
   type NodeSeverity,
   type OrbitalFrame,
+  type RepoConstellationLink,
   type StarPoint,
   type StarSystemMark,
 } from "./constellationScene.ts";
@@ -73,8 +74,11 @@ export interface LivePaintOptions {
   readonly hoveredId: string | null;
   readonly hoveredThreadId: string | null;
   readonly inspectorPort: StarPoint | null;
+  readonly inspectorPortEdge?: "left" | "top";
   readonly labels: StarPaintLabels;
   readonly projectLogos?: ReadonlyMap<string, StarCoreLogo>;
+  /** Measured screen-space DOM plate bounding rects for tether & collision-pill avoidance. */
+  readonly plateRects?: ReadonlyArray<StarScreenRect>;
 }
 
 export interface StarPlatePlacement {
@@ -87,11 +91,31 @@ export interface StarPlatePlacement {
   readonly above: boolean;
 }
 
-interface Rect {
+export interface StarScreenRect {
   readonly x: number;
   readonly y: number;
   readonly w: number;
   readonly h: number;
+}
+
+export interface RepoSightlineArc {
+  readonly start: StarPoint;
+  readonly control: StarPoint;
+  readonly end: StarPoint;
+  readonly mid: StarPoint;
+  readonly tangent: StarPoint;
+  readonly chevronLeft: StarPoint;
+  readonly chevronTip: StarPoint;
+  readonly chevronRight: StarPoint;
+  readonly arcPath: string;
+  readonly chevronPath: string;
+}
+
+export interface InspectorTetherRoute {
+  readonly points: ReadonlyArray<StarPoint>;
+  readonly svgPath: string;
+  readonly anchorEdge: "left" | "top";
+  readonly port: StarPoint;
 }
 
 const TAU = Math.PI * 2;
@@ -100,9 +124,148 @@ const MONO_FONT = '"Hobotnica Mono", "JetBrains Mono", ui-monospace, monospace';
 export const STAR_PLATE_WIDTH = 240;
 export const STAR_LOGO_CLIP_INSET = 1.5;
 export const STAR_LOGO_BOX_RATIO = 1.58;
+export const NARROW_VIEWPORT_MAX_WIDTH = 720;
 const STAR_PLATE_ESTIMATED_HEIGHT = 88;
 const STAR_PLATE_MIN_SCALE = 0.72;
 const STAR_PLATE_SCALE_THRESHOLD_ZOOM = 0.85;
+const TETHER_PLATE_PAD = 10;
+const TETHER_CORNER_RADIUS = 10;
+
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+function hashLinkId(input: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+/** Compact path label for shared-edit pills, preserving the filename when nested deeply. */
+export function compactCollisionPath(path: string, maxChars = 22): string {
+  const normalized = path.replaceAll("\\", "/").trim();
+  if (normalized.length <= maxChars) return normalized;
+  const parts = normalized.split("/").filter((part) => part.length > 0);
+  const tail = parts.at(-1) ?? normalized;
+  if (tail.length + 2 <= maxChars) {
+    const parent = parts.length >= 2 ? parts.at(-2)! : "";
+    const withParent = parent.length > 0 ? `${parent}/${tail}` : tail;
+    if (withParent.length + 2 <= maxChars) return `…/${withParent}`;
+    return `…/${tail}`;
+  }
+  return `…${tail.slice(-(maxChars - 1))}`;
+}
+
+/** Deterministic quadratic Bezier sightline arc with tangent-aligned midpoint directional chevron. */
+export function computeRepoSightlineArc(
+  link: Pick<RepoConstellationLink, "id" | "from" | "to">,
+  fromCoreRadius: number,
+  toCoreRadius: number,
+): RepoSightlineArc | null {
+  const dx = link.to.x - link.from.x;
+  const dy = link.to.y - link.from.y;
+  const dist = Math.hypot(dx, dy);
+  const padA = fromCoreRadius + 8;
+  const padB = toCoreRadius + 8;
+  if (dist <= padA + padB) return null;
+
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const start: StarPoint = {
+    x: round2(link.from.x + ux * padA),
+    y: round2(link.from.y + uy * padA),
+  };
+  const end: StarPoint = {
+    x: round2(link.to.x - ux * padB),
+    y: round2(link.to.y - uy * padB),
+  };
+  const chordDx = end.x - start.x;
+  const chordDy = end.y - start.y;
+  const span = Math.hypot(chordDx, chordDy);
+  if (span < 4) return null;
+
+  const tx = chordDx / span;
+  const ty = chordDy / span;
+  const nx = -ty;
+  const ny = tx;
+  const bowSign = hashLinkId(link.id) % 2 === 0 ? -1 : 1;
+  const bow = Math.max(16, Math.min(56, span * 0.17)) * bowSign;
+  const chordMidX = (start.x + end.x) / 2;
+  const chordMidY = (start.y + end.y) / 2;
+  const control: StarPoint = {
+    x: round2(chordMidX + nx * bow),
+    y: round2(chordMidY + ny * bow),
+  };
+  const mid: StarPoint = {
+    x: round2(0.25 * start.x + 0.5 * control.x + 0.25 * end.x),
+    y: round2(0.25 * start.y + 0.5 * control.y + 0.25 * end.y),
+  };
+
+  // For any quadratic Bezier B(t), B'(0.5) = end - start, so unit tangent at mid is exact (tx, ty).
+  const chevLen = 6;
+  const chevHalfW = 4;
+  const chevronTip: StarPoint = {
+    x: round2(mid.x + tx * (chevLen * 0.5)),
+    y: round2(mid.y + ty * (chevLen * 0.5)),
+  };
+  const backX = mid.x - tx * (chevLen * 0.5);
+  const backY = mid.y - ty * (chevLen * 0.5);
+  const chevronLeft: StarPoint = {
+    x: round2(backX + nx * chevHalfW),
+    y: round2(backY + ny * chevHalfW),
+  };
+  const chevronRight: StarPoint = {
+    x: round2(backX - nx * chevHalfW),
+    y: round2(backY - ny * chevHalfW),
+  };
+
+  return {
+    start,
+    control,
+    end,
+    mid,
+    tangent: { x: round2(tx), y: round2(ty) },
+    chevronLeft,
+    chevronTip,
+    chevronRight,
+    arcPath: `M ${start.x} ${start.y} Q ${control.x} ${control.y} ${end.x} ${end.y}`,
+    chevronPath: `M ${chevronLeft.x} ${chevronLeft.y} L ${chevronTip.x} ${chevronTip.y} L ${chevronRight.x} ${chevronRight.y}`,
+  };
+}
+
+/** 8-vertex chamfered/notched octagon path shared by canvas and SVG collision badges & pills. */
+export function chamferedRectPoints(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  cut: number,
+): ReadonlyArray<StarPoint> {
+  const c = Math.max(1, Math.min(cut, width / 3, height / 3));
+  return [
+    { x: round2(x + c), y: round2(y) },
+    { x: round2(x + width - c), y: round2(y) },
+    { x: round2(x + width), y: round2(y + c) },
+    { x: round2(x + width), y: round2(y + height - c) },
+    { x: round2(x + width - c), y: round2(y + height) },
+    { x: round2(x + c), y: round2(y + height) },
+    { x: round2(x), y: round2(y + height - c) },
+    { x: round2(x), y: round2(y + c) },
+  ];
+}
+
+export function chamferedPolygonAttr(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  cut: number,
+): string {
+  return chamferedRectPoints(x, y, width, height, cut)
+    .map((pt) => `${pt.x},${pt.y}`)
+    .join(" ");
+}
 
 const hex = (value: string): StarRgb => ({
   r: Number.parseInt(value.slice(1, 3), 16),
@@ -242,7 +405,7 @@ export function computeStarPlatePlacement(
   };
 }
 
-function rectsOverlap(a: Rect, b: Rect, pad = 4): boolean {
+function rectsOverlap(a: StarScreenRect, b: StarScreenRect, pad = 4): boolean {
   return !(
     a.x + a.w + pad <= b.x ||
     b.x + b.w + pad <= a.x ||
@@ -251,11 +414,342 @@ function rectsOverlap(a: Rect, b: Rect, pad = 4): boolean {
   );
 }
 
-function overlapArea(a: Rect, b: Rect, pad = 4): number {
+function overlapArea(a: StarScreenRect, b: StarScreenRect, pad = 4): number {
   if (!rectsOverlap(a, b, pad)) return 0;
   const xOverlap = Math.min(a.x + a.w + pad, b.x + b.w + pad) - Math.max(a.x, b.x);
   const yOverlap = Math.min(a.y + a.h + pad, b.y + b.h + pad) - Math.max(a.y, b.y);
   return Math.max(0, xOverlap) * Math.max(0, yOverlap);
+}
+
+/** Exact Liang-Barsky test for whether segment a->b passes through the strict interior of rect. */
+export function segmentIntersectsRect(
+  a: StarPoint,
+  b: StarPoint,
+  rect: StarScreenRect,
+  pad = 0,
+): boolean {
+  const minX = rect.x - pad;
+  const maxX = rect.x + rect.w + pad;
+  const minY = rect.y - pad;
+  const maxY = rect.y + rect.h + pad;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  let t0 = 0;
+  let t1 = 1;
+
+  const clip = (p: number, q: number): boolean => {
+    if (Math.abs(p) < 1e-9) return q > 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+
+  if (
+    clip(-dx, a.x - minX) &&
+    clip(dx, maxX - a.x) &&
+    clip(-dy, a.y - minY) &&
+    clip(dy, maxY - a.y)
+  ) {
+    return t1 > t0 + 1e-4;
+  }
+  return false;
+}
+
+function simplifyWaypoints(raw: ReadonlyArray<StarPoint>): ReadonlyArray<StarPoint> {
+  const deduped: StarPoint[] = [];
+  for (const pt of raw) {
+    const prev = deduped.at(-1);
+    if (prev !== undefined && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 0.75) continue;
+    deduped.push({ x: round2(pt.x), y: round2(pt.y) });
+  }
+  if (deduped.length <= 2) return deduped;
+  const result: StarPoint[] = [deduped[0]!];
+  for (let i = 1; i < deduped.length - 1; i += 1) {
+    const prev = result.at(-1)!;
+    const cur = deduped[i]!;
+    const next = deduped[i + 1]!;
+    const cross = Math.abs(
+      (cur.x - prev.x) * (next.y - cur.y) - (cur.y - prev.y) * (next.x - cur.x),
+    );
+    const dot = (cur.x - prev.x) * (next.x - cur.x) + (cur.y - prev.y) * (next.y - cur.y);
+    if (cross < 0.5 && dot >= 0) continue;
+    result.push(cur);
+  }
+  result.push(deduped.at(-1)!);
+  return result;
+}
+
+function buildRoundedPolylineSvgPath(
+  points: ReadonlyArray<StarPoint>,
+  cornerRadius = TETHER_CORNER_RADIUS,
+): string {
+  if (points.length === 0) return "";
+  if (points.length === 1) return `M ${points[0]!.x} ${points[0]!.y}`;
+  const parts: string[] = [`M ${points[0]!.x} ${points[0]!.y}`];
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const prev = points[i - 1]!;
+    const cur = points[i]!;
+    const next = points[i + 1]!;
+    const d1 = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+    const d2 = Math.hypot(next.x - cur.x, next.y - cur.y);
+    const r = Math.min(cornerRadius, d1 * 0.4, d2 * 0.4);
+    if (r < 1) {
+      parts.push(`L ${cur.x} ${cur.y}`);
+      continue;
+    }
+    const enterX = round2(cur.x - ((cur.x - prev.x) / d1) * r);
+    const enterY = round2(cur.y - ((cur.y - prev.y) / d1) * r);
+    const exitX = round2(cur.x + ((next.x - cur.x) / d2) * r);
+    const exitY = round2(cur.y + ((next.y - cur.y) / d2) * r);
+    parts.push(`L ${enterX} ${enterY} Q ${cur.x} ${cur.y} ${exitX} ${exitY}`);
+  }
+  const last = points.at(-1)!;
+  parts.push(`L ${last.x} ${last.y}`);
+  return parts.join(" ");
+}
+
+function traceRoundedPolyline(
+  ctx: CanvasRenderingContext2D,
+  points: ReadonlyArray<StarPoint>,
+  cornerRadius = TETHER_CORNER_RADIUS,
+): void {
+  if (points.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(points[0]!.x, points[0]!.y);
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const prev = points[i - 1]!;
+    const cur = points[i]!;
+    const next = points[i + 1]!;
+    const d1 = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+    const d2 = Math.hypot(next.x - cur.x, next.y - cur.y);
+    const r = Math.min(cornerRadius, d1 * 0.4, d2 * 0.4);
+    if (r < 1) {
+      ctx.lineTo(cur.x, cur.y);
+      continue;
+    }
+    const enterX = cur.x - ((cur.x - prev.x) / d1) * r;
+    const enterY = cur.y - ((cur.y - prev.y) / d1) * r;
+    const exitX = cur.x + ((next.x - cur.x) / d2) * r;
+    const exitY = cur.y + ((next.y - cur.y) / d2) * r;
+    ctx.lineTo(enterX, enterY);
+    ctx.quadraticCurveTo(cur.x, cur.y, exitX, exitY);
+  }
+  const last = points.at(-1)!;
+  ctx.lineTo(last.x, last.y);
+}
+
+/**
+ * Routes the live Inspector sightline tether around measured DOM plate bounding rects with
+ * clean rounded elbows, anchoring to the top edge of the bottom sheet on narrow (<=720px) viewports.
+ */
+export function computeInspectorTetherRoute(
+  anchorCenter: StarPoint,
+  anchorHalf: number,
+  port: StarPoint,
+  plateObstacles: ReadonlyArray<StarScreenRect>,
+  viewportWidth: number,
+  viewportHeight: number,
+  edgeOverride?: "left" | "top",
+): InspectorTetherRoute {
+  const anchorEdge: "left" | "top" =
+    edgeOverride ?? (viewportWidth <= NARROW_VIEWPORT_MAX_WIDTH ? "top" : "left");
+
+  const start: StarPoint =
+    anchorEdge === "top"
+      ? {
+          x: round2(anchorCenter.x),
+          y: round2(
+            anchorCenter.y + (port.y >= anchorCenter.y ? anchorHalf + 4 : -(anchorHalf + 4)),
+          ),
+        }
+      : {
+          x: round2(
+            anchorCenter.x + (port.x >= anchorCenter.x ? anchorHalf + 4 : -(anchorHalf + 4)),
+          ),
+          y: round2(anchorCenter.y),
+        };
+
+  const approach: StarPoint =
+    anchorEdge === "top"
+      ? {
+          x: round2(port.x),
+          y: round2(
+            port.y >= start.y
+              ? Math.max(Math.min(start.y, port.y - 8), port.y - 24)
+              : Math.min(Math.max(start.y, port.y + 8), port.y + 24),
+          ),
+        }
+      : {
+          x: round2(
+            port.x >= start.x
+              ? Math.max(Math.min(start.x + 14, port.x - 10), port.x - 28)
+              : Math.min(Math.max(start.x - 14, port.x + 10), port.x + 28),
+          ),
+          y: round2(port.y),
+        };
+
+  const clampX = (x: number) => Math.max(10, Math.min(viewportWidth - 10, x));
+  const clampY = (y: number) => Math.max(10, Math.min(viewportHeight - 10, y));
+  const candidates: Array<ReadonlyArray<StarPoint>> = [];
+
+  if (anchorEdge === "top") {
+    const midY = (start.y + approach.y) / 2;
+    candidates.push([start, { x: start.x, y: approach.y }, approach, port]);
+    candidates.push([start, { x: approach.x, y: start.y }, approach, port]);
+    candidates.push([start, { x: start.x, y: midY }, { x: approach.x, y: midY }, approach, port]);
+  } else {
+    const midX = (start.x + approach.x) / 2;
+    candidates.push([start, { x: approach.x, y: start.y }, approach, port]);
+    candidates.push([start, { x: start.x, y: approach.y }, approach, port]);
+    candidates.push([start, { x: midX, y: start.y }, { x: midX, y: approach.y }, approach, port]);
+  }
+
+  const corridorYs = new Set<number>([14, Math.max(14, viewportHeight - 14)]);
+  const corridorXs = new Set<number>([14, Math.max(14, viewportWidth - 14)]);
+  for (const rect of plateObstacles) {
+    corridorYs.add(round2(clampY(rect.y - TETHER_PLATE_PAD)));
+    corridorYs.add(round2(clampY(rect.y + rect.h + TETHER_PLATE_PAD)));
+    corridorXs.add(round2(clampX(rect.x - TETHER_PLATE_PAD)));
+    corridorXs.add(round2(clampX(rect.x + rect.w + TETHER_PLATE_PAD)));
+  }
+
+  for (const cy of corridorYs) {
+    candidates.push([start, { x: start.x, y: cy }, { x: approach.x, y: cy }, approach, port]);
+  }
+  for (const cx of corridorXs) {
+    candidates.push([start, { x: cx, y: start.y }, { x: cx, y: approach.y }, approach, port]);
+  }
+  // 2-axis escape corridors handle plates sitting directly below/beside the selected star itself.
+  for (const cx of corridorXs) {
+    for (const cy of corridorYs) {
+      candidates.push([
+        start,
+        { x: cx, y: start.y },
+        { x: cx, y: cy },
+        { x: approach.x, y: cy },
+        approach,
+        port,
+      ]);
+      candidates.push([
+        start,
+        { x: start.x, y: cy },
+        { x: cx, y: cy },
+        { x: cx, y: approach.y },
+        approach,
+        port,
+      ]);
+    }
+  }
+
+  const scoreRoute = (pts: ReadonlyArray<StarPoint>): number => {
+    let hits = 0;
+    let length = 0;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const a = pts[i]!;
+      const b = pts[i + 1]!;
+      length += Math.hypot(b.x - a.x, b.y - a.y);
+      for (const rect of plateObstacles) {
+        if (segmentIntersectsRect(a, b, rect, TETHER_PLATE_PAD - 2)) {
+          hits += 1;
+        }
+      }
+    }
+    const bends = Math.max(0, pts.length - 2);
+    return hits * 100_000 + length + bends * 24;
+  };
+
+  let bestPoints = simplifyWaypoints(candidates[0]!);
+  let bestScore = scoreRoute(bestPoints);
+  for (let i = 1; i < candidates.length; i += 1) {
+    const simplified = simplifyWaypoints(candidates[i]!);
+    const score = scoreRoute(simplified);
+    if (score < bestScore) {
+      bestScore = score;
+      bestPoints = simplified;
+    }
+  }
+
+  return {
+    points: bestPoints,
+    svgPath: buildRoundedPolylineSvgPath(bestPoints),
+    anchorEdge,
+    port: { x: round2(port.x), y: round2(port.y) },
+  };
+}
+
+/** Places a shared-edit collision pill clear of star cores, satellites, and DOM plates. */
+export function placeCollisionPillRect(
+  midScreen: StarPoint,
+  pillW: number,
+  pillH: number,
+  obstacles: ReadonlyArray<StarScreenRect>,
+  placed: ReadonlyArray<StarScreenRect>,
+  viewportW: number,
+  viewportH: number,
+): StarScreenRect {
+  const halfW = pillW / 2;
+  const halfH = pillH / 2;
+  const offsets: ReadonlyArray<readonly [number, number]> = [
+    [0, 0],
+    [0, -(pillH + 10)],
+    [0, pillH + 10],
+    [pillW * 0.62, 0],
+    [-pillW * 0.62, 0],
+    [pillW * 0.52, -(pillH + 10)],
+    [-pillW * 0.52, -(pillH + 10)],
+    [pillW * 0.52, pillH + 10],
+    [-pillW * 0.52, pillH + 10],
+    [0, -(pillH * 2 + 18)],
+    [0, pillH * 2 + 18],
+  ];
+  let bestRect: StarScreenRect = {
+    x: round2(midScreen.x - halfW),
+    y: round2(midScreen.y - halfH),
+    w: pillW,
+    h: pillH,
+  };
+  let bestPenalty = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < offsets.length; i += 1) {
+    const [ox, oy] = offsets[i]!;
+    const candidate: StarScreenRect = {
+      x: round2(midScreen.x - halfW + ox),
+      y: round2(midScreen.y - halfH + oy),
+      w: pillW,
+      h: pillH,
+    };
+    // Small distance tie-breaker keeps the pill close to chord midpoint when unblocked.
+    const score = scoreLabelRect(candidate, obstacles, placed, viewportW, viewportH) + i * 2;
+    if (score < bestPenalty) {
+      bestPenalty = score;
+      bestRect = candidate;
+      if (score <= 2) break;
+    }
+  }
+  return bestRect;
+}
+
+function drawChamferedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  cut: number,
+): void {
+  const pts = chamferedRectPoints(x, y, width, height, cut);
+  ctx.beginPath();
+  for (let i = 0; i < pts.length; i += 1) {
+    const pt = pts[i]!;
+    if (i === 0) ctx.moveTo(pt.x, pt.y);
+    else ctx.lineTo(pt.x, pt.y);
+  }
+  ctx.closePath();
 }
 
 function drawRoundedRect(
@@ -429,6 +923,7 @@ export function paintStarfieldBackdrop(
   ctx.lineWidth = 1;
   ctx.stroke();
 
+  // Layer 1a: deep star-dust parallax field (0.15x camera pan).
   let seed = 918273645;
   const rand = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -446,6 +941,38 @@ export function paintStarfieldBackdrop(
     ctx.beginPath();
     ctx.arc(sx, sy, r, 0, TAU);
     ctx.fill();
+  }
+
+  // Layer 1b: subtly brighter midground star-dust parallax field (0.35x camera pan, deterministically seeded).
+  let midSeed = 2718281829;
+  const midRand = () => {
+    midSeed = (Math.imul(midSeed, 1664525) + 1013904223) >>> 0;
+    return midSeed / 4294967296;
+  };
+  const midStarCount = Math.min(64, Math.max(24, Math.round((width * height) / 26_000)));
+  const midBoost = rich ? 1.15 : 1;
+  for (let i = 0; i < midStarCount; i += 1) {
+    const mx = (((midRand() * width + camera.panX * 0.35) % width) + width) % width;
+    const my = (((midRand() * height + camera.panY * 0.35) % height) + height) % height;
+    const mr = 0.85 + midRand() * 1.1;
+    const tonePick = midRand();
+    const color =
+      tonePick > 0.78 ? tokens.cyan : tonePick > 0.62 ? tokens.brand : tokens.inkPrimary;
+    const alpha = Math.min(0.84, (0.24 + midRand() * 0.4) * midBoost);
+    ctx.fillStyle = rgba(color, alpha);
+    ctx.beginPath();
+    ctx.arc(mx, my, mr, 0, TAU);
+    ctx.fill();
+    if (mr > 1.72) {
+      ctx.beginPath();
+      ctx.moveTo(mx - 3, my);
+      ctx.lineTo(mx + 3, my);
+      ctx.moveTo(mx, my - 3);
+      ctx.lineTo(mx, my + 3);
+      ctx.strokeStyle = rgba(color, alpha * 0.45);
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+    }
   }
 
   ctx.restore();
@@ -645,9 +1172,9 @@ function drawTargetBrackets(
 }
 
 function scoreLabelRect(
-  rect: Rect,
-  obstacles: ReadonlyArray<Rect>,
-  placed: ReadonlyArray<Rect>,
+  rect: StarScreenRect,
+  obstacles: ReadonlyArray<StarScreenRect>,
+  placed: ReadonlyArray<StarScreenRect>,
   viewportW: number,
   viewportH: number,
 ): number {
@@ -681,8 +1208,10 @@ export function paintConstellationLive(
     hoveredId,
     hoveredThreadId,
     inspectorPort,
+    inspectorPortEdge,
     labels,
     projectLogos,
+    plateRects,
   } = options;
   const { tokens, rgba } = palette;
 
@@ -699,28 +1228,33 @@ export function paintConstellationLive(
     const fromSys = systemByThread.get(link.fromThreadId);
     const toSys = systemByThread.get(link.toThreadId);
     if (fromSys === undefined || toSys === undefined) continue;
-    const dx = link.to.x - link.from.x;
-    const dy = link.to.y - link.from.y;
-    const dist = Math.hypot(dx, dy);
-    const padA = fromSys.coreRadius + 8;
-    const padB = toSys.coreRadius + 8;
-    if (dist <= padA + padB) continue;
-    const nx = dx / dist;
-    const ny = dy / dist;
+    const arc = computeRepoSightlineArc(link, fromSys.coreRadius, toSys.coreRadius);
+    if (arc === null) continue;
     const emphasized =
       selectedThreadId === link.fromThreadId ||
       selectedThreadId === link.toThreadId ||
       hoveredThreadId === link.fromThreadId ||
       hoveredThreadId === link.toThreadId;
-    const alpha = selectedThreadId !== null && !emphasized ? 0.14 : emphasized ? 0.45 : 0.28;
+    const alpha = selectedThreadId !== null && !emphasized ? 0.14 : emphasized ? 0.48 : 0.3;
 
     ctx.save();
     ctx.beginPath();
     ctx.setLineDash([3, 6]);
-    ctx.moveTo(link.from.x + nx * padA, link.from.y + ny * padA);
-    ctx.lineTo(link.to.x - nx * padB, link.to.y - ny * padB);
+    ctx.moveTo(arc.start.x, arc.start.y);
+    ctx.quadraticCurveTo(arc.control.x, arc.control.y, arc.end.x, arc.end.y);
     ctx.strokeStyle = rgba(tokens.cyan, alpha);
-    ctx.lineWidth = emphasized ? 1.3 : 1;
+    ctx.lineWidth = emphasized ? 1.35 : 1.05;
+    ctx.stroke();
+
+    // Crisp midpoint directional chevron aligned to the arc tangent.
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(arc.chevronLeft.x, arc.chevronLeft.y);
+    ctx.lineTo(arc.chevronTip.x, arc.chevronTip.y);
+    ctx.lineTo(arc.chevronRight.x, arc.chevronRight.y);
+    ctx.strokeStyle = rgba(tokens.cyan, Math.min(0.92, alpha * 1.85));
+    ctx.lineWidth = emphasized ? 1.45 : 1.15;
+    ctx.lineCap = "round";
     ctx.stroke();
     ctx.restore();
   }
@@ -864,36 +1398,33 @@ export function paintConstellationLive(
     ctx.lineWidth = isCoreSelected ? 2 : 1.5;
     ctx.stroke();
 
-    // Multi-segment shared-edit amber arcs + clickable pill.
+    // Double-stroked rose-edged amber warning bands for visible shared-edit chords.
     for (const chord of liveSystem.collisions) {
       const chordSelected = selectedId === chord.mark.id;
       const chordHovered = hoveredId === chord.mark.id;
+      const emphasized = chordSelected || chordHovered;
       ctx.save();
+      ctx.lineCap = "round";
       ctx.beginPath();
-      ctx.setLineDash([4, 4]);
       for (const seg of chord.segments) {
         ctx.moveTo(seg.from.x, seg.from.y);
         ctx.quadraticCurveTo(seg.control.x, seg.control.y, seg.to.x, seg.to.y);
       }
-      ctx.strokeStyle = rgba(tokens.amber, chordSelected || chordHovered ? 0.96 : 0.72);
-      ctx.lineWidth = chordSelected || chordHovered ? 2 : 1.4;
+      ctx.setLineDash([]);
+      ctx.strokeStyle = rgba(tokens.rose, emphasized ? 0.8 : 0.56);
+      ctx.lineWidth = emphasized ? 5.2 : 4.2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      for (const seg of chord.segments) {
+        ctx.moveTo(seg.from.x, seg.from.y);
+        ctx.quadraticCurveTo(seg.control.x, seg.control.y, seg.to.x, seg.to.y);
+      }
+      ctx.setLineDash([5, 3]);
+      ctx.strokeStyle = rgba(tokens.amber, emphasized ? 1 : 0.92);
+      ctx.lineWidth = emphasized ? 2.2 : 1.7;
       ctx.stroke();
       ctx.setLineDash([]);
-
-      ctx.font = `500 9.5px ${MONO_FONT}`;
-      const pillText = labels.sharedEdit;
-      const textW = ctx.measureText(pillText).width;
-      const pw = textW + 12;
-      const ph = 16;
-      drawRoundedRect(ctx, chord.mid.x - pw / 2, chord.mid.y - ph / 2, pw, ph, 4);
-      ctx.fillStyle = rgba(tokens.panel, 0.95);
-      ctx.fill();
-      ctx.strokeStyle = rgba(tokens.amber, 0.78);
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.fillStyle = rgba(tokens.amber, 0.98);
-      ctx.textBaseline = "middle";
-      ctx.fillText(pillText, chord.mid.x - textW / 2, chord.mid.y + 0.5);
       ctx.restore();
     }
 
@@ -901,10 +1432,41 @@ export function paintConstellationLive(
       paintSatelliteBody(ctx, liveSat, options, dim);
     }
 
+    if (sys.overflowCollision !== null) {
+      const ovCol = sys.overflowCollision;
+      const ovColSelected =
+        selectedId === ovCol.id ||
+        ovCol.collisions.some((entry) => `path:${sys.threadId}:${entry.path}` === selectedId);
+      const ovColHovered = hoveredId === ovCol.id;
+      const badgeLabel = `!${ovCol.collisionCount}`;
+      ctx.save();
+      ctx.font = `700 9.5px ${MONO_FONT}`;
+      const tw = ctx.measureText(badgeLabel).width;
+      const pw = Math.max(24, tw + 12);
+      const ph = 18;
+      const bx = ovCol.point.x - pw / 2;
+      const by = ovCol.point.y - ph / 2;
+      drawChamferedRect(ctx, bx, by, pw, ph, 4);
+      ctx.fillStyle = rgba(tokens.panel, 0.97);
+      ctx.fill();
+      ctx.strokeStyle = rgba(tokens.rose, ovColSelected || ovColHovered ? 1 : 0.9);
+      ctx.lineWidth = ovColSelected || ovColHovered ? 2.2 : 1.7;
+      ctx.stroke();
+      drawChamferedRect(ctx, bx + 1.5, by + 1.5, pw - 3, ph - 3, 3);
+      ctx.strokeStyle = rgba(tokens.amber, ovColSelected || ovColHovered ? 0.95 : 0.72);
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+      ctx.fillStyle = rgba(tokens.amber, 1);
+      ctx.textBaseline = "middle";
+      ctx.fillText(badgeLabel, ovCol.point.x - tw / 2, ovCol.point.y + 0.5);
+      ctx.restore();
+    }
+
     if (sys.overflow !== null) {
       const ov = sys.overflow;
       const ovSelected = selectedId === ov.id;
       const ovHovered = hoveredId === ov.id;
+      const hasHiddenCollision = sys.overflowCollision !== null;
       const label = `+${ov.count}`;
       ctx.font = `600 10.5px ${MONO_FONT}`;
       const tw = ctx.measureText(label).width;
@@ -913,10 +1475,12 @@ export function paintConstellationLive(
       drawRoundedRect(ctx, ov.point.x - pw / 2, ov.point.y - ph / 2, pw, ph, 5);
       ctx.fillStyle = rgba(tokens.panel, 0.96);
       ctx.fill();
-      ctx.strokeStyle = rgba(tokens.cyan, ovSelected || ovHovered ? 0.95 : 0.65);
+      ctx.strokeStyle = hasHiddenCollision
+        ? rgba(tokens.rose, ovSelected || ovHovered ? 1 : 0.82)
+        : rgba(tokens.cyan, ovSelected || ovHovered ? 0.95 : 0.65);
       ctx.lineWidth = ovSelected || ovHovered ? 1.6 : 1.1;
       ctx.stroke();
-      ctx.fillStyle = rgba(tokens.cyan, 0.98);
+      ctx.fillStyle = rgba(hasHiddenCollision ? tokens.amber : tokens.cyan, 0.98);
       ctx.textBaseline = "middle";
       ctx.fillText(label, ov.point.x - tw / 2, ov.point.y + 0.5);
     }
@@ -927,7 +1491,7 @@ export function paintConstellationLive(
   ctx.restore(); // end world transform
 
   // 2. Screen-space label placement pass (avoids covering star cores, satellites, beacons, or edges).
-  const obstacles: Rect[] = [];
+  const obstacles: StarScreenRect[] = [];
   for (const liveSys of frame.systems) {
     const sys = liveSys.mark;
     const coreScreen = worldToScreen(sys.center, camera);
@@ -947,15 +1511,85 @@ export function paintConstellationLive(
       const ovScreen = worldToScreen(sys.overflow.point, camera);
       obstacles.push({ x: ovScreen.x - 20, y: ovScreen.y - 12, w: 40, h: 24 });
     }
+    if (sys.overflowCollision !== null) {
+      const ovColScreen = worldToScreen(sys.overflowCollision.point, camera);
+      obstacles.push({ x: ovColScreen.x - 16, y: ovColScreen.y - 11, w: 32, h: 22 });
+    }
   }
 
-  const placedLabels: Rect[] = [];
+  const plateObstacles: ReadonlyArray<StarScreenRect> =
+    plateRects !== undefined && plateRects.length > 0
+      ? plateRects
+      : frame.systems.map((liveSys) => {
+          const plate = computeStarPlatePlacement(liveSys.mark, camera, width, height);
+          return { x: plate.x, y: plate.y, w: plate.width, h: plate.height };
+        });
+
+  const placedLabels: StarScreenRect[] = [...plateObstacles];
   const showSatelliteLabels = camera.zoom >= 0.72 && scene.systems.length <= 6;
 
-  // Reserve orchestrator DOM card bounds so satellite callout pills steer clear of the sidebar cards.
+  // Place chamfered/notched shared-edit file-path pills clear of DOM plates and star cores.
   for (const liveSys of frame.systems) {
-    const plate = computeStarPlatePlacement(liveSys.mark, camera, width, height);
-    placedLabels.push({ x: plate.x, y: plate.y, w: plate.width, h: plate.height });
+    const sys = liveSys.mark;
+    const isSystemSelected = selectedThreadId === sys.threadId;
+    const dim = selectedThreadId !== null && !isSystemSelected ? 0.34 : 1;
+    for (const chord of liveSys.collisions) {
+      const chordSelected = selectedId === chord.mark.id;
+      const chordHovered = hoveredId === chord.mark.id;
+      const emphasized = chordSelected || chordHovered;
+      const midScreen = worldToScreen(chord.mid, camera);
+      const pathText = compactCollisionPath(chord.mark.path, 22);
+      ctx.font = `600 8.5px ${MONO_FONT}`;
+      const kickerW = ctx.measureText(labels.sharedEdit).width;
+      ctx.font = `500 9.5px ${MONO_FONT}`;
+      const pathW = ctx.measureText(pathText).width;
+      const pillW = Math.max(kickerW, pathW) + 18;
+      const pillH = 26;
+      const pillRect = placeCollisionPillRect(
+        midScreen,
+        pillW,
+        pillH,
+        obstacles,
+        placedLabels,
+        width,
+        height,
+      );
+      placedLabels.push(pillRect);
+
+      const pillCenterX = pillRect.x + pillRect.w / 2;
+      const pillCenterY = pillRect.y + pillRect.h / 2;
+
+      ctx.save();
+      ctx.globalAlpha = dim;
+      if (Math.hypot(pillCenterX - midScreen.x, pillCenterY - midScreen.y) > 8) {
+        ctx.beginPath();
+        ctx.moveTo(midScreen.x, midScreen.y);
+        ctx.lineTo(pillCenterX, pillCenterY);
+        ctx.strokeStyle = rgba(tokens.amber, 0.55);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+      drawChamferedRect(ctx, pillRect.x, pillRect.y, pillRect.w, pillRect.h, 5);
+      ctx.fillStyle = rgba(tokens.panel, 0.96);
+      ctx.fill();
+      ctx.strokeStyle = rgba(tokens.rose, emphasized ? 0.98 : 0.78);
+      ctx.lineWidth = emphasized ? 1.8 : 1.3;
+      ctx.stroke();
+
+      drawChamferedRect(ctx, pillRect.x + 1.5, pillRect.y + 1.5, pillRect.w - 3, pillRect.h - 3, 4);
+      ctx.strokeStyle = rgba(tokens.amber, emphasized ? 0.95 : 0.65);
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+
+      ctx.textBaseline = "middle";
+      ctx.font = `600 8.5px ${MONO_FONT}`;
+      ctx.fillStyle = rgba(tokens.rose, 0.96);
+      ctx.fillText(labels.sharedEdit, pillCenterX - kickerW / 2, pillRect.y + 8.5);
+      ctx.font = `500 9.5px ${MONO_FONT}`;
+      ctx.fillStyle = rgba(tokens.amber, 0.98);
+      ctx.fillText(pathText, pillCenterX - pathW / 2, pillRect.y + 19);
+      ctx.restore();
+    }
   }
 
   // Place satellite callouts (eliding low-priority ones only if they would collide with a mark/plate).
@@ -994,7 +1628,7 @@ export function paintConstellationLive(
       const offset = (isMoon ? 9 : 13) * Math.max(0.75, Math.min(1.2, camera.zoom));
       const rightFirst = Math.cos(angleRad) >= -0.12;
 
-      const candidates: ReadonlyArray<Rect> = rightFirst
+      const candidates: ReadonlyArray<StarScreenRect> = rightFirst
         ? [
             { x: screenPt.x + offset, y: screenPt.y - pillH / 2, w: pillW, h: pillH },
             { x: screenPt.x - offset - pillW, y: screenPt.y - pillH / 2, w: pillW, h: pillH },
@@ -1069,33 +1703,30 @@ export function paintConstellationLive(
       drawTargetBrackets(ctx, screenPos, anchor.half, rgba(tokens.cyan, 0.95));
 
       if (inspectorPort !== null) {
-        const startX =
-          screenPos.x + (inspectorPort.x >= screenPos.x ? anchor.half + 4 : -(anchor.half + 4));
-        const startY = screenPos.y;
-        const elbowX =
-          inspectorPort.x >= startX
-            ? Math.max(startX + 18, inspectorPort.x - 36)
-            : Math.min(startX - 18, inspectorPort.x + 36);
+        const route = computeInspectorTetherRoute(
+          screenPos,
+          anchor.half,
+          inspectorPort,
+          plateObstacles,
+          width,
+          height,
+          inspectorPortEdge,
+        );
 
         ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(startX, startY);
-        ctx.lineTo(elbowX, inspectorPort.y);
-        ctx.lineTo(inspectorPort.x, inspectorPort.y);
-        ctx.strokeStyle = rgba(tokens.cyan, 0.25);
+        ctx.lineCap = "round";
+        traceRoundedPolyline(ctx, route.points);
+        ctx.strokeStyle = rgba(tokens.cyan, 0.24);
         ctx.lineWidth = 4;
         ctx.stroke();
 
-        ctx.beginPath();
-        ctx.moveTo(startX, startY);
-        ctx.lineTo(elbowX, inspectorPort.y);
-        ctx.lineTo(inspectorPort.x, inspectorPort.y);
-        ctx.strokeStyle = rgba(tokens.cyan, 0.88);
-        ctx.lineWidth = 1.4;
+        traceRoundedPolyline(ctx, route.points);
+        ctx.strokeStyle = rgba(tokens.cyan, 0.9);
+        ctx.lineWidth = 1.45;
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(inspectorPort.x, inspectorPort.y, 3.2, 0, TAU);
+        ctx.arc(route.port.x, route.port.y, 3.2, 0, TAU);
         ctx.fillStyle = rgba(tokens.cyan, 1);
         ctx.fill();
         ctx.restore();

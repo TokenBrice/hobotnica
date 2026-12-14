@@ -5,6 +5,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import type { CockpitStoreState } from "./cockpitStore.ts";
+import { formatCompactTokens } from "./cockpitHelpers.ts";
 import {
   resolveRootTone,
   selectFleetIndex,
@@ -296,6 +297,12 @@ export function selectConstellationSystems(
         Number(right.collisions.length > 0) - Number(left.collisions.length > 0) ||
         compareThreadNodes(left.thread, right.thread),
     );
+}
+
+/** Formats optional token telemetry, returning "--" when unreported instead of falsely showing 0. */
+export function formatConstellationTokens(tokens: number | null | undefined): string {
+  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) return "--";
+  return formatCompactTokens(tokens);
 }
 
 /** Unarchived projects for selectors, by title. */

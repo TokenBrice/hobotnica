@@ -234,6 +234,21 @@ export interface OverflowMark {
   readonly point: StarPoint;
 }
 
+export interface OverflowCollisionMark {
+  /** Selection-compatible mark ID (`path:${threadId}:${primaryPath}`). */
+  readonly id: string;
+  readonly threadId: string;
+  /** Number of shared-edit paths involving at least one hidden (overflow) writer. */
+  readonly collisionCount: number;
+  /** Distinct hidden (overflow) writers participating in shared-edit collisions. */
+  readonly hiddenWriterCount: number;
+  readonly primaryPath: string;
+  readonly primaryCollision: ConstellationCollision;
+  readonly collisions: ReadonlyArray<ConstellationCollision>;
+  /** World-space badge anchor at the star core perimeter. */
+  readonly point: StarPoint;
+}
+
 export interface CollisionMark {
   readonly id: string;
   readonly threadId: string;
@@ -261,6 +276,7 @@ export interface StarSystemMark {
   /** Satellites ordered topologically parent-first (ascending nesting depth). */
   readonly satellites: ReadonlyArray<SatelliteMark>;
   readonly overflow: OverflowMark | null;
+  readonly overflowCollision: OverflowCollisionMark | null;
   readonly collisions: ReadonlyArray<CollisionMark>;
   readonly activeOrbitCount: number;
 }
@@ -1036,10 +1052,27 @@ export function buildConstellationScene(
 
     const drawnSeatIds = new Set(satellites.map((sat) => sat.id));
     const collisions: CollisionMark[] = [];
+    const overflowCollisions: ConstellationCollision[] = [];
+    const hiddenCollidingTaskIds = new Set<string>();
+    let primaryHiddenOnly: ConstellationCollision | null = null;
     for (const collision of system.collisions) {
-      const seatIds = collision.taskIds
-        .map((taskId) => `seat:${taskId}`)
-        .filter((seatId) => drawnSeatIds.has(seatId));
+      const seatIds: string[] = [];
+      let hasHiddenWriter = false;
+      for (const taskId of collision.taskIds) {
+        const seatId = `seat:${taskId}`;
+        if (drawnSeatIds.has(seatId)) {
+          seatIds.push(seatId);
+        } else {
+          hasHiddenWriter = true;
+          hiddenCollidingTaskIds.add(taskId);
+        }
+      }
+      if (hasHiddenWriter) {
+        overflowCollisions.push(collision);
+        if (seatIds.length < 2 && primaryHiddenOnly === null) {
+          primaryHiddenOnly = collision;
+        }
+      }
       if (seatIds.length < 2) continue;
       collisions.push({
         id: `path:${threadId}:${collision.path}`,
@@ -1049,6 +1082,26 @@ export function buildConstellationScene(
         seatIds,
         staggerIndex: collisions.length,
       });
+    }
+
+    let overflowCollision: OverflowCollisionMark | null = null;
+    if (overflowCollisions.length > 0) {
+      const primary = primaryHiddenOnly ?? overflowCollisions[0]!;
+      const badgeRadius = round2(geometry.coreRadius + 13 * baseScale);
+      const angleRad = -Math.PI * 0.25;
+      overflowCollision = {
+        id: `path:${threadId}:${primary.path}`,
+        threadId,
+        collisionCount: overflowCollisions.length,
+        hiddenWriterCount: hiddenCollidingTaskIds.size,
+        primaryPath: primary.path,
+        primaryCollision: primary,
+        collisions: overflowCollisions,
+        point: {
+          x: round2(center.x + Math.cos(angleRad) * badgeRadius),
+          y: round2(center.y + Math.sin(angleRad) * badgeRadius),
+        },
+      };
     }
 
     const plateHalfW = 124;
@@ -1078,6 +1131,7 @@ export function buildConstellationScene(
       envelopeRadius: geometry.envelopeRadius,
       satellites,
       overflow,
+      overflowCollision,
       collisions,
       activeOrbitCount,
     };
@@ -1122,6 +1176,26 @@ export function buildConstellationScene(
         selection: { kind: "path", threadId: mark.threadId, path: collision.path },
         label: t("Shared edit path {path}, {editors}", {
           path: collision.path,
+          editors: editorsText,
+        }),
+      });
+    }
+    if (
+      mark.overflowCollision !== null &&
+      !mark.collisions.some((entry) => entry.id === mark.overflowCollision!.id)
+    ) {
+      const ovCol = mark.overflowCollision;
+      const editorCount = ovCol.primaryCollision.seatTitles.length;
+      const editorsText = t(editorCount === 1 ? "{count} editor" : "{count} editors", {
+        count: editorCount,
+      });
+      focusOrder.push({
+        id: ovCol.id,
+        threadId: mark.threadId,
+        kind: "path",
+        selection: { kind: "path", threadId: mark.threadId, path: ovCol.primaryPath },
+        label: t("Shared edit path {path}, {editors}", {
+          path: ovCol.primaryPath,
           editors: editorsText,
         }),
       });
@@ -1334,6 +1408,11 @@ export function evaluateOrbitalFrame(
 export type ConstellationHit =
   | { readonly kind: "seat"; readonly mark: SatelliteMark; readonly point: StarPoint }
   | { readonly kind: "path"; readonly mark: CollisionMark; readonly point: StarPoint }
+  | {
+      readonly kind: "overflow-collision";
+      readonly mark: OverflowCollisionMark;
+      readonly point: StarPoint;
+    }
   | { readonly kind: "seats"; readonly mark: OverflowMark; readonly point: StarPoint }
   | { readonly kind: "thread"; readonly mark: StarSystemMark; readonly point: StarPoint };
 
@@ -1402,6 +1481,21 @@ export function hitTestConstellation(
   }
   if (bestSeat !== null) return bestSeat.hit;
 
+  // 2b. Core-level overflow collision badge (wins when closer to badge than star core center).
+  for (const system of scene.systems) {
+    const ovCol = system.overflowCollision;
+    if (ovCol === null) continue;
+    const distToBadge = Math.hypot(worldPoint.x - ovCol.point.x, worldPoint.y - ovCol.point.y);
+    const distToCore = Math.hypot(worldPoint.x - system.center.x, worldPoint.y - system.center.y);
+    if (
+      Math.abs(worldPoint.x - ovCol.point.x) <= overflowHalfW &&
+      Math.abs(worldPoint.y - ovCol.point.y) <= overflowHalfH &&
+      distToBadge < distToCore
+    ) {
+      return { kind: "overflow-collision", mark: ovCol, point: ovCol.point };
+    }
+  }
+
   // 3. Orchestrator star cores (always win inside their own core radius without swallowing nearby chords).
   for (const system of scene.systems) {
     const coreHitR = Math.max(system.coreRadius + 5, 18 / scale);
@@ -1467,6 +1561,15 @@ export function resolveMarkAnchor(
     }
     if (sys.overflow?.id === markId) {
       return { point: sys.overflow.point, half: 16 };
+    }
+    if (
+      sys.overflowCollision !== null &&
+      (sys.overflowCollision.id === markId ||
+        sys.overflowCollision.collisions.some(
+          (entry) => `path:${sys.threadId}:${entry.path}` === markId,
+        ))
+    ) {
+      return { point: sys.overflowCollision.point, half: 15 };
     }
   }
   return null;

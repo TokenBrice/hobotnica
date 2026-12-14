@@ -1,6 +1,12 @@
 import type { WireSubagentWorkingSetOp } from "@hobotnica/contracts/cockpitWireTypes";
 import { X } from "lucide-react";
-import { useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import {
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import "../../../styles/synaptic-constellation-field.css";
 import { useT } from "../../../i18n/index.ts";
@@ -36,6 +42,24 @@ import {
 
 const EMPTY_TAPE: ReadonlyArray<never> = [];
 const LIST_PREVIEW = 12;
+const NARROW_SHEET_QUERY = "(max-width: 720px)";
+
+function subscribeNarrowSheet(onChange: () => void) {
+  const list = globalThis.matchMedia?.(NARROW_SHEET_QUERY);
+  list?.addEventListener("change", onChange);
+  globalThis.addEventListener?.("resize", onChange);
+  return () => {
+    list?.removeEventListener("change", onChange);
+    globalThis.removeEventListener?.("resize", onChange);
+  };
+}
+
+function getNarrowSheetSnapshot(): boolean {
+  if (globalThis.matchMedia?.(NARROW_SHEET_QUERY).matches) return true;
+  return typeof globalThis.innerWidth === "number" && globalThis.innerWidth > 0
+    ? globalThis.innerWidth <= 720
+    : false;
+}
 
 export type PaneSlotNumber = 1 | 2 | 3;
 
@@ -1259,6 +1283,11 @@ export function ConstellationInspector({
   portRef,
 }: ConstellationInspectorProps) {
   const t = useT("constellation");
+  const narrowSheet = useSyncExternalStore(
+    subscribeNarrowSheet,
+    getNarrowSheetSnapshot,
+    () => false,
+  );
   if (selection === null && selectedUnownedTaskId === null) return null;
 
   const dismiss = () => {
@@ -1415,6 +1444,7 @@ export function ConstellationInspector({
           ref={portRef}
           className="syn-star-inspector-port"
           data-slot="constellation-inspector-port"
+          data-port-edge={narrowSheet ? "top" : "left"}
           aria-hidden="true"
         />
         {content}

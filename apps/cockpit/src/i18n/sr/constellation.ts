@@ -173,6 +173,8 @@ export default {
   "{count} editor": EDITOR_COUNT,
   "{count} editors": EDITOR_COUNT,
   "Shared edit path {path}, {editors}": "Заједничка путања измене {path}, {editors}",
+  "Shared edit in overflow": "Заједничка измена у прекорачењу",
+  "Tokens not reported": "Токени нису пријављени",
   Seats: "Места",
   "Shared edit path": "Заједничка путања измене",
 

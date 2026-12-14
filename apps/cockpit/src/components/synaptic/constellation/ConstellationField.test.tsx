@@ -742,4 +742,132 @@ describe("ConstellationField", () => {
       expect.any(Number),
     );
   });
+
+  it("renders Stealth SVG blueprint patterns, hierarchical ring tiers, curved repo chevrons, double-stroked collisions, overflow collision badge, and routed SVG tether", () => {
+    const t1 = makeThreadShell("t1", {
+      projectId: "proj-a",
+      title: "Blueprint alpha",
+      status: "running",
+      createdAt: T0,
+    });
+    const t2 = makeThreadShell("t2", {
+      projectId: "proj-a",
+      title: "Blueprint beta",
+      status: "running",
+      createdAt: "2026-11-27T10:02:00.000Z",
+    });
+    const seats = Array.from({ length: 13 }, (_, i) =>
+      makeTelemetryEntry({
+        key: `w-${i}`,
+        owningThreadId: "t1",
+        subagentId: `w-${i}`,
+        childThreadId: null,
+        title: `Worker ${i}`,
+        phase: i === 0 ? "awaiting_approval" : "tool_running",
+        pendingActions:
+          i === 0
+            ? [
+                {
+                  kind: "approval",
+                  requestId: "req-bp",
+                  targetThreadId: "t1",
+                  summary: "Approve",
+                  audience: "operator",
+                  awaitingSinceMs: T0_MS,
+                },
+              ]
+            : [],
+        // 13 writers editing src/blueprint.ts guarantees visible chord AND overflow writers beyond cap!
+        workingSet: [{ path: "src/blueprint.ts", op: "edit", at: T0_MS, source: "push" }],
+      }),
+    );
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-a": makeProject({ id: "proj-a", title: "hobotnica" }) },
+        threadsById: { t1, t2 },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: Object.fromEntries(seats.map((entry) => [entry.key, entry])),
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    };
+
+    renderField({
+      systems: selectConstellationSystems(source),
+      selection: { kind: "thread", threadId: "t1" },
+      inspectorPort: { x: 1020, y: 240 },
+    });
+
+    // Blueprint grid + diagonal collision hatch <pattern> defs.
+    expect(
+      container.querySelector('[data-slot="constellation-svg-blueprint-pattern"]'),
+    ).not.toBeNull();
+    const hatchPattern = container.querySelector('[data-slot="constellation-svg-collision-hatch"]');
+    expect(hatchPattern).not.toBeNull();
+
+    // Curved quadratic repo sightline (<path d="M... Q...">) + midpoint directional chevron.
+    const repoLink = container.querySelector<SVGPathElement>(".syn-star-svg-repo-link")!;
+    expect(repoLink.tagName.toLowerCase()).toBe("path");
+    expect(repoLink.getAttribute("d")).toMatch(/^M .+ Q .+$/u);
+    expect(container.querySelectorAll(".syn-star-svg-repo-chevron")).toHaveLength(1);
+
+    // Hierarchical ring stroke tiers (inner vs outer) + core & target crosshairs.
+    expect(container.querySelector('.syn-star-svg-orbit[data-ring-tier="inner"]')).not.toBeNull();
+    expect(container.querySelector('.syn-star-svg-orbit[data-ring-tier="outer"]')).not.toBeNull();
+    expect(container.querySelectorAll(".syn-star-svg-crosshair").length).toBeGreaterThanOrEqual(2);
+    expect(
+      container.querySelector('[data-slot="constellation-svg-target-crosshair"]'),
+    ).not.toBeNull();
+
+    // Double-stroked collision band + chamfered hatched <polygon> file-path pill + core overflow collision badge.
+    expect(container.querySelectorAll(".syn-star-svg-collision-outer").length).toBeGreaterThan(0);
+    expect(container.querySelectorAll(".syn-star-svg-collision").length).toBeGreaterThan(0);
+    const collisionPill = container.querySelector<SVGPolygonElement>(
+      '[data-slot="constellation-svg-collision-pill"]',
+    )!;
+    expect(collisionPill.tagName.toLowerCase()).toBe("polygon");
+    expect(collisionPill.getAttribute("fill")).toBe(`url(#${hatchPattern!.id})`);
+    expect(container.querySelector(".syn-star-svg-collision-path")?.textContent).toBe(
+      "src/blueprint.ts",
+    );
+
+    const overflowCollisionBadge = container.querySelector<SVGGElement>(
+      '[data-slot="constellation-svg-overflow-collision"]',
+    )!;
+    expect(overflowCollisionBadge).not.toBeNull();
+    expect(overflowCollisionBadge.dataset.collisionCount).toBe("1");
+    expect(overflowCollisionBadge.textContent).toBe("!1");
+
+    // Routed Inspector sightline tether parity in SVG fallback.
+    const tether = container.querySelector<SVGGElement>('[data-slot="constellation-svg-tether"]')!;
+    expect(tether).not.toBeNull();
+    expect(tether.dataset.anchorEdge).toBe("left");
+    expect(tether.querySelector(".syn-star-svg-tether")?.getAttribute("d")).toMatch(/^M /u);
+    expect(tether.querySelector(".syn-star-svg-tether-port")?.getAttribute("cx")).toBe("1020");
+
+    // Narrow <=720px stage switches SVG tether anchor to top edge of bottom sheet.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(720);
+    act(() => {
+      root.render(
+        <ConstellationField
+          key="narrow-blueprint"
+          systems={selectConstellationSystems(source)}
+          selection={{ kind: "thread", threadId: "t1" }}
+          onSelect={vi.fn()}
+          onDismiss={vi.fn()}
+          onOpenThread={vi.fn()}
+          onInspectSeat={vi.fn()}
+          paneSlots={{}}
+          inspectorPort={{ x: 320, y: 460 }}
+        />,
+      );
+    });
+    const narrowTether = container.querySelector<SVGGElement>(
+      '[data-slot="constellation-svg-tether"]',
+    )!;
+    expect(narrowTether.dataset.anchorEdge).toBe("top");
+  });
 });
