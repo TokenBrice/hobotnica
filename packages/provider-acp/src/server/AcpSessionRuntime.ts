@@ -1459,10 +1459,9 @@ export const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
           ? {
               ...server,
               headers: [
-                ...server.headers.filter(({ name }) => {
-                  const header = name.toLowerCase();
-                  return header !== MCP_TOOL_EXPOSURE_HEADER && header !== "t3-tool-exposure";
-                }),
+                ...server.headers.filter(
+                  ({ name }) => name.toLowerCase() !== MCP_TOOL_EXPOSURE_HEADER,
+                ),
                 ...(deferred ? [{ name: MCP_TOOL_EXPOSURE_HEADER, value: "deferred" }] : []),
               ],
             }

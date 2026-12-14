@@ -82,7 +82,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const TaskStatusTool = Tool.make("task_status", {
   description:
-    "Only taskId acknowledges individual results. taskIds or waveId (accepts clientRequestId) page compact rows unless detail. Select seats by seatIndexes or one by seatIndex. Do not poll.",
+    "Only taskId acknowledges individual results. taskIds or waveId (accepts clientRequestId) page compact rows unless detail. Select seats by seatIndexes, or one in full by seatIndex.",
   parameters: OrchestratorMcpTaskStatusInput,
   success: OrchestratorMcpTaskStatusResult,
   failure: OrchestratorMcpFailure,
@@ -160,8 +160,6 @@ const RequestSecretTool = Tool.make("request_secret", {
 })
   .annotate(Tool.Title, "Request a secret from the user")
   .annotate(Tool.Destructive, false)
-  // Claude Code defers MCP tools behind ToolSearch; agents that never load this one ask in chat.
-  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ThreadListTool = Tool.make("hobotnica_thread_list", {
@@ -180,7 +178,7 @@ const ThreadListTool = Tool.make("hobotnica_thread_list", {
 
 const ThreadReadTool = Tool.make("hobotnica_thread_read", {
   description:
-    "Read messages. Cite link verbatim. query gives excerpts. Continue with afterPosition=nextPosition, -1 to start. Older: beforePosition=earlierPosition. Full item: itemId without query, then textOffset=nextTextOffset. Child result reads mark delivery.",
+    "Read a thread's messages, or excerpts matching query; cite its link verbatim. Page on with afterPosition=nextPosition (-1 from the start), back with beforePosition=earlierPosition. One item in full: itemId without query, then textOffset=nextTextOffset; reading a child's result marks it delivered.",
   parameters: OrchestratorMcpThreadReadInput,
   success: OrchestratorMcpThreadReadResult,
   failure: OrchestratorMcpFailure,

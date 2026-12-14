@@ -1,19 +1,19 @@
 {
-  "claudeSystemAppendBytes": 5197,
-  "codexAdditionalContextBytes": 4577,
-  "antigravityInstructionsBytes": 5060,
-  "acpInstructionsBytes": 5011,
-  "claudeChildSystemAppendBytes": 3110,
-  "codexChildAdditionalContextBytes": 2526,
-  "antigravityChildInstructionsBytes": 3101,
-  "acpChildInstructionsBytes": 3052,
-  "capabilitiesResultBytes": 2376,
-  "mcpToolListJsonBytes": 46341,
+  "claudeSystemAppendBytes": 5054,
+  "codexAdditionalContextBytes": 4513,
+  "antigravityInstructionsBytes": 4996,
+  "acpInstructionsBytes": 4947,
+  "claudeChildSystemAppendBytes": 2971,
+  "codexChildAdditionalContextBytes": 2466,
+  "antigravityChildInstructionsBytes": 3041,
+  "acpChildInstructionsBytes": 2992,
+  "capabilitiesResultBytes": 2312,
+  "mcpToolListJsonBytes": 47605,
   "callerToolListJsonBytes": {
-    "topLevelFull": 42918,
-    "topLevelNoPreviewNoForge": 26759,
-    "topLevelNoPreviewNoForgeWithTracker": 30286,
-    "subagent": 35436,
-    "deferredFirstList": 10557
+    "topLevelFull": 44182,
+    "topLevelNoPreviewNoForge": 27321,
+    "topLevelNoPreviewNoForgeWithTracker": 30848,
+    "subagent": 36631,
+    "deferredFirstList": 10006
   }
 }

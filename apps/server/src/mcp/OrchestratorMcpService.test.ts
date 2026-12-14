@@ -1950,6 +1950,14 @@ describe("OrchestratorMcpService", () => {
           assert.isNull(uncut.summary);
           assert.notProperty(uncut, "summaryTruncated");
           assert.notProperty(uncut, "pendingApproval");
+          // A full read names the resume handoff.
+          const detailed = yield* service.taskStatus(scope, { taskIds: [pausedId], detail: true });
+          assert.equal(
+            "tasks" in detailed && "next" in detailed.tasks[0]!
+              ? detailed.tasks[0].next
+              : undefined,
+            `Paused. Continue with task_resume({ taskId, expectedSourceRunId: "${cutRun}", clientRequestId }).`,
+          );
         }).pipe(Effect.provide(layerService));
       }),
   );

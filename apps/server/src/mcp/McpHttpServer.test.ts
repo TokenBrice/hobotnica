@@ -58,6 +58,7 @@ import * as ServerHttp from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
+import * as PreviewSnapshotBounds from "./previewSnapshotBounds.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
 import * as McpClientInput from "./McpClientInput.ts";
@@ -850,7 +851,7 @@ it.effect(
 it("keeps diagnostics before capping log count or trimming snapshot bytes", () => {
   const error = { url: "https://example.test/api", status: 500 };
   const warning = { level: "warning", text: "Failed to hydrate" };
-  const result = McpHttpServer.boundSnapshotMetadata({
+  const result = PreviewSnapshotBounds.boundSnapshotMetadata({
     url: "https://example.test",
     title: "Page",
     visibleText: "界".repeat(8_000),
@@ -867,7 +868,9 @@ it("keeps diagnostics before capping log count or trimming snapshot bytes", () =
   });
   expect(result.value.consoleEntries).toContainEqual(warning);
   expect(result.value.networkEntries).toContainEqual(error);
-  expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(McpHttpServer.MAX_SNAPSHOT_TEXT_BYTES);
+  expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(
+    PreviewSnapshotBounds.MAX_SNAPSHOT_TEXT_BYTES,
+  );
 });
 
 it.effect("bounds large ARIA trees without dropping every server locator", () =>
@@ -896,7 +899,7 @@ it.effect("bounds large ARIA trees without dropping every server locator", () =>
       expect(metadata.accessibilityTree.length).toBeLessThan(accessibilityTree.length);
       const body = result.content[1];
       expect(Buffer.byteLength(body?.type === "text" ? body.text : "", "utf8")).toBeLessThanOrEqual(
-        McpHttpServer.MAX_SNAPSHOT_TEXT_BYTES,
+        PreviewSnapshotBounds.MAX_SNAPSHOT_TEXT_BYTES,
       );
     }),
   ).pipe(Effect.provide(layerTest)),
@@ -928,7 +931,7 @@ it.effect("keeps the snapshot text under the agent's output ceiling", () =>
       expect(text?.type).toBe("text");
       const body = text?.type === "text" ? text.text : "";
       expect(Buffer.byteLength(body, "utf8")).toBeLessThanOrEqual(
-        McpHttpServer.MAX_SNAPSHOT_TEXT_BYTES,
+        PreviewSnapshotBounds.MAX_SNAPSHOT_TEXT_BYTES,
       );
       const parsed = decodeJsonText(body) as {
         readonly accessibilityTree?: unknown;
@@ -965,7 +968,7 @@ it.effect("bounds the snapshot text even when nothing but logs and the title are
       const [, text] = snapshot.content;
       const body = text?.type === "text" ? text.text : "";
       expect(Buffer.byteLength(body, "utf8")).toBeLessThanOrEqual(
-        McpHttpServer.MAX_SNAPSHOT_TEXT_BYTES,
+        PreviewSnapshotBounds.MAX_SNAPSHOT_TEXT_BYTES,
       );
       const parsed = decodeJsonText(body) as {
         readonly title: string;
@@ -1002,7 +1005,7 @@ it.effect("bounds page text made of wide characters before dropping locators", (
       const [, text, notice] = snapshot.content;
       const body = text?.type === "text" ? text.text : "";
       expect(Buffer.byteLength(body, "utf8")).toBeLessThanOrEqual(
-        McpHttpServer.MAX_SNAPSHOT_TEXT_BYTES,
+        PreviewSnapshotBounds.MAX_SNAPSHOT_TEXT_BYTES,
       );
       const parsed = decodeJsonText(body) as {
         readonly visibleText: string;
@@ -2515,11 +2518,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         "hobotnica-tool-exposure": "deferred",
       });
       const otherAuthorization = otherCredential.config.authorizationHeader;
-      const legacy = yield* session(otherAuthorization, { "t3-tool-exposure": "deferred" });
-      const preferred = yield* session(otherAuthorization, {
-        "hobotnica-tool-exposure": "eager",
-        "t3-tool-exposure": "deferred",
-      });
+      const retired = yield* session(otherAuthorization, { "t3-tool-exposure": "deferred" });
       const refusesSse = yield* httpClient.post("/mcp", {
         headers: {
           authorization: otherAuthorization,
@@ -2531,8 +2530,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect(refusesSse.status).toBe(406);
       const other = yield* session(otherAuthorization);
       expect(yield* deferring.listed).toEqual(["delegate_task", "tool_search"]);
-      expect(yield* legacy.listed).toEqual(["delegate_task", "tool_search"]);
-      expect(yield* preferred.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
+      expect(yield* retired.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
       expect(yield* other.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
       // Unlisted tools stay callable.
       expect((yield* deferring.call("schedule_task", {})).structuredContent).toEqual({});

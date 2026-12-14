@@ -151,10 +151,7 @@ function descriptors(credential: Credential, stdioPath: string, rawDeferred: boo
         headers: [
           { name: "Authorization", value: credential.authorizationHeader },
           ...(rawDeferred
-            ? [
-                { name: MCP_TOOL_EXPOSURE_HEADER.toUpperCase(), value: "deferred" },
-                { name: "t3-tool-exposure", value: "deferred" },
-              ]
+            ? [{ name: MCP_TOOL_EXPOSURE_HEADER.toUpperCase(), value: "deferred" }]
             : []),
         ],
       },

@@ -547,31 +547,50 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         }
       `;
 
+    const delegatingParent = sql`COALESCE(
+      json_extract(thread.payload_json, '$.lineage.parentThreadId'), run.thread_id
+    )`;
     const delegatedAdmissionState = sql`
       delegated_waiting AS MATERIALIZED (
         SELECT start.rowid AS start_rowid, start.effect_id, run.run_id,
-          run.provider_instance_id AS instance_id,
+          run.provider_instance_id AS instance_id, ${delegatingParent} AS parent_id,
           json_extract(run.payload_json, '$.delegatedAdmissionLimit') AS admission_limit
         FROM orchestration_v2_effect_outbox AS start
         JOIN orchestration_v2_projection_runs AS run
           ON run.run_id = json_extract(start.payload_json, '$.runId')
+        LEFT JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = run.thread_id
         WHERE start.status = 'pending' AND start.attempt_count = 0
           AND start.effect_type = 'provider-turn.start' AND run.status = 'starting'
           AND json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer'
       ),
-      delegated_in_flight AS MATERIALIZED (
-        SELECT run.provider_instance_id AS instance_id, COUNT(*) AS active
+      delegated_parent_in_flight AS MATERIALIZED (
+        SELECT run.provider_instance_id AS instance_id, ${delegatingParent} AS parent_id,
+          COUNT(*) AS active
         FROM orchestration_v2_projection_runs AS run
+        LEFT JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = run.thread_id
         WHERE run.status IN ('starting', 'running')
           AND json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer'
           AND run.run_id NOT IN (SELECT run_id FROM delegated_waiting)
-        GROUP BY run.provider_instance_id
+        GROUP BY 1, 2
+      ),
+      delegated_in_flight AS MATERIALIZED (
+        SELECT instance_id, SUM(active) AS active FROM delegated_parent_in_flight
+        GROUP BY instance_id
+      ),
+      delegated_ranked AS MATERIALIZED (
+        SELECT waiting.effect_id,
+          COALESCE(parent.active, 0) + ROW_NUMBER() OVER (
+            PARTITION BY waiting.instance_id, waiting.parent_id ORDER BY waiting.start_rowid
+          ) AS fair_rank
+        FROM delegated_waiting AS waiting
+        LEFT JOIN delegated_parent_in_flight AS parent
+          ON parent.instance_id = waiting.instance_id AND parent.parent_id = waiting.parent_id
       )
     `;
-    // A delegated run's first start claim is its admission. Until then the start waits here as
-    // a pending row: no worker slot, no timeout. Per provider instance, the oldest start that is
-    // otherwise claimable takes a free slot; a slot is a delegated turn starting or running.
-    // Each claim counts the waiting starts and in-flight turns once, and drains admit none.
+    // A delegated run's first start claim is its admission; until then it waits as a pending row.
+    // Per instance, a free slot (a delegated turn starting or running) goes to the parent with the
+    // fewest slots and queued starts ahead, then the oldest, so one wave cannot starve another
+    // parent. Each claim counts waiting and in-flight once; drains admit none.
     const withDelegatedAdmission = (
       availableBefore: string | undefined,
       excludeRestartContinuations: boolean,
@@ -584,9 +603,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         FROM (
           SELECT waiting.effect_id, waiting.instance_id, waiting.admission_limit,
             ROW_NUMBER() OVER (
-              PARTITION BY waiting.instance_id ORDER BY waiting.start_rowid
+              PARTITION BY waiting.instance_id ORDER BY ranked.fair_rank, waiting.start_rowid
             ) AS queue_position
           FROM delegated_waiting AS waiting
+          JOIN delegated_ranked AS ranked ON ranked.effect_id = waiting.effect_id
           JOIN orchestration_v2_effect_outbox AS candidate
             ON candidate.effect_id = waiting.effect_id
           WHERE ${claimableCandidatePredicate(
@@ -789,9 +809,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         sql<{ readonly queued: number }>`
           WITH ${delegatedAdmissionState},
           delegated_queue AS (
-            SELECT run_id, instance_id, admission_limit,
-              ROW_NUMBER() OVER (PARTITION BY instance_id ORDER BY start_rowid) AS queue_position
-            FROM delegated_waiting
+            SELECT waiting.run_id, waiting.instance_id, waiting.admission_limit,
+              ROW_NUMBER() OVER (
+                PARTITION BY waiting.instance_id ORDER BY ranked.fair_rank, waiting.start_rowid
+              ) AS queue_position
+            FROM delegated_waiting AS waiting
+            JOIN delegated_ranked AS ranked ON ranked.effect_id = waiting.effect_id
           )
           SELECT 1 AS queued FROM delegated_queue AS queue
           LEFT JOIN delegated_in_flight AS flight ON flight.instance_id = queue.instance_id

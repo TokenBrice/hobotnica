@@ -2,14 +2,10 @@
 // --disable-gpu uses cheaper software compositing while preserving SwiftShader WebGL.
 import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
 import {
-  BrowserProfile,
-  BrowserProfileId,
   BUILT_IN_BROWSER_PROFILES,
-  DEFAULT_BROWSER_PROFILE_ID,
   FILL_PREVIEW_VIEWPORT,
   findBrowserProfile,
   INCOGNITO_BROWSER_PROFILE_ID,
-  resolveBrowserProfiles,
   type PreviewReportStatusInput,
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
   type PreviewAutomationActionEvent,
@@ -55,13 +51,11 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import { constVoid } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type {
   BrowserContext,
   CDPSession,
@@ -73,7 +67,6 @@ import type {
 } from "playwright-core";
 
 import * as ServerConfig from "../config.ts";
-import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as PreviewManager from "./Manager.ts";
@@ -85,10 +78,6 @@ import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
 
 const SERVER_HOST_CLIENT_ID = SERVER_BROWSER_AUTOMATION_CLIENT_ID;
-const SavedProfilesJson = Schema.fromJsonString(
-  Schema.Struct({ profiles: Schema.Array(BrowserProfile), defaultProfileId: BrowserProfileId }),
-);
-const decodeSavedProfiles = Schema.decodeUnknownEffect(SavedProfilesJson);
 const RENDER_SCALE = 2;
 const HOST_RECONNECT_DELAY = "1 second";
 const UNATTACHED_FILL_VIEWPORT = { width: 1280, height: 800 } as const;
@@ -115,12 +104,12 @@ const isHostSetupError = Schema.is(
   ]),
 );
 
-class ServerBrowserDownloadsCleanupError extends Schema.TaggedError<ServerBrowserDownloadsCleanupError>()(
-  "ServerBrowserDownloadsCleanupError",
-  { cause: Schema.Defect() },
+class ServerBrowserStartupCleanupError extends Schema.TaggedError<ServerBrowserStartupCleanupError>()(
+  "ServerBrowserStartupCleanupError",
+  { path: Schema.String, cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return "The server preview could not clear earlier downloads.";
+    return `The server preview could not clear ${this.path} from an earlier run.`;
   }
 }
 
@@ -203,6 +192,9 @@ const READ_OPERATIONS: ReadonlySet<PreviewAutomationRequest["operation"]> = new 
   "snapshot",
   "waitFor",
 ]);
+
+/** Of an action's or wait's deadline, the part left for the snapshot it asked for afterwards. */
+const FOLLOW_UP_SNAPSHOT_RESERVE_MS = 2_500;
 
 const AGENT_TAB_LIMIT = 8;
 const SERVER_TAB_LIMIT = 32;
@@ -308,12 +300,7 @@ const make = Effect.gen(function* () {
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
-  const launchServices = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>();
-  // sudo resets the environment, so the command has to name this server's home.
-  const setupCommand = yield* resolveRootCliCommand(PreviewBrowserHost.SETUP_SUBCOMMAND, [
-    "--base-dir",
-    config.baseDir,
-  ]);
+  const { setupCommand, diagnose } = yield* PreviewBrowserHost.makeLaunchDiagnosis(config.baseDir);
   const agentScope = yield* AgentScope;
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
 
@@ -343,17 +330,8 @@ const make = Effect.gen(function* () {
       await NodeFSP.writeFile(launcher, agentScopeLauncherScript(launch), { mode: 0o700 });
       return { path: launcher, release: () => NodeFSP.rm(launcher, { force: true }) };
     },
-    // Playwright's launch error drops Chrome's own output; its sandbox note survives.
     diagnose: (executable, cause) =>
-      Effect.runPromiseWith(launchServices)(
-        PreviewBrowserHost.diagnoseLaunchFailure({
-          executable,
-          setupCommand,
-          output: /sandboxing failed/i.test(String(cause))
-            ? PreviewBrowserHost.NO_SANDBOX_SIGNATURE
-            : "",
-        }),
-      ),
+      runPromise(diagnose(executable, PreviewBrowserHost.playwrightLaunchOutput(cause) ?? "")),
     onContextClose: (context) => {
       for (const tab of tabs.values()) {
         if (tab.page.context() === context) dropTab(tab, true);
@@ -921,14 +899,20 @@ const make = Effect.gen(function* () {
   };
 
   const downloadsRoot = NodePath.join(config.stateDir, "server-browser", "downloads");
-  // Saved downloads are indexed in memory, so earlier runs' files have no live tab to own them.
-  yield* Effect.tryPromise({
-    try: () => NodeFSP.rm(downloadsRoot, { recursive: true, force: true }),
-    catch: (cause) => new ServerBrowserDownloadsCleanupError({ cause }),
-  }).pipe(
-    Effect.catch((cause) =>
-      Effect.logWarning("server preview could not clear earlier downloads", { cause }),
-    ),
+  // Saved downloads are indexed in memory, and a launcher outlives its Chrome only when a run
+  // ended abruptly, so earlier runs' files there have no live owner.
+  yield* Effect.forEach(
+    [downloadsRoot, launchersDir],
+    (path) =>
+      Effect.tryPromise({
+        try: () => NodeFSP.rm(path, { recursive: true, force: true }),
+        catch: (cause) => new ServerBrowserStartupCleanupError({ path, cause }),
+      }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("server preview could not clear an earlier run's files", { cause }),
+        ),
+      ),
+    { discard: true },
   );
   // Tab ids are opaque server strings; hashing keeps them out of the path.
   const downloadDir = (tab: ServerTab) =>
@@ -1251,61 +1235,17 @@ const make = Effect.gen(function* () {
     );
   };
 
-  const resolveReportedProfiles = (input: typeof SavedProfilesJson.Type) => {
-    const profiles = resolveBrowserProfiles(input.profiles);
-    return {
-      profiles,
-      defaultProfileId:
-        findBrowserProfile(profiles, input.defaultProfileId)?.id ?? DEFAULT_BROWSER_PROFILE_ID,
-    };
-  };
-
-  // Keep profiles saved by earlier clients available to agents after upgrading.
-  const savedProfilesPath = NodePath.join(
-    config.stateDir,
-    "server-browser",
-    "reported-profiles.json",
-  );
-  const savedProfiles = yield* (yield* FileSystem.FileSystem)
-    .readFileString(savedProfilesPath)
-    .pipe(
-      Effect.tapError((cause) =>
-        cause.reason._tag === "NotFound"
-          ? Effect.void
-          : Effect.logWarning("failed to read saved browser profiles", {
-              path: savedProfilesPath,
-              cause,
-            }),
-      ),
-      Effect.orElseSucceed(() => ""),
-    );
-  const reportedProfiles = yield* decodeSavedProfiles(savedProfiles).pipe(
-    Effect.map(resolveReportedProfiles),
-    Effect.tapError((cause) =>
-      savedProfiles === ""
-        ? Effect.void
-        : Effect.logWarning("ignoring invalid saved browser profiles", {
-            path: savedProfilesPath,
-            cause,
-          }),
-    ),
-    Effect.orElseSucceed(() => null),
-  );
-  const profileStatus = () => {
-    const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
-    return {
-      profiles: profiles.map((profile) => ({
-        id: profile.id,
-        name: profile.name,
-        ...(profile.kind === "incognito" ? { incognito: true } : {}),
-      })),
-      ...(reportedProfiles ? { defaultProfileId: reportedProfiles.defaultProfileId } : {}),
-    };
-  };
+  const profileStatus = () => ({
+    profiles: BUILT_IN_BROWSER_PROFILES.map((profile) => ({
+      id: profile.id,
+      name: profile.name,
+      ...(profile.kind === "incognito" ? { incognito: true } : {}),
+    })),
+  });
 
   const resolveOpenProfile = (requested: string | undefined): string | undefined => {
-    if (requested === undefined) return reportedProfiles?.defaultProfileId;
-    const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
+    if (requested === undefined) return undefined;
+    const profiles = BUILT_IN_BROWSER_PROFILES;
     const wanted = requested.toLowerCase();
     const match =
       findBrowserProfile(profiles, requested) ??
@@ -1340,7 +1280,8 @@ const make = Effect.gen(function* () {
         : "the requested page";
       throw new ServerBrowserPage.ServerBrowserOperationError({
         tag: "PreviewAutomationExecutionError",
-        message: `Navigation to ${url} failed: ${failure.description}`,
+        // The code leads: the broker cuts error text at 500 characters, and URLs run long.
+        message: `${failure.description}: navigation to ${url} failed.`,
         detail: { ...failure, url },
       });
     }
@@ -1475,7 +1416,7 @@ const make = Effect.gen(function* () {
       if (/ERR_[A-Z_]+/.test(message)) {
         throw new ServerBrowserPage.ServerBrowserOperationError({
           tag: "PreviewAutomationExecutionError",
-          message: `Navigation to ${url} failed: ${ServerBrowserPage.parseNetError(message).description}`,
+          message: `${ServerBrowserPage.parseNetError(message).description}: navigation to ${url} failed.`,
         });
       }
       throw ServerBrowserPage.toOperationError(cause, timeout);
@@ -1773,7 +1714,7 @@ const make = Effect.gen(function* () {
             message: "A browser dialog is pending. Read preview_status.",
             reason: "dialogPending",
           });
-        return executeTabOperation(tab, request, deadlineMs);
+        return executeWithFollowUp(tab, request, deadlineMs);
       });
     }
     return tab.control.agent(
@@ -1788,7 +1729,7 @@ const make = Effect.gen(function* () {
         const generation = tab.control.generation;
         try {
           const popup = tab.popup;
-          const result = await executeTabOperation(tab, request, deadlineMs);
+          const result = await executeWithFollowUp(tab, request, deadlineMs);
           const pageUrl = ServerBrowserPage.withoutDataPayload(tab.page.url());
           if (
             request.operation === "evaluate" ||
@@ -1808,6 +1749,40 @@ const make = Effect.gen(function* () {
       },
       deadlineMs,
     );
+  };
+
+  // An action or wait that asks for a snapshot takes it under the same control and deadline, so
+  // nobody acts in between; the action stops early enough to leave the snapshot its reserve.
+  const executeWithFollowUp = async (
+    tab: ServerTab,
+    request: PreviewAutomationRequest,
+    deadlineMs: number,
+  ) => {
+    const { snapshot, ...input } = (request.input ?? {}) as {
+      readonly snapshot?: PreviewAutomationSnapshotInput;
+      readonly timeoutMs?: number;
+    };
+    if (snapshot === undefined || request.operation === "snapshot")
+      return executeTabOperation(tab, request, deadlineMs);
+    const actionDeadlineMs = deadlineMs - FOLLOW_UP_SNAPSHOT_RESERVE_MS;
+    const remainingMs = Math.max(1, Math.floor(actionDeadlineMs - performance.now()));
+    const result = await executeTabOperation(
+      tab,
+      {
+        ...request,
+        input:
+          request.operation === "waitFor"
+            ? { ...input, timeoutMs: Math.min(input.timeoutMs ?? remainingMs, remainingMs) }
+            : input,
+      },
+      actionDeadlineMs,
+    );
+    const observed = await executeTabOperation(
+      tab,
+      { ...request, operation: "snapshot", input: snapshot },
+      deadlineMs,
+    );
+    return { ...(typeof result === "object" && result !== null ? result : {}), snapshot: observed };
   };
 
   const executeTabOperation = async (

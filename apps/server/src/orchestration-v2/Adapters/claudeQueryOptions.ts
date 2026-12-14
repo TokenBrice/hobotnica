@@ -56,13 +56,13 @@ function isClaudeAgentSdkQueryToolList(
   return Array.isArray(tools);
 }
 
-// Claude Code defers MCP tools behind ToolSearch, so the agent only finds
-// hobotnica_background_wait when the system prompt says when to reach for it.
+// hobotnica_background_wait is loaded up front (DIRECT_TOOLS), but the agent only reaches for it
+// when the system prompt says when to.
 const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 
 ### Background work you wait on
 
-To wait for a background command or Monitor you started (tests, a build), call \`hobotnica_background_wait\` with its task ID before you end your turn. Do not mark work you leave running, or PRs. Hobotnica MCP tools are deferred: load one with ToolSearch before you call it.
+To wait for a background command or Monitor you started (tests, a build), call \`hobotnica_background_wait\` with its task ID before you end your turn. Do not mark work you leave running, or PRs.
 `;
 
 // Claude 5.1+ returns text written before a tool call as a progress update, which the API

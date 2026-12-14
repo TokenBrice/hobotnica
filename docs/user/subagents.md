@@ -30,7 +30,7 @@ A parent can use `task_status({ waveId, seatIndexes: [5, 0, 3] })` to compare up
 
 Batch and wave reads leave completion notifications pending. They return compact rows by default. Add `detail: true` for more fields. Each page fits 30,000 bytes including the text copy. If `nextCursor` has a value, repeat the same selection, order and detail with `cursor: nextCursor`.
 
-Wave pages show a handle for accepted structured results over 1,500 bytes. It includes the source run and, for reviews, the verdict and available finding counts. A task too large for a batch page also gets an excerpt. Use `task_status({ waveId, seatIndex: 5 })` to read one seat within the page limit. Only `task_status({ taskId })` returns the full result regardless of size and acknowledges an individual completion.
+Wave pages show a handle for accepted structured results over 1,500 bytes. It includes the source run and, for reviews, the verdict and available finding counts. A task too large for a batch page also gets an excerpt. `task_status({ waveId, seatIndex: 5 })` returns that seat's full result, the same as `task_status({ taskId })`, regardless of size. Only `task_status({ taskId })` acknowledges an individual completion.
 
 ### Team rosters
 

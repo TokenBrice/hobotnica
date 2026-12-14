@@ -13,6 +13,7 @@ import type { AcpMcpOverAcpBridge } from "./mcpOverAcpBridge.ts";
 import { unreadToolCallUpdate } from "./runtimeModel.ts";
 import type * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
+import { acpTransportFailure } from "./acpProcessFailure.ts";
 import { toolStatus } from "./acpToolProjection.ts";
 import type { AcpMcpContext } from "./acpMcpLauncher.ts";
 import { acpSubagentStatusBlocksTurnSettlement } from "./acpAdapterHelpers.ts";
@@ -114,15 +115,7 @@ export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
             !held.finalized &&
             !(yield* Deferred.isDone(held.promptDispatched))
           ) {
-            yield* ctx.ops.finalizeTurn(
-              held,
-              "failed",
-              makeProviderFailure({
-                ...(error === undefined ? {} : { cause: error }),
-                class: "transport_error",
-                retryable: true,
-              }),
-            );
+            yield* ctx.ops.finalizeTurn(held, "failed", acpTransportFailure(error, true));
             yield* Deferred.succeed(held.promptAdmissionAborted, undefined);
             return;
           }
@@ -140,11 +133,7 @@ export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
               yield* ctx.cell.emitTool(held, tool, "failed");
             }
           }
-          yield* ctx.ops.finalizeTurn(
-            held,
-            "failed",
-            makeProviderFailure({ class: "transport_error" }),
-          );
+          yield* ctx.ops.finalizeTurn(held, "failed", acpTransportFailure());
         }),
       )
       .pipe(Effect.asVoid);

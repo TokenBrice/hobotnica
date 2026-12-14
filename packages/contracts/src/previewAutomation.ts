@@ -455,6 +455,27 @@ export const PreviewAutomationActInputs = {
 } as const;
 export type PreviewAutomationAction = keyof typeof PreviewAutomationActInputs;
 
+const PreviewAutomationSnapshotSections = Schema.Array(
+  Schema.Literals([
+    "visibleText",
+    "accessibilityTree",
+    "consoleEntries",
+    "networkEntries",
+    "actionTimeline",
+  ]),
+);
+
+/** A text snapshot taken right after an action or wait, before anyone else acts on the tab. */
+export const PreviewAutomationFollowUpSnapshot = Schema.Union([
+  Schema.Literal(true),
+  Schema.Struct({
+    sections: Schema.optional(PreviewAutomationSnapshotSections),
+    sinceLastSnapshot: Schema.optional(Schema.Boolean),
+    locator: Schema.optional(Locator),
+  }),
+]).annotate({ description: "Then return preview_snapshot text, no image." });
+export type PreviewAutomationFollowUpSnapshot = typeof PreviewAutomationFollowUpSnapshot.Type;
+
 /** One flat shape for every page action. The server decodes it with the action's strict input. */
 export const PreviewAutomationActInput = Schema.Struct({
   action: Schema.Literals([
@@ -486,6 +507,7 @@ export const PreviewAutomationActInput = Schema.Struct({
   deltaX: Schema.optional(Schema.Finite),
   deltaY: Schema.optional(Schema.Finite),
   timeoutMs: Schema.optional(Schema.Int),
+  snapshot: Schema.optional(PreviewAutomationFollowUpSnapshot),
 });
 export type PreviewAutomationActInput = typeof PreviewAutomationActInput.Type;
 
@@ -507,6 +529,7 @@ export const PreviewAutomationWaitForInput = Schema.Struct({
   }),
   urlIncludes: Schema.optional(TrimmedNonEmptyString),
   timeoutMs: OptionalTimeoutMs,
+  snapshot: Schema.optional(PreviewAutomationFollowUpSnapshot),
 }).check(
   Schema.makeFilter((input) => {
     if (input.selector !== undefined && input.locator !== undefined) {
@@ -583,17 +606,7 @@ export const PreviewAutomationSnapshotInput = Schema.Struct({
   includeBoxes: Schema.optional(Schema.Boolean),
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
-  sections: Schema.optional(
-    Schema.Array(
-      Schema.Literals([
-        "visibleText",
-        "accessibilityTree",
-        "consoleEntries",
-        "networkEntries",
-        "actionTimeline",
-      ]),
-    ),
-  ),
+  sections: Schema.optional(PreviewAutomationSnapshotSections),
   sinceLastSnapshot: Schema.optional(Schema.Boolean),
   fullPage: Schema.optional(Schema.Boolean),
   pixelsRequired: Schema.optional(Schema.Boolean),

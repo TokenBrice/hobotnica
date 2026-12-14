@@ -298,17 +298,21 @@ const RETIRED_TOOLS = [
   "hobotnica_verify_gate_list",
 ] as const;
 
-// Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
-it.effect("only request_secret and send_to_user ask Claude Code to load them up front", () =>
+// Claude Code loads these tools up front instead of behind ToolSearch.
+it.effect("asks Claude Code to load exactly the direct tools up front", () =>
   Effect.gen(function* () {
     const mcp = yield* McpServer.McpServer;
-    const alwaysLoad = mcp.tools
-      .filter(({ tool }) => tool._meta?.["anthropic/alwaysLoad"] !== undefined)
-      .map(({ tool }) => [tool.name, tool._meta]);
-    expect(alwaysLoad).toEqual([
-      ["request_secret", { "anthropic/alwaysLoad": true }],
-      ["send_to_user", { "anthropic/alwaysLoad": true }],
-    ]);
+    const alwaysLoad = mcp.tools.filter(
+      ({ tool }) => tool._meta?.["anthropic/alwaysLoad"] !== undefined,
+    );
+    for (const { tool } of alwaysLoad) {
+      expect(tool._meta, tool.name).toEqual({ "anthropic/alwaysLoad": true });
+    }
+    expect(new Set(alwaysLoad.map(({ tool }) => tool.name))).toEqual(
+      new Set(
+        [...McpToolExposure.DIRECT_TOOLS].filter((name) => name !== McpToolExposure.TOOL_SEARCH),
+      ),
+    );
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 

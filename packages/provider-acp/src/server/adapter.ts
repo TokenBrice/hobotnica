@@ -66,6 +66,7 @@ export type {
   AcpAdapterV2Options,
 } from "./acpAdapter.types.ts";
 export { AcpProviderCapabilitiesV2 } from "./acpCapabilities.ts";
+export { acpProcessFailure } from "./acpProcessFailure.ts";
 
 export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   options: AcpAdapterV2Options,

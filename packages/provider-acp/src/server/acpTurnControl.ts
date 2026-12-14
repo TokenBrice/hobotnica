@@ -21,6 +21,7 @@ import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import { providerMessageTextWithAttachmentPaths } from "@hobotnica/provider-core/server/attachmentPrompt";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { addAcpUsage } from "./acpUsage.ts";
+import { acpProcessFailure } from "./acpProcessFailure.ts";
 import {
   isAgentBusyPromptError,
   acpUnfinishedStopMessage,
@@ -453,6 +454,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
                   (Result.isSuccess(error) && error.success._tag === "AcpRequestError"
                     ? ctx.ops.turnLimitFailure(undefined, error.success.data)
                     : undefined) ??
+                    acpProcessFailure(failure) ??
                     flavor.promptFailure?.(failure) ??
                     makeProviderFailure({
                       cause: failure,

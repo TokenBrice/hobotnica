@@ -35,6 +35,8 @@ The Cockpit displays the selection for review. A person must click **Insert into
 
 Before publishing an HTML render, agents verify the output using `html_preview`, which launches a local headless Chromium/Chrome binary (`HOBOTNICA_BROWSER_EXECUTABLE`, or system `chromium` / `google-chrome`).
 
+With `save: true`, `html_preview` also writes the PNG to the server's browser artifacts directory and returns its `screenshotPath`, so an agent can attach or reuse the image.
+
 On Ubuntu 23.10+ or minimal Linux hosts where Chromium's user-namespace sandbox or shared libraries are missing, run the one-time setup helper:
 
 ```bash

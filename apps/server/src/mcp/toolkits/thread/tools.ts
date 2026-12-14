@@ -21,6 +21,7 @@ import {
   NonNegativeInt,
   ProjectId,
   clampedPositiveInt,
+  MAX_DELEGATED_RESULT_BYTES,
 } from "@hobotnica/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
@@ -241,7 +242,11 @@ const SubmitOutputTool = Tool.make("hobotnica_submit_output", {
   description:
     "Return requested structured output as `json` text matching the message schema. On rejection, fix the reported mismatch and retry.",
   // Stored on the run, which every client of the thread holds.
-  parameters: Schema.Struct({ json: Schema.String.check(Schema.isMaxLength(200000)) }),
+  parameters: Schema.Struct({
+    json: Schema.String.check(Schema.isMaxLength(200000)).annotate({
+      description: `Its value is capped at ${MAX_DELEGATED_RESULT_BYTES.toLocaleString("en-US")} bytes as compact JSON.`,
+    }),
+  }),
   success: Schema.Struct({ runId: RunId }),
 })
   // It writes only the caller's own run, so a read-only or plan-mode agent can still answer.

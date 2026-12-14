@@ -53,15 +53,14 @@ const handlers = {
           awaited: input.waiting ?? true,
         })
         .pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorMcpFailure({
-                code:
-                  cause.reason === "unsupported" || cause.reason === "unmatched"
-                    ? "invalid_request"
-                    : "orchestration_error",
-                message: cause.message,
-              }),
+          Effect.mapError((cause) =>
+            cause.reason === "unsupported" || cause.reason === "unmatched"
+              ? new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message })
+              : new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: cause.message,
+                  retryable: true,
+                }),
           ),
         );
     }),

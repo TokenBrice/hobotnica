@@ -1,8 +1,10 @@
 import { OrchestratorMcpFailure } from "@hobotnica/contracts";
 import {
   HTML_RENDER_COLUMN_WIDTH,
+  HTML_RENDER_LAYOUT_GUIDE,
   HTML_RENDER_MAX_FIT_HEIGHT,
   HTML_RENDER_MAX_TITLE_LENGTH,
+  HTML_RENDER_THEME_GUIDE,
   HTML_RENDER_TOOL_NAME,
 } from "@hobotnica/shared/htmlRender";
 import * as Schema from "effect/Schema";
@@ -23,7 +25,7 @@ const HtmlPath = Schema.String.annotate({
 const PAGE_RULES = "Inline CSS/JS. Embeds absolute local image paths. Loads remote URLs as-is.";
 
 export const HtmlPreviewTool = Tool.make("html_preview", {
-  description: `Preview HTML (PNG, contentHeight, logs). ${PAGE_RULES} See html_render for layout/theme.`,
+  description: `Preview HTML (PNG, contentHeight, logs). ${PAGE_RULES} ${HTML_RENDER_LAYOUT_GUIDE} ${HTML_RENDER_THEME_GUIDE} Choices: data-hbt-choice="<id>" (optional data-hbt-label) or window.hobotnicaBoard.setSelection({items:[{id,state:"pick"|"reject"|"like"|"note",note?:"text"}]}).`,
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),
@@ -37,9 +39,11 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
         description: "Default dark.",
       }),
     ),
+    save: Schema.optional(
+      Schema.Boolean.annotate({ description: "Save the PNG; returns screenshotPath." }),
+    ),
   }),
   success: Schema.Struct({
-    themeReference: Schema.String,
     width: Schema.Int,
     contentHeight: Schema.Int,
     capturedHeight: Schema.Int,
@@ -50,6 +54,7 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
       }),
     ),
     missingImages: Schema.optional(Schema.Array(Schema.String)),
+    screenshotPath: Schema.optional(Schema.String),
     screenshot: Schema.Struct({
       mimeType: Schema.Literal("image/png"),
       data: Schema.String,

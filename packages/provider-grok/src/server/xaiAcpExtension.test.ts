@@ -3,6 +3,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
+import * as EffectAcpErrors from "effect-acp/errors";
 import { describe, expect } from "vite-plus/test";
 
 import {
@@ -29,6 +30,7 @@ import {
   XAiAskUserQuestionRequest,
 } from "./xaiAcpExtension.ts";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
+import { acpProcessFailure } from "@hobotnica/provider-acp/server/adapter";
 import {
   type AcpToolCallState,
   extractMcpToolCallIdentity,
@@ -1409,6 +1411,12 @@ describe("XAiAcpExtension", () => {
       expect(grokPromptFailure(error)).toMatchObject({ class: "usage_limit", code: "-32003" });
     }),
   );
+
+  it("reports an exited agent process like every other ACP driver", () => {
+    const exited = new EffectAcpErrors.AcpProcessExitedError({ code: 1, stderr: "panic" });
+    expect(grokPromptFailure(exited)).toEqual(acpProcessFailure(exited));
+    expect(grokPromptFailure(exited).class).toBe("transport_error");
+  });
 
   it.effect("ignores a late ID-less completion after reusing the session for another prompt", () =>
     Effect.gen(function* () {

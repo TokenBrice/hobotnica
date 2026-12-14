@@ -40,7 +40,6 @@ import {
   WAVE_PAGE_NEXT_PAGE,
   WAVE_PAGE_NEXT_PAGE_DETAIL,
   WAVE_PAGE_NEXT_TRUNCATED,
-  WAVE_SEAT_NEXT_TRUNCATED,
   type WaveStatusMember,
   batchEnvelope,
   callToolResultBytes,
@@ -214,12 +213,10 @@ export const makeTaskStatus = (
           ? WAVE_PAGE_NEXT_PAGE_DETAIL
           : WAVE_PAGE_NEXT_PAGE
         : `More seats remain: call task_status({ waveId, seatIndexes, cursor: nextCursor${detail ? ", detail: true" : ""} }).`;
-    const truncatedHint =
-      seatIndex === undefined ? WAVE_PAGE_NEXT_TRUNCATED : WAVE_SEAT_NEXT_TRUNCATED;
     let used = callToolResultBytes({
       ...envelope,
       nextCursor: encodeStatusCursor(selection, wave.total_members),
-      next: `${nextPage} ${truncatedHint} ${wavePageUnlisted(wave.total_members)}`,
+      next: `${nextPage} ${WAVE_PAGE_NEXT_TRUNCATED} ${wavePageUnlisted(wave.total_members)}`,
       members: [],
     });
     const entries: Array<WaveStatusMember> = [];
@@ -236,27 +233,29 @@ export const makeTaskStatus = (
                 task.childThreadId === member.thread_id,
             );
       const budget = THREAD_READ_RESULT_MAX_BYTES - used - 2;
-      const record =
-        task === undefined
-          ? null
-          : (yield* prepareTaskResult(scope, task, false, wave.status)).result;
-      const full = seatIndex !== undefined || detail;
+      const prepared =
+        task === undefined ? undefined : yield* prepareTaskResult(scope, task, false, wave.status);
+      const seat = { seatIndex: member.seat_index, label: member.label, status: member.status };
+      if (seatIndex !== undefined) {
+        // One seat returns task_status({ taskId })'s payload, uncut, so it needs no second read. It
+        // leaves the completion delivery unclaimed.
+        const task =
+          prepared === undefined
+            ? null
+            : yield* withTelemetry(taskResponse(prepared, true), wave.thread_id);
+        return { ...envelope, nextCursor: null, members: [{ ...seat, task }] };
+      }
+      const record = prepared?.result ?? null;
       const row: WaveStatusMember = {
-        seatIndex: member.seat_index,
-        label: member.label,
-        status: member.status,
+        ...seat,
         task:
           record === null
             ? null
-            : full
+            : detail
               ? yield* withTelemetry(record, wave.thread_id)
               : compactTaskResult(record),
       };
-      if (seatIndex !== undefined) {
-        const single = { ...envelope, nextCursor: null, members: [row] };
-        if (callToolResultBytes(single) <= THREAD_READ_RESULT_MAX_BYTES) return single;
-      }
-      const entry = (full ? waveMemberWithin : compactWaveMemberWithin)(
+      const entry = (detail ? waveMemberWithin : compactWaveMemberWithin)(
         row,
         // Later members join only whole; one that needs cutting starts the next page.
         entries.length === 0 ? budget : Number.POSITIVE_INFINITY,
@@ -280,7 +279,7 @@ export const makeTaskStatus = (
     );
     const next = [
       ...(nextCursor === null ? [] : [nextPage]),
-      ...(truncated ? [truncatedHint] : []),
+      ...(truncated ? [WAVE_PAGE_NEXT_TRUNCATED] : []),
       ...(unlisted === undefined ? [] : [wavePageUnlisted(unlisted)]),
     ].join(" ");
     const page = {

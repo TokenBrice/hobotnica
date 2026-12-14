@@ -18,7 +18,6 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -1399,106 +1398,44 @@ it.effect("a session's own tab stays its default while other sessions' tabs are 
   ).pipe(Effect.provide(layer)),
 );
 
-it.effect(
-  "preview_open reads a saved profile catalog on startup and selects profiles by id or name",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const broker = yield* Broker.PreviewAutomationBroker;
-        const manager = yield* Manager.PreviewManager;
-        yield* Effect.yieldNow;
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const { stateDir } = yield* ServerConfig.ServerConfig;
-        const dir = path.join(stateDir, "server-browser");
-        yield* fs.makeDirectory(dir, { recursive: true });
-        yield* fs.writeFileString(
-          path.join(dir, "reported-profiles.json"),
-          JSON.stringify({
-            profiles: [{ id: "profile-work", name: "Work", kind: "persistent" }],
-            defaultProfileId: "profile-work",
-          }),
-        );
-        yield* Layer.build(ServerBrowser.layer);
-        yield* Effect.yieldNow;
-        const openWith = (profileId?: string) =>
-          broker.invoke<PreviewAutomationStatus>({
-            scope,
-            operation: "open",
-            input: {
-              reuseExistingTab: false,
-              show: false,
-              ...(profileId === undefined ? {} : { profileId }),
-            },
-          });
-        const byDefault = yield* openWith();
-        const byName = yield* openWith("WORK");
-        const byId = yield* openWith("incognito");
-        const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
-        const profileOf = (tabId: string | null) =>
-          sessions.find((session) => session.tabId === tabId)?.profileId;
-        expect(profileOf(byDefault.tabId)).toBe("profile-work");
-        expect(profileOf(byName.tabId)).toBe("profile-work");
-        expect(profileOf(byId.tabId)).toBe("incognito");
-        expect(contextRequests).toEqual([
-          { profileId: "profile-work", isolated: false },
-          { profileId: "profile-work", isolated: false },
-          { profileId: "incognito", isolated: true },
-        ]);
-        expect(byDefault).toMatchObject({
-          defaultProfileId: "profile-work",
-          profiles: [
-            { id: "default", name: "Default" },
-            { id: "incognito", name: "Incognito", incognito: true },
-            { id: "profile-work", name: "Work" },
-          ],
+it.effect("preview_open selects a built-in profile by id or name", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* Broker.PreviewAutomationBroker;
+      const manager = yield* Manager.PreviewManager;
+      yield* Effect.yieldNow;
+      yield* Layer.build(ServerBrowser.layer);
+      yield* Effect.yieldNow;
+      const openWith = (profileId: string) =>
+        broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { reuseExistingTab: false, show: false, profileId },
         });
-        const unknown = yield* openWith("Personal").pipe(Effect.flip);
-        expect(unknown).toMatchObject({
-          _tag: "PreviewAutomationExecutionError",
-          reason:
-            'No browser profile is named "Personal". Use one of: Default (id default), Incognito (id incognito), Work (id profile-work).',
-        });
-      }),
-    ).pipe(Effect.provide(dependencies)),
-);
-
-it.effect("warns at startup about a saved profile catalog it cannot read or decode", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const { stateDir } = yield* ServerConfig.ServerConfig;
-    const savedPath = path.join(stateDir, "server-browser", "reported-profiles.json");
-    const startupWarnings = (saved: "missing" | "empty" | "invalid" | "unreadable") =>
-      Effect.gen(function* () {
-        const messages: string[] = [];
-        yield* fs.remove(savedPath, { recursive: true, force: true });
-        yield* fs.makeDirectory(path.dirname(savedPath), { recursive: true });
-        if (saved === "empty") yield* fs.writeFileString(savedPath, "");
-        if (saved === "invalid") yield* fs.writeFileString(savedPath, "{");
-        if (saved === "unreadable") yield* fs.makeDirectory(savedPath);
-        const logger = Logger.make(({ message }) => {
-          messages.push(String(message));
-        });
-        yield* ServerBrowser.ServerBrowser.pipe(
-          Effect.provide(
-            Layer.fresh(ServerBrowser.layer).pipe(
-              Layer.provide(Logger.layer([logger], { mergeWithExisting: false })),
-            ),
-          ),
-        );
-        return messages.filter((message) => message.includes("saved browser profiles"));
+      const byName = yield* openWith("INCOGNITO");
+      const byId = yield* openWith("default");
+      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      const profileOf = (tabId: string | null) =>
+        sessions.find((session) => session.tabId === tabId)?.profileId;
+      expect(profileOf(byName.tabId)).toBe("incognito");
+      expect(profileOf(byId.tabId)).toBe("default");
+      expect(contextRequests).toEqual([
+        { profileId: "incognito", isolated: true },
+        { profileId: "default", isolated: false },
+      ]);
+      expect(byId.profiles).toEqual([
+        { id: "default", name: "Default" },
+        { id: "incognito", name: "Incognito", incognito: true },
+      ]);
+      expect(byId).not.toHaveProperty("defaultProfileId");
+      const unknown = yield* openWith("Personal").pipe(Effect.flip);
+      expect(unknown).toMatchObject({
+        _tag: "PreviewAutomationExecutionError",
+        reason:
+          'No browser profile is named "Personal". Use one of: Default (id default), Incognito (id incognito).',
       });
-
-    expect(yield* startupWarnings("missing")).toEqual([]);
-    expect(yield* startupWarnings("empty")).toEqual([]);
-    expect(yield* startupWarnings("invalid")).toEqual([
-      expect.stringContaining("ignoring invalid saved browser profiles"),
-    ]);
-    expect(yield* startupWarnings("unreadable")).toEqual([
-      expect.stringContaining("failed to read saved browser profiles"),
-    ]);
-  }).pipe(Effect.provide(dependencies)),
+    }),
+  ).pipe(Effect.provide(dependencies)),
 );
 
 it.effect.each([
@@ -2004,7 +1941,7 @@ it.effect("reports why a page failed to load while the tab shows the error page"
         .pipe(Effect.flip);
       expect(error).toMatchObject({
         _tag: "PreviewAutomationExecutionError",
-        reason: `Navigation to ${certificateError.url} failed: ${certificateError.description}`,
+        reason: `${certificateError.description}: navigation to ${certificateError.url} failed.`,
       });
     }),
   ).pipe(Effect.provide(layer)),

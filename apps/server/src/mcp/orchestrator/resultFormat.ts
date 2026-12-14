@@ -479,8 +479,6 @@ export const WAVE_PAGE_NEXT_PAGE_DETAIL =
   "More members remain: call task_status({ waveId, cursor: nextCursor, detail: true }).";
 export const WAVE_PAGE_NEXT_TRUNCATED =
   "Members with summaryTruncated show excerpts and may omit detail such as structuredResult; read one in full with task_status({ taskId }) or task_status({ waveId, seatIndex }).";
-export const WAVE_SEAT_NEXT_TRUNCATED =
-  "This seat's task is over the 30,000-byte read cap and shows an excerpt; read it in full with task_status({ taskId }).";
 export const wavePageUnlisted = (seatIndex: number) =>
   `seatIndex ${seatIndex} has a task ID too long for any page, so its task is not listed.`;
 

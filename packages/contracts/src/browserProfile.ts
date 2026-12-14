@@ -32,20 +32,6 @@ export const BUILT_IN_BROWSER_PROFILES: ReadonlyArray<BrowserProfile> = [
   { id: INCOGNITO_BROWSER_PROFILE_ID, name: "Incognito", kind: "incognito" },
 ];
 
-/** Deduplicates ids sharing a partition; only the built-in incognito id is actually ephemeral. */
-export function resolveBrowserProfiles(
-  userProfiles: ReadonlyArray<BrowserProfile>,
-): ReadonlyArray<BrowserProfile> {
-  const seen = new Set(BUILT_IN_BROWSER_PROFILES.map((profile) => profile.id));
-  const resolved = [...BUILT_IN_BROWSER_PROFILES];
-  for (const profile of userProfiles) {
-    if (seen.has(profile.id)) continue;
-    seen.add(profile.id);
-    resolved.push(profile.kind === "persistent" ? profile : { ...profile, kind: "persistent" });
-  }
-  return resolved;
-}
-
 export function findBrowserProfile(
   profiles: ReadonlyArray<BrowserProfile>,
   id: string | undefined,

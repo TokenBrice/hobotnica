@@ -44,6 +44,8 @@ const actionFields = {
   ...presentationFields,
   pageUrl: Schema.optional(Schema.String),
   newPopupTabId: PreviewAutomationTabTargetInput.fields.tabId,
+  // Bounded preview_snapshot metadata, present when the call asked for `snapshot`.
+  snapshot: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 };
 const PreviewActionResult = Schema.Struct(actionFields);
 
@@ -257,19 +259,6 @@ const PreviewCloseTool = Tool.make("hobotnica_preview_close", {
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutPreview);
 
-export const PreviewToolkit = Toolkit.make(
-  PreviewDialogTool,
-  PreviewStatusTool,
-  PreviewOpenTool,
-  PreviewNavigateTool,
-  PreviewConfigureTool,
-  PreviewSnapshotTool,
-  PreviewActTool,
-  PreviewEvaluateTool,
-  PreviewWaitForTool,
-  PreviewCloseTool,
-);
-
 export const PreviewStandardToolkit = Toolkit.make(
   PreviewDialogTool,
   PreviewStatusTool,
@@ -283,3 +272,6 @@ export const PreviewStandardToolkit = Toolkit.make(
 );
 
 export const PreviewSnapshotToolkit = Toolkit.make(PreviewSnapshotTool);
+
+/** Every preview tool. preview_snapshot registers apart because it can answer with an image. */
+export const PreviewToolkit = Toolkit.merge(PreviewStandardToolkit, PreviewSnapshotToolkit);

@@ -75,7 +75,8 @@ is the reference use.
 [`McpToolExposure.ts`](../../apps/server/src/mcp/McpToolExposure.ts) serves clients that send the
 `hobotnica-tool-exposure: deferred` header (and accept event streams). They first list only the permitted subset of
 `DIRECT_TOOLS` (`orchestrator_capabilities`, `delegate_task`, `task_status`, `delegate_wave`,
-`hobotnica_thread_wait`, `request_secret`, `send_to_user`, and `tool_search`). A successful
+`hobotnica_thread_wait`, `hobotnica_background_wait`, `request_secret`, `send_to_user`, and
+`tool_search`). The same set carries `anthropic/alwaysLoad`, so Claude Code loads it up front. A successful
 `tool_search` stages up to 10 matches, which are listed from then on for that credential.
 Activation is cleared when the credential is revoked.
 

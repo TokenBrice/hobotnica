@@ -59,11 +59,7 @@ import { McpSchema, McpServer } from "effect/ai";
 import { McpInvocationContext, type McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
-import {
-  callToolResultBytes,
-  toolResultBytes,
-  WAVE_SEAT_NEXT_TRUNCATED,
-} from "../mcp/orchestrator/resultFormat.ts";
+import { callToolResultBytes, toolResultBytes } from "../mcp/orchestrator/resultFormat.ts";
 import { stableCommandId } from "../mcp/orchestrator/access.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as OrchestratorHandlers from "../mcp/toolkits/orchestrator/handlers.ts";
@@ -4585,7 +4581,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       }),
   );
 
-  it.effect("excerpts an over-cap seat read with the seat hint", () =>
+  it.effect("reads an over-cap seat in full, exactly like task_status({ taskId })", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const parent = yield* seed("wave-seat-over-cap");
@@ -4602,11 +4598,11 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const scope = mcpScope(parent.threadId);
       const seat = yield* mcp.taskStatus(scope, { waveId, seatIndex: 0 });
       if (!("members" in seat)) throw new Error("Expected a wave page");
-      assert.equal(seat.members[0]!.task?.summaryTruncated, true);
-      assert.equal("next" in seat ? seat.next : undefined, WAVE_SEAT_NEXT_TRUNCATED);
-      assert.isAtMost(callToolResultBytes(seat), 30_000);
-      const full = yield* mcp.taskStatus(scope, { taskId: seat.members[0]!.task!.taskId });
-      assert.equal(full.summary, result);
+      const task = fullTask(seat.members[0]);
+      assert.equal(task?.summary, result);
+      assert.isUndefined(task?.summaryTruncated);
+      assert.isFalse("next" in seat);
+      assert.deepEqual(task, yield* mcp.taskStatus(scope, { taskId: task!.taskId }));
     }),
   );
 

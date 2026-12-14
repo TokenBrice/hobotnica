@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -147,7 +148,7 @@ it.effect("only inlines workspace images for supervised HTML tool callers", () =
   }).pipe(
     Effect.provide(
       ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-html-scope-" }).pipe(
-        Layer.provideMerge(NodeServices.layer),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     ),
   ),

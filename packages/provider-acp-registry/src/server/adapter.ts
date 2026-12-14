@@ -55,6 +55,7 @@ import {
 } from "@hobotnica/provider-core/server/adapterDriver";
 import {
   AcpProviderCapabilitiesV2,
+  acpProcessFailure,
   makeAcpAdapterV2,
   type AcpAdapterV2Flavor,
   type AcpAdapterV2RuntimeInput,
@@ -102,7 +103,7 @@ export function acpRegistryPromptFailure(
   options: AcpRegistryPromptFailureOptions = {},
 ) {
   if (!isAcpRequestError(cause)) {
-    return makeProviderFailure({ cause, class: "provider_error" });
+    return acpProcessFailure(cause) ?? makeProviderFailure({ cause, class: "provider_error" });
   }
   const redact = (text: string) =>
     sanitizeAcpStderrExcerpt(text, options.homeDirectory ?? "", {}, options.sensitiveValues);

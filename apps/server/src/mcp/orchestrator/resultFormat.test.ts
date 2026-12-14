@@ -19,7 +19,6 @@ import {
   WAVE_PAGE_NEXT_PAGE,
   WAVE_PAGE_NEXT_PAGE_DETAIL,
   WAVE_PAGE_NEXT_TRUNCATED,
-  WAVE_SEAT_NEXT_TRUNCATED,
   compactTaskResult,
   compactWaveMemberWithin,
   jsonBytes,
@@ -440,14 +439,10 @@ describe("compactWaveMemberWithin", () => {
 });
 
 describe("wave page hints", () => {
-  it("name both full reads and keep the seat hint to the single-task read", () => {
+  it("name both full reads", () => {
     assert.equal(
       WAVE_PAGE_NEXT_TRUNCATED,
       "Members with summaryTruncated show excerpts and may omit detail such as structuredResult; read one in full with task_status({ taskId }) or task_status({ waveId, seatIndex }).",
-    );
-    assert.equal(
-      WAVE_SEAT_NEXT_TRUNCATED,
-      "This seat's task is over the 30,000-byte read cap and shows an excerpt; read it in full with task_status({ taskId }).",
     );
     assert.equal(
       wavePageUnlisted(0),

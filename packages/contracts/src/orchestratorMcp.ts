@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { DelegatedTaskPause, SubagentTelemetryEntry } from "./subagentTelemetry.ts";
@@ -192,8 +193,12 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
 export const MAX_DELEGATED_RESULT_BYTES = 16_000;
 const MAX_DELEGATED_RESULT_BYTES_LABEL = MAX_DELEGATED_RESULT_BYTES.toLocaleString("en-US");
 
+const OutputSchemaValue = Schema.Union([
+  Schema.Record(Schema.String, Schema.Json),
+  Schema.Literal(false),
+]);
 const DelegateOutputSchema = Schema.optionalKey(
-  Schema.Union([Schema.Record(Schema.String, Schema.Json), Schema.Literal(false)]).annotate({
+  OutputSchemaValue.annotate({
     description: `JSON Schema for the result. The child submits with hobotnica_submit_output; the value returns as structuredResult (${MAX_DELEGATED_RESULT_BYTES_LABEL}-byte cap). role "review" implies a verdict schema unless this is false (no structured result).`,
   }),
 );
@@ -228,8 +233,7 @@ const DelegateTaskBrief = OrchestratorMcpPrompt.annotate({
     'Brief for a child with no history. State the output you need and cap the final report, for example "under 300 words".',
 });
 
-const OrchestratorMcpIsolationDescription =
-  "Shared checkout or new worktree. Pass file contents or in-worktree paths to confined children. Before writing briefs, check orchestrator_capabilities.worktreeSetup. Omit duplicate install steps when the setup script runs (parallel or blocking).";
+const Isolation = Schema.Literals(["shared", "worktree"]);
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   wakeGroup: Schema.optionalKey(DelegateWakeGroup),
@@ -246,8 +250,9 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(DelegateRole),
   isolation: Schema.optional(
-    Schema.Literals(["shared", "worktree"]).annotate({
-      description: OrchestratorMcpIsolationDescription,
+    Isolation.annotate({
+      description:
+        "Shared checkout or new worktree. Pass file contents or in-worktree paths to confined children. Before writing briefs, check orchestrator_capabilities.worktreeSetup. Omit duplicate install steps when the setup script runs (parallel or blocking).",
     }),
   ),
   mode: Schema.optional(
@@ -277,22 +282,23 @@ const WaveTaskTarget = Schema.Struct({
   options: Schema.optional(OrchestratorMcpTargetOptions),
 }).annotate({ identifier: "WaveTaskTarget" });
 
-const WaveTask = Schema.Struct({
-  executionTimeoutMs: ExecutionTimeout,
-  ...WorktreeOverrides,
-  outputSchema: DelegateOutputSchema,
-  task: DelegateTaskBrief,
-  title: Schema.optional(OrchestratorMcpTitle),
-  role: Schema.optional(DelegateRole),
-  target: Schema.optional(WaveTaskTarget),
-  isolation: Schema.optional(
-    Schema.Literals(["shared", "worktree"]).annotate({
-      description: OrchestratorMcpIsolationDescription,
-    }),
-  ),
+// delegate_task's seat fields. Every session already lists delegate_task, so the seat copies of
+// its longest descriptions are dropped.
+const WaveTask = OrchestratorMcpDelegateTaskInput.mapFields((fields) => ({
+  ...Struct.pick(fields, [
+    "executionTimeoutMs",
+    "baseRef",
+    "branch",
+    "task",
+    "title",
+    "role",
+    "interactionMode",
+  ]),
+  outputSchema: Schema.optionalKey(OutputSchemaValue),
+  isolation: Schema.optional(Isolation),
   runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
-  interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
-});
+  target: Schema.optional(WaveTaskTarget),
+}));
 
 export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
   contextMode: DelegateContextMode,
@@ -303,7 +309,7 @@ export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
     }),
   ),
   maxAutoContinuations: Schema.optionalKey(DelegateMaxAutoContinuations),
-  clientRequestId: OrchestratorMcpClientRequestId,
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   title: Schema.optional(OrchestratorMcpTitle),
   roster: Schema.optional(TrimmedNonEmptyString),
   brief: Schema.optional(
@@ -314,7 +320,11 @@ export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
       .check(Schema.isMinLength(1))
       .annotate({ description: "Roster only: one brief per seat, in seat order." }),
   ),
-  tasks: Schema.optional(Schema.Array(WaveTask).check(Schema.isMinLength(1))),
+  tasks: Schema.optional(
+    Schema.Array(WaveTask)
+      .check(Schema.isMinLength(1))
+      .annotate({ description: "One delegate_task per seat." }),
+  ),
   maxParallel: Schema.optional(PositiveInt),
   wakePolicy: Schema.optional(
     WaveWakePolicy.annotate({
@@ -529,7 +539,7 @@ export type OrchestratorMcpCompactTaskResult = typeof OrchestratorMcpCompactTask
 
 export const OrchestratorMcpTaskResumeInput = Schema.Struct({
   taskId: NodeId,
-  expectedSourceRunId: RunId,
+  expectedSourceRunId: RunId.annotate({ description: "The paused task's pause.sourceRunId." }),
   prompt: Schema.optionalKey(OrchestratorMcpPrompt),
   clientRequestId: OrchestratorMcpClientRequestId,
 });

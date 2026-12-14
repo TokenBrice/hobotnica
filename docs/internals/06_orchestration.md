@@ -41,7 +41,10 @@ high-level flow (commands, events, projections, outbox) is in
   uses the adapter's `maxConcurrentDelegatedSessions` or a default of 12. `read_only` workspace
   access applies only when the driver declares `defaultReadOnlyForResearchDelegates`, and
   `delegatedRunBinding` re-decides both for every run so a provider switch cannot carry a binding the
-  new driver cannot enforce. Outbox claim rules are in
+  new driver cannot enforce. A free slot goes to the delegating parent with the fewest starts in
+  flight or ahead in its queue, so one large wave cannot starve another parent's task
+  (`EffectOutbox.test.ts`, "admits another parent's delegated start ahead of a large wave's queued
+  seats"). Outbox claim rules are in
   [01_architecture.md](./01_architecture.md#durable-intent-and-side-effects).
 - **Waves are bounded and replay-safe.** A wave admits up to `MAX_WAVE_SEATS` (100, in
   [`settings.ts`](../../packages/contracts/src/settings.ts)) seats. Seat command IDs are derived from

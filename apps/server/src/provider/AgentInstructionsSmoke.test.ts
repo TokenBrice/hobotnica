@@ -99,26 +99,27 @@ describe("AgentInstructionsSmoke", () => {
   it("advertises optional output schemas for direct tasks and wave seats", () => {
     const direct = advertisedJsonSchema(OrchestratorToolkit.tools.delegate_task);
     const wave = advertisedJsonSchema(OrchestratorToolkit.tools.delegate_wave);
-    const field = {
+    const outputSchema = { anyOf: [{ type: "object" }, { type: "boolean" }] };
+    expect(direct.properties).toMatchObject({
       outputSchema: {
-        anyOf: [{ type: "object" }, { type: "boolean" }],
+        ...outputSchema,
         description:
           'JSON Schema for the result. The child submits with hobotnica_submit_output; the value returns as structuredResult (16,000-byte cap). role "review" implies a verdict schema unless this is false (no structured result).',
       },
-    };
-    expect(direct.properties).toMatchObject(field);
+    });
     expect(direct.required).not.toContain("outputSchema");
+    // Seats are delegate_task inputs, so they reuse its documented fields without repeating the essays.
     expect(wave.properties).toMatchObject({
-      tasks: { items: { properties: field } },
+      tasks: { items: { properties: { outputSchema } } },
     });
     expect(wave.properties).not.toHaveProperty("synthesis");
-    expect(wave.required).toContain("clientRequestId");
+    expect(wave.required ?? []).not.toContain("clientRequestId");
     expect(advertisedJsonSchema(OrchestratorToolkit.tools.task_resume).required).toContain(
       "clientRequestId",
     );
   });
 
-  it("describes worktree isolation with one shared string on delegate_task and delegate_wave", () => {
+  it("describes worktree isolation once, on delegate_task", () => {
     const descriptionOf = (schema: unknown, path: ReadonlyArray<string>): unknown => {
       let node: unknown = schema;
       for (const key of path) node = Predicate.isObject(node) ? node[key] : undefined;
@@ -137,7 +138,7 @@ describe("AgentInstructionsSmoke", () => {
     ]);
     expect(direct).toContain("in-worktree paths");
     expect(direct).toContain("setup script");
-    expect(wave).toBe(direct);
+    expect(wave).toBeUndefined();
   });
 
   it("advertises threadId, taskIds, and waveId on worktree cleanup, requiring none", () => {

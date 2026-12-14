@@ -15,7 +15,7 @@ import type * as Scope from "effect/Scope";
 import type { Browser, BrowserContext, CDPSession } from "playwright-core";
 
 import { ANTI_PHONE_HOME_CHROMIUM_ARGS } from "../preview/PreviewBrowser.ts";
-import { NO_SANDBOX_SIGNATURE } from "../preview/PreviewBrowserHost.ts";
+import { playwrightLaunchOutput } from "../preview/PreviewBrowserHost.ts";
 import { loadPlaywright } from "../preview/ServerBrowserContexts.ts";
 import { publicProxy } from "./publicProxy.ts";
 
@@ -241,15 +241,8 @@ const boundedBrowserCall = <A>(
     }),
   );
 
-// Playwright appends Chrome's output only when Chrome ran, and rewrites sandbox refusals
-// into a note that drops Chrome's own wording.
 const launchFailure = (cause: unknown) => {
-  const message = String(cause);
-  const output = /sandboxing failed/i.test(message)
-    ? NO_SANDBOX_SIGNATURE
-    : message.includes("Browser logs:")
-      ? message
-      : undefined;
+  const output = playwrightLaunchOutput(cause);
   return new HtmlRenderBrowserError({
     reason: "the browser could not be started",
     cause,

@@ -839,13 +839,21 @@ export const makeTaskResults = (
   const taskResponse = (
     prepared: Effect.Success<ReturnType<typeof prepareTaskRead>>,
     wakes: boolean,
-  ): OrchestratorMcpDelegateTaskResult =>
-    wakes &&
-    prepared.canWake &&
-    !taskReadIsActionable(prepared) &&
-    prepared.result.childThreadId !== null
-      ? { ...prepared.result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT }
-      : prepared.result;
+  ): OrchestratorMcpDelegateTaskResult => {
+    const { result } = prepared;
+    if (result.status === "paused" && result.pause !== undefined && !prepared.autoContinuing) {
+      return {
+        ...result,
+        next: `Paused. Continue with task_resume({ taskId, expectedSourceRunId: "${result.pause.sourceRunId}", clientRequestId }).`,
+      };
+    }
+    return wakes &&
+      prepared.canWake &&
+      !taskReadIsActionable(prepared) &&
+      result.childThreadId !== null
+      ? { ...result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT }
+      : result;
+  };
 
   const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
     scope: McpThreadInvocationScope,

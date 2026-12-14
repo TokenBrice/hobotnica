@@ -6,6 +6,8 @@ import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { resolveRootCliCommand } from "../cli/invocation.ts";
+
 export const SETUP_SUBCOMMAND = "browser setup";
 
 export const NO_SANDBOX_SIGNATURE = "No usable sandbox";
@@ -112,6 +114,35 @@ export const diagnoseLaunchFailure = Effect.fn("PreviewBrowserHost.diagnoseLaunc
       : new PreviewBrowserLibrariesError({ setupCommand, libraries });
   },
 );
+
+// Playwright appends Chrome's output only when Chrome ran, and rewrites sandbox refusals
+// into a note that drops Chrome's own wording.
+export const playwrightLaunchOutput = (cause: unknown) => {
+  const message = String(cause);
+  return /sandboxing failed/i.test(message)
+    ? NO_SANDBOX_SIGNATURE
+    : message.includes("Browser logs:")
+      ? message
+      : undefined;
+};
+
+/**
+ * How this server explains a Chrome that would not start. sudo resets the environment, so the
+ * setup command names this server's home.
+ */
+export const makeLaunchDiagnosis = Effect.fn("PreviewBrowserHost.makeLaunchDiagnosis")(function* (
+  baseDir: string,
+) {
+  const setupCommand = yield* resolveRootCliCommand(SETUP_SUBCOMMAND, ["--base-dir", baseDir]);
+  const services = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>();
+  return {
+    setupCommand,
+    diagnose: (executable: string, output: string) =>
+      diagnoseLaunchFailure({ executable, setupCommand, output }).pipe(
+        Effect.provideContext(services),
+      ),
+  };
+});
 
 /** Detect missing libraries with --version; ldd can report misses that NixOS nix-ld provides. */
 export const missingLibraries = Effect.fn("PreviewBrowserHost.missingLibraries")(function* (

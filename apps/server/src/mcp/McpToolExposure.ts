@@ -7,13 +7,17 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 export const TOOL_SEARCH = "tool_search";
 
-/** What a deferring client lists before its first search. */
-const DIRECT_TOOLS: ReadonlySet<string> = new Set([
+/**
+ * What a deferring client lists before its first search, and what Claude Code is asked to load
+ * up front instead of behind its own ToolSearch.
+ */
+export const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "orchestrator_capabilities",
   "delegate_task",
   "task_status",
   "delegate_wave",
   "hobotnica_thread_wait",
+  "hobotnica_background_wait",
   "request_secret",
   "send_to_user",
   TOOL_SEARCH,

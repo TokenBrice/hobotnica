@@ -43,7 +43,10 @@ import * as AcpRegistrySupport from "@hobotnica/provider-acp-registry/server/Acp
 import * as AcpRegistryRuntimeCoordinator from "@hobotnica/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import { ACP_SESSION_MODE_OPTION_ID } from "@hobotnica/provider-acp/server/sessionConfig";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
-import type { AcpAdapterV2RuntimeInput } from "@hobotnica/provider-acp/server/adapter";
+import {
+  acpProcessFailure,
+  type AcpAdapterV2RuntimeInput,
+} from "@hobotnica/provider-acp/server/adapter";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import {
   openAcpTestSession,
@@ -242,6 +245,9 @@ describe("AcpRegistryAdapterV2", () => {
       acpRegistryPromptFailure(new Error("private defect")).message,
       "Provider turn failed.",
     );
+    const exited = new EffectAcpErrors.AcpProcessExitedError({ code: 1 });
+    assert.deepEqual(acpRegistryPromptFailure(exited), acpProcessFailure(exited));
+    assert.equal(acpRegistryPromptFailure(exited).class, "transport_error");
     const rejected = acpRegistryPromptFailure(
       new EffectAcpErrors.AcpRequestError({
         code: -32603,

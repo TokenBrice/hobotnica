@@ -244,6 +244,61 @@ it.effect(
     }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))),
 );
 
+it.effect("admits another parent's delegated start ahead of a large wave's queued seats", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const workerId = "fair-admission-worker";
+    const seat = (name: string, parentThreadId: string) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make(`thread:${name}`);
+        const runId = RunId.make(`run:${name}`);
+        const lineage = JSON.stringify({ lineage: { parentThreadId } });
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads
+            (thread_id, project_id, title, created_at, updated_at, payload_json)
+          VALUES (${threadId}, 'project', ${name}, '2026-01-01', '2026-01-01', ${lineage})
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runs
+            (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+          VALUES (${runId}, ${threadId}, 1, 'codex', 'pooled', 'starting', '2026-01-01',
+            '{"delegatedAdmissionLimit":2}')
+        `;
+        yield* outbox.enqueue([
+          {
+            id: `start-${name}`,
+            commandId: CommandId.make(`command:${name}`),
+            threadId,
+            request: { type: "provider-turn.start", runId },
+          },
+        ]);
+        return runId;
+      });
+    const claim = Effect.map(
+      outbox.claimNext({ workerId }),
+      Option.map(({ id }) => id),
+    );
+
+    const wave = yield* Effect.forEach(["a1", "a2", "a3", "a4"], (name) =>
+      seat(name, "thread:parent-a"),
+    );
+    yield* seat("b1", "thread:parent-b");
+    assert.isTrue(yield* outbox.awaitsDelegatedAdmission(wave[1]!));
+
+    assert.deepEqual(yield* claim, Option.some("start-a1"));
+    // Parent A already holds a slot, so parent B's only task goes next.
+    assert.isTrue(yield* outbox.awaitsDelegatedAdmission(wave[1]!));
+    assert.deepEqual(yield* claim, Option.some("start-b1"));
+    assert.isTrue(Option.isNone(yield* claim));
+
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE run_id = ${wave[0]!}`;
+    assert.isFalse(yield* outbox.awaitsDelegatedAdmission(wave[1]!));
+    assert.deepEqual(yield* claim, Option.some("start-a2"));
+    assert.isTrue(Option.isNone(yield* claim));
+  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))),
+);
+
 it.effect("admits past a waiting start its own thread blocks and admits none while draining", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

@@ -8,6 +8,7 @@ import {
   PREVIEW_VIEWPORT_PRESET_IDS,
   OrchestratorMcpFailure,
   type ToolActivityIcon,
+  type PreviewAutomationFollowUpSnapshot,
   type PreviewAutomationOperation,
   type PreviewAutomationOpenInput,
   type PreviewAutomationResizeResult,
@@ -22,6 +23,7 @@ import {
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
+import { boundSnapshotMetadata, type SnapshotMetadata } from "../../previewSnapshotBounds.ts";
 import { unavailable } from "../../threadAccess.ts";
 import * as PreviewManager from "../../../preview/Manager.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
@@ -101,6 +103,32 @@ const defaultSnapshotSections = (input: {
   ...(input.sinceLastSnapshot === true ? (["actionTimeline"] as const) : []),
 ];
 
+// The follow-up is text only: an image in an action's result would be replayed on later turns.
+const withFollowUpSnapshot = <A extends object>(
+  input: A,
+  snapshot: PreviewAutomationFollowUpSnapshot | undefined,
+): A => {
+  if (snapshot === undefined) return input;
+  const options = snapshot === true ? {} : snapshot;
+  const followUp: PreviewAutomationSnapshotInput = {
+    ...options,
+    sections: options.sections ?? defaultSnapshotSections(options),
+    pixelsRequired: false,
+  };
+  return { ...input, snapshot: followUp };
+};
+
+const boundFollowUpSnapshot = <A extends object>(result: A): A => {
+  if (!("snapshot" in result) || typeof result.snapshot !== "object" || result.snapshot === null)
+    return result;
+  const bounded = boundSnapshotMetadata(result.snapshot as SnapshotMetadata);
+  return {
+    ...result,
+    snapshot:
+      bounded.omitted.length === 0 ? bounded.value : { ...bounded.value, omitted: bounded.omitted },
+  };
+};
+
 const decodeActInput = Record.map(PreviewAutomationActInputs, (schema) =>
   Schema.decodeUnknownEffect(schema),
 );
@@ -168,7 +196,7 @@ const handlers = {
       },
     );
   }),
-  preview_act: McpToolAccess.actsAsCaller(({ action, ...input }) =>
+  preview_act: McpToolAccess.actsAsCaller(({ action, snapshot, ...input }) =>
     decodeActInput[action](input).pipe(
       Effect.mapError(
         (cause) => new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
@@ -176,10 +204,11 @@ const handlers = {
       Effect.flatMap((decoded) =>
         invokeTargeted<object>(
           action,
-          decoded,
+          withFollowUpSnapshot(decoded, snapshot),
           "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
         ),
       ),
+      Effect.map(boundFollowUpSnapshot),
     ),
   ),
   preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, ...input }) =>
@@ -190,8 +219,10 @@ const handlers = {
       })),
     ),
   ),
-  preview_wait_for: McpToolAccess.readsAsCaller((input) =>
-    invokeTargeted<object>("waitFor", input, input.timeoutMs),
+  preview_wait_for: McpToolAccess.readsAsCaller(({ snapshot, ...input }) =>
+    invokeTargeted<object>("waitFor", withFollowUpSnapshot(input, snapshot), input.timeoutMs).pipe(
+      Effect.map(boundFollowUpSnapshot),
+    ),
   ),
   hobotnica_preview_close: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {

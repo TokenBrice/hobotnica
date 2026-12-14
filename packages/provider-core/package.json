@@ -137,6 +137,10 @@
       "types": "./src/server/randomUuid.ts",
       "import": "./src/server/randomUuid.ts"
     },
+    "./server/rateLimitCooldown": {
+      "types": "./src/server/rateLimitCooldown.ts",
+      "import": "./src/server/rateLimitCooldown.ts"
+    },
     "./server/runtimeInstructions": {
       "types": "./src/server/runtimeInstructions.ts",
       "import": "./src/server/runtimeInstructions.ts"

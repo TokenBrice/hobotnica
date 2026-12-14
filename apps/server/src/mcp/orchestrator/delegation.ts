@@ -300,14 +300,15 @@ export const makeDelegation = (
     }
     const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_wave");
     const fingerprint = yield* waveRequestFingerprint(input);
+    const clientRequestId = yield* requestKey(input.clientRequestId);
     const commandId = CommandId.make(
-      `command:mcp:wave:${stablePart(parent.thread.id)}:${stablePart(input.clientRequestId)}`,
+      `command:mcp:wave:${stablePart(parent.thread.id)}:${stablePart(clientRequestId)}`,
     );
     const command = {
       type: "wave.request" as const,
       commandId,
       parentThreadId: parent.thread.id,
-      clientRequestId: input.clientRequestId,
+      clientRequestId,
       fingerprint,
     };
     const dispatch = (

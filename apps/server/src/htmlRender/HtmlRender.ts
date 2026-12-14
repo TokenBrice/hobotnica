@@ -36,7 +36,6 @@ import { createAttachmentId } from "../attachmentStore.ts";
 import { makeIsServerInternalPath } from "../security/serverInternalPaths.ts";
 import { makeManagedWorktreeFileExclusion } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
-import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";
 import * as WarmChromePool from "./warmChromePool.ts";
@@ -481,11 +480,7 @@ const make = Effect.gen(function* () {
   const pool = yield* WarmChromePool.make();
   // Keep Chrome sandboxed unless explicitly disabled; root must opt out to run.
   const noSandbox = PreviewBrowserHost.sandboxDisabled(yield* HostProcess.Environment);
-  // sudo resets the environment, so the command has to name this server's home.
-  const setupCommand = yield* resolveRootCliCommand(PreviewBrowserHost.SETUP_SUBCOMMAND, [
-    "--base-dir",
-    config.baseDir,
-  ]);
+  const { diagnose } = yield* PreviewBrowserHost.makeLaunchDiagnosis(config.baseDir);
 
   const launching = <A>(
     executable: string,
@@ -497,12 +492,7 @@ const make = Effect.gen(function* () {
           HtmlRenderBrowserError: (error) =>
             error.output === undefined
               ? Effect.fail(error)
-              : PreviewBrowserHost.diagnoseLaunchFailure({
-                  executable,
-                  setupCommand,
-                  output: error.output,
-                }).pipe(
-                  Effect.provideContext(services),
+              : diagnose(executable, error.output).pipe(
                   Effect.flatMap((hostError) => Effect.fail(hostError ?? error)),
                 ),
         }),

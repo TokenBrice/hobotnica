@@ -10,7 +10,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
-import type { AcpAdapterV2Flavor } from "@hobotnica/provider-acp/server/adapter";
+import { acpProcessFailure, type AcpAdapterV2Flavor } from "@hobotnica/provider-acp/server/adapter";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import type { AcpToolCallState } from "@hobotnica/provider-acp/server/runtimeModel";
 
@@ -1394,6 +1394,7 @@ const isXAiPromptFailureText = Schema.is(XAiPromptFailureText);
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
 export const grokPromptFailure = (cause: unknown) =>
+  acpProcessFailure(cause) ??
   makeProviderFailure({
     cause,
     ...(isAcpRequestError(cause)
