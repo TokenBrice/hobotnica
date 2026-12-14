@@ -336,10 +336,10 @@ describe("NeuralGridView live language switching", () => {
         container.querySelector<HTMLButtonElement>(`[data-provider-card="${id}"]`)!;
       const inspector = () => container.querySelector<HTMLElement>("[data-grid-inspector]")!;
 
-      // English baseline
-      expect(container.querySelector(".syn-grid-title")?.textContent).toContain("Provider load");
-      expect(port("codex").textContent).toContain("5 hours");
-      expect(port("codex").textContent).toContain("12% left");
+      // English baseline (always-live board: capacity matrix, routing matrix, failover chain, and roster workbench together)
+      expect(container.querySelector(".syn-grid-hero-title")?.textContent).toContain("Neural Grid");
+      expect(port("codex").textContent).toContain("5h");
+      expect(port("codex").textContent).toContain("12%");
       expect(port("codex").textContent).toContain("Resets in 2h 9m");
       expect(inspector().textContent).toContain("5h resets in 2h 9m");
       expect(inspector().textContent).toContain("Checked 1m ago · provider report");
@@ -347,10 +347,7 @@ describe("NeuralGridView live language switching", () => {
       // Switch live to Serbian Cyrillic
       await act(async () => setLanguage("sr-Cyrl"));
 
-      expect(container.querySelector(".syn-grid-code")?.textContent).toBe("Неуронска мрежа");
-      expect(container.querySelector(".syn-grid-title")?.textContent).toContain(
-        "Оптерећење провајдера",
-      );
+      expect(container.querySelector(".syn-grid-hero-title")?.textContent).toBe("Неуронска мрежа");
       expect(container.querySelector("[data-grid-scope]")?.getAttribute("aria-label")).toBe(
         "Опсег пројекта",
       );
@@ -361,19 +358,20 @@ describe("NeuralGridView live language switching", () => {
         "Alpha",
       );
 
-      // Live provider ports (horizontal scales on active rows, compact dials in standby)
-      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("3 / 4 повезано");
+      // 3x2 Provider Capacity Matrix (all configured providers visible together)
+      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("3/4");
       expect(port("codex").textContent).toContain("Codex");
-      expect(port("codex").textContent).toContain("5 сати");
-      expect(port("codex").textContent).toContain("преостало 12%");
+      expect(port("codex").textContent).toContain("5ч");
+      expect(port("codex").textContent).toContain("12%");
       expect(port("codex").textContent).toContain("Ресетује се за 2ч 9м");
       expect(port("codex").textContent).toContain("1 корен · 1 место · 1 паузирано");
       expect(port("codex").querySelector("[data-failover-conduit]")?.textContent).toContain(
         "код 429",
       );
-      expect(port("antigravity").textContent).toContain("5Ч ОСТАЛО");
-      expect(port("antigravity").textContent).toContain("преостало 60% · Gemini недељно");
-      expect(port("gemini").textContent).toContain("Потребна пријава · Није пријављено");
+      expect(port("antigravity").textContent).toContain("90%");
+      expect(port("antigravity").textContent).toContain("60%");
+      expect(port("gemini").textContent).toContain("Потребна пријава");
+      expect(port("gemini").textContent).toContain("Није пријављено");
 
       // Source inspector preserves thread/project titles and translates chrome + reset countdown
       expect(inspector().textContent).toContain("Преостала квота");
@@ -387,7 +385,7 @@ describe("NeuralGridView live language switching", () => {
       expect(inspector().textContent).toContain("2 од 3 места · корен");
       expect(inspector().textContent).toContain("Отвори поред");
 
-      // Consumer inspector preserves branch and seat names
+      // Consumer inspector preserves branch and seat names (via Mission x Provider Routing Matrix)
       act(() => container.querySelector<HTMLElement>('[data-grid-consumer="root-a"]')!.click());
       expect(inspector().dataset.gridInspector).toBe("consumer");
       expect(inspector().textContent).toContain("Пројекат · Alpha");
@@ -413,10 +411,9 @@ describe("NeuralGridView live language switching", () => {
         "Издање сервиса",
       );
 
-      // Roster preview + plan memo invalidation while mounted
-      act(() => container.querySelector<HTMLElement>('[data-grid-mode-toggle="preview"]')!.click());
+      // Always-live Roster Workbench (no mode toggle needed) + plan memo invalidation while mounted
       expect(container.querySelector("[data-roster-architect]")?.textContent).toContain(
-        "Уређивач састава",
+        "Радна табла састава",
       );
       expect(
         container.querySelector('[data-wave-spec-hub="review-council"]')?.textContent,
@@ -438,7 +435,7 @@ describe("NeuralGridView live language switching", () => {
       );
       expect(container.querySelector("[data-readiness]")?.textContent).toBe("Проверите 3 ставке");
 
-      // Select a slot in preview and inspect localized facts
+      // Select a slot directly from the live workbench and inspect localized facts
       act(() => container.querySelector<HTMLElement>('[data-roster-seat-card="seat-1"]')!.click());
       expect(inspector().textContent).toContain("Улога · Пун приступ");
       expect(inspector().textContent).toContain("Сопствено радно стабло");
@@ -446,7 +443,7 @@ describe("NeuralGridView live language switching", () => {
         "Места 1–2 · 1 у првом таласу, 1 касније",
       );
 
-      // Switching back to English while mounted in preview invalidates memoized plan warnings immediately
+      // Switching back to English while mounted invalidates memoized plan warnings immediately
       await act(async () => setLanguage("en"));
       expect(container.querySelector("[data-plan-warnings]")?.textContent).toContain(
         "Codex has 12% left in its Session window",
@@ -466,7 +463,7 @@ describe("NeuralGridView live language switching", () => {
     }
   });
 
-  it("renders 6 / 6 and 12 / 12 connected posture, exhausted allowances and prepaid states in English and Serbian Cyrillic", async () => {
+  it("renders 6/6 and 12/12 connected posture, exhausted allowances and prepaid states in English and Serbian Cyrillic", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(T0_MS + 60_000);
     try {
@@ -580,15 +577,9 @@ describe("NeuralGridView live language switching", () => {
         root.render(<NeuralGridView />);
       });
 
-      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("6 / 6 connected");
-      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe(
-        "1 allowance exhausted",
-      );
-      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe(
-        "1 refresh failed",
-      );
-
-      act(() => container.querySelector<HTMLElement>('[data-grid-mode-toggle="preview"]')!.click());
+      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("6/6");
+      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe("1");
+      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe("1");
       expect(container.querySelector("[data-grid-roster-status]")?.textContent).toBe(
         "Cannot run as planned",
       );
@@ -597,50 +588,30 @@ describe("NeuralGridView live language switching", () => {
       );
 
       await act(async () => setLanguage("sr-Cyrl"));
-      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("6 / 6 повезано");
-      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe(
-        "1 квота исцрпљена",
-      );
-      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe(
-        "1 освежавање неуспешно",
-      );
+      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("6/6");
+      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe("1");
+      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe("1");
       expect(container.querySelector("[data-grid-roster-status]")?.textContent).toBe(
         "Није спремно по плану",
       );
       expect(container.querySelector('[data-provider-card="deepseek"]')?.textContent).toContain(
         "Нема дневног очитавања",
       );
-      expect(container.querySelector('[data-provider-card="glm"]')?.textContent).toContain(
-        "5 сати",
-      );
-      expect(container.querySelector('[data-provider-card="glm"]')?.textContent).toContain(
-        "Недељно",
-      );
+      expect(container.querySelector('[data-provider-card="glm"]')?.textContent).toContain("5ч");
+      expect(container.querySelector('[data-provider-card="glm"]')?.textContent).toContain("7д");
 
-      // Expand to 12 / 12 connected providers
+      // Expand to 12/12 connected providers
       act(() => {
         useCockpitStore.setState({ providers: [...sixProviders, ...makeSix("b-")] });
       });
-      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe(
-        "12 / 12 повезано",
-      );
-      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe(
-        "2 квоте исцрпљене",
-      );
-      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe(
-        "2 освежавања неуспешна",
-      );
+      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("12/12");
+      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe("2");
+      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe("2");
 
       await act(async () => setLanguage("en"));
-      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe(
-        "12 / 12 connected",
-      );
-      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe(
-        "2 allowances exhausted",
-      );
-      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe(
-        "2 refreshes failed",
-      );
+      expect(container.querySelector("[data-grid-connected]")?.textContent).toBe("12/12");
+      expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe("2");
+      expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe("2");
     } finally {
       vi.useRealTimers();
     }

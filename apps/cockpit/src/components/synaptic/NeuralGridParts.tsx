@@ -22,16 +22,20 @@ import { useCockpitStore } from "../../state/cockpitStore.ts";
 import type { QuotaMicroBarWindow } from "../../state/providerOptions.ts";
 import { formatResetCountdown } from "../../state/providerOptions.ts";
 import { DualTrackQuotaDial, type HudMeterTone } from "./SynapticMeters.tsx";
+import type { FailoverHop, RoutingMatrix } from "./gridLayout.ts";
 import {
-  formatAge,
-  placeRoutes,
   type QuotaFreshnessKind,
-  ROUTE_ROW_UNITS,
-  ROUTE_VIEW_WIDTH,
-  settingsFailoverRank,
+  type QuotaReadout,
   readQuota,
+  settingsFailoverRank,
 } from "./gridWorkload.ts";
-import { meshHealthOf, type CapacityTone, type MeshHealth } from "./providerCapacity.ts";
+import {
+  evaluateWindowPace,
+  meshHealthOf,
+  secondaryQuotaPoolOf,
+  type CapacityTone,
+  type MeshHealth,
+} from "./providerCapacity.ts";
 
 export type Tone = CapacityTone;
 export type { MeshHealth };
@@ -50,6 +54,14 @@ export const FAILOVER_MODE_LABEL: Readonly<
   manual: "Manual failover",
   "same-driver": "Same-driver failover",
   "cross-provider": "Cross-provider failover",
+};
+
+export const FAILOVER_MODE_SHORT: Readonly<
+  Record<WireServerSettings["quotaFailoverMode"], string>
+> = {
+  manual: "Manual",
+  "same-driver": "Same-driver",
+  "cross-provider": "Cross-provider",
 };
 
 export function Pill({
@@ -204,151 +216,10 @@ export function QuotaDial({ entry }: { readonly entry: MeshEntry }) {
         }
         status={dialStatus}
         tone={dialTone}
-        size={64}
+        size={56}
         ariaLabel={label}
       />
     </span>
-  );
-}
-
-export interface GridRoute {
-  readonly id: string;
-  readonly from: number;
-  readonly to: number;
-  readonly count: number;
-  readonly colorVar: string;
-  readonly hot: boolean;
-  /** Dashed routes are a plan; solid ones are observed. */
-  readonly planned: boolean;
-  readonly state?: "limited" | "paused" | "inferred" | undefined;
-}
-
-const PLUG_UNITS = 12;
-
-/**
- * Static luminous bundle between two aligned port columns. The viewbox scales with the row
- * count while strokes stay screen-sized, so CSS can change row height without re-measuring.
- * Each cable stacks a sheath, a core and a filament, with plugs seated in the port sockets;
- * dense views keep unselected cables as faint ghosts so no relationship disappears.
- */
-export function GridRoutes({
-  rows,
-  routes,
-  collapsed,
-}: {
-  readonly rows: number;
-  readonly routes: ReadonlyArray<GridRoute>;
-  readonly collapsed: boolean;
-}) {
-  const height = Math.max(1, rows) * ROUTE_ROW_UNITS;
-  const placed = placeRoutes(routes);
-  const byId = new Map(routes.map((route) => [route.id, route]));
-  const layer = (route: GridRoute) => (route.hot ? 2 : collapsed ? 0 : 1);
-  const ordered = placed.toSorted(
-    (left, right) => layer(byId.get(left.id)!) - layer(byId.get(right.id)!),
-  );
-  const w = ROUTE_VIEW_WIDTH;
-  return (
-    <svg
-      className="syn-grid-routes"
-      viewBox={`0 0 ${w} ${height}`}
-      preserveAspectRatio="none"
-      aria-hidden="true"
-      data-routes-collapsed={collapsed ? "" : undefined}
-      style={{ "--grid-route-rows": Math.max(1, rows) } as CSSProperties}
-    >
-      {ordered.map((route) => {
-        const meta = byId.get(route.id)!;
-        const ghost = collapsed && !meta.hot;
-        const dash = meta.planned
-          ? "6 4"
-          : meta.state === "paused"
-            ? "3 5"
-            : meta.state === "inferred"
-              ? "2 4"
-              : undefined;
-        return (
-          <g
-            key={route.id}
-            className="syn-grid-route"
-            data-route={route.id}
-            data-hot={meta.hot ? "" : undefined}
-            data-planned={meta.planned ? "" : undefined}
-            data-ghost={ghost ? "" : undefined}
-            data-state={meta.state}
-            data-count={route.count}
-            style={{ "--grid-route-color": meta.colorVar } as CSSProperties}
-          >
-            {ghost ? (
-              <path
-                d={route.d}
-                className="syn-grid-route-ghost"
-                vectorEffect="non-scaling-stroke"
-              />
-            ) : (
-              <>
-                <path
-                  d={route.d}
-                  className="syn-grid-route-sheath"
-                  strokeWidth={route.width + (meta.hot ? 14 : 7)}
-                  vectorEffect="non-scaling-stroke"
-                />
-                {meta.hot ? (
-                  <>
-                    <path
-                      d={route.d}
-                      className="syn-grid-route-bloom"
-                      strokeWidth={route.width + 5}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                    <path
-                      d={route.d}
-                      className="syn-grid-route-rail"
-                      transform="translate(0 -5)"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                    <path
-                      d={route.d}
-                      className="syn-grid-route-rail"
-                      transform="translate(0 5)"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  </>
-                ) : null}
-                <path
-                  d={route.d}
-                  className="syn-grid-route-core"
-                  strokeWidth={route.width}
-                  strokeDasharray={dash}
-                  vectorEffect="non-scaling-stroke"
-                />
-                <path
-                  d={route.d}
-                  className="syn-grid-route-filament"
-                  strokeDasharray={dash}
-                  vectorEffect="non-scaling-stroke"
-                />
-                {meta.hot ? (
-                  <path
-                    d={route.d}
-                    className="syn-grid-route-spark"
-                    strokeDasharray="9 130"
-                    strokeDashoffset="-44"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-                <path
-                  d={`M0 ${route.y}H${PLUG_UNITS}M${w - PLUG_UNITS} ${route.z}H${w}`}
-                  className="syn-grid-route-plug"
-                  strokeWidth={route.width + 3}
-                  vectorEffect="non-scaling-stroke"
-                />
-              </>
-            )}
-          </g>
-        );
-      })}
-    </svg>
   );
 }
 
@@ -356,8 +227,8 @@ const PORT_NEXT = new Set(["ArrowDown", "ArrowRight"]);
 const PORT_PREVIOUS = new Set(["ArrowUp", "ArrowLeft"]);
 
 /**
- * Arrow keys walk the ports of one column in order; the wrapping standby rack also takes Left and
- * Right. Home and End jump to the ends.
+ * Arrow keys walk ports in order; the 3x2 provider matrix accepts Left/Right/Up/Down, while
+ * vertical tables accept Up/Down. Home and End jump to the ends.
  */
 export function handlePortKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
   const forward = PORT_NEXT.has(event.key);
@@ -367,7 +238,7 @@ export function handlePortKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
   const column = event.currentTarget.closest<HTMLElement>("[data-port-column]");
   if (column === null) return;
   const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
-  if (horizontal && column.dataset.portColumn !== "standby") return;
+  if (horizontal && column.dataset.portColumn !== "providers") return;
   const ports = Array.from(column.querySelectorAll<HTMLElement>("[data-port]"));
   const index = ports.indexOf(event.currentTarget);
   const next =
@@ -382,9 +253,8 @@ export function handlePortKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
 }
 
 /**
- * Keeps keyboard focus on a port that telemetry re-parented, for example a provider promoted from
- * the standby rack to a routed row. Focus only follows when it fell to the page, never when the
- * operator moved it elsewhere.
+ * Keeps keyboard focus on a port if telemetry updates re-order or re-mount it. Focus only
+ * follows when it fell to the page, never when the operator moved it elsewhere.
  */
 export function usePortFocusKeeper() {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -394,8 +264,7 @@ export function usePortFocusKeeper() {
     last.current = key === undefined ? null : { element: event.target, key };
   };
   // WebKitGTK leaves focus on the body after a click elsewhere, so a stale port would be refocused
-  // on the next re-parent. Checked after the event: a port blurred by its own removal is detached
-  // by then, and a port still active only lost window focus.
+  // on the next re-order. Checked after the event: a detached port only lost focus due to unmount.
   const onBlur = (event: ReactFocusEvent<HTMLElement>) => {
     const element = event.target;
     queueMicrotask(() => {
@@ -408,7 +277,7 @@ export function usePortFocusKeeper() {
       }
     });
   };
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores DOM focus after a port is re-parented between routed rows and the standby rack
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores DOM focus after a port re-orders in the provider capacity grid
   useLayoutEffect(() => {
     const remembered = last.current;
     if (remembered === null || remembered.element.isConnected) return;
@@ -431,136 +300,157 @@ export function openThread(threadId: string) {
   useCockpitStore.getState().selectThread(threadId);
 }
 
-const GENERIC_SESSION_LABELS = new Set([
-  "5h",
-  "5h session",
-  "Session",
-  "Gemini 5h",
-  "Claude/GPT 5h",
-]);
-const GENERIC_WEEKLY_LABELS = new Set(["7d", "Weekly", "Gemini weekly", "Claude/GPT weekly"]);
-
-function rowWindowLabel(
-  window: QuotaMicroBarWindow,
-  hasFamilyBadge: boolean,
-  t: ReturnType<typeof useT>,
-): string {
-  if (
-    window.kind === "session" &&
-    (window.label === "5h" ||
-      window.label === "5h session" ||
-      window.label === "Session" ||
-      (hasFamilyBadge && GENERIC_SESSION_LABELS.has(window.label)))
-  ) {
-    return t("5 hours");
-  }
-  if (
-    window.kind === "weekly" &&
-    (window.label === "7d" ||
-      window.label === "Weekly" ||
-      (hasFamilyBadge && GENERIC_WEEKLY_LABELS.has(window.label)))
-  ) {
-    return t("Weekly");
-  }
-  return formatQuotaWindowLabel(window.label, t);
-}
-
 /**
- * Compact horizontal allowance scales for active working rows, labeling each window directly and
- * emphasizing the tighter applicable allowance without losing row height alignment.
+ * Dual 5H / 7D horizontal capacity bars with elapsed-time pace ticks, reset timers, and
+ * optional secondary family pool bar (Antigravity Gemini vs Claude/GPT).
  */
-export function RowQuotaScales({
-  windows,
-  tightestId,
-  hasFamilyBadge,
+export function CardQuotaBars({
+  provider,
+  quota,
+  colorVar,
   now,
-  checkedAt,
-  freshness,
 }: {
-  readonly windows: ReadonlyArray<QuotaMicroBarWindow>;
-  readonly tightestId: string | null;
-  readonly hasFamilyBadge: boolean;
+  readonly provider: WireProviderStatus | null;
+  readonly quota: QuotaReadout;
+  readonly colorVar: string;
   readonly now: number;
-  readonly checkedAt: string | null;
-  readonly freshness: QuotaFreshnessKind;
 }) {
   const t = useT("grid");
-  const { primary, secondary } = splitQuotaTracks(windows);
+  const { primary, secondary } = splitQuotaTracks(quota.dialWindows);
   const shown = [primary, secondary].filter(
     (entry): entry is QuotaMicroBarWindow => entry !== null,
   );
-  const single = shown.length === 1 ? shown[0]! : null;
-  const singleReset =
-    single !== null ? formatResetCountdown(single.resetsAt ?? undefined, now) : null;
-  const age = formatAge(checkedAt, now);
+  const secondaryPool = secondaryQuotaPoolOf(provider, quota);
+
   return (
-    <span className="syn-grid-row-scales" data-quota-row-scales="">
+    <span className="syn-grid-card-bars" data-quota-row-scales="">
       {shown.map((window) => {
         const remaining = Math.round(window.remainingPercent);
         const exhausted = remaining <= 0;
-        const isTightest = tightestId !== null && window.id === tightestId;
-        const tone =
-          exhausted || window.remainingPercent < 10 ? "fail" : window.isWarning ? "warn" : "ok";
-        const reset =
-          exhausted && shown.length > 1
-            ? formatResetCountdown(window.resetsAt ?? undefined, now)
-            : null;
+        const pace = evaluateWindowPace(window, now);
+        const isTightest = quota.tightest !== null && window.id === quota.tightest.id;
+        const tone: "ok" | "warn" | "fail" = exhausted
+          ? "fail"
+          : window.remainingPercent < 10
+            ? "fail"
+            : window.isWarning || pace.isBehindPace
+              ? "warn"
+              : "ok";
+        const reset = formatResetCountdown(window.resetsAt ?? undefined, now);
+        const shortLabel = formatQuotaWindowLabel(window.shortLabel, t);
         return (
           <span
             key={window.id}
-            className="syn-grid-row-scale"
+            className="syn-grid-bar-row"
             data-quota-row-window={window.id}
             data-tightest={isTightest ? "" : undefined}
             data-exhausted={exhausted ? "" : undefined}
+            data-behind-pace={pace.isBehindPace && !exhausted ? "" : undefined}
             data-tone={tone}
           >
-            <span className="syn-grid-row-scale-label truncate">
-              {rowWindowLabel(window, hasFamilyBadge, t)}
-            </span>
+            <span className="syn-grid-bar-label">{shortLabel}</span>
             <span
-              className="syn-grid-row-meter"
+              className="syn-grid-bar-track"
               data-exhausted={exhausted ? "" : undefined}
-              style={{ "--grid-meter": `${remaining}%` } as CSSProperties}
+              style={
+                {
+                  "--grid-meter": `${remaining}%`,
+                  "--grid-bar-fill":
+                    tone === "fail"
+                      ? "var(--status-failed)"
+                      : tone === "warn"
+                        ? "var(--status-needs-you)"
+                        : colorVar,
+                } as CSSProperties
+              }
               aria-hidden="true"
-            />
-            <span className="syn-grid-row-scale-val tabular-nums">
-              {t("{percent}% left", { percent: remaining })}
-              {reset !== null ? ` · ${formatResetDuration(reset, t)}` : ""}
+            >
+              <span className="syn-grid-bar-fill" />
+              {pace.paceTickPercent !== null && !exhausted ? (
+                <span
+                  className="syn-grid-pace-tick"
+                  data-pace-tick={pace.paceTickPercent}
+                  style={{ left: `${pace.paceTickPercent}%` }}
+                />
+              ) : null}
+            </span>
+            <span className="syn-grid-bar-pct tabular-nums">{remaining}%</span>
+            <span className="syn-grid-bar-reset tabular-nums">
+              {reset === null
+                ? t("No reset reported")
+                : reset === "now"
+                  ? t("Resets now")
+                  : t("Resets in {time}", { time: formatResetDuration(reset, t) })}
             </span>
           </span>
         );
       })}
-      {single !== null ? (
-        <span className="syn-grid-row-meta" data-quota-row-meta="">
-          <span data-exhausted={single.remainingPercent <= 0 ? "" : undefined}>
-            {singleReset === null
-              ? t("No reset reported")
-              : singleReset === "now"
-                ? t("Resets now")
-                : t("Resets in {time}", { time: formatResetDuration(singleReset, t) })}
+      {secondaryPool !== null ? (
+        <span
+          className="syn-grid-secondary-pool"
+          data-secondary-pool={secondaryPool.family}
+          data-tone={
+            secondaryPool.tightest.remainingPercent <= 0 ||
+            secondaryPool.tightest.remainingPercent < 10
+              ? "fail"
+              : secondaryPool.tightest.isWarning
+                ? "warn"
+                : "ok"
+          }
+        >
+          <span className="syn-grid-secondary-pool-label">
+            {t("{family} pool", { family: secondaryPool.family })}
           </span>
-          {freshness === "disconnected" ? (
-            <span className="syn-grid-row-stale" data-quota-stale="disconnected">
-              {t("stale")}
-            </span>
-          ) : freshness === "probe-failed" ? (
-            <span className="syn-grid-row-stale" data-quota-stale="probe-failed">
-              {t("refresh failed")}
-            </span>
-          ) : freshness === "aged" && age !== null ? (
-            <span className="syn-grid-row-stale" data-quota-stale="aged">
-              {t("stale · {age}", { age })}
-            </span>
-          ) : age !== null ? (
-            <span className="syn-grid-row-age">{age}</span>
-          ) : null}
+          <span
+            className="syn-grid-secondary-pool-track"
+            style={
+              {
+                "--grid-meter": `${Math.round(secondaryPool.tightest.remainingPercent)}%`,
+                "--grid-bar-fill":
+                  secondaryPool.tightest.remainingPercent <= 0
+                    ? "var(--status-failed)"
+                    : secondaryPool.tightest.isWarning
+                      ? "var(--status-needs-you)"
+                      : "var(--accent-brand)",
+              } as CSSProperties
+            }
+            aria-hidden="true"
+          >
+            <span className="syn-grid-bar-fill" />
+          </span>
+          <span className="syn-grid-secondary-pool-pct tabular-nums">
+            {Math.round(secondaryPool.tightest.remainingPercent)}%
+          </span>
         </span>
       ) : null}
     </span>
   );
 }
 
-/** Prepaid USD balance strip for active DeepSeek rows, keeping zero spend and missing daily readings distinct. */
+/**
+ * Diagonal hatched track for unknown, unsupported, unauthenticated, unavailable, or refresh-failed
+ * providers so missing telemetry is never mistaken for 0% exhausted.
+ */
+export function UnknownQuotaTrack({
+  state,
+  stamp,
+  detail,
+}: {
+  readonly state: string;
+  readonly stamp: string;
+  readonly detail: string | null;
+}) {
+  return (
+    <span className="syn-grid-hatched-block" data-quota-caption="" data-quota-state={state}>
+      <span className="syn-grid-hatched-track">
+        <span className="syn-grid-hatched-stamp">{stamp}</span>
+      </span>
+      {detail !== null ? <span className="syn-grid-hatched-detail truncate">{detail}</span> : null}
+    </span>
+  );
+}
+
+/** Prepaid USD balance ledger readout for DeepSeek / balance accounts. */
 export function RowBalanceReadout({
   account,
   freshness,
@@ -570,11 +460,7 @@ export function RowBalanceReadout({
 }) {
   const t = useT("grid");
   if (account === undefined) {
-    return (
-      <span className="syn-grid-row-status" data-quota-caption="" data-quota-state="unavailable">
-        {t("Balance unavailable")}
-      </span>
-    );
+    return <UnknownQuotaTrack state="unavailable" stamp={t("Balance unavailable")} detail={null} />;
   }
   const exhausted = account.balance <= 0;
   return (
@@ -610,6 +496,343 @@ export function RowBalanceReadout({
   );
 }
 
+const FAILOVER_MODES: ReadonlyArray<WireServerSettings["quotaFailoverMode"]> = [
+  "cross-provider",
+  "same-driver",
+  "manual",
+];
+
+/**
+ * Orthogonal HTTP 429 Failover Chain cascade: replaces crossing Bezier cables with crisp stepped
+ * hops showing rank, state, and active spillover arrows when an upstream provider hits 429.
+ */
+export function FailoverChainPanel({
+  hops,
+  mode,
+  selectedSourceKey,
+  onSelectSource,
+}: {
+  readonly hops: ReadonlyArray<FailoverHop<MeshEntry>>;
+  readonly mode: WireServerSettings["quotaFailoverMode"];
+  readonly selectedSourceKey: string | null;
+  readonly onSelectSource: (sourceKey: string) => void;
+}) {
+  const t = useT("grid");
+  return (
+    <section
+      className="syn-grid-deck-card syn-grid-chain-card"
+      aria-label={t("Failover chain")}
+      data-failover-chain=""
+      data-failover-mode={mode}
+    >
+      <header className="syn-grid-deck-head">
+        <div className="syn-grid-deck-title-group">
+          <h2 className="syn-grid-eyebrow">{t("Failover chain · HTTP 429")}</h2>
+        </div>
+        <div className="syn-grid-mode-pills" role="group" aria-label={t("Failover policy")}>
+          {FAILOVER_MODES.map((candidate) => (
+            <span
+              key={candidate}
+              className="syn-grid-mode-pill"
+              data-mode-pill={candidate}
+              data-active={mode === candidate ? "" : undefined}
+            >
+              {t(FAILOVER_MODE_SHORT[candidate])}
+            </span>
+          ))}
+        </div>
+      </header>
+      {hops.length === 0 ? (
+        <p className="syn-grid-fine">{t("No failover chain configured.")}</p>
+      ) : (
+        <ol className="syn-grid-chain-track">
+          {hops.map((hop, index) => {
+            const next = hops[index + 1];
+            const spilloverHere =
+              hop.exhausted && next !== undefined && hop.spilloverTargetRank === next.rank;
+            const tone = !hop.healthy ? (hop.exhausted ? "fail" : "off") : hop.low ? "warn" : "ok";
+            const pressed = selectedSourceKey === hop.sourceKey;
+            return (
+              <li
+                key={hop.sourceKey}
+                className="syn-grid-chain-step"
+                data-chain-hop={hop.entry.provider.instanceId}
+                data-chain-rank={hop.rank}
+                data-chain-step-offset={
+                  hop.catchingFromRank !== null && hop.catchingFromRank < hop.rank
+                    ? "down"
+                    : undefined
+                }
+              >
+                <button
+                  type="button"
+                  className="syn-grid-hop-node"
+                  data-tone={tone}
+                  data-active={hop.activeInChain ? "" : undefined}
+                  aria-pressed={pressed}
+                  style={{ "--grid-port-color": hop.colorVar } as CSSProperties}
+                  onClick={() => onSelectSource(hop.sourceKey)}
+                >
+                  <span className="syn-grid-hop-rank tabular-nums">#{hop.rank}</span>
+                  <span className="syn-grid-hop-name truncate">{hop.label}</span>
+                  <span className="syn-grid-hop-stat tabular-nums">
+                    {hop.exhausted
+                      ? "0%"
+                      : hop.tightestPercent !== null
+                        ? `${hop.tightestPercent}%`
+                        : hop.isPrepaid
+                          ? "USD"
+                          : !hop.healthy
+                            ? t("Off")
+                            : "--"}
+                  </span>
+                  {hop.catchingFromRank !== null ? (
+                    <span className="syn-grid-hop-badge" data-tone="cyan">
+                      {t("Active")}
+                    </span>
+                  ) : null}
+                </button>
+                {next !== undefined ? (
+                  <span
+                    className="syn-grid-hop-link"
+                    data-chain-link=""
+                    data-linked={hop.linkedToNext ? "" : undefined}
+                    data-spillover={spilloverHere ? "" : undefined}
+                    aria-hidden={!hop.linkedToNext}
+                  >
+                    {spilloverHere ? (
+                      <span className="syn-grid-hop-handoff">{t("429 handoff")}</span>
+                    ) : null}
+                    <svg
+                      className="syn-grid-hop-svg"
+                      viewBox="0 0 36 16"
+                      width={36}
+                      height={16}
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      {spilloverHere ? (
+                        <path
+                          d="M0 4 H14 V12 H32 M27 8 L33 12 L27 16"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="square"
+                        />
+                      ) : (
+                        <path
+                          d="M0 8 H32 M27 4 L33 8 L27 12"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeDasharray={hop.linkedToNext ? undefined : "3 3"}
+                          strokeLinecap="square"
+                        />
+                      )}
+                    </svg>
+                  </span>
+                ) : null}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Mission x Provider Routing Matrix: clean tabular view plotting active threads (or projects when
+ * > MAX_VISIBLE_ENDPOINTS) against provider sources with provider-tinted seat/root pips.
+ */
+export function RoutingMatrixPanel({
+  matrix,
+  aggregated,
+  scopeLabel,
+  selectedConsumerId,
+  selectedProjectId,
+  selectedSourceKey,
+  onSelectConsumer,
+  onSelectProject,
+  onSelectSource,
+}: {
+  readonly matrix: RoutingMatrix;
+  readonly aggregated: boolean;
+  readonly scopeLabel: string;
+  readonly selectedConsumerId: string | null;
+  readonly selectedProjectId: string | null;
+  readonly selectedSourceKey: string | null;
+  readonly onSelectConsumer: (threadId: string) => void;
+  readonly onSelectProject: (projectKey: string) => void;
+  readonly onSelectSource: (sourceKey: string) => void;
+}) {
+  const t = useT("grid");
+  return (
+    <section
+      className="syn-grid-deck-card syn-grid-routing-card"
+      aria-label={t("Live routing")}
+      data-routing-matrix=""
+    >
+      <header className="syn-grid-deck-head">
+        <h2 className="syn-grid-eyebrow">
+          {t("Live routing")} ·{" "}
+          <span className="syn-grid-heading-count tabular-nums">
+            {aggregated
+              ? t(matrix.rows.length === 1 ? "{count} active project" : "{count} active projects", {
+                  count: matrix.rows.length,
+                })
+              : t(matrix.rows.length === 1 ? "{count} active mission" : "{count} active missions", {
+                  count: matrix.rows.length,
+                })}
+          </span>
+        </h2>
+      </header>
+      {matrix.rows.length === 0 ? (
+        <div className="syn-grid-routing-empty" data-grid-idle="live">
+          <div className="syn-grid-idle-title">
+            {t("No live load in {scope}", { scope: scopeLabel })}
+          </div>
+          <p className="syn-grid-fine">
+            {t("Active missions and provider seat allocations appear here once work starts.")}
+          </p>
+        </div>
+      ) : (
+        <div className="syn-grid-matrix-wrap">
+          <table className="syn-grid-matrix-table">
+            <thead>
+              <tr>
+                <th scope="col" className="syn-grid-matrix-mission-col">
+                  {aggregated ? t("Project") : t("Mission / Thread")}
+                </th>
+                {matrix.columns.map(({ source, shortCode }) => (
+                  <th
+                    key={source.key}
+                    scope="col"
+                    className="syn-grid-matrix-prov-col"
+                    data-active-col={selectedSourceKey === source.key ? "" : undefined}
+                  >
+                    <button
+                      type="button"
+                      className="syn-grid-matrix-col-btn"
+                      style={{ "--grid-port-color": source.colorVar } as CSSProperties}
+                      title={source.label}
+                      onClick={() => onSelectSource(source.key)}
+                    >
+                      {shortCode}
+                    </button>
+                  </th>
+                ))}
+                <th scope="col" className="syn-grid-matrix-total-col">
+                  {t("Total")}
+                </th>
+              </tr>
+            </thead>
+            <tbody data-port-column="dest">
+              {matrix.rows.map((row) => {
+                const isConsumer = row.dest.kind === "consumer";
+                const selected = isConsumer
+                  ? selectedConsumerId === row.dest.key
+                  : selectedProjectId === row.dest.key;
+                const rowMatchesSelectedSource =
+                  selectedSourceKey !== null &&
+                  row.cells.some((cell) => cell.sourceKey === selectedSourceKey && cell.total > 0);
+                const selectRow = () =>
+                  isConsumer ? onSelectConsumer(row.dest.key) : onSelectProject(row.dest.key);
+                return (
+                  <tr
+                    key={row.dest.key}
+                    className="syn-grid-matrix-row"
+                    data-lit={rowMatchesSelectedSource ? "" : undefined}
+                    data-limited={row.limited ? "" : undefined}
+                    aria-selected={selected}
+                  >
+                    <td className="syn-grid-matrix-mission-cell">
+                      <button
+                        type="button"
+                        className="syn-grid-matrix-mission-btn"
+                        data-port=""
+                        data-port-key={`${row.dest.kind}:${row.dest.key}`}
+                        data-grid-consumer={isConsumer ? row.dest.key : undefined}
+                        data-grid-project={!isConsumer ? row.dest.key : undefined}
+                        data-limited={row.limited ? "" : undefined}
+                        data-lit={rowMatchesSelectedSource ? "" : undefined}
+                        aria-pressed={selected}
+                        onClick={selectRow}
+                        onKeyDown={handlePortKeyDown}
+                      >
+                        <span className="syn-grid-matrix-mission-title truncate">
+                          {row.dest.title}
+                        </span>
+                        <span className="syn-grid-matrix-mission-sub truncate">
+                          {row.dest.kind === "project"
+                            ? t(
+                                row.dest.consumers.length === 1
+                                  ? "{count} thread"
+                                  : "{count} threads",
+                                { count: row.dest.consumers.length },
+                              )
+                            : row.dest.subtitle}
+                          {row.pending > 0
+                            ? ` · ${t("{count} pending", { count: row.pending })}`
+                            : ""}
+                        </span>
+                      </button>
+                    </td>
+                    {row.cells.map((cell, colIndex) => {
+                      const col = matrix.columns[colIndex]!;
+                      return (
+                        <td
+                          key={cell.sourceKey}
+                          className="syn-grid-matrix-cell"
+                          data-matrix-cell={`${row.dest.key}:${cell.sourceKey}`}
+                          data-active-col={selectedSourceKey === cell.sourceKey ? "" : undefined}
+                        >
+                          {cell.total > 0 ? (
+                            <button
+                              type="button"
+                              className="syn-grid-matrix-pip-btn"
+                              style={{ "--grid-port-color": col.source.colorVar } as CSSProperties}
+                              data-limited={cell.limited ? "" : undefined}
+                              aria-label={t("{mission} on {provider}: {count}", {
+                                mission: row.dest.title,
+                                provider: col.source.label,
+                                count: cell.total,
+                              })}
+                              onClick={selectRow}
+                            >
+                              <span className="syn-grid-matrix-pip tabular-nums">{cell.total}</span>
+                              {cell.limited ? (
+                                <span className="syn-grid-matrix-429">429</span>
+                              ) : null}
+                            </button>
+                          ) : (
+                            <span className="syn-grid-matrix-dot" aria-hidden="true">
+                              ·
+                            </span>
+                          )}
+                        </td>
+                      );
+                    })}
+                    <td className="syn-grid-matrix-total-cell tabular-nums">
+                      {row.totalSeats > 0
+                        ? t(row.totalSeats === 1 ? "{count} seat" : "{count} seats", {
+                            count: row.totalSeats,
+                          })
+                        : row.totalRoots > 0
+                          ? t(row.totalRoots === 1 ? "{count} root" : "{count} roots", {
+                              count: row.totalRoots,
+                            })
+                          : t("Idle")}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function QuotaScale({
   window,
   now,
@@ -627,8 +850,13 @@ export function QuotaScale({
   const reset = formatResetCountdown(window.resetsAt ?? undefined, now);
   const remaining = Math.round(window.remainingPercent);
   const exhausted = remaining <= 0;
+  const pace = evaluateWindowPace(window, now);
   const tone =
-    exhausted || window.remainingPercent < 10 ? "fail" : window.isWarning ? "warn" : "ok";
+    exhausted || window.remainingPercent < 10
+      ? "fail"
+      : window.isWarning || pace.isBehindPace
+        ? "warn"
+        : "ok";
   const windowLabel = formatQuotaWindowLabel(window.label, t);
   const shortLabel = formatQuotaWindowLabel(window.shortLabel, t);
   return (

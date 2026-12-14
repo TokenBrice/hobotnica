@@ -6,10 +6,22 @@ const ALLOWANCE_EXHAUSTED_COUNT = {
   other: "{count} квота исцрпљено",
 };
 
-const REFRESH_FAILED_COUNT = {
-  one: "{count} освежавање неуспешно",
-  few: "{count} освежавања неуспешна",
-  other: "{count} освежавања неуспешно",
+const ACTIVE_MISSION_COUNT = {
+  one: "{count} активна мисија",
+  few: "{count} активне мисије",
+  other: "{count} активних мисија",
+};
+
+const ACTIVE_PROJECT_COUNT = {
+  one: "{count} активан пројекат",
+  few: "{count} активна пројекта",
+  other: "{count} активних пројеката",
+};
+
+const BLOCKED_COUNT = {
+  one: "{count} блокирано",
+  few: "{count} блокирана",
+  other: "{count} блокираних",
 };
 
 const SEAT_COUNT = {
@@ -98,18 +110,14 @@ const UNREPORTED_LIVE_SEAT = {
 
 export default {
   // Capacity posture, active-row scales, prepaid states, and next steps
-  "{connected} / {total} connected": "{connected} / {total} повезано",
+  "{connected}/{total}": "{connected}/{total}",
   "{count} allowance exhausted": ALLOWANCE_EXHAUSTED_COUNT,
   "{count} allowances exhausted": ALLOWANCE_EXHAUSTED_COUNT,
-  "{count} refresh failed": REFRESH_FAILED_COUNT,
-  "{count} refreshes failed": REFRESH_FAILED_COUNT,
   "Cannot run as planned": "Није спремно по плану",
   "Can run this roster": "Може да покрене састав",
-  "5 hours": "5 сати",
   "Resets now": "Ресетује се сада",
   "Resets in {time}": "Ресетује се за {time}",
   stale: "застарело",
-  "stale · {age}": "застарело · {age}",
   "USD balance": "USD стање",
   "Today, estimated": "Данас, процена",
   "Top-up": "Допуна",
@@ -224,6 +232,10 @@ export default {
   "Manual failover": "Ручно пребацивање",
   "Same-driver failover": "Пребацивање истог драјвера",
   "Cross-provider failover": "Пребацивање између провајдера",
+  Manual: "Ручно",
+  "Same-driver": "Исти драјвер",
+  "Cross-provider": "Између провајдера",
+  "Auto 429": "Ауто 429",
   Live: "Уживо",
   Connecting: "Повезивање",
   Reconnecting: "Поновно повезивање",
@@ -268,17 +280,39 @@ export default {
   "{provider} has no reported quota": "{provider} нема пријављену квоту",
   "{slot} writes in a shared checkout": "{slot} уписује у заједничку радну копију",
 
-  // Grid navigation, modes, headings, and totals
-  "Neural grid": "Неуронска мрежа",
+  // Grid header, capacity matrix, failover chain, routing matrix, and totals
+  "Capacity · Quotas · Failover · Rosters": "Капацитет · Квоте · Пребацивање · Састави",
   "Project scope": "Опсег пројекта",
-  "Grid mode": "Режим мреже",
-  "Live load": "Оптерећење уживо",
-  "Roster preview": "Преглед састава",
-  ", unsaved roster edits": ", несачуване измене састава",
-  "{scope} / Now": "{scope} / Сада",
-  "{scope} / Roster preview": "{scope} / Преглед састава",
-  "Provider load": "Оптерећење провајдера",
-  "No roster selected": "Ниједан састав није изабран",
+  "Providers OK": "Провајдери у реду",
+  "Active load": "Активно оптерећење",
+  "Provider capacity matrix": "Матрица капацитета провајдера",
+  Healthy: "Здраво",
+  "#1 Primary": "#1 Примарни",
+  "#{rank} Failover": "#{rank} Резерва",
+  "Prepaid API": "Припејд API",
+  "CLI does not report quota windows": "Овај CLI не пријављује прозоре квоте",
+  "429 → #{rank} {provider}": "429 → #{rank} {provider}",
+  "Catching #{rank} overflow": "Преузима прелив са #{rank}",
+  "Behind pace": "Брже од темпа",
+  "Caelestia ledger": "Caelestia књига",
+  "CLI OK · External metering": "CLI у реду · Спољно мерење",
+  "{family} pool": "{family} квота",
+  "Failover chain": "Ланац пребацивања",
+  "Failover chain · HTTP 429": "Ланац пребацивања · HTTP 429",
+  "Failover policy": "Политика пребацивања",
+  "No failover chain configured.": "Ланац пребацивања није подешен.",
+  Off: "Искљ.",
+  "429 handoff": "429 пребацивање",
+  "Live routing": "Усмеравање уживо",
+  "{count} active mission": ACTIVE_MISSION_COUNT,
+  "{count} active missions": ACTIVE_MISSION_COUNT,
+  "{count} active project": ACTIVE_PROJECT_COUNT,
+  "{count} active projects": ACTIVE_PROJECT_COUNT,
+  "Active missions and provider seat allocations appear here once work starts.":
+    "Активне мисије и расподела места по провајдерима приказују се овде када рад почне.",
+  "Mission / Thread": "Мисија / Нит",
+  Total: "Укупно",
+  "{mission} on {provider}: {count}": "{mission} на {provider}: {count}",
   draft: "нацрт",
   "{count} request in other projects · show all": REQUEST_ELSEWHERE,
   "{count} requests in other projects · show all": REQUEST_ELSEWHERE,
@@ -289,33 +323,12 @@ export default {
   Requests: "Захтеви",
   "Providers in use": "Провајдери у употреби",
   Seats: "Места",
-  Parallel: "Паралелно",
-  "First wave": "Први талас",
-  Later: "Касније",
   Checks: "Провере",
-  "Provider sources and live consumers": "Извори провајдера и активни потрошачи",
   "Planned roster distribution": "Планирана расподела састава",
-  "{count} routed": {
-    one: "{count} усмерен",
-    few: "{count} усмерена",
-    other: "{count} усмерених",
-  },
-  "{count} in plan": "{count} у плану",
-  Routes: "Руте",
-  "Planned seats": "Планирана места",
   Projects: "Пројекти",
-  Roles: "Улоге",
   Standby: "У приправности",
-  "{count} idle": {
-    one: "{count} мирује",
-    few: "{count} мирују",
-    other: "{count} мирује",
-  },
-  "Not in this roster": "Није у овом саставу",
-  "No provider attributed yet": "Још није приписан провајдер",
-  "Nothing connected": "Ништа није повезано",
   Inspector: "Инспектор",
-  "Select a provider or destination.": "Изаберите провајдера или одредиште.",
+  "Select a provider, mission, or roster slot.": "Изаберите провајдера, мисију или слот састава.",
 
   // Empty and idle states
   "No provider CLIs reported": "Ниједан CLI провајдера није пријављен",
@@ -326,11 +339,6 @@ export default {
     "Чекање да локални сервер пријави стање провајдера.",
   "Add a provider": "Додај провајдера",
   "No live load in {scope}": "Нема активног оптерећења у: {scope}",
-  "Routes light up here when a root or seat starts. Every provider stands by below.":
-    "Везе се приказују када се покрене главна нит или подагент. Доступни провајдери су испод.",
-  "This roster plans no seats": "Састав још нема места",
-  "Pick or create a roster to see how its seats would route.":
-    "Изаберите или направите састав да бисте видели расподелу по провајдерима.",
   "Add a seat to route it to a provider.": "Додајте место да бисте га усмерили на провајдера.",
 
   // Ports, statuses, and counts
@@ -374,15 +382,11 @@ export default {
   "not configured": "није подешено",
   "attribution unknown": "приписивање непознато",
   "Not configured": "Није подешено",
-  "Thread default": "Подразумевано за нит",
   "Attribution unknown": "Приписивање непознато",
-  "Not in plan": "Није у плану",
-  "was {count}": "раније {count}",
   "{mode} · hand off on HTTP 429 quota exhaustion":
     "{mode} · пребацивање при исцрпљивању квоте (HTTP 429)",
   "on 429": "код 429",
   "Model refresh failed: {reason}": "Освежавање модела није успело: {reason}",
-  "refresh failed": "освежавање неуспешно",
   Worktree: "Радно стабло",
   "Own worktree": "Сопствено радно стабло",
   "Shared checkout": "Заједничка радна копија",
@@ -442,20 +446,10 @@ export default {
   "first wave": "први талас",
   later: "касније",
   "{first} first wave, {later} later": "{first} у првом таласу, {later} касније",
-  Target: "Циљ",
   "Current load · {roots} · {seats}": "Тренутно оптерећење · {roots} · {seats}",
   "Planned roles": "Планиране улоге",
-  "This roster plans no seats here.": "Састав још нема места овде.",
 
-  // Live roster box and readiness
-  "Unsaved roster edits": "Несачуване измене састава",
-  "Plan the next wave": "Планирајте следећи талас",
-  "Your local roster draft is kept. Return to the preview to save or discard it.":
-    "Ваш локални нацрт састава је сачуван. Вратите се у преглед да га сачувате или одбаците.",
-  "See how a roster would distribute its seats before starting a draft.":
-    "Погледајте како би састав распоредио места пре покретања нацрта.",
-  "Resume roster edits": "Настави уређивање састава",
-  "Preview roster": "Прегледај састав",
+  // Readiness
   "Check {count} item": CHECK_ITEM_COUNT,
   "Check {count} items": CHECK_ITEM_COUNT,
   "Ready for a draft": "Спремно за нацрт",
@@ -490,7 +484,13 @@ export default {
   "Copy into a local roster with the same ID, which then overrides this one":
     "Копирај у локални састав са истим ID-јем, који затим замењује овај",
   "Override locally": "Замени локално",
-  "Roster architect": "Уређивач састава",
+  "Roster workbench": "Радна табла састава",
+  "{count} blocked": BLOCKED_COUNT,
+  Tight: "Тесно",
+  "0% exhausted": "0% исцрпљено",
+  "{percent}% low": "{percent}% ниско",
+  "{percent}% OK": "{percent}% у реду",
+  Swap: "Замени",
   "{count} saved roster": SAVED_ROSTER_COUNT,
   "{count} saved rosters": SAVED_ROSTER_COUNT,
   "{count} from hobotnica.json": "{count} из hobotnica.json",

@@ -410,6 +410,88 @@ export function resolveProviderRemediation({
   return null;
 }
 
+export interface WindowPaceEvaluation {
+  /** Expected remaining percentage at `nowMs` (0..100), or null when reset/duration is unknown. */
+  readonly paceTickPercent: number | null;
+  /** True when consumption outpaces elapsed window time (remaining < expected remaining). */
+  readonly isBehindPace: boolean;
+}
+
+const DEFAULT_PACE_DURATION_MINS: Readonly<Record<QuotaMicroBarWindow["kind"], number | null>> = {
+  session: 5 * 60,
+  weekly: 7 * 24 * 60,
+  monthly: 30 * 24 * 60,
+  other: null,
+};
+
+/**
+ * Computes a remaining-bar pace tick position (0..100%) and behind-pace flag against `nowMs`.
+ * Falls back to the window's pre-evaluated pace ratio when reset timing is unavailable.
+ */
+export function evaluateWindowPace(
+  window: QuotaMicroBarWindow,
+  nowMs: number,
+): WindowPaceEvaluation {
+  const resetMs = parseIsoMs(window.resetsAt);
+  if (resetMs !== null && resetMs > nowMs) {
+    let durationMs: number | null = null;
+    if (
+      window.resetsInMs !== null &&
+      window.elapsedRatio !== null &&
+      window.elapsedRatio > 0 &&
+      window.elapsedRatio < 0.9999
+    ) {
+      durationMs = window.resetsInMs / (1 - window.elapsedRatio);
+    } else {
+      const fallbackMins = DEFAULT_PACE_DURATION_MINS[window.kind];
+      if (fallbackMins !== null) durationMs = fallbackMins * 60_000;
+    }
+    if (durationMs !== null && durationMs > 0) {
+      const remainingMs = resetMs - nowMs;
+      const remainingRatio = Math.max(0, Math.min(1, remainingMs / durationMs));
+      const paceTickPercent = Math.round(remainingRatio * 100);
+      return {
+        paceTickPercent,
+        isBehindPace: window.remainingPercent < remainingRatio * 100,
+      };
+    }
+  }
+  return {
+    paceTickPercent: window.paceTickRatio === null ? null : Math.round(window.paceTickRatio * 100),
+    isBehindPace: window.isBehindPace,
+  };
+}
+
+export interface SecondaryPoolSummary {
+  readonly family: string;
+  readonly windows: ReadonlyArray<QuotaMicroBarWindow>;
+  readonly tightest: QuotaMicroBarWindow;
+}
+
+/**
+ * Extracts a secondary quota pool when a provider reports separate model-family buckets
+ * (for example Antigravity's Gemini and Claude/GPT pools) without mixing them onto one bar.
+ */
+export function secondaryQuotaPoolOf(
+  provider: WireProviderStatus | null,
+  quota: QuotaReadout,
+): SecondaryPoolSummary | null {
+  if (provider?.driver !== "antigravity" || quota.windows.length <= quota.dialWindows.length) {
+    return null;
+  }
+  const primaryIds = new Set(quota.dialWindows.map((window) => window.id));
+  const otherWindows = quota.windows.filter((window) => !primaryIds.has(window.id));
+  const tightest = tightestReportedWindow(otherWindows);
+  if (tightest === null) return null;
+  const family = otherWindows.some((window) => window.id.startsWith("third-party-"))
+    ? "Claude/GPT"
+    : otherWindows.some((window) => window.id.startsWith("gemini-"))
+      ? "Gemini"
+      : null;
+  if (family === null) return null;
+  return { family, windows: otherWindows, tightest };
+}
+
 /** Finds the newest allowance sample timestamp and whether any window carries a reset countdown. */
 export function summarizeProviderClock(
   readouts: ReadonlyArray<{

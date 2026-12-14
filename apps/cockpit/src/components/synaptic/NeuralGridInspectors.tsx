@@ -12,6 +12,7 @@ import {
 } from "../../state/quotaDisplay.ts";
 import { PanelErrorBoundary, retryableLazy } from "../PanelErrorBoundary.tsx";
 import { requestGridSettings, requestProviderSettings } from "../providerSettingsTarget.ts";
+import { BalanceMark } from "./BalanceMark.tsx";
 import { CONNECTION_META } from "./NeuralGridDiagnostics.tsx";
 import {
   FAILOVER_MODE_LABEL,
@@ -19,6 +20,7 @@ import {
   type MeshEntry,
   openThread,
   Pill,
+  QuotaDial,
   QuotaScale,
 } from "./NeuralGridParts.tsx";
 import type { DestRow } from "./gridLayout.ts";
@@ -485,20 +487,24 @@ export function SourceInspector({
   entry,
   providers,
   workload,
+  plan = null,
   now,
   applicableModels,
   onOpenBeside,
   onSelectConsumer,
+  onSelectSlot,
   onOpenTab,
 }: {
   readonly source: GridSource;
   readonly entry: MeshEntry | null;
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly workload: GridWorkload;
+  readonly plan?: RosterPlan | null | undefined;
   readonly now: number;
   readonly applicableModels: ReadonlyArray<string | undefined>;
   readonly onOpenBeside: ((threadId: string) => void) | undefined;
   readonly onSelectConsumer: (threadId: string) => void;
+  readonly onSelectSlot?: ((slotId: string) => void) | undefined;
   readonly onOpenTab: OpenSettingsTab;
 }) {
   const t = useT("grid");
@@ -509,11 +515,13 @@ export function SourceInspector({
       (edge) => edge.consumerId === consumer.threadId && edge.sourceKey === source.key,
     ),
   );
+  const plannedSlots = (plan?.slots ?? []).filter((slot) => slot.source.key === source.key);
   const assessment =
     entry !== null
       ? assessProviderCapacity(entry, now, connectionState, { applicableModels })
       : null;
   const quota = assessment?.quota ?? null;
+  const cash = assessment?.isPrepaid ?? false;
   const sameDriverCount =
     entry !== null
       ? providers.filter((provider) => provider.driver === entry.provider.driver).length
@@ -526,19 +534,30 @@ export function SourceInspector({
       data-provider-instance={source.instanceId ?? undefined}
       data-provider-driver={entry?.provider.driver ?? undefined}
     >
-      <div className="syn-grid-k" style={{ color: source.colorVar }}>
-        {source.provider?.driver === "deepseek"
-          ? t("API account")
-          : source.kind === "instance"
-            ? t("Quota remaining")
-            : t("Attribution")}
-      </div>
-      <h2 className="syn-grid-plate-title">
-        {source.label}
-        {source.instanceId !== null && source.instanceId !== source.label ? (
-          <span className="syn-grid-minor">{source.instanceId}</span>
+      <div className="syn-grid-inspector-head">
+        <div className="min-w-0 flex-1">
+          <div className="syn-grid-k" style={{ color: source.colorVar }}>
+            {source.provider?.driver === "deepseek"
+              ? t("API account")
+              : source.kind === "instance"
+                ? t("Quota remaining")
+                : t("Attribution")}
+          </div>
+          <h2 className="syn-grid-plate-title">
+            {source.label}
+            {source.instanceId !== null && source.instanceId !== source.label ? (
+              <span className="syn-grid-minor">{source.instanceId}</span>
+            ) : null}
+          </h2>
+        </div>
+        {entry !== null ? (
+          cash && entry.health === "ok" ? (
+            <BalanceMark available={entry.provider.dashboardBalance !== undefined} size={46} />
+          ) : !cash ? (
+            <QuotaDial entry={entry} />
+          ) : null
         ) : null}
-      </h2>
+      </div>
       {entry !== null ? (
         <>
           <div className="flex flex-wrap gap-1.5">
@@ -586,9 +605,11 @@ export function SourceInspector({
             ? t("Seats report instance {instance}, which no configured provider matches.", {
                 instance: source.instanceId ?? "",
               })
-            : t(
-                "Seats reported a driver without exactly one matching instance, so their provider is unknown.",
-              )}
+            : source.kind === "inherited"
+              ? t("Inherited from the launching thread (unresolved)")
+              : t(
+                  "Seats reported a driver without exactly one matching instance, so their provider is unknown.",
+                )}
         </p>
       )}
       <NextStepNote step={nextStep} />
@@ -626,6 +647,39 @@ export function SourceInspector({
           })}
         </ul>
       )}
+      {plannedSlots.length > 0 ? (
+        <>
+          <div className="syn-grid-k">{t("Planned roles")}</div>
+          <ul className="syn-grid-work">
+            {plannedSlots.map((slot) => (
+              <li key={slot.slotId}>
+                {onSelectSlot !== undefined ? (
+                  <button
+                    type="button"
+                    className="syn-grid-work-title"
+                    onClick={() => onSelectSlot(slot.slotId)}
+                  >
+                    <span className="truncate">{slot.label}</span>
+                    <span className="syn-grid-minor">
+                      {slot.access} · {slot.modelLabel}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="syn-grid-work-title">
+                    <span className="truncate">{slot.label}</span>
+                    <span className="syn-grid-minor">
+                      {slot.access} · {slot.modelLabel}
+                    </span>
+                  </span>
+                )}
+                <span className="syn-grid-count">
+                  {countLabel(t, slot.count, "{count} seat", "{count} seats")}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
     </section>
   );
 }
@@ -900,132 +954,6 @@ export function SlotInspector({
         <ArrowUpRight size={14} aria-hidden="true" />
         {t("Compare alternatives")}
       </button>
-      <ProviderRoutes entry={entry} source={source} quota={quota} onOpenTab={onOpenTab} />
-    </section>
-  );
-}
-
-export function PlanSourceInspector({
-  source,
-  entry,
-  providers,
-  plan,
-  workload,
-  now,
-  applicableModels,
-  onOpenTab,
-}: {
-  readonly source: GridSource;
-  readonly entry: MeshEntry | null;
-  readonly providers: ReadonlyArray<WireProviderStatus>;
-  readonly plan: RosterPlan;
-  readonly workload: GridWorkload;
-  readonly now: number;
-  readonly applicableModels: ReadonlyArray<string | undefined>;
-  readonly onOpenTab: OpenSettingsTab;
-}) {
-  const t = useT("grid");
-  const connectionState = useCockpitStore((state) => state.connectionState);
-  const slots = plan.slots.filter((slot) => slot.source.key === source.key);
-  const load = sourceLoad(workload, source.key);
-  const assessment =
-    entry !== null
-      ? assessProviderCapacity(entry, now, connectionState, { applicableModels })
-      : null;
-  const quota = assessment?.quota ?? null;
-  const sameDriverCount =
-    entry !== null
-      ? providers.filter((provider) => provider.driver === entry.provider.driver).length
-      : 0;
-  const nextStep = resolveProviderRemediation({ source, assessment, t });
-  return (
-    <section
-      data-grid-inspector="plan-source"
-      data-inspector-key={source.key}
-      data-provider-instance={source.instanceId ?? undefined}
-      data-provider-driver={entry?.provider.driver ?? undefined}
-    >
-      <div className="syn-grid-k" style={{ color: source.colorVar }}>
-        {entry?.provider.driver === "deepseek"
-          ? t("API account")
-          : entry !== null
-            ? t("Quota remaining")
-            : t("Target")}
-      </div>
-      <h2 className="syn-grid-plate-title">
-        {source.label}
-        {source.instanceId !== null && source.instanceId !== source.label ? (
-          <span className="syn-grid-minor">{source.instanceId}</span>
-        ) : null}
-      </h2>
-      {entry !== null ? (
-        <>
-          <div className="flex flex-wrap gap-1.5">
-            <Pill tone={HEALTH_PILL[entry.health].tone}>{t(HEALTH_PILL[entry.health].label)}</Pill>
-            {assessment?.isApplicableExhausted ? (
-              <Pill tone="warn">{t("Allowance exhausted")}</Pill>
-            ) : null}
-            {assessment?.freshness === "disconnected" || assessment?.freshness === "aged" ? (
-              <Pill tone="warn">{t("Stale reading")}</Pill>
-            ) : null}
-            {assessment?.hasRefreshFailure ? <Pill tone="fail">{t("Refresh failed")}</Pill> : null}
-          </div>
-          {sameDriverCount > 1 ? (
-            <p className="syn-grid-fine" data-shared-driver={entry.provider.driver}>
-              {t(
-                "Driver {driver} has {count} configured instances; target by instance ID to avoid ambiguity.",
-                {
-                  driver: entry.provider.driver,
-                  count: sameDriverCount,
-                },
-              )}
-            </p>
-          ) : null}
-          {(entry.provider.unavailableReason ?? entry.provider.message) ? (
-            <p className="syn-grid-fine">
-              {entry.provider.unavailableReason ?? entry.provider.message}
-            </p>
-          ) : null}
-          <QuotaReadoutBlock source={source} now={now} applicableModels={applicableModels} />
-          {entry.refreshError !== null ? (
-            <p className="syn-mesh-refresh-error" data-model-refresh-error="">
-              {t("Model refresh failed: {reason}", { reason: entry.refreshError })}
-            </p>
-          ) : null}
-        </>
-      ) : null}
-      <NextStepNote step={nextStep} />
-      <p className="syn-grid-fine" data-current-load="">
-        {t("Current load · {roots} · {seats}", {
-          roots: countLabel(t, load.roots, "{count} root", "{count} roots"),
-          seats: countLabel(
-            t,
-            load.activeSeats + load.pausedSeats,
-            "{count} seat",
-            "{count} seats",
-          ),
-        })}
-      </p>
-      <div className="syn-grid-k">{t("Planned roles")}</div>
-      {slots.length === 0 ? (
-        <p className="syn-grid-fine">{t("This roster plans no seats here.")}</p>
-      ) : (
-        <ul className="syn-grid-work">
-          {slots.map((slot) => (
-            <li key={slot.slotId}>
-              <span className="syn-grid-work-title">
-                <span className="truncate">{slot.label}</span>
-                <span className="syn-grid-minor">
-                  {slot.access} · {slot.modelLabel}
-                </span>
-              </span>
-              <span className="syn-grid-count">
-                {countLabel(t, slot.count, "{count} seat", "{count} seats")}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
       <ProviderRoutes entry={entry} source={source} quota={quota} onOpenTab={onOpenTab} />
     </section>
   );

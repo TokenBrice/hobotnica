@@ -1,18 +1,10 @@
-import { formatQuotaWindowLabel, formatResetDuration } from "../../state/quotaDisplay.ts";
+import { formatResetDuration } from "../../state/quotaDisplay.ts";
 import { BalanceMark } from "./BalanceMark.tsx";
 import { HudSelect } from "../HudSelect.tsx";
-import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
-import { Plus } from "lucide-react";
-import {
-  type CSSProperties,
-  type FocusEvent as ReactFocusEvent,
-  type ReactNode,
-  type RefObject,
-  useMemo,
-  useState,
-} from "react";
+import { Activity, Plus } from "lucide-react";
+import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
 
-import { type Translator, useT } from "../../i18n/index.ts";
+import { useT } from "../../i18n/index.ts";
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-grid.css";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
@@ -23,29 +15,26 @@ import { CONNECTION_META, GridDiagnostics } from "./NeuralGridDiagnostics.tsx";
 import {
   ConsumerIndex,
   ConsumerInspector,
-  consumerShare,
-  consumerStatus,
   countLabel,
   type OpenSettingsTab,
   PlanReadiness,
-  PlanSourceInspector,
   ProjectInspector,
   quotaCaption,
-  shareLabel,
   SlotInspector,
   SourceInspector,
 } from "./NeuralGridInspectors.tsx";
 import {
   buildMeshEntries,
+  CardQuotaBars,
   FAILOVER_MODE_LABEL,
-  type GridRoute,
-  GridRoutes,
+  FAILOVER_MODE_SHORT,
+  FailoverChainPanel,
   handlePortKeyDown,
   HEALTH_PILL,
   isFailoverLinked,
-  QuotaDial,
+  RoutingMatrixPanel,
   RowBalanceReadout,
-  RowQuotaScales,
+  UnknownQuotaTrack,
   usePortFocusKeeper,
 } from "./NeuralGridParts.tsx";
 import {
@@ -55,37 +44,37 @@ import {
   type StartDraft,
   useRosterWorkbench,
 } from "./NeuralGridRoster.tsx";
-import { useQuotaProviders, useQuotaClock } from "./useQuotaProviders.ts";
+import { useQuotaClock, useQuotaProviders } from "./useQuotaProviders.ts";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
 import {
   buildDestRows,
-  emptyPinnedRows,
+  buildFailoverChain,
+  buildRoutingMatrix,
   liveEngagedKeys,
   MAX_VISIBLE_ENDPOINTS,
-  partitionSources,
-  pinRows,
   planSourceOrder,
-  routesCollapsed,
-  type Socket,
-  socketsFor,
 } from "./gridLayout.ts";
 import {
   dedupeWarnings,
   diffPlans,
+  formatAge,
   type GridSource,
-  type GridWorkload,
   instanceSourceKey,
   missingSourceKey,
   planRoster,
-  type QuotaReadout,
+  providerShortCodes,
   readQuota,
+  type RosterPlan,
   selectGridWorkload,
   sourceFromKey,
   sourceLoad,
 } from "./gridWorkload.ts";
+import type { WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   assessProviderCapacity,
+  evaluateWindowPace,
   instanceCaptionOf,
+  type ProviderCapacityAssessment,
   summarizeProviderClock,
 } from "./providerCapacity.ts";
 
@@ -103,212 +92,56 @@ export interface NeuralGridViewProps {
   readonly onStartDraft?: StartDraft | undefined;
 }
 
-type Mode = "live" | "preview";
 type Selection =
   | { readonly kind: "source"; readonly key: string }
   | { readonly kind: "consumer"; readonly id: string }
   | { readonly kind: "project"; readonly id: string }
   | { readonly kind: "slot"; readonly id: string };
 
-function Port({
-  colorVar,
-  pressed,
-  lit,
-  dim,
-  variant,
-  portKey,
-  socket,
-  onSelect,
-  data,
-  label,
-  children,
-}: {
-  readonly colorVar: string;
-  readonly pressed: boolean;
-  readonly lit: boolean;
-  readonly dim: boolean;
-  readonly variant: "row" | "tile";
-  readonly portKey: string;
-  /** Route-facing socket; standby tiles have none. */
-  readonly socket: Socket | null;
-  readonly onSelect: () => void;
-  readonly data: Readonly<Record<`data-${string}`, string | number | undefined>>;
-  readonly label: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      className="syn-grid-port"
-      data-port=""
-      data-port-key={portKey}
-      data-variant={variant}
-      data-lit={lit ? "" : undefined}
-      data-dim={dim ? "" : undefined}
-      aria-pressed={pressed}
-      aria-label={label}
-      style={{ "--grid-port-color": colorVar } as CSSProperties}
-      onClick={onSelect}
-      onKeyDown={handlePortKeyDown}
-      {...data}
-    >
-      {children}
-      {socket !== null ? (
-        <span
-          className="syn-grid-socket"
-          data-socket={socket.state}
-          data-socket-hot={socket.hot ? "" : undefined}
-          aria-hidden="true"
-        />
-      ) : null}
-    </button>
-  );
-}
-
-function SourceGlyph({ source }: { readonly source: GridSource }) {
-  return (
-    <span className="syn-grid-glyph" data-glyph={source.kind} aria-hidden="true">
-      {source.kind === "inherited" ? "↺" : source.kind === "missing" ? "!" : "?"}
-    </span>
-  );
+function modelsForSource(
+  plan: RosterPlan | null,
+  settings: WireServerSettings | null,
+  sourceKey: string,
+  instanceId: string | null,
+): ReadonlyArray<string | undefined> {
+  if (plan !== null) {
+    const models: (string | undefined)[] = [];
+    for (const slot of plan.slots) {
+      if (slot.source.key === sourceKey) {
+        const model = slot.seat.target?.model;
+        if (!models.includes(model)) models.push(model);
+      }
+    }
+    if (models.length > 0) return models;
+  }
+  if (
+    instanceId !== null &&
+    settings?.defaultModelSelection?.instanceId === instanceId &&
+    settings.defaultModelSelection.model
+  ) {
+    return [settings.defaultModelSelection.model];
+  }
+  return [];
 }
 
 function ProviderName({ source }: { readonly source: GridSource }) {
   const provider = source.provider;
   return (
-    <strong className="syn-grid-port-name">
+    <strong className="syn-grid-card-name">
       {provider !== null ? (
         <ProviderIcon
           provider={resolveProviderIdentityKey(provider.driver, provider.instanceId)}
           providerName={source.label}
-          size={13}
+          size={14}
         />
-      ) : null}
+      ) : (
+        <span className="syn-grid-glyph" data-glyph={source.kind} aria-hidden="true">
+          {source.kind === "inherited" ? "↺" : source.kind === "missing" ? "!" : "?"}
+        </span>
+      )}
       <span className="truncate">{source.label}</span>
     </strong>
   );
-}
-
-function secondaryWindowCaption(
-  provider: WireProviderStatus | null,
-  quota: QuotaReadout,
-  t: Translator,
-): string | null {
-  if (quota.tightest === null || quota.dialWindows.length < 2) return null;
-  const other = quota.dialWindows.find((window) => window.id !== quota.tightest!.id);
-  if (other === undefined) return null;
-  const rawLabel =
-    quota.source === "dashboard" && provider?.driver === "antigravity"
-      ? other.label
-      : other.shortLabel;
-  return t("{percent}% left · {window}", {
-    percent: Math.round(other.remainingPercent),
-    window: formatQuotaWindowLabel(rawLabel, t),
-  });
-}
-
-function Heading({ label, count }: { readonly label: string; readonly count?: string }) {
-  return (
-    <>
-      <span>{label}</span>
-      {count !== undefined ? <span className="syn-grid-heading-count">{count}</span> : null}
-    </>
-  );
-}
-
-function GridNetwork({
-  label,
-  sourceHeading,
-  routeHeading,
-  destHeading,
-  rows,
-  dests,
-  standby,
-  standbyHeading,
-  routes,
-  collapsed,
-  idle,
-  sourceEmpty,
-  data,
-  rootRef,
-  onFocus,
-  onBlur,
-}: {
-  readonly label: string;
-  readonly sourceHeading: ReactNode;
-  readonly routeHeading: ReactNode;
-  readonly destHeading: ReactNode;
-  readonly rows: ReadonlyArray<ReactNode>;
-  readonly dests: ReadonlyArray<ReactNode>;
-  readonly standby: ReadonlyArray<ReactNode>;
-  readonly standbyHeading: { readonly label: string; readonly count: string };
-  readonly routes: ReadonlyArray<GridRoute>;
-  readonly collapsed: boolean;
-  /** Replaces the routed columns when nothing is routed at all. */
-  readonly idle: ReactNode;
-  readonly sourceEmpty: ReactNode;
-  readonly data: Readonly<Record<`data-${string}`, string>>;
-  readonly rootRef: RefObject<HTMLDivElement | null>;
-  readonly onFocus: (event: ReactFocusEvent<HTMLElement>) => void;
-  readonly onBlur: (event: ReactFocusEvent<HTMLElement>) => void;
-}) {
-  const t = useT("grid");
-  const rowCount = Math.max(rows.length, dests.length, 1);
-  return (
-    <div
-      ref={rootRef}
-      className="syn-grid-network"
-      role="group"
-      aria-label={label}
-      onFocus={onFocus}
-      onBlur={onBlur}
-      {...data}
-    >
-      {idle ?? (
-        <>
-          <div className="syn-grid-col">
-            <div className="syn-grid-heading">{sourceHeading}</div>
-            <div className="syn-grid-ports" data-port-column="source">
-              {rows.length === 0 ? sourceEmpty : rows}
-            </div>
-          </div>
-          <div className="syn-grid-wire">
-            <div className="syn-grid-heading syn-grid-heading-centre">{routeHeading}</div>
-            <GridRoutes rows={rowCount} routes={routes} collapsed={collapsed} />
-          </div>
-          <div className="syn-grid-col">
-            <div className="syn-grid-heading">{destHeading}</div>
-            <div className="syn-grid-ports" data-port-column="dest">
-              {dests.length === 0 ? (
-                <div className="syn-grid-ports-empty">{t("Nothing connected")}</div>
-              ) : (
-                dests
-              )}
-            </div>
-          </div>
-        </>
-      )}
-      {standby.length > 0 ? (
-        <div
-          className="syn-grid-standby"
-          role="group"
-          aria-label={standbyHeading.label}
-          data-grid-standby=""
-        >
-          <div className="syn-grid-heading">
-            <Heading label={standbyHeading.label} count={standbyHeading.count} />
-          </div>
-          <div className="syn-grid-rack" data-port-column="standby">
-            {standby}
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function edgeCount(edge: GridWorkload["edges"][number]): number {
-  return edge.active + edge.paused + (edge.root ? 1 : 0);
 }
 
 export function NeuralGridView({
@@ -334,10 +167,13 @@ export function NeuralGridView({
   // The shared filter Grid last adopted; a scope that differs from it is the operator's own pick.
   const [syncedFilter, setSyncedFilter] = useState<string | null>(projectFilterId);
   const [revealKey, setRevealKey] = useState<string | null>(null);
-  const [mode, setMode] = useState<Mode>("live");
-  const [liveSelection, setLiveSelection] = useState<Selection | null>(null);
-  const [planSelection, setPlanSelection] = useState<Selection | null>(null);
-  const focusKeeper = usePortFocusKeeper();
+  const [pickedSelection, setPickedSelection] = useState<Selection | null>(null);
+  const {
+    rootRef: focusRootRef,
+    onFocus: handleGridFocus,
+    onBlur: handleGridBlur,
+  } = usePortFocusKeeper();
+
   const request = providerRequest ?? initialProviderId ?? null;
   const requestedId = providerRequest?.id ?? initialProviderId ?? null;
   const requestedKey = requestedId
@@ -351,8 +187,7 @@ export function NeuralGridView({
   if (freshRequest) {
     // A new hand-off target replaces the operator's pick, like arriving fresh.
     setSeenInitialProvider(request);
-    setLiveSelection(null);
-    setMode("live");
+    setPickedSelection(null);
     if (request !== null && !filterMoved) setRevealKey(requestedKey);
   }
   if (filterMoved) {
@@ -361,22 +196,24 @@ export function NeuralGridView({
     setSyncedFilter(projectFilterId);
     if (freshRequest || scope === syncedFilter) {
       setScope(projectFilterId);
-      setLiveSelection(null);
+      setPickedSelection(null);
     }
   }
+
   const projects = useMemo(() => selectConstellationProjects({ shell }), [shell]);
   // An archived or removed project falls back to all projects everywhere, rosters included.
   const scopedProject = projects.find((project) => project.id === scope) ?? null;
   const workbench = useRosterWorkbench(scopedProject?.id ?? null);
   const changeScope = (next: string | null) => {
     setScope(next);
-    setLiveSelection(null);
+    setPickedSelection(null);
   };
 
   const openTab: OpenSettingsTab = (tab) => {
     if (onOpenSettingsTab !== undefined) onOpenSettingsTab(tab);
     else openSettingsModal(tab);
   };
+
   const entries = useMemo(
     () => buildMeshEntries(providers, settings, modelRefreshErrors),
     [providers, settings, modelRefreshErrors],
@@ -406,6 +243,7 @@ export function NeuralGridView({
       t,
     ],
   );
+
   const { saved: savedRoster, draft: draftRoster } = previewRosters(workbench);
   const shownRoster = draftRoster ?? savedRoster;
   const plan = useMemo(
@@ -419,703 +257,174 @@ export function NeuralGridView({
   const changes =
     plan !== null && savedPlan !== null && draftRoster !== null ? diffPlans(savedPlan, plan) : [];
 
-  const entryByKey = new Map(
-    entries.map((entry) => [instanceSourceKey(entry.provider.instanceId), entry]),
+  const entryByKey = useMemo(
+    () => new Map(entries.map((entry) => [instanceSourceKey(entry.provider.instanceId), entry])),
+    [entries],
   );
-  const planOrder = planSourceOrder(plan);
-  const extraKeys =
-    mode === "live" ? workload.extraSourceKeys : planOrder.filter((key) => !entryByKey.has(key));
-  const sources: ReadonlyArray<GridSource> = [
-    ...entries.map((entry) =>
-      sourceFromKey(instanceSourceKey(entry.provider.instanceId), providers),
-    ),
-    ...extraKeys.map((key) => sourceFromKey(key, providers)),
-  ];
-  const sourceByKey = new Map(sources.map((source) => [source.key, source]));
 
-  // Routed rows: sources with live load (kept while the scope stays busy) or with planned seats.
+  const planOrder = useMemo(() => planSourceOrder(plan), [plan]);
+  const extraKeys = useMemo(() => {
+    const seen = new Set(entryByKey.keys());
+    const keys: string[] = [];
+    for (const key of workload.extraSourceKeys) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        keys.push(key);
+      }
+    }
+    for (const key of planOrder) {
+      if (!seen.has(key) && key !== "inherited") {
+        seen.add(key);
+        keys.push(key);
+      }
+    }
+    return keys;
+  }, [entryByKey, workload.extraSourceKeys, planOrder]);
+
+  const sources = useMemo<ReadonlyArray<GridSource>>(
+    () => [
+      ...entries.map((entry) =>
+        sourceFromKey(instanceSourceKey(entry.provider.instanceId), providers),
+      ),
+      ...extraKeys.map((key) => sourceFromKey(key, providers)),
+    ],
+    [entries, extraKeys, providers],
+  );
+  const sourceByKey = useMemo(
+    () => new Map(sources.map((source) => [source.key, source])),
+    [sources],
+  );
+  const shortCodes = useMemo(() => providerShortCodes(sources), [sources]);
+
   const engagedLive = useMemo(() => liveEngagedKeys(workload), [workload]);
-  const scopeKey = scopedProject?.id ?? "";
-  const [pinned, setPinned] = useState(() => emptyPinnedRows(scopeKey));
-  const nextPinned = pinRows(pinned, scopeKey, engagedLive);
-  if (nextPinned !== pinned) setPinned(nextPinned);
-  const { rows: rowSources, standby: standbySources } =
-    mode === "live"
-      ? partitionSources(sources, nextPinned.keys)
-      : partitionSources(sources, new Set(planOrder), planOrder);
-  const rowIndex = new Map(rowSources.map((source, index) => [source.key, index]));
   const failoverMode = settings?.quotaFailoverMode ?? "manual";
   const conduitTitle = t("{mode} · hand off on HTTP 429 quota exhaustion", {
     mode: t(FAILOVER_MODE_LABEL[failoverMode]),
   });
 
-  const { rows: destRows, aggregated } = buildDestRows(workload.consumers);
-  const destIndexOfConsumer = new Map<string, number>();
-  destRows.forEach((row, index) => {
-    for (const consumer of row.consumers) destIndexOfConsumer.set(consumer.threadId, index);
-  });
-  const isValidLive = (selection: Selection | null): selection is Selection =>
-    selection !== null &&
-    ((selection.kind === "source" && sourceByKey.has(selection.key)) ||
-      (selection.kind === "consumer" && destIndexOfConsumer.has(selection.id)) ||
-      (selection.kind === "project" && destRows.some((row) => row.key === selection.id)));
+  const { rows: destRows, aggregated } = useMemo(
+    () => buildDestRows(workload.consumers),
+    [workload.consumers],
+  );
+  const routingMatrix = useMemo(
+    () => buildRoutingMatrix(workload, sources, destRows),
+    [workload, sources, destRows],
+  );
+  const consumerIds = useMemo(
+    () => new Set(workload.consumers.map((consumer) => consumer.threadId)),
+    [workload.consumers],
+  );
+  const slotIndex = useMemo(
+    () => new Map((plan?.slots ?? []).map((slot, index) => [slot.slotId, index])),
+    [plan],
+  );
+
   if (revealKey !== null) {
     // A manual scope stays unless it hides the handed-off source; then the shared filter wins.
     setRevealKey(null);
     if (!sourceByKey.has(revealKey) && scope !== projectFilterId) setScope(projectFilterId);
   }
-  // A pinned row can settle while others still work; tracing it would ghost every live route.
-  const firstEngagedRow = rowSources.find((source) => engagedLive.has(source.key));
-  const defaultLive: Selection | null =
+
+  const isValidSelection = (selection: Selection | null): selection is Selection =>
+    selection !== null &&
+    ((selection.kind === "source" && sourceByKey.has(selection.key)) ||
+      (selection.kind === "consumer" && consumerIds.has(selection.id)) ||
+      (selection.kind === "project" && destRows.some((row) => row.key === selection.id)) ||
+      (selection.kind === "slot" && slotIndex.has(selection.id)));
+
+  if (pickedSelection !== null && !isValidSelection(pickedSelection)) {
+    // A vanished pick is dropped, not parked: it must not resurrect later with a recovery action.
+    setPickedSelection(null);
+  }
+
+  const firstEngagedSource = sources.find((source) => engagedLive.has(source.key));
+  const defaultSelection: Selection | null =
     requestedKey !== null && sourceByKey.has(requestedKey)
       ? { kind: "source", key: requestedKey }
       : sources.length > 0
-        ? { kind: "source", key: (firstEngagedRow ?? rowSources[0] ?? sources[0]!).key }
+        ? { kind: "source", key: (firstEngagedSource ?? sources[0]!).key }
         : null;
-  if (liveSelection !== null && !isValidLive(liveSelection)) {
-    // A vanished pick is dropped, not parked: it must not resurrect later with a recovery action.
-    setLiveSelection(null);
-  }
-  const live = isValidLive(liveSelection) ? liveSelection : defaultLive;
 
-  const slotIndex = new Map((plan?.slots ?? []).map((slot, index) => [slot.slotId, index]));
-  const isValidPlan = (selection: Selection | null): selection is Selection =>
-    selection !== null &&
-    ((selection.kind === "source" && sourceByKey.has(selection.key)) ||
-      (selection.kind === "slot" && slotIndex.has(selection.id)));
-  const firstPlanned = plan?.slots[0];
-  const defaultPlan: Selection | null =
-    firstPlanned !== undefined && sourceByKey.has(firstPlanned.source.key)
-      ? { kind: "source", key: firstPlanned.source.key }
-      : null;
-  if (planSelection !== null && !isValidPlan(planSelection)) setPlanSelection(null);
-  const planned = isValidPlan(planSelection) ? planSelection : defaultPlan;
-
-  const selection = mode === "live" ? live : planned;
-  // Only an operator's own pick dims unrelated endpoints; the arrival default never does.
-  const explicitSelection =
-    mode === "live" ? isValidLive(liveSelection) : isValidPlan(planSelection);
-  const select = (next: Selection) =>
-    mode === "live" ? setLiveSelection(next) : setPlanSelection(next);
+  const selection = isValidSelection(pickedSelection) ? pickedSelection : defaultSelection;
+  const select = (next: Selection) => setPickedSelection(next);
 
   const compareSlot = (slotId: string) => {
     if (workbench.saving || !slotIndex.has(slotId)) return;
-    setPlanSelection({ kind: "slot", id: slotId });
+    setPickedSelection({ kind: "slot", id: slotId });
     workbench.compareSeat(slotId);
   };
-  let routes: ReadonlyArray<GridRoute>;
-  if (mode === "live") {
-    const merged = new Map<string, GridRoute>();
-    for (const edge of workload.edges) {
-      const from = rowIndex.get(edge.sourceKey);
-      const to = destIndexOfConsumer.get(edge.consumerId);
-      if (from === undefined || to === undefined) continue;
-      const row = destRows[to]!;
-      const id = `${edge.sourceKey}>${row.key}`;
-      const memberHot =
-        live !== null &&
-        ((live.kind === "source" && live.key === edge.sourceKey) ||
-          (live.kind === "consumer" && live.id === edge.consumerId) ||
-          (live.kind === "project" && live.id === row.key));
-      const previous = merged.get(id);
-      const limited = edge.limited || previous?.state === "limited";
-      merged.set(id, {
-        id,
-        from,
-        to,
-        count: (previous?.count ?? 0) + edgeCount(edge),
-        colorVar: limited ? "var(--status-needs-you)" : rowSources[from]!.colorVar,
-        hot: (previous?.hot ?? false) || memberHot,
-        planned: false,
-        state: limited
-          ? "limited"
-          : edge.active === 0 &&
-              !edge.root &&
-              (previous === undefined || previous.state === "paused")
-            ? "paused"
-            : undefined,
-      });
-    }
-    routes = [...merged.values()];
-  } else {
-    routes = (plan?.slots ?? []).flatMap((slot, to) => {
-      const from = rowIndex.get(slot.source.key);
-      if (from === undefined || slot.count === 0) return [];
-      const exhausted = plan!.warnings.some(
-        (warning) => warning.slotId === slot.slotId && warning.kind === "quota-exhausted",
-      );
-      return [
-        {
-          id: `${slot.source.key}>${slot.slotId}`,
-          from,
-          to,
-          count: slot.count,
-          colorVar: exhausted ? "var(--status-needs-you)" : rowSources[from]!.colorVar,
-          hot:
-            planned !== null &&
-            ((planned.kind === "source" && planned.key === slot.source.key) ||
-              (planned.kind === "slot" && planned.id === slot.slotId)),
-          planned: true,
-          state: slot.source.attribution === "inferred" ? ("inferred" as const) : undefined,
-        },
-      ];
-    });
-  }
-  const destCount = mode === "live" ? destRows.length : (plan?.slots.length ?? 0);
-  const collapsed = routesCollapsed(rowSources.length, destCount);
-  const hotRoutes = routes.filter((route) => route.hot);
-  const litSources = new Set(hotRoutes.map((route) => route.from));
-  const litDests = new Set(hotRoutes.map((route) => route.to));
-  const tracing = explicitSelection && hotRoutes.length > 0;
-  const sourceSockets = socketsFor(routes, "from", rowSources.length);
-  const destSockets = socketsFor(routes, "to", destCount);
 
-  const linkedAfter = (list: ReadonlyArray<GridSource>) =>
-    new Set(
-      list.flatMap((source, index) => {
-        const entry = entryByKey.get(source.key);
-        const next = list[index + 1];
-        const nextEntry = next === undefined ? undefined : entryByKey.get(next.key);
-        return entry !== undefined &&
-          nextEntry !== undefined &&
-          isFailoverLinked(entry, nextEntry, failoverMode)
-          ? [source.key]
-          : [];
-      }),
-    );
-  const linkedRows = mode === "live" ? linkedAfter(rowSources) : new Set<string>();
-  const linkedStandby = mode === "live" ? linkedAfter(standbySources) : new Set<string>();
-
-  const modelsForSource = (
-    sourceKey: string,
-    instanceId: string | null,
-  ): ReadonlyArray<string | undefined> => {
-    if (mode === "preview" && plan !== null) {
-      const models: (string | undefined)[] = [];
-      for (const slot of plan.slots) {
-        const model = slot.seat.target?.model;
-        if (slot.source.key === sourceKey && !models.includes(model)) {
-          models.push(model);
-        }
-      }
-      return models;
-    }
-    if (
-      instanceId !== null &&
-      settings?.defaultModelSelection?.instanceId === instanceId &&
-      settings.defaultModelSelection.model
-    ) {
-      return [settings.defaultModelSelection.model];
-    }
-    return [];
-  };
-
-  // Standby tiles can have the newest sample or the next reset.
+  // Every configured provider can hold the newest sample or the next reset countdown.
   const { newestCheckedAt: clockCheckedAt, hasResetCountdown: clockCountdown } =
     summarizeProviderClock(providers.map((provider) => ({ provider, quota: readQuota(provider) })));
   const now = useQuotaClock(clockCheckedAt, clockCountdown);
 
-  const renderSource = (source: GridSource, index: number, variant: "row" | "tile") => {
-    const entry = entryByKey.get(source.key) ?? null;
-    const pressed = selection?.kind === "source" && selection.key === source.key;
-    const lit = variant === "row" && !pressed && litSources.has(index);
-    const load = sourceLoad(workload, source.key);
-    const liveTotal = load.roots + load.activeSeats + load.pausedSeats;
-    const plannedCount = plan?.bySource.get(source.key) ?? 0;
-    const before = savedPlan?.bySource.get(source.key) ?? 0;
-    const linked = (variant === "row" ? linkedRows : linkedStandby).has(source.key);
-    const caption = entry !== null ? instanceCaptionOf(entry.provider, providers) : null;
-    const applicableModels = modelsForSource(source.key, source.instanceId);
-    const assessment =
-      entry !== null
-        ? assessProviderCapacity(entry, now, connectionState, { applicableModels })
-        : null;
-    const quota = assessment?.quota ?? null;
-    const cash = assessment?.isPrepaid ?? false;
-    const account = entry?.health === "ok" ? entry.provider.dashboardBalance : undefined;
-    const checkedAt =
-      assessment !== null && (!cash || entry?.health === "ok") ? assessment.checkedAt : null;
-    const freshness =
-      assessment !== null && (!cash || entry?.health === "ok") ? assessment.freshness : "unknown";
-    const exhausted = assessment?.isApplicableExhausted ?? false;
-    const stale =
-      assessment !== null && (!cash || entry?.health === "ok") ? assessment.stale : false;
-    const loadText =
-      [
-        load.roots > 0 ? countLabel(t, load.roots, "{count} root", "{count} roots") : null,
-        load.activeSeats > 0
-          ? countLabel(t, load.activeSeats, "{count} seat", "{count} seats")
-          : null,
-        load.pausedSeats > 0 ? t("{count} paused", { count: load.pausedSeats }) : null,
-        load.pending > 0 ? t("{count} pending", { count: load.pending }) : null,
-        load.limitedRoots > 0 ? t("{count} limited", { count: load.limitedRoots }) : null,
-      ]
-        .filter((part) => part !== null)
-        .join(" · ") || t("Idle");
-    const secondaryCaption =
-      entry?.health === "ok" && !cash && quota !== null
-        ? secondaryWindowCaption(entry.provider, quota, t)
-        : null;
-    const exhaustedReset =
-      exhausted && quota?.tightest?.resetsAt
-        ? formatResetCountdown(quota.tightest.resetsAt, now)
-        : null;
-    const ariaStatus =
-      entry !== null
-        ? [
-            entry.health === "ok" ? null : t(HEALTH_PILL[entry.health].label),
-            entry.health === "ok" ? quotaCaption(entry.provider, t, quota) : null,
-            secondaryCaption,
-          ]
-            .filter((part) => part !== null)
-            .join(", ")
-        : source.kind === "missing"
-          ? t("not configured")
-          : t("attribution unknown");
-    const statusText =
-      entry !== null
-        ? entry.health === "ok"
-          ? quotaCaption(entry.provider, t, quota)
-          : entry.health === "auth"
-            ? `${t(HEALTH_PILL[entry.health].label)} · ${t("Not authenticated")}`
-            : t(HEALTH_PILL[entry.health].label)
-        : source.kind === "missing"
-          ? t("Not configured")
-          : source.kind === "inherited"
-            ? t("Thread default")
-            : t("Attribution unknown");
-    const rowData = {
-      "data-provider-card": source.instanceId ?? source.key,
-      "data-source-kind": source.kind,
-      "data-health": entry?.health,
-      "data-quota-exhausted": exhausted ? "" : undefined,
-      "data-quota-stale": stale ? freshness : undefined,
-      "data-model-family": quota?.family ?? undefined,
-    };
-
-    if (variant === "row") {
-      return (
-        <Port
-          key={source.key}
-          portKey={source.key}
-          variant="row"
-          colorVar={exhausted ? "var(--status-needs-you)" : source.colorVar}
-          pressed={pressed}
-          lit={lit}
-          dim={tracing && !pressed && !lit}
-          socket={sourceSockets[index] ?? null}
-          label={t("{source}, {status}, {load}", {
-            source: source.label,
-            status: ariaStatus,
-            load:
-              mode === "live"
-                ? loadText
-                : `${countLabel(t, plannedCount, "{count} planned seat", "{count} planned seats")}, ${t("{count} live", { count: liveTotal })}`,
-          })}
-          onSelect={() => select({ kind: "source", key: source.key })}
-          data={rowData}
-        >
-          <span className="syn-grid-row-body">
-            <span className="syn-grid-row-head">
-              <span className="syn-grid-row-ident">
-                <ProviderName source={source} />
-                {caption !== null ? <span className="syn-grid-row-id">{caption}</span> : null}
-                {quota?.family ? <span className="syn-grid-family-tag">{quota.family}</span> : null}
-                {linked ? (
-                  <span className="syn-grid-conduit" data-failover-conduit="" title={conduitTitle}>
-                    ↓ {t("on 429")}
-                  </span>
-                ) : null}
-                {entry?.refreshError ? (
-                  <span
-                    className="syn-grid-flag"
-                    data-tone="fail"
-                    title={t("Model refresh failed: {reason}", { reason: entry.refreshError })}
-                  >
-                    {t("refresh failed")}
-                  </span>
-                ) : stale && (cash || (quota !== null && quota.dialWindows.length !== 1)) ? (
-                  <span
-                    className="syn-grid-flag"
-                    data-tone={freshness === "probe-failed" ? "fail" : "warn"}
-                  >
-                    {freshness === "probe-failed" ? t("refresh failed") : t("stale")}
-                  </span>
-                ) : null}
-              </span>
-              <span className="syn-grid-row-counts">
-                {mode === "live" ? (
-                  <span
-                    className="syn-grid-minor syn-grid-load"
-                    data-live-count={load.activeSeats + load.pausedSeats}
-                  >
-                    {loadText}
-                  </span>
-                ) : (
-                  <>
-                    <span
-                      className="syn-grid-minor syn-grid-load"
-                      data-planned-count={plannedCount}
-                    >
-                      {plannedCount > 0
-                        ? countLabel(
-                            t,
-                            plannedCount,
-                            "{count} planned seat",
-                            "{count} planned seats",
-                          )
-                        : t("Not in plan")}
-                      {draftRoster !== null && savedPlan !== null && before !== plannedCount
-                        ? ` · ${t("was {count}", { count: before })}`
-                        : ""}
-                    </span>
-                    <span className="syn-grid-live-pill" data-live-load={liveTotal}>
-                      {t("{count} live", { count: liveTotal })}
-                    </span>
-                  </>
-                )}
-              </span>
-            </span>
-            {entry?.health === "ok" && cash ? (
-              <RowBalanceReadout account={account} freshness={freshness} />
-            ) : entry !== null &&
-              entry.health === "ok" &&
-              quota !== null &&
-              quota.dialWindows.length > 0 ? (
-              <RowQuotaScales
-                windows={quota.dialWindows}
-                tightestId={quota.tightest?.id ?? null}
-                hasFamilyBadge={quota.family !== null}
-                now={now}
-                checkedAt={checkedAt}
-                freshness={freshness}
-              />
-            ) : (
-              <span
-                className="syn-grid-row-status"
-                data-quota-caption=""
-                data-quota-state={
-                  entry === null ? source.kind : entry.health !== "ok" ? entry.health : quota!.state
-                }
-              >
-                {entry !== null && entry.health !== "ok" ? (
-                  <span className="syn-grid-flag" data-tone={HEALTH_PILL[entry.health].tone}>
-                    {t(HEALTH_PILL[entry.health].label)}
-                  </span>
-                ) : entry !== null && quota?.state === "refresh-failed" ? (
-                  <span className="syn-grid-flag" data-tone="fail">
-                    {t("Refresh failed")}
-                  </span>
-                ) : null}
-                <span className="truncate">
-                  {entry !== null && entry.health !== "ok"
-                    ? (entry.provider.unavailableReason ?? entry.provider.message)
-                    : statusText}
-                </span>
-              </span>
-            )}
-          </span>
-        </Port>
+  const assessmentByKey = useMemo(() => {
+    const map = new Map<string, ProviderCapacityAssessment>();
+    for (const entry of entries) {
+      const key = instanceSourceKey(entry.provider.instanceId);
+      map.set(
+        key,
+        assessProviderCapacity(entry, now, connectionState, {
+          applicableModels: modelsForSource(plan, settings, key, entry.provider.instanceId),
+        }),
       );
     }
+    return map;
+  }, [entries, now, connectionState, plan, settings]);
 
-    return (
-      <Port
-        key={source.key}
-        portKey={source.key}
-        variant="tile"
-        colorVar={exhausted ? "var(--status-needs-you)" : source.colorVar}
-        pressed={pressed}
-        lit={lit}
-        dim={tracing && !pressed && !lit}
-        socket={null}
-        label={t("{source}, {status}, {load}", {
-          source: source.label,
-          status: ariaStatus,
-          load:
-            mode === "live"
-              ? loadText
-              : countLabel(t, plannedCount, "{count} planned seat", "{count} planned seats"),
-        })}
-        onSelect={() => select({ kind: "source", key: source.key })}
-        data={rowData}
-      >
-        {cash && entry?.health === "ok" ? (
-          <BalanceMark available={!!account} />
-        ) : entry !== null ? (
-          <QuotaDial entry={entry} />
-        ) : (
-          <SourceGlyph source={source} />
-        )}
-        <span className="syn-grid-port-text">
-          <ProviderName source={source} />
-          {caption !== null ? <span className="syn-grid-minor">{caption}</span> : null}
-          <span
-            className="syn-grid-minor"
-            data-quota-caption=""
-            data-balance-caption={account ? "" : undefined}
-          >
-            {statusText}
-          </span>
-          {secondaryCaption !== null ? (
-            <span className="syn-grid-minor syn-grid-secondary-quota" data-quota-secondary="">
-              {secondaryCaption}
-            </span>
-          ) : null}
-          {exhaustedReset !== null ? (
-            <span className="syn-grid-minor syn-grid-reset-warn">
-              {exhaustedReset === "now"
-                ? t("Resets now")
-                : t("Resets in {time}", { time: formatResetDuration(exhaustedReset, t) })}
-            </span>
-          ) : null}
-          <span className="syn-grid-tile-foot">
-            {mode === "live" ? (
-              <span
-                className="syn-grid-minor syn-grid-load"
-                data-live-count={load.activeSeats + load.pausedSeats}
-              >
-                {loadText}
-              </span>
-            ) : (
-              <>
-                <span className="syn-grid-minor syn-grid-load" data-planned-count={plannedCount}>
-                  {plannedCount > 0
-                    ? countLabel(t, plannedCount, "{count} planned seat", "{count} planned seats")
-                    : t("Not in plan")}
-                  {draftRoster !== null && savedPlan !== null && before !== plannedCount
-                    ? ` · ${t("was {count}", { count: before })}`
-                    : ""}
-                </span>
-                {liveTotal > 0 ? (
-                  <span className="syn-grid-live-pill" data-live-load={liveTotal}>
-                    {t("{count} live", { count: liveTotal })}
-                  </span>
-                ) : null}
-              </>
-            )}
-            {linked ? (
-              <span className="syn-grid-conduit" data-failover-conduit="" title={conduitTitle}>
-                → {t("on 429")}
-              </span>
-            ) : null}
-            {entry?.refreshError ? (
-              <span
-                className="syn-grid-flag"
-                data-tone="fail"
-                title={t("Model refresh failed: {reason}", { reason: entry.refreshError })}
-              >
-                {t("refresh failed")}
-              </span>
-            ) : stale ? (
-              <span
-                className="syn-grid-flag"
-                data-tone={freshness === "probe-failed" ? "fail" : "warn"}
-              >
-                {freshness === "probe-failed" ? t("refresh failed") : t("stale")}
-              </span>
-            ) : null}
-          </span>
-        </span>
-      </Port>
-    );
-  };
-  const sourcePorts = rowSources.map((source, index) => renderSource(source, index, "row"));
-  const standbyPorts = standbySources.map((source, index) => renderSource(source, index, "tile"));
+  const failoverHops = useMemo(
+    () =>
+      buildFailoverChain({
+        entries,
+        mode: failoverMode,
+        isLinked: isFailoverLinked,
+        assessmentsByKey: assessmentByKey,
+        sourcesByKey: sourceByKey,
+        shortCodes,
+      }),
+    [entries, failoverMode, assessmentByKey, sourceByKey, shortCodes],
+  );
+  const hopByKey = useMemo(
+    () => new Map(failoverHops.map((hop) => [hop.sourceKey, hop])),
+    [failoverHops],
+  );
+
+  // Highlight providers engaged by the currently selected mission/project/slot.
+  const litSourceKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (selection === null) return keys;
+    if (selection.kind === "consumer") {
+      for (const edge of workload.edges) {
+        if (edge.consumerId === selection.id) keys.add(edge.sourceKey);
+      }
+    } else if (selection.kind === "project") {
+      const row = destRows.find((entry) => entry.key === selection.id);
+      if (row !== undefined) {
+        const ids = new Set(row.consumers.map((consumer) => consumer.threadId));
+        for (const edge of workload.edges) {
+          if (ids.has(edge.consumerId)) keys.add(edge.sourceKey);
+        }
+      }
+    } else if (selection.kind === "slot" && plan !== null) {
+      const slot = plan.slots[slotIndex.get(selection.id) ?? -1];
+      if (slot !== undefined) keys.add(slot.source.key);
+    }
+    return keys;
+  }, [selection, workload.edges, destRows, plan, slotIndex]);
 
   const selectedSourceKey = selection?.kind === "source" ? selection.key : null;
-  const destPorts =
-    mode === "live"
-      ? destRows.map((row, index) => {
-          const pressed =
-            (selection?.kind === "consumer" &&
-              row.kind === "consumer" &&
-              selection.id === row.key) ||
-            (selection?.kind === "project" && selection.id === row.key);
-          const lit = !pressed && litDests.has(index);
-          const consumer = row.consumers[0]!;
-          const share =
-            selectedSourceKey !== null && row.kind === "consumer"
-              ? consumerShare(workload, consumer, selectedSourceKey)
-              : null;
-          const total = row.consumers.reduce((sum, member) => sum + member.seats.length, 0);
-          const limited = row.consumers.some((member) => member.limited);
-          const rowSubtitle =
-            row.kind === "project"
-              ? countLabel(t, row.consumers.length, "{count} thread", "{count} threads")
-              : row.subtitle;
-          return (
-            <Port
-              key={row.key}
-              portKey={`${row.kind}:${row.key}`}
-              variant="row"
-              colorVar={limited ? "var(--status-needs-you)" : "var(--syn-cyan)"}
-              pressed={pressed}
-              lit={lit}
-              dim={tracing && !pressed && !lit}
-              socket={destSockets[index] ?? null}
-              label={`${row.title}, ${rowSubtitle}`}
-              onSelect={() =>
-                select(
-                  row.kind === "consumer"
-                    ? { kind: "consumer", id: row.key }
-                    : { kind: "project", id: row.key },
-                )
-              }
-              data={{
-                [row.kind === "consumer" ? "data-grid-consumer" : "data-grid-project"]: row.key,
-                "data-limited": limited ? "" : undefined,
-              }}
-            >
-              <span className="syn-grid-port-text">
-                <strong className="syn-grid-port-name">
-                  <span className="truncate">{row.title}</span>
-                </strong>
-                <span className="syn-grid-minor">{rowSubtitle}</span>
-                <span className="syn-grid-minor">
-                  {row.kind === "consumer" ? consumerStatus(consumer, t) || t("Idle") : null}
-                  {limited ? (
-                    <span className="syn-grid-flag" data-tone="warn">
-                      {t("limited")}
-                    </span>
-                  ) : null}
-                </span>
-              </span>
-              <span
-                className="syn-grid-load-count"
-                data-share={share !== null ? shareLabel(share, consumer, t) : undefined}
-              >
-                {share !== null
-                  ? shareLabel(share, consumer, t)
-                  : countLabel(t, total, "{count} seat", "{count} seats")}
-              </span>
-            </Port>
-          );
-        })
-      : (plan?.slots ?? []).map((slot, index) => {
-          const pressed = selection?.kind === "slot" && selection.id === slot.slotId;
-          const lit = !pressed && litDests.has(index);
-          const source =
-            sourceByKey.get(slot.source.key) ?? sourceFromKey(slot.source.key, providers);
-          const warns = plan!.warnings.filter(
-            (warning) => warning.slotId === slot.slotId && warning.level === "check",
-          );
-          const exhaustedSlot = warns.some((warning) => warning.kind === "quota-exhausted");
-          return (
-            <Port
-              key={slot.slotId}
-              portKey={`slot:${slot.slotId}`}
-              variant="row"
-              colorVar={exhaustedSlot ? "var(--status-needs-you)" : source.colorVar}
-              pressed={pressed}
-              lit={lit}
-              dim={tracing && !pressed && !lit}
-              socket={destSockets[index] ?? null}
-              label={`${slot.label}, ${slot.access}, ${countLabel(t, slot.count, "{count} seat", "{count} seats")}`}
-              onSelect={() => select({ kind: "slot", id: slot.slotId })}
-              data={{
-                "data-roster-seat-card": slot.slotId,
-                "data-quota-exhausted": exhaustedSlot ? "" : undefined,
-              }}
-            >
-              <span className="syn-grid-port-text">
-                <strong className="syn-grid-port-name">
-                  <span className="truncate">{slot.label}</span>
-                </strong>
-                <span className="syn-grid-minor syn-grid-access">
-                  {slot.access} ·{" "}
-                  {slot.isolation === "worktree"
-                    ? t("Worktree")
-                    : slot.isolation === "shared"
-                      ? t("Shared checkout")
-                      : t("Default isolation")}
-                </span>
-                <span className="syn-grid-minor">
-                  {source.label} · {slot.modelLabel}
-                  {warns.length > 0 ? (
-                    <span className="syn-grid-flag" data-tone="warn">
-                      {t("check")}
-                    </span>
-                  ) : null}
-                </span>
-              </span>
-              <span className="syn-grid-load-count">{slot.count > 1 ? `×${slot.count}` : "1"}</span>
-            </Port>
-          );
-        });
+  const selectedConsumerId = selection?.kind === "consumer" ? selection.id : null;
+  const selectedProjectId = selection?.kind === "project" ? selection.id : null;
+  const selectedSlotId = selection?.kind === "slot" ? selection.id : null;
 
-  let inspector: ReactNode = (
-    <p className="syn-grid-fine">{t("Select a provider or destination.")}</p>
-  );
-  const selectSourceKey = (key: string) => select({ kind: "source", key });
-  const selectConsumer = (threadId: string) => setLiveSelection({ kind: "consumer", id: threadId });
-  if (mode === "live" && live !== null) {
-    if (live.kind === "source") {
-      const source = sourceByKey.get(live.key)!;
-      inspector = (
-        <SourceInspector
-          source={source}
-          entry={entryByKey.get(source.key) ?? null}
-          providers={providers}
-          workload={workload}
-          now={now}
-          applicableModels={modelsForSource(source.key, source.instanceId)}
-          onOpenBeside={onOpenBeside}
-          onSelectConsumer={selectConsumer}
-          onOpenTab={openTab}
-        />
-      );
-    } else if (live.kind === "consumer") {
-      const consumer = workload.consumers.find((entry) => entry.threadId === live.id)!;
-      inspector = (
-        <ConsumerInspector
-          consumer={consumer}
-          workload={workload}
-          sources={sources}
-          scoped={scopedProject !== null}
-          onShowAllProjects={() => changeScope(null)}
-          onOpenBeside={onOpenBeside}
-          onSelectSource={selectSourceKey}
-        />
-      );
-    } else if (live.kind === "project") {
-      const row = destRows.find((entry) => entry.key === live.id)!;
-      inspector = <ProjectInspector row={row} onSelectConsumer={selectConsumer} />;
-    }
-  } else if (mode === "preview" && plan !== null && planned !== null) {
-    if (planned.kind === "slot") {
-      const slot = plan.slots[slotIndex.get(planned.id)!]!;
-      const slotSource =
-        sourceByKey.get(slot.source.key) ?? sourceFromKey(slot.source.key, providers);
-      inspector = (
-        <SlotInspector
-          onCompare={workbench.saving ? undefined : compareSlot}
-          comparing={workbench.comparingSlotId === slot.slotId}
-          slot={slot}
-          plan={plan}
-          source={slotSource}
-          entry={entryByKey.get(slotSource.key) ?? null}
-          workload={workload}
-          now={now}
-          onOpenTab={openTab}
-        />
-      );
-    } else if (planned.kind === "source") {
-      const source = sourceByKey.get(planned.key)!;
-      inspector = (
-        <PlanSourceInspector
-          source={source}
-          entry={entryByKey.get(source.key) ?? null}
-          providers={providers}
-          plan={plan}
-          workload={workload}
-          now={now}
-          applicableModels={modelsForSource(source.key, source.instanceId)}
-          onOpenTab={openTab}
-        />
-      );
-    }
-  }
+  const connectedCount = entries.filter((entry) => entry.health === "ok").length;
+  const exhaustedCount = [...assessmentByKey.values()].filter(
+    (item) => item.isApplicableExhausted,
+  ).length;
+  const refreshFailedCount = [...assessmentByKey.values()].filter(
+    (item) => item.hasRefreshFailure,
+  ).length;
 
   const shownWarnings = dedupeWarnings(plan?.warnings ?? []);
   const checks = shownWarnings.filter((warning) => warning.level === "check");
@@ -1136,443 +445,751 @@ export function NeuralGridView({
         }).freshness !== "fresh"
       );
     });
-  const entryAssessments = entries.map((entry) =>
-    assessProviderCapacity(entry, now, connectionState, {
-      applicableModels: modelsForSource(
-        instanceSourceKey(entry.provider.instanceId),
-        entry.provider.instanceId,
-      ),
-    }),
-  );
-  const connectedCount = entries.filter((entry) => entry.health === "ok").length;
-  const exhaustedCount = entryAssessments.filter((item) => item.isApplicableExhausted).length;
-  const refreshFailedCount = entryAssessments.filter((item) => item.hasRefreshFailure).length;
-  const pad = (value: number) => String(value).padStart(2, "0");
-  const configuredInUse = entries.filter((entry) =>
-    engagedLive.has(instanceSourceKey(entry.provider.instanceId)),
-  ).length;
+
   const unattributed = workload.extraSourceKeys.reduce((sum, key) => {
     const load = sourceLoad(workload, key);
     return sum + load.roots + load.activeSeats + load.pausedSeats;
   }, 0);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const configuredInUse = entries.filter((entry) =>
+    engagedLive.has(instanceSourceKey(entry.provider.instanceId)),
+  ).length;
+
   const totals: ReadonlyArray<{
     readonly key: string;
     readonly value: string;
     readonly label: string;
     readonly attention?: boolean;
-  }> =
-    mode === "live"
+  }> = [
+    { key: "roots", value: pad(workload.totals.roots), label: t("Roots") },
+    { key: "seats", value: pad(workload.totals.activeSeats), label: t("Active seats") },
+    ...(workload.totals.pausedSeats > 0
+      ? [{ key: "paused", value: pad(workload.totals.pausedSeats), label: t("Paused") }]
+      : []),
+    ...(workload.totals.unreportedSeats > 0
       ? [
-          { key: "roots", value: pad(workload.totals.roots), label: t("Roots") },
-          { key: "seats", value: pad(workload.totals.activeSeats), label: t("Active seats") },
-          ...(workload.totals.pausedSeats > 0
-            ? [{ key: "paused", value: pad(workload.totals.pausedSeats), label: t("Paused") }]
-            : []),
-          ...(workload.totals.unreportedSeats > 0
-            ? [
-                {
-                  key: "unreported",
-                  value: pad(workload.totals.unreportedSeats),
-                  label: t("Not loaded"),
-                },
-              ]
-            : []),
-          ...(unattributed > 0
-            ? [
-                {
-                  key: "unattributed",
-                  value: pad(unattributed),
-                  label: t("Unattributed"),
-                  attention: true,
-                },
-              ]
-            : []),
           {
-            key: "pending",
-            value: pad(workload.totals.pending),
-            label: t("Requests"),
-            attention: workload.totals.pending > 0,
-          },
-          ...(workload.totals.limited > 0
-            ? [
-                {
-                  key: "limited",
-                  value: pad(workload.totals.limited),
-                  label: t("Limited"),
-                  attention: true,
-                },
-              ]
-            : []),
-          {
-            key: "providers",
-            value: `${pad(configuredInUse)}/${pad(entries.length)}`,
-            label: t("Providers in use"),
+            key: "unreported",
+            value: pad(workload.totals.unreportedSeats),
+            label: t("Not loaded"),
           },
         ]
-      : plan === null
-        ? []
-        : [
-            { key: "seats", value: pad(plan.totalSeats), label: t("Seats") },
-            {
-              key: "first-wave",
-              value: pad(plan.firstWave),
-              label: plan.maxParallel === null ? t("Parallel") : t("First wave"),
-            },
-            { key: "later", value: pad(plan.later), label: t("Later") },
-            { key: "providers", value: pad(planOrder.length), label: t("Providers") },
-            {
-              key: "checks",
-              value: pad(checks.length),
-              label: t("Checks"),
-              attention: checks.length > 0,
-            },
-          ];
+      : []),
+    ...(unattributed > 0
+      ? [
+          {
+            key: "unattributed",
+            value: pad(unattributed),
+            label: t("Unattributed"),
+            attention: true,
+          },
+        ]
+      : []),
+    {
+      key: "pending",
+      value: pad(workload.totals.pending),
+      label: t("Requests"),
+      attention: workload.totals.pending > 0,
+    },
+    ...(workload.totals.limited > 0
+      ? [
+          {
+            key: "limited",
+            value: pad(workload.totals.limited),
+            label: t("Limited"),
+            attention: true,
+          },
+        ]
+      : []),
+    {
+      key: "providers",
+      value: `${pad(configuredInUse)}/${pad(entries.length)}`,
+      label: t("Providers in use"),
+    },
+  ];
+
   const scopeLabel = scopedProject?.title ?? t("All projects");
   const selectedEntry = workbench.selected;
   const readiness = selectedEntry === null ? null : draftReadiness(workbench, selectedEntry);
 
-  const idle =
-    sources.length === 0 ? (
-      <div data-provider-mesh-empty="" className="syn-grid-idle">
-        <div className="syn-grid-idle-title">
-          {connectionState === "connected"
-            ? t("No provider CLIs reported")
-            : t("Scanning local CLIs")}
-        </div>
-        <p className="syn-grid-fine">
-          {connectionState === "connected"
-            ? t("Install or enable a local CLI (Claude, Codex, Gemini, GLM) to light up the grid.")
-            : t("Waiting for the local server to report provider health.")}
-        </p>
-        <button type="button" className="syn-grid-btn" onClick={() => openTab("providers")}>
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          {t("Add a provider")}
-        </button>
-      </div>
-    ) : rowSources.length > 0 || destCount > 0 ? null : mode === "live" ? (
-      <div className="syn-grid-idle" data-grid-idle="live">
-        <div className="syn-grid-idle-title">
-          {t("No live load in {scope}", { scope: scopeLabel })}
-        </div>
-        <p className="syn-grid-fine">
-          {t("Routes light up here when a root or seat starts. Every provider stands by below.")}
-        </p>
-      </div>
-    ) : (
-      <div className="syn-grid-idle" data-grid-idle="preview">
-        <div className="syn-grid-idle-title">
-          {plan === null ? t("No roster selected") : t("This roster plans no seats")}
-        </div>
-        <p className="syn-grid-fine">
-          {plan === null
-            ? t("Pick or create a roster to see how its seats would route.")
-            : t("Add a seat to route it to a provider.")}
-        </p>
-      </div>
-    );
+  const openDiagnosticsPanel = (trigger: HTMLElement) => {
+    const panel = trigger
+      .closest('[data-synaptic-screen="grid"]')
+      ?.querySelector<HTMLDetailsElement>("details[data-grid-diagnostics]");
+    if (!panel) return;
+    panel.open = true;
+    panel.scrollIntoView?.({ block: "start", inline: "nearest" });
+    panel.querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
+  };
+
+  let inspector: ReactNode = (
+    <p className="syn-grid-fine">{t("Select a provider, mission, or roster slot.")}</p>
+  );
+  const selectSourceKey = (key: string) => select({ kind: "source", key });
+  const selectConsumer = (threadId: string) => select({ kind: "consumer", id: threadId });
+  const selectProject = (projectKey: string) => select({ kind: "project", id: projectKey });
+  const selectSlot = (slotId: string) => select({ kind: "slot", id: slotId });
+
+  if (selection !== null) {
+    if (selection.kind === "source") {
+      const source = sourceByKey.get(selection.key)!;
+      inspector = (
+        <SourceInspector
+          source={source}
+          entry={entryByKey.get(source.key) ?? null}
+          providers={providers}
+          workload={workload}
+          plan={plan}
+          now={now}
+          applicableModels={modelsForSource(plan, settings, source.key, source.instanceId)}
+          onOpenBeside={onOpenBeside}
+          onSelectConsumer={selectConsumer}
+          onSelectSlot={selectSlot}
+          onOpenTab={openTab}
+        />
+      );
+    } else if (selection.kind === "consumer") {
+      const consumer = workload.consumers.find((entry) => entry.threadId === selection.id)!;
+      inspector = (
+        <ConsumerInspector
+          consumer={consumer}
+          workload={workload}
+          sources={sources}
+          scoped={scopedProject !== null}
+          onShowAllProjects={() => changeScope(null)}
+          onOpenBeside={onOpenBeside}
+          onSelectSource={selectSourceKey}
+        />
+      );
+    } else if (selection.kind === "project") {
+      const row = destRows.find((entry) => entry.key === selection.id)!;
+      inspector = <ProjectInspector row={row} onSelectConsumer={selectConsumer} />;
+    } else if (selection.kind === "slot" && plan !== null) {
+      const slot = plan.slots[slotIndex.get(selection.id)!]!;
+      const slotSource =
+        sourceByKey.get(slot.source.key) ?? sourceFromKey(slot.source.key, providers);
+      inspector = (
+        <SlotInspector
+          onCompare={workbench.saving ? undefined : compareSlot}
+          comparing={workbench.comparingSlotId === slot.slotId}
+          slot={slot}
+          plan={plan}
+          source={slotSource}
+          entry={entryByKey.get(slotSource.key) ?? null}
+          workload={workload}
+          now={now}
+          onOpenTab={openTab}
+        />
+      );
+    }
+  }
 
   return (
     <div
       data-synaptic-screen="grid"
       className="syn-topo-canvas syn-grid-root h-full overflow-y-auto"
     >
-      <section className="syn-grid-frame" aria-label={t("Neural Grid")} data-grid-mode={mode}>
-        <header className="syn-grid-bar">
-          <SynapticOctopusMark className="h-7 w-7 shrink-0" />
-          <span className="syn-grid-code">{t("Neural grid")}</span>
-          <label className="syn-grid-scope">
-            <span className="sr-only">{t("Project scope")}</span>
-            <HudSelect
-              aria-label={t("Project scope")}
-              data-grid-scope=""
-              value={scopedProject?.id ?? ""}
-              onChange={(event) =>
-                changeScope(event.target.value === "" ? null : event.target.value)
-              }
-            >
-              <option value="">{t("All projects")}</option>
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.title}
-                </option>
-              ))}
-            </HudSelect>
-          </label>
-          <nav className="syn-grid-modes" aria-label={t("Grid mode")}>
+      <section className="syn-grid-frame" aria-label={t("Neural Grid")}>
+        <header className="syn-grid-hero">
+          <div className="syn-grid-hero-ident">
+            <SynapticOctopusMark className="h-8 w-8 shrink-0" />
+            <div className="min-w-0">
+              <div className="syn-grid-k">
+                {t("Capacity · Quotas · Failover · Rosters")}
+                {scopedProject !== null ? ` · ${scopedProject.title}` : ""}
+                {connectionState !== "connected"
+                  ? ` · ${t(CONNECTION_META[connectionState].label)}`
+                  : ""}
+              </div>
+              <h1 className="syn-grid-hero-title">{t("Neural Grid")}</h1>
+            </div>
+          </div>
+
+          <div className="syn-grid-hero-controls">
+            <label className="syn-grid-scope">
+              <span className="sr-only">{t("Project scope")}</span>
+              <HudSelect
+                aria-label={t("Project scope")}
+                data-grid-scope=""
+                value={scopedProject?.id ?? ""}
+                onChange={(event) =>
+                  changeScope(event.target.value === "" ? null : event.target.value)
+                }
+              >
+                <option value="">{t("All projects")}</option>
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.title}
+                  </option>
+                ))}
+              </HudSelect>
+            </label>
             <button
               type="button"
-              aria-pressed={mode === "live"}
-              data-grid-mode-toggle="live"
-              onClick={() => setMode("live")}
+              className="syn-grid-btn"
+              data-grid-open-diagnostics=""
+              onClick={(event) => openDiagnosticsPanel(event.currentTarget)}
             >
-              {t("Live load")}
+              <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("Diagnostics")}
             </button>
-            <button
-              type="button"
-              aria-pressed={mode === "preview"}
-              data-grid-mode-toggle="preview"
-              onClick={() => setMode("preview")}
-            >
-              {t("Roster preview")}
-              {mode === "live" && workbench.dirty ? (
-                <>
-                  <span className="syn-grid-mode-dot" aria-hidden="true" />
-                  <span className="sr-only">{t(", unsaved roster edits")}</span>
-                </>
-              ) : null}
-            </button>
-          </nav>
-        </header>
-        <div
-          className="syn-grid-layout"
-          data-grid-rail={mode === "preview" ? "" : undefined}
-          data-grid-editing={mode === "preview" && workbench.editing !== null ? "" : undefined}
-        >
-          {mode === "preview" ? (
-            <RosterArchitectPanel
-              onCompareSlot={compareSlot}
-              workbench={workbench}
-              onOpenTab={openTab}
-              onStartDraft={onStartDraft}
-              readiness={
-                <PlanReadiness
-                  onCompare={workbench.saving ? undefined : compareSlot}
-                  plan={plan}
-                  checks={checks}
-                  notes={notes}
-                  changes={changes}
-                  sources={sources}
-                  providers={providers}
-                  readinessBlocked={readiness?.blocked ?? null}
-                />
-              }
-            />
-          ) : null}
-          <div className="syn-grid-main">
-            <div className="syn-grid-head">
-              <div className="min-w-0">
-                <span className="syn-grid-k">
-                  {mode === "live"
-                    ? t("{scope} / Now", { scope: scopeLabel })
-                    : t("{scope} / Roster preview", { scope: scopeLabel })}
-                  {mode === "live" && connectionState !== "connected"
-                    ? ` · ${t(CONNECTION_META[connectionState].label)}`
-                    : ""}
+          </div>
+
+          <div className="syn-grid-hero-kpis">
+            {entries.length > 0 ? (
+              <div
+                className="syn-grid-kpi"
+                data-tone={
+                  connectedCount === entries.length ? "ok" : connectedCount === 0 ? "fail" : "warn"
+                }
+              >
+                <span
+                  className="syn-grid-kpi-val tabular-nums"
+                  data-grid-connected={`${connectedCount}/${entries.length}`}
+                >
+                  {t("{connected}/{total}", { connected: connectedCount, total: entries.length })}
                 </span>
-                <h1 className="syn-grid-title">
-                  <span className="truncate">
-                    {mode === "live"
-                      ? t("Provider load")
-                      : shownRoster?.name.trim() || t("No roster selected")}
-                  </span>
-                  {mode === "preview" && draftRoster !== null ? (
-                    <span className="syn-grid-flag" data-tone="brand">
-                      {t("draft")}
-                    </span>
-                  ) : null}
-                </h1>
-                {entries.length > 0 ? (
-                  <div className="syn-grid-posture" data-grid-posture="">
-                    <span
-                      className="syn-grid-posture-item tabular-nums"
-                      data-grid-connected={`${connectedCount}/${entries.length}`}
-                      data-tone={
-                        connectedCount === entries.length
-                          ? "ok"
-                          : connectedCount === 0
-                            ? "fail"
-                            : "warn"
-                      }
-                    >
-                      {t("{connected} / {total} connected", {
-                        connected: connectedCount,
-                        total: entries.length,
+                <span className="syn-grid-kpi-label">{t("Providers OK")}</span>
+              </div>
+            ) : null}
+
+            <div className="syn-grid-kpi" data-tone="cyan">
+              <span className="syn-grid-kpi-val tabular-nums">
+                {workload.totals.activeSeats + workload.totals.roots}
+              </span>
+              <span className="syn-grid-kpi-label">{t("Active load")}</span>
+            </div>
+
+            <div className="syn-grid-kpi" data-tone={exhaustedCount > 0 ? "fail" : "neutral"}>
+              <span
+                className="syn-grid-kpi-val tabular-nums"
+                data-grid-exhausted={exhaustedCount > 0 ? exhaustedCount : undefined}
+              >
+                {exhaustedCount}
+              </span>
+              <span className="syn-grid-kpi-label">{t("Exhausted")}</span>
+            </div>
+
+            {refreshFailedCount > 0 ? (
+              <div className="syn-grid-kpi" data-tone="fail">
+                <span
+                  className="syn-grid-kpi-val tabular-nums"
+                  data-grid-refresh-failed={refreshFailedCount}
+                >
+                  {refreshFailedCount}
+                </span>
+                <span className="syn-grid-kpi-label">{t("Refresh failed")}</span>
+              </div>
+            ) : null}
+
+            <div
+              className="syn-grid-kpi"
+              data-tone={failoverMode === "manual" ? "neutral" : "warn"}
+              data-grid-failover-summary={failoverMode}
+            >
+              <span className="syn-grid-kpi-val">
+                {failoverMode === "manual" ? t("Manual") : t("Auto 429")}
+              </span>
+              <span className="syn-grid-kpi-label">{t(FAILOVER_MODE_SHORT[failoverMode])}</span>
+            </div>
+          </div>
+        </header>
+
+        <div className="syn-grid-telemetry-strip">
+          <dl className="syn-grid-totals" data-grid-totals="">
+            {totals.map((total) => (
+              <div
+                key={total.key}
+                data-grid-total={total.key}
+                data-attention={total.attention ? "" : undefined}
+              >
+                <dd className="tabular-nums">{total.value}</dd>
+                <dt>{total.label}</dt>
+              </div>
+            ))}
+          </dl>
+          {plan !== null && plan.totalSeats > 0 ? (
+            <span
+              className="syn-grid-posture-pill"
+              data-grid-roster-status={
+                blockedPlan ? "blocked" : uncertainPlan ? "unknown" : "ready"
+              }
+              data-tone={blockedPlan ? "fail" : uncertainPlan ? "warn" : "ok"}
+            >
+              {blockedPlan
+                ? t("Cannot run as planned")
+                : uncertainPlan
+                  ? t("Check capacity")
+                  : t("Can run this roster")}
+            </span>
+          ) : null}
+          {scopedProject !== null && workload.totals.pendingElsewhere > 0 ? (
+            <button
+              type="button"
+              className="syn-grid-btn"
+              data-grid-pending-elsewhere={workload.totals.pendingElsewhere}
+              onClick={() => changeScope(null)}
+            >
+              {t(
+                workload.totals.pendingElsewhere === 1
+                  ? "{count} request in other projects · show all"
+                  : "{count} requests in other projects · show all",
+                { count: workload.totals.pendingElsewhere },
+              )}
+            </button>
+          ) : null}
+        </div>
+
+        <div className="syn-grid-layout">
+          <div className="syn-grid-main">
+            {sources.length === 0 ? (
+              <div data-provider-mesh-empty="" className="syn-grid-idle">
+                <div className="syn-grid-idle-title">
+                  {connectionState === "connected"
+                    ? t("No provider CLIs reported")
+                    : t("Scanning local CLIs")}
+                </div>
+                <p className="syn-grid-fine">
+                  {connectionState === "connected"
+                    ? t(
+                        "Install or enable a local CLI (Claude, Codex, Gemini, GLM) to light up the grid.",
+                      )
+                    : t("Waiting for the local server to report provider health.")}
+                </p>
+                <button type="button" className="syn-grid-btn" onClick={() => openTab("providers")}>
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t("Add a provider")}
+                </button>
+              </div>
+            ) : (
+              <div
+                ref={focusRootRef}
+                className="syn-grid-matrix"
+                role="group"
+                aria-label={t("Provider capacity matrix")}
+                data-provider-mesh=""
+                data-port-column="providers"
+                onFocus={handleGridFocus}
+                onBlur={handleGridBlur}
+              >
+                {sources.map((source) => {
+                  const entry = entryByKey.get(source.key) ?? null;
+                  const assessment = assessmentByKey.get(source.key) ?? null;
+                  const hop = hopByKey.get(source.key) ?? null;
+                  const load = sourceLoad(workload, source.key);
+                  const liveTotal = load.roots + load.activeSeats + load.pausedSeats;
+                  const plannedCount = plan?.bySource.get(source.key) ?? 0;
+                  const caption =
+                    entry !== null ? instanceCaptionOf(entry.provider, providers) : null;
+                  const quota = assessment?.quota ?? null;
+                  const cash = assessment?.isPrepaid ?? false;
+                  const account =
+                    entry?.health === "ok" ? entry.provider.dashboardBalance : undefined;
+                  const checkedAt =
+                    assessment !== null && (!cash || entry?.health === "ok")
+                      ? assessment.checkedAt
+                      : null;
+                  const freshness =
+                    assessment !== null && (!cash || entry?.health === "ok")
+                      ? assessment.freshness
+                      : "unknown";
+                  const exhausted = assessment?.isApplicableExhausted ?? false;
+                  const stale =
+                    assessment !== null && (!cash || entry?.health === "ok")
+                      ? assessment.stale
+                      : false;
+                  const behindPace =
+                    !exhausted &&
+                    !cash &&
+                    entry?.health === "ok" &&
+                    quota !== null &&
+                    quota.dialWindows.some((w) => evaluateWindowPace(w, now).isBehindPace);
+                  const isLow =
+                    !exhausted &&
+                    entry?.health === "ok" &&
+                    (assessment?.allowanceBucket === "low" || behindPace);
+                  const pressed = selection?.kind === "source" && selection.key === source.key;
+                  const lit = !pressed && litSourceKeys.has(source.key);
+
+                  const cardState:
+                    | "exhausted"
+                    | "low"
+                    | "healthy"
+                    | "prepaid"
+                    | "unknown"
+                    | "refresh-failed"
+                    | "auth"
+                    | "unavailable" =
+                    entry === null
+                      ? "unknown"
+                      : entry.health === "unavailable"
+                        ? "unavailable"
+                        : entry.health === "auth"
+                          ? "auth"
+                          : exhausted
+                            ? "exhausted"
+                            : entry.refreshError !== null ||
+                                quota?.state === "refresh-failed" ||
+                                freshness === "probe-failed"
+                              ? "refresh-failed"
+                              : cash
+                                ? "prepaid"
+                                : isLow
+                                  ? "low"
+                                  : quota !== null && quota.dialWindows.length > 0
+                                    ? "healthy"
+                                    : "unknown";
+
+                  const stateBadge =
+                    cardState === "exhausted"
+                      ? { label: t("Exhausted"), tone: "fail" as const }
+                      : cardState === "low"
+                        ? { label: t("Low quota"), tone: "warn" as const }
+                        : cardState === "healthy"
+                          ? { label: t("Healthy"), tone: "ok" as const }
+                          : cardState === "prepaid"
+                            ? {
+                                label: account !== undefined ? t("Healthy") : t("Unavailable"),
+                                tone: (account !== undefined ? "ok" : "warn") as "ok" | "warn",
+                              }
+                            : cardState === "refresh-failed"
+                              ? { label: t("Refresh failed"), tone: "fail" as const }
+                              : cardState === "auth"
+                                ? { label: t("Needs Auth"), tone: "warn" as const }
+                                : cardState === "unavailable"
+                                  ? { label: t("Unavailable"), tone: "fail" as const }
+                                  : { label: t("Unknown"), tone: "neutral" as const };
+
+                  const rankTag =
+                    hop !== null
+                      ? hop.rank === 1
+                        ? t("#1 Primary")
+                        : t("#{rank} Failover", { rank: hop.rank })
+                      : cash
+                        ? t("Prepaid API")
+                        : liveTotal === 0
+                          ? t("Standby")
+                          : null;
+
+                  const loadText =
+                    [
+                      load.roots > 0
+                        ? countLabel(t, load.roots, "{count} root", "{count} roots")
+                        : null,
+                      load.activeSeats > 0
+                        ? countLabel(t, load.activeSeats, "{count} seat", "{count} seats")
+                        : null,
+                      load.pausedSeats > 0
+                        ? t("{count} paused", { count: load.pausedSeats })
+                        : null,
+                      load.pending > 0 ? t("{count} pending", { count: load.pending }) : null,
+                      load.limitedRoots > 0
+                        ? t("{count} limited", { count: load.limitedRoots })
+                        : null,
+                    ]
+                      .filter((part) => part !== null)
+                      .join(" · ") || t("Standby");
+
+                  const ariaStatus =
+                    entry !== null
+                      ? [
+                          entry.health === "ok" ? null : t(HEALTH_PILL[entry.health].label),
+                          entry.health === "ok" ? quotaCaption(entry.provider, t, quota) : null,
+                        ]
+                          .filter((part) => part !== null)
+                          .join(", ")
+                      : source.kind === "missing"
+                        ? t("not configured")
+                        : t("attribution unknown");
+
+                  const ageText = formatAge(checkedAt, now);
+                  const exhaustedReset =
+                    exhausted && quota?.tightest?.resetsAt
+                      ? formatResetCountdown(quota.tightest.resetsAt, now)
+                      : null;
+
+                  const hatchedStamp =
+                    entry === null
+                      ? source.kind === "missing"
+                        ? t("Not configured")
+                        : t("Attribution unknown")
+                      : entry.health === "auth"
+                        ? t("Not authenticated")
+                        : entry.health === "unavailable"
+                          ? t("Unavailable")
+                          : quota?.state === "refresh-failed"
+                            ? t("Refresh failed")
+                            : quota?.state === "unsupported"
+                              ? t("CLI does not report quota windows")
+                              : t("Unknown");
+
+                  const hatchedDetail =
+                    entry === null
+                      ? null
+                      : entry.health !== "ok"
+                        ? (entry.provider.unavailableReason ?? entry.provider.message ?? null)
+                        : quota?.state === "refresh-failed"
+                          ? quota.unavailableMessage
+                          : quota?.state === "unknown"
+                            ? t("Quota unknown")
+                            : null;
+
+                  return (
+                    <button
+                      key={source.key}
+                      type="button"
+                      className="syn-grid-card"
+                      data-port=""
+                      data-port-key={source.key}
+                      data-provider-card={source.instanceId ?? source.key}
+                      data-source-kind={source.kind}
+                      data-health={entry?.health}
+                      data-card-state={cardState}
+                      data-quota-exhausted={exhausted ? "" : undefined}
+                      data-quota-stale={stale ? freshness : undefined}
+                      data-model-family={quota?.family ?? undefined}
+                      data-lit={lit ? "" : undefined}
+                      aria-pressed={pressed}
+                      aria-label={t("{source}, {status}, {load}", {
+                        source: source.label,
+                        status: ariaStatus,
+                        load: loadText,
                       })}
-                    </span>
-                    {exhaustedCount > 0 ? (
-                      <span
-                        className="syn-grid-posture-item"
-                        data-grid-exhausted={exhaustedCount}
-                        data-tone="warn"
-                      >
-                        {countLabel(
-                          t,
-                          exhaustedCount,
-                          "{count} allowance exhausted",
-                          "{count} allowances exhausted",
+                      style={
+                        {
+                          "--grid-port-color": exhausted ? "var(--status-failed)" : source.colorVar,
+                        } as CSSProperties
+                      }
+                      onClick={() => select({ kind: "source", key: source.key })}
+                      onKeyDown={handlePortKeyDown}
+                    >
+                      <span className="syn-grid-card-head">
+                        <span className="syn-grid-card-ident">
+                          <ProviderName source={source} />
+                          {rankTag !== null ? (
+                            <span className="syn-grid-rank-tag" data-rank={hop?.rank ?? undefined}>
+                              {rankTag}
+                            </span>
+                          ) : null}
+                          {quota?.family ? (
+                            <span className="syn-grid-family-tag">{quota.family}</span>
+                          ) : null}
+                        </span>
+                        <span className="syn-grid-card-badges">
+                          <span className="syn-grid-state-badge" data-tone={stateBadge.tone}>
+                            {stateBadge.label}
+                          </span>
+                          <span
+                            className="syn-grid-load-badge tabular-nums"
+                            data-live-count={load.activeSeats + load.pausedSeats}
+                            data-active={liveTotal > 0 ? "" : undefined}
+                          >
+                            {loadText}
+                          </span>
+                        </span>
+                      </span>
+
+                      {caption !== null ? (
+                        <span className="syn-grid-card-caption truncate">{caption}</span>
+                      ) : null}
+
+                      <span className="syn-grid-card-body">
+                        {entry?.health === "ok" && cash ? (
+                          <span className="syn-grid-card-balance-wrap">
+                            <BalanceMark available={account !== undefined} size={34} />
+                            <RowBalanceReadout account={account} freshness={freshness} />
+                          </span>
+                        ) : entry !== null &&
+                          entry.health === "ok" &&
+                          quota !== null &&
+                          quota.dialWindows.length > 0 ? (
+                          <CardQuotaBars
+                            provider={entry.provider}
+                            quota={quota}
+                            colorVar={source.colorVar}
+                            now={now}
+                          />
+                        ) : (
+                          <UnknownQuotaTrack
+                            state={
+                              entry === null
+                                ? source.kind
+                                : entry.health !== "ok"
+                                  ? entry.health
+                                  : (quota?.state ?? "unknown")
+                            }
+                            stamp={hatchedStamp}
+                            detail={hatchedDetail}
+                          />
                         )}
                       </span>
-                    ) : null}
-                    {refreshFailedCount > 0 ? (
-                      <span
-                        className="syn-grid-posture-item"
-                        data-grid-refresh-failed={refreshFailedCount}
-                        data-tone="fail"
-                      >
-                        {countLabel(
-                          t,
-                          refreshFailedCount,
-                          "{count} refresh failed",
-                          "{count} refreshes failed",
-                        )}
+
+                      <span className="syn-grid-card-foot">
+                        <span className="syn-grid-card-foot-note truncate">
+                          {exhausted && hop?.spilloverTargetRank !== null && hop !== null ? (
+                            <span
+                              className="syn-grid-foot-spillover"
+                              data-failover-spillover=""
+                              data-failover-conduit=""
+                              title={conduitTitle}
+                            >
+                              {t("429 → #{rank} {provider}", {
+                                rank: hop.spilloverTargetRank,
+                                provider: hop.spilloverTargetLabel ?? "",
+                              })}
+                            </span>
+                          ) : hop?.catchingFromRank !== null && hop !== null ? (
+                            <span className="syn-grid-foot-catching" data-failover-catching="">
+                              {t("Catching #{rank} overflow", { rank: hop.catchingFromRank })}
+                            </span>
+                          ) : exhausted && exhaustedReset !== null ? (
+                            <span className="syn-grid-foot-spillover">
+                              {exhaustedReset === "now"
+                                ? t("Resets now")
+                                : t("Resets in {time}", {
+                                    time: formatResetDuration(exhaustedReset, t),
+                                  })}
+                            </span>
+                          ) : behindPace ? (
+                            <>
+                              <span className="syn-grid-foot-warn" data-behind-pace-note="">
+                                {t("Behind pace")}
+                              </span>
+                              {hop?.linkedToNext ? (
+                                <>
+                                  {" · "}
+                                  <span
+                                    className="syn-grid-conduit"
+                                    data-failover-conduit=""
+                                    title={conduitTitle}
+                                  >
+                                    → {t("on 429")}
+                                  </span>
+                                </>
+                              ) : null}
+                            </>
+                          ) : entry?.refreshError ? (
+                            <span
+                              className="syn-grid-foot-fail"
+                              title={t("Model refresh failed: {reason}", {
+                                reason: entry.refreshError,
+                              })}
+                            >
+                              {t("Refresh failed")}
+                            </span>
+                          ) : stale ? (
+                            <span
+                              className={
+                                freshness === "probe-failed"
+                                  ? "syn-grid-foot-fail"
+                                  : "syn-grid-foot-warn"
+                              }
+                            >
+                              {freshness === "probe-failed" ? t("Refresh failed") : t("Stale")}
+                            </span>
+                          ) : cash && entry?.health === "ok" ? (
+                            <span className="syn-grid-foot-muted">{t("Caelestia ledger")}</span>
+                          ) : quota?.state === "unsupported" ? (
+                            <span className="syn-grid-foot-muted">
+                              {t("CLI OK · External metering")}
+                            </span>
+                          ) : hop?.linkedToNext ? (
+                            <span
+                              className="syn-grid-conduit"
+                              data-failover-conduit=""
+                              title={conduitTitle}
+                            >
+                              → {t("on 429")}
+                            </span>
+                          ) : (
+                            <span className="syn-grid-foot-muted">
+                              {entry !== null
+                                ? t(HEALTH_PILL[entry.health].label)
+                                : t("Unattributed")}
+                            </span>
+                          )}
+                        </span>
+                        <span className="syn-grid-card-foot-meta tabular-nums">
+                          {plannedCount > 0 ? (
+                            <span className="syn-grid-plan-chip" data-planned-count={plannedCount}>
+                              {countLabel(
+                                t,
+                                plannedCount,
+                                "{count} planned seat",
+                                "{count} planned seats",
+                              )}
+                            </span>
+                          ) : null}
+                          {ageText !== null ? <span>{ageText}</span> : null}
+                        </span>
                       </span>
-                    ) : null}
-                    {mode === "preview" && plan !== null && plan.totalSeats > 0 ? (
-                      <span
-                        className="syn-grid-posture-item"
-                        data-grid-roster-status={
-                          blockedPlan ? "blocked" : uncertainPlan ? "unknown" : "ready"
-                        }
-                        data-tone={checks.length > 0 || uncertainPlan ? "warn" : "ok"}
-                      >
-                        {blockedPlan
-                          ? t("Cannot run as planned")
-                          : uncertainPlan
-                            ? t("Check capacity")
-                            : t("Can run this roster")}
-                      </span>
-                    ) : null}
-                  </div>
-                ) : null}
-                {mode === "live" &&
-                scopedProject !== null &&
-                workload.totals.pendingElsewhere > 0 ? (
-                  <button
-                    type="button"
-                    className="syn-grid-btn"
-                    data-grid-pending-elsewhere={workload.totals.pendingElsewhere}
-                    onClick={() => changeScope(null)}
-                  >
-                    {t(
-                      workload.totals.pendingElsewhere === 1
-                        ? "{count} request in other projects · show all"
-                        : "{count} requests in other projects · show all",
-                      { count: workload.totals.pendingElsewhere },
-                    )}
-                  </button>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="syn-grid-lower-deck">
+              <div className="syn-grid-lower-left">
+                <FailoverChainPanel
+                  hops={failoverHops}
+                  mode={failoverMode}
+                  selectedSourceKey={selectedSourceKey}
+                  onSelectSource={selectSourceKey}
+                />
+                <RoutingMatrixPanel
+                  matrix={routingMatrix}
+                  aggregated={aggregated}
+                  scopeLabel={scopeLabel}
+                  selectedConsumerId={selectedConsumerId}
+                  selectedProjectId={selectedProjectId}
+                  selectedSourceKey={selectedSourceKey}
+                  onSelectConsumer={selectConsumer}
+                  onSelectProject={selectProject}
+                  onSelectSource={selectSourceKey}
+                />
+                {aggregated || sources.length > MAX_VISIBLE_ENDPOINTS ? (
+                  <ConsumerIndex
+                    consumers={workload.consumers}
+                    selectedId={selectedConsumerId}
+                    onSelect={selectConsumer}
+                  />
                 ) : null}
               </div>
-              <dl className="syn-grid-totals" data-grid-totals="">
-                {totals.map((total) => (
-                  <div
-                    key={total.key}
-                    data-grid-total={total.key}
-                    data-attention={total.attention ? "" : undefined}
-                  >
-                    <dd className="tabular-nums">{total.value}</dd>
-                    <dt>{total.label}</dt>
-                  </div>
-                ))}
-              </dl>
-            </div>
-            <GridNetwork
-              label={
-                mode === "live"
-                  ? t("Provider sources and live consumers")
-                  : t("Planned roster distribution")
-              }
-              sourceHeading={
-                <Heading
-                  label={t("Providers")}
-                  count={
-                    mode === "live"
-                      ? t("{count} routed", { count: rowSources.length })
-                      : t("{count} in plan", { count: rowSources.length })
+
+              <div className="syn-grid-lower-right">
+                <RosterArchitectPanel
+                  workbench={workbench}
+                  onOpenTab={openTab}
+                  onStartDraft={onStartDraft}
+                  onCompareSlot={compareSlot}
+                  plan={plan}
+                  selectedSlotId={selectedSlotId}
+                  onSelectSlot={selectSlot}
+                  now={now}
+                  readiness={
+                    <PlanReadiness
+                      onCompare={workbench.saving ? undefined : compareSlot}
+                      plan={plan}
+                      checks={checks}
+                      notes={notes}
+                      changes={changes}
+                      sources={sources}
+                      providers={providers}
+                      readinessBlocked={readiness?.blocked ?? null}
+                    />
                   }
                 />
-              }
-              routeHeading={
-                mode === "live" ? (
-                  <Heading label={t("Routes")} count={String(routes.length)} />
-                ) : (
-                  <Heading label={t("Planned seats")} count={String(plan?.totalSeats ?? 0)} />
-                )
-              }
-              destHeading={
-                mode === "live" ? (
-                  <Heading
-                    label={aggregated ? t("Projects") : t("Threads")}
-                    count={String(destCount)}
-                  />
-                ) : (
-                  <Heading label={t("Roles")} count={String(destCount)} />
-                )
-              }
-              rows={sourcePorts}
-              dests={destPorts}
-              standby={standbyPorts}
-              standbyHeading={
-                mode === "live"
-                  ? {
-                      label: t("Standby"),
-                      count: t("{count} idle", { count: standbySources.length }),
-                    }
-                  : { label: t("Not in this roster"), count: String(standbySources.length) }
-              }
-              routes={routes}
-              collapsed={collapsed}
-              idle={idle}
-              sourceEmpty={
-                <div className="syn-grid-ports-empty" data-grid-unattributed="">
-                  {t("No provider attributed yet")}
-                </div>
-              }
-              data={
-                mode === "live"
-                  ? { "data-provider-mesh": "" }
-                  : { "data-roster-blueprint": shownRoster?.id ?? "" }
-              }
-              rootRef={focusKeeper.rootRef}
-              onFocus={focusKeeper.onFocus}
-              onBlur={focusKeeper.onBlur}
-            />
-            {mode === "live" && (aggregated || rowSources.length > MAX_VISIBLE_ENDPOINTS) ? (
-              <ConsumerIndex
-                consumers={workload.consumers}
-                selectedId={live?.kind === "consumer" ? live.id : null}
-                onSelect={selectConsumer}
-              />
-            ) : null}
+              </div>
+            </div>
           </div>
+
           <aside className="syn-grid-plate" aria-label={t("Inspector")}>
             {inspector}
           </aside>
         </div>
-        {mode === "live" ? (
-          <LiveRosterBox dirty={workbench.dirty} onPreview={() => setMode("preview")} />
-        ) : null}
       </section>
       <GridDiagnostics entries={entries} onOpenTab={openTab} />
-    </div>
-  );
-}
-
-function LiveRosterBox({
-  dirty,
-  onPreview,
-}: {
-  readonly dirty: boolean;
-  readonly onPreview: () => void;
-}) {
-  const t = useT("grid");
-  return (
-    <div className="syn-grid-rosterbox" data-grid-rosterbox="live">
-      <div className="min-w-0">
-        <h3>{dirty ? t("Unsaved roster edits") : t("Plan the next wave")}</h3>
-        <p>
-          {dirty
-            ? t("Your local roster draft is kept. Return to the preview to save or discard it.")
-            : t("See how a roster would distribute its seats before starting a draft.")}
-        </p>
-      </div>
-      <button
-        type="button"
-        className="syn-grid-btn syn-grid-cta"
-        data-tone="brand"
-        onClick={onPreview}
-      >
-        {dirty ? t("Resume roster edits") : t("Preview roster")} ↗
-      </button>
     </div>
   );
 }

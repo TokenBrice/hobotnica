@@ -5,11 +5,13 @@ import { sourceText } from "../../i18n/index.ts";
 import type { GridSource } from "./gridWorkload.ts";
 import {
   assessProviderCapacity,
+  evaluateWindowPace,
   instanceCaptionOf,
   meshHealthOf,
   operationalDetailOf,
   providerHealthDetailOf,
   resolveProviderRemediation,
+  secondaryQuotaPoolOf,
   summarizeProviderClock,
   tightestReportedWindow,
 } from "./providerCapacity.ts";
@@ -275,5 +277,79 @@ describe("providerCapacity", () => {
       },
     ]);
     expect(clock).toEqual({ newestCheckedAt: T0, hasResetCountdown: true });
+  });
+
+  it("computes live pace ticks against window reset timing and extracts Antigravity dual pools", () => {
+    // 5h window: 2h remaining -> 40% expected remaining; 25% actual remaining -> behind pace.
+    const behind = evaluateWindowPace(
+      {
+        id: "5h",
+        kind: "session",
+        label: "5h",
+        shortLabel: "5h",
+        remainingPercent: 25,
+        usedPercent: 75,
+        resetsAt: new Date(T0_MS + 2 * 3_600_000).toISOString(),
+        resetsInMs: 2 * 3_600_000,
+        resetCountdown: "2h",
+        elapsedRatio: 0.6,
+        paceTickRatio: 0.4,
+        isBehindPace: true,
+        isLowRemaining: false,
+        isWarning: true,
+      },
+      T0_MS,
+    );
+    expect(behind).toEqual({ paceTickPercent: 40, isBehindPace: true });
+
+    // Advancing clock by 1h leaves 1h (20% expected remaining); 25% remaining is now ahead of pace.
+    const ahead = evaluateWindowPace(
+      {
+        id: "5h",
+        kind: "session",
+        label: "5h",
+        shortLabel: "5h",
+        remainingPercent: 25,
+        usedPercent: 75,
+        resetsAt: new Date(T0_MS + 2 * 3_600_000).toISOString(),
+        resetsInMs: 2 * 3_600_000,
+        resetCountdown: "2h",
+        elapsedRatio: 0.6,
+        paceTickRatio: 0.4,
+        isBehindPace: true,
+        isLowRemaining: false,
+        isWarning: true,
+      },
+      T0_MS + 3_600_000,
+    );
+    expect(ahead).toEqual({ paceTickPercent: 20, isBehindPace: false });
+
+    const ag = makeProvider({
+      driver: "antigravity",
+      instanceId: "antigravity",
+      dashboardUsageLimits: {
+        checkedAt: T0,
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini 5h",
+            usedPercent: 18,
+            windowDurationMins: 300,
+          },
+          {
+            id: "third-party-weekly",
+            kind: "weekly",
+            label: "Claude/GPT weekly",
+            usedPercent: 36,
+            windowDurationMins: 10080,
+          },
+        ],
+      },
+    });
+    const assessment = assessProviderCapacity({ provider: ag }, T0_MS, "connected");
+    const secondary = secondaryQuotaPoolOf(ag, assessment.quota);
+    expect(secondary?.family).toBe("Claude/GPT");
+    expect(secondary?.tightest.remainingPercent).toBe(64);
   });
 });

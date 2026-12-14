@@ -411,27 +411,10 @@
   }
 }
 
-/* Put the proposal beside the choices. Keep the roster and inspector mounted for cancellation. */
-.syn-grid-layout[data-grid-rail]:has(> .syn-grid-comparison) {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "compare" "rail";
-  grid-template-rows: auto auto;
-}
-.syn-grid-layout:has(> .syn-grid-comparison) > :is(.syn-grid-main, .syn-grid-plate) {
-  display: none;
-}
+/* Inline comparison drawer inside the always-live Roster Workbench. */
 .syn-grid-comparison {
-  grid-area: compare;
   container: alternatives / inline-size;
-  padding: 16px;
   min-width: 0;
-}
-@container (min-width: 1260px) {
-  .syn-grid-layout[data-grid-rail]:has(> .syn-grid-comparison) {
-    grid-template-columns: var(--grid-rail-w) minmax(0, 1fr);
-    grid-template-areas: "rail compare";
-    grid-template-rows: auto;
-  }
 }
 @container alternatives (min-width: 670px) {
   .syn-alt-panel {

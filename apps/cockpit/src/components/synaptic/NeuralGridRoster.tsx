@@ -14,6 +14,7 @@ import {
   Users,
 } from "lucide-react";
 import {
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   useEffect,
@@ -27,6 +28,7 @@ import { getT, useT } from "../../i18n/index.ts";
 import { hasBlockingModal, isImeKeyEvent } from "../../state/cockpitHelpers.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
 import { openMissionDraft } from "../../state/constellationSelectors.ts";
+import { formatDashboardMoney } from "../../state/quotaDisplay.ts";
 import {
   draftFromRoster,
   rosterFromDraft,
@@ -39,13 +41,15 @@ import { RosterEditor } from "../RosterEditor.tsx";
 import { Pill } from "./NeuralGridParts.tsx";
 import { RosterAlternatives } from "./RosterAlternatives.tsx";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
-import { planRoster } from "./gridWorkload.ts";
-import { useQuotaProviders } from "./useQuotaProviders.ts";
+import { classifyRosterFit } from "./gridLayout.ts";
+import { planRoster, readQuota, type RosterPlan, sourceFromKey } from "./gridWorkload.ts";
+import { useQuotaClock, useQuotaProviders } from "./useQuotaProviders.ts";
 
 type OpenSettingsTab = (tab: SettingsModalTab) => void;
 export type StartDraft = (projectId?: string) => void;
 
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
+const MAX_ROSTER_PIPS = 12;
 const NEW_ROSTER_DRAFT: RosterDraft = {
   id: "",
   idTouched: false,
@@ -103,8 +107,8 @@ function upsertRoster(
 }
 
 /**
- * Roster selection and the inline edit session. It lives above the mode switch so unsaved edits
- * survive leaving the preview; nothing here writes settings before an explicit Save.
+ * Roster selection and the inline edit session. Unsaved edits stay local to the workbench;
+ * nothing writes settings before an explicit Save and nothing reserves provider capacity.
  */
 export function useRosterWorkbench(scopeProjectId: string | null) {
   const rosters = useCockpitStore((state) => state.settings?.teamRosters ?? EMPTY_ROSTERS);
@@ -535,7 +539,7 @@ function WaveSpecHub({
         </div>
         <span className="syn-grid-hub-count tabular-nums">
           {t("{seats} · {slots}", {
-            seats: t("{count} seats", { count: seatCount }),
+            seats: t(seatCount === 1 ? "{count} seat" : "{count} seats", { count: seatCount }),
             slots: t(roster.seats.length === 1 ? "{count} slot" : "{count} slots", {
               count: roster.seats.length,
             }),
@@ -580,7 +584,7 @@ function WaveSpecHub({
         <button
           type="button"
           className="syn-grid-btn"
-          data-tone="brand"
+          data-tone="cyan"
           data-roster-use-in-draft={roster.id}
           disabled={workbench.saving || readiness.blocked !== null}
           title={
@@ -592,6 +596,19 @@ function WaveSpecHub({
           <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
           {t("Use in draft")}
         </button>
+        {defaultCompareSlotId !== null ? (
+          <button
+            type="button"
+            className="syn-grid-btn"
+            data-roster-compare={defaultCompareSlotId}
+            disabled={workbench.saving}
+            aria-expanded={workbench.comparingSlotId !== null}
+            onClick={() => onCompareSlot(defaultCompareSlotId)}
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("Compare alternatives")}
+          </button>
+        ) : null}
         {source.kind === "local" ? (
           <button
             type="button"
@@ -615,19 +632,6 @@ function WaveSpecHub({
             {t("Override locally")}
           </button>
         )}
-        {defaultCompareSlotId !== null ? (
-          <button
-            type="button"
-            className="syn-grid-btn"
-            data-roster-compare={defaultCompareSlotId}
-            disabled={workbench.saving}
-            aria-expanded={workbench.comparingSlotId !== null}
-            onClick={() => onCompareSlot(defaultCompareSlotId)}
-          >
-            <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
-            {t("Compare alternatives")}
-          </button>
-        ) : null}
       </div>
       {readiness.blocked !== null && readiness.keyword !== null ? (
         <p className="syn-grid-hub-blocked" data-draft-blocked="">
@@ -642,20 +646,28 @@ const TAB_NEXT = new Set(["ArrowDown", "ArrowRight"]);
 const TAB_PREVIOUS = new Set(["ArrowUp", "ArrowLeft"]);
 
 /**
- * Roster rail: pick a roster, act on it, edit it in place and read its readiness. Tabs follow the
- * vertical tabs pattern with one tab stop; arrows select as they move.
+ * Always-live Roster Workbench: pick a roster, inspect its per-seat provider fit and colored pips
+ * in real time, compare alternatives on any slot, edit inline, or launch directly into a draft.
  */
 export function RosterArchitectPanel({
   workbench,
   onOpenTab,
   onStartDraft,
   onCompareSlot,
+  plan: providedPlan,
+  selectedSlotId = null,
+  onSelectSlot,
+  now: providedNow,
   readiness,
 }: {
   readonly workbench: RosterWorkbench;
   readonly onOpenTab: OpenSettingsTab;
   readonly onStartDraft?: StartDraft | undefined;
   readonly onCompareSlot?: ((slotId: string) => void) | undefined;
+  readonly plan?: RosterPlan | null | undefined;
+  readonly selectedSlotId?: string | null | undefined;
+  readonly onSelectSlot?: ((slotId: string) => void) | undefined;
+  readonly now?: number | undefined;
   /** Plan readiness for the shown roster, placed under the actions it gates. */
   readonly readiness?: ReactNode;
 }) {
@@ -682,12 +694,15 @@ export function RosterArchitectPanel({
   } = workbench;
   const reportedProviders = useCockpitStore((state) => state.providers);
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
+  const connectionState = useCockpitStore((state) => state.connectionState);
   const providers = useQuotaProviders(reportedProviders);
   const keepEditingRef = useRef<HTMLButtonElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
   const prevCompareOpenRef = useRef(false);
   const idBase = useId();
   const tabId = (index: number) => `${idBase}-tab-${index}`;
+  const fallbackNow = useQuotaClock(null, false);
+  const now = providedNow ?? fallbackNow;
 
   const handleCompareSlot = onCompareSlot ?? compareSeat;
   const editingPreview = editing !== null && (editsSelected || editing.sourceKey === null);
@@ -700,6 +715,18 @@ export function RosterArchitectPanel({
     !editingPreview && selected !== null && selected.source.kind === "repo";
   const compareRepoShadowed = compareRepoReadOnly && selected.shadowed;
   const compareOpen = comparingSlotId !== null && compareDraft !== null;
+
+  const { saved: savedRoster, draft: draftRoster } = previewRosters(workbench);
+  const shownRoster = draftRoster ?? savedRoster;
+  const activePlan = useMemo(
+    () =>
+      providedPlan !== undefined
+        ? providedPlan
+        : shownRoster === null
+          ? null
+          : planRoster(shownRoster, providers, t, modelRefreshErrors),
+    [providedPlan, shownRoster, providers, t, modelRefreshErrors],
+  );
 
   const defaultCompareSlotId = useMemo(() => {
     if (compareDraft === null || compareDraft.seats.length === 0) return null;
@@ -833,15 +860,22 @@ export function RosterArchitectPanel({
               editing.originalId,
           });
 
-  const rail = (
+  const panel = (
     <section
-      className="syn-grid-panel syn-grid-rail-panel"
-      aria-label={t("Roster architect")}
+      className="syn-grid-deck-card syn-grid-workbench"
+      aria-label={t("Roster workbench")}
       data-roster-architect=""
     >
       <header className="syn-grid-panel-head">
         <div className="min-w-0">
-          <h2 className="syn-grid-eyebrow">{t("Roster architect")}</h2>
+          <h2 className="syn-grid-eyebrow">
+            {t("Roster workbench")}
+            {draftRoster !== null ? (
+              <span className="syn-grid-flag" data-tone="brand">
+                {t("draft")}
+              </span>
+            ) : null}
+          </h2>
           <div className="syn-grid-fine tabular-nums">
             {t(rosters.length === 1 ? "{count} saved roster" : "{count} saved rosters", {
               count: rosters.length,
@@ -883,6 +917,20 @@ export function RosterArchitectPanel({
           {entries.map((entry, index) => {
             const isSelected = index === selectedIndex;
             const edited = dirty && editing?.sourceKey === entry.key;
+            const entryRoster =
+              edited && editing !== null ? rosterFromDraft(editing.draft) : entry.roster;
+            const entryPlan = planRoster(entryRoster, providers, t, modelRefreshErrors);
+            const fit = classifyRosterFit(entryPlan, providers, now, connectionState);
+            const seatTotal = rosterSeatCount(entryRoster);
+            const pips: Array<{ readonly key: string; readonly color: string }> = [];
+            for (const slot of entryPlan.slots) {
+              const slotColor = sourceFromKey(slot.source.key, providers).colorVar;
+              for (let c = 0; c < slot.count && pips.length < MAX_ROSTER_PIPS; c += 1) {
+                pips.push({ key: `${slot.slotId}:${c}`, color: slotColor });
+              }
+            }
+            const hiddenPips = Math.max(0, seatTotal - pips.length);
+            const primaryKeyword = entryRoster.keywords[0] ?? null;
             return (
               <button
                 key={entry.key}
@@ -896,6 +944,7 @@ export function RosterArchitectPanel({
                 data-roster-tab={entry.roster.id}
                 data-roster-source={entry.source.kind}
                 data-roster-edited={edited ? "" : undefined}
+                data-roster-fit={fit.state}
                 className="syn-roster-tab"
                 title={
                   entry.source.kind === "repo"
@@ -907,19 +956,163 @@ export function RosterArchitectPanel({
                 onClick={() => workbench.selectKey(entry.key)}
                 onKeyDown={handleTabKeyDown}
               >
-                <span className="syn-roster-tab-name">{entry.roster.name}</span>
-                {edited ? <span className="syn-roster-source-badge">{t("edited")}</span> : null}
-                {entry.source.kind === "repo" ? (
-                  <span className="syn-roster-source-badge">
-                    {entry.shadowed ? t("shadowed") : "hobotnica.json"}
+                <span className="syn-roster-tab-main">
+                  <span className="syn-roster-tab-head">
+                    <span className="syn-roster-tab-name">{entry.roster.name}</span>
+                    {edited ? <span className="syn-roster-source-badge">{t("edited")}</span> : null}
+                    {entry.source.kind === "repo" ? (
+                      <span className="syn-roster-source-badge">
+                        {entry.shadowed ? t("shadowed") : "hobotnica.json"}
+                      </span>
+                    ) : null}
                   </span>
-                ) : null}
-                <span className="syn-roster-tab-count tabular-nums">
-                  {rosterSeatCount(entry.roster)}
+                  <span className="syn-roster-tab-meta tabular-nums">
+                    {t(seatTotal === 1 ? "{count} seat" : "{count} seats", { count: seatTotal })}
+                    {primaryKeyword !== null ? ` · ${primaryKeyword}` : ""}
+                  </span>
+                </span>
+                <span className="syn-roster-tab-end">
+                  <span className="syn-roster-pips" aria-hidden="true">
+                    {pips.map((pip) => (
+                      <span
+                        key={pip.key}
+                        className="syn-roster-pip"
+                        style={{ "--grid-port-color": pip.color } as CSSProperties}
+                      />
+                    ))}
+                    {hiddenPips > 0 ? (
+                      <span className="syn-roster-pip-more">+{hiddenPips}</span>
+                    ) : null}
+                  </span>
+                  <span
+                    className="syn-roster-fit-badge"
+                    data-tone={
+                      fit.state === "blocked" ? "fail" : fit.state === "tight" ? "warn" : "ok"
+                    }
+                  >
+                    {fit.state === "blocked"
+                      ? t("{count} blocked", { count: fit.blockedCount })
+                      : fit.state === "tight"
+                        ? t("Tight")
+                        : t("Ready")}
+                  </span>
                 </span>
               </button>
             );
           })}
+        </div>
+      ) : null}
+
+      {shownRoster !== null && activePlan !== null ? (
+        <div
+          className="syn-roster-slots"
+          data-roster-blueprint={shownRoster.id}
+          aria-label={t("Planned roster distribution")}
+        >
+          {activePlan.slots.length === 0 ? (
+            <p className="syn-grid-fine">{t("Add a seat to route it to a provider.")}</p>
+          ) : (
+            activePlan.slots.map((slot) => {
+              const source = sourceFromKey(slot.source.key, providers);
+              const slotChecks = activePlan.warnings.filter(
+                (warning) => warning.slotId === slot.slotId && warning.level === "check",
+              );
+              const exhaustedSlot = slotChecks.some(
+                (warning) => warning.kind === "quota-exhausted",
+              );
+              const lowSlot = slotChecks.some((warning) => warning.kind === "low-quota");
+              const isSelectedSlot = selectedSlotId === slot.slotId;
+              const slotQuota =
+                source.provider !== null && source.provider.driver !== "deepseek"
+                  ? readQuota(source.provider, slot.seat.target?.model)
+                  : null;
+              const balance =
+                source.provider?.driver === "deepseek"
+                  ? source.provider.dashboardBalance
+                  : undefined;
+
+              return (
+                <div
+                  key={slot.slotId}
+                  className="syn-roster-slot-row"
+                  data-selected={isSelectedSlot ? "" : undefined}
+                  data-quota-exhausted={exhaustedSlot ? "" : undefined}
+                  style={{ "--grid-port-color": source.colorVar } as CSSProperties}
+                >
+                  <button
+                    type="button"
+                    className="syn-roster-slot-btn"
+                    data-roster-seat-card={slot.slotId}
+                    data-quota-exhausted={exhaustedSlot ? "" : undefined}
+                    aria-pressed={isSelectedSlot}
+                    onClick={() => onSelectSlot?.(slot.slotId)}
+                  >
+                    <span className="syn-roster-slot-role">
+                      <span className="syn-roster-slot-label truncate">
+                        {slot.label}
+                        {slot.count > 1 ? ` ×${slot.count}` : ""}
+                      </span>
+                      <span className="syn-roster-slot-sub truncate">
+                        {slot.access} ·{" "}
+                        {slot.isolation === "worktree"
+                          ? t("Worktree")
+                          : slot.isolation === "shared"
+                            ? t("Shared checkout")
+                            : t("Default isolation")}
+                      </span>
+                    </span>
+                    <span className="syn-roster-slot-arrow" aria-hidden="true">
+                      →
+                    </span>
+                    <span className="syn-roster-slot-target">
+                      <span className="syn-roster-slot-dot" aria-hidden="true" />
+                      <span className="truncate">
+                        {source.label} · {slot.modelLabel}
+                      </span>
+                    </span>
+                    <span className="syn-roster-slot-status">
+                      {exhaustedSlot ? (
+                        <span className="syn-grid-flag" data-tone="fail">
+                          {t("0% exhausted")}
+                        </span>
+                      ) : slotChecks.length > 0 ? (
+                        <span className="syn-grid-flag" data-tone="warn">
+                          {lowSlot && slotQuota?.tightest
+                            ? t("{percent}% low", {
+                                percent: Math.round(slotQuota.tightest.remainingPercent),
+                              })
+                            : t("check")}
+                        </span>
+                      ) : balance !== undefined ? (
+                        <span className="syn-grid-flag" data-tone="cyan">
+                          {formatDashboardMoney(balance.balance)}
+                        </span>
+                      ) : slotQuota?.tightest !== null && slotQuota?.tightest !== undefined ? (
+                        <span className="syn-grid-flag" data-tone="ok">
+                          {t("{percent}% OK", {
+                            percent: Math.round(slotQuota.tightest.remainingPercent),
+                          })}
+                        </span>
+                      ) : (
+                        <span className="syn-grid-flag">{t("Unknown")}</span>
+                      )}
+                    </span>
+                  </button>
+                  {slotChecks.length > 0 ? (
+                    <button
+                      type="button"
+                      className="syn-roster-swap-btn"
+                      data-slot-swap={slot.slotId}
+                      disabled={saving}
+                      onClick={() => handleCompareSlot(slot.slotId)}
+                    >
+                      {t("Swap")}
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })
+          )}
         </div>
       ) : null}
 
@@ -1060,8 +1253,8 @@ export function RosterArchitectPanel({
     </section>
   );
   return (
-    <>
-      <div className="syn-grid-rail">{rail}</div>{" "}
+    <div className="syn-grid-workbench-wrap">
+      {panel}
       {compareOpen && comparingSlotId !== null && compareDraft !== null ? (
         <div className="syn-grid-comparison">
           <RosterAlternatives
@@ -1083,6 +1276,6 @@ export function RosterArchitectPanel({
           />
         </div>
       ) : null}
-    </>
+    </div>
   );
 }

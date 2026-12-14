@@ -898,69 +898,52 @@ export function diffPlans(
     .filter((entry) => entry.before !== entry.after);
 }
 
-export const ROUTE_VIEW_WIDTH = 240;
-/** Viewbox units per row; CSS scales rows uniformly so endpoints stay aligned. */
-export const ROUTE_ROW_UNITS = 88;
-const ROUTE_FAN = 10;
+const CANONICAL_SHORT_CODES: Readonly<Record<string, string>> = {
+  claude: "CLA",
+  codex: "CDX",
+  gemini: "GEM",
+  glm: "GLM",
+  deepseek: "DSK",
+  grok: "GRK",
+};
 
-export interface RouteSpec {
-  readonly id: string;
-  readonly from: number;
-  readonly to: number;
-  readonly count: number;
+function baseShortCode(source: GridSource): string {
+  if (source.kind === "missing") return "MIS";
+  if (source.kind === "inherited") return "INH";
+  if (source.kind === "unknown") return "UNK";
+  const meta = resolveProviderIdentityMeta(source.provider?.driver ?? null, source.instanceId);
+  const canonical = CANONICAL_SHORT_CODES[meta.key];
+  if (canonical !== undefined) return canonical;
+  const clean = (source.label || source.instanceId || "PRV")
+    .replace(/[^a-zA-Z0-9]/gu, "")
+    .toUpperCase();
+  return clean.slice(0, 3) || "PRV";
 }
 
-export interface PlacedRoute extends RouteSpec {
-  readonly d: string;
-  readonly width: number;
-  /** Endpoint heights in viewbox units, for the plugs drawn at each socket. */
-  readonly y: number;
-  readonly z: number;
-}
-
-/** Capped width scale so one huge fleet cannot swallow the bundle. */
-function routeWidth(count: number): number {
-  return Math.round((1 + Math.min(Math.max(count, 1), 6) * 1.45) * 100) / 100;
-}
-
-/** Fans routes sharing an endpoint around the row centre, ordered by the far endpoint. */
-export function placeRoutes(routes: ReadonlyArray<RouteSpec>): ReadonlyArray<PlacedRoute> {
-  const fanOffset = (key: (route: RouteSpec) => number, far: (route: RouteSpec) => number) => {
-    const groups = new Map<number, RouteSpec[]>();
-    for (const route of routes) groups.set(key(route), [...(groups.get(key(route)) ?? []), route]);
-    const offsets = new Map<string, number>();
-    for (const group of groups.values()) {
-      const ordered = group.toSorted(
-        (left, right) => far(left) - far(right) || left.id.localeCompare(right.id),
-      );
-      const spread = Math.min(ROUTE_FAN, (ROUTE_ROW_UNITS * 0.6) / Math.max(1, ordered.length));
-      ordered.forEach((route, index) =>
-        offsets.set(route.id, (index - (ordered.length - 1) / 2) * spread),
-      );
+/** Short 3-char column codes for the routing matrix, numbered when several sources share a code. */
+export function providerShortCodes(
+  sources: ReadonlyArray<GridSource>,
+): ReadonlyMap<string, string> {
+  const counts = new Map<string, number>();
+  const baseByKey = new Map<string, string>();
+  for (const source of sources) {
+    const code = baseShortCode(source);
+    baseByKey.set(source.key, code);
+    counts.set(code, (counts.get(code) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  const result = new Map<string, string>();
+  for (const source of sources) {
+    const code = baseByKey.get(source.key)!;
+    if ((counts.get(code) ?? 0) <= 1) {
+      result.set(source.key, code);
+    } else {
+      const ordinal = (seen.get(code) ?? 0) + 1;
+      seen.set(code, ordinal);
+      result.set(source.key, `${code}${ordinal}`);
     }
-    return offsets;
-  };
-  const fromOffsets = fanOffset(
-    (route) => route.from,
-    (route) => route.to,
-  );
-  const toOffsets = fanOffset(
-    (route) => route.to,
-    (route) => route.from,
-  );
-  const centre = (row: number) => row * ROUTE_ROW_UNITS + ROUTE_ROW_UNITS / 2;
-  return routes.map((route) => {
-    const y = Math.round((centre(route.from) + (fromOffsets.get(route.id) ?? 0)) * 100) / 100;
-    const z = Math.round((centre(route.to) + (toOffsets.get(route.id) ?? 0)) * 100) / 100;
-    const w = ROUTE_VIEW_WIDTH;
-    return {
-      ...route,
-      y,
-      z,
-      width: routeWidth(route.count),
-      d: `M0 ${y} H16 C${w * 0.47} ${y} ${w * 0.53} ${z} ${w - 16} ${z} H${w}`,
-    };
-  });
+  }
+  return result;
 }
 
 /** Default selection first, then the quota failover chain, each instance ranked once. */

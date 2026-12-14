@@ -27,13 +27,13 @@ import {
   diffPlans,
   formatAge,
   type GridWorkloadState,
-  placeRoutes,
   planRoster,
+  providerShortCodes,
   quotaFreshness,
   readQuota,
-  ROUTE_ROW_UNITS,
   selectApplicableQuota,
   selectGridWorkload,
+  sourceFromKey,
   sourceLoad,
   warningTraceTarget,
 } from "./gridWorkload.ts";
@@ -602,19 +602,27 @@ describe("readQuota", () => {
   });
 });
 
-describe("placeRoutes", () => {
-  it("fans shared endpoints symmetrically around the row centre and caps width", () => {
-    const placed = placeRoutes([
-      { id: "a", from: 0, to: 0, count: 1 },
-      { id: "b", from: 0, to: 1, count: 20 },
-    ]);
-    const startY = (d: string) => Number(/^M0 ([\d.]+)/u.exec(d)![1]);
-    const centre = ROUTE_ROW_UNITS / 2;
-    expect(placed.map((route) => startY(route.d) - centre)).toEqual([-5, 5]);
-    // Widths cap at six seats and never shrink below one.
-    const [one, twenty] = placed;
-    expect(twenty!.width).toBe(placeRoutes([{ id: "c", from: 0, to: 0, count: 6 }])[0]!.width);
-    expect(placeRoutes([{ id: "z", from: 0, to: 0, count: 0 }])[0]!.width).toBe(one!.width);
-    expect(placed[1]!.d.endsWith(`H240`)).toBe(true);
+describe("providerShortCodes", () => {
+  it("assigns canonical 3-letter codes and disambiguates multiple instances sharing a driver", () => {
+    const all = [
+      makeProvider(),
+      makeProvider({ instanceId: "codex-work", displayName: "Codex Work" }),
+      makeClaudeProvider(),
+      makeProvider({ instanceId: "glm", driver: "glm", displayName: "GLM" }),
+      makeProvider({ instanceId: "deepseek", driver: "deepseek", displayName: "DeepSeek" }),
+    ];
+    const sources = [
+      ...all.map((provider) => sourceFromKey(`instance:${provider.instanceId}`, all)),
+      sourceFromKey("missing:ghost", all),
+      sourceFromKey("unknown", all),
+    ];
+    const codes = providerShortCodes(sources);
+    expect(codes.get("instance:codex")).toBe("CDX1");
+    expect(codes.get("instance:codex-work")).toBe("CDX2");
+    expect(codes.get("instance:claudeAgent")).toBe("CLA");
+    expect(codes.get("instance:glm")).toBe("GLM");
+    expect(codes.get("instance:deepseek")).toBe("DSK");
+    expect(codes.get("missing:ghost")).toBe("MIS");
+    expect(codes.get("unknown")).toBe("UNK");
   });
 });
