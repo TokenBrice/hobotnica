@@ -31,6 +31,11 @@ const DRAWN_SEAT_TOGGLE = {
   few: "Прикажи {count} места нацртана на мапи",
   other: "Прикажи {count} места нацртаних на мапи",
 };
+const OVERFLOW_COLLISION_COUNT = {
+  one: "{count} заједничка путања измене у прекорачењу",
+  few: "{count} заједничке путање измене у прекорачењу",
+  other: "{count} заједничких путања измене у прекорачењу",
+};
 
 export default {
   // Modes, scopes, toolbar, and wave review
@@ -174,6 +179,11 @@ export default {
   "{count} editors": EDITOR_COUNT,
   "Shared edit path {path}, {editors}": "Заједничка путања измене {path}, {editors}",
   "Shared edit in overflow": "Заједничка измена у прекорачењу",
+  "{count} shared edit path in overflow": OVERFLOW_COLLISION_COUNT,
+  "{count} shared edit paths in overflow": OVERFLOW_COLLISION_COUNT,
+  "Shared edit paths in overflow": "Заједничке путање измене у прекорачењу",
+  "These paths involve subagents omitted from the map. Select a path to inspect every editor.":
+    "Ове путање укључују подагенте изостављене са мапе. Изаберите путању да прегледате све агенте.",
   "Tokens not reported": "Токени нису пријављени",
   Seats: "Места",
   "Shared edit path": "Заједничка путања измене",

@@ -321,6 +321,11 @@
   cursor: pointer;
 }
 
+.syn-star-hit[data-hit-box="rect"] {
+  margin: 0;
+  border-radius: 4px;
+}
+
 .syn-star-a11y-layer[data-pointer-mode="dom"] .syn-star-hit {
   pointer-events: auto;
 }

@@ -227,4 +227,52 @@ describe("ConstellationInspector", () => {
       });
     }
   });
+
+  it("exposes every overflow collision path in the inspector and drills into any selected path", () => {
+    const onSelect = vi.fn();
+    renderInspector({
+      selection: { kind: "overflow-collisions", threadId: "t1" },
+      onSelect,
+      overflowCollisionsByThread: new Map([
+        [
+          "t1",
+          [
+            {
+              threadId: "t1",
+              path: "src/hidden-a.ts",
+              seatKeys: ["s1", "s2"],
+              taskIds: ["t1/s1", "t1/s2"],
+              seatTitles: ["auth-impl", "test-suite"],
+              workingDirectories: ["/wt/auth-v2"],
+              directoryRelation: "same" as const,
+            },
+            {
+              threadId: "t1",
+              path: "src/hidden-b.ts",
+              seatKeys: ["s1", "s2"],
+              taskIds: ["t1/s1", "t1/s2"],
+              seatTitles: ["auth-impl", "test-suite"],
+              workingDirectories: ["/wt/auth-v2"],
+              directoryRelation: "same" as const,
+            },
+          ],
+        ],
+      ]),
+    });
+
+    const list = container.querySelector('[data-slot="constellation-overflow-collisions"]')!;
+    expect(list).not.toBeNull();
+    const pathButtons = list.querySelectorAll<HTMLButtonElement>("[data-overflow-collision-path]");
+    expect(Array.from(pathButtons).map((btn) => btn.dataset.overflowCollisionPath)).toEqual([
+      "src/hidden-a.ts",
+      "src/hidden-b.ts",
+    ]);
+
+    act(() => pathButtons[1]!.click());
+    expect(onSelect).toHaveBeenCalledWith({
+      kind: "path",
+      threadId: "t1",
+      path: "src/hidden-b.ts",
+    });
+  });
 });

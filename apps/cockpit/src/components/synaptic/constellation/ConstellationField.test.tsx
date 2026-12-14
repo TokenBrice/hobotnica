@@ -24,6 +24,8 @@ import {
   useCockpitTestRoot,
 } from "../../../testUtils/cockpitFixtures.ts";
 import { ConstellationField, type ConstellationFieldProps } from "./ConstellationField.tsx";
+import { computeCollisionPillLayout, worldToScreen } from "./constellationPainter.ts";
+import { buildConstellationScene, evaluateOrbitalFrame } from "./constellationScene.ts";
 
 function makeSystems(withActiveOrbit = true) {
   const t1 = makeThreadShell("t1", {
@@ -794,9 +796,11 @@ describe("ConstellationField", () => {
       providers: [makeClaudeProvider()],
     };
 
+    const onSelect = vi.fn();
     renderField({
       systems: selectConstellationSystems(source),
       selection: { kind: "thread", threadId: "t1" },
+      onSelect,
       inspectorPort: { x: 1020, y: 240 },
     });
 
@@ -840,6 +844,19 @@ describe("ConstellationField", () => {
     expect(overflowCollisionBadge.dataset.collisionCount).toBe("1");
     expect(overflowCollisionBadge.textContent).toBe("!1");
 
+    // Even with a visible chord on src/blueprint.ts, the overflow badge gets its own distinct SVG hit button.
+    const visibleChordBtn = container.querySelector<HTMLButtonElement>(
+      '[data-star-id="path:t1:src/blueprint.ts"]',
+    )!;
+    const overflowBadgeBtn = container.querySelector<HTMLButtonElement>(
+      '[data-star-id="overflow-collisions:t1"]',
+    )!;
+    expect(visibleChordBtn).not.toBeNull();
+    expect(visibleChordBtn.dataset.hitBox).toBe("rect");
+    expect(overflowBadgeBtn).not.toBeNull();
+    act(() => overflowBadgeBtn.click());
+    expect(onSelect).toHaveBeenCalledWith({ kind: "overflow-collisions", threadId: "t1" });
+
     // Routed Inspector sightline tether parity in SVG fallback.
     const tether = container.querySelector<SVGGElement>('[data-slot="constellation-svg-tether"]')!;
     expect(tether).not.toBeNull();
@@ -847,13 +864,13 @@ describe("ConstellationField", () => {
     expect(tether.querySelector(".syn-star-svg-tether")?.getAttribute("d")).toMatch(/^M /u);
     expect(tether.querySelector(".syn-star-svg-tether-port")?.getAttribute("cx")).toBe("1020");
 
-    // Narrow <=720px stage switches SVG tether anchor to top edge of bottom sheet.
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+    // Narrow 680px stage inside a wide 1440px window keeps left-edge tether aligned with CSS inspector.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(680);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(720);
     act(() => {
       root.render(
         <ConstellationField
-          key="narrow-blueprint"
+          key="narrow-stage-wide-window"
           systems={selectConstellationSystems(source)}
           selection={{ kind: "thread", threadId: "t1" }}
           onSelect={vi.fn()}
@@ -861,13 +878,360 @@ describe("ConstellationField", () => {
           onOpenThread={vi.fn()}
           onInspectSeat={vi.fn()}
           paneSlots={{}}
-          inspectorPort={{ x: 320, y: 460 }}
+          inspectorPort={{ x: 380, y: 240 }}
         />,
       );
     });
-    const narrowTether = container.querySelector<SVGGElement>(
+    const narrowStageTether = container.querySelector<SVGGElement>(
       '[data-slot="constellation-svg-tether"]',
     )!;
-    expect(narrowTether.dataset.anchorEdge).toBe("top");
+    expect(narrowStageTether.dataset.anchorEdge).toBe("left");
+
+    // Narrow <=720px viewport switches SVG tether anchor to top edge of the CSS bottom sheet.
+    Object.defineProperty(window, "innerWidth", { value: 640, configurable: true, writable: true });
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    const narrowViewportTether = container.querySelector<SVGGElement>(
+      '[data-slot="constellation-svg-tether"]',
+    )!;
+    expect(narrowViewportTether.dataset.anchorEdge).toBe("top");
+  });
+
+  it("performs zero per-frame getBoundingClientRect layout reads during RAF orbital ticks", () => {
+    const queue = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      vi.fn((cb: FrameRequestCallback) => {
+        const id = nextId++;
+        queue.set(id, cb);
+        return id;
+      }),
+    );
+    vi.stubGlobal(
+      "cancelAnimationFrame",
+      vi.fn((id: number) => {
+        queue.delete(id);
+      }),
+    );
+
+    const mockCtx = {
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineCap: "butt",
+      globalAlpha: 1,
+      font: "",
+      textBaseline: "alphabetic",
+      save: vi.fn(),
+      restore: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      clip: vi.fn(),
+      drawImage: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      setTransform: vi.fn(),
+      setLineDash: vi.fn(),
+      fillText: vi.fn(),
+      measureText: vi.fn(() => ({ width: 40 })),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+    };
+    vi.stubGlobal("CanvasRenderingContext2D", function () {});
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      mockCtx as unknown as CanvasRenderingContext2D,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(720);
+
+    renderField({
+      systems: makeSystems(true),
+      selection: { kind: "thread", threadId: "t1" },
+      inspectorPort: { x: 960, y: 240 },
+    });
+    expect(queue.size).toBe(1);
+
+    // Spy on getBoundingClientRect AFTER initial mount/measurement; RAF frames must never force layout reads.
+    const layoutReadSpy = vi.spyOn(Element.prototype, "getBoundingClientRect");
+    for (let frameIdx = 1; frameIdx <= 8; frameIdx += 1) {
+      const entries = [...queue.entries()];
+      queue.clear();
+      act(() => {
+        for (const [, cb] of entries) cb(frameIdx * 16);
+      });
+    }
+    expect(layoutReadSpy).not.toHaveBeenCalled();
+  });
+
+  it("activates shifted collision pills in Canvas click/hover and aligns SVG button rects without panning", () => {
+    const t1 = makeThreadShell("t1", {
+      projectId: "proj-a",
+      title: "Collision core",
+      status: "running",
+    });
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-a": makeProject({ id: "proj-a", title: "hobotnica" }) },
+        threadsById: { t1 },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {
+        s1: makeTelemetryEntry({
+          key: "s1",
+          owningThreadId: "t1",
+          subagentId: "s1",
+          childThreadId: null,
+          title: "writer-1",
+          phase: "tool_running",
+          workingSet: [{ path: "src/auth.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+        s2: makeTelemetryEntry({
+          key: "s2",
+          owningThreadId: "t1",
+          subagentId: "s2",
+          childThreadId: null,
+          title: "writer-2",
+          phase: "tool_running",
+          workingSet: [{ path: "src/auth.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+      },
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    };
+    const systems = selectConstellationSystems(source);
+    const scene = buildConstellationScene(systems, { width: 1200, height: 720 });
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    const chord = frame.systems[0]!.collisions[0]!;
+    const midScreen = worldToScreen(chord.mid, { panX: 0, panY: 0, zoom: 1 });
+    // Place the star's measured DOM plate directly across midScreen to force a vertical pill shift >= 30px.
+    const blockingPlateRect = {
+      x: midScreen.x - 120,
+      y: midScreen.y - 16,
+      w: 240,
+      h: 32,
+    };
+
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element> }> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly targets = new Set<Element>();
+        readonly callback: ResizeObserverCallback;
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+          observers.push(this);
+        }
+        observe(target: Element) {
+          this.targets.add(target);
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target);
+        }
+        disconnect() {
+          this.targets.clear();
+        }
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(720);
+
+    const mockRect = (x: number, y: number, w: number, h: number): DOMRect => ({
+      left: x,
+      top: y,
+      width: w,
+      height: h,
+      right: x + w,
+      bottom: y + h,
+      x,
+      y,
+      toJSON: () => ({}),
+    });
+
+    // 1. SVG tier: button rect matches the exact shifted SVG collision pill rect.
+    const onSelectSvg = vi.fn();
+    renderField({ systems, onSelect: onSelectSvg });
+    const stageSvg = container.querySelector<HTMLElement>('[data-slot="constellation-field"]')!;
+    const plateAnchorSvg = container.querySelector<HTMLElement>(".syn-star-plate-anchor")!;
+    vi.spyOn(stageSvg, "getBoundingClientRect").mockReturnValue(mockRect(0, 0, 1200, 720));
+    vi.spyOn(plateAnchorSvg, "getBoundingClientRect").mockReturnValue(
+      mockRect(blockingPlateRect.x, blockingPlateRect.y, blockingPlateRect.w, blockingPlateRect.h),
+    );
+    act(() => {
+      for (const obs of observers) {
+        if (obs.targets.has(plateAnchorSvg)) obs.callback([], obs as unknown as ResizeObserver);
+      }
+    });
+
+    const expectedSvgLayout = computeCollisionPillLayout(
+      frame,
+      { panX: 0, panY: 0, zoom: 1 },
+      1200,
+      720,
+      "shared edit",
+      [blockingPlateRect],
+    );
+    const expectedSvgPill = expectedSvgLayout.pills[0]!;
+    expect(
+      Math.abs(expectedSvgPill.rect.y + expectedSvgPill.rect.h / 2 - midScreen.y),
+    ).toBeGreaterThanOrEqual(30);
+
+    const svgPathBtn = container.querySelector<HTMLButtonElement>(
+      '[data-star-id="path:t1:src/auth.ts"]',
+    )!;
+    expect(svgPathBtn.dataset.hitBox).toBe("rect");
+    expect(Number.parseFloat(svgPathBtn.style.left)).toBeCloseTo(expectedSvgPill.rect.x, 1);
+    expect(Number.parseFloat(svgPathBtn.style.top)).toBeCloseTo(expectedSvgPill.rect.y, 1);
+    expect(Number.parseFloat(svgPathBtn.style.width)).toBeCloseTo(expectedSvgPill.rect.w, 1);
+    expect(Number.parseFloat(svgPathBtn.style.height)).toBeCloseTo(expectedSvgPill.rect.h, 1);
+    act(() => svgPathBtn.click());
+    expect(onSelectSvg).toHaveBeenCalledWith({ kind: "path", threadId: "t1", path: "src/auth.ts" });
+
+    // 2. Canvas tier: clicking & hovering the shifted pill rect activates the collision instead of panning.
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      vi.fn(() => 1),
+    );
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const mockCtx = {
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineCap: "butt",
+      globalAlpha: 1,
+      font: "",
+      textBaseline: "alphabetic",
+      save: vi.fn(),
+      restore: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      clip: vi.fn(),
+      drawImage: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      setTransform: vi.fn(),
+      setLineDash: vi.fn(),
+      fillText: vi.fn(),
+      measureText: vi.fn((text: string) => ({ width: text.length * 6 })),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+    };
+    vi.stubGlobal("CanvasRenderingContext2D", function () {});
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      mockCtx as unknown as CanvasRenderingContext2D,
+    );
+
+    const onSelectCanvas = vi.fn();
+    const onDismissCanvas = vi.fn();
+    act(() => {
+      root.render(
+        <ConstellationField
+          key="canvas-shifted-pill"
+          systems={systems}
+          selection={null}
+          onSelect={onSelectCanvas}
+          onDismiss={onDismissCanvas}
+          onOpenThread={vi.fn()}
+          onInspectSeat={vi.fn()}
+          paneSlots={{}}
+          inspectorPort={null}
+        />,
+      );
+    });
+    const stageCanvas = container.querySelector<HTMLElement>('[data-slot="constellation-field"]')!;
+    const plateAnchorCanvas = container.querySelector<HTMLElement>(".syn-star-plate-anchor")!;
+    vi.spyOn(stageCanvas, "getBoundingClientRect").mockReturnValue(mockRect(0, 0, 1200, 720));
+    vi.spyOn(plateAnchorCanvas, "getBoundingClientRect").mockReturnValue(
+      mockRect(blockingPlateRect.x, blockingPlateRect.y, blockingPlateRect.w, blockingPlateRect.h),
+    );
+    act(() => {
+      for (const obs of observers) {
+        if (obs.targets.has(plateAnchorCanvas)) obs.callback([], obs as unknown as ResizeObserver);
+      }
+    });
+
+    const expectedCanvasLayout = computeCollisionPillLayout(
+      frame,
+      { panX: 0, panY: 0, zoom: 1 },
+      1200,
+      720,
+      "shared edit",
+      [blockingPlateRect],
+      (text) => text.length * 6,
+    );
+    const shiftedPill = expectedCanvasLayout.pills[0]!;
+    const clickX = shiftedPill.rect.x + shiftedPill.rect.w / 2;
+    const clickY = shiftedPill.rect.y + shiftedPill.rect.h / 2;
+    expect(Math.abs(clickY - midScreen.y)).toBeGreaterThanOrEqual(30);
+
+    // Hover over the shifted pill shows its tooltip and sets hovered kind to "path".
+    act(() => {
+      stageCanvas.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX: clickX,
+          clientY: clickY,
+        }),
+      );
+    });
+    expect(stageCanvas.dataset.hoveredKind).toBe("path");
+    expect(container.querySelector('[data-slot="constellation-tooltip"]')?.textContent).toContain(
+      "src/auth.ts",
+    );
+
+    // Clicking the shifted pill selects the collision instead of starting a pan drag.
+    act(() => {
+      stageCanvas.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          pointerId: 7,
+          clientX: clickX,
+          clientY: clickY,
+        }),
+      );
+      stageCanvas.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          button: 0,
+          pointerId: 7,
+          clientX: clickX + 25,
+          clientY: clickY + 25,
+        }),
+      );
+      stageCanvas.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          button: 0,
+          pointerId: 7,
+          clientX: clickX + 25,
+          clientY: clickY + 25,
+        }),
+      );
+    });
+    expect(onSelectCanvas).toHaveBeenCalledWith({
+      kind: "path",
+      threadId: "t1",
+      path: "src/auth.ts",
+    });
+    expect(onDismissCanvas).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-slot="constellation-reset-view"]')).toBeNull();
   });
 });

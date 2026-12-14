@@ -18,6 +18,13 @@ export interface StarPoint {
   readonly y: number;
 }
 
+export interface StarScreenRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
 export interface StarBounds {
   readonly minX: number;
   readonly minY: number;
@@ -171,6 +178,7 @@ export type ConstellationSelection =
   | { readonly kind: "thread"; readonly threadId: string }
   | { readonly kind: "seat"; readonly threadId: string; readonly taskId: string }
   | { readonly kind: "path"; readonly threadId: string; readonly path: string }
+  | { readonly kind: "overflow-collisions"; readonly threadId: string }
   | { readonly kind: "seats"; readonly threadId: string };
 
 export function seatSelection(node: ConstellationAgentNode): ConstellationSelection {
@@ -185,6 +193,8 @@ export function selectionMarkId(selection: ConstellationSelection): string {
       return `seat:${selection.taskId}`;
     case "path":
       return `path:${selection.threadId}:${selection.path}`;
+    case "overflow-collisions":
+      return `overflow-collisions:${selection.threadId}`;
     case "seats":
       return `seats:${selection.threadId}`;
   }
@@ -235,7 +245,7 @@ export interface OverflowMark {
 }
 
 export interface OverflowCollisionMark {
-  /** Selection-compatible mark ID (`path:${threadId}:${primaryPath}`). */
+  /** Distinct interactive mark ID (`overflow-collisions:${threadId}`). */
   readonly id: string;
   readonly threadId: string;
   /** Number of shared-edit paths involving at least one hidden (overflow) writer. */
@@ -294,7 +304,7 @@ export interface RepoConstellationLink {
 export interface ConstellationFocusItem {
   readonly id: string;
   readonly threadId: string;
-  readonly kind: "thread" | "seat" | "path" | "seats";
+  readonly kind: "thread" | "seat" | "path" | "overflow-collisions" | "seats";
   readonly selection: ConstellationSelection;
   readonly label: string;
 }
@@ -1090,7 +1100,7 @@ export function buildConstellationScene(
       const badgeRadius = round2(geometry.coreRadius + 13 * baseScale);
       const angleRad = -Math.PI * 0.25;
       overflowCollision = {
-        id: `path:${threadId}:${primary.path}`,
+        id: `overflow-collisions:${threadId}`,
         threadId,
         collisionCount: overflowCollisions.length,
         hiddenWriterCount: hiddenCollidingTaskIds.size,
@@ -1180,24 +1190,19 @@ export function buildConstellationScene(
         }),
       });
     }
-    if (
-      mark.overflowCollision !== null &&
-      !mark.collisions.some((entry) => entry.id === mark.overflowCollision!.id)
-    ) {
+    if (mark.overflowCollision !== null) {
       const ovCol = mark.overflowCollision;
-      const editorCount = ovCol.primaryCollision.seatTitles.length;
-      const editorsText = t(editorCount === 1 ? "{count} editor" : "{count} editors", {
-        count: editorCount,
-      });
       focusOrder.push({
         id: ovCol.id,
         threadId: mark.threadId,
-        kind: "path",
-        selection: { kind: "path", threadId: mark.threadId, path: ovCol.primaryPath },
-        label: t("Shared edit path {path}, {editors}", {
-          path: ovCol.primaryPath,
-          editors: editorsText,
-        }),
+        kind: "overflow-collisions",
+        selection: { kind: "overflow-collisions", threadId: mark.threadId },
+        label: t(
+          ovCol.collisionCount === 1
+            ? "{count} shared edit path in overflow"
+            : "{count} shared edit paths in overflow",
+          { count: ovCol.collisionCount },
+        ),
       });
     }
     if (mark.overflow !== null) {
@@ -1441,11 +1446,23 @@ function distanceToQuadCurve(point: StarPoint, seg: LiveCollisionSegment): numbe
   return best;
 }
 
+export interface CollisionPillHitTarget {
+  readonly mark: CollisionMark;
+  readonly rect: StarScreenRect;
+  readonly centerWorld: StarPoint;
+}
+
+export interface HitTestConstellationOptions {
+  readonly screenPoint?: StarPoint;
+  readonly collisionPillRects?: ReadonlyArray<CollisionPillHitTarget>;
+}
+
 export function hitTestConstellation(
   scene: ConstellationScene,
   frame: OrbitalFrame,
   worldPoint: StarPoint,
   zoom = 1,
+  options?: HitTestConstellationOptions,
 ): ConstellationHit | null {
   const scale = Math.max(0.42, zoom);
   const satHitR = 16 / scale;
@@ -1505,7 +1522,29 @@ export function hitTestConstellation(
     }
   }
 
-  // 4. Shared-edit pill box or Bezier chord curve.
+  // 4. Shared-edit pill box (using final de-overlapped screen rects when supplied) or Bezier chord curve.
+  if (options?.screenPoint !== undefined && options.collisionPillRects !== undefined) {
+    const sp = options.screenPoint;
+    for (const pill of options.collisionPillRects) {
+      if (
+        sp.x >= pill.rect.x &&
+        sp.x <= pill.rect.x + pill.rect.w &&
+        sp.y >= pill.rect.y &&
+        sp.y <= pill.rect.y + pill.rect.h
+      ) {
+        return { kind: "path", mark: pill.mark, point: pill.centerWorld };
+      }
+    }
+    for (const chord of frame.collisionById.values()) {
+      for (const seg of chord.segments) {
+        if (distanceToQuadCurve(worldPoint, seg) <= curveHitR) {
+          return { kind: "path", mark: chord.mark, point: chord.mid };
+        }
+      }
+    }
+    return null;
+  }
+
   for (const chord of frame.collisionById.values()) {
     if (
       Math.abs(worldPoint.x - chord.mid.x) <= pillHalfW &&
@@ -1581,5 +1620,16 @@ export function resolveSelectedMarkId(
 ): string | null {
   if (selection === null) return null;
   const candidate = selectionMarkId(selection);
-  return scene.focusOrder.some((item) => item.id === candidate) ? candidate : null;
+  if (scene.focusOrder.some((item) => item.id === candidate)) return candidate;
+  if (selection.kind === "path") {
+    const sys = scene.systems.find((entry) => entry.threadId === selection.threadId);
+    if (
+      sys?.overflowCollision !== null &&
+      sys?.overflowCollision !== undefined &&
+      sys.overflowCollision.collisions.some((entry) => entry.path === selection.path)
+    ) {
+      return sys.overflowCollision.id;
+    }
+  }
+  return null;
 }

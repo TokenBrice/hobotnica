@@ -26,6 +26,10 @@ import { usePinnedSeatKeys } from "../../../state/usePinnedSeatKeys.ts";
 import { ElapsedTimer } from "../../ElapsedTimer.tsx";
 import { NeuralTapeSpark } from "../SynapticMeters.tsx";
 import {
+  isNarrowConstellationViewport,
+  subscribeNarrowConstellationViewport,
+} from "./constellationPainter.ts";
+import {
   SEAT_STATE_LABEL,
   classifySeat,
   directOwnerThreadId,
@@ -42,24 +46,6 @@ import {
 
 const EMPTY_TAPE: ReadonlyArray<never> = [];
 const LIST_PREVIEW = 12;
-const NARROW_SHEET_QUERY = "(max-width: 720px)";
-
-function subscribeNarrowSheet(onChange: () => void) {
-  const list = globalThis.matchMedia?.(NARROW_SHEET_QUERY);
-  list?.addEventListener("change", onChange);
-  globalThis.addEventListener?.("resize", onChange);
-  return () => {
-    list?.removeEventListener("change", onChange);
-    globalThis.removeEventListener?.("resize", onChange);
-  };
-}
-
-function getNarrowSheetSnapshot(): boolean {
-  if (globalThis.matchMedia?.(NARROW_SHEET_QUERY).matches) return true;
-  return typeof globalThis.innerWidth === "number" && globalThis.innerWidth > 0
-    ? globalThis.innerWidth <= 720
-    : false;
-}
 
 export type PaneSlotNumber = 1 | 2 | 3;
 
@@ -963,6 +949,75 @@ function PathDetailBody({
   );
 }
 
+function OverflowCollisionsDetailBody({
+  collisions,
+  system,
+  onSelect,
+  onClose,
+}: {
+  readonly collisions: ReadonlyArray<ConstellationCollision>;
+  readonly system: ConstellationSystem;
+  readonly onSelect: (selection: ConstellationSelection) => void;
+  readonly onClose: () => void;
+}) {
+  const t = useT("constellation");
+  return (
+    <>
+      <CardHeader
+        kicker={t("Shared edit in overflow")}
+        title={system.thread.thread.title}
+        onClose={onClose}
+      />
+      <p className="syn-orbit-status" data-severity="attention">
+        {t(
+          collisions.length === 1
+            ? "{count} shared edit path in overflow"
+            : "{count} shared edit paths in overflow",
+          { count: collisions.length },
+        )}
+      </p>
+      <p className="syn-orbit-muted">
+        {t(
+          "These paths involve subagents omitted from the map. Select a path to inspect every editor.",
+        )}
+      </p>
+      <ul
+        className="syn-orbit-seat-list"
+        data-slot="constellation-overflow-collisions"
+        aria-label={t("Shared edit paths in overflow")}
+      >
+        {collisions.map((collision) => {
+          const editorCount = collision.seatTitles.length;
+          return (
+            <li key={`${collision.threadId}:${collision.path}`}>
+              <button
+                type="button"
+                className="syn-orbit-seat-row"
+                data-state="needs_you"
+                data-overflow-collision-path={collision.path}
+                onClick={() =>
+                  onSelect({
+                    kind: "path",
+                    threadId: collision.threadId,
+                    path: collision.path,
+                  })
+                }
+              >
+                <span className="syn-orbit-path min-w-0 flex-1 truncate">{collision.path}</span>
+                <small className="syn-orbit-seat-state">
+                  {t(editorCount === 1 ? "{count} editor" : "{count} editors", {
+                    count: editorCount,
+                  })}
+                </small>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+}
+
 function UnownedDetailBody({
   task,
   allTasks,
@@ -1250,6 +1305,9 @@ export interface ConstellationInspectorProps {
   readonly onOpenProvider: (instanceId: string) => void;
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
   readonly hiddenSeatIdsByThread?: ReadonlyMap<string, ReadonlyArray<string>> | undefined;
+  readonly overflowCollisionsByThread?:
+    | ReadonlyMap<string, ReadonlyArray<ConstellationCollision>>
+    | undefined;
   readonly unownedTasks?: ReadonlyArray<FleetTask> | undefined;
   readonly selectedUnownedTaskId?: string | null | undefined;
   readonly onSelectUnowned?: ((taskId: string | null) => void) | undefined;
@@ -1273,6 +1331,7 @@ export function ConstellationInspector({
   onOpenProvider,
   onOpenBeside,
   hiddenSeatIdsByThread,
+  overflowCollisionsByThread,
   unownedTasks = [],
   selectedUnownedTaskId = null,
   onSelectUnowned,
@@ -1284,8 +1343,8 @@ export function ConstellationInspector({
 }: ConstellationInspectorProps) {
   const t = useT("constellation");
   const narrowSheet = useSyncExternalStore(
-    subscribeNarrowSheet,
-    getNarrowSheetSnapshot,
+    subscribeNarrowConstellationViewport,
+    isNarrowConstellationViewport,
     () => false,
   );
   if (selection === null && selectedUnownedTaskId === null) return null;
@@ -1390,6 +1449,26 @@ export function ConstellationInspector({
         collision !== undefined ? (
           <PathDetailBody
             collision={collision}
+            system={system}
+            onSelect={onSelect}
+            onClose={dismiss}
+          />
+        ) : (
+          <MissingSelectionBody
+            context={missingContext}
+            onClear={dismiss}
+            onRevealOwner={onRevealMissingOwner}
+            onRevealWave={onRevealMissingWave}
+            onShowAllScope={onShowAllScope}
+          />
+        );
+    } else if (selection.kind === "overflow-collisions") {
+      const overflowList =
+        overflowCollisionsByThread?.get(system.thread.thread.id) ?? system.collisions;
+      content =
+        overflowList.length > 0 ? (
+          <OverflowCollisionsDetailBody
+            collisions={overflowList}
             system={system}
             onSelect={onSelect}
             onClose={dismiss}

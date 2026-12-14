@@ -27,8 +27,9 @@ import {
   hitTestConstellation,
   hoveredEnvelopeThreadId,
   resolveMarkAnchor,
+  resolveSelectedMarkId,
 } from "./constellationScene.ts";
-import { worldToScreen } from "./constellationPainter.ts";
+import { screenToWorld, worldToScreen } from "./constellationPainter.ts";
 
 function buildSystems(
   threads: ReadonlyArray<WireOrchestrationV2ThreadShell>,
@@ -637,16 +638,24 @@ describe("constellationScene", () => {
     expect(sys.collisions).toHaveLength(0);
     expect(sys.overflow).not.toBeNull();
     expect(sys.overflowCollision).not.toBeNull();
+    expect(sys.overflowCollision!.id).toBe("overflow-collisions:t1");
     expect(sys.overflowCollision!.collisionCount).toBe(1);
     expect(sys.overflowCollision!.hiddenWriterCount).toBe(2);
     expect(sys.overflowCollision!.primaryPath).toBe("src/secret.ts");
 
-    // Hidden-only collision remains reachable via keyboard focusOrder and resolves its mark anchor to the core badge.
-    const pathFocus = scene.focusOrder.find((item) => item.id === "path:t1:src/secret.ts");
-    expect(pathFocus).toBeDefined();
-    expect(pathFocus!.selection).toEqual({ kind: "path", threadId: "t1", path: "src/secret.ts" });
+    // Overflow collision badge gets its own distinct interactive focusOrder entry.
+    const overflowFocus = scene.focusOrder.find((item) => item.id === "overflow-collisions:t1");
+    expect(overflowFocus).toBeDefined();
+    expect(overflowFocus!.kind).toBe("overflow-collisions");
+    expect(overflowFocus!.selection).toEqual({ kind: "overflow-collisions", threadId: "t1" });
+    expect(
+      resolveSelectedMarkId(scene, { kind: "path", threadId: "t1", path: "src/secret.ts" }),
+    ).toBe("overflow-collisions:t1");
 
     const frame = evaluateOrbitalFrame(scene, new Map());
+    expect(resolveMarkAnchor(scene, frame, "overflow-collisions:t1", 1)?.point).toEqual(
+      sys.overflowCollision!.point,
+    );
     expect(resolveMarkAnchor(scene, frame, "path:t1:src/secret.ts", 1)?.point).toEqual(
       sys.overflowCollision!.point,
     );
@@ -658,5 +667,110 @@ describe("constellationScene", () => {
       );
       expect(hitTestConstellation(scene, frame, sys.center, zoom)?.kind).toBe("thread");
     }
+  });
+
+  it("exposes a distinct overflow collision focus target alongside visible chords and lists every hidden path", () => {
+    const t1 = makeThreadShell("t1", {
+      projectId: "proj-a",
+      title: "Mixed visible and overflow collisions",
+      status: "running",
+    });
+    // Budget=2 keeps w-0 and w-1 visible (forming a visible chord on src/shared.ts) while w-2 and w-3 overflow.
+    const seats = [
+      seat("t1", "a-vis-1", {
+        title: "Visible 1",
+        phase: "tool_running",
+        workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS, source: "push" }],
+      }),
+      seat("t1", "b-vis-2", {
+        title: "Visible 2",
+        phase: "tool_running",
+        workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS, source: "push" }],
+      }),
+      seat("t1", "c-hid-1", {
+        title: "Hidden 1",
+        phase: "tool_running",
+        workingSet: [
+          { path: "src/shared.ts", op: "edit", at: T0_MS, source: "push" },
+          { path: "src/hidden-a.ts", op: "edit", at: T0_MS, source: "push" },
+          { path: "src/hidden-b.ts", op: "edit", at: T0_MS, source: "push" },
+        ],
+      }),
+      seat("t1", "d-hid-2", {
+        title: "Hidden 2",
+        phase: "tool_running",
+        workingSet: [
+          { path: "src/hidden-a.ts", op: "edit", at: T0_MS, source: "push" },
+          { path: "src/hidden-b.ts", op: "edit", at: T0_MS, source: "push" },
+        ],
+      }),
+    ];
+
+    const scene = buildConstellationScene(buildSystems([t1], seats), {
+      width: 1280,
+      height: 720,
+      seatBudgetPerSystem: 2,
+    });
+    const sys = scene.systems[0]!;
+    expect(sys.collisions.map((c) => c.path)).toEqual(["src/shared.ts"]);
+    expect(sys.overflowCollision).not.toBeNull();
+    expect(sys.overflowCollision!.id).toBe("overflow-collisions:t1");
+    expect(sys.overflowCollision!.collisionCount).toBe(3);
+    expect(sys.overflowCollision!.collisions.map((c) => c.path)).toEqual([
+      "src/hidden-a.ts",
+      "src/hidden-b.ts",
+      "src/shared.ts",
+    ]);
+
+    // BOTH the visible collision chord AND the core overflow collision badge exist as distinct focusOrder targets.
+    expect(scene.focusOrder.some((item) => item.id === "path:t1:src/shared.ts")).toBe(true);
+    expect(scene.focusOrder.some((item) => item.id === "overflow-collisions:t1")).toBe(true);
+  });
+
+  it("hit-tests shifted collision-pill screen rects accurately instead of only the unshifted midpoint", () => {
+    const t1 = makeThreadShell("t1", {
+      projectId: "proj-a",
+      title: "Shifted pill",
+      status: "running",
+    });
+    const scene = buildConstellationScene(
+      buildSystems(
+        [t1],
+        [
+          seat("t1", "e1", {
+            title: "Editor 1",
+            phase: "tool_running",
+            workingSet: [{ path: "src/shifted.ts", op: "edit", at: T0_MS, source: "push" }],
+          }),
+          seat("t1", "e2", {
+            title: "Editor 2",
+            phase: "tool_running",
+            workingSet: [{ path: "src/shifted.ts", op: "edit", at: T0_MS, source: "push" }],
+          }),
+        ],
+      ),
+      { width: 1280, height: 720 },
+    );
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    const chord = frame.systems[0]!.collisions[0]!;
+    const camera = { panX: 0, panY: 0, zoom: 1 };
+    const midScreen = worldToScreen(chord.mid, camera);
+    const shiftedRect = { x: midScreen.x - 50, y: midScreen.y - 49, w: 100, h: 26 };
+    const shiftedCenter = {
+      x: shiftedRect.x + shiftedRect.w / 2,
+      y: shiftedRect.y + shiftedRect.h / 2,
+    };
+
+    const hit = hitTestConstellation(scene, frame, screenToWorld(shiftedCenter, camera), 1, {
+      screenPoint: shiftedCenter,
+      collisionPillRects: [
+        {
+          mark: chord.mark,
+          rect: shiftedRect,
+          centerWorld: screenToWorld(shiftedCenter, camera),
+        },
+      ],
+    });
+    expect(hit).toMatchObject({ kind: "path", mark: { id: "path:t1:src/shifted.ts" } });
   });
 });
