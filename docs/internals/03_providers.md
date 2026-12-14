@@ -60,7 +60,8 @@ local agent gets the spec-only behavior above. glm-acp-agent's own `accept_edits
 the `mode` option, keeps the agent in `default` for every runtime mode (also after a session load,
 and again before a prompt when the agent switched modes itself), and makes Hobotnica's ACP client
 policy the one enforcement point. A mode update the agent sends while that reset is in flight
-outranks the reset's reply; the flavor resets once more, then refuses to prompt. GLM offers three runtime modes (`approval-required`,
+outranks the reset's reply; the flavor resets once more, then refuses to prompt. It also refuses
+when the agent reports a broader mode after plan entry or the other mode writes. GLM offers three runtime modes (`approval-required`,
 `auto-accept-edits`, `full-access`): it has no reviewer for `auto`, so an `auto` thread runs as
 Supervised and an inherited `auto` delegate steps down to `auto-accept-edits`.
 

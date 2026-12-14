@@ -91,6 +91,23 @@ export interface AcpNegotiatedSession {
   readonly capabilities: OrchestrationV2ProviderCapabilities;
 }
 
+/** How a runtime can reopen or fork a native session, read from its own `initialize`. */
+export function acpSessionDispatch(
+  initializeResult: EffectAcpSchema.InitializeResponse,
+  pooled: boolean,
+): {
+  readonly canLoadSession: boolean;
+  readonly canResumeSession: boolean;
+  readonly canForkSession: boolean;
+} {
+  const agent = initializeResult.agentCapabilities;
+  return {
+    canLoadSession: !pooled && agent?.loadSession === true,
+    canResumeSession: agent?.sessionCapabilities?.resume != null,
+    canForkSession: agent?.sessionCapabilities?.fork != null,
+  };
+}
+
 export function negotiateAcpSession(input: {
   readonly base: OrchestrationV2ProviderCapabilities;
   readonly flavor: Pick<AcpAdapterV2Flavor, "steersWithPrompt" | "supportsImagePrompts">;
@@ -99,8 +116,10 @@ export function negotiateAcpSession(input: {
 }): AcpNegotiatedSession {
   const agent = input.started.initializeResult.agentCapabilities;
   const steersWithPrompt = input.flavor.steersWithPrompt?.(input.started.initializeResult) === true;
-  const canLoadSession = !input.pooled && agent?.loadSession === true;
-  const canResumeSession = agent?.sessionCapabilities?.resume != null;
+  const { canLoadSession, canResumeSession } = acpSessionDispatch(
+    input.started.initializeResult,
+    input.pooled,
+  );
   return {
     canLoadSession,
     canResumeSession,

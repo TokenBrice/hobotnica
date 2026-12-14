@@ -275,6 +275,8 @@ export function applyGrokAcpModelSelection<E>(input: {
   readonly requestedModelId: string | undefined;
   readonly availableModelIds?: ReadonlyArray<string> | undefined;
   readonly requestedReasoningEffort?: string | undefined;
+  /** The last model write failed and may have landed late, so the cached model is not trusted. */
+  readonly modelWriteUnconfirmed?: boolean | undefined;
   readonly mapError: (cause: EffectAcpErrors.AcpError) => E;
 }): Effect.Effect<string | undefined, E> {
   const targetModelId = grokTargetModelId(
@@ -282,7 +284,8 @@ export function applyGrokAcpModelSelection<E>(input: {
     input.currentModelId,
     input.availableModelIds,
   );
-  const modelChanged = targetModelId !== input.currentModelId;
+  const modelChanged =
+    targetModelId !== input.currentModelId || input.modelWriteUnconfirmed === true;
   const reasoningProvided = input.requestedReasoningEffort !== undefined;
   const reasoningEffort = reasoningProvided
     ? normalizeGrokReasoningEffort(input.requestedReasoningEffort)

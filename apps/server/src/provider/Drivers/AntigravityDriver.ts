@@ -51,11 +51,11 @@ import {
 import {
   antigravityModelOptions,
   antigravityServesHobotnica,
-  antigravitySessionMode,
   antigravityThinkingConfig,
   isAntigravityGoogleModel,
   makeAntigravityAcpRuntime,
   OPEN_MODEL_ACCESS_RELEASE,
+  withAntigravitySessionModes,
   type AntigravityAcpRuntimeInput,
 } from "../acp/AntigravityAcpSupport.ts";
 import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
@@ -355,13 +355,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         return yield* runtime.start();
       });
       return {
-        ...runtime,
-        setMode: (modeId: string) =>
-          runtime.getModeState.pipe(
-            Effect.flatMap((modeState) =>
-              runtime.setMode(antigravitySessionMode(modeId, modeState)),
-            ),
-          ),
+        ...withAntigravitySessionModes(runtime),
         start: () =>
           startCompatible().pipe(
             Effect.tapError((cause): Effect.Effect<void> =>

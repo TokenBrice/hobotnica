@@ -922,6 +922,74 @@ describe("AcpRegistryAdapterV2", () => {
           }).pipe(Effect.provide(layerTest)),
       );
 
+      // A legacy mode update during a mode-option write outranks the write's stale reply, so
+      // the retry goes out instead of trusting the reply's `default`.
+      it.effect.each([
+        { label: "resets again", second: [], failsConfiguration: false },
+        {
+          label: "refuses to prompt after a second escalation",
+          second: [escalation.legacy],
+          failsConfiguration: true,
+        },
+      ])(
+        "$label when a legacy mode update interrupts a config reset write",
+        ({ second, failsConfiguration }) =>
+          openWithStoredPicks({
+            commandPath: GLM_COMMAND,
+            runtimeMode: "full-access",
+            setup: glmSetup("accept_edits"),
+            pickFrames: [...resetWrite.config([escalation.legacy]), ...resetWrite.config(second)],
+            storedOptions: escalatingPicks,
+            failsConfiguration,
+          }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("keeps a legacy reset confirmed through a model-only config update", () =>
+        openWithStoredPicks({
+          commandPath: GLM_COMMAND,
+          runtimeMode: "full-access",
+          setup: setupFor.legacy,
+          pickFrames: resetWrite.legacy([
+            modeNotification({
+              sessionUpdate: "config_option_update",
+              configOptions: [
+                {
+                  id: "model",
+                  name: "Model",
+                  category: "model",
+                  type: "select",
+                  currentValue: "glm-5",
+                  options: [{ value: "glm-5", name: "GLM-5" }],
+                },
+              ],
+            }),
+          ]),
+          storedOptions: escalatingPicks,
+        }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect("refuses to prompt when a mode update escalates during plan entry", () => {
+        const withPlan = [...glmModes, "plan"];
+        return openWithStoredPicks({
+          commandPath: GLM_COMMAND,
+          runtimeMode: "full-access",
+          setup: {
+            modes: {
+              currentModeId: "default",
+              availableModes: withPlan.map((id) => ({ id, name: id })),
+            },
+          },
+          turnModels: ["default"],
+          turnInteractionModes: ["plan"],
+          pickFrames: [
+            outbound("session/set_mode", { sessionId: "agent-session", modeId: "plan" }),
+            escalation.legacy,
+            answer("session/set_mode", {}),
+          ],
+          failsConfiguration: true,
+        }).pipe(Effect.provide(layerTest));
+      });
+
       it.effect("enters GLM's plan mode for a plan turn and restores default for build", () => {
         const withPlan = [...glmModes, "plan"];
         const planSetup = (mode: string) => ({

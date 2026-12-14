@@ -246,6 +246,7 @@ const applyGrokSessionModelSelection: NonNullable<AcpAdapterV2Flavor["applyModel
     runtime,
     startResult,
     modelSelection,
+    modelWriteUnconfirmed,
   }) {
     const requestedModelId = modelSelection.model;
     const availableModels =
@@ -287,6 +288,7 @@ const applyGrokSessionModelSelection: NonNullable<AcpAdapterV2Flavor["applyModel
           requestedModelId,
           availableModelIds,
           requestedReasoningEffort,
+          modelWriteUnconfirmed,
           mapError: (cause) => cause,
         });
       return yield* effort === undefined

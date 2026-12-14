@@ -262,11 +262,26 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           updatedAt: createdAt,
           lastError: null,
         };
+        // The runtime whose session setup the published capabilities describe.
+        let publishedRuntime = ctx.cell.runtime;
         // A runtime replacement or session activation renegotiates; publish only a real change.
         ctx.cell.renegotiateSession = Effect.fnUntraced(function* (setup) {
           yield* negotiate(setup);
-          const capabilities = yield* sessionCapabilities;
-          if (Equal.equals(capabilities, ctx.cell.providerSession.capabilities)) return;
+          const negotiated = yield* sessionCapabilities;
+          const published = ctx.cell.providerSession.capabilities;
+          // Model switching is upgrade-only on one runtime (see refreshModelSwitchCapability); a
+          // replaced runtime renegotiates it from scratch.
+          const capabilities =
+            ctx.cell.runtime === publishedRuntime &&
+            published.sessions.supportsModelSwitchInSession &&
+            !negotiated.sessions.supportsModelSwitchInSession
+              ? {
+                  ...negotiated,
+                  sessions: { ...negotiated.sessions, supportsModelSwitchInSession: true },
+                }
+              : negotiated;
+          publishedRuntime = ctx.cell.runtime;
+          if (Equal.equals(capabilities, published)) return;
           ctx.cell.providerSession = {
             ...ctx.cell.providerSession,
             capabilities,

@@ -29,11 +29,26 @@ import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
+import type { AcpAdapterV2Flavor } from "./acpAdapter.types.ts";
 import { AcpProviderCapabilitiesV2, makeAcpAdapterV2 } from "./adapter.ts";
 
-const makePeer = Effect.fnUntraced(function* (sessionSetup: object = {}) {
-  const outgoing = yield* Queue.unbounded<{ readonly method: string; readonly id?: number }>();
-  const incoming = yield* Queue.unbounded<Uint8Array>();
+interface PeerFrame {
+  readonly method: string;
+  readonly id?: number;
+  readonly params?: Record<string, unknown>;
+}
+
+/**
+ * An in-memory agent process. Each spawn (a runtime restart spawns again) answers
+ * `initialize` with `initializeFor(spawnIndex)` and `session/new` with `sessionSetup`.
+ */
+const makePeer = Effect.fnUntraced(function* (
+  sessionSetup: object = {},
+  initializeFor: (spawnIndex: number) => object = () => ({}),
+) {
+  const outgoing = yield* Queue.unbounded<PeerFrame>();
+  let incoming = yield* Queue.unbounded<Uint8Array>();
+  let spawns = 0;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const send = (frame: object) =>
@@ -41,9 +56,13 @@ const makePeer = Effect.fnUntraced(function* (sessionSetup: object = {}) {
   const reply = (id: number, result: unknown) => send({ id, result });
   const killed = yield* Deferred.make<void>();
   const spawner = ChildProcessSpawner.make((command) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       if (!ChildProcess.isStandardCommand(command)) throw new Error("Expected a standard command");
       assert.equal(command.options.forceKillAfter, "1 second");
+      // A restarted process gets its own stdout, so the retired reader cannot take its frames.
+      incoming = yield* Queue.unbounded<Uint8Array>();
+      const stdout = incoming;
+      const initializeResult = { protocolVersion: 2, ...initializeFor(spawns++) };
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(123),
         exitCode: Effect.never,
@@ -51,19 +70,16 @@ const makePeer = Effect.fnUntraced(function* (sessionSetup: object = {}) {
         kill: () => Deferred.succeed(killed, undefined).pipe(Effect.asVoid),
         unref: Effect.succeed(Effect.void),
         stdin: Sink.forEach((bytes: Uint8Array) => {
-          const frame = JSON.parse(decoder.decode(bytes)) as {
-            readonly method: string;
-            readonly id?: number;
-          };
+          const frame = JSON.parse(decoder.decode(bytes)) as PeerFrame;
           if (frame.id !== undefined) {
-            if (frame.method === "initialize") return reply(frame.id, { protocolVersion: 2 });
+            if (frame.method === "initialize") return reply(frame.id, initializeResult);
             if (frame.method === "session/new") {
               return reply(frame.id, { ...sessionSetup, sessionId: "native" });
             }
           }
           return Queue.offer(outgoing, frame);
         }),
-        stdout: Stream.fromQueue(incoming),
+        stdout: Stream.fromQueue(stdout),
         stderr: Stream.empty,
         all: Stream.empty,
         getInputFd: () => Sink.drain,
@@ -216,6 +232,38 @@ it.effect("keeps a mode update the agent sends while session/set_mode is in flig
     yield* reply(nextRequest.id!, {});
     yield* Fiber.join(next);
     assert.equal((yield* runtime.getModeState)?.currentModeId, "plan");
+  }),
+);
+
+it.effect("resends a config option whose timed-out write may have landed late", () =>
+  Effect.gen(function* () {
+    const modelOption = (currentValue: string) => ({
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue,
+      options: ["a", "b"].map((value) => ({ value, name: value })),
+    });
+    const { runtime, outgoing, reply } = yield* openRuntime(undefined, {
+      configOptions: [modelOption("a")],
+    });
+    const timedOut = yield* runtime
+      .setConfigOption("model", "b")
+      .pipe(Effect.flip, Effect.forkChild);
+    const late = yield* Queue.take(outgoing);
+    yield* TestClock.adjust("90 seconds");
+    assert.equal((yield* Fiber.join(timedOut))._tag, "AcpTransportError");
+    // The agent applies b after the deadline; a still looks current, so only a resend is safe.
+    yield* reply(late.id!, { configOptions: [modelOption("b")] });
+    const resend = yield* runtime.setConfigOption("model", "a").pipe(Effect.forkChild);
+    const resent = yield* Queue.take(outgoing);
+    assert.deepEqual(resent.params, { sessionId: "native", configId: "model", value: "a" });
+    yield* reply(resent.id!, { configOptions: [modelOption("a")] });
+    yield* Fiber.join(resend);
+    // Confirmed again, so the cached value is trusted.
+    yield* runtime.setConfigOption("model", "a");
+    assert.equal(yield* Queue.size(outgoing), 0);
   }),
 );
 
@@ -633,4 +681,251 @@ it.effect("drains stderr for the exit error when the stderr logger dies", () =>
     assert.equal(error._tag, "AcpProcessExitedError");
     assert.include(error.message, "fatal: bad config");
   }),
+);
+
+const adapterTestLayer = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layer,
+  IdAllocator.layer,
+  McpProviderSessions.layer,
+);
+
+/** Opens an ACP adapter session over the in-memory peer and collects its events. */
+const openAdapterSession = Effect.fnUntraced(function* (
+  peer: Effect.Success<ReturnType<typeof makePeer>>,
+  name: string,
+  flavor: Partial<AcpAdapterV2Flavor> = {},
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: `acp-${name}-` });
+  const instanceId = ProviderInstanceId.make(`acp-${name}`);
+  const threadId = ThreadId.make(`thread:acp-${name}`);
+  const modelSelection = { instanceId, model: "default" };
+  const policyFor = (interactionMode: "default" | "plan") =>
+    ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      runtimeMode: "full-access",
+      interactionMode,
+      cwd,
+    });
+  const adapter = yield* makeAcpAdapterV2({
+    instanceId,
+    selfInvocation: { command: "hobotnica", entrypoint: undefined },
+    flavor: {
+      driver: ProviderDriverKind.make("acp"),
+      capabilities: AcpProviderCapabilitiesV2,
+      makeRuntime: (input) => peer.makeRuntime(input),
+      ...flavor,
+    },
+  }).pipe(
+    Effect.provide(
+      Layer.mock(ProviderHost.ProviderHost)({
+        settings: {
+          get: Effect.die("unused settings"),
+          withSnapshot: () => Effect.die("unused settings"),
+          changes: Stream.never,
+          subscribe: Effect.die("unused settings"),
+        },
+        resolveAttachmentPath: () => null,
+        paths: {
+          cwd,
+          baseDir: cwd,
+          stateDir: cwd,
+          providerStatusCacheDir: cwd,
+          attachmentsDir: cwd,
+        },
+      }),
+    ),
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner),
+  );
+  const base = { threadId, modelSelection, runtimePolicy: policyFor("default") };
+  const runtime = yield* adapter.openSession({
+    ...base,
+    providerSessionId: ProviderSessionId.make(`session:acp-${name}`),
+  });
+  const providerThread = yield* runtime.ensureThread(base);
+  const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+  yield* runtime.events.pipe(
+    Stream.runForEach((event) => Queue.offer(events, event)),
+    Effect.forkScoped,
+  );
+  let ordinal = 0;
+  const turnInput = (
+    interactionMode: "default" | "plan",
+  ): ProviderAdapter.ProviderAdapterV2TurnInput => {
+    ordinal += 1;
+    const now = DateTime.makeUnsafe(0);
+    return {
+      ...base,
+      runtimePolicy: policyFor(interactionMode),
+      providerThread,
+      appThread: {
+        id: threadId,
+        createdBy: "user",
+        creationSource: "web",
+        projectId: ProjectId.make(`project:acp-${name}`),
+        title: name,
+        providerInstanceId: instanceId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode,
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: providerThread.id,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      },
+      runId: RunId.make(`run:acp-${name}:${ordinal}`),
+      runOrdinal: ordinal,
+      providerTurnOrdinal: ordinal,
+      attemptId: RunAttemptId.make(`attempt:acp-${name}:${ordinal}`),
+      rootNodeId: NodeId.make(`node:acp-${name}:${ordinal}`),
+      message: {
+        createdBy: "user",
+        creationSource: "web",
+        messageId: MessageId.make(`message:acp-${name}:${ordinal}`),
+        text: `Turn ${ordinal}`,
+        attachments: [],
+      },
+    };
+  };
+  const nextEvent = <Type extends ProviderAdapter.ProviderAdapterV2Event["type"]>(type: Type) =>
+    Effect.gen(function* () {
+      while (true) {
+        const event = yield* Queue.take(events);
+        if (event.type === type)
+          return event as Extract<ProviderAdapter.ProviderAdapterV2Event, { type: Type }>;
+      }
+    });
+  return { runtime, providerThread, base, turnInput, nextEvent };
+});
+
+/** The next request the agent receives; notifications such as `session/cancel` are skipped. */
+const nextRequest = (outgoing: Queue.Queue<PeerFrame>) =>
+  Effect.gen(function* () {
+    while (true) {
+      const frame = yield* Queue.take(outgoing);
+      if (frame.id !== undefined) return frame;
+    }
+  });
+
+it.effect("resends a restored mode after a timed-out plan entry may have landed", () =>
+  Effect.gen(function* () {
+    const peer = yield* makePeer({
+      modes: {
+        currentModeId: "default",
+        availableModes: ["default", "plan"].map((id) => ({ id, name: id })),
+      },
+    });
+    const session = yield* openAdapterSession(peer, "plan-timeout");
+    const planTurn = yield* session.runtime
+      .startTurn(session.turnInput("plan"))
+      .pipe(Effect.flip, Effect.forkChild);
+    const planEntry = yield* nextRequest(peer.outgoing);
+    assert.deepEqual(planEntry.params, { sessionId: "native", modeId: "plan" });
+    yield* TestClock.adjust("90 seconds");
+    assert.equal((yield* Fiber.join(planTurn))._tag, "ProviderAdapterTurnStartError");
+    // The agent enters plan after the deadline without reporting it.
+    yield* peer.reply(planEntry.id!, {});
+
+    // default still looks current, but only a resend proves the agent left plan.
+    yield* session.runtime.startTurn(session.turnInput("default")).pipe(Effect.forkChild);
+    const restore = yield* nextRequest(peer.outgoing);
+    assert.equal(restore.method, "session/set_mode");
+    assert.deepEqual(restore.params, { sessionId: "native", modeId: "default" });
+    yield* peer.reply(restore.id!, {});
+    const prompt = yield* nextRequest(peer.outgoing);
+    assert.equal(prompt.method, "session/prompt");
+    yield* peer.reply(prompt.id!, { stopReason: "end_turn" });
+    assert.equal((yield* session.nextEvent("turn.terminal")).status, "completed");
+  }).pipe(Effect.provide(adapterTestLayer)),
+);
+
+it.effect("reopens a session after a restart with the new runtime's own capabilities", () =>
+  Effect.gen(function* () {
+    // The first agent process can only load sessions; the restarted one can only resume them.
+    const peer = yield* makePeer({}, (spawnIndex) => ({
+      agentCapabilities:
+        spawnIndex === 0 ? { loadSession: true } : { sessionCapabilities: { resume: {} } },
+    }));
+    const session = yield* openAdapterSession(peer, "restart-capabilities", {
+      promptInactivityTimeout: "15 minutes",
+    });
+    yield* session.runtime.startTurn(session.turnInput("default"));
+    assert.equal((yield* nextRequest(peer.outgoing)).method, "session/prompt");
+    // The silent prompt retires the runtime; the next turn restarts it.
+    yield* TestClock.adjust("16 minutes");
+    assert.equal((yield* session.nextEvent("turn.terminal")).status, "failed");
+
+    yield* session.runtime.startTurn(session.turnInput("default")).pipe(Effect.forkChild);
+    const reopen = yield* nextRequest(peer.outgoing);
+    assert.equal(reopen.method, "session/resume");
+    assert.equal(reopen.params?.sessionId, "native");
+    yield* peer.reply(reopen.id!, {});
+    const prompt = yield* nextRequest(peer.outgoing);
+    assert.equal(prompt.method, "session/prompt");
+    yield* peer.reply(prompt.id!, { stopReason: "end_turn" });
+    assert.equal((yield* session.nextEvent("turn.terminal")).status, "completed");
+    // Published only once the resumed session was adopted.
+    assert.isTrue(session.runtime.canResumeAfterRestart);
+    assert.isTrue(
+      session.runtime.providerSession.capabilities.sessions.canResumeSessionAfterRestart,
+    );
+  }).pipe(Effect.provide(adapterTestLayer)),
+);
+
+it.effect("keeps model switching a session offered later when the same runtime resets up", () =>
+  Effect.gen(function* () {
+    const peer = yield* makePeer({}, () => ({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+    }));
+    const session = yield* openAdapterSession(peer, "model-switch-upgrade");
+    const switchable = () =>
+      session.runtime.providerSession.capabilities.sessions.supportsModelSwitchInSession;
+    assert.isFalse(switchable());
+    yield* peer.send({
+      method: "session/update",
+      params: {
+        sessionId: "native",
+        update: {
+          sessionUpdate: "config_option_update",
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "a",
+              options: [{ value: "a", name: "A" }],
+            },
+          ],
+        },
+      },
+    });
+    yield* session.nextEvent("provider_session.updated");
+    assert.isTrue(switchable());
+
+    // The resumed session's setup omits the model option; the runtime still switches models.
+    const resumed = yield* session.runtime
+      .resumeThread({
+        providerThread: {
+          ...session.providerThread,
+          nativeThreadRef: { ...session.providerThread.nativeThreadRef!, nativeId: "other" },
+        },
+        modelSelection: session.base.modelSelection,
+        runtimePolicy: session.base.runtimePolicy,
+      })
+      .pipe(Effect.forkChild);
+    const resume = yield* nextRequest(peer.outgoing);
+    assert.equal(resume.method, "session/resume");
+    yield* peer.reply(resume.id!, {});
+    yield* Fiber.join(resumed);
+    assert.isTrue(switchable());
+  }).pipe(Effect.provide(adapterTestLayer)),
 );

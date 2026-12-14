@@ -26,6 +26,7 @@ import {
   antigravityPermissionDisposition,
   antigravityPermissionMode,
   antigravityRuntimeModeForSessionMode,
+  antigravitySessionMode,
   antigravitySteersWithPrompt,
   antigravitySubagentModelCatalog,
   applyAntigravityAcpModelSelection,
@@ -285,6 +286,7 @@ export function makeAntigravityAcpAdapterFlavor(
       });
     }),
     sessionModeForPolicy: (policy) => antigravityPermissionMode(policy.runtimeMode),
+    nativeSessionMode: antigravitySessionMode,
     runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,
     clientFileSystem: {
       readTextFile: (request, cwd) =>

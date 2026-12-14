@@ -506,7 +506,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
         const configuredInteractionMode = yield* Ref.get(activeInteractionMode);
         // The agent may leave a policy-owned mode mid-session (`current_mode_update` or a mode
         // `config_option_update`); restore it before the next prompt. Plan mode only narrows it.
-        const policyMode = flavor.sessionModeForPolicy?.(turnInput.runtimePolicy);
+        const policyMode = yield* ctx.ops.resolvePolicySessionMode(turnInput.runtimePolicy);
         const liveModeId =
           policyMode === undefined
             ? undefined

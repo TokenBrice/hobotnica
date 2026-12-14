@@ -796,14 +796,21 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
 
   // Counts applied `config_option_update`s; see setConfigOption.
   const configOptionUpdates = yield* Ref.make(0);
-  // Counts applied updates that can change the mode; see setMode.
+  // Counts applied updates that carry a mode; see setMode and setConfigOption.
   const modeUpdates = yield* Ref.make(0);
   // A failed mode write may still land late, so the next one is sent even when it looks applied.
   let modeWriteUnconfirmed = false;
+  // Config option ids whose last write failed and may still land late; see setConfigOption.
+  const unconfirmedConfigWrites = new Set<string>();
   const processSessionUpdate = (notification: EffectAcpSchema.SessionNotification) =>
     (notification.update.sessionUpdate === "config_option_update"
       ? Ref.update(configOptionUpdates, (count) => count + 1).pipe(
-          Effect.andThen(Ref.update(modeUpdates, (count) => count + 1)),
+          Effect.andThen(
+            parseSessionModeState({ configOptions: notification.update.configOptions }) ===
+              undefined
+              ? Effect.void
+              : Ref.update(modeUpdates, (count) => count + 1),
+          ),
           Effect.andThen(Ref.update(sessionChangeCountRef, (count) => count + 1)),
         )
       : notification.update.sessionUpdate === "current_mode_update"
@@ -1048,6 +1055,7 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
     // Tool call IDs are scoped to their session; another session may reuse one.
     shownToolCallIds.clear();
     modeWriteUnconfirmed = false;
+    unconfirmedConfigWrites.clear();
     yield* Ref.set(assistantSegmentRef, { nextSegmentIndex: 0 });
     yield* Ref.set(startStateRef, { _tag: "Started", result: nextState });
     return nextState;
@@ -1286,6 +1294,7 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
             if (
               existing &&
               options?.resendCurrentValue !== true &&
+              !unconfirmedConfigWrites.has(configId) &&
               configOptionCurrentValueMatches(existing, value)
             ) {
               return Effect.succeed({
@@ -1305,12 +1314,11 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
                     configId,
                     value: String(value),
                   } satisfies EffectAcpSchema.SetSessionConfigOptionRequest);
-            // An update the agent pushed while the write was in flight is
-            // newer than its result: Kiro 2.32 answers a `model` write
-            // without `model`, then advertises it, and that update can be
-            // handled before this fiber resumes. The result then stays out.
-            return Ref.get(configOptionUpdates).pipe(
-              Effect.flatMap((updatesBefore) =>
+            // An update pushed while the write was in flight is newer than its result (Kiro 2.32
+            // answers a `model` write without `model`, then advertises it), so the result stays
+            // out; after a mode update alone, the result's mode options keep that mode.
+            return Effect.all([Ref.get(configOptionUpdates), Ref.get(modeUpdates)]).pipe(
+              Effect.flatMap(([updatesBefore, modeUpdatesBefore]) =>
                 runLoggedSessionWrite(
                   "session/set_config_option",
                   requestPayload,
@@ -1319,16 +1327,39 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
                     acp.agent.setSessionConfigOption(requestPayload),
                   ),
                 ).pipe(
+                  // A failed write may still land late, so the next write of this option is sent.
+                  Effect.onError(() =>
+                    Effect.sync(() => {
+                      unconfirmedConfigWrites.add(configId);
+                    }),
+                  ),
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      unconfirmedConfigWrites.delete(configId);
+                    }),
+                  ),
                   Effect.tap((response) =>
                     response.configOptions === undefined
                       ? Effect.void
-                      : Ref.get(configOptionUpdates).pipe(
-                          Effect.flatMap((updatesNow) =>
-                            updatesNow === updatesBefore
-                              ? updateConfigOptions(response)
-                              : Effect.void,
-                          ),
-                        ),
+                      : Effect.gen(function* () {
+                          if ((yield* Ref.get(configOptionUpdates)) !== updatesBefore) return;
+                          if ((yield* Ref.get(modeUpdates)) === modeUpdatesBefore) {
+                            return yield* updateConfigOptions(response);
+                          }
+                          const liveModeId = (yield* Ref.get(modeStateRef))?.currentModeId;
+                          yield* updateConfigOptions(
+                            liveModeId === undefined
+                              ? response
+                              : {
+                                  ...response,
+                                  configOptions: withModeOptionValue(
+                                    response.configOptions ?? [],
+                                    liveModeId,
+                                    true,
+                                  ),
+                                },
+                          );
+                        }),
                   ),
                 ),
               ),
@@ -2086,12 +2117,23 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
     // instead, which ACP v2 removed.
     setMode: Effect.fn("AcpSessionRuntime.setMode")(function* (modeId) {
       const modeState = yield* Ref.get(modeStateRef);
-      if (!modeWriteUnconfirmed && modeState?.currentModeId === modeId) {
-        return {} satisfies EffectAcpSchema.SetSessionModeResponse;
-      }
       const modeConfigOption = (yield* SubscriptionRef.get(configOptionsRef))?.find(
         (option) => option.category === "mode" && option.type === "select",
       );
+      // The mode option and the legacy mode state can disagree (a write's result racing a
+      // mode update); neither is then trusted, so the write goes out.
+      const representationsDisagree =
+        modeConfigOption !== undefined &&
+        modeState !== undefined &&
+        modeConfigOption.currentValue !== modeState.currentModeId &&
+        modeState.availableModes.some((mode) => mode.id === modeConfigOption.currentValue);
+      if (
+        !modeWriteUnconfirmed &&
+        !representationsDisagree &&
+        modeState?.currentModeId === modeId
+      ) {
+        return {} satisfies EffectAcpSchema.SetSessionModeResponse;
+      }
       // A mode update the agent pushed while the write was in flight is newer than its result,
       // so the result then leaves the mode as that update set it.
       const modeUpdatesBefore = yield* Ref.get(modeUpdates);
@@ -2119,7 +2161,7 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
         return {} satisfies EffectAcpSchema.SetSessionModeResponse;
       }
       const response = yield* setConfigOption(modeConfigOption?.id ?? "mode", modeId, {
-        resendCurrentValue: modeWriteUnconfirmed,
+        resendCurrentValue: modeWriteUnconfirmed || representationsDisagree,
       }).pipe(Effect.onError(() => markUnconfirmed));
       yield* applyMode(parseSessionModeState(response)?.currentModeId ?? modeId);
       return {} satisfies EffectAcpSchema.SetSessionModeResponse;
@@ -2198,6 +2240,20 @@ function configOptionCurrentValueMatches(
   return currentValue.trim() === String(value).trim();
 }
 
+function withModeOptionValue(
+  configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
+  modeId: string,
+  onlyListedValue = false,
+): ReadonlyArray<EffectAcpSchema.SessionConfigOption> {
+  return configOptions.map((option) =>
+    option.category === "mode" &&
+    option.type === "select" &&
+    (!onlyListedValue || collectSessionConfigOptionValues(option).includes(modeId))
+      ? { ...option, currentValue: modeId }
+      : option,
+  );
+}
+
 function isStartupMetadataUpdate(notification: EffectAcpSchema.SessionNotification): boolean {
   switch (notification.update.sessionUpdate) {
     case "current_mode_update":
@@ -2251,14 +2307,7 @@ const handleSessionUpdate =
       const isStaleMode = (option: (typeof configOptions)[number]) =>
         option.category === "mode" && option.type === "select" && option.currentValue !== modeId;
       if (configOptions.some(isStaleMode)) {
-        yield* SubscriptionRef.set(
-          configOptionsRef,
-          configOptions.map((option) =>
-            option.category === "mode" && option.type === "select"
-              ? { ...option, currentValue: modeId }
-              : option,
-          ),
-        );
+        yield* SubscriptionRef.set(configOptionsRef, withModeOptionValue(configOptions, modeId));
       }
     }
     for (const event of parsed.events) {

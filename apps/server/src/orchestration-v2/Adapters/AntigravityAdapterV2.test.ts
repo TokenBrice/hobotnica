@@ -44,7 +44,10 @@ import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProvide
 import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
 import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
 import { makeAcpAdapterV2 } from "@hobotnica/provider-acp/server/adapter";
-import { makeAntigravityAcpRuntime } from "../../provider/acp/AntigravityAcpSupport.ts";
+import {
+  makeAntigravityAcpRuntime,
+  withAntigravitySessionModes,
+} from "../../provider/acp/AntigravityAcpSupport.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -3668,12 +3671,73 @@ describe("AntigravityAdapterV2 runtime mode ceiling", () => {
         }),
         ["default"],
       );
-      // A narrower mode is still the user's to pick.
+      // A narrower mode is still the user's to pick. agy runs auto-accept-edits in default, so
+      // the policy write is already default.
       assert.deepEqual(yield* modesSetFor("default", { runtimeMode: "auto-accept-edits" }), [
-        "auto_edit",
+        "default",
         "default",
       ]);
     }),
+  );
+
+  // The driver runs yolo, auto_edit and an unoffered auto in default; the policy check must
+  // verify that native mode, not the unmapped one.
+  it.effect.each(["full-access", "auto-accept-edits", "auto"] as const)(
+    "opens a %s session in the native mode agy runs it in",
+    (runtimeMode) =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const path = yield* Path.Path;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const wireModes: Array<string> = [];
+        let runtime: AcpSessionRuntime.AcpSessionRuntime["Service"] | undefined;
+        const instanceId = ProviderInstanceId.make("antigravity-native-mode-test");
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) =>
+            makeAntigravityAcpRuntime({
+              ...input,
+              childProcessSpawner,
+              spawn: {
+                command: process.execPath,
+                args: [mockAgentPath],
+                cwd: input.cwd,
+                // The agent reports a mode the driver never writes.
+                env: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_INITIAL_MODE: "yolo" },
+              },
+            }).pipe(
+              Effect.provideService(SecureRandom.SecureRandom, crypto),
+              Effect.map((made) => {
+                runtime = withAntigravitySessionModes({
+                  ...made,
+                  setMode: (modeId: string) =>
+                    Effect.sync(() => {
+                      wireModes.push(modeId);
+                    }).pipe(Effect.andThen(made.setMode(modeId))),
+                });
+                return runtime;
+              }),
+            ),
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+        });
+        yield* adapter.openSession({
+          threadId: ThreadId.make("thread-antigravity-native-mode"),
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-native-mode"),
+          modelSelection: { instanceId, model: "gemini-test-low" },
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode,
+            interactionMode: "default",
+            cwd: process.cwd(),
+          }),
+        });
+        assert.deepEqual(wireModes, ["default"]);
+        assert.equal((yield* runtime!.getModeState)?.currentModeId, "default");
+      }).pipe(Effect.provide(layerSession), Effect.scoped),
   );
 
   it.effect("leaving Plan keeps the permission mode the thread has now", () =>

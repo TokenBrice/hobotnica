@@ -194,6 +194,19 @@ export function antigravitySessionMode(
   return modeId === "yolo" || modeId === "auto_edit" ? "default" : modeId;
 }
 
+/** Writes each requested mode as the mode agy runs it in; see `antigravitySessionMode`. */
+export function withAntigravitySessionModes<
+  Runtime extends Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "getModeState" | "setMode">,
+>(runtime: Runtime): Runtime {
+  return {
+    ...runtime,
+    setMode: (modeId: string) =>
+      runtime.getModeState.pipe(
+        Effect.flatMap((modeState) => runtime.setMode(antigravitySessionMode(modeId, modeState))),
+      ),
+  };
+}
+
 // Only calls that name Hobotnica's server: before agy 1.5.8 "Running <tool>" names no server, so another
 // MCP server's tool of the same name would pass.
 const ANTIGRAVITY_HOBOTNICA_MCP_TITLE = ANTIGRAVITY_MCP_TITLE_PATTERN;

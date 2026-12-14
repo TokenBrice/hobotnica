@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import { findModelConfigOption } from "./runtimeModel.ts";
+import { acpSessionDispatch } from "./acpCapabilities.ts";
 import {
   ACP_EMPTY_OPTION_VALUE,
   ACP_SESSION_MODE_OPTION_ID,
@@ -146,8 +147,21 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
     // attached HTTP MCP, so a stdio retry needs a fresh one.
     const respawnRuntime = (yield* Ref.get(activeSessionId)) === null;
     yield* Ref.set(loadingSessionId, sessionId);
-    const { canLoadSession, canResumeSession } = ctx.cell.negotiated;
+    // A restart's fresh runtime negotiates its own capabilities; the published ones belong to
+    // the runtime that set up the active session and change only once this setup is adopted.
+    const dispatch = Effect.suspend(
+      (): Effect.Effect<
+        { readonly canLoadSession: boolean; readonly canResumeSession: boolean },
+        EffectAcpErrors.AcpError
+      > =>
+        respawnRuntime
+          ? Effect.map(ctx.cell.runtime.initialize(), (initializeResult) =>
+              acpSessionDispatch(initializeResult, pooled),
+            )
+          : Effect.succeed(ctx.cell.negotiated),
+    );
     const activated = yield* Effect.gen(function* () {
+      const { canLoadSession, canResumeSession } = yield* dispatch;
       if (!canLoadSession && !canResumeSession) {
         return yield* new ProviderAdapter.ProviderAdapterProtocolError({
           driver,
@@ -159,15 +173,13 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
       return yield* ctx.ops.withHttpMcpFallback(
         threadId,
         (mcpContext) =>
-          ctx.ops
-            .activateMcpContext(mcpContext)
-            .pipe(
-              Effect.flatMap((activationOptions) =>
-                canLoadSession
-                  ? ctx.cell.runtime.loadSession(sessionId, activationOptions)
-                  : ctx.cell.runtime.resumeSession(sessionId, activationOptions),
-              ),
-            ),
+          Effect.gen(function* () {
+            const activationOptions = yield* ctx.ops.activateMcpContext(mcpContext);
+            // An HTTP MCP fallback may have spawned yet another runtime.
+            return (yield* dispatch).canLoadSession
+              ? yield* ctx.cell.runtime.loadSession(sessionId, activationOptions)
+              : yield* ctx.cell.runtime.resumeSession(sessionId, activationOptions);
+          }),
         { respawnRuntime },
       );
     }).pipe(
@@ -176,6 +188,15 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
     );
     ctx.ops.rememberTerminalEnvironment(activated.sessionId, yield* readMcpContext(threadId));
     return activated;
+  });
+
+  /** The native mode the policy needs, as the agent will report it once written. */
+  const resolvePolicySessionMode = Effect.fnUntraced(function* (
+    runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  ) {
+    const policyMode = flavor.sessionModeForPolicy?.(runtimePolicy);
+    if (policyMode === undefined || flavor.nativeSessionMode === undefined) return policyMode;
+    return flavor.nativeSessionMode(policyMode, yield* ctx.cell.runtime.getModeState);
   });
 
   const validateModelSelection = Effect.fn("AcpAdapterV2.validateModelSelection")(function* (
@@ -229,8 +250,17 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
           runtime: ctx.cell.runtime,
           startResult,
           modelSelection,
+          modelWriteUnconfirmed: ctx.cell.sessionModelWriteUnconfirmed,
         })
-        .pipe(Effect.mapError(rejectedModel));
+        .pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              ctx.cell.sessionModelWriteUnconfirmed = true;
+            }),
+          ),
+          Effect.mapError(rejectedModel),
+        );
+      ctx.cell.sessionModelWriteUnconfirmed = false;
     } else if (requestedModel.length > 0) {
       // Stored catalog choices can expire; explicitly configured custom IDs
       // are validated by the agent instead.
@@ -361,11 +391,22 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
         }),
       );
     }
-    const policyMode = flavor.sessionModeForPolicy?.(runtimePolicy);
+    // Both the legacy mode state and every mode option must report the mode.
+    const liveModeIds = Effect.gen(function* () {
+      const modeIds = new Set<string>();
+      const state = yield* ctx.cell.runtime.getModeState;
+      if (state !== undefined) modeIds.add(state.currentModeId);
+      for (const option of yield* ctx.cell.runtime.getConfigOptions) {
+        if (option.type === "select" && option.category === "mode") {
+          modeIds.add(option.currentValue);
+        }
+      }
+      return [...modeIds];
+    });
+    const policyMode = yield* resolvePolicySessionMode(runtimePolicy);
     if (policyMode !== undefined) {
-      const policyModeHolds = Effect.map(
-        ctx.cell.runtime.getModeState,
-        (state) => state === undefined || state.currentModeId === policyMode,
+      const policyModeHolds = Effect.map(liveModeIds, (modeIds) =>
+        modeIds.every((modeId) => modeId === policyMode),
       );
       // A mode update the agent sent during the write outranks its reply; reapply once, then
       // refuse to prompt in a mode the policy does not own.
@@ -378,12 +419,13 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
         });
       }
     }
+    // The runtime skips a mode that is already applied, and resends one whose last write
+    // failed and may have landed late.
     const modeState = yield* ctx.cell.runtime.getModeState;
     if (
       modeSelection !== undefined &&
       typeof modeSelection.value === "string" &&
-      modeState?.availableModes.some((mode) => mode.id === modeSelection.value) === true &&
-      modeState.currentModeId !== modeSelection.value
+      modeState?.availableModes.some((mode) => mode.id === modeSelection.value) === true
     ) {
       yield* ctx.cell.runtime.setMode(modeSelection.value);
     }
@@ -407,7 +449,7 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
         });
       }
       const planMode = effectiveModeState?.availableModes.find((mode) => isAcpPlanModeId(mode.id));
-      if (planMode !== undefined && effectiveModeState?.currentModeId !== planMode.id) {
+      if (planMode !== undefined) {
         yield* ctx.cell.runtime.setMode(planMode.id);
       }
       for (const option of planSensitiveOptions) {
@@ -425,7 +467,6 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
         if (
           policyMode === undefined &&
           nativeBuild.modeId !== undefined &&
-          effectiveModeState?.currentModeId !== nativeBuild.modeId &&
           effectiveModeState?.availableModes.some((mode) => mode.id === nativeBuild.modeId) === true
         ) {
           yield* ctx.cell.runtime.setMode(nativeBuild.modeId);
@@ -450,13 +491,36 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
         nativeBuildConfigurationBySessionId.delete(startResult.sessionId);
       }
     }
+    if (policyMode !== undefined) {
+      // Plan entry and option writes can race a mode update too; never prompt in a broader mode.
+      const permitted = (modeId: string) => {
+        if (modeId === policyMode) return true;
+        if (runtimePolicy.interactionMode === "plan" && isAcpPlanModeId(modeId)) return true;
+        const granted = flavor.runtimeModeForSessionMode?.(modeId);
+        return (
+          granted !== undefined && (ceiling === undefined || !isRuntimeModeAbove(granted, ceiling))
+        );
+      };
+      const broader = (yield* liveModeIds).find((modeId) => !permitted(modeId));
+      if (broader !== undefined) {
+        return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+          driver,
+          detail: `The agent reported the ${broader} mode, which its permission policy does not allow.`,
+        });
+      }
+    }
     yield* validateModelSelection(modelSelection);
     yield* Ref.set(configuredModes, yield* ctx.ops.readModes);
     yield* Ref.set(configuredRuntimeMode, runtimePolicy.runtimeMode);
     yield* ctx.ops.publishSessionConfiguration(ctx.cell.runtime);
   });
-  return { activateSession, validateModelSelection, configureSession } satisfies Pick<
+  return {
+    activateSession,
+    validateModelSelection,
+    configureSession,
+    resolvePolicySessionMode,
+  } satisfies Pick<
     AcpOps,
-    "activateSession" | "validateModelSelection" | "configureSession"
+    "activateSession" | "validateModelSelection" | "configureSession" | "resolvePolicySessionMode"
   >;
 }

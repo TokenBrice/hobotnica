@@ -14,6 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as AcpErrors from "effect-acp/errors";
 
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -69,6 +70,9 @@ function modelWrites(logContents: string): ReadonlyArray<string> {
 const writesPerSelection = (
   selections: ReadonlyArray<ModelSelection>,
   agentEnvironment: Readonly<Record<string, string>>,
+  wrapRuntime: (
+    runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
+  ) => AcpSessionRuntime.AcpSessionRuntime["Service"] = (runtime) => runtime,
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -102,8 +106,10 @@ const writesPerSelection = (
               authMethodId: "cached_token",
             }),
           );
-          return yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
-            Effect.provide(context),
+          return wrapRuntime(
+            yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
+              Effect.provide(context),
+            ),
           );
         }),
     });
@@ -139,22 +145,26 @@ const writesPerSelection = (
     const now = yield* DateTime.now;
     for (const [index, modelSelection] of rest.entries()) {
       const ordinal = index + 1;
-      yield* step(
-        runtime.startTurn(
-          makeTestTurnInput({
-            threadId,
-            id: `${threadId}:${ordinal}`,
-            ordinal,
-            providerThread,
-            modelSelection,
-            runtimePolicy,
-            now,
-            projectId: "grok-effort-project",
-            title: "Grok effort",
-            text: "hello",
-          }),
-        ),
+      const started = yield* step(
+        runtime
+          .startTurn(
+            makeTestTurnInput({
+              threadId,
+              id: `${threadId}:${ordinal}`,
+              ordinal,
+              providerThread,
+              modelSelection,
+              runtimePolicy,
+              now,
+              projectId: "grok-effort-project",
+              title: "Grok effort",
+              text: "hello",
+            }),
+          )
+          .pipe(Effect.exit),
       );
+      // A turn whose configuration failed never sent its prompt.
+      if (started._tag === "Failure") continue;
       yield* runtime.events.pipe(
         Stream.filter((event) => event.type === "turn.terminal"),
         Stream.runHead,
@@ -251,6 +261,41 @@ describe("Grok reasoning effort", () => {
         protocol === "1"
           ? [["set_model grok-4.6-fast"], [], ["set_model grok-build"]]
           : [["set_config_option model=grok-4.6-fast"], [], ["set_config_option model=grok-build"]],
+      );
+    }),
+  );
+
+  it.live("protocol 1 resends the model after a timed-out switch lands late", () =>
+    Effect.gen(function* () {
+      let timeOutNextSwitch = true;
+      // The agent applies the switch, but its reply misses the deadline.
+      const lateSwitch = (runtime: AcpSessionRuntime.AcpSessionRuntime["Service"]) => ({
+        ...runtime,
+        setSessionModel: (
+          ...args: Parameters<AcpSessionRuntime.AcpSessionRuntime["Service"]["setSessionModel"]>
+        ) =>
+          runtime.setSessionModel(...args).pipe(
+            Effect.flatMap((response) => {
+              if (!timeOutNextSwitch) return Effect.succeed(response);
+              timeOutNextSwitch = false;
+              return Effect.fail(
+                new AcpErrors.AcpTransportError({
+                  operation: "call-rpc",
+                  method: "session/set_model",
+                  detail: "session/set_model timed out waiting for RPC response",
+                  cause: undefined,
+                }),
+              );
+            }),
+          ),
+      });
+      assert.deepEqual(
+        yield* writesPerSelection(
+          [select("grok-4.6"), select("grok-4.6-fast"), select("grok-4.6")],
+          { HOBOTNICA_GROK_MOCK_PROTOCOL: "1" },
+          lateSwitch,
+        ),
+        [[], ["set_model grok-4.6-fast"], ["set_model grok-4.6"]],
       );
     }),
   );

@@ -205,6 +205,11 @@ export interface AcpAdapterV2Flavor {
     readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
     readonly startResult: AcpSessionRuntime.AcpSessionRuntimeStartResult;
     readonly modelSelection: ModelSelection;
+    /**
+     * The last model write failed and may still land late, so a model that looks current
+     * is sent again.
+     */
+    readonly modelWriteUnconfirmed: boolean;
   }) => Effect.Effect<string | undefined, EffectAcpErrors.AcpError>;
   /**
    * Model-selection option ids `applyModelSelection` sets itself under a
@@ -215,6 +220,15 @@ export interface AcpAdapterV2Flavor {
   readonly sessionModeForPolicy?: (
     policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   ) => string | undefined;
+  /**
+   * The mode the agent runs when asked for `modeId`, for flavors whose runtime maps a mode
+   * on write (Antigravity runs `yolo` in `default`). The policy mode is written and verified
+   * as this native mode.
+   */
+  readonly nativeSessionMode?: (
+    modeId: string,
+    modeState: AcpSessionModeState | undefined,
+  ) => string;
   /**
    * The runtime mode a native session mode grants, for flavors whose modes are permission levels.
    * A picked mode this does not place within the thread's runtime mode is not applied.

@@ -696,6 +696,9 @@ export interface AcpOps {
   readonly validateModelSelection: (
     modelSelection: ModelSelection,
   ) => Effect.Effect<undefined, AcpModelSelectionError>;
+  readonly resolvePolicySessionMode: (
+    runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  ) => Effect.Effect<string | undefined>;
   readonly configureSession: (
     startResult: AcpStartResult,
     modelSelection: ModelSelection,

@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import { providerMessageTextWithAttachmentPaths } from "@hobotnica/provider-core/server/attachmentPrompt";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { toolStatus } from "./acpToolProjection.ts";
+import { acpSessionDispatch } from "./acpCapabilities.ts";
 import {
   makeProviderThread,
   unsentAcpAppContext,
@@ -748,10 +749,14 @@ export function makeAcpSessionOperations(
           Effect.gen(function* () {
             yield* ctx.ops.awaitRuntimeTeardown();
             ctx.ops.useProviderThreadIdentity(forkInput.sourceProviderThread);
-            yield* ctx.ops.restartRuntimeAfterTeardownIfRequired(
+            const restarted = yield* ctx.ops.restartRuntimeAfterTeardownIfRequired(
               forkInput.sourceProviderThread.appThreadId,
             );
-            if (!ctx.cell.negotiated.capabilities.threads.canForkThread) {
+            // A restart's fresh runtime has not set up a session yet; its own initialize decides.
+            const canForkThread = restarted
+              ? acpSessionDispatch(yield* ctx.cell.runtime.initialize(), pooled).canForkSession
+              : ctx.cell.negotiated.capabilities.threads.canForkThread;
+            if (!canForkThread) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                 driver,
                 detail: "ACP driver did not negotiate session/fork",
