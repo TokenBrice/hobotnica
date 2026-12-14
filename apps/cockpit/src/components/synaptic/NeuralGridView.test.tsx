@@ -1342,8 +1342,11 @@ describe("NeuralGridView", () => {
     expect([flagged("left"), flagged("right"), flagged("fine")]).toEqual([
       "check",
       "check",
-      "90% OK",
+      "90% left",
     ]);
+    expect(
+      container.querySelector('[data-roster-tab="pair"] .syn-roster-fit-badge')?.textContent,
+    ).toBe("2 slots blocked");
     expect(container.querySelector("[data-readiness]")?.textContent).toBe("Check 1 item");
     expect(
       Array.from(container.querySelectorAll("[data-plan-warnings] li [data-compare-warning]")).map(
@@ -1600,36 +1603,42 @@ describe("NeuralGridView", () => {
   });
 
   it("tones a behind-pace window amber in the dial, matching the topbar chip", () => {
-    // 73% used with 2h10m of the 5h window left is behind pace: the topbar shows 27% left in amber.
-    const claude = makeClaudeProvider({
-      usageLimits: {
-        checkedAt: T0,
-        windows: [
-          {
-            id: "5h",
-            kind: "session",
-            label: "5h session",
-            usedPercent: 73,
-            resetsAt: "2026-11-27T12:10:00.000Z",
-          },
-        ],
-      },
-    });
-    seedStore(makeSettings());
-    useCockpitStore.setState({ providers: [claude] });
-    render();
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS);
+    try {
+      // 73% used with 2h10m of the 5h window left is behind pace: the topbar shows 27% left in amber.
+      const claude = makeClaudeProvider({
+        usageLimits: {
+          checkedAt: T0,
+          windows: [
+            {
+              id: "5h",
+              kind: "session",
+              label: "5h session",
+              usedPercent: 73,
+              resetsAt: "2026-11-27T12:10:00.000Z",
+            },
+          ],
+        },
+      });
+      seedStore(makeSettings());
+      useCockpitStore.setState({ providers: [claude] });
+      render();
 
-    expect(port("claudeAgent").dataset.cardState).toBe("low");
-    expect(port("claudeAgent").querySelector("[data-behind-pace-note]")?.textContent).toBe(
-      "Behind pace",
-    );
-    const dial = inspector().querySelector<HTMLElement>(".syn-mesh-dial")!;
-    expect(dial.title).toBe("27% of 5h session quota remaining");
-    expect(dial.dataset.tone).toBe("warn");
-    const svg = dial.querySelector("svg")!;
-    expect(svg.getAttribute("aria-label")).toContain("5h left 27%");
-    expect(litTrackStrokes(svg, "primary")).toEqual(Array(6).fill("var(--status-needs-you)"));
-    expect(svg.textContent).toContain("27%");
+      expect(port("claudeAgent").dataset.cardState).toBe("low");
+      expect(port("claudeAgent").querySelector("[data-behind-pace-note]")?.textContent).toBe(
+        "Behind pace",
+      );
+      const dial = inspector().querySelector<HTMLElement>(".syn-mesh-dial")!;
+      expect(dial.title).toBe("27% of 5h session quota remaining");
+      expect(dial.dataset.tone).toBe("warn");
+      const svg = dial.querySelector("svg")!;
+      expect(svg.getAttribute("aria-label")).toContain("5h left 27%");
+      expect(litTrackStrokes(svg, "primary")).toEqual(Array(6).fill("var(--status-needs-you)"));
+      expect(svg.textContent).toContain("27%");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("lists repository rosters as read-only, offers a local override and flags shadowed ones", () => {
@@ -2032,70 +2041,82 @@ describe("NeuralGridView", () => {
   });
 
   it("renders orthogonal HTTP 429 failover chain with active spillover handoff and clickable hops", () => {
-    const claudeExhausted = makeClaudeProvider({
-      usageLimits: {
-        checkedAt: T0,
-        windows: [
-          {
-            id: "5h",
-            kind: "session",
-            label: "5h",
-            usedPercent: 100,
-            resetsAt: new Date(T0_MS + 78 * 60_000).toISOString(),
-          },
-        ],
-      },
-    });
-    const codexHealthy = makeProvider({
-      usageLimits: {
-        checkedAt: T0,
-        windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 22 }],
-      },
-    });
-    const glmLow = makeProvider({
-      instanceId: "glm",
-      driver: "glm",
-      displayName: "GLM",
-      usageLimits: {
-        checkedAt: T0,
-        windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 86 }],
-      },
-    });
-    seedStore(
-      makeSettings({
-        quotaFailoverMode: "cross-provider",
-        defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-        quotaFailoverChain: [
-          { instanceId: "codex", model: "gpt-6.2-astra" },
-          { instanceId: "glm", model: "glm-5" },
-        ],
-      }),
-    );
-    useCockpitStore.setState({
-      connectionState: "connected",
-      providers: [claudeExhausted, codexHealthy, glmLow],
-    });
-    render();
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS);
+    try {
+      const claudeExhausted = makeClaudeProvider({
+        usageLimits: {
+          checkedAt: T0,
+          windows: [
+            {
+              id: "5h",
+              kind: "session",
+              label: "5h",
+              usedPercent: 100,
+              resetsAt: new Date(T0_MS + 78 * 60_000).toISOString(),
+            },
+          ],
+        },
+      });
+      const codexHealthy = makeProvider({
+        usageLimits: {
+          checkedAt: T0,
+          windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 22 }],
+        },
+      });
+      const glmLow = makeProvider({
+        instanceId: "glm",
+        driver: "glm",
+        displayName: "GLM",
+        usageLimits: {
+          checkedAt: T0,
+          windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 86 }],
+        },
+      });
+      seedStore(
+        makeSettings({
+          quotaFailoverMode: "cross-provider",
+          defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          quotaFailoverChain: [
+            { instanceId: "codex", model: "gpt-6.2-astra" },
+            { instanceId: "glm", model: "glm-5" },
+          ],
+        }),
+      );
+      useCockpitStore.setState({
+        connectionState: "connected",
+        providers: [claudeExhausted, codexHealthy, glmLow],
+      });
+      render();
 
-    const chain = container.querySelector("[data-failover-chain]")!;
-    expect(chain.getAttribute("data-failover-mode")).toBe("cross-provider");
-    expect(
-      Array.from(chain.querySelectorAll<HTMLElement>("[data-chain-hop]")).map(
-        (hop) => hop.dataset.chainHop,
-      ),
-    ).toEqual(["claudeAgent", "codex", "glm"]);
-    expect(chain.querySelector("[data-spillover]")?.textContent).toContain("429 handoff");
-    expect(port("claudeAgent").querySelector("[data-failover-spillover]")?.textContent).toBe(
-      "429 → #2 Codex",
-    );
-    expect(port("codex").querySelector("[data-failover-catching]")?.textContent).toBe(
-      "Catching #1 overflow",
-    );
+      const chain = container.querySelector("[data-failover-chain]")!;
+      expect(chain.getAttribute("data-failover-mode")).toBe("cross-provider");
+      expect(
+        Array.from(chain.querySelectorAll<HTMLElement>("[data-chain-hop]")).map(
+          (hop) => hop.dataset.chainHop,
+        ),
+      ).toEqual(["claudeAgent", "codex", "glm"]);
+      expect(chain.querySelector("[data-spillover]")?.textContent).toContain("429 fallback");
+      expect(chain.querySelector('[data-chain-hop="codex"]')?.textContent).toContain("Next on 429");
+      expect(port("claudeAgent").querySelector("[data-failover-spillover]")?.textContent).toBe(
+        "On 429 → #2 Codex",
+      );
+      expect(port("codex").querySelector("[data-failover-catching]")?.textContent).toBe(
+        "Fallback for #1 on 429",
+      );
+      // Connectors attach to the leading edge of steps index > 0 (never dangling at step 1's end).
+      const chainSteps = Array.from(chain.querySelectorAll<HTMLElement>("[data-chain-hop]"));
+      expect(chainSteps[0]!.querySelector("[data-chain-link]")).toBeNull();
+      expect(chainSteps[1]!.firstElementChild?.hasAttribute("data-chain-link")).toBe(true);
+      expect(chainSteps[2]!.firstElementChild?.hasAttribute("data-chain-link")).toBe(true);
 
-    // Clicking a hop in the chain selects that provider card and updates SourceInspector.
-    click(chain.querySelector('[data-chain-hop="glm"] button'));
-    expect(port("glm").getAttribute("aria-pressed")).toBe("true");
-    expect(inspector().dataset.inspectorKey).toBe("instance:glm");
+      // Clicking a hop in the chain selects that provider card and updates SourceInspector.
+      click(chain.querySelector('[data-chain-hop="glm"] button'));
+      expect(port("glm").getAttribute("aria-pressed")).toBe("true");
+      expect(inspector().dataset.inspectorKey).toBe("instance:glm");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps focus on a provider card when live telemetry changes and drops it once focus leaves", async () => {
@@ -2479,5 +2500,246 @@ describe("NeuralGridView", () => {
     expect(rule(".syn-grid-card:focus-visible")).toContain(
       "outline: 2px solid var(--ink-primary);",
     );
+  });
+
+  it("scopes SourceInspector QuotaDial to the active model family and clears expired pace ticks/LOW state", () => {
+    vi.useFakeTimers();
+    const expiredReset = new Date(T0_MS + 2 * 3_600_000).toISOString();
+    // Advance now past the 5h window reset while still within the 6h fresh reading window.
+    vi.setSystemTime(T0_MS + 3 * 3_600_000);
+    try {
+      const antigravity = makeProvider({
+        instanceId: "antigravity",
+        driver: "antigravity",
+        displayName: "Antigravity",
+        models: [
+          { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: null },
+          { slug: "claude-opus", name: "Claude Opus", isCustom: false, capabilities: null },
+        ],
+        dashboardUsageLimits: {
+          checkedAt: new Date(T0_MS + 2.5 * 3_600_000).toISOString(),
+          windows: [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              label: "Gemini 5h",
+              usedPercent: 10,
+              windowDurationMins: 300,
+              resetsAt: new Date(T0_MS + 6 * 3_600_000).toISOString(),
+            },
+            {
+              id: "third-party-5h",
+              kind: "session",
+              label: "Claude/GPT 5h",
+              usedPercent: 100,
+              windowDurationMins: 300,
+              resetsAt: new Date(T0_MS + 6 * 3_600_000).toISOString(),
+            },
+          ],
+        },
+      });
+      // At T0, 75% used with 2h left of 5h was behind pace (isWarning: true), with 25% remaining (not isLowRemaining).
+      // At T0 + 3h, resetsAt (T0 + 2h) has passed: pace tick must clear and card must not stay stuck in LOW.
+      const codexExpiredPace = makeProvider({
+        instanceId: "codex",
+        displayName: "Codex",
+        usageLimits: {
+          checkedAt: T0,
+          windows: [
+            {
+              id: "5h",
+              kind: "session",
+              label: "5h",
+              usedPercent: 75,
+              windowDurationMins: 300,
+              resetsAt: expiredReset,
+            },
+          ],
+        },
+      });
+      const claudeLow = makeClaudeProvider({
+        usageLimits: {
+          checkedAt: T0,
+          windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 88 }],
+        },
+      });
+      seedStore(
+        makeSettings({
+          teamRosters: [
+            {
+              id: "family-check",
+              name: "Family check",
+              keywords: ["family"],
+              seats: [
+                {
+                  id: "s-ag",
+                  label: "Third party",
+                  target: { providerInstanceId: "antigravity", model: "claude-opus" },
+                },
+                { id: "s-cl", label: "Low seat", target: { providerInstanceId: "claudeAgent" } },
+                { id: "s-cx", label: "Ok seat", target: { providerInstanceId: "codex" } },
+              ],
+            },
+          ],
+        }),
+      );
+      useCockpitStore.setState({
+        connectionState: "connected",
+        providers: [antigravity, codexExpiredPace, claudeLow],
+      });
+      render();
+
+      // Roster slot flags use unambiguous remaining labels ("Exhausted", "{percent}% left").
+      expect(
+        container.querySelector('[data-roster-seat-card="s-ag"] .syn-grid-flag')?.textContent,
+      ).toBe("Exhausted");
+      expect(
+        container.querySelector('[data-roster-seat-card="s-cl"] .syn-grid-flag')?.textContent,
+      ).toBe("12% left");
+      expect(
+        container.querySelector('[data-roster-seat-card="s-cx"] .syn-grid-flag')?.textContent,
+      ).toBe("25% left");
+
+      // SourceInspector QuotaDial for Antigravity reflects the scoped Claude/GPT 0% window, not Gemini 90%.
+      click(port("antigravity"));
+      const dial = inspector().querySelector<HTMLElement>(".syn-mesh-dial")!;
+      expect(dial.hasAttribute("data-exhausted")).toBe(true);
+      expect(dial.getAttribute("title")).toContain("0%");
+      expect(dial.getAttribute("title")).not.toContain("90%");
+
+      // Codex with expired resetsAt clears pace tick and is healthy (not stuck in low/behind-pace).
+      const codexCard = port("codex");
+      expect(codexCard.querySelector("[data-pace-tick]")).toBeNull();
+      expect(codexCard.querySelector("[data-behind-pace]")).toBeNull();
+      expect(codexCard.dataset.cardState).toBe("healthy");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps failover chain draft-independent, uses valid routing matrix ARIA, and navigates 3-column matrix in 2D", () => {
+    const claudeDual = makeClaudeProvider({
+      models: [
+        { slug: "claude-opus-4-6", name: "Opus 4.6", isCustom: false, capabilities: null },
+        { slug: "claude-sonnet-4-6", name: "Sonnet 4.6", isCustom: false, capabilities: null },
+      ],
+      usageLimits: {
+        checkedAt: T0,
+        windows: [
+          {
+            id: "opus-7d",
+            kind: "weekly",
+            label: "Weekly · Opus",
+            usedPercent: 100,
+            modelIds: ["claude-opus-4-6"],
+          },
+          {
+            id: "sonnet-7d",
+            kind: "weekly",
+            label: "Weekly · Sonnet",
+            usedPercent: 20,
+            modelIds: ["claude-sonnet-4-6"],
+          },
+        ],
+      },
+    });
+    const extraProviders = [
+      claudeDual,
+      makeProvider({ instanceId: "codex", displayName: "Codex" }),
+      makeProvider({ instanceId: "gemini", driver: "gemini", displayName: "Gemini" }),
+      makeProvider({ instanceId: "glm", driver: "glm", displayName: "GLM" }),
+      makeProvider({ instanceId: "grok", driver: "grok", displayName: "Grok" }),
+      makeProvider({ instanceId: "deepseek", driver: "deepseek", displayName: "DeepSeek" }),
+    ];
+    seedStore(
+      makeSettings({
+        quotaFailoverMode: "cross-provider",
+        defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+        quotaFailoverChain: [
+          { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+          { instanceId: "codex", model: "gpt-6.2-astra" },
+        ],
+        teamRosters: [REVIEW_COUNCIL],
+      }),
+    );
+    useCockpitStore.setState({
+      connectionState: "connected",
+      providers: extraProviders,
+      subagentTelemetryByKey: {
+        s1: makeTelemetryEntry({ key: "s1", subagentId: "s1", owningThreadId: "root-a" }),
+      },
+    });
+    seedThreads([makeNavThread("root-a", "proj-1", { title: "Matrix ARIA" })]);
+    render();
+
+    // Same-instance model fallback renders both Claude hops; unknown Codex never catches auto 429s.
+    const chain = container.querySelector("[data-failover-chain]")!;
+    const hops = Array.from(chain.querySelectorAll<HTMLElement>("[data-chain-hop]"));
+    expect(hops.map((hop) => `${hop.dataset.chainHop}:${hop.dataset.chainModel}`)).toEqual([
+      "claudeAgent:claude-opus-4-6",
+      "claudeAgent:claude-sonnet-4-6",
+      "codex:gpt-6.2-astra",
+    ]);
+    expect(hops[1]!.textContent).toContain("Next on 429");
+    expect(hops[2]!.textContent).not.toContain("Next on 429");
+
+    // Editing an unsaved roster draft does not alter failover hops.
+    click(findButtonByText(container, "Edit Roster"));
+    const draftHops = Array.from(chain.querySelectorAll<HTMLElement>("[data-chain-hop]")).map(
+      (hop) => `${hop.dataset.chainHop}:${hop.dataset.chainModel}`,
+    );
+    expect(draftHops).toEqual([
+      "claudeAgent:claude-opus-4-6",
+      "claudeAgent:claude-sonnet-4-6",
+      "codex:gpt-6.2-astra",
+    ]);
+
+    // Routing matrix table drops invalid aria-selected on <tr> and exposes aria-label + aria-pressed on column buttons.
+    const matrix = container.querySelector("[data-routing-matrix]")!;
+    const row = matrix.querySelector<HTMLTableRowElement>("tbody tr")!;
+    expect(row.hasAttribute("aria-selected")).toBe(false);
+    const colBtn = matrix.querySelector<HTMLButtonElement>('thead button[aria-label="Codex"]')!;
+    expect(colBtn.getAttribute("aria-pressed")).toBe("true");
+    click(matrix.querySelector('[data-grid-consumer="root-a"]'));
+    expect(row.hasAttribute("data-selected")).toBe(true);
+    expect(row.hasAttribute("aria-selected")).toBe(false);
+    expect(colBtn.getAttribute("aria-pressed")).toBe("false");
+
+    // 2D keyboard navigation in a 3-column provider matrix moves vertically by column count (3).
+    const cards = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-provider-card]"));
+    expect(cards).toHaveLength(6);
+    cards.forEach((card, idx) => {
+      const col = idx % 3;
+      const r = Math.floor(idx / 3);
+      vi.spyOn(card, "getBoundingClientRect").mockReturnValue({
+        x: col * 240,
+        y: r * 140,
+        top: r * 140,
+        left: col * 240,
+        right: col * 240 + 220,
+        bottom: r * 140 + 120,
+        width: 220,
+        height: 120,
+        toJSON: () => ({}),
+      });
+    });
+
+    cards[0]!.focus();
+    act(() => {
+      cards[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(cards[3]);
+    act(() => {
+      cards[3]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(cards[4]);
+    act(() => {
+      cards[4]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(cards[1]);
+    act(() => {
+      cards[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(cards[0]);
   });
 });

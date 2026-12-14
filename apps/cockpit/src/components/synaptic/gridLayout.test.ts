@@ -4,7 +4,7 @@ import type { WireServerSettings, WireTeamRoster } from "@hobotnica/contracts/co
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeClaudeProvider, makeProvider, T0, T0_MS } from "../../testUtils/cockpitFixtures.ts";
-import { buildMeshEntries, isFailoverLinked } from "./NeuralGridParts.tsx";
+import { buildMeshEntries } from "./NeuralGridParts.tsx";
 import {
   buildDestRows,
   buildFailoverChain,
@@ -21,7 +21,6 @@ import {
   providerShortCodes,
   sourceFromKey,
 } from "./gridWorkload.ts";
-import { assessProviderCapacity } from "./providerCapacity.ts";
 
 const GRID_CSS = NodeFS.readFileSync(
   NodePath.join(import.meta.dirname, "../../styles/synaptic-grid.css"),
@@ -126,6 +125,14 @@ describe("grid layout tiers", () => {
     expect(resolveAt(1200, ".syn-grid-layout", "grid-template-areas")).toBe('"main" "side"');
     expect(resolveAt(1360, ".syn-grid-layout", "grid-template-areas")).toBe('"main side"');
   });
+
+  it("protects secondary pool tracks under forced-colors and prevents failover step wrap breaks", () => {
+    const forcedColors = GRID_CSS.split("@media (forced-colors: active) {")[1] ?? "";
+    expect(forcedColors).toContain(".syn-grid-secondary-pool-track");
+    expect(forcedColors).toContain("forced-color-adjust: none;");
+    expect(forcedColors).toContain("border: 1px solid CanvasText;");
+    expect(resolveAt(480, ".syn-grid-chain-step", "flex-wrap")).toBe("nowrap");
+  });
 });
 
 describe("grid board data models", () => {
@@ -199,17 +206,11 @@ describe("grid board data models", () => {
     const srcList = entries.map((entry) =>
       sourceFromKey(instanceSourceKey(entry.provider.instanceId), all),
     );
-    const assessments = new Map(
-      entries.map((entry) => [
-        instanceSourceKey(entry.provider.instanceId),
-        assessProviderCapacity(entry, T0_MS, "connected"),
-      ]),
-    );
     const hops = buildFailoverChain({
       entries,
-      mode: "cross-provider",
-      isLinked: isFailoverLinked,
-      assessmentsByKey: assessments,
+      settings,
+      now: T0_MS,
+      connectionState: "connected",
       sourcesByKey: new Map(srcList.map((s) => [s.key, s])),
       shortCodes: providerShortCodes(srcList),
     });
@@ -224,6 +225,137 @@ describe("grid board data models", () => {
     expect(hops[1]!.catchingFromRank).toBe(1);
     expect(hops[1]!.activeInChain).toBe(true);
     expect(hops[2]!.low).toBe(true);
+  });
+
+  it("preserves same-instance model fallbacks and requires available native headroom for auto 429 targets", () => {
+    const claudeDualModel = makeClaudeProvider({
+      models: [
+        { slug: "claude-opus-4-6", name: "Opus 4.6", isCustom: false, capabilities: null },
+        { slug: "claude-sonnet-4-6", name: "Sonnet 4.6", isCustom: false, capabilities: null },
+      ],
+      usageLimits: {
+        checkedAt: T0,
+        windows: [
+          {
+            id: "opus-7d",
+            kind: "weekly",
+            label: "Weekly · Opus",
+            usedPercent: 100,
+            modelIds: ["claude-opus-4-6"],
+            resetsAt: new Date(T0_MS + 3_600_000).toISOString(),
+          },
+          {
+            id: "sonnet-7d",
+            kind: "weekly",
+            label: "Weekly · Sonnet",
+            usedPercent: 25,
+            modelIds: ["claude-sonnet-4-6"],
+            resetsAt: new Date(T0_MS + 3_600_000).toISOString(),
+          },
+        ],
+      },
+    });
+    const codexUnknown = makeProvider({ instanceId: "codex", displayName: "Codex" });
+    const antigravityDisplayOnly = makeProvider({
+      instanceId: "antigravity",
+      driver: "antigravity",
+      displayName: "Antigravity",
+      dashboardUsageLimits: {
+        checkedAt: T0,
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini 5h", usedPercent: 10 }],
+      },
+    });
+    const glmProbeFailed = makeProvider({
+      instanceId: "glm",
+      driver: "glm",
+      displayName: "GLM",
+      usageLimits: {
+        checkedAt: T0,
+        lastProbeFailed: true,
+        windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 15 }],
+      },
+    });
+    const geminiExpired = makeProvider({
+      instanceId: "gemini",
+      driver: "gemini",
+      displayName: "Gemini",
+      usageLimits: {
+        checkedAt: T0,
+        windows: [
+          {
+            id: "5h",
+            kind: "session",
+            label: "5h",
+            usedPercent: 20,
+            resetsAt: new Date(T0_MS - 60_000).toISOString(),
+          },
+        ],
+      },
+    });
+
+    const all = [
+      claudeDualModel,
+      codexUnknown,
+      antigravityDisplayOnly,
+      glmProbeFailed,
+      geminiExpired,
+    ];
+    const sameInstanceSettings = {
+      quotaFailoverMode: "same-driver",
+      defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      quotaFailoverChain: [{ instanceId: "claudeAgent", model: "claude-sonnet-4-6" }],
+    } as unknown as WireServerSettings;
+    const sameInstanceEntries = buildMeshEntries(all, sameInstanceSettings, {});
+    const sameInstanceSources = sameInstanceEntries.map((entry) =>
+      sourceFromKey(instanceSourceKey(entry.provider.instanceId), all),
+    );
+    const sameInstanceHops = buildFailoverChain({
+      entries: sameInstanceEntries,
+      settings: sameInstanceSettings,
+      now: T0_MS,
+      connectionState: "connected",
+      sourcesByKey: new Map(sameInstanceSources.map((s) => [s.key, s])),
+      shortCodes: providerShortCodes(sameInstanceSources),
+    });
+
+    expect(sameInstanceHops.map((hop) => [hop.rank, hop.model, hop.showModel])).toEqual([
+      [1, "claude-opus-4-6", true],
+      [2, "claude-sonnet-4-6", true],
+    ]);
+    expect(sameInstanceHops[0]!.exhausted).toBe(true);
+    expect(sameInstanceHops[0]!.spilloverTargetRank).toBe(2);
+    expect(sameInstanceHops[0]!.spilloverTargetLabel).toBe("Claude · Sonnet 4.6");
+    expect(sameInstanceHops[1]!.catchingFromRank).toBe(1);
+    expect(sameInstanceHops[1]!.canCatchAutoFailover).toBe(true);
+
+    // Unknown, Caelestia display-only, refresh-failed, and expired native hops never catch auto 429s.
+    const gatedSettings = {
+      quotaFailoverMode: "cross-provider",
+      defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      quotaFailoverChain: [
+        { instanceId: "codex", model: "gpt-6.2-astra" },
+        { instanceId: "antigravity", model: "gemini-4-neon" },
+        { instanceId: "glm", model: "glm-5" },
+        { instanceId: "gemini", model: "gemini-4-neon" },
+      ],
+    } as unknown as WireServerSettings;
+    const gatedEntries = buildMeshEntries(all, gatedSettings, {});
+    const gatedSources = gatedEntries.map((entry) =>
+      sourceFromKey(instanceSourceKey(entry.provider.instanceId), all),
+    );
+    const gatedHops = buildFailoverChain({
+      entries: gatedEntries,
+      settings: gatedSettings,
+      now: T0_MS,
+      connectionState: "connected",
+      sourcesByKey: new Map(gatedSources.map((s) => [s.key, s])),
+      shortCodes: providerShortCodes(gatedSources),
+    });
+
+    expect(gatedHops[0]!.spilloverTargetRank).toBeNull();
+    expect(gatedHops.slice(1).every((hop) => !hop.canCatchAutoFailover)).toBe(true);
+    expect(gatedHops.slice(1).every((hop) => hop.catchingFromRank === null)).toBe(true);
+    expect(gatedHops.slice(1).every((hop) => !hop.activeInChain)).toBe(true);
   });
 
   it("builds a Mission x Provider routing matrix with aggregated cells and limited markers", () => {
@@ -320,5 +452,46 @@ describe("grid board data models", () => {
         "reconnecting",
       ),
     ).toEqual({ state: "tight", blockedCount: 0, cautionCount: 1 });
+
+    // Counts distinct blocked slots rather than deduplicated warning strings:
+    // two slots on the same exhausted provider -> 2 blocked slots.
+    const twoSlotsSameExhausted: WireTeamRoster = {
+      id: "two-blocked",
+      name: "Two blocked",
+      keywords: ["two"],
+      seats: [
+        { id: "s1", target: { providerInstanceId: "claudeAgent" } },
+        { id: "s2", target: { providerInstanceId: "claudeAgent" } },
+        { id: "s3", target: { providerInstanceId: "codex" } },
+      ],
+    };
+    expect(
+      classifyRosterFit(
+        planRoster(twoSlotsSameExhausted, [healthy, exhausted]),
+        [healthy, exhausted],
+        T0_MS,
+        "connected",
+      ),
+    ).toEqual({ state: "blocked", blockedCount: 2, cautionCount: 0 });
+
+    // One slot with two distinct hard blockers (disabled + unknown model) still counts as 1 blocked slot.
+    const disabledProvider = makeClaudeProvider({
+      enabled: false,
+      models: [{ slug: "claude-opus-4-6", name: "Opus", isCustom: false, capabilities: null }],
+    });
+    const oneSlotTwoBlockers: WireTeamRoster = {
+      id: "one-slot",
+      name: "One slot",
+      keywords: ["one"],
+      seats: [{ id: "s1", target: { providerInstanceId: "claudeAgent", model: "removed-model" } }],
+    };
+    expect(
+      classifyRosterFit(
+        planRoster(oneSlotTwoBlockers, [healthy, disabledProvider]),
+        [healthy, disabledProvider],
+        T0_MS,
+        "connected",
+      ),
+    ).toEqual({ state: "blocked", blockedCount: 1, cautionCount: 0 });
   });
 });

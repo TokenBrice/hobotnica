@@ -938,12 +938,14 @@
 
 .syn-grid-chain-step {
   display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
   min-width: 0;
+  max-width: 100%;
 }
 
-.syn-grid-chain-step[data-chain-step-offset="down"] {
-  margin-top: 10px;
+.syn-grid-chain-step[data-chain-step-offset="down"] .syn-grid-hop-node {
+  margin-top: 8px;
 }
 
 .syn-grid-hop-node {
@@ -951,8 +953,9 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   min-height: 32px;
-  max-width: 220px;
+  max-width: 240px;
   padding: 4px 10px;
   border-radius: var(--radius-control);
   border: 1px solid color-mix(in oklab, var(--grid-port-color) 55%, var(--hairline-strong));
@@ -1028,6 +1031,7 @@
 .syn-grid-hop-link {
   position: relative;
   display: inline-flex;
+  flex-shrink: 0;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -1135,11 +1139,11 @@
   background-color: color-mix(in oklab, var(--grid-port-color) 14%, transparent);
 }
 
-.syn-grid-matrix-row[aria-selected="true"] td {
+.syn-grid-matrix-row[data-selected] td {
   background-color: var(--syn-cyan-surface);
 }
 
-.syn-grid-matrix-row[data-lit]:not([aria-selected="true"]) td {
+.syn-grid-matrix-row[data-lit]:not([data-selected]) td {
   background-color: color-mix(in oklab, var(--syn-cyan) 6%, transparent);
 }
 
@@ -2444,6 +2448,7 @@ button.syn-grid-work-title:hover {
   }
 
   .syn-grid-bar-track,
+  .syn-grid-secondary-pool-track,
   .syn-grid-meter {
     forced-color-adjust: none;
     border: 1px solid CanvasText;

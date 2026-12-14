@@ -599,6 +599,22 @@ describe("NeuralGridView live language switching", () => {
       );
       expect(container.querySelector('[data-provider-card="glm"]')?.textContent).toContain("5ч");
       expect(container.querySelector('[data-provider-card="glm"]')?.textContent).toContain("7д");
+      // Healthy translates to "Исправно" (not "Здраво"), and slot flags use crisp remaining copy.
+      expect(container.querySelector('[data-provider-card="glm"]')?.textContent).toContain(
+        "Исправно",
+      );
+      expect(container.querySelector('[data-provider-card="glm"]')?.textContent).not.toContain(
+        "Здраво",
+      );
+      expect(
+        container.querySelector('[data-roster-seat-card="s1"] .syn-grid-flag')?.textContent,
+      ).toBe("34% преостало");
+      expect(
+        container.querySelector('[data-roster-seat-card="s2"] .syn-grid-flag')?.textContent,
+      ).toBe("Исцрпљено");
+      expect(
+        container.querySelector('[data-roster-tab="review"] .syn-roster-fit-badge')?.textContent,
+      ).toBe("1 слот блокиран");
 
       // Expand to 12/12 connected providers
       act(() => {

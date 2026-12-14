@@ -7,6 +7,7 @@ import {
   assessProviderCapacity,
   evaluateWindowPace,
   instanceCaptionOf,
+  isWindowLowAt,
   meshHealthOf,
   operationalDetailOf,
   providerHealthDetailOf,
@@ -323,6 +324,36 @@ describe("providerCapacity", () => {
       T0_MS + 3_600_000,
     );
     expect(ahead).toEqual({ paceTickPercent: 20, isBehindPace: false });
+
+    // Once resetsAt <= now, expired pace ticks clear instead of falling back to stale sample pace.
+    const expiredWindow = {
+      id: "5h",
+      kind: "session" as const,
+      label: "5h",
+      shortLabel: "5h",
+      remainingPercent: 25,
+      usedPercent: 75,
+      resetsAt: new Date(T0_MS + 2 * 3_600_000).toISOString(),
+      resetsInMs: 2 * 3_600_000,
+      resetCountdown: "2h",
+      elapsedRatio: 0.6,
+      paceTickRatio: 0.4,
+      isBehindPace: true,
+      isLowRemaining: false,
+      isWarning: true,
+    };
+    expect(evaluateWindowPace(expiredWindow, T0_MS + 2 * 3_600_000)).toEqual({
+      paceTickPercent: null,
+      isBehindPace: false,
+    });
+    expect(evaluateWindowPace(expiredWindow, T0_MS + 3 * 3_600_000)).toEqual({
+      paceTickPercent: null,
+      isBehindPace: false,
+    });
+    // Live low check clears stale sample-time isWarning once pace catches up or reset passes.
+    expect(isWindowLowAt(expiredWindow, T0_MS)).toBe(true);
+    expect(isWindowLowAt(expiredWindow, T0_MS + 3_600_000)).toBe(false);
+    expect(isWindowLowAt(expiredWindow, T0_MS + 3 * 3_600_000)).toBe(false);
 
     const ag = makeProvider({
       driver: "antigravity",

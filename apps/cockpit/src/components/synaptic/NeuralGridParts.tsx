@@ -31,6 +31,7 @@ import {
 } from "./gridWorkload.ts";
 import {
   evaluateWindowPace,
+  isWindowLowAt,
   meshHealthOf,
   secondaryQuotaPoolOf,
   type CapacityTone,
@@ -139,37 +140,32 @@ export function buildMeshEntries(
     .map(({ index: _index, ...entry }) => entry);
 }
 
-// Mirrors QuotaRoutingService: a 429 hands off only to a later quotaFailoverChain entry, and
-// same-driver mode skips chain entries whose driver differs from the exhausted provider.
-export function isFailoverLinked(
-  from: MeshEntry,
-  to: MeshEntry,
-  mode: WireServerSettings["quotaFailoverMode"],
-): boolean {
-  return (
-    mode !== "manual" &&
-    from.health === "ok" &&
-    to.health === "ok" &&
-    from.chainRank !== null &&
-    to.chainRank !== null &&
-    to.chainRank > from.chainRank &&
-    to.inFailoverChain &&
-    (mode !== "same-driver" || from.provider.driver === to.provider.driver)
-  );
-}
-
-export function QuotaDial({ entry }: { readonly entry: MeshEntry }) {
+export function QuotaDial({
+  entry,
+  quota: scopedQuota,
+  now,
+}: {
+  readonly entry: MeshEntry;
+  readonly quota?: QuotaReadout | null | undefined;
+  readonly now?: number | undefined;
+}) {
   const t = useT("grid");
   const { health } = entry;
   const { quota, primary, secondary } =
-    health === "ok" ? entry : { quota: null, primary: null, secondary: null };
+    health === "ok"
+      ? scopedQuota !== undefined && scopedQuota !== null
+        ? { quota: scopedQuota.tightest, ...splitQuotaTracks(scopedQuota.dialWindows) }
+        : entry
+      : { quota: null, primary: null, secondary: null };
   const state =
     quota !== null ? "quota" : health === "ok" ? "ready" : health === "auth" ? "auth" : "off";
+  const lowTone =
+    quota !== null && (now !== undefined ? isWindowLowAt(quota, now) : quota.isWarning);
   const dialTone: HudMeterTone =
     quota !== null
       ? quota.remainingPercent < 10
         ? "critical"
-        : quota.isWarning
+        : lowTone
           ? "warn"
           : "default"
       : health === "auth"
@@ -227,8 +223,50 @@ const PORT_NEXT = new Set(["ArrowDown", "ArrowRight"]);
 const PORT_PREVIOUS = new Set(["ArrowUp", "ArrowLeft"]);
 
 /**
- * Arrow keys walk ports in order; the 3x2 provider matrix accepts Left/Right/Up/Down, while
- * vertical tables accept Up/Down. Home and End jump to the ends.
+ * Resolves the rendered column count for a CSS grid container from live item geometry when laid
+ * out, falling back to computed `grid-template-columns` and finally 1 column.
+ */
+function renderedGridColumns(grid: HTMLElement, items: ReadonlyArray<HTMLElement>): number {
+  if (items.length >= 2) {
+    const first = items[0]!.getBoundingClientRect();
+    const second = items[1]!.getBoundingClientRect();
+    if (first.width > 0 || second.width > 0 || first.height > 0 || second.height > 0) {
+      let count = 1;
+      for (let i = 1; i < items.length; i += 1) {
+        const rect = items[i]!.getBoundingClientRect();
+        if (Math.abs(rect.top - first.top) <= 4) count += 1;
+        else break;
+      }
+      if (count > 1 || Math.abs(second.top - first.top) > 4) return count;
+    }
+  }
+  const template = globalThis.getComputedStyle?.(grid).gridTemplateColumns?.trim() ?? "";
+  if (template.length > 0 && template !== "none") {
+    const repeatMatch = /^repeat\(\s*(\d+)\s*,/u.exec(template);
+    if (repeatMatch !== null) return Math.max(1, Number(repeatMatch[1]));
+    let depth = 0;
+    let tracks = 0;
+    let inToken = false;
+    for (const ch of template) {
+      if (ch === "(") depth += 1;
+      else if (ch === ")") depth = Math.max(0, depth - 1);
+      const isSpace = /\s/u.test(ch);
+      if (isSpace && depth === 0) {
+        inToken = false;
+      } else if (!isSpace && !inToken) {
+        inToken = true;
+        tracks += 1;
+      }
+    }
+    if (tracks >= 1) return tracks;
+  }
+  return 1;
+}
+
+/**
+ * Arrow keys walk ports in 2D order: in the multi-column provider matrix, Left/Right step by 1
+ * card while Up/Down step by the rendered column count; vertical tables accept Up/Down by 1.
+ * Home and End jump to the ends.
  */
 export function handlePortKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
   const forward = PORT_NEXT.has(event.key);
@@ -237,16 +275,19 @@ export function handlePortKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
   }
   const column = event.currentTarget.closest<HTMLElement>("[data-port-column]");
   if (column === null) return;
+  const isProvidersGrid = column.dataset.portColumn === "providers";
   const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
-  if (horizontal && column.dataset.portColumn !== "providers") return;
+  if (horizontal && !isProvidersGrid) return;
   const ports = Array.from(column.querySelectorAll<HTMLElement>("[data-port]"));
   const index = ports.indexOf(event.currentTarget);
+  if (index < 0) return;
+  const step = !horizontal && isProvidersGrid ? renderedGridColumns(column, ports) : 1;
   const next =
     event.key === "Home"
       ? ports[0]
       : event.key === "End"
         ? ports.at(-1)
-        : ports[index + (forward ? 1 : -1)];
+        : ports[index + (forward ? step : -step)];
   if (next === undefined) return;
   event.preventDefault();
   next.focus();
@@ -321,6 +362,7 @@ export function CardQuotaBars({
     (entry): entry is QuotaMicroBarWindow => entry !== null,
   );
   const secondaryPool = secondaryQuotaPoolOf(provider, quota);
+  const secondaryLow = secondaryPool !== null && isWindowLowAt(secondaryPool.tightest, now);
 
   return (
     <span className="syn-grid-card-bars" data-quota-row-scales="">
@@ -333,7 +375,7 @@ export function CardQuotaBars({
           ? "fail"
           : window.remainingPercent < 10
             ? "fail"
-            : window.isWarning || pace.isBehindPace
+            : window.isLowRemaining || pace.isBehindPace
               ? "warn"
               : "ok";
         const reset = formatResetCountdown(window.resetsAt ?? undefined, now);
@@ -393,7 +435,7 @@ export function CardQuotaBars({
             secondaryPool.tightest.remainingPercent <= 0 ||
             secondaryPool.tightest.remainingPercent < 10
               ? "fail"
-              : secondaryPool.tightest.isWarning
+              : secondaryLow
                 ? "warn"
                 : "ok"
           }
@@ -409,7 +451,7 @@ export function CardQuotaBars({
                 "--grid-bar-fill":
                   secondaryPool.tightest.remainingPercent <= 0
                     ? "var(--status-failed)"
-                    : secondaryPool.tightest.isWarning
+                    : secondaryLow
                       ? "var(--status-needs-you)"
                       : "var(--accent-brand)",
               } as CSSProperties
@@ -547,16 +589,22 @@ export function FailoverChainPanel({
       ) : (
         <ol className="syn-grid-chain-track">
           {hops.map((hop, index) => {
-            const next = hops[index + 1];
-            const spilloverHere =
-              hop.exhausted && next !== undefined && hop.spilloverTargetRank === next.rank;
+            const prev = index > 0 ? hops[index - 1] : undefined;
+            const linkedFromPrev = prev !== undefined && prev.linkedToNext;
+            const spilloverFromPrev =
+              prev !== undefined && prev.exhausted && prev.spilloverTargetRank === hop.rank;
             const tone = !hop.healthy ? (hop.exhausted ? "fail" : "off") : hop.low ? "warn" : "ok";
             const pressed = selectedSourceKey === hop.sourceKey;
+            const hopLabel =
+              hop.showModel && hop.modelLabel !== null
+                ? `${hop.label} · ${hop.modelLabel}`
+                : hop.label;
             return (
               <li
-                key={hop.sourceKey}
+                key={hop.key}
                 className="syn-grid-chain-step"
                 data-chain-hop={hop.entry.provider.instanceId}
+                data-chain-model={hop.model ?? undefined}
                 data-chain-rank={hop.rank}
                 data-chain-step-offset={
                   hop.catchingFromRank !== null && hop.catchingFromRank < hop.rank
@@ -564,17 +612,56 @@ export function FailoverChainPanel({
                     : undefined
                 }
               >
+                {prev !== undefined ? (
+                  <span
+                    className="syn-grid-hop-link"
+                    data-chain-link=""
+                    data-linked={linkedFromPrev ? "" : undefined}
+                    data-spillover={spilloverFromPrev ? "" : undefined}
+                    aria-hidden={!linkedFromPrev}
+                  >
+                    {spilloverFromPrev ? (
+                      <span className="syn-grid-hop-handoff">{t("429 fallback")}</span>
+                    ) : null}
+                    <svg
+                      className="syn-grid-hop-svg"
+                      viewBox="0 0 36 16"
+                      width={36}
+                      height={16}
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      {spilloverFromPrev ? (
+                        <path
+                          d="M0 4 H14 V12 H32 M27 8 L33 12 L27 16"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="square"
+                        />
+                      ) : (
+                        <path
+                          d="M0 8 H32 M27 4 L33 8 L27 12"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeDasharray={linkedFromPrev ? undefined : "3 3"}
+                          strokeLinecap="square"
+                        />
+                      )}
+                    </svg>
+                  </span>
+                ) : null}
                 <button
                   type="button"
                   className="syn-grid-hop-node"
                   data-tone={tone}
                   data-active={hop.activeInChain ? "" : undefined}
                   aria-pressed={pressed}
+                  title={hop.modelLabel !== null ? `${hop.label} · ${hop.modelLabel}` : hop.label}
                   style={{ "--grid-port-color": hop.colorVar } as CSSProperties}
                   onClick={() => onSelectSource(hop.sourceKey)}
                 >
                   <span className="syn-grid-hop-rank tabular-nums">#{hop.rank}</span>
-                  <span className="syn-grid-hop-name truncate">{hop.label}</span>
+                  <span className="syn-grid-hop-name truncate">{hopLabel}</span>
                   <span className="syn-grid-hop-stat tabular-nums">
                     {hop.exhausted
                       ? "0%"
@@ -588,48 +675,10 @@ export function FailoverChainPanel({
                   </span>
                   {hop.catchingFromRank !== null ? (
                     <span className="syn-grid-hop-badge" data-tone="cyan">
-                      {t("Active")}
+                      {t("Next on 429")}
                     </span>
                   ) : null}
                 </button>
-                {next !== undefined ? (
-                  <span
-                    className="syn-grid-hop-link"
-                    data-chain-link=""
-                    data-linked={hop.linkedToNext ? "" : undefined}
-                    data-spillover={spilloverHere ? "" : undefined}
-                    aria-hidden={!hop.linkedToNext}
-                  >
-                    {spilloverHere ? (
-                      <span className="syn-grid-hop-handoff">{t("429 handoff")}</span>
-                    ) : null}
-                    <svg
-                      className="syn-grid-hop-svg"
-                      viewBox="0 0 36 16"
-                      width={36}
-                      height={16}
-                      fill="none"
-                      aria-hidden="true"
-                    >
-                      {spilloverHere ? (
-                        <path
-                          d="M0 4 H14 V12 H32 M27 8 L33 12 L27 16"
-                          stroke="currentColor"
-                          strokeWidth="1.5"
-                          strokeLinecap="square"
-                        />
-                      ) : (
-                        <path
-                          d="M0 8 H32 M27 4 L33 8 L27 12"
-                          stroke="currentColor"
-                          strokeWidth="1.5"
-                          strokeDasharray={hop.linkedToNext ? undefined : "3 3"}
-                          strokeLinecap="square"
-                        />
-                      )}
-                    </svg>
-                  </span>
-                ) : null}
               </li>
             );
           })}
@@ -714,6 +763,8 @@ export function RoutingMatrixPanel({
                       className="syn-grid-matrix-col-btn"
                       style={{ "--grid-port-color": source.colorVar } as CSSProperties}
                       title={source.label}
+                      aria-label={source.label}
+                      aria-pressed={selectedSourceKey === source.key}
                       onClick={() => onSelectSource(source.key)}
                     >
                       {shortCode}
@@ -742,7 +793,7 @@ export function RoutingMatrixPanel({
                     className="syn-grid-matrix-row"
                     data-lit={rowMatchesSelectedSource ? "" : undefined}
                     data-limited={row.limited ? "" : undefined}
-                    aria-selected={selected}
+                    data-selected={selected ? "" : undefined}
                   >
                     <td className="syn-grid-matrix-mission-cell">
                       <button
@@ -854,7 +905,7 @@ export function QuotaScale({
   const tone =
     exhausted || window.remainingPercent < 10
       ? "fail"
-      : window.isWarning || pace.isBehindPace
+      : window.isLowRemaining || pace.isBehindPace
         ? "warn"
         : "ok";
   const windowLabel = formatQuotaWindowLabel(window.label, t);

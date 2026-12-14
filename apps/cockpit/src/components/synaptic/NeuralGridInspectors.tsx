@@ -39,7 +39,11 @@ import {
   sourceLoad,
   warningTraceTarget,
 } from "./gridWorkload.ts";
-import { assessProviderCapacity, resolveProviderRemediation } from "./providerCapacity.ts";
+import {
+  assessProviderCapacity,
+  isWindowLowAt,
+  resolveProviderRemediation,
+} from "./providerCapacity.ts";
 
 const LimitedThreadStrip = retryableLazy(() =>
   import("../LimitedThreadStrip.tsx").then((mod) => ({ default: mod.LimitedThreadStrip })),
@@ -134,11 +138,13 @@ function ProviderRoutes({
   entry,
   source,
   quota,
+  now,
   onOpenTab,
 }: {
   readonly source: GridSource;
   readonly quota: QuotaReadout | null;
   readonly entry: MeshEntry | null;
+  readonly now: number;
   readonly onOpenTab: OpenSettingsTab;
 }) {
   const t = useT("grid");
@@ -149,7 +155,7 @@ function ProviderRoutes({
     !entry.refreshError &&
     !quota?.lastProbeFailed &&
     source.provider?.driver !== "deepseek" &&
-    (quota?.exhausted || quota?.tightest?.isWarning)
+    (quota?.exhausted || (quota?.dialWindows.some((w) => isWindowLowAt(w, now)) ?? false))
       ? "limits"
       : "connections";
   return (
@@ -554,7 +560,7 @@ export function SourceInspector({
           cash && entry.health === "ok" ? (
             <BalanceMark available={entry.provider.dashboardBalance !== undefined} size={46} />
           ) : !cash ? (
-            <QuotaDial entry={entry} />
+            <QuotaDial entry={entry} quota={quota} now={now} />
           ) : null
         ) : null}
       </div>
@@ -613,7 +619,7 @@ export function SourceInspector({
         </p>
       )}
       <NextStepNote step={nextStep} />
-      <ProviderRoutes entry={entry} source={source} quota={quota} onOpenTab={onOpenTab} />
+      <ProviderRoutes entry={entry} source={source} quota={quota} now={now} onOpenTab={onOpenTab} />
       <div className="syn-grid-k">{t("Affected threads")}</div>
       {affected.length === 0 ? (
         <p className="syn-grid-fine">{t("No live work on this provider.")}</p>
@@ -954,7 +960,7 @@ export function SlotInspector({
         <ArrowUpRight size={14} aria-hidden="true" />
         {t("Compare alternatives")}
       </button>
-      <ProviderRoutes entry={entry} source={source} quota={quota} onOpenTab={onOpenTab} />
+      <ProviderRoutes entry={entry} source={source} quota={quota} now={now} onOpenTab={onOpenTab} />
     </section>
   );
 }

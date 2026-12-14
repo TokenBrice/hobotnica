@@ -156,6 +156,7 @@ function allowanceBucketOf(
   isPrepaid: boolean,
   balance: WireServerProviderDashboardBalance | undefined,
   quota: QuotaReadout,
+  nowMs: number,
 ): AllowanceBucket {
   if (isPrepaid) {
     if (balance === undefined) return "unknown";
@@ -164,7 +165,9 @@ function allowanceBucketOf(
   }
   if (quota.state === "limited") return "exhausted";
   if (quota.state === "refresh-failed") return "refresh-failed";
-  if (quota.state === "reported") return quota.tightest?.isWarning ? "low" : "healthy";
+  if (quota.state === "reported") {
+    return quota.dialWindows.some((window) => isWindowLowAt(window, nowMs)) ? "low" : "healthy";
+  }
   return "unknown";
 }
 
@@ -201,7 +204,7 @@ export function assessProviderCapacity<TEntry extends ProviderCapacitySubject>(
   const hasExhaustedWindow =
     quota.state === "limited" || quota.windows.some((window) => window.remainingPercent <= 0);
   const hasLowWindow = quota.windows.some(
-    (window) => window.remainingPercent < 10 || window.isWarning,
+    (window) => window.remainingPercent < 10 || isWindowLowAt(window, now),
   );
   const isEmptyProbeFailure = quota.windows.length === 0 && quota.state === "refresh-failed";
 
@@ -246,7 +249,7 @@ export function assessProviderCapacity<TEntry extends ProviderCapacitySubject>(
       : capacityAlert === "exhausted" || capacityAlert === "low"
         ? "limits"
         : null;
-  const allowanceBucket = allowanceBucketOf(isPrepaid, balance, quota);
+  const allowanceBucket = allowanceBucketOf(isPrepaid, balance, quota, now);
 
   return {
     entry,
@@ -433,7 +436,10 @@ export function evaluateWindowPace(
   nowMs: number,
 ): WindowPaceEvaluation {
   const resetMs = parseIsoMs(window.resetsAt);
-  if (resetMs !== null && resetMs > nowMs) {
+  if (nowMs > 0 && resetMs !== null) {
+    if (resetMs <= nowMs) {
+      return { paceTickPercent: null, isBehindPace: false };
+    }
     let durationMs: number | null = null;
     if (
       window.resetsInMs !== null &&
@@ -460,6 +466,11 @@ export function evaluateWindowPace(
     paceTickPercent: window.paceTickRatio === null ? null : Math.round(window.paceTickRatio * 100),
     isBehindPace: window.isBehindPace,
   };
+}
+
+/** True when a window is low on remaining quota or currently behind live pace at `nowMs`. */
+export function isWindowLowAt(window: QuotaMicroBarWindow, nowMs: number): boolean {
+  return window.isLowRemaining || evaluateWindowPace(window, nowMs).isBehindPace;
 }
 
 export interface SecondaryPoolSummary {

@@ -31,7 +31,6 @@ import {
   FailoverChainPanel,
   handlePortKeyDown,
   HEALTH_PILL,
-  isFailoverLinked,
   RoutingMatrixPanel,
   RowBalanceReadout,
   UnknownQuotaTrack,
@@ -377,18 +376,23 @@ export function NeuralGridView({
     () =>
       buildFailoverChain({
         entries,
-        mode: failoverMode,
-        isLinked: isFailoverLinked,
-        assessmentsByKey: assessmentByKey,
+        settings,
+        now,
+        connectionState,
         sourcesByKey: sourceByKey,
         shortCodes,
       }),
-    [entries, failoverMode, assessmentByKey, sourceByKey, shortCodes],
+    [entries, settings, now, connectionState, sourceByKey, shortCodes],
   );
-  const hopByKey = useMemo(
-    () => new Map(failoverHops.map((hop) => [hop.sourceKey, hop])),
-    [failoverHops],
-  );
+  const hopsByKey = useMemo(() => {
+    const map = new Map<string, Array<(typeof failoverHops)[number]>>();
+    for (const hop of failoverHops) {
+      const existing = map.get(hop.sourceKey);
+      if (existing === undefined) map.set(hop.sourceKey, [hop]);
+      else existing.push(hop);
+    }
+    return map;
+  }, [failoverHops]);
 
   // Highlight providers engaged by the currently selected mission/project/slot.
   const litSourceKeys = useMemo(() => {
@@ -775,7 +779,15 @@ export function NeuralGridView({
                 {sources.map((source) => {
                   const entry = entryByKey.get(source.key) ?? null;
                   const assessment = assessmentByKey.get(source.key) ?? null;
-                  const hop = hopByKey.get(source.key) ?? null;
+                  const sourceHops = hopsByKey.get(source.key) ?? [];
+                  const hop = sourceHops[0] ?? null;
+                  const spilloverHop =
+                    sourceHops.find(
+                      (item) => item.exhausted && item.spilloverTargetRank !== null,
+                    ) ?? null;
+                  const catchingHop =
+                    sourceHops.find((item) => item.catchingFromRank !== null) ?? null;
+                  const hasLinkedHop = sourceHops.some((item) => item.linkedToNext);
                   const load = sourceLoad(workload, source.key);
                   const liveTotal = load.roots + load.activeSeats + load.pausedSeats;
                   const plannedCount = plan?.bySource.get(source.key) ?? 0;
@@ -804,10 +816,13 @@ export function NeuralGridView({
                     entry?.health === "ok" &&
                     quota !== null &&
                     quota.dialWindows.some((w) => evaluateWindowPace(w, now).isBehindPace);
-                  const isLow =
+                  const lowRemaining =
                     !exhausted &&
+                    !cash &&
                     entry?.health === "ok" &&
-                    (assessment?.allowanceBucket === "low" || behindPace);
+                    quota !== null &&
+                    quota.dialWindows.some((w) => w.isLowRemaining);
+                  const isLow = lowRemaining || behindPace;
                   const pressed = selection?.kind === "source" && selection.key === source.key;
                   const lit = !pressed && litSourceKeys.has(source.key);
 
@@ -1026,21 +1041,23 @@ export function NeuralGridView({
 
                       <span className="syn-grid-card-foot">
                         <span className="syn-grid-card-foot-note truncate">
-                          {exhausted && hop?.spilloverTargetRank !== null && hop !== null ? (
+                          {spilloverHop !== null ? (
                             <span
                               className="syn-grid-foot-spillover"
                               data-failover-spillover=""
                               data-failover-conduit=""
                               title={conduitTitle}
                             >
-                              {t("429 → #{rank} {provider}", {
-                                rank: hop.spilloverTargetRank,
-                                provider: hop.spilloverTargetLabel ?? "",
+                              {t("On 429 → #{rank} {provider}", {
+                                rank: spilloverHop.spilloverTargetRank!,
+                                provider: spilloverHop.spilloverTargetLabel ?? "",
                               })}
                             </span>
-                          ) : hop?.catchingFromRank !== null && hop !== null ? (
+                          ) : catchingHop !== null ? (
                             <span className="syn-grid-foot-catching" data-failover-catching="">
-                              {t("Catching #{rank} overflow", { rank: hop.catchingFromRank })}
+                              {t("Fallback for #{rank} on 429", {
+                                rank: catchingHop.catchingFromRank!,
+                              })}
                             </span>
                           ) : exhausted && exhaustedReset !== null ? (
                             <span className="syn-grid-foot-spillover">
@@ -1055,7 +1072,7 @@ export function NeuralGridView({
                               <span className="syn-grid-foot-warn" data-behind-pace-note="">
                                 {t("Behind pace")}
                               </span>
-                              {hop?.linkedToNext ? (
+                              {hasLinkedHop ? (
                                 <>
                                   {" · "}
                                   <span
@@ -1093,7 +1110,7 @@ export function NeuralGridView({
                             <span className="syn-grid-foot-muted">
                               {t("CLI OK · External metering")}
                             </span>
-                          ) : hop?.linkedToNext ? (
+                          ) : hasLinkedHop ? (
                             <span
                               className="syn-grid-conduit"
                               data-failover-conduit=""

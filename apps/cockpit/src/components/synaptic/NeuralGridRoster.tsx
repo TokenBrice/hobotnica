@@ -991,7 +991,12 @@ export function RosterArchitectPanel({
                     }
                   >
                     {fit.state === "blocked"
-                      ? t("{count} blocked", { count: fit.blockedCount })
+                      ? t(
+                          fit.blockedCount === 1 ? "{count} slot blocked" : "{count} slots blocked",
+                          {
+                            count: fit.blockedCount,
+                          },
+                        )
                       : fit.state === "tight"
                         ? t("Tight")
                         : t("Ready")}
@@ -1073,12 +1078,12 @@ export function RosterArchitectPanel({
                     <span className="syn-roster-slot-status">
                       {exhaustedSlot ? (
                         <span className="syn-grid-flag" data-tone="fail">
-                          {t("0% exhausted")}
+                          {t("Exhausted")}
                         </span>
                       ) : slotChecks.length > 0 ? (
                         <span className="syn-grid-flag" data-tone="warn">
                           {lowSlot && slotQuota?.tightest
-                            ? t("{percent}% low", {
+                            ? t("{percent}% left", {
                                 percent: Math.round(slotQuota.tightest.remainingPercent),
                               })
                             : t("check")}
@@ -1089,7 +1094,7 @@ export function RosterArchitectPanel({
                         </span>
                       ) : slotQuota?.tightest !== null && slotQuota?.tightest !== undefined ? (
                         <span className="syn-grid-flag" data-tone="ok">
-                          {t("{percent}% OK", {
+                          {t("{percent}% left", {
                             percent: Math.round(slotQuota.tightest.remainingPercent),
                           })}
                         </span>

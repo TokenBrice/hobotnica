@@ -1,4 +1,9 @@
-import type { WireProviderStatus, WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireModelSelection,
+  WireProviderStatus,
+  WireServerSettings,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { usageWindowsForModel } from "@hobotnica/shared/usageWindows";
 import type { CockpitRpcConnectionState } from "../../wire/rpcClient.ts";
 import {
   dedupeWarnings,
@@ -9,11 +14,7 @@ import {
   providerShortCodes,
   type RosterPlan,
 } from "./gridWorkload.ts";
-import {
-  assessProviderCapacity,
-  type MeshHealth,
-  type ProviderCapacityAssessment,
-} from "./providerCapacity.ts";
+import { assessProviderCapacity, type MeshHealth } from "./providerCapacity.ts";
 
 /* Neural Grid board layout policy: destination folding, orthogonal HTTP 429 failover chain,
    mission x provider routing matrix, and live roster fit classification. */
@@ -90,13 +91,23 @@ export interface FailoverChainEntry {
   readonly health: MeshHealth;
   readonly chainRank: number | null;
   readonly inFailoverChain: boolean;
+  readonly refreshError?: string | null;
 }
 
+export type NativeFailoverHeadroom = "available" | "exhausted" | "unknown";
+
 export interface FailoverHop<TEntry extends FailoverChainEntry = FailoverChainEntry> {
+  /** Unique key per ordered model selection (preserves same-instance model fallbacks). */
+  readonly key: string;
   /** 1-based position in the failover order (#1 primary, #2+ failover). */
   readonly rank: number;
   readonly entry: TEntry;
   readonly sourceKey: string;
+  readonly model: string | null;
+  readonly modelLabel: string | null;
+  /** True when the same provider instance appears more than once in the chain. */
+  readonly showModel: boolean;
+  readonly inFailoverChain: boolean;
   readonly label: string;
   readonly shortCode: string;
   readonly colorVar: string;
@@ -105,60 +116,193 @@ export interface FailoverHop<TEntry extends FailoverChainEntry = FailoverChainEn
   readonly low: boolean;
   readonly isPrepaid: boolean;
   readonly tightestPercent: number | null;
+  readonly nativeHeadroom: NativeFailoverHeadroom;
+  /** True only when the CLI is healthy with no refresh failure and available native headroom. */
+  readonly canCatchAutoFailover: boolean;
   /** True when the server failover policy links this hop to the immediately following hop. */
   readonly linkedToNext: boolean;
-  /** 1-based rank of the downstream hop catching 429 spillover when this hop is exhausted. */
+  /** 1-based rank of the downstream hop projected to catch 429 spillover when this hop is exhausted. */
   readonly spilloverTargetRank: number | null;
   readonly spilloverTargetLabel: string | null;
-  /** 1-based rank of an exhausted upstream hop handing off 429 load into this hop. */
+  /** 1-based rank of an exhausted upstream hop configured to spill over into this hop on 429. */
   readonly catchingFromRank: number | null;
   readonly activeInChain: boolean;
 }
 
+/**
+ * Mirrors server `usageHeadroom`: automatic 429 failover requires live native provider usage
+ * windows (never unknown, refresh-failed, expired, or display-only Caelestia dashboard readings).
+ */
+function nativeModelHeadroom(
+  provider: WireProviderStatus,
+  now: number,
+  model?: string,
+): NativeFailoverHeadroom {
+  const limits = provider.usageLimits;
+  if (!limits || limits.unavailable || limits.lastProbeFailed) return "unknown";
+  if (limits.zeroSpendCap) return "exhausted";
+  const windows = usageWindowsForModel(limits.windows, provider, model);
+  if (
+    windows.some((window) => {
+      const reset = window.resetsAt !== undefined ? Date.parse(window.resetsAt) : Number.NaN;
+      return window.usedPercent >= 100 && (!Number.isFinite(reset) || reset > now);
+    })
+  ) {
+    return "exhausted";
+  }
+  return windows.some((window) => window.usedPercent < 100) &&
+    windows.every((window) => {
+      if (window.resetsAt === undefined) return true;
+      const reset = Date.parse(window.resetsAt);
+      return Number.isFinite(reset) && reset > now;
+    })
+    ? "available"
+    : "unknown";
+}
+
+function hasDistinctSameInstanceWindow(
+  provider: WireProviderStatus,
+  sourceModel: string | null,
+  targetModel: string | null,
+  now: number,
+): boolean {
+  if (sourceModel === targetModel || targetModel === null) return false;
+  const limits = provider.usageLimits;
+  if (!limits || limits.unavailable || limits.lastProbeFailed) return false;
+  const sourceWindows = usageWindowsForModel(limits.windows, provider, sourceModel ?? undefined);
+  return sourceWindows.some(
+    (window) =>
+      window.modelIds !== undefined &&
+      !window.modelIds.includes(targetModel) &&
+      (window.resetsAt === undefined || Date.parse(window.resetsAt) > now),
+  );
+}
+
+interface OrderedSelection {
+  readonly selection: WireModelSelection;
+  readonly inFailoverChain: boolean;
+}
+
+function orderedFailoverSelections(
+  settings: WireServerSettings | null,
+): ReadonlyArray<OrderedSelection> {
+  if (settings === null) return [];
+  const list: OrderedSelection[] = [];
+  const indexByKey = new Map<string, number>();
+  const push = (selection: WireModelSelection | null | undefined, inFailoverChain: boolean) => {
+    if (selection == null) return;
+    const key = `${selection.instanceId}\u0000${selection.model}`;
+    const existing = indexByKey.get(key);
+    if (existing !== undefined) {
+      if (inFailoverChain && !list[existing]!.inFailoverChain) {
+        list[existing] = { selection: list[existing]!.selection, inFailoverChain: true };
+      }
+      return;
+    }
+    indexByKey.set(key, list.length);
+    list.push({ selection, inFailoverChain });
+  };
+  push(settings.defaultModelSelection, false);
+  for (const entry of settings.quotaFailoverChain ?? []) {
+    push(entry, true);
+  }
+  return list;
+}
+
+function isHopLinked<TEntry extends FailoverChainEntry>(
+  from: { readonly entry: TEntry; readonly model: string | null },
+  to: { readonly entry: TEntry; readonly model: string | null; readonly inFailoverChain: boolean },
+  mode: WireServerSettings["quotaFailoverMode"],
+): boolean {
+  if (mode === "manual") return false;
+  if (from.entry.health !== "ok" || to.entry.health !== "ok") return false;
+  if (!to.inFailoverChain) return false;
+  if (mode === "same-driver" && from.entry.provider.driver !== to.entry.provider.driver) {
+    return false;
+  }
+  if (from.entry.provider.instanceId === to.entry.provider.instanceId && from.model === to.model) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Builds the ordered HTTP 429 failover chain directly from configured model selections,
+ * independently of any unsaved roster draft. Preserves same-instance model fallbacks and requires
+ * available native headroom before projecting a hop as a configured automatic 429 target.
+ */
 export function buildFailoverChain<TEntry extends FailoverChainEntry>({
   entries,
-  mode,
-  isLinked,
-  assessmentsByKey,
+  settings,
+  now,
+  connectionState,
   sourcesByKey,
   shortCodes,
 }: {
   readonly entries: ReadonlyArray<TEntry>;
-  readonly mode: WireServerSettings["quotaFailoverMode"];
-  readonly isLinked: (
-    from: TEntry,
-    to: TEntry,
-    mode: WireServerSettings["quotaFailoverMode"],
-  ) => boolean;
-  readonly assessmentsByKey: ReadonlyMap<string, ProviderCapacityAssessment>;
+  readonly settings: WireServerSettings | null;
+  readonly now: number;
+  readonly connectionState: CockpitRpcConnectionState;
   readonly sourcesByKey: ReadonlyMap<string, GridSource>;
   readonly shortCodes: ReadonlyMap<string, string>;
 }): ReadonlyArray<FailoverHop<TEntry>> {
-  const ranked = entries
-    .filter((entry) => entry.chainRank !== null)
-    .toSorted((left, right) => left.chainRank! - right.chainRank!);
+  const mode = settings?.quotaFailoverMode ?? "manual";
+  const entryByInstance = new Map(entries.map((entry) => [entry.provider.instanceId, entry]));
+  const ordered = orderedFailoverSelections(settings).flatMap(({ selection, inFailoverChain }) => {
+    const entry = entryByInstance.get(selection.instanceId);
+    return entry === undefined ? [] : [{ entry, selection, inFailoverChain }];
+  });
 
-  const base = ranked.map((entry, index) => {
+  const instanceCounts = new Map<string, number>();
+  for (const item of ordered) {
+    const id = item.entry.provider.instanceId;
+    instanceCounts.set(id, (instanceCounts.get(id) ?? 0) + 1);
+  }
+
+  const base = ordered.map(({ entry, selection, inFailoverChain }, index) => {
     const sourceKey = instanceSourceKey(entry.provider.instanceId);
     const source = sourcesByKey.get(sourceKey);
-    const assessment = assessmentsByKey.get(sourceKey);
-    const exhausted = assessment?.isApplicableExhausted ?? false;
+    const model = selection.model || null;
+    const modelLabel =
+      model === null
+        ? null
+        : (entry.provider.models.find((candidate) => candidate.slug === model)?.name ?? model);
+    const showModel =
+      (instanceCounts.get(entry.provider.instanceId) ?? 0) > 1 && modelLabel !== null;
+    const assessment = assessProviderCapacity(entry, now, connectionState, {
+      model: model ?? undefined,
+    });
+    const nativeHeadroom = nativeModelHeadroom(entry.provider, now, model ?? undefined);
+    const exhausted =
+      entry.health === "ok" &&
+      (nativeHeadroom === "exhausted" ||
+        (entry.provider.usageLimits === undefined && assessment.isApplicableExhausted));
     const healthy = entry.health === "ok" && !exhausted;
-    const low = healthy && assessment?.allowanceBucket === "low";
-    const tightest = assessment?.quota.tightest ?? null;
+    const low = healthy && assessment.allowanceBucket === "low";
+    const refreshError = entry.refreshError ?? entry.provider.modelRefreshError ?? null;
+    const canCatchAutoFailover =
+      entry.health === "ok" && refreshError === null && nativeHeadroom === "available";
+    const tightest = assessment.quota.tightest ?? null;
     return {
+      key: `${sourceKey}:${model ?? ""}`,
       rank: index + 1,
       entry,
       sourceKey,
+      model,
+      modelLabel,
+      showModel,
+      inFailoverChain,
       label: source?.label ?? entry.provider.displayName ?? entry.provider.instanceId,
       shortCode: shortCodes.get(sourceKey) ?? entry.provider.instanceId.slice(0, 3).toUpperCase(),
       colorVar: source?.colorVar ?? "var(--syn-cyan)",
       healthy,
       exhausted,
       low,
-      isPrepaid: assessment?.isPrepaid ?? false,
+      isPrepaid: assessment.isPrepaid,
       tightestPercent:
         entry.health === "ok" && tightest !== null ? Math.round(tightest.remainingPercent) : null,
+      nativeHeadroom,
+      canCatchAutoFailover,
     };
   });
 
@@ -170,8 +314,24 @@ export function buildFailoverChain<TEntry extends FailoverChainEntry>({
       if (!current.exhausted) continue;
       for (let j = i + 1; j < base.length; j += 1) {
         const candidate = base[j]!;
-        if (candidate.healthy && isLinked(current.entry, candidate.entry, mode)) {
-          spilloverTargets.set(i, { rank: candidate.rank, label: candidate.label });
+        const sameInstance =
+          candidate.entry.provider.instanceId === current.entry.provider.instanceId;
+        if (
+          candidate.canCatchAutoFailover &&
+          isHopLinked(current, candidate, mode) &&
+          (!sameInstance ||
+            hasDistinctSameInstanceWindow(
+              current.entry.provider,
+              current.model,
+              candidate.model,
+              now,
+            ))
+        ) {
+          const targetLabel =
+            candidate.showModel && candidate.modelLabel !== null
+              ? `${candidate.label} · ${candidate.modelLabel}`
+              : candidate.label;
+          spilloverTargets.set(i, { rank: candidate.rank, label: targetLabel });
           if (!catchingFrom.has(j)) catchingFrom.set(j, current.rank);
           break;
         }
@@ -179,18 +339,16 @@ export function buildFailoverChain<TEntry extends FailoverChainEntry>({
     }
   }
 
-  const firstActiveIndex = base.findIndex((hop) => hop.healthy);
-
   return base.map((hop, index) => {
     const next = base[index + 1];
     const target = spilloverTargets.get(index) ?? null;
     return {
       ...hop,
-      linkedToNext: next !== undefined && isLinked(hop.entry, next.entry, mode),
+      linkedToNext: next !== undefined && isHopLinked(hop, next, mode),
       spilloverTargetRank: target?.rank ?? null,
       spilloverTargetLabel: target?.label ?? null,
       catchingFromRank: catchingFrom.get(index) ?? null,
-      activeInChain: catchingFrom.has(index) || index === firstActiveIndex,
+      activeInChain: catchingFrom.has(index) || (index === 0 && hop.healthy),
     };
   });
 }
@@ -337,15 +495,25 @@ export function classifyRosterFit(
   if (plan === null || plan.totalSeats === 0) {
     return { state: "ready", blockedCount: 0, cautionCount: 0 };
   }
-  const unique = dedupeWarnings(plan.warnings);
-  const blocked = unique.filter(
-    (warning) => warning.level === "check" && HARD_BLOCKER_WARNINGS.has(warning.kind),
+  const activeSlotIds = new Set(
+    plan.slots.filter((slot) => slot.count > 0).map((slot) => slot.slotId),
   );
+  const blockedSlotIds = new Set(
+    plan.warnings
+      .filter(
+        (warning) =>
+          warning.level === "check" &&
+          HARD_BLOCKER_WARNINGS.has(warning.kind) &&
+          activeSlotIds.has(warning.slotId),
+      )
+      .map((warning) => warning.slotId),
+  );
+  const unique = dedupeWarnings(plan.warnings);
   const cautions = unique.filter(
     (warning) => !(warning.level === "check" && HARD_BLOCKER_WARNINGS.has(warning.kind)),
   );
-  if (blocked.length > 0) {
-    return { state: "blocked", blockedCount: blocked.length, cautionCount: cautions.length };
+  if (blockedSlotIds.size > 0) {
+    return { state: "blocked", blockedCount: blockedSlotIds.size, cautionCount: cautions.length };
   }
   const hasUncertainFreshness =
     connectionState !== "connected" ||
