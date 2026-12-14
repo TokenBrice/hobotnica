@@ -291,3 +291,133 @@ describe("buildCouncilCompareDigest whole-round coverage", () => {
     expect(formatCouncilVerdictLabel("BLOCK")).toBe("BLOCK");
   });
 });
+
+describe("parseCouncilVerdict negation guards and prose extraction", () => {
+  it.each([
+    "This issue does not block merge.",
+    "The formatting nit doesn't block release.",
+    "Not a blocker for this milestone.",
+    "No blockers identified.",
+    "Non-blocking suggestion on naming.",
+    "Can land without blocking downstream work.",
+  ])("does not misclassify negated block phrase as BLOCK: %s", (line) => {
+    const verdict = parseCouncilVerdict(line);
+    expect(verdict.kind).not.toBe("block");
+    expect(verdict.label).not.toBe("BLOCK");
+  });
+
+  it.each([
+    "I don't approve this change.",
+    "Do not approve until tests cover retries.",
+    "I cannot approve without a migration.",
+    "Can't approve in its current state.",
+    "Won't approve while sockets leak.",
+    "Verdict: not approved.",
+    "Unable to approve without verification.",
+  ])("maps explicit disapproval to BLOCK and never APPROVE: %s", (line) => {
+    const verdict = parseCouncilVerdict(line);
+    expect(verdict.kind).toBe("block");
+    expect(verdict.label).toBe("BLOCK");
+  });
+
+  it.each([
+    "The parser does not fail on empty lines.",
+    "No failures observed in the test suite.",
+    "Retry handling did not fail under load.",
+  ])("does not misclassify negated fail phrase as FAIL: %s", (line) => {
+    const verdict = parseCouncilVerdict(line);
+    expect(verdict.kind).not.toBe("block");
+    expect(verdict.label).not.toBe("FAIL");
+  });
+
+  it.each([
+    "The smoke suite does not pass.",
+    "Integration tests did not pass.",
+    "CI is not passing on Linux.",
+  ])("maps negated pass phrase to FAIL (block) and never PASS: %s", (line) => {
+    const verdict = parseCouncilVerdict(line);
+    expect(verdict.kind).toBe("block");
+    expect(verdict.label).toBe("FAIL");
+  });
+
+  it.each([
+    "No changes requested.",
+    "No changes needed after the latest commit.",
+    "Does not need changes.",
+  ])("does not misclassify negated changes phrase as CHANGES REQUESTED: %s", (line) => {
+    const verdict = parseCouncilVerdict(line);
+    expect(verdict.kind).not.toBe("changes");
+    expect(verdict.label).not.toBe("CHANGES REQUESTED");
+  });
+
+  it("preserves positive verdicts alongside negated phrases", () => {
+    expect(parseCouncilVerdict("No blockers and no changes needed. APPROVE.")).toMatchObject({
+      kind: "approve",
+      label: "APPROVE",
+    });
+    expect(parseCouncilVerdict("Does not block merge; LGTM.")).toMatchObject({
+      kind: "approve",
+      label: "APPROVE",
+    });
+    expect(parseCouncilVerdict("Did not fail; all checks pass.")).toMatchObject({
+      kind: "approve",
+      label: "PASS",
+    });
+  });
+
+  it("extracts prose paragraphs under severity headings and skips none placeholders", () => {
+    const proseReport = [
+      "## Verdict",
+      "BLOCK",
+      "",
+      "## Blockers",
+      "The retry loop leaks open sockets when upstream closes early.",
+      "",
+      "Second blocker paragraph describing unbounded buffer growth.",
+      "",
+      "## Majors",
+      "None.",
+      "",
+      "## Minors",
+      "No minors found.",
+    ].join("\n");
+
+    const verdict = parseCouncilVerdict(proseReport);
+    expect(verdict).toEqual({
+      label: "BLOCK",
+      kind: "block",
+      blockersCount: 2,
+      majorsCount: 0,
+      minorsCount: 0,
+    });
+
+    const digest = buildCouncilCompareDigest([makeSeat("Prose Seat", proseReport)]);
+    expect(digest).toContain(
+      "- **[Blocker]** The retry loop leaks open sockets when upstream closes early.",
+    );
+    expect(digest).toContain(
+      "- **[Blocker]** Second blocker paragraph describing unbounded buffer growth.",
+    );
+
+    const placeholderReport = [
+      "## Verdict",
+      "APPROVE",
+      "",
+      "## Blockers",
+      "No blockers.",
+      "",
+      "## Majors",
+      "N/A",
+      "",
+      "## Minors",
+      "None found.",
+    ].join("\n");
+    expect(parseCouncilVerdict(placeholderReport)).toEqual({
+      label: "APPROVE",
+      kind: "approve",
+      blockersCount: 0,
+      majorsCount: 0,
+      minorsCount: 0,
+    });
+  });
+});

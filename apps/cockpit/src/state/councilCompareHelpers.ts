@@ -271,20 +271,29 @@ function isNonePlaceholder(text: string): boolean {
     .replace(/[.!;:]+$/u, "")
     .trim();
   if (cleaned.length === 0) return true;
-  return (
+  if (
     cleaned === "none" ||
     cleaned === "n/a" ||
     cleaned === "na" ||
     cleaned === "nil" ||
     cleaned === "-" ||
     cleaned === "0" ||
-    cleaned.startsWith("no blocker") ||
-    cleaned.startsWith("no major") ||
-    cleaned.startsWith("no minor") ||
-    cleaned.startsWith("no nit") ||
-    cleaned.startsWith("no issue") ||
-    cleaned.startsWith("no finding") ||
-    cleaned.startsWith("nothing to")
+    cleaned === "not applicable"
+  ) {
+    return true;
+  }
+  if (
+    /^none(?:\s+(?:found|identified|detected|noted|raised|applicable|remaining|at\s+this\s+time))?$/u.test(
+      cleaned,
+    )
+  ) {
+    return true;
+  }
+  if (/^nothing(?:\s+(?:blocking|to\s+report|to\s+flag|to\s+note|found))?$/u.test(cleaned)) {
+    return true;
+  }
+  return /^(?:no|zero)\s+(?:open\s+|known\s+|new\s+|blocking\s+|major\s+|minor\s+|critical\s+)?(?:blockers?|blocking(?:\s+issues?)?|critical(?:\s+issues?)?|majors?|minors?|nits?|nitpicks?|risks?|concerns?|issues?|findings?|recommendations?)(?:\s+(?:found|identified|detected|noted|raised|remaining|here|at\s+this\s+time|to\s+report))?$/u.test(
+    cleaned,
   );
 }
 
@@ -348,6 +357,8 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
     subheadingItems: string[];
     bulletItems: string[];
     tableItems: string[];
+    proseParagraphs: string[];
+    currentParagraph: string[];
     sawTableHeader: boolean;
     sawTableSeparator: boolean;
     sawNone: boolean;
@@ -365,8 +376,21 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
     minors: [],
   };
 
+  const flushParagraph = (section: ActiveSection) => {
+    if (section.currentParagraph.length === 0) return;
+    const text = stripInlineMarkdown(section.currentParagraph.join(" "));
+    section.currentParagraph = [];
+    if (text.length === 0) return;
+    if (isNonePlaceholder(text)) {
+      section.sawNone = true;
+    } else {
+      section.proseParagraphs.push(text);
+    }
+  };
+
   const finalizeActive = () => {
     if (active === null) return;
+    flushParagraph(active);
     let count = 0;
     let items: ReadonlyArray<string> = [];
 
@@ -379,6 +403,9 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
     } else if (active.bulletItems.length > 0) {
       count = active.bulletItems.length;
       items = active.bulletItems;
+    } else if (active.proseParagraphs.length > 0) {
+      count = active.proseParagraphs.length;
+      items = active.proseParagraphs;
     } else if (!active.sawNone && active.explicitCount !== null) {
       count = active.explicitCount;
     }
@@ -392,7 +419,10 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
     const trimmed = line.trim();
     const fenceResult = updateFenceState(trimmed, fence);
     fence = fenceResult.next;
-    if (fenceResult.isFenceLine || fence !== null) continue;
+    if (fenceResult.isFenceLine || fence !== null) {
+      if (active !== null) flushParagraph(active);
+      continue;
+    }
 
     const heading = parseAtxHeading(line);
     if (heading !== null) {
@@ -407,6 +437,8 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
           subheadingItems: [],
           bulletItems: [],
           tableItems: [],
+          proseParagraphs: [],
+          currentParagraph: [],
           sawTableHeader: false,
           sawTableSeparator: false,
           sawNone: false,
@@ -414,6 +446,7 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
         continue;
       }
       if (active !== null && heading.level > active.headingLevel) {
+        flushParagraph(active);
         if (!isNonePlaceholder(heading.text)) {
           active.subheadingItems.push(heading.text);
         }
@@ -435,6 +468,8 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
           subheadingItems: [],
           bulletItems: [],
           tableItems: [],
+          proseParagraphs: [],
+          currentParagraph: [],
           sawTableHeader: false,
           sawTableSeparator: false,
           sawNone: false,
@@ -443,9 +478,14 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
       }
     }
 
-    if (active === null || trimmed.length === 0) continue;
+    if (active === null) continue;
+    if (trimmed.length === 0 || /^[-*_]{3,}$/u.test(trimmed)) {
+      flushParagraph(active);
+      continue;
+    }
 
     if (trimmed.startsWith("|")) {
+      flushParagraph(active);
       if (isTableSeparatorRow(trimmed)) {
         active.sawTableSeparator = true;
       } else if (!active.sawTableHeader && !active.sawTableSeparator) {
@@ -465,6 +505,7 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
 
     const listItem = parseTopLevelListItem(line);
     if (listItem !== null) {
+      flushParagraph(active);
       if (isNonePlaceholder(listItem)) {
         active.sawNone = true;
       } else {
@@ -473,9 +514,11 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
       continue;
     }
 
-    if (isNonePlaceholder(trimmed)) {
-      active.sawNone = true;
+    if (/^\s{3,}(?:[-*+]|\d+[.)])\s/u.test(line)) {
+      continue;
     }
+
+    active.currentParagraph.push(trimmed.replace(/^>\s?/u, ""));
   }
 
   finalizeActive();
@@ -490,40 +533,65 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
   };
 }
 
+const NEGATED_CHANGES_PATTERN =
+  /\b(?:(?:no|zero|without|not\s+requesting)\s+(?:[a-z]+\s+){0,2}?(?:changes?\s+(?:requested|needed|required)|request(?:ed|ing)?\s+changes|needs?\s+changes)|(?:does\s+not|doesn't|do\s+not|don't)\s+needs?\s+changes)\b/giu;
+const NEGATED_BLOCK_PATTERN =
+  /\b(?:(?:(?:does|did|do|will|would|should)\s+not|doesn't|didn't|don't|won't|wouldn't|shouldn't|never|without)\s+(?:[a-z]+\s+){0,1}?(?:block|blocks|blocking|blocked|reject|rejects|rejected)|not\s+(?:a\s+|an\s+)?(?:blocker|blockers|blocking|blocked|rejected)|non[- ]?block(?:ing|er|ers)?|(?:no|zero|without)\s+(?:[a-z]+\s+){0,2}?(?:block|blocks|blocker|blockers|blocking|rejections?))\b/giu;
+const NEGATED_FAIL_PATTERN =
+  /\b(?:(?:(?:does|did|do|will|would)\s+not|doesn't|didn't|don't|won't|wouldn't|never)\s+(?:[a-z]+\s+){0,1}?(?:fail|fails|failed|failing)|(?:no|zero|without)\s+(?:[a-z]+\s+){0,2}?(?:fail|fails|failed|failing|failures?)|not\s+(?:fail|failed|failing))\b/giu;
+const NEGATED_WARN_PATTERN = /\b(?:no|zero|without)\s+(?:[a-z]+\s+){0,2}?warnings?\b/giu;
+const EXPLICIT_DISAPPROVAL_PATTERN =
+  /\b(?:(?:do\s+not|don't|cannot|can't|won't|will\s+not|would\s+not|wouldn't|unable\s+to)\s+(?:merge|approve|ship)|not\s+(?:approve|approved|ready))\b/iu;
+const NEGATED_PASS_PATTERN =
+  /\b(?:does\s+not|doesn't|did\s+not|didn't|do\s+not|don't|will\s+not|won't|cannot|can't|not)\s+(?:pass|passing|passed)\b/iu;
+
 function matchVerdictToken(text: string): {
   readonly label: string;
   readonly kind: CouncilVerdictKind;
 } | null {
-  const sample = stripInlineMarkdown(text).slice(0, 240);
+  const sample = stripInlineMarkdown(text)
+    .replace(/[\u2018\u2019]/gu, "'")
+    .slice(0, 240);
   if (sample.length === 0) return null;
 
-  if (/\b(?:changes\s+requested|request(?:ed)?\s+changes|needs?\s+changes)\b/iu.test(sample)) {
+  // Neutralize negated non-blocking / non-failing / no-changes phrases before token matching
+  // so sentences like "No blockers, APPROVE" or "Does not fail" are never misclassified.
+  const stripped = sample
+    .replace(NEGATED_CHANGES_PATTERN, " ")
+    .replace(NEGATED_BLOCK_PATTERN, " ")
+    .replace(NEGATED_FAIL_PATTERN, " ")
+    .replace(NEGATED_WARN_PATTERN, " ");
+
+  if (/\b(?:changes\s+requested|request(?:ed)?\s+changes|needs?\s+changes)\b/iu.test(stripped)) {
     return { label: "CHANGES REQUESTED", kind: "changes" };
   }
-  if (/\b(?:do\s+not\s+(?:merge|approve|ship)|not\s+ready)\b/iu.test(sample)) {
+  if (EXPLICIT_DISAPPROVAL_PATTERN.test(stripped)) {
     return { label: "BLOCK", kind: "block" };
   }
-  if (/\b(?:block|blocked|reject|rejected)\b/iu.test(sample)) {
+  if (NEGATED_PASS_PATTERN.test(stripped)) {
+    return { label: "FAIL", kind: "block" };
+  }
+  if (/\b(?:block|blocked|reject|rejected)\b/iu.test(stripped)) {
     return { label: "BLOCK", kind: "block" };
   }
-  if (/\b(?:fail|failed)\b/iu.test(sample)) {
+  if (/\b(?:fail|failed)\b/iu.test(stripped)) {
     return { label: "FAIL", kind: "block" };
   }
   if (
-    /\b(?:approve(?:d)?\s+with\s+(?:nits|comments|minor)|conditional\s+approve)\b/iu.test(sample)
+    /\b(?:approve(?:d)?\s+with\s+(?:nits|comments|minor)|conditional\s+approve)\b/iu.test(stripped)
   ) {
     return { label: "APPROVE WITH NITS", kind: "warning" };
   }
-  if (/\b(?:warn|warning|caution)\b/iu.test(sample)) {
+  if (/\b(?:warn|warning|caution)\b/iu.test(stripped)) {
     return { label: "WARNING", kind: "warning" };
   }
-  if (/\b(?:approve|approved|lgtm)\b/iu.test(sample)) {
+  if (/\b(?:approve|approved|lgtm)\b/iu.test(stripped)) {
     return { label: "APPROVE", kind: "approve" };
   }
-  if (/\b(?:ready(?:\s+to\s+merge)?|ship\s+it)\b/iu.test(sample)) {
+  if (/\b(?:ready(?:\s+to\s+merge)?|ship\s+it)\b/iu.test(stripped)) {
     return { label: "READY", kind: "approve" };
   }
-  if (/\b(?:pass|passed)\b/iu.test(sample)) {
+  if (/\b(?:pass|passed)\b/iu.test(stripped)) {
     return { label: "PASS", kind: "approve" };
   }
   return null;

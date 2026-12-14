@@ -7,6 +7,7 @@ import {
   buildCouncilConsensusRadar,
   buildCouncilMatrix,
   buildPickedSynthesisDigest,
+  computeCouncilRoundDelta,
   councilSeverityPips,
   formatCouncilCellLabel,
   formatCouncilSeatBandLabel,
@@ -14,6 +15,7 @@ import {
   formatCouncilTopicLabel,
   readPersistedCouncilPicks,
   buildRemediationWaveDirective,
+  resolveDefaultCouncilFocus,
   selectCappedCouncilSeatKeys,
   selectCouncilBlockerTargets,
   selectDefaultCouncilRow,
@@ -484,6 +486,7 @@ describe("severity pips and persisted picks", () => {
           {
             seatKey: "a",
             severity: "na",
+            stance: "silent",
             label: "Still running",
             excerpt: "",
             codeSnippet: null,
@@ -497,6 +500,7 @@ describe("severity pips and persisted picks", () => {
           {
             seatKey: "a",
             severity: "blocker",
+            stance: "raised",
             label: "Still running",
             excerpt: "Agent prose",
             codeSnippet: null,
@@ -574,5 +578,439 @@ describe("severity pips and persisted picks", () => {
       "seat-9",
       "seat-38",
     ]);
+  });
+});
+
+describe("prose finding extraction, silent-vs-pass consensus, focus and R1->R2 deltas", () => {
+  it("extracts prose paragraphs under severity headings while skipping none placeholders", () => {
+    const matrix = buildCouncilMatrix([
+      seat(
+        { key: "seat-a", title: "Seat A" },
+        [
+          "## Verdict",
+          "BLOCK",
+          "",
+          "## Blockers",
+          "The retry loop leaks open sockets when upstream closes early.",
+          "",
+          "## Risks",
+          "Connection pool can starve under burst traffic.",
+        ].join("\n"),
+      ),
+      seat(
+        { key: "seat-b", title: "Seat B" },
+        [
+          "## Verdict",
+          "APPROVE",
+          "",
+          "## Blockers",
+          "None.",
+          "",
+          "## Risks",
+          "No risks identified.",
+        ].join("\n"),
+      ),
+    ]);
+
+    expect(matrix.seats[0]!.verdict).toMatchObject({ kind: "block", blockersCount: 1 });
+    expect(matrix.seats[1]!.verdict).toMatchObject({ kind: "approve", blockersCount: 0 });
+    expect(matrix.blockerCount).toBe(1);
+
+    const blockersRow = matrix.rows.find((row) => row.topicKey === "bucket:blockers")!;
+    expect(blockersRow.cellsBySeatKey["seat-a"]).toMatchObject({
+      severity: "blocker",
+      stance: "raised",
+      label: "The retry loop leaks open sockets when upstream closes early.",
+    });
+    expect(blockersRow.cellsBySeatKey["seat-b"]).toMatchObject({
+      severity: "pass",
+      stance: "explicit_pass",
+      label: "None found",
+    });
+
+    const risksRow = matrix.rows.find((row) => row.topicKey === "bucket:minor-risks")!;
+    expect(risksRow.cellsBySeatKey["seat-a"]).toMatchObject({
+      severity: "risk",
+      stance: "raised",
+      label: "Connection pool can starve under burst traffic.",
+    });
+    expect(risksRow.cellsBySeatKey["seat-b"]).toMatchObject({
+      severity: "pass",
+      stance: "explicit_pass",
+    });
+
+    const singleProse = buildCouncilMatrix([
+      seat(
+        { key: "seat-c", title: "Seat C" },
+        [
+          "## Verdict",
+          "BLOCK",
+          "",
+          "## Critical",
+          "Auth header bypasses signature verification.",
+          "",
+          "## Concerns",
+          "Retry jitter is deterministic across workers.",
+          "",
+          "## Findings",
+          "None.",
+        ].join("\n"),
+      ),
+    ]);
+    expect(singleProse.blockerCount).toBe(1);
+    expect(
+      singleProse.rows.find((row) => row.topicKey === "bucket:blockers")?.cellsBySeatKey["seat-c"],
+    ).toMatchObject({
+      severity: "blocker",
+      stance: "raised",
+      label: "Auth header bypasses signature verification.",
+    });
+    expect(
+      singleProse.rows.find((row) => row.topicKey === "bucket:minor-risks")?.cellsBySeatKey[
+        "seat-c"
+      ],
+    ).toMatchObject({
+      severity: "risk",
+      stance: "raised",
+      label: "Retry jitter is deterministic across workers.",
+    });
+  });
+
+  it("separates silent/unraised cells from explicit pass and never inflates agreement", () => {
+    const matrix = buildCouncilMatrix([
+      seat(
+        { key: "seat-a", title: "Seat A" },
+        [
+          "## Verdict",
+          "BLOCK",
+          "## Auth",
+          "Looks good, tokens are redacted.",
+          "## Retry leak",
+          "Blocker: retry loop leaks open sockets.",
+          "## Docs",
+          "Looks good.",
+        ].join("\n"),
+      ),
+      seat(
+        { key: "seat-b", title: "Seat B" },
+        ["## Verdict", "APPROVE", "## Auth", "Verified, looks good."].join("\n"),
+      ),
+      seat(
+        { key: "seat-c", title: "Seat C" },
+        ["## Verdict", "APPROVE", "## Auth", "LGTM."].join("\n"),
+      ),
+    ]);
+
+    const auth = matrix.rows.find((row) => row.topicKey === "auth")!;
+    const retryLeak = matrix.rows.find((row) => row.topicKey === "retry leak")!;
+    const docs = matrix.rows.find((row) => row.topicKey === "docs")!;
+
+    expect(auth.cellsBySeatKey["seat-a"]!.stance).toBe("explicit_pass");
+    expect(auth.cellsBySeatKey["seat-b"]!.stance).toBe("explicit_pass");
+    expect(auth.cellsBySeatKey["seat-c"]!.stance).toBe("explicit_pass");
+    expect(auth.hasDivergence).toBe(false);
+
+    // Retry leak: 1 blocker raised, 2 silent -> silent seats MUST NOT form a 2/3 majority.
+    expect(retryLeak.cellsBySeatKey["seat-a"]).toMatchObject({
+      severity: "blocker",
+      stance: "raised",
+    });
+    expect(retryLeak.cellsBySeatKey["seat-b"]).toMatchObject({
+      severity: "na",
+      stance: "silent",
+      label: "Not raised",
+    });
+    expect(retryLeak.cellsBySeatKey["seat-c"]!.stance).toBe("silent");
+    expect(retryLeak.hasDivergence).toBe(true);
+
+    // Docs: 1 explicit_pass, 2 silent -> silent seats MUST NOT agree with pass.
+    expect(docs.cellsBySeatKey["seat-a"]!.stance).toBe("explicit_pass");
+    expect(docs.cellsBySeatKey["seat-b"]!.stance).toBe("silent");
+    expect(docs.cellsBySeatKey["seat-c"]!.stance).toBe("silent");
+
+    // Row agreements: Auth = 3/3 (1.0), Retry leak = 1/3, Docs = 1/3 -> mean = 5/9 -> 56%.
+    expect(matrix.alignedPercent).toBe(56);
+    expect(matrix.roundSummary).toMatchObject({
+      outcome: "hold",
+      consensusState: "lone_blocker",
+      loneBlockerSeatKeys: ["seat-a"],
+      counts: {
+        approve: 2,
+        caution: 0,
+        changes: 0,
+        block: 1,
+        pending: 0,
+        failed: 0,
+        ready: 3,
+        total: 3,
+      },
+    });
+  });
+
+  it("never returns full_consensus with fewer than 2 ready verdicts or pending/failed/missing seats", () => {
+    const singleSeat = buildCouncilMatrix([seat({ key: "a" }, "## Verdict\nAPPROVE\nLGTM.")]);
+    expect(singleSeat.alignedPercent).toBe(0);
+    expect(singleSeat.roundSummary.consensusState).toBe("insufficient");
+
+    const withPending = buildCouncilMatrix([
+      seat({ key: "a" }, "## Verdict\nAPPROVE\nLGTM."),
+      seat({ key: "b" }, "## Verdict\nAPPROVE\nLGTM."),
+      seat({ key: "c", isActive: true, status: "running", phase: "thinking" }, ""),
+    ]);
+    expect(withPending.roundSummary.consensusState).toBe("pending");
+    expect(withPending.roundSummary.outcome).toBe("pending");
+    expect(withPending.roundSummary.counts).toMatchObject({
+      approve: 2,
+      pending: 1,
+      ready: 2,
+      total: 3,
+    });
+
+    const withLoading = buildCouncilMatrix([
+      seat({ key: "a" }, "## Verdict\nAPPROVE\nLGTM."),
+      seat({ key: "b" }, "## Verdict\nAPPROVE\nLGTM."),
+      {
+        agent: makeAgent({ key: "c" }),
+        reportMarkdown: "",
+        structuredResult: null,
+        isLoading: true,
+      },
+    ]);
+    expect(withLoading.roundSummary.consensusState).toBe("pending");
+
+    const withFailed = buildCouncilMatrix([
+      seat({ key: "a" }, "## Verdict\nAPPROVE\nLGTM."),
+      seat({ key: "b" }, "## Verdict\nAPPROVE\nLGTM."),
+      seat({ key: "c", isFailed: true, status: "failed" }, ""),
+    ]);
+    expect(withFailed.roundSummary.consensusState).toBe("majority");
+    expect(withFailed.roundSummary.outcome).toBe("mixed");
+
+    const withMissing = buildCouncilMatrix([
+      seat({ key: "a" }, "## Verdict\nAPPROVE\nLGTM."),
+      seat({ key: "b" }, "## Verdict\nAPPROVE\nLGTM."),
+      seat({ key: "c" }, ""),
+    ]);
+    expect(withMissing.roundSummary.consensusState).toBe("majority");
+
+    const fullConsensus = buildCouncilMatrix([
+      seat({ key: "a" }, "## Verdict\nAPPROVE\n## Auth\nLooks good."),
+      seat({ key: "b" }, "## Verdict\nAPPROVE\n## Auth\nVerified."),
+    ]);
+    expect(fullConsensus.roundSummary).toMatchObject({
+      outcome: "approve",
+      consensusState: "full_consensus",
+      loneBlockerSeatKeys: [],
+      counts: {
+        approve: 2,
+        caution: 0,
+        changes: 0,
+        block: 0,
+        pending: 0,
+        failed: 0,
+        ready: 2,
+        total: 2,
+      },
+    });
+
+    const splitRound = buildCouncilMatrix([
+      seat({ key: "a" }, "## Verdict\nAPPROVE\n## Auth\nLooks good."),
+      seat({ key: "b" }, "## Verdict\nCHANGES REQUESTED\n## Auth\nMajor: handle expired tokens."),
+    ]);
+    expect(splitRound.roundSummary).toMatchObject({
+      outcome: "changes",
+      consensusState: "split",
+      loneBlockerSeatKeys: [],
+    });
+  });
+
+  it("resolveDefaultCouncilFocus strictly prioritizes blockers over minor divergences", () => {
+    const unanimousBlockerWithMinorDivergence = buildCouncilMatrix([
+      seat(
+        { key: "seat-a" },
+        [
+          "## Verdict",
+          "BLOCK",
+          "## Formatting",
+          "Minor: rename local variable.",
+          "## Socket leak",
+          "Blocker: retry loop leaks open sockets.",
+        ].join("\n"),
+      ),
+      seat(
+        { key: "seat-b" },
+        [
+          "## Verdict",
+          "BLOCK",
+          "## Formatting",
+          "Looks good.",
+          "## Socket leak",
+          "Critical: sockets stay open on upstream close.",
+        ].join("\n"),
+      ),
+    ]);
+
+    expect(resolveDefaultCouncilFocus(unanimousBlockerWithMinorDivergence)).toEqual({
+      topicKey: "socket leak",
+      seatKey: "seat-a",
+    });
+
+    const loneBlockerPriority = buildCouncilMatrix([
+      seat(
+        { key: "seat-a" },
+        [
+          "## Verdict",
+          "APPROVE",
+          "## Naming",
+          "Minor: nitpick on helper name.",
+          "## Auth",
+          "Looks good.",
+        ].join("\n"),
+      ),
+      seat(
+        { key: "seat-b" },
+        [
+          "## Verdict",
+          "BLOCK",
+          "## Naming",
+          "Looks good.",
+          "## Auth",
+          "Blocker: token leaked in logs.",
+        ].join("\n"),
+      ),
+      seat(
+        { key: "seat-c" },
+        ["## Verdict", "APPROVE", "## Naming", "Looks good.", "## Auth", "Looks good."].join("\n"),
+      ),
+    ]);
+
+    expect(resolveDefaultCouncilFocus(loneBlockerPriority)).toEqual({
+      topicKey: "auth",
+      seatKey: "seat-b",
+    });
+
+    const majorOverMinorDivergence = buildCouncilMatrix([
+      seat(
+        { key: "seat-a" },
+        [
+          "## Verdict",
+          "CHANGES REQUESTED",
+          "## Formatting",
+          "Minor: spacing nit.",
+          "## Error handling",
+          "Major: retries swallow errors.",
+        ].join("\n"),
+      ),
+      seat(
+        { key: "seat-b" },
+        [
+          "## Verdict",
+          "CHANGES REQUESTED",
+          "## Formatting",
+          "Looks good.",
+          "## Error handling",
+          "Major: errors are dropped on retry.",
+        ].join("\n"),
+      ),
+    ]);
+
+    expect(resolveDefaultCouncilFocus(majorOverMinorDivergence)).toEqual({
+      topicKey: "error handling",
+      seatKey: "seat-a",
+    });
+
+    expect(resolveDefaultCouncilFocus(buildCouncilMatrix([]))).toEqual({
+      topicKey: null,
+      seatKey: null,
+    });
+  });
+
+  it("computeCouncilRoundDelta classifies resolved, persistent, and new findings across R1 -> R2", () => {
+    const r1 = buildCouncilMatrix([
+      seat(
+        { key: "a" },
+        [
+          "## Verdict",
+          "BLOCK",
+          "## Auth token leak",
+          "Blocker: refresh token is logged in plain text.",
+          "## Retry error paths",
+          "Major: retries swallow the original error.",
+          "## Cache staleness",
+          "Risk: race condition during logout.",
+        ].join("\n"),
+      ),
+      seat(
+        { key: "b" },
+        [
+          "## Verdict",
+          "CHANGES REQUESTED",
+          "## Auth token leak",
+          "Blocker: redact token before logging.",
+          "## Retry error paths",
+          "Major: preserve cause on retry.",
+          "## Cache staleness",
+          "Looks good.",
+        ].join("\n"),
+      ),
+    ]);
+
+    expect(computeCouncilRoundDelta(null, r1)).toBeNull();
+
+    const r2 = buildCouncilMatrix([
+      seat(
+        { key: "a" },
+        [
+          "## Verdict",
+          "CHANGES REQUESTED",
+          // Resolved: dropped to pass
+          "## Auth token leak",
+          "Verified, tokens are now redacted.",
+          // Persistent via strong token Jaccard overlap ("retry error paths" <-> "retry error handling paths")
+          "## Retry error handling paths",
+          "Major: still drops nested error cause.",
+          // New finding introduced in R2
+          "## Webhook timeout",
+          "Risk: missing timeout on outbound webhook call.",
+        ].join("\n"),
+      ),
+      seat(
+        { key: "b" },
+        [
+          "## Verdict",
+          "APPROVE",
+          "## Auth token leak",
+          "Looks good.",
+          "## Retry error handling paths",
+          "Looks good.",
+          "## Webhook timeout",
+          "Looks good.",
+        ].join("\n"),
+      ),
+    ]);
+
+    const delta = computeCouncilRoundDelta(r1, r2)!;
+    expect(delta).not.toBeNull();
+    expect(delta.statusByTopicKey).toEqual({
+      "retry error handling paths": "persistent",
+      "webhook timeout": "new",
+    });
+    expect(delta.resolvedTopics).toEqual([
+      {
+        topicKey: "auth token leak",
+        topicLabel: "Auth token leak",
+        previousSeverity: "blocker",
+      },
+      {
+        topicKey: "cache staleness",
+        topicLabel: "Cache staleness",
+        previousSeverity: "risk",
+      },
+    ]);
+    expect(delta.counts).toEqual({
+      resolved: 2,
+      persistent: 1,
+      newCount: 1,
+    });
   });
 });
