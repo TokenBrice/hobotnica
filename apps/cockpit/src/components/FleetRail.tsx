@@ -126,19 +126,18 @@ function resolvePlanTicks(agent: FleetAgentEntry): ReadonlyArray<PlanTickStatus>
   );
 }
 
-/** Three 2px laser bars under a seat: plan ticks, token burn against the wave, timeout fuse. */
-function SeatUnderBars({
-  agent,
-  totalTokens,
-  waveMaxTokens,
-  nowMs,
-}: {
-  readonly agent: FleetAgentEntry;
-  readonly totalTokens: number | null;
-  readonly waveMaxTokens: number;
-  readonly nowMs: number;
-}) {
-  const t = useT("fleet");
+interface SeatUnderBarMetrics {
+  readonly ticks: ReadonlyArray<PlanTickStatus>;
+  readonly burn: number | null;
+  readonly fuse: number | null;
+}
+
+function resolveSeatUnderBarMetrics(
+  agent: FleetAgentEntry,
+  totalTokens: number | null,
+  waveMaxTokens: number,
+  nowMs: number,
+): SeatUnderBarMetrics {
   const ticks = resolvePlanTicks(agent);
   const burn =
     totalTokens !== null && totalTokens > 0 && waveMaxTokens > 0
@@ -149,6 +148,13 @@ function SeatUnderBars({
     timeoutMs !== undefined && timeoutMs > 0 && agent.startedAtMs > 0
       ? clampPercent((((agent.completedAtMs ?? nowMs) - agent.startedAtMs) / timeoutMs) * 100)
       : null;
+  return { ticks, burn, fuse };
+}
+
+/** Three 2px laser bars under a seat: plan ticks, token burn against the wave, timeout fuse. */
+function SeatUnderBars({ metrics }: { readonly metrics: SeatUnderBarMetrics }) {
+  const t = useT("fleet");
+  const { ticks, burn, fuse } = metrics;
   if (ticks.length === 0 && burn === null && fuse === null) return null;
   const done = ticks.filter((status) => status === "completed" || status === "skipped").length;
   return (
@@ -197,6 +203,25 @@ function SeatUnderBars({
         </div>
       ) : null}
     </div>
+  );
+}
+
+function FleetRailTraces() {
+  return (
+    <svg
+      className="fleet-rail-traces"
+      viewBox="0 0 86 24"
+      fill="none"
+      stroke="currentColor"
+      aria-hidden="true"
+    >
+      <path d="M0 7H24L35 18H62L78 2" opacity=".42" />
+      <path d="M4 12H23L32 21H66L81 6" />
+      <path d="M23 3H41L48 10H61L65 6" stroke="var(--accent-brand)" />
+      <path d="M8 4h7m35 10h12m5 6 12-12" strokeWidth="2.5" opacity=".4" />
+      <circle cx="4" cy="12" r="2.5" fill="currentColor" />
+      <circle cx="65" cy="6" r="2.5" fill="var(--accent-brand)" stroke="none" />
+    </svg>
   );
 }
 
@@ -371,6 +396,11 @@ const FleetAgentRow = memo(function FleetAgentRow({
   const exceptionAttr = exceptionDataValue(exception);
   const blockingVerdictSummary =
     exception === "blocking_verdict" ? (agent.structuredVerdict?.summary ?? status.detail) : null;
+  const underBarMetrics = resolveSeatUnderBarMetrics(agent, totalTokens, waveMaxTokens, nowMs);
+  const hasUnderBars =
+    underBarMetrics.ticks.length > 0 ||
+    underBarMetrics.burn !== null ||
+    underBarMetrics.fuse !== null;
 
   return (
     <AgentRow
@@ -387,6 +417,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
       flatlined={waitState?.kind === "flatline"}
       waitState={waitState}
       hideTelemetry={true}
+      hideLaser={hasUnderBars}
       footer={
         /* Tier 4: Live detail / Operator Needs You / Failure / Blocking verdict / Completed preview / Collisions */
         <>
@@ -501,12 +532,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
               ) : null}
             </div>
           ) : null}
-          <SeatUnderBars
-            agent={agent}
-            totalTokens={totalTokens}
-            waveMaxTokens={waveMaxTokens}
-            nowMs={nowMs}
-          />
+          <SeatUnderBars metrics={underBarMetrics} />
         </>
       }
     >
@@ -1058,16 +1084,18 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
         ref={railRef}
         tabIndex={-1}
         aria-label={t("Fleet waves rail")}
+        data-fleet-rail=""
         data-focus-mode={focusMode ? "true" : undefined}
         className="flex h-full min-h-0 flex-col border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)] focus:outline-none"
       >
-        <div className="flex h-[var(--topbar-height)] shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)]/60 px-3">
-          <h2 className="text-xs font-medium text-[var(--ink-primary)]">{t("Fleet")}</h2>
+        <div className="fleet-rail-head">
+          <h2 className="fleet-rail-name">{t("Fleet")}</h2>
+          <FleetRailTraces />
           <button
             type="button"
             aria-label={t("Close fleet rail ({keys})", { keys: SHORTCUT.fleet })}
             onClick={() => setFleetRailOpen(threadId, false)}
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -1132,13 +1160,14 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
       ref={railRef}
       tabIndex={-1}
       aria-label={t("Fleet waves rail")}
+      data-fleet-rail=""
       data-focus-mode={focusMode ? "true" : undefined}
       onKeyDown={handleRailKeyDown}
       className="flex h-full min-h-0 flex-col border-l border-[var(--hairline-subtle)] bg-[var(--surface-rail)] focus:outline-none"
     >
-      <div className="flex h-[var(--topbar-height)] shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline-subtle)]/60 px-3">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <h2 className="text-xs font-medium text-[var(--ink-primary)]">{t("Fleet")}</h2>
+      <div className="fleet-rail-head">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="fleet-rail-name shrink-0">{t("Fleet")}</h2>
           <span
             aria-label={t(
               "{needsYou} need attention, {failed} failed, {running} running of {count} total agents",
@@ -1149,18 +1178,19 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                 count: summary.total,
               },
             )}
-            className="tabular-nums truncate text-2xs text-[var(--ink-muted)]"
+            className="fleet-rail-count truncate"
           >
-            ·{" "}
             {summary.needsYou
               ? t("{count} needs you", { count: summary.needsYou })
               : summary.failed
                 ? t("{count} failed", { count: summary.failed })
                 : summary.running
                   ? t("{count} running", { count: summary.running })
-                  : `${summary.total}`}
+                  : String(summary.total).padStart(2, "0")}
           </span>
         </div>
+
+        <FleetRailTraces />
 
         <div className="flex shrink-0 items-center gap-0.5">
           {compareCandidateKeys.length >= 2 ? (
@@ -1170,7 +1200,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
               data-fleet-focus="compare"
               title={`${compareLabel} (${SHORTCUT.council})`}
               onClick={handleOpenCompare}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[2px] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] px-2 font-mono text-2xs font-medium text-[var(--ink-secondary)] hover:border-[var(--syn-cyan-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <Columns2 className="h-3 w-3" />
               <span>
@@ -1188,18 +1218,18 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
             type="button"
             aria-label={t("Close fleet rail ({keys})", { keys: SHORTCUT.fleet })}
             onClick={() => setFleetRailOpen(threadId, false)}
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
-      <div className="shrink-0 px-2.5 pt-2 pb-2">
+      <div className="fleet-rail-filters shrink-0 px-2.5 pt-2 pb-2.5">
         <div
           role="tablist"
           aria-label={t("Filter fleet agents")}
-          className="grid grid-cols-[1fr_auto_1.25fr] gap-0.5 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5"
+          className="fleet-filter-strip grid grid-cols-[1fr_auto_1.25fr] gap-0.5 p-0.5"
         >
           {filterTabs.map((tab, index) => {
             const selected = filter === tab.id;
@@ -1219,14 +1249,10 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                   setConfirmWaveId(null);
                 }}
                 onKeyDown={(event) => handleFilterTabKeyDown(event, index)}
-                className={`flex min-w-0 cursor-pointer flex-wrap items-center justify-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 text-xs font-medium ${
-                  selected
-                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                    : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
-                }`}
+                className="fleet-filter-tab flex min-w-0 cursor-pointer flex-wrap items-center justify-center gap-1 rounded-[2px] px-1.5 py-1"
               >
                 <span>{tab.label}</span>
-                <span className="tabular-nums font-mono text-2xs opacity-75">{tab.count}</span>
+                <span className="fleet-filter-count tabular-nums">{tab.count}</span>
               </button>
             );
           })}

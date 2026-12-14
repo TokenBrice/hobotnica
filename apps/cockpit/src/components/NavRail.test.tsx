@@ -3261,4 +3261,229 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     });
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Delete thread");
   });
+
+  it("renders the 44px collapsed cybernetic spine with reticles, pane pips, overflow pill, and expand action", () => {
+    const projectsById = {
+      "proj-alpha": makeNamedProject("proj-alpha", "Alpha Repo"),
+      "proj-beta": makeNamedProject("proj-beta", "Beta Repo"),
+    };
+    const threadsById: Record<string, ReturnType<typeof makeNavThread>> = {};
+    for (let idx = 1; idx <= 14; idx += 1) {
+      const id = `t-spine-${String(idx).padStart(2, "0")}`;
+      const ts = new Date(Date.parse(T0) + idx * 60_000).toISOString();
+      threadsById[id] = makeNavThread(id, idx % 2 === 0 ? "proj-beta" : "proj-alpha", {
+        title: `Spine Thread ${idx}`,
+        createdAt: ts,
+        updatedAt: ts,
+        ...(idx === 14
+          ? {
+              pendingOperatorActionCount: 1,
+              pendingRuntimeRequest: { id: "req-14", kind: "command", createdAt: ts },
+            }
+          : {}),
+      });
+    }
+
+    const selectThread = vi.fn();
+    const onStartDraft = vi.fn();
+    const onOpenBeside = vi.fn();
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById,
+        threadsById,
+      },
+      activeThreadId: "t-spine-14",
+      workspace: {
+        count: 2,
+        order: ["t-spine-14", "t-spine-01"],
+        recent: ["t-spine-14", "t-spine-01"],
+        focus: false,
+        libraryPinned: false,
+        stagePinned: false,
+        fleetDrawer: false,
+        focusFleetOpen: false,
+        focusStageOpen: false,
+        replacement: null,
+      },
+      uiPrefs: { ...useCockpitStore.getState().uiPrefs, sidebarCollapsed: true },
+      selectThread,
+    });
+
+    act(() => {
+      root.render(
+        <NavRail
+          collapsed={true}
+          searchInputRef={createRef()}
+          onStartDraft={onStartDraft}
+          onOpenBeside={onOpenBeside}
+        />,
+      );
+    });
+
+    const aside = container.querySelector<HTMLElement>('[data-nav-collapsed="true"]');
+    expect(aside).not.toBeNull();
+    expect(aside?.classList.contains("nav-spine")).toBe(true);
+
+    const items = Array.from(
+      container.querySelectorAll<HTMLButtonElement>("[data-nav-spine-item]"),
+    );
+    expect(items).toHaveLength(12);
+    // Open pane 2 (t-spine-01, oldest) is preserved in the visible reticles alongside active pane 1 (t-spine-14).
+    const activeItem = container.querySelector<HTMLButtonElement>(
+      '[data-nav-spine-item="t-spine-14"]',
+    )!;
+    const paneTwoItem = container.querySelector<HTMLButtonElement>(
+      '[data-nav-spine-item="t-spine-01"]',
+    )!;
+    expect(activeItem.dataset.selected).toBe("true");
+    expect(activeItem.dataset.tone).toBe("needs");
+    expect(activeItem.querySelector("[data-spine-pane-pip]")?.textContent).toBe("01");
+    expect(activeItem.getAttribute("title")).toBe("Beta Repo · Spine Thread 14 · Approval");
+    expect(paneTwoItem.querySelector("[data-spine-pane-pip]")?.textContent).toBe("02");
+
+    // Clicking selects thread; Shift+click opens beside.
+    act(() => {
+      paneTwoItem.click();
+    });
+    expect(selectThread).toHaveBeenCalledWith("t-spine-01");
+
+    act(() => {
+      paneTwoItem.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+    });
+    expect(onOpenBeside).toHaveBeenCalledWith("t-spine-01");
+
+    // Overflow pill shows the remaining 2 active threads and expands the sidebar on click.
+    const overflowBtn = container.querySelector<HTMLButtonElement>(
+      '[data-nav-spine-overflow="true"]',
+    )!;
+    expect(overflowBtn.textContent).toBe("+2");
+
+    // New thread button works directly from the spine.
+    const newThreadBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New thread"]',
+    )!;
+    act(() => {
+      newThreadBtn.click();
+    });
+    expect(onStartDraft).toHaveBeenCalledTimes(1);
+
+    // Expand button restores the full sidebar immediately.
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open navigation"]',
+    )!;
+    act(() => {
+      expandBtn.click();
+    });
+    expect(useCockpitStore.getState().workspace.libraryPinned).toBe(true);
+  });
+
+  it("toggles sticky project sector headers, persists preference, collapses sectors, and reorders within a sector", () => {
+    window.localStorage.removeItem("hobotnica.cockpit.v1.navGroupByProject");
+    const dispatchCommand = vi.fn().mockResolvedValue(undefined);
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: {
+          "proj-alpha": makeNamedProject("proj-alpha", "Alpha Repo"),
+          "proj-beta": makeNamedProject("proj-beta", "Beta Repo"),
+        },
+        threadsById: {
+          "t-a1": makeNavThread("t-a1", "proj-alpha", {
+            title: "Alpha First",
+            createdAt: T3,
+            updatedAt: T3,
+            pendingOperatorActionCount: 1,
+            pendingRuntimeRequest: { id: "req-a1", kind: "command", createdAt: T3 },
+          }),
+          "t-b1": makeNavThread("t-b1", "proj-beta", {
+            title: "Beta Only",
+            createdAt: T2,
+            updatedAt: T2,
+            status: "running",
+            activityRunStatus: "running",
+          }),
+          "t-a2": makeNavThread("t-a2", "proj-alpha", {
+            title: "Alpha Second",
+            createdAt: T1,
+            updatedAt: T1,
+          }),
+        },
+      },
+      activeThreadId: "t-a1",
+      dispatchCommand,
+    });
+
+    act(() => {
+      root.render(<NavRail searchInputRef={createRef()} onStartDraft={vi.fn()} />);
+    });
+
+    // Grouping starts off by default so flat drag-reorder stays intact.
+    const toggle = container.querySelector<HTMLButtonElement>('[data-nav-group-toggle="true"]')!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelector("[data-project-sector]")).toBeNull();
+
+    act(() => {
+      toggle.click();
+    });
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(window.localStorage.getItem("hobotnica.cockpit.v1.navGroupByProject")).toBe("1");
+
+    const sectors = Array.from(container.querySelectorAll<HTMLElement>("[data-project-sector]"));
+    expect(sectors.map((el) => el.dataset.projectSector)).toEqual(["proj-alpha", "proj-beta"]);
+
+    const alphaHeader = sectors[0]!.querySelector<HTMLButtonElement>(".nav-sector-head")!;
+    expect(alphaHeader.querySelector(".nav-sector-title")?.textContent).toBe("Alpha Repo");
+    expect(alphaHeader.querySelector(".nav-sector-count")?.textContent).toBe("02");
+    expect(alphaHeader.querySelector("[data-sector-pip]")?.getAttribute("data-sector-pip")).toBe(
+      "needs",
+    );
+
+    const betaHeader = sectors[1]!.querySelector<HTMLButtonElement>(".nav-sector-head")!;
+    expect(betaHeader.querySelector(".nav-sector-count")?.textContent).toBe("01");
+    expect(betaHeader.querySelector("[data-sector-pip]")?.getAttribute("data-sector-pip")).toBe(
+      "working",
+    );
+
+    // Drag-reorder inside Alpha sector moves t-a1 after t-a2.
+    const alphaCards = Array.from(sectors[0]!.querySelectorAll<HTMLElement>("[data-thread-card]"));
+    expect(alphaCards.map((el) => el.dataset.threadCard)).toEqual(["t-a1", "t-a2"]);
+    alphaCards.forEach((card, index) => {
+      const top = 100 + index * 60;
+      vi.spyOn(card, "getBoundingClientRect").mockReturnValue({
+        x: 0,
+        y: top,
+        top,
+        bottom: top + 60,
+        left: 0,
+        right: 240,
+        width: 240,
+        height: 60,
+        toJSON: () => ({}),
+      });
+    });
+    act(() => {
+      alphaCards[0]!.dispatchEvent(makePointerEvent("pointerdown", { clientX: 40, clientY: 120 }));
+      window.dispatchEvent(makePointerEvent("pointermove", { clientX: 40, clientY: 210 }));
+      window.dispatchEvent(makePointerEvent("pointerup", { clientX: 40, clientY: 210 }));
+    });
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "thread.active.reorder",
+        threadId: "t-a1",
+      }),
+    );
+
+    // Collapsing a sector hides its threads while keeping its header visible.
+    act(() => {
+      alphaHeader.dispatchEvent(makePointerEvent("pointerdown", { clientX: 20, clientY: 80 }));
+      alphaHeader.click();
+    });
+    expect(alphaHeader.getAttribute("aria-expanded")).toBe("false");
+    expect(sectors[0]!.querySelector("[data-sector-threads]")).toBeNull();
+
+    window.localStorage.removeItem("hobotnica.cockpit.v1.navGroupByProject");
+  });
 });

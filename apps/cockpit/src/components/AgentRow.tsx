@@ -222,6 +222,7 @@ export function AgentRow({
   flatlined = false,
   waitState = null,
   hideTelemetry = false,
+  hideLaser = false,
   laserStart,
   children,
   footer,
@@ -237,6 +238,8 @@ export function AgentRow({
   readonly waitState?: SeatWaitState | null | undefined;
   /** Hosts that draw their own seat telemetry (the fleet rail) skip the row's tape and diff bar. */
   readonly hideTelemetry?: boolean | undefined;
+  /** Suppress the bottom laser when the host renders its own SeatUnderBars stack. */
+  readonly hideLaser?: boolean | undefined;
   /** CSS offset where an active seat's elapsed laser starts, such as its wave-relative start. */
   readonly laserStart?: string | undefined;
   /** Header rows rendered above the plan progress. */
@@ -253,8 +256,9 @@ export function AgentRow({
   const plan = agent.planProgress;
   const active = status?.isActive ?? agent.isActive;
   const stalled = flatlined || waitState?.kind === "flatline";
-  const laser =
-    plan && plan.total > 0
+  const laser = hideLaser
+    ? null
+    : plan && plan.total > 0
       ? {
           mode: "plan",
           start: "0%",
@@ -375,7 +379,7 @@ function AgentPlanProgress({
   const planSteps = planProgress.steps ?? [];
 
   return (
-    <div className="space-y-1 pl-1">
+    <div className="space-y-1 pl-8" data-agent-plan-progress="">
       <div className="flex min-w-0 items-center gap-2 text-2xs">
         {planSteps.length > 0 ? (
           <button
