@@ -1,47 +1,36 @@
-import { ArrowDownToLine, Check, Columns2, Waves, X } from "lucide-react";
+import { AlertTriangle, Columns2 } from "lucide-react";
 import {
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
-  type ReactNode,
 } from "react";
 
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-council.css";
 import { useT, type Translator } from "../../i18n/index.ts";
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
-import { seatColorStyle } from "../../state/subagentFormat.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
-  type CouncilMatrixInput,
-  buildCouncilConsensusRadar,
   buildCouncilMatrix,
-  buildPickedSynthesisDigest,
-  buildRemediationWaveDirective,
-  COUNCIL_PICKS_TOUCHED_KEY,
-  councilSeverityPips,
+  councilSeverityRank,
   formatCouncilCellLabel,
-  formatCouncilSeatBandLabel,
   formatCouncilSeverityLabel,
   formatCouncilTopicLabel,
-  indexCouncilFindings,
-  isPickableCell,
-  readPersistedCouncilPicks,
+  resolveDefaultCouncilFocus,
   selectCappedCouncilSeatKeys,
   selectCouncilBlockerTargets,
-  selectDefaultCouncilRow,
-  selectDefaultSynthesisPicks,
   type CouncilBlockerTarget,
   type CouncilCellSeverity,
+  type CouncilCellStance,
   type CouncilMatrixData,
+  type CouncilMatrixInput,
   type CouncilMatrixSeat,
   type CouncilMatrixTopicRow,
-  type CouncilPickedFinding,
+  type CouncilRoundDelta,
 } from "../../state/councilMatrix.ts";
 import {
   computeReportContentHash,
@@ -54,34 +43,51 @@ import {
   subscribeCouncilScopeMemory,
   type CouncilReportChangeNotice,
   type SavedCouncilPassage,
-  type SavedCouncilPickMeta,
   type SeatResultVersion,
 } from "../../state/councilSessionCache.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
 import { parseWorkspaceDiffStat } from "../../state/neuralTape.ts";
+import { seatColorStyle } from "../../state/subagentFormat.ts";
 import {
   CouncilChangeNotices,
-  CouncilDraftHandoffPreview,
+  CouncilHeroHeader,
   CouncilOverviewBar,
+  CouncilRoundProgressionBar,
   CouncilStateGlyph,
   type CouncilOverviewMarkSeat,
+  type CouncilRoundTabItem,
   type CouncilVisualStateKind,
 } from "./CouncilHandoffParts.tsx";
+import { CouncilObservatory } from "./CouncilObservatory.tsx";
+import { CouncilReadingDesk } from "./CouncilReadingDesk.tsx";
 import { DiffTapeBar } from "./SynapticMeters.tsx";
 
 export type CouncilVerdictMatrixSeatInput = CouncilMatrixInput;
+
+export interface CouncilWorkingSetCollision {
+  readonly path: string;
+  readonly seatTitles: ReadonlyArray<string>;
+}
 
 export interface CouncilVerdictMatrixProps {
   readonly threadId: string;
   readonly threadTitle?: string | null | undefined;
   readonly seats: ReadonlyArray<CouncilVerdictMatrixSeatInput>;
+  readonly viewMode?: "observatory" | "matrix" | undefined;
+  readonly precomputedMatrix?: CouncilMatrixData | undefined;
   readonly scopeKey?: string | null | undefined;
-  readonly sourceLabel?: string | null | undefined;
   readonly seatVersionsByKey?: ReadonlyMap<string, SeatResultVersion> | undefined;
   readonly externalChangeNotices?: ReadonlyArray<CouncilReportChangeNotice> | undefined;
   readonly onDismissExternalNotices?: (() => void) | undefined;
+  readonly rounds?: ReadonlyArray<CouncilRoundTabItem> | undefined;
+  readonly roundDelta?: CouncilRoundDelta | null | undefined;
+  readonly currentRoundNumber?: number | null | undefined;
+  readonly previousRoundNumber?: number | null | undefined;
+  readonly workingSetCollisions?: ReadonlyArray<CouncilWorkingSetCollision> | undefined;
+  readonly onSelectRound?: ((waveId: string) => void) | undefined;
+  readonly onSelectResolvedTopic?: ((topicKey: string) => void) | undefined;
   readonly onInspectSeat: (agent: FleetAgentEntry) => void;
-  readonly onInsertDigest: (markdown: string) => void;
+  readonly onOpenRawReport?: ((seat: CouncilMatrixSeat, topicKey: string) => void) | undefined;
   readonly onSwitchToRawColumns?: (() => void) | undefined;
 }
 
@@ -89,7 +95,7 @@ type SeatPillTone = "approve" | "block" | "failed" | "approval" | "changes" | "w
 type SeatReportState = "working" | "missing" | "ready";
 
 const SEAT_STRIP_CAP = 16;
-const EVIDENCE_SEAT_CAP = 12;
+const ICON_SIZE = 14;
 
 function seatReportState(input: CouncilVerdictMatrixSeatInput | undefined): SeatReportState {
   if (input === undefined) return "missing";
@@ -105,38 +111,6 @@ function visualStateOfSeat(seat: CouncilMatrixSeat): CouncilVisualStateKind {
   if (seat.exceptionKind === "blocking") return "blocking";
   if (seat.reportState === "pending" || seat.reportState === "missing") return "pending";
   return "completed";
-}
-
-const ICON_SIZE = 14;
-// Consensus arc radar geometry (viewBox 160x86, hub at the bottom center).
-const RADAR_CX = 80;
-const RADAR_CY = 78;
-const RADAR_OUTER_R = 58;
-const RADAR_LED_R = 45;
-const RADAR_SPIKE_R = 64;
-const BAND_COLOR = {
-  approve: "var(--status-success)",
-  changes: "var(--status-needs-you)",
-  block: "var(--status-failed)",
-  pending: "var(--ink-faint)",
-} as const;
-
-function polar(radius: number, fraction: number): { readonly x: number; readonly y: number } {
-  const theta = Math.PI * (1 - fraction);
-  return {
-    x: Math.round((RADAR_CX + radius * Math.cos(theta)) * 100) / 100,
-    y: Math.round((RADAR_CY - radius * Math.sin(theta)) * 100) / 100,
-  };
-}
-
-/** Clockwise arc over the top between two sweep fractions, trimmed by `gapPx` at each end. */
-function radarArcPath(radius: number, start: number, end: number, gapPx: number): string {
-  const trim = gapPx / (Math.PI * radius);
-  const from = Math.min(start + trim, (start + end) / 2);
-  const to = Math.max(end - trim, (start + end) / 2);
-  const a = polar(radius, from);
-  const b = polar(radius, to);
-  return `M ${a.x} ${a.y} A ${radius} ${radius} 0 0 1 ${b.x} ${b.y}`;
 }
 
 function resolveSeatPill(
@@ -183,29 +157,6 @@ function resolveSeatPill(
         glyph: null,
       };
   }
-}
-
-function SeverityPill({
-  severity,
-  title,
-}: {
-  readonly severity: CouncilCellSeverity;
-  readonly title?: string | undefined;
-}) {
-  const t = useT("council");
-  const pips = councilSeverityPips(severity);
-  return (
-    <span className="syn-sev" data-sev={severity} data-pips={pips} title={title}>
-      {pips > 0 ? (
-        <span className="syn-sev-pips" aria-hidden="true">
-          {Array.from({ length: pips }, (_, index) => (
-            <i key={index} />
-          ))}
-        </span>
-      ) : null}
-      {formatCouncilSeverityLabel(severity, t)}
-    </span>
-  );
 }
 
 function SeatVerdictCard({
@@ -280,199 +231,154 @@ function SeatVerdictCard({
   );
 }
 
-/** Who is in scope and which reports are still unresolved or missing, before any evidence. */
-function SeatScope({
-  threadTitle,
-  seats,
-  divergenceCount,
+/** Distinct geometric glyph per cell stance & severity so silent is never confused with pass. */
+function MatrixCellGlyph({
+  severity,
+  stance,
 }: {
-  readonly threadTitle: string | null | undefined;
-  readonly seats: ReadonlyArray<CouncilVerdictMatrixSeatInput>;
-  readonly divergenceCount: number;
+  readonly severity: CouncilCellSeverity;
+  readonly stance: CouncilCellStance;
 }) {
-  const t = useT("council");
-  const states = seats.map(seatReportState);
-  const count = (state: SeatReportState) => states.filter((value) => value === state).length;
-  const working = count("working");
-  const missing = count("missing");
-  const facts: ReadonlyArray<{
-    readonly key: string;
-    readonly text: string;
-    readonly tone?: string;
-  }> = [
-    {
-      key: "seats",
-      text:
-        seats.length === 1
-          ? t("{count} seat", { count: seats.length })
-          : t("{count} seats", { count: seats.length }),
-    },
-    { key: "reported", text: t("{count} reported", { count: count("ready") }), tone: "done" },
-    ...(working > 0
-      ? [{ key: "working", text: t("{count} working", { count: working }), tone: "working" }]
-      : []),
-    ...(missing > 0
-      ? [{ key: "missing", text: t("{count} no report", { count: missing }), tone: "attention" }]
-      : []),
-    ...(divergenceCount > 0
-      ? [
-          {
-            key: "divergent",
-            text:
-              divergenceCount === 1
-                ? t("{count} unresolved topic", { count: divergenceCount })
-                : t("{count} unresolved topics", { count: divergenceCount }),
-            tone: "attention",
-          },
-        ]
-      : []),
-  ];
-  return (
-    <div className="syn-council-scope" role="group" aria-label={t("Seat scope")}>
-      <span className="syn-council-mono syn-council-scope-label">{t("Scope")}</span>
-      <span className="syn-council-scope-thread">{threadTitle ?? t("This thread")}</span>
-      <ul className="syn-council-scope-facts">
-        {facts.map((fact) => (
-          <li key={fact.key} data-scope-fact={fact.key} data-tone={fact.tone}>
-            {fact.text}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function ConsensusGauge({
-  matrix,
-  pendingSeatKeys,
-}: {
-  readonly matrix: CouncilMatrixData;
-  readonly pendingSeatKeys: ReadonlySet<string>;
-}) {
-  const t = useT("council");
-  const percent = matrix.alignedPercent;
-  const radar = buildCouncilConsensusRadar(matrix, pendingSeatKeys);
-  const blockerDivergence = matrix.rows.filter(
-    (row) => row.hasDivergence && row.highestSeverity === "blocker",
-  ).length;
-  const caption =
-    blockerDivergence > 0
-      ? t("{count} BLOCKER DIVERGENCE", { count: blockerDivergence })
-      : matrix.divergenceCount > 0
-        ? matrix.divergenceCount === 1
-          ? t("{count} DIVERGENT TOPIC", { count: matrix.divergenceCount })
-          : t("{count} DIVERGENT TOPICS", { count: matrix.divergenceCount })
-        : t("FULL CONSENSUS");
-  const cellSpan = 1 / radar.totalCells;
-  return (
-    <div
-      className="syn-council-gauge syn-surface hud-chamfer-sm"
-      data-split={matrix.splitVerdict ? "true" : "false"}
-    >
+  if (stance === "silent" || severity === "na") {
+    return (
       <svg
-        viewBox="0 0 160 86"
-        width={160}
-        height={86}
-        role="img"
-        aria-label={t("Consensus {percent}% aligned", { percent })}
-        data-consensus-radar=""
+        viewBox="0 0 14 14"
+        width={13}
+        height={13}
+        aria-hidden="true"
+        focusable="false"
+        data-cell-glyph="silent"
+      >
+        <circle cx={7} cy={7} r={4.2} fill="none" stroke="currentColor" strokeWidth={1.3} />
+      </svg>
+    );
+  }
+  if (stance === "explicit_pass" || severity === "pass") {
+    return (
+      <svg
+        viewBox="0 0 14 14"
+        width={13}
+        height={13}
+        aria-hidden="true"
+        focusable="false"
+        data-cell-glyph="pass"
       >
         <path
-          className="syn-council-radar-track"
-          d={radarArcPath(RADAR_OUTER_R, 0, 1, 0)}
-          strokeWidth={9}
+          d="M2.8 7.4L5.8 10.2L11.4 3.8"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          strokeLinejoin="round"
         />
-        <g data-radar-arcs="">
-          {radar.arcs.map((arc) => (
-            <g key={arc.seatKey} data-radar-arc={arc.seatKey} data-band={arc.band}>
-              <title>{`${arc.title} · ${formatCouncilSeatBandLabel(arc.band, t)}`}</title>
-              <path
-                d={radarArcPath(RADAR_OUTER_R, arc.startFraction, arc.endFraction, 1)}
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={7}
-                className="syn-council-radar-arc"
-                style={{ color: arc.providerColorVar }}
-              />
-              <path
-                d={radarArcPath(RADAR_OUTER_R - 6.5, arc.startFraction, arc.endFraction, 1)}
-                fill="none"
-                stroke={BAND_COLOR[arc.band]}
-                strokeWidth={1.5}
-              />
-            </g>
-          ))}
-        </g>
-        <g data-radar-leds={radar.litCells}>
-          {Array.from({ length: radar.totalCells }, (_, index) => (
-            <path
-              key={index}
-              data-lit={index < radar.litCells ? "true" : "false"}
-              d={radarArcPath(RADAR_LED_R, index * cellSpan, (index + 1) * cellSpan, 0.9)}
-              className="syn-council-radar-led"
-              strokeWidth={5}
-            />
-          ))}
-        </g>
-        <g data-radar-spikes={radar.spikes.length}>
-          {radar.spikes.map((spike) => {
-            const tip = polar(RADAR_SPIKE_R + 3 + 9 * spike.weight, spike.fraction);
-            const left = polar(RADAR_SPIKE_R, spike.fraction - 0.012);
-            const right = polar(RADAR_SPIKE_R, spike.fraction + 0.012);
-            return (
-              <polygon
-                key={spike.topicKey}
-                data-radar-spike={spike.tone}
-                points={`${left.x},${left.y} ${tip.x},${tip.y} ${right.x},${right.y}`}
-                fill={spike.tone === "blocker" ? "var(--status-failed)" : "var(--status-needs-you)"}
-              >
-                <title>{formatCouncilTopicLabel(spike.topicKey, spike.topicLabel, t)}</title>
-              </polygon>
-            );
-          })}
-        </g>
-        <text className="syn-council-gauge-pct" x={RADAR_CX} y={RADAR_CY - 6} textAnchor="middle">
-          {`${percent}%`}
-        </text>
       </svg>
-      <div className="syn-council-gauge-copy">
-        <span className="syn-council-mono">
-          {t("{percent}% ALIGNED · {caption}", { percent, caption })}
-        </span>
-        {matrix.splitVerdict ? (
-          <span className="syn-council-mono syn-council-split-badge">{t("SPLIT VERDICT")}</span>
-        ) : null}
-      </div>
-    </div>
+    );
+  }
+  if (severity === "blocker") {
+    return (
+      <svg
+        viewBox="0 0 14 14"
+        width={13}
+        height={13}
+        aria-hidden="true"
+        focusable="false"
+        data-cell-glyph="blocker"
+      >
+        <path
+          d="M2.5 9.8L7 4.2L11.5 9.8"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={2}
+          strokeLinecap="square"
+          strokeLinejoin="miter"
+        />
+      </svg>
+    );
+  }
+  if (severity === "major" || severity === "risk") {
+    return (
+      <svg
+        viewBox="0 0 14 14"
+        width={13}
+        height={13}
+        aria-hidden="true"
+        focusable="false"
+        data-cell-glyph={severity}
+      >
+        <path
+          d="M7 1.8L12.2 7L7 12.2L1.8 7Z"
+          fill="currentColor"
+          fillOpacity={0.22}
+          stroke="currentColor"
+          strokeWidth={1.5}
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      viewBox="0 0 14 14"
+      width={13}
+      height={13}
+      aria-hidden="true"
+      focusable="false"
+      data-cell-glyph={severity}
+    >
+      <circle cx={7} cy={7} r={3.2} fill="currentColor" />
+    </svg>
   );
 }
 
-function AlignmentMatrix({
+function bestSeatForTopicRow(matrix: CouncilMatrixData, row: CouncilMatrixTopicRow): string | null {
+  let bestKey: string | null = null;
+  let bestRank = Number.POSITIVE_INFINITY;
+  for (const seat of matrix.seats) {
+    const cell = row.cellsBySeatKey[seat.key];
+    if (!cell || cell.stance === "silent") continue;
+    const rank = councilSeverityRank(cell.severity);
+    if (rank < bestRank) {
+      bestRank = rank;
+      bestKey = seat.key;
+    }
+  }
+  return bestKey ?? matrix.seats[0]?.key ?? null;
+}
+
+function CompactFindingsMatrix({
   matrix,
   visibleSeats,
-  selectedKey,
+  selectedTopicKey,
+  selectedSeatKey,
+  roundDelta,
   scrollRef,
   onScroll,
-  onSelect,
+  onSelectCoordinate,
 }: {
   readonly matrix: CouncilMatrixData;
   readonly visibleSeats: ReadonlyArray<CouncilMatrixSeat>;
-  readonly selectedKey: string | null;
+  readonly selectedTopicKey: string | null;
+  readonly selectedSeatKey: string | null;
+  readonly roundDelta?: CouncilRoundDelta | null | undefined;
   readonly scrollRef: (el: HTMLDivElement | null) => void;
   readonly onScroll: (scrollTop: number) => void;
-  readonly onSelect: (topicKey: string) => void;
+  readonly onSelectCoordinate: (coord: {
+    readonly topicKey: string;
+    readonly seatKey: string | null;
+  }) => void;
 }) {
   const t = useT("council");
   const gridStyle = {
     "--syn-council-seats": String(Math.max(1, visibleSeats.length)),
   } as CSSProperties;
+
   return (
     <section
-      aria-label={t("Alignment matrix")}
+      aria-label={t("Compact findings matrix")}
       className="syn-council-panel syn-council-matrix syn-surface"
+      data-council-compact-matrix="true"
     >
       <div className="syn-council-panel-head syn-council-mono">
-        <span>{t("Alignment matrix")}</span>
+        <span>{t("Findings matrix")}</span>
         <span>
           {matrix.rows.length === 1
             ? t("· {count} topic", { count: matrix.rows.length })
@@ -486,7 +392,7 @@ function AlignmentMatrix({
         onScroll={(event) => onScroll(event.currentTarget.scrollTop)}
       >
         <div className="syn-council-matrix-row syn-council-matrix-head syn-council-mono">
-          <span>{t("Topic")}</span>
+          <span className="syn-council-matrix-sticky">{t("Topic")}</span>
           {visibleSeats.map((seat) => {
             const seatBadge = formatSeatIdentityBadge(seat.seatIndex, t);
             return (
@@ -509,568 +415,139 @@ function AlignmentMatrix({
         {matrix.rows.length === 0 ? (
           <p className="syn-council-empty">{t("No findings to align yet.")}</p>
         ) : (
-          matrix.rows.map((row) => (
-            <button
-              key={row.topicKey}
-              type="button"
-              className="syn-council-matrix-row"
-              aria-pressed={row.topicKey === selectedKey}
-              data-topic-key={row.topicKey}
-              data-divergent={row.hasDivergence ? "true" : "false"}
-              data-severity={row.highestSeverity}
-              onClick={() => onSelect(row.topicKey)}
-            >
-              <span className="syn-council-topic">
-                {row.hasDivergence ? (
-                  <span
-                    className="syn-council-divergence"
-                    title={t("Seats diverge on this topic")}
-                  />
-                ) : null}
-                <span>{formatCouncilTopicLabel(row.topicKey, row.topicLabel, t)}</span>
-              </span>
-              {visibleSeats.map((seat) => {
-                const cell = row.cellsBySeatKey[seat.key];
-                return (
-                  <SeverityPill
-                    key={seat.key}
-                    severity={cell?.severity ?? "na"}
-                    title={
-                      cell
-                        ? `${seat.title}: ${formatCouncilCellLabel(cell, row.topicKey, t)}`
-                        : undefined
-                    }
-                  />
-                );
-              })}
-            </button>
-          ))
-        )}
-      </div>
-    </section>
-  );
-}
-
-const SNIPPET_TOKEN_PATTERN =
-  /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\/\/.*$|\b(?:const|let|var|function|return|if|else|for|while|import|from|export|async|await|new|class|type|interface|def|fn|pub|match|true|false|null|undefined|None|self)\b|\b\d+(?:\.\d+)?\b)/gu;
-
-function tokenClassName(token: string): string {
-  if (token.startsWith("//")) return "syn-tok-c";
-  if (/^["'`]/u.test(token)) return "syn-tok-s";
-  if (/^\d/u.test(token)) return "syn-tok-n";
-  return "syn-tok-k";
-}
-
-function highlightSnippet(code: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  let offset = 0;
-  for (const line of code.split("\n")) {
-    const lineKey = `l${offset}`;
-    if (offset > 0) nodes.push("\n");
-    if (/^\+(?!\+\+)/u.test(line) || /^-(?!--)/u.test(line)) {
-      nodes.push(
-        <span key={lineKey} className={line.startsWith("+") ? "syn-tok-add" : "syn-tok-del"}>
-          {line}
-        </span>,
-      );
-    } else if (/^\s*#/u.test(line)) {
-      nodes.push(
-        <span key={lineKey} className="syn-tok-c">
-          {line}
-        </span>,
-      );
-    } else {
-      let cursor = 0;
-      for (const match of line.matchAll(SNIPPET_TOKEN_PATTERN)) {
-        const start = match.index;
-        if (start > cursor) nodes.push(line.slice(cursor, start));
-        nodes.push(
-          <span key={`t${offset + start}`} className={tokenClassName(match[0])}>
-            {match[0]}
-          </span>,
-        );
-        cursor = start + match[0].length;
-      }
-      if (cursor < line.length) nodes.push(line.slice(cursor));
-    }
-    offset += line.length + 1;
-  }
-  return nodes;
-}
-
-function EvidenceDrawer({
-  row,
-  seats,
-  focusedSeatKey,
-  inputsByKey,
-  pickedIds,
-  showAllEvidence,
-  onToggleShowAllEvidence,
-  scrollRef,
-  cardRefs,
-  onScroll,
-  onFocusPassage,
-  onTogglePick,
-  onInspectSeat,
-}: {
-  readonly row: CouncilMatrixTopicRow | null;
-  readonly seats: ReadonlyArray<CouncilMatrixSeat>;
-  readonly focusedSeatKey: string | null;
-  readonly inputsByKey: ReadonlyMap<string, CouncilVerdictMatrixSeatInput>;
-  readonly pickedIds: ReadonlySet<string>;
-  readonly showAllEvidence: boolean;
-  readonly onToggleShowAllEvidence: () => void;
-  readonly scrollRef: (el: HTMLDivElement | null) => void;
-  readonly cardRefs: React.MutableRefObject<Map<string, HTMLElement>>;
-  readonly onScroll: (scrollTop: number) => void;
-  readonly onFocusPassage: (seat: CouncilMatrixSeat) => void;
-  readonly onTogglePick: (findingId: string) => void;
-  readonly onInspectSeat: (agent: FleetAgentEntry) => void;
-}) {
-  const t = useT("council");
-  const displayTopic = row ? formatCouncilTopicLabel(row.topicKey, row.topicLabel, t) : null;
-  const displayedSeats = useMemo(() => {
-    if (row === null) return [];
-    if (seats.length <= EVIDENCE_SEAT_CAP || showAllEvidence) return seats;
-    const findings = seats.filter((seat) => {
-      const cell = row.cellsBySeatKey[seat.key];
-      return cell !== undefined && cell.severity !== "na" && cell.severity !== "pass";
-    });
-    const visible = new Set(
-      selectCappedCouncilSeatKeys(
-        seats,
-        EVIDENCE_SEAT_CAP,
-        focusedSeatKey,
-        findings.map((seat) => seat.key),
-      ),
-    );
-    return seats.filter((seat) => visible.has(seat.key));
-  }, [focusedSeatKey, row, seats, showAllEvidence]);
-  const hiddenCount = row === null ? 0 : Math.max(0, seats.length - displayedSeats.length);
-
-  return (
-    <section
-      aria-label={t("Evidence and divergence")}
-      className="syn-council-panel syn-council-drawer syn-surface-rim"
-    >
-      <div className="syn-council-panel-head syn-council-mono">
-        <span>{t("Evidence")}</span>
-        {row ? (
-          <>
-            <span className="syn-council-drawer-title">{displayTopic}</span>
-            <SeverityPill severity={row.highestSeverity} />
-            {row.hasDivergence ? (
-              <span className="syn-council-split-badge">{t("DIVERGENT")}</span>
-            ) : (
-              <span>{t("ALIGNED")}</span>
-            )}
-          </>
-        ) : null}
-        {row !== null &&
-        (hiddenCount > 0 || (seats.length > EVIDENCE_SEAT_CAP && showAllEvidence)) ? (
-          <button
-            type="button"
-            className="syn-council-link-btn syn-council-head-toggle"
-            data-council-expand-evidence="true"
-            onClick={onToggleShowAllEvidence}
-          >
-            {showAllEvidence
-              ? t("Show findings only")
-              : t("Show all {count} seats", { count: seats.length })}
-          </button>
-        ) : null}
-      </div>
-      {row === null ? (
-        <p className="syn-council-empty">{t("Select a topic to compare seat evidence.")}</p>
-      ) : (
-        <div
-          ref={scrollRef}
-          className="syn-council-evidence-grid"
-          onScroll={(event) => onScroll(event.currentTarget.scrollTop)}
-        >
-          {displayedSeats.map((seat) => {
-            const cell = row.cellsBySeatKey[seat.key];
-            if (!cell) return null;
-            const isPicked = pickedIds.has(cell.findingId);
-            const isFocused = focusedSeatKey === seat.key;
-            const input = inputsByKey.get(seat.key);
-            const seatBadge = formatSeatIdentityBadge(seat.seatIndex, t);
+          matrix.rows.map((row) => {
+            const isSelectedRow = row.topicKey === selectedTopicKey;
+            const displayTopic = formatCouncilTopicLabel(row.topicKey, row.topicLabel, t);
+            const deltaStatus = roundDelta?.statusByTopicKey[row.topicKey] ?? null;
             return (
-              <article
-                key={seat.key}
-                ref={(node) => {
-                  if (node) cardRefs.current.set(seat.key, node);
-                  else cardRefs.current.delete(seat.key);
-                }}
-                className="syn-council-evidence"
-                style={seatColorStyle(seat.providerColorVar)}
-                data-evidence-seat-key={seat.key}
-                data-seat-index={seat.seatIndex === null ? undefined : String(seat.seatIndex)}
-                data-focused-passage={isFocused ? "true" : undefined}
-                aria-label={t("{seat} on {topic}", {
-                  seat: seat.title,
-                  topic: displayTopic ?? row.topicLabel,
-                })}
-                onClick={() => onFocusPassage(seat)}
+              <div
+                key={row.topicKey}
+                className="syn-council-matrix-row"
+                data-matrix-row={row.topicKey}
+                data-selected-row={isSelectedRow ? "true" : "false"}
+                data-divergent={row.hasDivergence ? "true" : "false"}
+                data-severity={row.highestSeverity}
               >
-                <div className="syn-council-evidence-head">
-                  <span className="syn-council-dot" aria-hidden="true" />
-                  {seatBadge !== null ? (
-                    <span className="syn-council-seat-num">{seatBadge}</span>
-                  ) : null}
-                  <span className="syn-council-evidence-title" title={seat.title}>
-                    {seat.title}
-                  </span>
-                  <SeverityPill severity={cell.severity} />
-                </div>
-                <div className="syn-council-evidence-source">
-                  <span>
-                    {t("Source · {source}", { source: seat.modelLabel ?? seat.providerKey })}
-                  </span>
-                  {input ? (
-                    <button
-                      type="button"
-                      className="syn-council-link-btn"
-                      data-report-seat={seat.subagentId}
-                      aria-label={t("Open {seat} report", { seat: seat.title })}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onFocusPassage(seat);
-                        onInspectSeat(input.agent);
-                      }}
-                    >
-                      {t("Open report")}
-                    </button>
-                  ) : null}
-                </div>
-                <p className="syn-council-evidence-label">
-                  {formatCouncilCellLabel(cell, row.topicKey, t)}
-                </p>
-                {cell.excerpt.length > 0 && cell.excerpt !== cell.label ? (
-                  <p className="syn-council-evidence-text">{cell.excerpt}</p>
-                ) : null}
-                {cell.codeSnippet ? (
-                  <pre className="syn-council-code">
-                    <code>{highlightSnippet(cell.codeSnippet)}</code>
-                  </pre>
-                ) : null}
-                {isPickableCell(cell) ? (
-                  <button
-                    type="button"
-                    className="syn-council-add"
-                    data-council-focus={JSON.stringify(["pick", seat.subagentId, row.topicKey])}
-                    data-council-task={seat.subagentId}
-                    aria-pressed={isPicked}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onFocusPassage(seat);
-                      onTogglePick(cell.findingId);
-                    }}
-                  >
-                    {isPicked ? (
-                      <>
-                        <Check size={ICON_SIZE} aria-hidden="true" />
-                        {t("Added")}
-                      </>
-                    ) : (
-                      t("+ Add to Synthesis")
-                    )}
-                  </button>
-                ) : null}
-              </article>
-            );
-          })}
-        </div>
-      )}
-    </section>
-  );
-}
-
-const FUNNEL_W = 44;
-const FUNNEL_H = 34;
-const FUNNEL_CORE = { x: 35, y: 17 } as const;
-const FUNNEL_CORE_CELLS = 6;
-
-/** One provider fiber per seat represented in the picks, converging into a segmented core. */
-function SynthesisFunnel({
-  picks,
-  seats,
-}: {
-  readonly picks: ReadonlyArray<CouncilPickedFinding>;
-  readonly seats: ReadonlyArray<CouncilMatrixSeat>;
-}) {
-  const pickedSeatKeys = new Set(picks.map((pick) => pick.seatKey));
-  const sources = seats.filter((seat) => pickedSeatKeys.has(seat.key));
-  const lit = Math.min(FUNNEL_CORE_CELLS, picks.length);
-  const span = (2 * Math.PI) / FUNNEL_CORE_CELLS;
-  const cell = (index: number) => {
-    const from = index * span - Math.PI / 2 + 0.18;
-    const to = (index + 1) * span - Math.PI / 2 - 0.18;
-    const r = 5;
-    const p = (angle: number) =>
-      `${Math.round((FUNNEL_CORE.x + r * Math.cos(angle)) * 100) / 100} ${Math.round((FUNNEL_CORE.y + r * Math.sin(angle)) * 100) / 100}`;
-    return `M ${p(from)} A ${r} ${r} 0 0 1 ${p(to)}`;
-  };
-  return (
-    <svg
-      className="syn-council-funnel"
-      viewBox={`0 0 ${FUNNEL_W} ${FUNNEL_H}`}
-      width={FUNNEL_W}
-      height={FUNNEL_H}
-      aria-hidden="true"
-      focusable="false"
-      data-funnel-seats={sources.length}
-    >
-      {sources.length === 0 ? (
-        <path
-          d={`M 1 ${FUNNEL_CORE.y} L ${FUNNEL_CORE.x - 7} ${FUNNEL_CORE.y}`}
-          className="syn-council-funnel-idle"
-        />
-      ) : (
-        sources.map((seat, index) => {
-          const y =
-            sources.length === 1
-              ? FUNNEL_CORE.y
-              : 3 + (index * (FUNNEL_H - 6)) / (sources.length - 1);
-          return (
-            <path
-              key={seat.key}
-              data-funnel-fiber={seat.key}
-              d={`M 1 ${Math.round(y * 100) / 100} C 14 ${Math.round(y * 100) / 100}, 18 ${FUNNEL_CORE.y}, ${FUNNEL_CORE.x - 7} ${FUNNEL_CORE.y}`}
-              stroke="currentColor"
-              className="syn-council-funnel-fiber"
-              style={{ color: seat.providerColorVar }}
-            />
-          );
-        })
-      )}
-      <g data-funnel-core={lit}>
-        {Array.from({ length: FUNNEL_CORE_CELLS }, (_, index) => (
-          <path
-            key={index}
-            d={cell(index)}
-            data-lit={index < lit ? "true" : "false"}
-            className="syn-council-funnel-cell"
-          />
-        ))}
-      </g>
-      <circle cx={FUNNEL_CORE.x} cy={FUNNEL_CORE.y} r={1.8} className="syn-council-funnel-hub" />
-    </svg>
-  );
-}
-
-function SynthesisBuffer({
-  threadId,
-  picks,
-  seats,
-  threadTitle,
-  paneNumber,
-  sourceLabel,
-  existingDraftText,
-  isAutoPicked,
-  digest,
-  remediationDirective,
-  pendingHandoff,
-  onRequestHandoff,
-  onConfirmHandoff,
-  onCancelHandoff,
-  onRemove,
-  onClear,
-}: {
-  readonly threadId: string;
-  readonly picks: ReadonlyArray<CouncilPickedFinding>;
-  readonly seats: ReadonlyArray<CouncilMatrixSeat>;
-  readonly threadTitle: string | null | undefined;
-  readonly paneNumber: number | null;
-  readonly sourceLabel: string;
-  readonly existingDraftText: string;
-  readonly isAutoPicked: boolean;
-  readonly digest: string;
-  readonly remediationDirective: string;
-  readonly pendingHandoff: "digest" | "remediation" | null;
-  readonly onRequestHandoff: (kind: "digest" | "remediation") => void;
-  readonly onConfirmHandoff: () => void;
-  readonly onCancelHandoff: () => void;
-  readonly onRemove: (findingId: string) => void;
-  readonly onClear: () => void;
-}) {
-  const t = useT("council");
-  const hasPicks = picks.length > 0;
-  return (
-    <aside
-      aria-label={t("Synthesis buffer")}
-      className="syn-council-panel syn-council-buffer syn-surface-brand"
-    >
-      <div className="syn-council-panel-head syn-council-buffer-head syn-council-mono">
-        <SynthesisFunnel picks={picks} seats={seats} />
-        <span>
-          {picks.length === 1
-            ? t("SYNTHESIS BUFFER · {count} PICKED FINDING", { count: picks.length })
-            : t("SYNTHESIS BUFFER · {count} PICKED FINDINGS", { count: picks.length })}
-        </span>
-      </div>
-      <div className="syn-council-auto">
-        <span>
-          {isAutoPicked && hasPicks
-            ? t("Auto-picked top blockers and majors")
-            : t("Your picked findings")}
-        </span>
-        <button
-          type="button"
-          className="syn-council-link-btn"
-          disabled={!hasPicks}
-          onClick={onClear}
-        >
-          {t("Clear")}
-        </button>
-      </div>
-      <ul className="syn-council-buffer-list" aria-label={t("Picked findings")}>
-        {hasPicks ? (
-          picks.map((pick) => {
-            const topicKey = pick.id.startsWith(`${pick.seatKey}::`)
-              ? pick.id.slice(pick.seatKey.length + 2)
-              : "";
-            const displayTopic = formatCouncilTopicLabel(topicKey, pick.topicLabel, t);
-            const seatBadge = formatSeatIdentityBadge(pick.seatIndex ?? null, t);
-            return (
-              <li
-                key={pick.id}
-                className="syn-council-pick"
-                style={seatColorStyle(pick.providerColorVar)}
-              >
-                <span className="syn-council-pick-rail" aria-hidden="true" />
-                <div className="syn-council-pick-body">
-                  <div className="syn-council-pick-meta">
-                    <SeverityPill severity={pick.severity} />
-                    {seatBadge !== null ? (
-                      <span className="syn-council-seat-num">{seatBadge}</span>
-                    ) : null}
-                    <span>{`${displayTopic} · ${pick.seatTitle}`}</span>
-                  </div>
-                  <p className="syn-council-pick-summary">{pick.summary}</p>
-                </div>
                 <button
                   type="button"
-                  className="syn-council-icon-btn"
-                  aria-label={t("Remove {topic} from {seat}", {
-                    topic: displayTopic,
-                    seat: pick.seatTitle,
-                  })}
-                  onClick={() => onRemove(pick.id)}
+                  className="syn-council-topic syn-council-matrix-sticky"
+                  aria-pressed={isSelectedRow}
+                  data-topic-key={row.topicKey}
+                  data-severity={row.highestSeverity}
+                  onClick={() =>
+                    onSelectCoordinate({
+                      topicKey: row.topicKey,
+                      seatKey: bestSeatForTopicRow(matrix, row),
+                    })
+                  }
                 >
-                  <X size={ICON_SIZE} aria-hidden="true" />
+                  {row.hasDivergence ? (
+                    <span
+                      className="syn-council-divergence"
+                      title={t("Seats diverge on this topic")}
+                    />
+                  ) : null}
+                  <span className="syn-council-topic-label">{displayTopic}</span>
+                  {deltaStatus !== null ? (
+                    <span className="syn-council-delta-badge" data-topic-delta={deltaStatus}>
+                      {deltaStatus === "new" ? t("NEW") : t("PERSISTENT")}
+                    </span>
+                  ) : null}
                 </button>
-              </li>
+                {visibleSeats.map((seat) => {
+                  const cell = row.cellsBySeatKey[seat.key];
+                  const severity: CouncilCellSeverity = cell?.severity ?? "na";
+                  const stance: CouncilCellStance = cell?.stance ?? "silent";
+                  const isSelectedCell = isSelectedRow && seat.key === selectedSeatKey;
+                  const cellText = cell
+                    ? formatCouncilCellLabel(cell, row.topicKey, t)
+                    : t("Not raised");
+                  const cellTitle =
+                    stance === "silent"
+                      ? `${seat.title}: ${cellText} (${t("SILENT ≠ PASS")})`
+                      : `${seat.title}: ${formatCouncilSeverityLabel(severity, t)} · ${cellText}`;
+                  return (
+                    <button
+                      key={seat.key}
+                      type="button"
+                      className="syn-council-cell-btn"
+                      aria-pressed={isSelectedCell}
+                      aria-label={`${seat.title} · ${displayTopic} · ${
+                        stance === "silent"
+                          ? t("SILENT ≠ PASS")
+                          : formatCouncilSeverityLabel(severity, t)
+                      }`}
+                      title={cellTitle}
+                      data-matrix-cell={`${row.topicKey}::${seat.key}`}
+                      data-cell-topic-key={row.topicKey}
+                      data-cell-seat-key={seat.key}
+                      data-council-focus={JSON.stringify(["cell", seat.subagentId, row.topicKey])}
+                      data-stance={stance}
+                      data-severity={severity}
+                      onClick={() =>
+                        onSelectCoordinate({
+                          topicKey: row.topicKey,
+                          seatKey: seat.key,
+                        })
+                      }
+                    >
+                      <MatrixCellGlyph severity={severity} stance={stance} />
+                      <span className="syn-council-cell-code">
+                        {stance === "silent"
+                          ? "–"
+                          : stance === "explicit_pass"
+                            ? t("PASS")
+                            : formatCouncilSeverityLabel(severity, t)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             );
           })
-        ) : (
-          <li className="syn-council-empty">{t("Add findings from the evidence drawer.")}</li>
-        )}
-      </ul>
-      <div className="syn-council-preview-label syn-council-mono">
-        {t("Generated digest preview")}
-      </div>
-      <pre className="syn-council-preview" aria-label={t("Generated digest preview")}>
-        {digest}
-      </pre>
-      <div className="syn-council-actions">
-        <p className="syn-council-destination" data-digest-destination="">
-          <span className="syn-council-mono">{t("Lands in")}</span>
-          <span>{t("{thread} draft", { thread: threadTitle ?? t("This thread") })}</span>
-        </p>
-        <p className="syn-council-source-meta" data-digest-source="">
-          <span className="syn-council-mono">{t("Source")}</span>
-          <span>{sourceLabel}</span>
-        </p>
-        {pendingHandoff !== null && hasPicks ? (
-          <CouncilDraftHandoffPreview
-            threadId={threadId}
-            kind={pendingHandoff}
-            threadTitle={threadTitle}
-            paneNumber={paneNumber}
-            sourceLabel={sourceLabel}
-            existingDraftText={existingDraftText}
-            payload={pendingHandoff === "remediation" ? remediationDirective : digest}
-            onConfirm={onConfirmHandoff}
-            onCancel={onCancelHandoff}
-          />
-        ) : (
-          <>
-            <button
-              type="button"
-              className="syn-council-btn syn-council-btn-primary"
-              disabled={!hasPicks}
-              data-handoff-trigger="remediation"
-              onClick={() => onRequestHandoff("remediation")}
-            >
-              <Waves size={ICON_SIZE} aria-hidden="true" />
-              {t("Draft remediation wave")}
-            </button>
-            <button
-              type="button"
-              className="syn-council-btn syn-council-btn-rim"
-              disabled={!hasPicks}
-              data-handoff-trigger="digest"
-              onClick={() => onRequestHandoff("digest")}
-            >
-              <ArrowDownToLine size={ICON_SIZE} aria-hidden="true" />
-              {t("Insert into owning draft")}
-            </button>
-          </>
         )}
       </div>
-    </aside>
+    </section>
   );
-}
-
-function buildFallbackSourceLabel(
-  seats: ReadonlyArray<CouncilVerdictMatrixSeatInput>,
-  t: Translator,
-): string {
-  const countLabel =
-    seats.length === 1
-      ? t("{count} seat", { count: seats.length })
-      : t("{count} seats", { count: seats.length });
-  const waveIds = new Set(seats.map((seat) => seat.agent.waveId));
-  if (waveIds.size > 1) {
-    return `${countLabel} · ${t("{count} waves", { count: waveIds.size })}`;
-  }
-  return countLabel;
 }
 
 export function CouncilVerdictMatrix({
   threadId,
   threadTitle,
   seats,
+  viewMode = "observatory",
+  precomputedMatrix,
   scopeKey: explicitScopeKey,
-  sourceLabel,
   seatVersionsByKey: explicitVersionsByKey,
   externalChangeNotices,
   onDismissExternalNotices,
+  rounds,
+  roundDelta = null,
+  currentRoundNumber = null,
+  previousRoundNumber = null,
+  workingSetCollisions,
+  onSelectRound,
+  onSelectResolvedTopic,
   onInspectSeat,
-  onInsertDigest,
+  onOpenRawReport,
   onSwitchToRawColumns,
 }: CouncilVerdictMatrixProps) {
   const t = useT("council");
-  const matrix = useMemo(() => buildCouncilMatrix(seats), [seats]);
-  const findingIndex = useMemo(() => indexCouncilFindings(matrix), [matrix]);
-  const autoPicks = useMemo(() => selectDefaultSynthesisPicks(matrix), [matrix]);
+  const matrix = useMemo(
+    () => precomputedMatrix ?? buildCouncilMatrix(seats),
+    [precomputedMatrix, seats],
+  );
   const blockerTargets = useMemo(() => selectCouncilBlockerTargets(matrix), [matrix]);
+  const defaultFocus = useMemo(() => resolveDefaultCouncilFocus(matrix), [matrix]);
+  const loneBlockerSet = useMemo(
+    () => new Set(matrix.roundSummary.loneBlockerSeatKeys),
+    [matrix.roundSummary.loneBlockerSeatKeys],
+  );
 
   const storedTopicKey = useCockpitStore(
     (state) => state.councilTopicKeyByThreadId[threadId] ?? null,
   );
-  const storedPicks = useCockpitStore((state) => state.councilPicksByThreadId[threadId]);
   const setCouncilTopicKeyForThread = useCockpitStore((state) => state.setCouncilTopicKeyForThread);
-  const setCouncilPickForThread = useCockpitStore((state) => state.setCouncilPickForThread);
-  const existingDraftText = useCockpitStore(
-    (state) => state.draftsByThreadId[threadId]?.text ?? "",
-  );
-  const paneNumber = useCockpitStore((state) => {
-    if (state.workspace.order.length <= 1) return null;
-    const index = state.workspace.order.indexOf(threadId);
-    return index >= 0 ? index + 1 : null;
-  });
 
   const effectiveScopeKey = useMemo(() => {
     if (explicitScopeKey !== undefined) return explicitScopeKey;
@@ -1097,15 +574,7 @@ export function CouncilVerdictMatrix({
     return map;
   }, [explicitVersionsByKey, seats]);
 
-  const effectiveSourceLabel = sourceLabel ?? buildFallbackSourceLabel(seats, t);
-
   const [showAllSeats, setShowAllSeats] = useState(false);
-  const [showAllEvidence, setShowAllEvidence] = useState(false);
-  const [pendingHandoff, setPendingHandoff] = useState<{
-    readonly kind: "digest" | "remediation";
-    readonly threadId: string;
-    readonly scopeKey: string | null;
-  } | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const revealSeat = useRef<string | null>(null);
@@ -1113,7 +582,6 @@ export function CouncilVerdictMatrix({
   const evidenceScrollElRef = useRef<HTMLDivElement | null>(null);
   const evidenceCardRefs = useRef<Map<string, HTMLElement>>(new Map());
 
-  // Subscribe to scoped continuity memory under the exact durable wave or pinned seat set.
   const scopeMemory = useSyncExternalStore(
     subscribeCouncilScopeMemory,
     () => readCouncilScopeMemory(effectiveScopeKey),
@@ -1125,27 +593,9 @@ export function CouncilVerdictMatrix({
     [matrix.seats],
   );
 
-  // Reconcile persisted picks and focused passage against current seat reports:
-  // discard stale picks from missing or superseded reports and identify changes explicitly.
+  // Detect changed or missing reports for the previously focused seat passage.
   const reconciliation = useMemo(() => {
     const noticesBySeatId = new Map<string, CouncilReportChangeNotice>();
-    const addNotice = (
-      kind: "changed" | "missing",
-      seatId: string,
-      seatIndex: number | null,
-      seatTitle: string,
-      clearedPick: boolean,
-    ) => {
-      const existing = noticesBySeatId.get(seatId);
-      noticesBySeatId.set(seatId, {
-        kind: existing?.kind === "missing" ? "missing" : kind,
-        seatId,
-        seatIndex: existing?.seatIndex ?? seatIndex,
-        seatTitle: existing?.seatTitle ?? seatTitle,
-        clearedPicksCount: (existing?.clearedPicksCount ?? 0) + (clearedPick ? 1 : 0),
-      });
-    };
-
     let survivingPassageSeatKey: string | null = null;
     const savedPassage = scopeMemory?.passage ?? null;
     if (savedPassage !== null) {
@@ -1155,92 +605,32 @@ export function CouncilVerdictMatrix({
         currentSeat === undefined ||
         (savedPassage.hadReport && currentSeat.reportState === "missing")
       ) {
-        addNotice(
-          "missing",
-          savedPassage.seatId,
-          savedPassage.seatIndex,
-          savedPassage.seatTitle,
-          false,
-        );
+        noticesBySeatId.set(savedPassage.seatId, {
+          kind: "missing",
+          seatId: savedPassage.seatId,
+          seatIndex: savedPassage.seatIndex,
+          seatTitle: savedPassage.seatTitle,
+        });
       } else if (
         currentVersion !== undefined &&
         isSeatResultSuperseded(savedPassage, currentVersion)
       ) {
         survivingPassageSeatKey = currentSeat.key;
-        addNotice("changed", savedPassage.seatId, currentSeat.seatIndex, currentSeat.title, false);
+        noticesBySeatId.set(savedPassage.seatId, {
+          kind: "changed",
+          seatId: savedPassage.seatId,
+          seatIndex: currentSeat.seatIndex,
+          seatTitle: currentSeat.title,
+        });
       } else {
         survivingPassageSeatKey = currentSeat.key;
       }
     }
-
-    const picksTouched = scopeMemory?.picksTouched === true;
-    const validPicks: CouncilPickedFinding[] = [];
-    const survivingPickMeta: SavedCouncilPickMeta[] = [];
-    const stalePickIds: string[] = [];
-
-    if (picksTouched) {
-      for (const savedPick of scopeMemory?.picks ?? []) {
-        const currentSeat = seatsBySubagentId.get(savedPick.seatId);
-        const currentVersion = currentSeat
-          ? effectiveVersionsByKey.get(currentSeat.key)
-          : undefined;
-        if (currentSeat === undefined || currentSeat.reportState === "missing") {
-          stalePickIds.push(savedPick.findingId);
-          addNotice("missing", savedPick.seatId, null, savedPick.seatId, true);
-          continue;
-        }
-        if (currentVersion !== undefined && isSeatResultSuperseded(savedPick, currentVersion)) {
-          stalePickIds.push(savedPick.findingId);
-          addNotice("changed", savedPick.seatId, currentSeat.seatIndex, currentSeat.title, true);
-          continue;
-        }
-        const topicSuffix = savedPick.findingId.includes("::")
-          ? savedPick.findingId.slice(savedPick.findingId.indexOf("::") + 2)
-          : "";
-        const resolvedFinding =
-          findingIndex.get(savedPick.findingId) ??
-          (topicSuffix ? findingIndex.get(`${currentSeat.key}::${topicSuffix}`) : undefined);
-        if (resolvedFinding !== undefined) {
-          validPicks.push(resolvedFinding);
-          survivingPickMeta.push({
-            findingId: resolvedFinding.id,
-            seatId: currentSeat.subagentId,
-            metaFp: currentVersion?.metaFp ?? savedPick.metaFp,
-            contentHash: currentVersion?.contentHash ?? savedPick.contentHash,
-          });
-        } else {
-          stalePickIds.push(savedPick.findingId);
-        }
-      }
-    }
-
-    const fallbackPickIds =
-      effectiveScopeKey === null ? readPersistedCouncilPicks(storedPicks) : null;
-    const fallbackPicks =
-      fallbackPickIds === null
-        ? autoPicks
-        : fallbackPickIds.flatMap((id) => {
-            const finding = findingIndex.get(id);
-            return finding ? [finding] : [];
-          });
-
     return {
-      picksTouched: picksTouched || fallbackPickIds !== null,
-      picks: picksTouched ? validPicks : fallbackPicks,
-      survivingPickMeta,
-      stalePickIds,
-      focusedSeatKey: survivingPassageSeatKey,
+      passageSeatKey: survivingPassageSeatKey,
       notices: [...noticesBySeatId.values()],
     };
-  }, [
-    autoPicks,
-    effectiveScopeKey,
-    effectiveVersionsByKey,
-    findingIndex,
-    scopeMemory,
-    seatsBySubagentId,
-    storedPicks,
-  ]);
+  }, [effectiveVersionsByKey, scopeMemory?.passage, seatsBySubagentId]);
 
   const savedTopicKey =
     scopeMemory?.topicKey ?? (effectiveScopeKey === null ? storedTopicKey : null);
@@ -1248,26 +638,19 @@ export function CouncilVerdictMatrix({
     (savedTopicKey === null
       ? undefined
       : matrix.rows.find((row) => row.topicKey === savedTopicKey)) ??
-    selectDefaultCouncilRow(matrix.rows);
+    (defaultFocus.topicKey === null
+      ? undefined
+      : matrix.rows.find((row) => row.topicKey === defaultFocus.topicKey)) ??
+    matrix.rows[0] ??
+    null;
 
-  const picks = reconciliation.picks;
-  const pickedIds = new Set(picks.map((pick) => pick.id));
-  const digest = buildPickedSynthesisDigest(picks, matrix);
-  const remediationDirective = buildRemediationWaveDirective(picks, threadTitle);
+  const savedSeatKey = scopeMemory?.seatKey ?? reconciliation.passageSeatKey;
+  const activeSeatKey =
+    savedSeatKey !== null && matrix.seats.some((seat) => seat.key === savedSeatKey)
+      ? savedSeatKey
+      : defaultFocus.seatKey;
+
   const inputsByKey = useMemo(() => new Map(seats.map((seat) => [seat.agent.key, seat])), [seats]);
-  const pendingSeatKeys = new Set(
-    seats
-      .filter((seat) => seat.agent.isActive || seat.isLoading || seat.needsOperatorAttention)
-      .map((seat) => seat.agent.key),
-  );
-
-  // Clear pending handoff automatically if scope or thread changes.
-  const activePendingHandoff =
-    pendingHandoff !== null &&
-    pendingHandoff.threadId === threadId &&
-    pendingHandoff.scopeKey === effectiveScopeKey
-      ? pendingHandoff.kind
-      : null;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restore the nested scrollers before the first paint of a revisited wave
   useLayoutEffect(() => {
@@ -1284,109 +667,56 @@ export function CouncilVerdictMatrix({
     }
   }, [effectiveScopeKey]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- retires stale thread-scoped picks in the Zustand store after a report changes or disappears
-  useEffect(() => {
-    if (reconciliation.stalePickIds.length === 0) return;
-    for (const staleId of reconciliation.stalePickIds) {
-      setCouncilPickForThread(threadId, staleId, null);
-    }
-  }, [reconciliation.stalePickIds, setCouncilPickForThread, threadId]);
-
-  const buildPickMeta = useCallback(
-    (finding: CouncilPickedFinding): SavedCouncilPickMeta => {
-      const seat = matrix.seats.find((candidate) => candidate.key === finding.seatKey);
-      const version = effectiveVersionsByKey.get(finding.seatKey);
-      return {
-        findingId: finding.id,
-        seatId: seat?.subagentId ?? finding.seatSubagentId ?? finding.seatKey,
-        metaFp: version?.metaFp ?? "",
-        contentHash: version?.contentHash ?? null,
-      };
-    },
-    [effectiveVersionsByKey, matrix.seats],
-  );
-
-  const commitScopePicks = useCallback(
-    (nextPicksMeta: ReadonlyArray<SavedCouncilPickMeta>) => {
+  const selectCoordinate = useCallback(
+    ({
+      seatKey,
+      topicKey,
+    }: {
+      readonly seatKey: string | null;
+      readonly topicKey: string | null;
+    }) => {
+      const seat =
+        seatKey === null ? undefined : matrix.seats.find((candidate) => candidate.key === seatKey);
+      const passage: SavedCouncilPassage | undefined = seat
+        ? {
+            seatId: seat.subagentId,
+            seatIndex: seat.seatIndex,
+            seatTitle: seat.title,
+            metaFp: effectiveVersionsByKey.get(seat.key)?.metaFp ?? "",
+            contentHash: effectiveVersionsByKey.get(seat.key)?.contentHash ?? null,
+            hadReport: seat.reportState === "ready",
+          }
+        : undefined;
       patchCouncilScopeMemory(effectiveScopeKey, {
-        picksTouched: true,
-        picks: nextPicksMeta,
+        ...(topicKey !== null ? { topicKey } : {}),
+        seatKey,
+        ...(passage !== undefined ? { passage } : {}),
       });
-    },
-    [effectiveScopeKey],
-  );
-
-  const touchPicks = (): ReadonlyArray<SavedCouncilPickMeta> => {
-    if (reconciliation.picksTouched) return reconciliation.survivingPickMeta;
-    const baseMeta = autoPicks.map(buildPickMeta);
-    setCouncilPickForThread(threadId, COUNCIL_PICKS_TOUCHED_KEY, "1");
-    for (const pick of autoPicks) {
-      setCouncilPickForThread(threadId, pick.id, pick.seatKey);
-    }
-    commitScopePicks(baseMeta);
-    return baseMeta;
-  };
-
-  const togglePick = (findingId: string) => {
-    const base = touchPicks();
-    const exists = base.some((item) => item.findingId === findingId);
-    if (exists) {
-      setCouncilPickForThread(threadId, findingId, null);
-      commitScopePicks(base.filter((item) => item.findingId !== findingId));
-      return;
-    }
-    const finding = findingIndex.get(findingId);
-    setCouncilPickForThread(threadId, findingId, finding?.seatKey ?? findingId);
-    const nextItem: SavedCouncilPickMeta = finding
-      ? buildPickMeta(finding)
-      : { findingId, seatId: findingId, metaFp: "", contentHash: null };
-    commitScopePicks([...base, nextItem]);
-  };
-
-  const clearPicks = () => {
-    const base = touchPicks();
-    for (const item of base) setCouncilPickForThread(threadId, item.findingId, null);
-    commitScopePicks([]);
-  };
-
-  const recordPassage = useCallback(
-    (seat: CouncilMatrixSeat, topicKey?: string | null) => {
-      const version = effectiveVersionsByKey.get(seat.key);
-      const passage: SavedCouncilPassage = {
-        seatId: seat.subagentId,
-        seatIndex: seat.seatIndex,
-        seatTitle: seat.title,
-        metaFp: version?.metaFp ?? "",
-        contentHash: version?.contentHash ?? null,
-        hadReport: seat.reportState === "ready",
-      };
-      patchCouncilScopeMemory(effectiveScopeKey, {
-        passage,
-        ...(topicKey !== undefined ? { topicKey } : {}),
-      });
-      if (topicKey) {
+      if (topicKey !== null) {
         setCouncilTopicKeyForThread(threadId, topicKey);
       }
     },
-    [effectiveScopeKey, effectiveVersionsByKey, setCouncilTopicKeyForThread, threadId],
+    [
+      effectiveScopeKey,
+      effectiveVersionsByKey,
+      matrix.seats,
+      setCouncilTopicKeyForThread,
+      threadId,
+    ],
   );
-
-  const handleSelectTopic = (topicKey: string) => {
-    patchCouncilScopeMemory(effectiveScopeKey, { topicKey });
-    setCouncilTopicKeyForThread(threadId, topicKey);
-  };
 
   const jumpToBlockerTarget = useCallback(
     (target: CouncilBlockerTarget) => {
-      const seat = matrix.seats.find((candidate) => candidate.key === target.seatKey);
-      if (seat === undefined) return;
-      revealSeat.current = seat.key;
-      recordPassage(seat, target.topicKey);
+      revealSeat.current = target.seatKey;
+      selectCoordinate({
+        seatKey: target.seatKey,
+        topicKey: target.topicKey ?? selectedRow?.topicKey ?? null,
+      });
     },
-    [matrix.seats, recordPassage],
+    [selectCoordinate, selectedRow?.topicKey],
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- a jump may first mount a capped card or replace its topic, so measure only the committed controls
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scroll the focused Reading Desk card into view after a blocker jump commits
   useLayoutEffect(() => {
     const key = revealSeat.current;
     if (key === null) return;
@@ -1399,9 +729,9 @@ export function CouncilVerdictMatrix({
   });
 
   const activeBlockerIndex = useMemo(() => {
-    if (reconciliation.focusedSeatKey === null) return -1;
-    return blockerTargets.findIndex((target) => target.seatKey === reconciliation.focusedSeatKey);
-  }, [blockerTargets, reconciliation.focusedSeatKey]);
+    if (activeSeatKey === null) return -1;
+    return blockerTargets.findIndex((target) => target.seatKey === activeSeatKey);
+  }, [activeSeatKey, blockerTargets]);
 
   const handleNextBlocker = () => {
     if (blockerTargets.length === 0) return;
@@ -1415,44 +745,27 @@ export function CouncilVerdictMatrix({
   };
 
   const handleDismissNotices = () => {
-    // Refresh saved passage/picks metadata so the dismissed notice does not reappear for this version.
-    const nextPatch: {
-      passage?: SavedCouncilPassage | null;
-      picks?: ReadonlyArray<SavedCouncilPickMeta>;
-    } = {};
-    if (reconciliation.picksTouched) {
-      nextPatch.picks = reconciliation.survivingPickMeta;
-    }
-    const focused = reconciliation.focusedSeatKey
-      ? matrix.seats.find((seat) => seat.key === reconciliation.focusedSeatKey)
+    const focused = activeSeatKey
+      ? matrix.seats.find((seat) => seat.key === activeSeatKey)
       : undefined;
     if (focused) {
       const version = effectiveVersionsByKey.get(focused.key);
-      nextPatch.passage = {
-        seatId: focused.subagentId,
-        seatIndex: focused.seatIndex,
-        seatTitle: focused.title,
-        metaFp: version?.metaFp ?? "",
-        contentHash: version?.contentHash ?? null,
-        hadReport: focused.reportState === "ready",
-      };
+      patchCouncilScopeMemory(effectiveScopeKey, {
+        passage: {
+          seatId: focused.subagentId,
+          seatIndex: focused.seatIndex,
+          seatTitle: focused.title,
+          metaFp: version?.metaFp ?? "",
+          contentHash: version?.contentHash ?? null,
+          hadReport: focused.reportState === "ready",
+        },
+      });
     } else if (scopeMemory?.passage) {
-      nextPatch.passage = null;
+      patchCouncilScopeMemory(effectiveScopeKey, { passage: null });
     }
-    patchCouncilScopeMemory(effectiveScopeKey, nextPatch);
     onDismissExternalNotices?.();
   };
 
-  const handleConfirmHandoff = () => {
-    if (activePendingHandoff === null || picks.length === 0) return;
-    const payload = activePendingHandoff === "remediation" ? remediationDirective : digest;
-    setPendingHandoff(null);
-    if (payload.trim().length > 0) {
-      onInsertDigest(payload);
-    }
-  };
-
-  // Cap seat strip above 16 seats, ranking exceptions and the focused seat first while keeping visible seats stable.
   const visibleSeatKeys = useMemo(() => {
     if (showAllSeats || matrix.seats.length <= SEAT_STRIP_CAP) {
       return matrix.seats.map((seat) => seat.key);
@@ -1464,10 +777,10 @@ export function CouncilVerdictMatrix({
     return selectCappedCouncilSeatKeys(
       matrix.seats,
       SEAT_STRIP_CAP,
-      reconciliation.focusedSeatKey,
+      activeSeatKey,
       prevVisibleKeys,
     );
-  }, [matrix.seats, reconciliation.focusedSeatKey, scopeMemory?.visibleSeatIds, showAllSeats]);
+  }, [activeSeatKey, matrix.seats, scopeMemory?.visibleSeatIds, showAllSeats]);
 
   const visibleSeats = useMemo(() => {
     const keySet = new Set(visibleSeatKeys);
@@ -1481,9 +794,9 @@ export function CouncilVerdictMatrix({
         seatIndex: seat.seatIndex,
         title: seat.title,
         kind: visualStateOfSeat(seat),
-        selected: seat.key === reconciliation.focusedSeatKey,
+        selected: seat.key === activeSeatKey,
       })),
-    [matrix.seats, reconciliation.focusedSeatKey],
+    [activeSeatKey, matrix.seats],
   );
 
   const blockerJumpItems = useMemo(
@@ -1494,9 +807,9 @@ export function CouncilVerdictMatrix({
         seatIndex: target.seatIndex,
         seatTitle: target.seatTitle,
         findingLabel: target.findingLabel,
-        selected: target.seatKey === reconciliation.focusedSeatKey,
+        selected: target.seatKey === activeSeatKey,
       })),
-    [blockerTargets, reconciliation.focusedSeatKey],
+    [activeSeatKey, blockerTargets],
   );
 
   const failedCount = matrix.seats.filter((seat) => seat.exceptionKind === "failed").length;
@@ -1515,12 +828,32 @@ export function CouncilVerdictMatrix({
 
   return (
     <section
-      aria-label={t("Council verdict matrix")}
+      aria-label={
+        viewMode === "observatory" ? t("Council observatory") : t("Council verdict matrix")
+      }
       className="syn-council syn-topo-canvas"
       data-thread-id={threadId}
+      data-council-view-mode={viewMode}
       data-council-scope-key={effectiveScopeKey ?? undefined}
     >
-      <SeatScope threadTitle={threadTitle} seats={seats} divergenceCount={matrix.divergenceCount} />
+      <CouncilHeroHeader
+        threadTitle={threadTitle}
+        roundSummary={matrix.roundSummary}
+        activeBlockerIndex={activeBlockerIndex}
+        totalBlockerTargets={blockerTargets.length}
+        onNextBlocker={handleNextBlocker}
+      />
+
+      {rounds && rounds.length >= 2 && onSelectRound ? (
+        <CouncilRoundProgressionBar
+          rounds={rounds}
+          roundDelta={roundDelta}
+          previousRoundNumber={previousRoundNumber}
+          onSelectRound={onSelectRound}
+          onSelectResolvedTopic={onSelectResolvedTopic}
+        />
+      ) : null}
+
       <CouncilOverviewBar
         marks={overviewMarks}
         blockers={blockerJumpItems}
@@ -1529,51 +862,81 @@ export function CouncilVerdictMatrix({
         activeBlockerIndex={activeBlockerIndex}
         onNextBlocker={handleNextBlocker}
         onSelectBlocker={handleSelectBlockerByKey}
+        showNextBlocker={false}
       />
+
       <CouncilChangeNotices notices={combinedNotices} onDismiss={handleDismissNotices} />
-      <header className="syn-council-telemetry">
+
+      {workingSetCollisions && workingSetCollisions.length > 0 ? (
         <div
-          className="syn-council-seat-strip"
-          ref={stripRef}
-          onScroll={(event) =>
-            patchCouncilScopeMemory(effectiveScopeKey, {
-              stripScrollLeft: event.currentTarget.scrollLeft,
-            })
-          }
+          className="syn-council-overlaps"
+          data-compare-working-set-collisions="true"
+          aria-label={t("Working-set overlaps")}
         >
-          {visibleSeats.map((seat) => (
-            <SeatVerdictCard
-              key={seat.key}
-              seat={seat}
-              input={inputsByKey.get(seat.key)}
-              focused={seat.key === reconciliation.focusedSeatKey}
-              onInspectSeat={(agent) => {
-                recordPassage(seat, selectedRow?.topicKey ?? null);
-                onInspectSeat(agent);
-              }}
-            />
-          ))}
-          {matrix.seats.length > SEAT_STRIP_CAP ? (
-            <button
-              type="button"
-              className="syn-council-ghost-btn syn-council-expand-btn"
-              data-council-expand-seats="true"
-              onClick={() => setShowAllSeats((prev) => !prev)}
+          <span className="syn-council-overlaps-label syn-council-mono">
+            <AlertTriangle size={12} aria-hidden="true" />
+            {t("Shared edits:")}
+          </span>
+          {workingSetCollisions.map((collision) => (
+            <span
+              key={collision.path}
+              className="syn-council-overlap-chip"
+              data-compare-collision-path={collision.path}
             >
-              {showAllSeats
-                ? t("Show exceptions & top {count}", { count: SEAT_STRIP_CAP })
-                : t("Show all {count} seats", { count: matrix.seats.length })}
+              {collision.path} · {collision.seatTitles.join(", ")}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      {viewMode === "matrix" ? (
+        <header className="syn-council-telemetry">
+          <div
+            className="syn-council-seat-strip"
+            ref={stripRef}
+            onScroll={(event) =>
+              patchCouncilScopeMemory(effectiveScopeKey, {
+                stripScrollLeft: event.currentTarget.scrollLeft,
+              })
+            }
+          >
+            {visibleSeats.map((seat) => (
+              <SeatVerdictCard
+                key={seat.key}
+                seat={seat}
+                input={inputsByKey.get(seat.key)}
+                focused={seat.key === activeSeatKey}
+                onInspectSeat={(agent) => {
+                  selectCoordinate({
+                    seatKey: seat.key,
+                    topicKey: selectedRow?.topicKey ?? null,
+                  });
+                  onInspectSeat(agent);
+                }}
+              />
+            ))}
+            {matrix.seats.length > SEAT_STRIP_CAP ? (
+              <button
+                type="button"
+                className="syn-council-ghost-btn syn-council-expand-btn"
+                data-council-expand-seats="true"
+                onClick={() => setShowAllSeats((prev) => !prev)}
+              >
+                {showAllSeats
+                  ? t("Show exceptions & top {count}", { count: SEAT_STRIP_CAP })
+                  : t("Show all {count} seats", { count: matrix.seats.length })}
+              </button>
+            ) : null}
+          </div>
+          {onSwitchToRawColumns ? (
+            <button type="button" className="syn-council-ghost-btn" onClick={onSwitchToRawColumns}>
+              <Columns2 size={ICON_SIZE} aria-hidden="true" />
+              {t("Raw Columns")}
             </button>
           ) : null}
-        </div>
-        <ConsensusGauge matrix={matrix} pendingSeatKeys={pendingSeatKeys} />
-        {onSwitchToRawColumns ? (
-          <button type="button" className="syn-council-ghost-btn" onClick={onSwitchToRawColumns}>
-            <Columns2 size={ICON_SIZE} aria-hidden="true" />
-            {t("Raw Columns")}
-          </button>
-        ) : null}
-      </header>
+        </header>
+      ) : null}
+
       <div
         className="syn-council-body"
         ref={bodyRef}
@@ -1583,62 +946,72 @@ export function CouncilVerdictMatrix({
           })
         }
       >
-        <div className="syn-council-main">
-          <AlignmentMatrix
+        {viewMode === "observatory" ? (
+          <CouncilObservatory
             matrix={matrix}
-            visibleSeats={visibleSeats}
-            selectedKey={selectedRow?.topicKey ?? null}
-            scrollRef={(el) => {
-              matrixScrollElRef.current = el;
-            }}
-            onScroll={(scrollTop) =>
-              patchCouncilScopeMemory(effectiveScopeKey, {
-                matrixScrollTop: scrollTop,
-                matrixScrollLeft: matrixScrollElRef.current?.scrollLeft,
-              })
-            }
-            onSelect={handleSelectTopic}
-          />
-          <EvidenceDrawer
-            row={selectedRow}
-            seats={matrix.seats}
-            focusedSeatKey={reconciliation.focusedSeatKey}
             inputsByKey={inputsByKey}
-            pickedIds={pickedIds}
-            showAllEvidence={showAllEvidence}
-            onToggleShowAllEvidence={() => setShowAllEvidence((prev) => !prev)}
-            scrollRef={(el) => {
+            activeTopicKey={selectedRow?.topicKey ?? null}
+            activeSeatKey={activeSeatKey}
+            roundDelta={roundDelta}
+            currentRoundNumber={currentRoundNumber}
+            previousRoundNumber={previousRoundNumber}
+            deskScrollRef={(el) => {
               evidenceScrollElRef.current = el;
             }}
             cardRefs={evidenceCardRefs}
-            onScroll={(scrollTop) =>
+            onDeskScroll={(scrollTop) =>
               patchCouncilScopeMemory(effectiveScopeKey, { evidenceScrollTop: scrollTop })
             }
-            onFocusPassage={(seat) => recordPassage(seat, selectedRow?.topicKey ?? null)}
-            onTogglePick={togglePick}
+            onSelectCoordinate={selectCoordinate}
             onInspectSeat={onInspectSeat}
+            onOpenRawReport={onOpenRawReport}
           />
-        </div>
-        <SynthesisBuffer
-          threadId={threadId}
-          picks={picks}
-          seats={matrix.seats}
-          threadTitle={threadTitle}
-          paneNumber={paneNumber}
-          sourceLabel={effectiveSourceLabel}
-          existingDraftText={existingDraftText}
-          isAutoPicked={!reconciliation.picksTouched}
-          digest={digest}
-          remediationDirective={remediationDirective}
-          pendingHandoff={activePendingHandoff}
-          onRequestHandoff={(kind) =>
-            setPendingHandoff({ kind, threadId, scopeKey: effectiveScopeKey })
-          }
-          onConfirmHandoff={handleConfirmHandoff}
-          onCancelHandoff={() => setPendingHandoff(null)}
-          onRemove={togglePick}
-          onClear={clearPicks}
-        />
+        ) : (
+          <div className="syn-council-matrix-layout">
+            <CompactFindingsMatrix
+              matrix={matrix}
+              visibleSeats={visibleSeats}
+              selectedTopicKey={selectedRow?.topicKey ?? null}
+              selectedSeatKey={activeSeatKey}
+              roundDelta={roundDelta}
+              scrollRef={(el) => {
+                matrixScrollElRef.current = el;
+              }}
+              onScroll={(scrollTop) =>
+                patchCouncilScopeMemory(effectiveScopeKey, {
+                  matrixScrollTop: scrollTop,
+                  matrixScrollLeft: matrixScrollElRef.current?.scrollLeft,
+                })
+              }
+              onSelectCoordinate={selectCoordinate}
+            />
+            <CouncilReadingDesk
+              row={selectedRow}
+              seats={matrix.seats}
+              inputsByKey={inputsByKey}
+              focusedSeatKey={activeSeatKey}
+              loneBlockerSeatKeys={loneBlockerSet}
+              roundDelta={roundDelta}
+              currentRoundNumber={currentRoundNumber}
+              previousRoundNumber={previousRoundNumber}
+              scrollRef={(el) => {
+                evidenceScrollElRef.current = el;
+              }}
+              cardRefs={evidenceCardRefs}
+              onScroll={(scrollTop) =>
+                patchCouncilScopeMemory(effectiveScopeKey, { evidenceScrollTop: scrollTop })
+              }
+              onSelectSeat={(seat) =>
+                selectCoordinate({
+                  seatKey: seat.key,
+                  topicKey: selectedRow?.topicKey ?? null,
+                })
+              }
+              onInspectSeat={onInspectSeat}
+              onOpenRawReport={onOpenRawReport}
+            />
+          </div>
+        )}
       </div>
     </section>
   );

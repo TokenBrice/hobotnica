@@ -301,7 +301,6 @@ function CockpitWorkspace() {
   const closeAddProjectModal = useCockpitStore((state) => state.closeAddProjectModal);
   const closeSettingsModal = useCockpitStore((state) => state.closeSettingsModal);
   const setSettingsModalTab = useCockpitStore((state) => state.setSettingsModalTab);
-  const updateThreadDraft = useCockpitStore((state) => state.updateThreadDraft);
   const focusNeedsYouNonce = useCockpitStore((state) => state.focusNeedsYouNonce);
   const consumedFocusNeedsYouNonce = useCockpitStore((state) => state.consumedFocusNeedsYouNonce);
   const attentionFocusPending = useCockpitStore(
@@ -1045,20 +1044,6 @@ function CockpitWorkspace() {
     [focusComposerAfterRender, selectThread, setDraftProjectId, setDraftSelectionNonce],
   );
 
-  const handleInsertCompareDigest = useCallback(
-    (digestMarkdown: string) => {
-      if (!activeThreadId || useCockpitStore.getState().activeThreadId !== activeThreadId) return;
-      updateThreadDraft(activeThreadId, (current) => {
-        const existing = current.text;
-        const nextText = existing.length > 0 ? `${existing}\n\n${digestMarkdown}` : digestMarkdown;
-        return { ...current, text: nextText };
-      });
-      setCompareOpen(false);
-      focusComposerAfterRender(activeThreadId);
-    },
-    [activeThreadId, focusComposerAfterRender, setCompareOpen, updateThreadDraft],
-  );
-
   const { boardRouting } = useThreadDispatch(activeThreadId, focusComposerAfterRender);
   const handleOpenNav = useCallback(() => {
     const state = useCockpitStore.getState();
@@ -1404,11 +1389,10 @@ function CockpitWorkspace() {
                     <Suspense fallback={null}>
                       <CouncilCompare
                         threadId={activeThreadId}
-                        defaultViewMode="matrix"
+                        defaultViewMode="observatory"
                         showNavToggle={!layout.showNavInline && !layout.showNavSpine}
                         isSidebarCollapsed={isDesktopSidebarCollapsed}
                         onOpenNav={handleOpenNav}
-                        onInsertIntoComposer={handleInsertCompareDigest}
                         onOpenImage={handleOpenImage}
                         onForwardedShortcut={handleForwardedShortcut}
                       />

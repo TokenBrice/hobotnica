@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { useCockpitStore } from "../../state/cockpitStore.ts";
-import { ArrowDownToLine, ArrowRight, X } from "lucide-react";
+import { ArrowRight, X } from "lucide-react";
 
-import { useT } from "../../i18n/index.ts";
-import { isImeKeyEvent } from "../../state/cockpitHelpers.ts";
+import { useT, type Translator } from "../../i18n/index.ts";
+import type {
+  CouncilConsensusState,
+  CouncilRoundDelta,
+  CouncilRoundOutcome,
+  CouncilRoundSummary,
+} from "../../state/councilMatrix.ts";
 import {
   formatSeatDisplayLabel,
   formatSeatIdentityBadge,
@@ -154,6 +157,7 @@ export function CouncilOverviewBar({
   onNextBlocker,
   onSelectBlocker,
   compact = false,
+  showNextBlocker = true,
 }: {
   readonly marks: ReadonlyArray<CouncilOverviewMarkSeat>;
   readonly blockers: ReadonlyArray<CouncilBlockerJumpItem>;
@@ -163,6 +167,7 @@ export function CouncilOverviewBar({
   readonly onNextBlocker: () => void;
   readonly onSelectBlocker: (seatKey: string) => void;
   readonly compact?: boolean | undefined;
+  readonly showNextBlocker?: boolean | undefined;
 }) {
   const t = useT("council");
   if (marks.length === 0) return null;
@@ -243,7 +248,7 @@ export function CouncilOverviewBar({
               </span>
             </span>
           ) : null}
-          {blockers.length > 0 ? (
+          {showNextBlocker && blockers.length > 0 ? (
             <button
               type="button"
               className="syn-council-next-blocker"
@@ -305,7 +310,7 @@ export function CouncilOverviewBar({
   );
 }
 
-/** Factual notice when a previously inspected or picked report changed or is missing. */
+/** Factual notice when a previously inspected report changed or is missing. */
 export function CouncilChangeNotices({
   notices,
   onDismiss,
@@ -322,16 +327,8 @@ export function CouncilChangeNotices({
           const seatLabel = formatSeatDisplayLabel(notice.seatIndex, notice.seatTitle, t);
           const message =
             notice.kind === "missing"
-              ? notice.clearedPicksCount > 0
-                ? t("Report missing for {seat}. Stale selections were cleared.", {
-                    seat: seatLabel,
-                  })
-                : t("Previous report for {seat} is no longer available.", { seat: seatLabel })
-              : notice.clearedPicksCount > 0
-                ? t("Report changed for {seat}. Stale selections were cleared.", {
-                    seat: seatLabel,
-                  })
-                : t("Report changed for {seat}. Review the updated evidence.", { seat: seatLabel });
+              ? t("Previous report for {seat} is no longer available.", { seat: seatLabel })
+              : t("Report changed for {seat}. Review the updated evidence.", { seat: seatLabel });
           return (
             <p
               key={`${notice.kind}:${notice.seatId}`}
@@ -356,158 +353,230 @@ export function CouncilChangeNotices({
   );
 }
 
-/**
- * Explicit destination/source preview shown before appending findings or a remediation directive
- * to an unsent operator draft. Preserves existing operator text and never auto-sends.
- */
-export function CouncilDraftHandoffPreview({
-  threadId,
-  kind,
+function formatOutcomeLabel(outcome: CouncilRoundOutcome, t: Translator): string {
+  switch (outcome) {
+    case "hold":
+      return t("HOLD");
+    case "changes":
+      return t("CHANGES");
+    case "caution":
+      return t("CAUTION");
+    case "approve":
+      return t("APPROVE");
+    case "pending":
+      return t("PENDING");
+    case "mixed":
+      return t("MIXED");
+  }
+}
+
+function formatConsensusLabel(state: CouncilConsensusState, t: Translator): string {
+  switch (state) {
+    case "full_consensus":
+      return t("FULL CONSENSUS");
+    case "lone_blocker":
+      return t("LONE BLOCKER");
+    case "split":
+      return t("SPLIT");
+    case "majority":
+      return t("MAJORITY");
+    case "pending":
+      return t("PENDING");
+    case "insufficient":
+      return t("SINGLE SEAT");
+  }
+}
+
+/** Hero round verdict bar using display typography, honest consensus status, and blocker jump. */
+export function CouncilHeroHeader({
   threadTitle,
-  paneNumber,
-  sourceLabel,
-  existingDraftText,
-  payload,
-  onConfirm,
-  onCancel,
+  roundSummary,
+  activeBlockerIndex,
+  totalBlockerTargets,
+  onNextBlocker,
 }: {
-  readonly threadId: string;
-  readonly kind: "digest" | "remediation";
-  readonly threadTitle: string | null | undefined;
-  readonly paneNumber: number | null;
-  readonly sourceLabel: string;
-  readonly existingDraftText: string;
-  readonly payload: string;
-  readonly onConfirm: () => void;
-  readonly onCancel: () => void;
+  readonly threadTitle?: string | null | undefined;
+  readonly roundSummary: CouncilRoundSummary;
+  readonly activeBlockerIndex: number;
+  readonly totalBlockerTargets: number;
+  readonly onNextBlocker?: (() => void) | undefined;
 }) {
   const t = useT("council");
-  const location = useCockpitStore((state) => {
-    const thread =
-      (state.activeThread.threadId === threadId ? state.activeThread.projection?.thread : null) ??
-      state.shell.threadsById[threadId];
-    if (!thread) return "";
-    return [state.shell.projectsById[thread.projectId]?.title, thread.branch]
-      .filter(Boolean)
-      .join(" / ");
-  });
-  const [reviewed, setReviewed] = useState(payload);
-  const hasChanged = reviewed !== payload;
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  const cancelReview = () => {
-    const region = cancelRef.current?.closest("[data-compare-max-columns], [data-thread-id]");
-    onCancel();
-    queueMicrotask(() =>
-      region
-        ?.querySelector<HTMLElement>(`[data-handoff-trigger="${kind}"]`)
-        ?.focus({ preventScroll: true }),
-    );
-  };
-  useEffect(() => {
-    cancelRef.current?.focus();
-    const escape = (event: KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        isImeKeyEvent(event) ||
-        event.repeat ||
-        event.defaultPrevented ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.metaKey
-      )
-        return;
-      if (!cancelRef.current || cancelRef.current.closest('[inert],[aria-hidden="true"]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      cancelRef.current.click();
-    };
-    window.addEventListener("keydown", escape, true);
-    return () => window.removeEventListener("keydown", escape, true);
-  }, []);
-  const destinationName = threadTitle ?? t("This thread");
-  const destinationLabel =
-    paneNumber !== null
-      ? t("Pane {pane} · {thread} draft", {
-          pane: String(paneNumber).padStart(2, "0"),
-          thread: destinationName,
-        })
-      : t("{thread} draft", { thread: destinationName });
-  const trimmedExisting = existingDraftText.trim();
-  const hasExisting = trimmedExisting.length > 0;
-  const heading =
-    kind === "remediation" ? t("Preview remediation wave draft") : t("Preview findings draft");
+  const { counts, outcome, consensusState } = roundSummary;
+  const changesAndCaution = counts.caution + counts.changes;
 
   return (
-    <section aria-label={heading} data-draft-handoff-preview={kind} className="syn-council-handoff">
-      <div className="syn-council-handoff-head">
-        <span className="syn-council-mono">{heading}</span>
-        <span className="syn-council-handoff-unsent">{t("Unsent")}</span>
+    <div
+      className="syn-council-hero"
+      data-council-hero="true"
+      data-hero-outcome={outcome}
+      data-consensus-state={consensusState}
+    >
+      <div className="syn-council-hero-main">
+        <span className="syn-council-hero-verdict" data-council-hero-verdict={outcome}>
+          {formatOutcomeLabel(outcome, t)}
+        </span>
+        {threadTitle ? (
+          <span className="syn-council-hero-thread" title={threadTitle}>
+            {threadTitle}
+          </span>
+        ) : null}
+        <span
+          className="syn-council-consensus-badge syn-council-mono"
+          data-council-consensus-badge={consensusState}
+        >
+          {formatConsensusLabel(consensusState, t)}
+        </span>
       </div>
 
-      <dl className="syn-council-handoff-meta">
-        <div>
-          <dt className="syn-council-mono">{t("Destination")}</dt>
-          <dd data-handoff-destination="">
-            {destinationLabel}
-            {location ? <div className="syn-council-mono">{location}</div> : null}
-          </dd>
-        </div>
-        <div>
-          <dt className="syn-council-mono">{t("Source")}</dt>
-          <dd data-handoff-source="">{sourceLabel}</dd>
-        </div>
-      </dl>
+      <div className="syn-council-hero-metrics" data-council-hero-ratio="true">
+        <span className="syn-council-ratio-pill" data-ratio-tone="approve">
+          {t("{count} APPROVE", { count: counts.approve })}
+        </span>
+        <span className="syn-council-ratio-pill" data-ratio-tone="changes">
+          {t("{count} CHANGES", { count: changesAndCaution })}
+        </span>
+        <span className="syn-council-ratio-pill" data-ratio-tone="block">
+          {t("{count} BLOCK", { count: counts.block })}
+        </span>
+        {counts.pending > 0 ? (
+          <span className="syn-council-ratio-pill" data-ratio-tone="pending">
+            {t("{count} PENDING", { count: counts.pending })}
+          </span>
+        ) : null}
+        {counts.failed > 0 ? (
+          <span className="syn-council-ratio-pill" data-ratio-tone="failed">
+            {t("{count} FAILED", { count: counts.failed })}
+          </span>
+        ) : null}
+        <span className="syn-council-ratio-pill" data-ratio-tone="reported">
+          {t("{ready}/{total} REPORTED", { ready: counts.ready, total: counts.total })}
+        </span>
+        {totalBlockerTargets > 0 && onNextBlocker ? (
+          <button
+            type="button"
+            className="syn-council-next-blocker"
+            data-council-next-blocker="true"
+            data-council-focus="next"
+            onClick={onNextBlocker}
+          >
+            <span>{t("Next blocker")}</span>
+            <span className="syn-council-next-blocker-pos">
+              {activeBlockerIndex >= 0
+                ? `${activeBlockerIndex + 1}/${totalBlockerTargets}`
+                : String(totalBlockerTargets)}
+            </span>
+            <ArrowRight size={13} aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
-      {hasExisting ? (
-        <div className="syn-council-handoff-existing" data-draft-handoff-existing="true">
-          <span className="syn-council-mono">{t("Existing draft preserved")}</span>
-          <p>{truncatePreview(trimmedExisting, 220)}</p>
+export interface CouncilRoundTabItem {
+  readonly waveId: string;
+  readonly roundNumber: number;
+  readonly label: string;
+  readonly seatCount: number;
+  readonly active: boolean;
+}
+
+/** Multi-round R1 -> R2 progression bar with resolved / persistent / new delta summary. */
+export function CouncilRoundProgressionBar({
+  rounds,
+  roundDelta,
+  previousRoundNumber,
+  onSelectRound,
+  onSelectResolvedTopic,
+}: {
+  readonly rounds: ReadonlyArray<CouncilRoundTabItem>;
+  readonly roundDelta: CouncilRoundDelta | null;
+  readonly previousRoundNumber: number | null;
+  readonly onSelectRound: (waveId: string) => void;
+  readonly onSelectResolvedTopic?: ((topicKey: string) => void) | undefined;
+}) {
+  const t = useT("council");
+  if (rounds.length < 2) return null;
+
+  return (
+    <div
+      className="syn-council-rounds"
+      role="region"
+      aria-label={t("Council rounds progression")}
+      data-council-rounds-bar="true"
+    >
+      <div className="syn-council-rounds-row">
+        <div
+          className="syn-council-round-pills"
+          role="group"
+          aria-label={t("Select council round")}
+        >
+          {rounds.map((round, index) => (
+            <span key={round.waveId} className="syn-council-round-step">
+              {index > 0 ? (
+                <ArrowRight size={12} aria-hidden="true" className="syn-council-round-arrow" />
+              ) : null}
+              <button
+                type="button"
+                className="syn-council-round-pill"
+                aria-pressed={round.active}
+                data-council-round-pill={round.waveId}
+                data-round-number={String(round.roundNumber)}
+                title={round.label}
+                onClick={() => onSelectRound(round.waveId)}
+              >
+                <span className="syn-council-round-code">{`R${round.roundNumber}`}</span>
+                <span className="syn-council-round-seats">
+                  {round.seatCount === 1
+                    ? t("{count} seat", { count: 1 })
+                    : t("{count} seats", { count: round.seatCount })}
+                </span>
+              </button>
+            </span>
+          ))}
+        </div>
+
+        {roundDelta !== null ? (
+          <div className="syn-council-delta-pills" data-council-round-delta="true">
+            <span className="syn-council-delta-pill" data-delta-kind="resolved">
+              {t("{count} RESOLVED", { count: roundDelta.counts.resolved })}
+            </span>
+            <span className="syn-council-delta-pill" data-delta-kind="persistent">
+              {t("{count} PERSISTENT", { count: roundDelta.counts.persistent })}
+            </span>
+            <span className="syn-council-delta-pill" data-delta-kind="new">
+              {t("{count} NEW", { count: roundDelta.counts.newCount })}
+            </span>
+          </div>
+        ) : null}
+      </div>
+
+      {roundDelta !== null && roundDelta.resolvedTopics.length > 0 ? (
+        <div
+          className="syn-council-resolved-strip"
+          data-council-resolved-strip="true"
+          role="group"
+          aria-label={t("Resolved topics from previous round")}
+        >
+          <span className="syn-council-mono syn-council-resolved-label">
+            {previousRoundNumber !== null
+              ? t("Resolved since R{round}:", { round: previousRoundNumber })
+              : t("Resolved:")}
+          </span>
+          {roundDelta.resolvedTopics.map((topic) => (
+            <button
+              key={topic.topicKey}
+              type="button"
+              className="syn-council-resolved-chip"
+              data-resolved-topic-key={topic.topicKey}
+              onClick={() => onSelectResolvedTopic?.(topic.topicKey)}
+            >
+              {topic.topicLabel}
+            </button>
+          ))}
         </div>
       ) : null}
-
-      <pre className="syn-council-handoff-payload" data-draft-handoff-payload="true">
-        {payload}
-      </pre>
-
-      <p className="syn-council-handoff-note">
-        {hasExisting
-          ? t("Appends after your existing unsent draft. Nothing is sent automatically.")
-          : t("Added to the unsent draft only. Nothing is sent automatically.")}
-      </p>
-
-      <div className="syn-council-handoff-actions">
-        {hasChanged ? (
-          <button
-            type="button"
-            className="syn-council-btn syn-council-btn-rim"
-            data-review-changes=""
-            onClick={() => setReviewed(payload)}
-          >
-            {t("Findings changed. Review updated draft")}
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="syn-council-btn syn-council-btn-primary"
-            data-draft-handoff-confirm="true"
-            disabled={payload.trim().length === 0}
-            onClick={onConfirm}
-          >
-            <ArrowDownToLine size={14} aria-hidden="true" />
-            {t("Confirm & add to draft")}
-          </button>
-        )}
-        <button
-          ref={cancelRef}
-          type="button"
-          className="syn-council-ghost-btn"
-          data-draft-handoff-cancel="true"
-          onClick={cancelReview}
-        >
-          {t("Cancel")}
-        </button>
-      </div>
-    </section>
+    </div>
   );
 }

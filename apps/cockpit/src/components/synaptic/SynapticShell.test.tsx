@@ -213,7 +213,7 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     expect(useCockpitStore.getState().activeLens).toBe("constellation");
     expect(container.querySelector('[data-synaptic-lens="constellation"]')).not.toBeNull();
 
-    // Alt+Shift+3 opens Council Arena defaulting to Council Verdict Matrix.
+    // Alt+Shift+3 opens Council Arena defaulting to Spatial Argument Observatory.
     await act(async () => {
       window.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -228,10 +228,10 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     });
     expect(useCockpitStore.getState().activeLens).toBe("council");
     expect(useCockpitStore.getState().compareOpen).toBe(true);
-    const matrixToggle = Array.from(container.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.trim() === "Matrix",
+    const observatoryToggle = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Observatory",
     );
-    expect(matrixToggle?.getAttribute("aria-pressed")).toBe("true");
+    expect(observatoryToggle?.getAttribute("aria-pressed")).toBe("true");
 
     await settle(() => container.querySelector<HTMLButtonElement>("[data-fan-trigger]")!.click());
     expect(container.querySelector('[data-fan-item="council"]')?.getAttribute("aria-current")).toBe(
@@ -542,8 +542,8 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     await renderApp();
 
     const councilSeats = () =>
-      Array.from(container.querySelectorAll<HTMLElement>("[data-seat-key]")).map((node) =>
-        node.getAttribute("data-seat-key"),
+      Array.from(container.querySelectorAll<HTMLElement>("[data-observatory-pod]")).map((node) =>
+        node.getAttribute("data-observatory-pod"),
       );
     const altC = () => settle(() => pressKey({ code: "KeyC", key: "c", altKey: true }));
 
@@ -552,7 +552,7 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     expect(councilSeats()).toEqual(["old-a", "old-b"]);
 
     await settle(() =>
-      container.querySelector<HTMLButtonElement>('[data-seat-key="old-b"]')!.click(),
+      container.querySelector<HTMLButtonElement>('[data-report-seat="old-b"]')!.click(),
     );
     expect(useCockpitStore.getState().activeLens).toBe("synapse");
     expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("old-b");

@@ -47,17 +47,30 @@ sanitization and trust rules live in [SECURITY.md](../../SECURITY.md).
   [`gridWorkload.test.ts`](../../apps/cockpit/src/components/synaptic/gridWorkload.test.ts),
   [`RosterAlternatives.test.tsx`](../../apps/cockpit/src/components/synaptic/RosterAlternatives.test.tsx)).
 
-## Council Compare: cache isolation and stale-evidence drops
+## Council Compare: view-only semantics, multi-round deltas, and cache isolation
 
-- **Scope-keyed LRU caches.** [`councilSessionCache.ts`](../../apps/cockpit/src/state/councilSessionCache.ts)
+- **Negation-guarded verdict and prose-blocker parsing.**
+  [`councilCompareHelpers.ts`](../../apps/cockpit/src/state/councilCompareHelpers.ts) and
+  [`councilMatrix.ts`](../../apps/cockpit/src/state/councilMatrix.ts) strip negated phrases (such as
+  `"no blockers"`, `"non-blocking"`, `"does not fail"`) before classifying verdicts or severities,
+  and parse prose paragraphs under severity headings so prose-only blockers are never missed
+  ([`councilCompareHelpers.test.ts`](../../apps/cockpit/src/state/councilCompareHelpers.test.ts),
+  [`councilMatrix.test.ts`](../../apps/cockpit/src/state/councilMatrix.test.ts)).
+- **`silent != pass` separation and lone-blocker focus.**
+  [`councilMatrix.ts`](../../apps/cockpit/src/state/councilMatrix.ts) separates cell stances into
+  `raised`, `explicit_pass`, and `silent` so unraised seats never inflate agreement or count as
+  approval (`SILENT ≠ PASS` in [`CouncilReadingDesk.tsx`](../../apps/cockpit/src/components/synaptic/CouncilReadingDesk.tsx)
+  and [`CouncilVerdictMatrix.tsx`](../../apps/cockpit/src/components/synaptic/CouncilVerdictMatrix.tsx)).
+  `resolveDefaultCouncilFocus` prioritizes blockers (and lone blockers) ahead of minor divergences
+  and shares one `{ seatKey, topicKey }` coordinate across Observatory, Matrix, and Raw Columns.
+- **Multi-round `R1 -> R2` delta tracking.** When a thread has multiple council waves,
+  [`CouncilCompare.tsx`](../../apps/cockpit/src/components/CouncilCompare.tsx) computes
+  `computeCouncilRoundDelta` against the preceding round's cached reports and telemetry to classify
+  topics as `resolved`, `persistent`, or `new` across waves without mutating prior rounds.
+- **Scope-keyed LRU report caches.** [`councilSessionCache.ts`](../../apps/cockpit/src/state/councilSessionCache.ts)
   bounds memory (96 reports, 2M chars, 32 scopes) keyed by explicit `scopeKey` (wave or exact
-  pinned seat set) so switching waves never bleeds topic, columns, or scroll state; auth reset
-  purges all scopes ([`councilSessionCache.test.ts`](../../apps/cockpit/src/state/councilSessionCache.test.ts)).
-- **Stale picks retire explicitly.** Saved picks pin each seat's `metaFp` and FNV-1a `contentHash`.
-  [`CouncilVerdictMatrix.tsx`](../../apps/cockpit/src/components/synaptic/CouncilVerdictMatrix.tsx)
-  flags changed or missing reports and removes stale finding IDs from store picks so digests cannot
-  cite superseded evidence
-  ([`CouncilVerdictMatrix.test.tsx`](../../apps/cockpit/src/components/synaptic/CouncilVerdictMatrix.test.tsx)).
+  pinned seat set) so switching waves never bleeds topic, seat coordinate, columns, or scroll state;
+  auth reset purges all scopes ([`councilSessionCache.test.ts`](../../apps/cockpit/src/state/councilSessionCache.test.ts)).
 
 ## Attention Triage: request-identity binding
 

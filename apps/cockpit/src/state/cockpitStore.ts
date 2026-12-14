@@ -157,7 +157,6 @@ function createSessionResetState() {
     selectedWaveIdByThreadId: {},
     readingByThreadId: {},
     councilTopicKeyByThreadId: {},
-    councilPicksByThreadId: {},
     runControlBarExpandedByThreadId: {},
     dismissedCompletedPlanKeyByThreadId: {},
     waveExpandedOverrideByKey: {},

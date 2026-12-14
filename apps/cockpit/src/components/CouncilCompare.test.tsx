@@ -150,10 +150,21 @@ function findButtonByText(root: ParentNode, text: string): HTMLButtonElement | u
   );
 }
 
-function confirmDraftHandoff(root: ParentNode): void {
-  const confirm = root.querySelector<HTMLButtonElement>('[data-draft-handoff-confirm="true"]');
-  expect(confirm).not.toBeNull();
-  confirm!.click();
+async function copyWholeRoundDigest(
+  root: ParentNode,
+  buttonLabel = "Copy Digest",
+): Promise<string> {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(globalThis.navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  await act(async () => {
+    findButtonByText(root, buttonLabel)!.click();
+    await Promise.resolve();
+  });
+  expect(writeText).toHaveBeenCalledTimes(1);
+  return String(writeText.mock.calls[0]?.[0] ?? "");
 }
 
 describe("CouncilCompare whole-round digest", () => {
@@ -201,7 +212,7 @@ describe("CouncilCompare whole-round digest", () => {
         },
       });
       await act(async () => {
-        root.render(<CouncilCompare threadId={THREAD_ID} />);
+        root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />);
       });
       expect(getTurnItem).toHaveBeenCalledExactlyOnceWith(THREAD_ID, item.id);
       if (!pending) await act(async () => initial.resolve({ item }));
@@ -225,15 +236,9 @@ describe("CouncilCompare whole-round digest", () => {
       await act(async () => update({ ...completed }));
       expect(getTurnItem).toHaveBeenCalledTimes(2);
 
-      act(() => {
-        findButtonByText(container, "Insert Digest")!.click();
-      });
-      act(() => {
-        confirmDraftHandoff(container);
-      });
-      expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toContain(
-        `- **[Major]** ${id} major finding`,
-      );
+      expect(findButtonByText(container, "Insert Digest")).toBeUndefined();
+      const digest = await copyWholeRoundDigest(container);
+      expect(digest).toContain(`- **[Major]** ${id} major finding`);
     },
   );
 
@@ -270,16 +275,16 @@ describe("CouncilCompare whole-round digest", () => {
           projection: { ...makeRoundProjection([subagent]), turnItems: [item] },
         },
       });
-      await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+      await act(async () =>
+        root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+      );
       const badge = container.querySelector(`[data-verdict-seat-key="${id}"]`)?.textContent;
       expect(badge).toContain("APPROVE");
       expect(badge).not.toContain("CHANGES REQUESTED");
       if (scenario === "no prose" || scenario === "summary copy") {
         expect(container.textContent).toContain("Checks passed");
         expect(container.textContent).toContain("Summary only");
-        act(() => findButtonByText(container, "Insert Digest")!.click());
-        act(() => confirmDraftHandoff(container));
-        const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text;
+        const digest = await copyWholeRoundDigest(container);
         expect(digest).toContain("0 full reports");
         expect(digest).toContain(`Summary only: ${seatTitle(id)}`);
       }
@@ -316,10 +321,10 @@ describe("CouncilCompare whole-round digest", () => {
         projection: { ...makeRoundProjection([subagent]), turnItems: [item] },
       },
     });
-    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
-    act(() => findButtonByText(container, "Insert Digest")!.click());
-    act(() => confirmDraftHandoff(container));
-    const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]!.text;
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+    );
+    const digest = await copyWholeRoundDigest(container);
     expect(digest).toContain("1 full report");
     expect(digest).not.toContain("Missing:");
     expect(digest).toContain("Do not drop the queued draft.");
@@ -390,7 +395,9 @@ describe("CouncilCompare whole-round digest", () => {
         projection: { ...makeRoundProjection(subagents), turnItems: items },
       },
     });
-    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+    );
     expect(getTurnItem).toHaveBeenCalledExactlyOnceWith(THREAD_ID, "item-0");
     const column = container.querySelector('[data-compare-column-key="seat-1"]')!;
     expect(column.textContent).toContain("Full review");
@@ -408,9 +415,7 @@ describe("CouncilCompare whole-round digest", () => {
       container.querySelector<HTMLButtonElement>('[data-verdict-seat-key="seat-2"]')!.click(),
     );
     expect(container.textContent).toContain("Findings unavailable");
-    act(() => findButtonByText(container, "Insert Digest")!.click());
-    act(() => confirmDraftHandoff(container));
-    const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]!.text;
+    const digest = await copyWholeRoundDigest(container);
     expect(digest).toContain("1 full report");
     expect(digest).toContain("Round seat-2 (findings unavailable)");
     expect(digest).toContain("Summary only: Round seat-3");
@@ -456,7 +461,7 @@ describe("CouncilCompare whole-round digest", () => {
     });
 
     act(() => {
-      root.render(<CouncilCompare threadId={THREAD_ID} />);
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />);
     });
     await act(async () => {
       await loadWordsMarkdown();
@@ -464,7 +469,7 @@ describe("CouncilCompare whole-round digest", () => {
     });
 
     expect(container.querySelectorAll("article[data-compare-column-key]")).toHaveLength(1);
-    expect(findButtonByText(container, "Insert Digest (7 seats)")).toBeDefined();
+    expect(findButtonByText(container, "Insert Digest")).toBeUndefined();
     const copyButton = findButtonByText(container, "Copy Digest (7 seats)");
     expect(copyButton?.getAttribute("aria-label")).toBe(
       "Copy digest for all 7 seats in this round",
@@ -487,15 +492,6 @@ describe("CouncilCompare whole-round digest", () => {
       `Missing: ${seatTitle("seat-6")} (preview only), seat-gone (not found)`,
     );
     expect(digest.length).toBeLessThanOrEqual(6_000);
-
-    act(() => {
-      findButtonByText(container, "Insert Digest (7 seats)")!.click();
-    });
-    act(() => {
-      confirmDraftHandoff(container);
-    });
-    expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toBe(digest);
-    expect(useCockpitStore.getState().compareOpen).toBe(false);
     expect(getTurnItem).not.toHaveBeenCalled();
   });
 
@@ -569,7 +565,9 @@ describe("CouncilCompare whole-round digest", () => {
         projection: { ...makeRoundProjection(subagents), turnItems: items },
       },
     });
-    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+    );
 
     const strip = container.querySelector('[aria-label="Verdict strip"]')!;
     const openKeys = Array.from(strip.querySelectorAll('button[aria-pressed="true"]')).map(
@@ -696,7 +694,9 @@ describe("CouncilCompare matrix hydration and scope", () => {
     });
     const readScope = () => container.querySelector("[data-compare-scope]")?.textContent;
     const badge = () => container.querySelector("[data-verdict-seat-key]")?.textContent;
-    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+    );
     expect(readScope()).toBe("Wave 1 · 2 seats");
     expect(badge()).toContain("Stopped");
     try {
@@ -786,7 +786,9 @@ describe("CouncilCompare matrix hydration and scope", () => {
     });
 
     try {
-      await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+      await act(async () =>
+        root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+      );
       // Trigger the column-limit notice so we verify live re-translation of notice copy too.
       await act(async () =>
         container.querySelector<HTMLButtonElement>('[data-verdict-seat-key="seat-3"]')!.click(),
@@ -834,7 +836,7 @@ describe("CouncilCompare matrix hydration and scope", () => {
         expect(seat1Col.textContent).toContain("Исправка: Preserve the queue.");
         expect(seat1Col.textContent).toContain("Draft lost on retry");
       }
-      expect(findButtonByText(container, "Убаци резиме (4 места)")).toBeDefined();
+      expect(findButtonByText(container, "Копирај резиме (4 места)")).toBeDefined();
 
       await act(async () => setLanguage("en"));
       expect(container.querySelector("h2")?.textContent).toBe("Council Compare");
@@ -852,12 +854,7 @@ describe("CouncilCompare matrix hydration and scope", () => {
       );
 
       await act(async () => setLanguage("sr-Cyrl"));
-      act(() => findButtonByText(container, "Убаци резиме (4 места)")!.click());
-      expect(
-        container.querySelector('[data-draft-handoff-preview="digest"]')?.textContent,
-      ).toContain("Преглед нацрта налаза");
-      act(() => confirmDraftHandoff(container));
-      const digest = useCockpitStore.getState().draftsByThreadId[THREAD_ID]!.text;
+      const digest = await copyWholeRoundDigest(container, "Копирај резиме (4 места)");
       expect(digest).toContain("## Council Compare Digest");
       expect(digest).toContain("**Coverage:** 4 seats");
       expect(digest).toContain("Codex · gpt-6.2-astra · (xhigh)");
@@ -1054,7 +1051,7 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
       writable: true,
     });
     act(() => {
-      root.render(<CouncilCompare threadId="thread-council" />);
+      root.render(<CouncilCompare threadId="thread-council" defaultViewMode="columns" />);
     });
     await flushMarkdownRender();
 
@@ -1141,28 +1138,18 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
     expect(scrollIntoViewSpy).not.toHaveBeenCalled();
     expect(scrollContainers.map((el) => el.scrollTop)).toEqual([220, 260, 300]);
 
-    // Copy & Insert Digest buttons cover the whole round, not just the 3 visible columns.
-    expect(fixtureFindButtonByText(container, "Copy Digest (6 seats)")).toBeDefined();
-    const insertButton = fixtureFindButtonByText(container, "Insert Digest (6 seats)");
-    expect(insertButton).toBeDefined();
-    act(() => {
-      insertButton!.click();
-    });
-    act(() => {
-      confirmDraftHandoff(container);
-    });
-
-    const draft = useCockpitStore.getState().draftsByThreadId["thread-council"];
-    expect(draft?.text).toContain("## Council Compare Digest");
-    expect(draft?.text).toContain("| Claude Architecture |");
-    expect(draft?.text).toContain("| Gemini Perf |");
-    expect(draft?.text).toContain("| Codex Tests |");
-    expect(draft?.text).toContain("Flaky timer cleanup in unit suite");
-    expect(draft?.text).toContain("| Codex Security |");
-    expect(draft?.text).toContain("| GLM Contracts |");
-    expect(draft?.text).toContain("| Claude UX |");
-    expect(draft?.text).toContain("**Coverage:** 6 seats · 6 full reports");
-    expect(useCockpitStore.getState().compareOpen).toBe(false);
+    // Copy Digest covers the whole round (not just the 3 visible columns), with zero Insert Digest chrome.
+    expect(fixtureFindButtonByText(container, "Insert Digest")).toBeUndefined();
+    const digest = await copyWholeRoundDigest(container, "Copy Digest (6 seats)");
+    expect(digest).toContain("## Council Compare Digest");
+    expect(digest).toContain("| Claude Architecture |");
+    expect(digest).toContain("| Gemini Perf |");
+    expect(digest).toContain("| Codex Tests |");
+    expect(digest).toContain("Flaky timer cleanup in unit suite");
+    expect(digest).toContain("| Codex Security |");
+    expect(digest).toContain("| GLM Contracts |");
+    expect(digest).toContain("| Claude UX |");
+    expect(digest).toContain("**Coverage:** 6 seats · 6 full reports");
     expect(getTurnItem).not.toHaveBeenCalled();
     expect(inspectSubagent).not.toHaveBeenCalled();
   });
@@ -1241,7 +1228,7 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
     });
 
     await act(async () => {
-      root.render(<CouncilCompare threadId="thread-retry" />);
+      root.render(<CouncilCompare threadId="thread-retry" defaultViewMode="columns" />);
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -1485,7 +1472,7 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
         pinnedCompareKeysByThreadId: { "thread-u": ["seat-c"] },
         compareOpen: true,
       });
-      root.render(<CouncilCompare threadId="thread-u" />);
+      root.render(<CouncilCompare threadId="thread-u" defaultViewMode="columns" />);
     });
     await flushMarkdownRender();
 
@@ -1566,7 +1553,7 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
       writable: true,
     });
     act(() => {
-      root.render(<CouncilCompare threadId="thread-ephemeral" />);
+      root.render(<CouncilCompare threadId="thread-ephemeral" defaultViewMode="columns" />);
     });
     await flushMarkdownRender();
 
@@ -1681,7 +1668,7 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
       writable: true,
     });
     act(() => {
-      root.render(<CouncilCompare threadId="thread-overlap" />);
+      root.render(<CouncilCompare threadId="thread-overlap" defaultViewMode="columns" />);
     });
     await flushMarkdownRender();
 
@@ -1839,7 +1826,7 @@ describe("CouncilCompare seats, headings, and overlaps", () => {
 
     // 1. CouncilCompare shows working-set overlap banner even when both overlapping seats are completed.
     act(() => {
-      root.render(<CouncilCompare threadId="thread-council-done" />);
+      root.render(<CouncilCompare threadId="thread-council-done" defaultViewMode="columns" />);
     });
     await flushMarkdownRender();
     const banner = container.querySelector('[data-compare-working-set-collisions="true"]');
@@ -1917,7 +1904,7 @@ describe("paused seats in compare and store dispatch", () => {
       },
     });
     act(() => {
-      root.render(<CouncilCompare threadId={PARENT_THREAD_ID} />);
+      root.render(<CouncilCompare threadId={PARENT_THREAD_ID} defaultViewMode="columns" />);
     });
     const column = container.querySelector('article[data-compare-column-key="p1"]')!;
     expect(column).not.toBeNull();
@@ -1973,7 +1960,7 @@ describe("paused seats in compare and store dispatch", () => {
       },
     });
     act(() => {
-      root.render(<CouncilCompare threadId={PARENT_THREAD_ID} />);
+      root.render(<CouncilCompare threadId={PARENT_THREAD_ID} defaultViewMode="columns" />);
     });
     const tape = container.querySelector(
       'article[data-compare-column-key="diffed"] [data-slot="diff-tape"]',
@@ -2019,7 +2006,7 @@ describe("paused seats in compare and store dispatch", () => {
       },
     });
     act(() => {
-      root.render(<CouncilCompare threadId={PARENT_THREAD_ID} />);
+      root.render(<CouncilCompare threadId={PARENT_THREAD_ID} defaultViewMode="columns" />);
     });
     const partialColumn = container.querySelector('article[data-compare-column-key="p1"]')!;
     expect(
@@ -2128,13 +2115,17 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
       },
     });
 
-    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+    );
     expect(getTurnItem).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("First cached report.");
 
     // Unmount and remount unchanged -> cache hit, 0 extra getTurnItem calls.
     act(() => root.render(<div />));
-    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+    );
     expect(getTurnItem).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("First cached report.");
 
@@ -2165,7 +2156,9 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
     act(() => root.render(<div />));
     act(() => useCockpitStore.setState({ authStatus: "unauthenticated" }));
     act(() => useCockpitStore.setState({ authStatus: "authenticated" }));
-    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+    );
     expect(getTurnItem).toHaveBeenCalledTimes(3);
   });
 
@@ -2209,7 +2202,7 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
       compareSeatKeysByThreadId: { [THREAD_ID]: [id] },
       activeThread: { ...createInitialActiveThreadState(), threadId: THREAD_ID, projection: old },
     });
-    const review = <CouncilCompare threadId={THREAD_ID} />;
+    const review = <CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />;
     await act(async () => root.render(review));
     expect(getTurnItem).toHaveBeenCalledTimes(1);
     await act(async () =>
@@ -2229,24 +2222,39 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
     expect(container.textContent).toContain("Current report");
   });
 
-  it("previews destination and source in Raw Columns, preserves existing operator draft, cancels on Escape, and never auto-sends", async () => {
-    const dispatchCommand = vi.fn();
-    const subagents = ["seat-a", "seat-b"].map((id, index) => ({
-      ...makeSubagent(id, seatMarkdown(id)),
-      seatIndex: index,
-    }));
+  it("defaults to Observatory, shares { seatKey, topicKey } across Observatory, Matrix, and Raw Columns heading jumps, and omits all draft/pick chrome", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 1440,
+      configurable: true,
+      writable: true,
+    });
+    const claudeReport = [
+      "## Verdict",
+      "BLOCK",
+      "## Blockers",
+      "### Auth token leak",
+      "Refresh token is serialized into error logs.",
+      "## Majors",
+      "### Retry backoff",
+      "Retries drop the root error.",
+    ].join("\n");
+    const codexReport = [
+      "## Verdict",
+      "APPROVE",
+      "## Auth token leak",
+      "Looks good, tokens are redacted.",
+      "## Retry backoff",
+      "Minor: add jitter to backoff.",
+    ].join("\n");
+    const subagents = [
+      { ...makeSubagent("seat-claude", claudeReport), seatIndex: 0 },
+      { ...makeSubagent("seat-codex", codexReport), seatIndex: 1 },
+    ];
     useCockpitStore.setState({
-      dispatchCommand,
       activeThreadId: THREAD_ID,
+      activeLens: "council",
       compareOpen: true,
-      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-a", "seat-b"] },
-      draftsByThreadId: {
-        [THREAD_ID]: {
-          text: "Existing operator notes  \n",
-          attachments: [],
-          updatedAtMs: T0_MS,
-        },
-      },
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-claude", "seat-codex"] },
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId: THREAD_ID,
@@ -2254,82 +2262,132 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
       },
     });
 
-    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
-    // Seat 0 renders verbatim.
-    expect(container.querySelector('[data-seat-index-badge="0"]')?.textContent).toBe("Seat 0");
+    const rectSpy = spyColumnRects({ headings: { "Retry backoff": 420 } });
+    try {
+      await act(async () => {
+        root.render(<CouncilCompare threadId={THREAD_ID} />);
+        await vi.dynamicImportSettled();
+      });
 
-    // Clicking Insert Digest opens preview without modifying draft or closing Compare.
-    act(() => findButtonByText(container, "Insert Digest (2 seats)")!.click());
-    const preview = container.querySelector('[data-draft-handoff-preview="digest"]')!;
-    expect(preview).not.toBeNull();
-    expect(preview.querySelector("[data-handoff-destination]")?.textContent).toContain(
-      "Round thread draft",
-    );
-    expect(preview.querySelector("[data-handoff-source]")?.textContent).toContain("Wave 1");
-    expect(preview.querySelector("[data-draft-handoff-existing]")?.textContent).toContain(
-      "Existing operator notes",
-    );
-    expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toBe(
-      "Existing operator notes  \n",
-    );
-    expect(useCockpitStore.getState().compareOpen).toBe(true);
+      // Default mode is Observatory with zero Insert Digest / Synthesis / Draft Remediation chrome.
+      expect(findButtonByText(container, "Observatory")?.getAttribute("aria-pressed")).toBe("true");
+      expect(container.querySelector('[data-council-observatory="true"]')).not.toBeNull();
+      expect(container.textContent).not.toContain("Insert Digest");
+      expect(container.textContent).not.toContain("SYNTHESIS BUFFER");
+      expect(container.textContent).not.toContain("Draft remediation wave");
+      expect(container.querySelector("[data-draft-handoff-preview]")).toBeNull();
 
-    // Escape cancels the preview first without closing Compare.
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
-    });
-    expect(container.querySelector("[data-draft-handoff-preview]")).toBeNull();
-    expect(useCockpitStore.getState().compareOpen).toBe(true);
-    expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toBe(
-      "Existing operator notes  \n",
-    );
+      // Default focus is the lone blocker topic (Auth token leak).
+      expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("Auth token leak");
+      expect(container.querySelector("[data-council-hero-verdict]")?.textContent).toBe("HOLD");
+      expect(container.querySelector("[data-council-consensus-badge]")?.textContent).toBe(
+        "LONE BLOCKER",
+      );
 
-    // Re-open preview and confirm -> preserves existing text verbatim, appends digest, never auto-sends.
-    act(() => findButtonByText(container, "Insert Digest (2 seats)")!.click());
-    act(() => confirmDraftHandoff(container));
-    const draftText = useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text ?? "";
-    expect(draftText.startsWith("Existing operator notes  \n\n\n## Council Compare Digest")).toBe(
-      true,
-    );
-    expect(dispatchCommand).not.toHaveBeenCalled();
+      // Select Retry backoff cluster in Observatory -> updates shared coordinate.
+      const retryCluster = container.querySelector<SVGGElement>(
+        '[data-observatory-cluster="retry backoff"]',
+      )!;
+      act(() => {
+        retryCluster.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      });
+      expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("Retry backoff");
+
+      // Switch to Matrix -> same topicKey ("retry backoff") remains selected!
+      await act(async () => findButtonByText(container, "Matrix")!.click());
+      expect(container.querySelector('[data-council-compact-matrix="true"]')).not.toBeNull();
+      expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("Retry backoff");
+
+      // Select Codex cell on Retry backoff in Matrix, then switch to Raw Columns -> jumps straight to Retry backoff heading!
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>('[data-matrix-cell="retry backoff::seat-codex"]')!
+          .click();
+      });
+      await act(async () => findButtonByText(container, "Raw Columns")!.click());
+      await flushMarkdownRender();
+      expect(findButtonByText(container, "Raw Columns")?.getAttribute("aria-pressed")).toBe("true");
+      expect(
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-codex"]')
+          ?.scrollTop,
+      ).toBe(420);
+      expect(findButtonByText(container, "Insert Digest")).toBeUndefined();
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 
-  it("requires another review when a report changes under a draft confirmation", async () => {
-    const seat = (message: string) => ({
-      ...makeSubagent("seat-a", message),
-      seatIndex: 1,
-      updatedAt: message === "first" ? T0 : new Date(T0_MS + 2000).toISOString(),
-    });
-    const project = (message: string) => {
-      const projection = makeRoundProjection([
-        seat(message),
-        makeSubagent("seat-b", seatMarkdown("seat-b")),
-      ]);
-      return {
-        ...createInitialActiveThreadState(),
-        threadId: THREAD_ID,
-        projection: { ...projection, thread: { ...projection.thread, branch: "topic/review" } },
-      };
+  it("renders R1 -> R2 progression bar across multiple waves, computes resolved/persistent/new deltas, and jumps to prior resolved topics", async () => {
+    const r1A = {
+      ...makeSubagent(
+        "r1-a",
+        "## Verdict\nBLOCK\n## Blockers\n### SQL injection\nInterpolated SQL.\n## Majors\n### Retry backoff\nSwallows error.",
+      ),
+      runId: "run-1",
+      startedAt: new Date(T0_MS).toISOString(),
+      completedAt: new Date(T0_MS + 1_000).toISOString(),
     };
+    const r1B = {
+      ...makeSubagent(
+        "r1-b",
+        "## Verdict\nAPPROVE\n## SQL injection\nLooks good.\n## Retry backoff\nLooks good.",
+      ),
+      runId: "run-1",
+      startedAt: new Date(T0_MS + 100).toISOString(),
+      completedAt: new Date(T0_MS + 1_100).toISOString(),
+    };
+    const r2A = {
+      ...makeSubagent(
+        "r2-a",
+        "## Verdict\nBLOCK\n## Blockers\n### Auth token leak\nPlaintext token.\n## Majors\n### Retry backoff\nStill swallows error.",
+      ),
+      runId: "run-2",
+      startedAt: new Date(T0_MS + 60_000).toISOString(),
+      completedAt: new Date(T0_MS + 61_000).toISOString(),
+    };
+    const r2B = {
+      ...makeSubagent(
+        "r2-b",
+        "## Verdict\nAPPROVE\n## Auth token leak\nLooks good.\n## Retry backoff\nLooks good.",
+      ),
+      runId: "run-2",
+      startedAt: new Date(T0_MS + 60_100).toISOString(),
+      completedAt: new Date(T0_MS + 61_100).toISOString(),
+    };
+
     useCockpitStore.setState({
       activeThreadId: THREAD_ID,
       activeLens: "council",
       compareOpen: true,
-      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-a", "seat-b"] },
-      activeThread: project("first"),
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeRoundProjection([r1A, r1B, r2A, r2B]),
+      },
     });
-    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
-    act(() => findButtonByText(container, "Insert Digest")!.click());
-    expect(container.querySelector("[data-handoff-destination]")?.textContent).toContain(
-      "topic/review",
+    useCockpitStore.getState().openCompareWithKeys(THREAD_ID, ["r2-a", "r2-b"]);
+
+    await act(async () => {
+      root.render(<CouncilCompare threadId={THREAD_ID} />);
+      await vi.dynamicImportSettled();
+    });
+
+    // R2 is active with R1 -> R2 progression bar and 1 RESOLVED / 1 PERSISTENT / 1 NEW.
+    const bar = container.querySelector('[data-council-rounds-bar="true"]')!;
+    expect(bar).not.toBeNull();
+    expect(bar.querySelector('[data-round-number="2"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(bar.querySelector('[data-delta-kind="resolved"]')?.textContent).toBe("1 RESOLVED");
+    expect(bar.querySelector('[data-delta-kind="persistent"]')?.textContent).toBe("1 PERSISTENT");
+    expect(bar.querySelector('[data-delta-kind="new"]')?.textContent).toBe("1 NEW");
+
+    // Clicking the resolved topic chip switches to R1 and focuses "SQL injection".
+    await act(async () => {
+      bar.querySelector<HTMLButtonElement>('[data-resolved-topic-key="sql injection"]')!.click();
+    });
+    expect(container.querySelector('[data-round-number="1"]')?.getAttribute("aria-pressed")).toBe(
+      "true",
     );
-    expect(container.querySelector("[data-draft-handoff-confirm]")).not.toBeNull();
-    act(() => useCockpitStore.setState({ activeThread: project("replacement") }));
-    expect(container.querySelector("[data-draft-handoff-confirm]")).toBeNull();
-    expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]).toBeUndefined();
-    act(() => container.querySelector<HTMLButtonElement>("[data-review-changes]")!.click());
-    act(() => confirmDraftHandoff(container));
-    expect(useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text).toContain("replacement");
+    expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("SQL injection");
   });
 
   function spyColumnRects(offsets: {
@@ -2513,7 +2571,9 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
     const rectSpy = spyColumnRects({ headings: { Blockers: 560 }, blockerFinding: 85 });
 
     try {
-      await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+      await act(async () =>
+        root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+      );
       await flushMarkdownRender();
 
       // Open seat-md, record a stale saved scroll offset (75), then replace open columns with seat-1 and seat-2.
@@ -2630,7 +2690,9 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
       },
     });
 
-    await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+    );
     await flushMarkdownRender();
 
     const openColumns = () =>
@@ -2739,7 +2801,9 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
     const rectSpy = spyColumnRects({ headings: { Recommendations: 390, Blockers: 520 } });
 
     try {
-      await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+      await act(async () =>
+        root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+      );
       await flushMarkdownRender();
 
       // Select an outline heading in seat-a without firing a manual scroll event.
@@ -2755,7 +2819,9 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
 
       // Unmount and remount -> restores the focused heading offset (390).
       act(() => root.render(<div />));
-      await act(async () => root.render(<CouncilCompare threadId={THREAD_ID} />));
+      await act(async () =>
+        root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+      );
       await flushMarkdownRender();
       expect(
         container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-a"]')?.scrollTop,

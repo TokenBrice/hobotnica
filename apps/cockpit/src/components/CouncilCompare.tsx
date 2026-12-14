@@ -8,7 +8,6 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   AlertTriangle,
-  ArrowDownToLine,
   Check,
   Columns2,
   Copy,
@@ -56,6 +55,12 @@ import {
   type MarkdownHeadingAnchor,
 } from "../state/councilCompareHelpers.ts";
 import {
+  buildCouncilMatrix,
+  computeCouncilRoundDelta,
+  type CouncilMatrixInput,
+  type CouncilMatrixSeat,
+} from "../state/councilMatrix.ts";
+import {
   computeReportContentHash,
   computeSeatMetaFingerprint,
   formatSeatIdentityBadge,
@@ -69,6 +74,7 @@ import {
   subscribeCouncilScopeMemory,
   writeCachedCouncilReport,
   type CouncilReportChangeNotice,
+  type CouncilViewMode,
   type SavedCouncilPassage,
   type SeatResultVersion,
 } from "../state/councilSessionCache.ts";
@@ -102,11 +108,13 @@ import { MarkdownContent } from "./MarkdownContent.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 import {
   CouncilChangeNotices,
-  CouncilDraftHandoffPreview,
+  CouncilHeroHeader,
   CouncilOverviewBar,
+  CouncilRoundProgressionBar,
   CouncilStateGlyph,
   type CouncilBlockerJumpItem,
   type CouncilOverviewMarkSeat,
+  type CouncilRoundTabItem,
   type CouncilVisualStateKind,
 } from "./synaptic/CouncilHandoffParts.tsx";
 import { DiffTapeBar } from "./synaptic/SynapticMeters.tsx";
@@ -119,11 +127,10 @@ const CouncilVerdictMatrix = retryableLazy(() =>
 
 export interface CouncilCompareProps {
   readonly threadId: string;
-  readonly defaultViewMode?: "matrix" | "columns" | undefined;
+  readonly defaultViewMode?: CouncilViewMode | undefined;
   readonly showNavToggle?: boolean | undefined;
   readonly isSidebarCollapsed?: boolean | undefined;
   readonly onOpenNav?: (() => void) | undefined;
-  readonly onInsertIntoComposer?: ((digestMarkdown: string) => void) | undefined;
   readonly onOpenImage?:
     | ((images: ReadonlyArray<LightboxImage>, index: number) => void)
     | undefined;
@@ -602,11 +609,10 @@ function reportVersionKey(entry: FleetAgentEntry, metaFp: string) {
 
 function CouncilSession({
   threadId,
-  defaultViewMode = "columns",
+  defaultViewMode = "observatory",
   showNavToggle,
   isSidebarCollapsed = false,
   onOpenNav,
-  onInsertIntoComposer,
   onOpenImage,
 }: CouncilCompareProps) {
   const t = useT("council");
@@ -618,14 +624,6 @@ function CouncilSession({
       state.shell.threadsById[threadId]?.title ??
       null,
   );
-  const existingDraftText = useCockpitStore(
-    (state) => state.draftsByThreadId[threadId]?.text ?? "",
-  );
-  const paneNumber = useCockpitStore((state) => {
-    if (state.workspace.order.length <= 1) return null;
-    const index = state.workspace.order.indexOf(threadId);
-    return index >= 0 ? index + 1 : null;
-  });
   const connectionState = useCockpitStore((state) => state.connectionState);
   const subagentTelemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>> =
     useCockpitStore((state) => state.subagentTelemetryByKey);
@@ -646,8 +644,9 @@ function CouncilSession({
   const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
   const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
   const togglePinForCompare = useCockpitStore((state) => state.togglePinForCompare);
+  const openCompareWithKeys = useCockpitStore((state) => state.openCompareWithKeys);
+  const setSelectedWaveIdForThread = useCockpitStore((state) => state.setSelectedWaveIdForThread);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
-  const updateThreadDraft = useCockpitStore((state) => state.updateThreadDraft);
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
 
   const [columnNotice, setColumnNotice] = useState<ColumnLimitNotice | null>(null);
@@ -667,10 +666,6 @@ function CouncilSession({
   const [openOutlineBySeatKey, setOpenOutlineBySeatKey] = useState<
     Readonly<Record<string, boolean>>
   >({});
-  const [pendingDigestHandoff, setPendingDigestHandoff] = useState<{
-    readonly threadId: string;
-    readonly scopeKey: string | null;
-  } | null>(null);
   const [queuedJump, setQueuedJump] = useState<QueuedColumnJump | null>(null);
   const { copied: copiedDigest, copy } = useCopyFeedback(1_600);
 
@@ -773,19 +768,8 @@ function CouncilSession({
     () => null,
   );
 
-  const viewMode: "matrix" | "columns" = scopeMemory?.viewMode ?? defaultViewMode;
-
-  const handleSetViewMode = useCallback(
-    (nextMode: "matrix" | "columns") => {
-      patchCouncilScopeMemory(scopeKey, { viewMode: nextMode });
-      setPendingDigestHandoff(null);
-      if (nextMode !== "columns") {
-        queuedJumpRef.current = null;
-        setQueuedJump(null);
-      }
-    },
-    [scopeKey],
-  );
+  const viewMode: CouncilViewMode = scopeMemory?.viewMode ?? defaultViewMode;
+  const isAnalyticalView = viewMode !== "columns";
 
   const fleetT = useT("fleet");
   const seats = useMemo<ReadonlyArray<ResolvedCouncilSeat>>(
@@ -1179,11 +1163,10 @@ function CouncilSession({
     };
   }, [isSeatHydrationPending, openSeats, scopeKey, viewMode]);
 
-  // The matrix reads every seat's report and structured result; raw columns hydrate only open columns.
+  // Observatory and Matrix read every seat's report and structured result; raw columns hydrate only open columns.
   // Open columns and projected blockers queue first so a bounded pump reaches critical evidence immediately.
-  const isMatrixView = viewMode === "matrix";
   const hydratedSeats = useMemo(() => {
-    if (!isMatrixView) return openSeats;
+    if (!isAnalyticalView) return openSeats;
     const openSet = new Set(openSeats);
     const isProjectedBlocker = (seat: ResolvedCouncilSeat) =>
       seat.entry.structuredVerdict?.verdict === "block" ||
@@ -1196,7 +1179,7 @@ function CouncilSession({
     const prioritySet = new Set(priority);
     const rest = remaining.filter((seat) => !prioritySet.has(seat));
     return [...openSeats, ...priority, ...rest];
-  }, [isMatrixView, openSeats, scopeMemory?.passage?.seatId, seats]);
+  }, [isAnalyticalView, openSeats, scopeMemory?.passage?.seatId, seats]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- only a committed seat version may publish a late report to the shared cache
   useLayoutEffect(() => {
@@ -1339,7 +1322,7 @@ function CouncilSession({
   const sectionSyncPills = useMemo(() => buildSectionSyncPills(openSeats), [openSeats]);
 
   const workingSetCollisions = useMemo(() => {
-    const visibleAgents = openSeats.map((seat) => seat.entry);
+    const visibleAgents = (isAnalyticalView ? seats : openSeats).map((seat) => seat.entry);
     const collisionsByAgent = detectWorkingSetCollisions(visibleAgents, {
       includeCompleted: true,
     });
@@ -1360,7 +1343,7 @@ function CouncilSession({
     return [...titlesByPath.entries()]
       .toSorted(([left], [right]) => left.localeCompare(right))
       .map(([path, seatTitles]) => ({ path, seatTitles }));
-  }, [openSeats]);
+  }, [isAnalyticalView, openSeats, seats]);
 
   const hasAnyReviewSignals = useMemo(
     () =>
@@ -1391,7 +1374,6 @@ function CouncilSession({
           seatId: savedPassage.seatId,
           seatIndex: savedPassage.seatIndex,
           seatTitle: savedPassage.seatTitle,
-          clearedPicksCount: 0,
         },
       ];
     }
@@ -1402,7 +1384,6 @@ function CouncilSession({
           seatId: savedPassage.seatId,
           seatIndex: seat.seatIndex,
           seatTitle: seat.entry.title,
-          clearedPicksCount: 0,
         },
       ];
     }
@@ -1659,55 +1640,7 @@ function CouncilSession({
     copy(digest);
   };
 
-  const handleInsertCustomDigest = useCallback(
-    (markdown: string) => {
-      if (markdown.trim().length > 0) {
-        if (onInsertIntoComposer) {
-          onInsertIntoComposer(markdown);
-        } else {
-          updateThreadDraft(threadId, (current) => ({
-            ...current,
-            text: current.text.length > 0 ? `${current.text}\n\n${markdown}` : markdown,
-            updatedAtMs: Date.now(),
-          }));
-        }
-      }
-      setCompareOpen(false);
-    },
-    [onInsertIntoComposer, setCompareOpen, threadId, updateThreadDraft],
-  );
-
-  const activeDigestHandoffOpen =
-    pendingDigestHandoff !== null &&
-    !isMatrixView &&
-    pendingDigestHandoff.threadId === threadId &&
-    pendingDigestHandoff.scopeKey === scopeKey;
-
-  const currentCompareDigest = useMemo(
-    () => (activeDigestHandoffOpen ? buildCouncilCompareDigest(seats, unresolvedSeatKeys) : ""),
-    [activeDigestHandoffOpen, seats, unresolvedSeatKeys],
-  );
-
-  const handleRequestInsertDigest = () => {
-    if (seats.length === 0 && unresolvedSeatKeys.length === 0) {
-      setCompareOpen(false);
-      return;
-    }
-    setPendingDigestHandoff({ threadId, scopeKey });
-  };
-
-  const handleConfirmInsertDigest = () => {
-    if (!activeDigestHandoffOpen) return;
-    const digest = buildCouncilCompareDigest(seats, unresolvedSeatKeys);
-    setPendingDigestHandoff(null);
-    if (digest) {
-      handleInsertCustomDigest(digest);
-      return;
-    }
-    setCompareOpen(false);
-  };
-
-  const matrixSeats = useMemo(
+  const matrixSeats = useMemo<ReadonlyArray<CouncilMatrixInput>>(
     () =>
       seats.map((seat) => ({
         agent: seat.entry,
@@ -1720,6 +1653,211 @@ function CouncilSession({
     [seats],
   );
 
+  const currentMatrix = useMemo(() => buildCouncilMatrix(matrixSeats), [matrixSeats]);
+
+  const chronologicalWaves = useMemo(
+    () => groupFleetAgentsByWave(allAgents, "all").toReversed(),
+    [allAgents],
+  );
+  const activeWaveId = scopeResolution?.kind === "wave" ? scopeResolution.waveId : null;
+  const activeRoundIndex =
+    activeWaveId === null
+      ? -1
+      : chronologicalWaves.findIndex((wave) => wave.waveId === activeWaveId);
+  const currentRoundNumber = activeRoundIndex >= 0 ? activeRoundIndex + 1 : null;
+  const previousRoundWave =
+    activeRoundIndex > 0 ? (chronologicalWaves[activeRoundIndex - 1] ?? null) : null;
+  const previousRoundNumber = previousRoundWave !== null ? activeRoundIndex : null;
+
+  const councilRoundTabs = useMemo<ReadonlyArray<CouncilRoundTabItem>>(
+    () =>
+      chronologicalWaves.length < 2
+        ? []
+        : chronologicalWaves.map((wave, index) => ({
+            waveId: wave.waveId,
+            roundNumber: index + 1,
+            label: formatWaveLabel(wave),
+            seatCount: wave.agents.length,
+            active: wave.waveId === activeWaveId,
+          })),
+    [activeWaveId, chronologicalWaves],
+  );
+
+  const previousRoundMatrix = useMemo(() => {
+    if (previousRoundWave === null) return null;
+    const prevInputs: CouncilMatrixInput[] = previousRoundWave.agents.map((entry) => {
+      const childShell =
+        entry.childThreadId !== null ? (shell.threadsById[entry.childThreadId] ?? null) : null;
+      const status = describeAgentStatus(entry, childShell, fleetT);
+      const metaFp = computeSeatMetaFingerprint(entry);
+      const cached =
+        entry.turnItemId !== null
+          ? readCachedCouncilReport(threadId, entry.subagentId, entry.turnItemId, metaFp)
+          : null;
+      const review = cached?.review ?? readCouncilReview(entry.structuredVerdict);
+      const markdown =
+        cached?.text ?? entry.fullResult ?? review?.summary ?? entry.resultPreview ?? "";
+      return {
+        agent: entry,
+        reportMarkdown: markdown,
+        structuredResult: cached?.structuredResult ?? null,
+        isLoading: status.isActive && markdown.trim().length === 0,
+        needsOperatorAttention: status.needsOperatorAttention,
+        statusCode: status.code,
+      };
+    });
+    return buildCouncilMatrix(prevInputs);
+  }, [fleetT, previousRoundWave, shell.threadsById, threadId]);
+
+  const roundDelta = useMemo(
+    () =>
+      previousRoundMatrix === null
+        ? null
+        : computeCouncilRoundDelta(previousRoundMatrix, currentMatrix),
+    [currentMatrix, previousRoundMatrix],
+  );
+
+  const resolveHeadingTargetForTopic = useCallback(
+    (topicKey: string | null): string | null => {
+      if (topicKey === null || topicKey === "bucket:summary") return null;
+      if (topicKey === "bucket:blockers") return "blockers";
+      if (topicKey === "bucket:majors") return "majors";
+      if (topicKey === "bucket:minor-risks") return "minors";
+      const row = currentMatrix.rows.find((candidate) => candidate.topicKey === topicKey);
+      if (row) return row.topicLabel;
+      return topicKey.replace(/^(?:file:|topic:)/u, "");
+    },
+    [currentMatrix.rows],
+  );
+
+  const openColumnsForTopicJump = useCallback(
+    (targetSeatKey: string | null, topicKey: string | null, recordFocus: boolean) => {
+      const target =
+        (targetSeatKey === null
+          ? undefined
+          : seats.find((candidate) => candidate.entry.key === targetSeatKey)) ??
+        openSeats[0] ??
+        seats[0];
+      const headingTarget = resolveHeadingTargetForTopic(topicKey);
+      if (target) {
+        if (!openKeySet.has(target.entry.key)) {
+          if (maxColumns === 1) {
+            commitOpenColumns([target.entry.key], null);
+          } else if (effectiveOpenKeys.length >= maxColumns) {
+            const displaced = seats.find((seat) => seat.entry.key === effectiveOpenKeys[0]);
+            commitOpenColumns([...effectiveOpenKeys.slice(1), target.entry.key], {
+              maxColumns,
+              totalSeats: seats.length,
+              displacedTitle: displaced?.entry.title ?? null,
+            });
+          } else {
+            commitOpenColumns([...effectiveOpenKeys, target.entry.key], null);
+          }
+        }
+        if (recordFocus) {
+          recordRawPassage(target);
+        }
+      }
+      patchCouncilScopeMemory(scopeKey, {
+        viewMode: "columns",
+        ...(topicKey !== null ? { topicKey } : {}),
+        ...(target ? { seatKey: target.entry.key } : {}),
+      });
+      if (target && headingTarget !== null) {
+        queueColumnJump({
+          seatId: target.entry.subagentId,
+          kind: "heading",
+          targetKey: headingTarget,
+        });
+      }
+    },
+    [
+      commitOpenColumns,
+      effectiveOpenKeys,
+      maxColumns,
+      openKeySet,
+      openSeats,
+      queueColumnJump,
+      recordRawPassage,
+      resolveHeadingTargetForTopic,
+      scopeKey,
+      seats,
+    ],
+  );
+
+  const handleSetViewMode = useCallback(
+    (nextMode: CouncilViewMode) => {
+      if (nextMode === "columns" && viewMode !== "columns") {
+        const memory = readCouncilScopeMemory(scopeKey);
+        const savedTopic = memory?.topicKey ?? null;
+        const savedSeat = memory?.seatKey ?? null;
+        if (savedTopic !== null || savedSeat !== null) {
+          openColumnsForTopicJump(savedSeat, savedTopic, false);
+          return;
+        }
+      }
+      patchCouncilScopeMemory(scopeKey, { viewMode: nextMode });
+      if (nextMode !== "columns") {
+        queuedJumpRef.current = null;
+        setQueuedJump(null);
+      }
+    },
+    [openColumnsForTopicJump, scopeKey, viewMode],
+  );
+
+  const handleOpenRawReport = useCallback(
+    (seat: CouncilMatrixSeat, topicKey: string) => {
+      openColumnsForTopicJump(seat.key, topicKey, true);
+    },
+    [openColumnsForTopicJump],
+  );
+
+  const handleSelectRound = useCallback(
+    (waveId: string) => {
+      const targetWave = chronologicalWaves.find((wave) => wave.waveId === waveId);
+      if (!targetWave || targetWave.agents.length === 0) return;
+      const targetScope = resolveCouncilScopeKey({
+        threadId,
+        candidateEntries: targetWave.agents,
+        allAgents,
+        originalWaveId: targetWave.waveId,
+      });
+      if (targetScope && readCouncilScopeMemory(targetScope.key)?.viewMode === undefined) {
+        patchCouncilScopeMemory(targetScope.key, { viewMode });
+      }
+      setSelectedWaveIdForThread(threadId, targetWave.waveId);
+      openCompareWithKeys(
+        threadId,
+        targetWave.agents.map((agent) => agent.key),
+      );
+    },
+    [
+      allAgents,
+      chronologicalWaves,
+      openCompareWithKeys,
+      setSelectedWaveIdForThread,
+      threadId,
+      viewMode,
+    ],
+  );
+
+  const handleSelectResolvedTopic = useCallback(
+    (topicKey: string) => {
+      if (previousRoundWave === null) return;
+      const prevScope = resolveCouncilScopeKey({
+        threadId,
+        candidateEntries: previousRoundWave.agents,
+        allAgents,
+        originalWaveId: previousRoundWave.waveId,
+      });
+      if (prevScope) {
+        patchCouncilScopeMemory(prevScope.key, { topicKey, viewMode });
+      }
+      handleSelectRound(previousRoundWave.waveId);
+    },
+    [allAgents, handleSelectRound, previousRoundWave, threadId, viewMode],
+  );
+
   const shouldShowNavToggle = showNavToggle ?? (onOpenNav !== undefined || isHalfTileViewport);
   const handleOpenNav = onOpenNav ?? (() => setNavOverlayOpen(true));
   const visibleCount = openSeats.length;
@@ -1728,7 +1866,6 @@ function CouncilSession({
     roundSeatCount === 1
       ? t("{count} seat", { count: roundSeatCount })
       : t("{count} seats", { count: roundSeatCount });
-  const sourceScopeLabel = compareScope?.label ?? roundSeatLabel;
   const columnLimitNoticeText =
     columnNotice === null
       ? null
@@ -1762,7 +1899,7 @@ function CouncilSession({
       <header className="shrink-0 border-b border-[var(--hairline-subtle)]/60 bg-[var(--surface-canvas)]">
         <div
           className={`flex h-[var(--topbar-height)] items-center justify-between gap-2 px-3.5 ${
-            isMatrixView ? "" : "border-b border-[var(--hairline-subtle)]/60"
+            isAnalyticalView ? "" : "border-b border-[var(--hairline-subtle)]/60"
           }`}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -1795,7 +1932,7 @@ function CouncilSession({
                   : ""}
               </span>
             ) : null}
-            {isMatrixView ? null : (
+            {isAnalyticalView ? null : (
               <span className="tabular-nums truncate font-mono text-2xs text-[var(--ink-muted)]">
                 {hasSplitVerdicts(seats) ? (
                   <span className="text-[var(--status-needs-you)]">{t("Split verdicts")} · </span>
@@ -1812,6 +1949,18 @@ function CouncilSession({
               aria-label={t("Council view mode")}
               className="mr-1 inline-flex items-center rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-0.5"
             >
+              <button
+                type="button"
+                aria-pressed={viewMode === "observatory"}
+                onClick={() => handleSetViewMode("observatory")}
+                className={`h-6 cursor-pointer rounded-[var(--radius-chip)] px-2 font-mono text-2xs font-medium ${
+                  viewMode === "observatory"
+                    ? "bg-[var(--syn-cyan-surface)] text-[var(--syn-cyan)]"
+                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                {t("Observatory")}
+              </button>
               <button
                 type="button"
                 aria-pressed={viewMode === "matrix"}
@@ -1855,31 +2004,6 @@ function CouncilSession({
               </span>
             </button>
 
-            {isMatrixView ? null : (
-              <button
-                type="button"
-                disabled={roundSeatCount === 0}
-                data-handoff-trigger="digest"
-                onClick={handleRequestInsertDigest}
-                title={t("Insert digest into composer")}
-                aria-label={
-                  roundSeatCount === 1
-                    ? t("Insert digest for all {count} seat into Composer", {
-                        count: roundSeatCount,
-                      })
-                    : t("Insert digest for all {count} seats into Composer", {
-                        count: roundSeatCount,
-                      })
-                }
-                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-40"
-              >
-                <ArrowDownToLine className="h-3.5 w-3.5" />
-                <span className={containerWidth < 670 ? "sr-only" : undefined}>
-                  {t("Insert Digest ({seats})", { seats: roundSeatLabel })}
-                </span>
-              </button>
-            )}
-
             <button
               type="button"
               aria-label={t("Close Council Compare (Esc)")}
@@ -1891,8 +2015,28 @@ function CouncilSession({
           </div>
         </div>
 
-        {isMatrixView ? null : (
+        {isAnalyticalView ? null : (
           <div className="space-y-1.5 px-3.5 py-2">
+            {seats.length > 0 ? (
+              <CouncilHeroHeader
+                threadTitle={threadTitle}
+                roundSummary={currentMatrix.roundSummary}
+                activeBlockerIndex={rawActiveBlockerIndex}
+                totalBlockerTargets={rawBlockers.length}
+                onNextBlocker={handleNextRawBlocker}
+              />
+            ) : null}
+
+            {councilRoundTabs.length >= 2 ? (
+              <CouncilRoundProgressionBar
+                rounds={councilRoundTabs}
+                roundDelta={roundDelta}
+                previousRoundNumber={previousRoundNumber}
+                onSelectRound={handleSelectRound}
+                onSelectResolvedTopic={handleSelectResolvedTopic}
+              />
+            ) : null}
+
             <CouncilOverviewBar
               compact={true}
               marks={rawOverviewMarks}
@@ -1902,26 +2046,13 @@ function CouncilSession({
               activeBlockerIndex={rawActiveBlockerIndex}
               onNextBlocker={handleNextRawBlocker}
               onSelectBlocker={handleJumpToRawBlocker}
+              showNextBlocker={false}
             />
 
             <CouncilChangeNotices
               notices={rawColumnChangeNotices}
               onDismiss={handleDismissRawNotices}
             />
-
-            {activeDigestHandoffOpen ? (
-              <CouncilDraftHandoffPreview
-                kind="digest"
-                threadId={threadId}
-                threadTitle={threadTitle}
-                paneNumber={paneNumber}
-                sourceLabel={sourceScopeLabel}
-                existingDraftText={existingDraftText}
-                payload={currentCompareDigest}
-                onConfirm={handleConfirmInsertDigest}
-                onCancel={() => setPendingDigestHandoff(null)}
-              />
-            ) : null}
 
             {/* Single-row horizontal-scroll Seat Strip */}
             <div
@@ -2140,7 +2271,7 @@ function CouncilSession({
         )}
       </header>
 
-      {viewMode === "matrix" && seats.length > 0 ? (
+      {isAnalyticalView && seats.length > 0 ? (
         <div className="min-h-0 flex-1 overflow-hidden">
           <PanelErrorBoundary panelName={t("Council Verdict Matrix")} inline={true}>
             <Suspense
@@ -2154,11 +2285,19 @@ function CouncilSession({
                 threadId={threadId}
                 threadTitle={threadTitle}
                 seats={matrixSeats}
+                viewMode={viewMode}
+                precomputedMatrix={currentMatrix}
                 scopeKey={scopeKey}
-                sourceLabel={sourceScopeLabel}
                 seatVersionsByKey={seatVersionsByKey}
+                rounds={councilRoundTabs}
+                roundDelta={roundDelta}
+                currentRoundNumber={currentRoundNumber}
+                previousRoundNumber={previousRoundNumber}
+                workingSetCollisions={workingSetCollisions}
+                onSelectRound={handleSelectRound}
+                onSelectResolvedTopic={handleSelectResolvedTopic}
                 onInspectSeat={handleInspectSeat}
-                onInsertDigest={handleInsertCustomDigest}
+                onOpenRawReport={handleOpenRawReport}
               />
             </Suspense>
           </PanelErrorBoundary>

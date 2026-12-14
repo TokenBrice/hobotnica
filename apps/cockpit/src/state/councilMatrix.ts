@@ -121,18 +121,6 @@ export interface CouncilRoundDelta {
   };
 }
 
-export interface CouncilPickedFinding {
-  readonly id: string;
-  readonly seatKey: string;
-  readonly seatSubagentId?: string | undefined;
-  readonly seatIndex?: number | null | undefined;
-  readonly seatTitle: string;
-  readonly providerColorVar: string;
-  readonly topicLabel: string;
-  readonly severity: CouncilCellSeverity;
-  readonly summary: string;
-}
-
 export interface CouncilMatrixInput {
   readonly agent: FleetAgentEntry;
   readonly reportMarkdown: string;
@@ -151,16 +139,6 @@ const COUNCIL_SEVERITY_ORDER: ReadonlyArray<CouncilCellSeverity> = [
   "pass",
   "na",
 ];
-
-const COUNCIL_SEVERITY_LABELS: Readonly<Record<CouncilCellSeverity, string>> = {
-  blocker: "BLOCKER",
-  major: "MAJOR",
-  risk: "RISK",
-  minor: "MINOR",
-  note: "NOTE",
-  pass: "PASS",
-  na: "N/A",
-};
 
 export function formatCouncilSeverityLabel(
   severity: CouncilCellSeverity,
@@ -240,7 +218,7 @@ export function formatCouncilCellLabel(
   return cell.label;
 }
 
-function councilSeverityRank(severity: CouncilCellSeverity): number {
+export function councilSeverityRank(severity: CouncilCellSeverity): number {
   return COUNCIL_SEVERITY_ORDER.indexOf(severity);
 }
 
@@ -266,7 +244,6 @@ const EXCERPT_MAX_CHARS = 360;
 const ITEM_MAX_CHARS = 160;
 const SNIPPET_MAX_LINES = 14;
 const MAX_ITEMS_PER_CELL = 4;
-const DEFAULT_PICK_LIMIT = 6;
 
 interface SeatItem {
   readonly topicLabel: string | null;
@@ -1727,40 +1704,6 @@ export function computeCouncilRoundDelta(
   };
 }
 
-export function selectDefaultCouncilRow(
-  rows: ReadonlyArray<CouncilMatrixTopicRow>,
-): CouncilMatrixTopicRow | null {
-  let best: CouncilMatrixTopicRow | null = null;
-  for (const row of rows) {
-    if (!row.hasDivergence) continue;
-    if (
-      best === null ||
-      councilSeverityRank(row.highestSeverity) < councilSeverityRank(best.highestSeverity)
-    ) {
-      best = row;
-    }
-  }
-  return best ?? rows[0] ?? null;
-}
-
-function createPickedFinding(
-  row: CouncilMatrixTopicRow,
-  cell: CouncilMatrixCell,
-  seat: CouncilMatrixSeat | undefined,
-): CouncilPickedFinding {
-  return {
-    id: cell.findingId,
-    seatKey: cell.seatKey,
-    seatSubagentId: seat?.subagentId,
-    seatIndex: seat?.seatIndex ?? null,
-    seatTitle: seat?.title ?? cell.seatKey,
-    providerColorVar: seat?.providerColorVar ?? "var(--ink-secondary)",
-    topicLabel: row.topicLabel,
-    severity: cell.severity,
-    summary: clip(cell.excerpt || cell.label, 260) || cell.label,
-  };
-}
-
 /** Ordered blocking verdict targets across the entire wave (even past capped strip/graph limits). */
 export function selectCouncilBlockerTargets(
   matrix: CouncilMatrixData,
@@ -1853,287 +1796,6 @@ export function selectCappedCouncilSeatKeys(
   return seats.filter((seat) => included.has(seat.key)).map((seat) => seat.key);
 }
 
-export function isPickableCell(cell: CouncilMatrixCell): boolean {
-  return cell.severity !== "na" && (cell.excerpt.length > 0 || cell.label.length > 0);
-}
-
-export function indexCouncilFindings(
-  matrix: CouncilMatrixData,
-): ReadonlyMap<string, CouncilPickedFinding> {
-  const seatsByKey = new Map(matrix.seats.map((seat) => [seat.key, seat]));
-  const index = new Map<string, CouncilPickedFinding>();
-  for (const row of matrix.rows) {
-    for (const cell of Object.values(row.cellsBySeatKey)) {
-      if (!isPickableCell(cell)) continue;
-      index.set(cell.findingId, createPickedFinding(row, cell, seatsByKey.get(cell.seatKey)));
-    }
-  }
-  return index;
-}
-
-export function selectDefaultSynthesisPicks(
-  matrix: CouncilMatrixData,
-  limit: number = DEFAULT_PICK_LIMIT,
-): ReadonlyArray<CouncilPickedFinding> {
-  const seatsByKey = new Map(matrix.seats.map((seat) => [seat.key, seat]));
-  const candidates: Array<{ readonly pick: CouncilPickedFinding; readonly divergent: boolean }> =
-    [];
-  for (const row of matrix.rows) {
-    if (row.topicKey === "bucket:summary") continue;
-    for (const seat of matrix.seats) {
-      const cell = row.cellsBySeatKey[seat.key];
-      if (cell === undefined || (cell.severity !== "blocker" && cell.severity !== "major"))
-        continue;
-      candidates.push({
-        pick: createPickedFinding(row, cell, seatsByKey.get(cell.seatKey)),
-        divergent: row.hasDivergence,
-      });
-    }
-  }
-  return candidates
-    .toSorted(
-      (left, right) =>
-        councilSeverityRank(left.pick.severity) - councilSeverityRank(right.pick.severity) ||
-        Number(right.divergent) - Number(left.divergent),
-    )
-    .slice(0, limit)
-    .map(({ pick }) => pick);
-}
-
-function sortPicks(
-  picks: ReadonlyArray<CouncilPickedFinding>,
-): ReadonlyArray<CouncilPickedFinding> {
-  return picks.toSorted(
-    (left, right) => councilSeverityRank(left.severity) - councilSeverityRank(right.severity),
-  );
-}
-
-function oneLine(text: string): string {
-  return text.replace(/\s+/gu, " ").trim();
-}
-
-function pluralize(count: number, singular: string, plural: string): string {
-  return `${count} ${count === 1 ? singular : plural}`;
-}
-
-const SEVERITY_SECTION_TITLES: Readonly<Record<CouncilCellSeverity, string>> = {
-  blocker: "Blockers",
-  major: "Major findings",
-  risk: "Risks",
-  minor: "Minor findings",
-  note: "Notes",
-  pass: "Confirmed passes",
-  na: "Unclassified",
-};
-
-export function buildPickedSynthesisDigest(
-  picks: ReadonlyArray<CouncilPickedFinding>,
-  matrix: CouncilMatrixData,
-): string {
-  const divergentIds = new Set<string>();
-  for (const row of matrix.rows) {
-    if (!row.hasDivergence) continue;
-    for (const cell of Object.values(row.cellsBySeatKey)) divergentIds.add(cell.findingId);
-  }
-  const consensus = [
-    `${matrix.alignedPercent}% aligned`,
-    pluralize(matrix.divergenceCount, "divergent topic", "divergent topics"),
-    pluralize(matrix.blockerCount, "blocker topic", "blocker topics"),
-    matrix.splitVerdict ? "split verdict" : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const seatLine = matrix.seats
-    .map((seat) => `${oneLine(seat.title)} (${seat.verdict.label})`)
-    .join(" · ");
-  const lines = [
-    "## Council Synthesis",
-    "",
-    `**Consensus:** ${consensus}`,
-    ...(seatLine.length > 0 ? [`**Seats:** ${seatLine}`] : []),
-    `**Picked:** ${pluralize(picks.length, "finding", "findings")}`,
-  ];
-  if (picks.length === 0) {
-    lines.push("", "_No findings picked._");
-    return lines.join("\n");
-  }
-  let currentSeverity: CouncilCellSeverity | null = null;
-  for (const pick of sortPicks(picks)) {
-    if (pick.severity !== currentSeverity) {
-      currentSeverity = pick.severity;
-      const count = picks.filter((candidate) => candidate.severity === pick.severity).length;
-      lines.push("", `### ${SEVERITY_SECTION_TITLES[pick.severity]} (${count})`);
-    }
-    const divergent = divergentIds.has(pick.id) ? " _(divergent)_" : "";
-    lines.push(
-      `- **${oneLine(pick.topicLabel)}** · ${oneLine(pick.seatTitle)}: ${oneLine(pick.summary)}${divergent}`,
-    );
-  }
-  return lines.join("\n");
-}
-
-export function buildRemediationWaveDirective(
-  picks: ReadonlyArray<CouncilPickedFinding>,
-  threadTitle?: string | null,
-): string {
-  if (picks.length === 0) return "";
-  const title = nonEmptyString(threadTitle ?? null);
-  const ordered = sortPicks(picks);
-  const topics = [...new Set(ordered.map((pick) => oneLine(pick.topicLabel)))];
-  const seatCount = Math.max(1, Math.min(4, topics.length));
-  const lines = [
-    title === null
-      ? "Spawn a remediation wave to fix the council findings below."
-      : `Spawn a remediation wave to fix the council findings below for "${oneLine(title)}".`,
-    "",
-    "## Remediation wave",
-    "Goal: resolve every finding below with the smallest correct change and a deterministic test that proves it.",
-    "",
-    `### Findings to fix (${ordered.length})`,
-    ...ordered.map(
-      (pick, index) =>
-        `${index + 1}. [${COUNCIL_SEVERITY_LABELS[pick.severity]}] ${oneLine(pick.topicLabel)}: ${oneLine(pick.summary)} (raised by ${oneLine(pick.seatTitle)})`,
-    ),
-    "",
-    "### Seat plan",
-    `- Use ${pluralize(seatCount, "parallel seat", "parallel seats")}, grouped by topic: ${topics.join(", ")}.`,
-    "- Fix blockers first; findings that touch the same files belong to the same seat.",
-    "- Each seat reproduces the issue, applies the fix, adds or updates a test, and runs the affected checks.",
-    "- Stay inside the listed findings: no unrelated refactors or drive-by changes.",
-    "",
-    "### Report back",
-    "- Per finding: fixed or skipped (with the reason), files changed, and checks run.",
-  ];
-  return lines.join("\n");
-}
-
-export type CouncilSeatBand = "approve" | "changes" | "block" | "pending";
-
-export function formatCouncilSeatBandLabel(
-  band: CouncilSeatBand,
-  t: Translator = getT("council"),
-): string {
-  switch (band) {
-    case "approve":
-      return t("APPROVE");
-    case "changes":
-      return t("CHANGES");
-    case "block":
-      return t("BLOCK");
-    case "pending":
-      return t("PENDING");
-  }
-}
-
-export interface CouncilRadarArc {
-  readonly seatKey: string;
-  readonly title: string;
-  readonly providerColorVar: string;
-  readonly band: CouncilSeatBand;
-  /** Fractions of the 180° sweep, left to right; the renderer trims a 2px gap at each end. */
-  readonly startFraction: number;
-  readonly endFraction: number;
-}
-
-export interface CouncilRadarSpike {
-  readonly topicKey: string;
-  readonly topicLabel: string;
-  readonly tone: "blocker" | "minor";
-  readonly fraction: number;
-  /** 0..1 spike length weight by the row's highest severity. */
-  readonly weight: number;
-}
-
-export interface CouncilConsensusRadarModel {
-  readonly arcs: ReadonlyArray<CouncilRadarArc>;
-  readonly spikes: ReadonlyArray<CouncilRadarSpike>;
-  readonly litCells: number;
-  readonly totalCells: number;
-}
-
-const COUNCIL_RADAR_CELLS = 20;
-const COUNCIL_RADAR_MAX_SPIKES = 12;
-const BAND_ORDER: Readonly<Record<CouncilSeatBand, number>> = {
-  approve: 0,
-  changes: 1,
-  block: 2,
-  pending: 3,
-};
-const SPIKE_WEIGHT: Readonly<Record<CouncilCellSeverity, number>> = {
-  blocker: 1,
-  major: 0.8,
-  risk: 0.65,
-  minor: 0.5,
-  note: 0.4,
-  pass: 0.4,
-  na: 0.4,
-};
-
-function councilSeatBand(verdict: CouncilVerdictSummary): CouncilSeatBand {
-  switch (verdict.kind) {
-    case "approve":
-      return "approve";
-    case "changes":
-    case "warning":
-      return "changes";
-    case "block":
-      return "block";
-    case "neutral":
-      return "pending";
-  }
-}
-
-/**
- * Seat arcs ordered APPROVE, CHANGES, BLOCK (pending last) with equal shares, a 20-cell aligned
- * LED count, and one outward spike per divergent topic: rose for blocker rows, amber otherwise.
- */
-export function buildCouncilConsensusRadar(
-  matrix: CouncilMatrixData,
-  pendingSeatKeys: ReadonlySet<string> = new Set(),
-): CouncilConsensusRadarModel {
-  const ordered = matrix.seats
-    .map((seat, index) => ({
-      seat,
-      index,
-      band: pendingSeatKeys.has(seat.key) ? "pending" : councilSeatBand(seat.verdict),
-    }))
-    .toSorted(
-      (left, right) => BAND_ORDER[left.band] - BAND_ORDER[right.band] || left.index - right.index,
-    );
-  const share = ordered.length === 0 ? 0 : 1 / ordered.length;
-  const arcs = ordered.map(({ seat, band }, position) => ({
-    seatKey: seat.key,
-    title: seat.title,
-    providerColorVar: seat.providerColorVar,
-    band,
-    startFraction: position * share,
-    endFraction: (position + 1) * share,
-  }));
-  const divergent = matrix.rows
-    .filter((row) => row.hasDivergence)
-    .slice(0, COUNCIL_RADAR_MAX_SPIKES);
-  const spikes = divergent.map((row, index) => ({
-    topicKey: row.topicKey,
-    topicLabel: row.topicLabel,
-    tone: row.highestSeverity === "blocker" ? ("blocker" as const) : ("minor" as const),
-    fraction: (index + 0.5) / divergent.length,
-    weight: SPIKE_WEIGHT[row.highestSeverity],
-  }));
-  const aligned = Math.min(100, Math.max(0, matrix.alignedPercent));
-  return {
-    arcs,
-    spikes,
-    litCells:
-      aligned === 0 || arcs.length === 0
-        ? 0
-        : Math.min(
-            COUNCIL_RADAR_CELLS,
-            Math.max(1, Math.round((aligned / 100) * COUNCIL_RADAR_CELLS)),
-          ),
-    totalCells: COUNCIL_RADAR_CELLS,
-  };
-}
-
 /** Pip count for a severity pill: three for blockers, two for majors and risks, one for minors. */
 export function councilSeverityPips(severity: CouncilCellSeverity): number {
   switch (severity) {
@@ -2147,20 +1809,4 @@ export function councilSeverityPips(severity: CouncilCellSeverity): number {
     default:
       return 0;
   }
-}
-
-// Marks a thread whose picks the operator edited, so an emptied buffer stays empty instead of
-// falling back to the auto picks. Topic keys never start with "@".
-export const COUNCIL_PICKS_TOUCHED_KEY = "@touched";
-
-/**
- * Reads persisted picks (finding id to seat key) for one thread. Null means the operator never
- * edited this thread's buffer, so the auto picks apply.
- */
-export function readPersistedCouncilPicks(
-  stored: Readonly<Record<string, string>> | undefined,
-): ReadonlyArray<string> | null {
-  if (stored === undefined) return null;
-  const ids = Object.keys(stored).filter((key) => key !== COUNCIL_PICKS_TOUCHED_KEY);
-  return ids.length === 0 && !Object.hasOwn(stored, COUNCIL_PICKS_TOUCHED_KEY) ? null : ids;
 }

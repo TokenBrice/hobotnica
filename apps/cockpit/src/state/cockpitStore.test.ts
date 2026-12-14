@@ -3443,19 +3443,9 @@ describe("cockpitStore", () => {
     state().setCouncilTopicKeyForThread("thread-1", null);
     expect(state().councilTopicKeyByThreadId).toEqual({});
 
-    state().setCouncilPickForThread("thread-1", "topic:verdict", "seat-a");
-    state().setCouncilPickForThread("thread-1", "topic:risk", "seat-b");
-    expect(state().councilPicksByThreadId).toEqual({
-      "thread-1": { "topic:verdict": "seat-a", "topic:risk": "seat-b" },
-    });
-    state().setCouncilPickForThread("thread-1", "topic:verdict", null);
-    state().setCouncilPickForThread("thread-1", "topic:risk", null);
-    expect(state().councilPicksByThreadId).toEqual({});
-
-    state().setCouncilPickForThread("thread-1", "topic:verdict", "seat-a");
+    state().setCouncilTopicKeyForThread("thread-1", "topic:verdict");
     state().setSelectedWaveIdForThread("thread-1", "wave-a");
     state().reset();
-    expect(state().councilPicksByThreadId).toEqual({});
     expect(state().selectedWaveIdByThreadId).toEqual({});
     expect(state().councilTopicKeyByThreadId).toEqual({});
   });

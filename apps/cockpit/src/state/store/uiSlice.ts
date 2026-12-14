@@ -35,7 +35,6 @@ type UiActionKeys =
   | "setSynapseNarrativeFocus"
   | "setSelectedWaveIdForThread"
   | "setCouncilTopicKeyForThread"
-  | "setCouncilPickForThread"
   | "setBoardSelection"
   | "setBoardOperatorNote"
   | "clearBoardOperatorNote"
@@ -321,20 +320,6 @@ export function createUiSlice(ctx: StoreContext) {
         return next === state.councilTopicKeyByThreadId
           ? state
           : { councilTopicKeyByThreadId: next };
-      }),
-
-    setCouncilPickForThread: (threadId, topicKey, seatKey) =>
-      set((state) => {
-        const picks = state.councilPicksByThreadId[threadId] ?? {};
-        const nextPicks = setBoundedEntry(picks, topicKey, seatKey);
-        if (nextPicks === picks) return state;
-        return {
-          councilPicksByThreadId: setBoundedEntry(
-            state.councilPicksByThreadId,
-            threadId,
-            Object.keys(nextPicks).length === 0 ? null : nextPicks,
-          ),
-        };
       }),
 
     setBoardSelection: (key, items) => {

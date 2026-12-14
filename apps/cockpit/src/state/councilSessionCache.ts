@@ -25,13 +25,6 @@ export interface CachedCouncilReport {
   readonly structuredResult: WireDelegatedStructuredResult | null;
 }
 
-export interface SavedCouncilPickMeta {
-  readonly findingId: string;
-  readonly seatId: string;
-  readonly metaFp: string;
-  readonly contentHash: string | null;
-}
-
 export interface SavedCouncilPassage {
   readonly seatId: string;
   readonly seatIndex: number | null;
@@ -43,9 +36,12 @@ export interface SavedCouncilPassage {
   readonly headingKey?: string | undefined;
 }
 
+export type CouncilViewMode = "observatory" | "matrix" | "columns";
+
 export interface CouncilScopeMemory {
-  readonly viewMode?: "matrix" | "columns" | undefined;
+  readonly viewMode?: CouncilViewMode | undefined;
   readonly topicKey?: string | null | undefined;
+  readonly seatKey?: string | null | undefined;
   readonly passage?: SavedCouncilPassage | null | undefined;
   readonly openColumnSeatIds?: ReadonlyArray<string> | undefined;
   readonly visibleSeatIds?: ReadonlyArray<string> | undefined;
@@ -53,8 +49,6 @@ export interface CouncilScopeMemory {
   readonly focusedHeadingBySeatId?:
     | Readonly<Record<string, { readonly id: string; readonly normalizedKey: string }>>
     | undefined;
-  readonly picksTouched?: boolean | undefined;
-  readonly picks?: ReadonlyArray<SavedCouncilPickMeta> | undefined;
   readonly bodyScrollTop?: number | undefined;
   readonly matrixScrollLeft?: number | undefined;
   readonly stripScrollLeft?: number | undefined;
@@ -76,7 +70,6 @@ export interface CouncilReportChangeNotice {
   readonly seatId: string;
   readonly seatIndex: number | null;
   readonly seatTitle: string;
-  readonly clearedPicksCount: number;
 }
 
 /** Recorded seat index verbatim (including 0); returns null for unnumbered legacy seats. */

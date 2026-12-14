@@ -3,25 +3,16 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { setLanguage } from "../i18n/index.ts";
 import {
-  COUNCIL_PICKS_TOUCHED_KEY,
-  buildCouncilConsensusRadar,
   buildCouncilMatrix,
-  buildPickedSynthesisDigest,
   computeCouncilRoundDelta,
   councilSeverityPips,
   formatCouncilCellLabel,
-  formatCouncilSeatBandLabel,
   formatCouncilSeverityLabel,
   formatCouncilTopicLabel,
-  readPersistedCouncilPicks,
-  buildRemediationWaveDirective,
   resolveDefaultCouncilFocus,
   selectCappedCouncilSeatKeys,
   selectCouncilBlockerTargets,
-  selectDefaultCouncilRow,
-  selectDefaultSynthesisPicks,
   type CouncilMatrixInput,
-  type CouncilPickedFinding,
 } from "./councilMatrix.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
 
@@ -178,7 +169,10 @@ describe("buildCouncilMatrix", () => {
     expect(matrix.alignedPercent).toBe(67);
     expect(matrix.divergenceCount).toBe(2);
     expect(matrix.blockerCount).toBe(1);
-    expect(selectDefaultCouncilRow(matrix.rows)?.topicLabel).toBe("Auth token handling");
+    expect(resolveDefaultCouncilFocus(matrix)).toEqual({
+      topicKey: "auth token handling",
+      seatKey: "seat-claude",
+    });
   });
 
   it("falls back to severity buckets when seat headings share no topic", () => {
@@ -325,132 +319,7 @@ describe("severity inference through buildCouncilMatrix", () => {
   });
 });
 
-describe("synthesis output", () => {
-  const picks: ReadonlyArray<CouncilPickedFinding> = [
-    {
-      id: "seat-codex::error paths",
-      seatKey: "seat-codex",
-      seatTitle: "Codex seat",
-      providerColorVar: "var(--provider-codex)",
-      topicLabel: "Error paths",
-      severity: "minor",
-      summary: "Minor: the retry message could be clearer.",
-    },
-    {
-      id: "seat-claude::auth token handling",
-      seatKey: "seat-claude",
-      seatTitle: "Claude seat",
-      providerColorVar: "var(--provider-claude)",
-      topicLabel: "Auth token handling",
-      severity: "blocker",
-      summary: "The refresh token is written to logs in plain text.",
-    },
-  ];
-
-  it("auto-picks the top blockers and majors", () => {
-    expect(selectDefaultSynthesisPicks(alignedCouncil()).map((pick) => pick.id)).toEqual([
-      "seat-claude::auth token handling",
-      "seat-claude::error paths",
-    ]);
-  });
-
-  it("formats a grouped synthesis digest with consensus context", () => {
-    expect(buildPickedSynthesisDigest(picks, alignedCouncil())).toBe(
-      [
-        "## Council Synthesis",
-        "",
-        "**Consensus:** 67% aligned · 2 divergent topics · 1 blocker topic · split verdict",
-        "**Seats:** Claude seat (BLOCK) · Codex seat (APPROVE)",
-        "**Picked:** 2 findings",
-        "",
-        "### Blockers (1)",
-        "- **Auth token handling** · Claude seat: The refresh token is written to logs in plain text. _(divergent)_",
-        "",
-        "### Minor findings (1)",
-        "- **Error paths** · Codex seat: Minor: the retry message could be clearer. _(divergent)_",
-      ].join("\n"),
-    );
-    expect(buildPickedSynthesisDigest([], alignedCouncil())).toContain("_No findings picked._");
-  });
-
-  it("formats a remediation wave directive ordered by severity", () => {
-    const directive = buildRemediationWaveDirective(picks, "Harden auth refresh");
-
-    expect(directive.split("\n").slice(0, 8)).toEqual([
-      'Spawn a remediation wave to fix the council findings below for "Harden auth refresh".',
-      "",
-      "## Remediation wave",
-      "Goal: resolve every finding below with the smallest correct change and a deterministic test that proves it.",
-      "",
-      "### Findings to fix (2)",
-      "1. [BLOCKER] Auth token handling: The refresh token is written to logs in plain text. (raised by Claude seat)",
-      "2. [MINOR] Error paths: Minor: the retry message could be clearer. (raised by Codex seat)",
-    ]);
-    expect(directive).toContain(
-      "- Use 2 parallel seats, grouped by topic: Auth token handling, Error paths.",
-    );
-    expect(directive).not.toContain("—");
-    expect(buildRemediationWaveDirective(picks)).toMatch(
-      /^Spawn a remediation wave to fix the council findings below\.\n/u,
-    );
-    expect(buildRemediationWaveDirective([])).toBe("");
-  });
-});
-
-describe("consensus arc radar", () => {
-  it("orders seat arcs APPROVE, CHANGES, BLOCK with equal shares", () => {
-    const radar = buildCouncilConsensusRadar(alignedCouncil());
-
-    expect(
-      radar.arcs.map((arc) => [arc.seatKey, arc.band, arc.startFraction, arc.endFraction]),
-    ).toEqual([
-      ["seat-codex", "approve", 0, 0.5],
-      ["seat-claude", "block", 0.5, 1],
-    ]);
-    expect(radar.arcs[1]!.providerColorVar).toBe("var(--provider-claude)");
-  });
-
-  it("lights the 20-cell LED bar from alignedPercent and spikes each divergent topic", () => {
-    const radar = buildCouncilConsensusRadar(alignedCouncil());
-
-    expect(radar.totalCells).toBe(20);
-    // 67% aligned of 20 cells rounds to 13.
-    expect(radar.litCells).toBe(13);
-    expect(radar.spikes).toEqual([
-      {
-        topicKey: "auth token handling",
-        topicLabel: "Auth token handling",
-        tone: "blocker",
-        fraction: 0.25,
-        weight: 1,
-      },
-      {
-        topicKey: "error paths",
-        topicLabel: "Error paths",
-        tone: "minor",
-        fraction: 0.75,
-        weight: 0.8,
-      },
-    ]);
-  });
-
-  it("parks running seats in a trailing pending band", () => {
-    const radar = buildCouncilConsensusRadar(alignedCouncil(), new Set(["seat-codex"]));
-
-    expect(radar.arcs.map((arc) => [arc.seatKey, arc.band])).toEqual([
-      ["seat-claude", "block"],
-      ["seat-codex", "pending"],
-    ]);
-  });
-
-  it("keeps an empty council dark", () => {
-    const radar = buildCouncilConsensusRadar(buildCouncilMatrix([]));
-
-    expect(radar).toMatchObject({ arcs: [], spikes: [], litCells: 0 });
-  });
-});
-
-describe("severity pips and persisted picks", () => {
+describe("severity pips and localization", () => {
   it("maps severities to three, two or one pip", () => {
     expect(councilSeverityPips("blocker")).toBe(3);
     expect(councilSeverityPips("major")).toBe(2);
@@ -459,24 +328,11 @@ describe("severity pips and persisted picks", () => {
     expect(councilSeverityPips("pass")).toBe(0);
   });
 
-  it("distinguishes never-edited picks from an operator-emptied buffer", () => {
-    expect(readPersistedCouncilPicks(undefined)).toBeNull();
-    expect(readPersistedCouncilPicks({})).toBeNull();
-    expect(readPersistedCouncilPicks({ [COUNCIL_PICKS_TOUCHED_KEY]: "1" })).toEqual([]);
-    expect(
-      readPersistedCouncilPicks({
-        [COUNCIL_PICKS_TOUCHED_KEY]: "1",
-        "seat-codex::error paths": "seat-codex",
-      }),
-    ).toEqual(["seat-codex::error paths"]);
-  });
-
-  it("localizes built-in matrix display labels in Serbian without altering agent topics or generated synthesis", async () => {
+  it("localizes built-in matrix display labels in Serbian without altering agent topics", async () => {
     try {
       await setLanguage("sr-Cyrl");
       expect(formatCouncilSeverityLabel("blocker")).toBe("БЛОКЕР");
       expect(formatCouncilSeverityLabel("na")).toBe("Н/П");
-      expect(formatCouncilSeatBandLabel("pending")).toBe("НА ЧЕКАЊУ");
       expect(formatCouncilTopicLabel("bucket:blockers", "Blockers")).toBe("Блокери");
       expect(formatCouncilTopicLabel("auth token handling", "Auth token handling")).toBe(
         "Auth token handling",
@@ -509,11 +365,6 @@ describe("severity pips and persisted picks", () => {
           "t",
         ),
       ).toBe("Still running");
-
-      const matrix = alignedCouncil();
-      const picks = selectDefaultSynthesisPicks(matrix);
-      expect(buildPickedSynthesisDigest(picks, matrix)).toContain("## Council Synthesis");
-      expect(buildRemediationWaveDirective(picks, "Auth")).toContain("1. [BLOCKER]");
     } finally {
       await setLanguage("en");
     }

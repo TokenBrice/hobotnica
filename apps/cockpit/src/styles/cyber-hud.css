@@ -48,14 +48,6 @@
     0 12px 32px -18px rgba(0, 0, 0, 0.85);
 }
 
-.syn-surface-brand {
-  background-color: var(--surface-panel);
-  border: 1px solid var(--syn-brand-border);
-  box-shadow:
-    inset 0 1px 0 color-mix(in oklab, var(--accent-brand) 22%, transparent),
-    0 12px 32px -18px rgba(0, 0, 0, 0.85);
-}
-
 /* Chamfered corners. Stealth drops the cut; focus rings move inside so clip-path cannot hide them. */
 .hud-chamfer,
 .hud-chamfer-sm {

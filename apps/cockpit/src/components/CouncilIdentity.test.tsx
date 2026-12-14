@@ -46,7 +46,9 @@ describe("Council seat identities", () => {
     get().togglePinForCompare(owner, "shared-child");
     get().togglePinForCompare(owner, "task-b");
     get().openCompareWithKeys(owner, ["shared-child", "task-b"]);
-    await act(async () => root.render(<CouncilCompare threadId={owner} />));
+    await act(async () =>
+      root.render(<CouncilCompare threadId={owner} defaultViewMode="columns" />),
+    );
     const before = scope();
     expect(before).toBe("seats:thread-1:task-a|task-b");
     act(() =>
@@ -64,7 +66,9 @@ describe("Council seat identities", () => {
   it("keeps the original missing task in the scope after a Triage detour", async () => {
     seed();
     get().openCompareWithKeys(owner, ["shared-child", "task-b", "task-c"]);
-    await act(async () => root.render(<CouncilCompare threadId={owner} />));
+    await act(async () =>
+      root.render(<CouncilCompare threadId={owner} defaultViewMode="columns" />),
+    );
     const before = scope();
     expect(before).toBe("seats:thread-1:task-a|task-b|task-c");
     act(() => root.render(<div />));
@@ -72,7 +76,9 @@ describe("Council seat identities", () => {
     get().setActiveLens("triage");
     useCockpitStore.setState({ subagentTelemetryByKey: { b, c } });
     get().returnToInterruptedWork();
-    await act(async () => root.render(<CouncilCompare threadId={owner} />));
+    await act(async () =>
+      root.render(<CouncilCompare threadId={owner} defaultViewMode="columns" />),
+    );
     expect(scope()).toBe(before);
     expect(container.querySelector("[data-compare-scope]")?.textContent).toContain("1 missing");
     expect(container.querySelectorAll("[data-verdict-seat-key]")).toHaveLength(2);
@@ -112,7 +118,7 @@ describe("Council seat identities", () => {
     });
     for (const selector of [
       '[data-council-blocker-jump="two"]',
-      '[data-evidence-seat-key="two"] .syn-council-add',
+      '[data-matrix-cell="bucket:blockers::two"]',
     ]) {
       const action = container.querySelector<HTMLButtonElement>(selector);
       expect(action, selector).toBeTruthy();

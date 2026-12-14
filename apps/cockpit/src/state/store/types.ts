@@ -318,8 +318,6 @@ export interface CockpitStoreState {
   /** Mission continuity, keyed by thread id and bounded; cleared on session reset. */
   readonly selectedWaveIdByThreadId: Readonly<Record<string, string>>;
   readonly councilTopicKeyByThreadId: Readonly<Record<string, string>>;
-  /** Thread id, then council topic key, to the picked seat key. */
-  readonly councilPicksByThreadId: Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** Keyed by `${producingThreadId}::${attachmentId}`; persisted so selections survive reloads. */
   readonly boardSelectionsByKey: Readonly<Record<string, BoardSelectionEntry>>;
   /** Host-only operator feedback notes keyed by `${producingThreadId}::${attachmentId}`; never sent to iframes. */
@@ -429,11 +427,6 @@ export interface CockpitStoreState {
   readonly setSynapseNarrativeFocus: (focus: boolean) => void;
   readonly setSelectedWaveIdForThread: (threadId: string, waveId: string | null) => void;
   readonly setCouncilTopicKeyForThread: (threadId: string, topicKey: string | null) => void;
-  readonly setCouncilPickForThread: (
-    threadId: string,
-    topicKey: string,
-    seatKey: string | null,
-  ) => void;
   readonly setBoardSelection: (key: string, items: ReadonlyArray<BoardSelectionItem>) => void;
   readonly setBoardOperatorNote: (key: string, note: string) => void;
   readonly clearBoardOperatorNote: (key: string, expectedNote: string) => void;
