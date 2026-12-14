@@ -66,7 +66,8 @@ import {
   resolvePreferredEditor,
   type ForwardedShortcutEvent,
   type LightboxImage,
-  isEditableElement,
+  isImeKeyEvent,
+  isImeOrEditableKeyEvent,
 } from "../state/cockpitHelpers.ts";
 import { activeMessageAction, deliveryReceipt, stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
@@ -1056,7 +1057,7 @@ function LiveChildInspectorBody({
   };
 
   const handleSteerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey && !isImeKeyEvent(event)) {
       event.preventDefault();
       const intent = resolveComposerSendIntent({
         activeAction: childActiveRun ? childAction : null,
@@ -1091,7 +1092,7 @@ function LiveChildInspectorBody({
 
   const handleAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (isEditableElement(event.target)) return;
+    if (isImeOrEditableKeyEvent(event)) return;
     if (event.target instanceof Element && event.target.closest('[role="menu"]') !== null) return;
     if (siblingEntries.length < 2) return;
 

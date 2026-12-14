@@ -17,7 +17,7 @@ import {
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { useT, type Translator } from "../i18n/index.ts";
-import { newClientId } from "../state/cockpitHelpers.ts";
+import { isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
 import { ACTION_LABEL, activeMessageAction, stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { selectActiveRun, selectQueuedRuns } from "../state/threadSync.ts";
@@ -167,12 +167,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
       setEditingRunId(null);
       return;
     }
-    if (
-      (event.metaKey || event.ctrlKey) &&
-      event.key === "Enter" &&
-      !event.nativeEvent.isComposing &&
-      event.keyCode !== 229
-    ) {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !isImeKeyEvent(event)) {
       event.preventDefault();
       void saveEdit(runId);
     }

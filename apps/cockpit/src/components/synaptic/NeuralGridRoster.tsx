@@ -24,6 +24,7 @@ import {
 } from "react";
 
 import { getT, useT } from "../../i18n/index.ts";
+import { hasBlockingModal, isImeKeyEvent } from "../../state/cockpitHelpers.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
 import { openMissionDraft } from "../../state/constellationSelectors.ts";
 import {
@@ -761,7 +762,7 @@ export function RosterArchitectPanel({
         event.key !== "Escape" ||
         hudSelectOwnsEscape(event.target) ||
         event.defaultPrevented ||
-        event.isComposing ||
+        isImeKeyEvent(event) ||
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||
@@ -770,14 +771,7 @@ export function RosterArchitectPanel({
         return;
       }
       const state = useCockpitStore.getState();
-      if (
-        state.settingsModalOpen ||
-        state.addProjectModalOpen ||
-        state.commandPaletteOpen ||
-        state.attentionInboxOpen ||
-        state.navOverlayOpen ||
-        state.saveRosterTarget !== null
-      ) {
+      if (hasBlockingModal(state) || state.navOverlayOpen) {
         return;
       }
       event.preventDefault();
@@ -810,7 +804,7 @@ export function RosterArchitectPanel({
       event.key !== "Escape" ||
       hudSelectOwnsEscape(event.target) ||
       event.defaultPrevented ||
-      event.nativeEvent.isComposing ||
+      isImeKeyEvent(event) ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||

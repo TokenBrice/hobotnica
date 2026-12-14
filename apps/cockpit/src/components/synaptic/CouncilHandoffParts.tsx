@@ -3,6 +3,7 @@ import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { ArrowDownToLine, ArrowRight, X } from "lucide-react";
 
 import { useT } from "../../i18n/index.ts";
+import { isImeKeyEvent } from "../../state/cockpitHelpers.ts";
 import {
   formatSeatDisplayLabel,
   formatSeatIdentityBadge,
@@ -407,7 +408,7 @@ export function CouncilDraftHandoffPreview({
     const escape = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
-        event.isComposing ||
+        isImeKeyEvent(event) ||
         event.repeat ||
         event.defaultPrevented ||
         event.altKey ||

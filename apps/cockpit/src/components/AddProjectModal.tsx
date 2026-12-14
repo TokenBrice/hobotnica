@@ -212,7 +212,7 @@ function buildPathBreadcrumbs(dirPath: string): ReadonlyArray<PathBreadcrumbSegm
   return segments;
 }
 
-export function deriveNewProjectSlug(name: string): string {
+function deriveNewProjectSlug(name: string): string {
   const slug = name
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/gu, "")

@@ -1162,7 +1162,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         captureAttentionReturnPoint();
       }
       selectThreadInternal(destination, destination === link.threadId ? snapshot : undefined);
-      set({ attentionInboxOpen: false });
       if (attention) get().requestFocusNeedsYou(attention.focus);
       else focusRootThreadView();
     }

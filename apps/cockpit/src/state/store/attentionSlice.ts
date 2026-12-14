@@ -158,7 +158,7 @@ export function createAttentionSlice(
       const state = get();
       captureAttentionReturnPoint();
       if (threadId !== state.activeThreadId) deps.selectThread(threadId);
-      set({ attentionInboxOpen: false, attentionScrollRestores: {}, activeLens: "synapse" });
+      set({ attentionScrollRestores: {}, activeLens: "synapse" });
       get().requestFocusNeedsYou(target);
     },
 
@@ -226,7 +226,6 @@ export function createAttentionSlice(
         attentionReturnSerial: current.attentionReturnSerial + 1,
         compareOrigin: seatKeys.length >= 2 ? (point.seatOrigins ?? null) : null,
         attentionReturnPoint: null,
-        attentionInboxOpen: false,
         fleetOpenByThreadId,
         halfTileMode:
           inspectorTarget === null && point.halfTileMode === "inspect"

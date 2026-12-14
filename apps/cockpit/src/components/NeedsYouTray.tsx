@@ -43,7 +43,7 @@ import {
 import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
 import { useT, type Translator } from "../i18n/index.ts";
-import { newClientId } from "../state/cockpitHelpers.ts";
+import { isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import { resolveProviderIdentityKey } from "../state/providerOptions.ts";
@@ -1228,8 +1228,7 @@ function QuestionCard({
           onKeyDown={(event) => {
             if (
               event.key === "Enter" &&
-              !event.nativeEvent.isComposing &&
-              event.keyCode !== 229 &&
+              !isImeKeyEvent(event) &&
               !event.shiftKey &&
               !event.ctrlKey &&
               !event.metaKey &&

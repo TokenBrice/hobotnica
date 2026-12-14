@@ -433,7 +433,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(needsYouPill).not.toBeNull();
     expect(needsYouPill?.className).toContain("bg-[var(--status-needs-you-surface)]");
     act(() => needsYouPill?.click());
-    expect(useCockpitStore.getState().attentionInboxOpen).toBe(true);
+    expect(useCockpitStore.getState().activeLens).toBe("triage");
 
     const goalCard = container.querySelector<HTMLElement>('[data-thread-card="t-goal"]')!;
     expect(goalCard.textContent).toContain("Goal");

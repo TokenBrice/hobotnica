@@ -945,7 +945,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     expect(inspectSubagent).toHaveBeenCalledWith(null);
     expect(setFleetRailOpen).toHaveBeenCalledWith(threadId, true);
 
-    // The attention badge opens the inbox and leaves the current thread selected.
+    // The attention badge opens the triage lens and leaves the current thread selected.
     const needsYouBadge = container.querySelector<HTMLButtonElement>(
       '[data-collapsed-needs-you-badge="true"]',
     )!;
@@ -954,7 +954,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     act(() => {
       needsYouBadge.click();
     });
-    expect(useCockpitStore.getState().attentionInboxOpen).toBe(true);
+    expect(useCockpitStore.getState().activeLens).toBe("triage");
     expect(useCockpitStore.getState().activeThreadId).toBe(threadId);
 
     act(() =>

@@ -24,7 +24,7 @@ use tauri::webview::NewWindowResponse;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
-const OBSIDIAN_BACKGROUND: tauri::window::Color = tauri::window::Color(6, 6, 7, 255);
+const NIGHTRUNNER_BACKGROUND: tauri::window::Color = tauri::window::Color(6, 10, 20, 255);
 const APP_TITLE: &str = "Hobotnica";
 const READINESS_TIMEOUT: Duration = Duration::from_millis(300);
 const RESUME_ARG: &str = "--resume-after-upgrade";
@@ -79,7 +79,7 @@ fn desktop_background(home: &Path) -> tauri::window::Color {
             255,
         ))
     };
-    read().unwrap_or(OBSIDIAN_BACKGROUND)
+    read().unwrap_or(NIGHTRUNNER_BACKGROUND)
 }
 
 fn ensure_private_dir(path: &Path) -> Result<(), String> {
@@ -156,6 +156,20 @@ fn release_before_relaunch<R: tauri::Runtime>(
     }
 }
 
+fn process_is_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 checks process existence without delivering a signal.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 #[derive(Default)]
 struct ServerRecovery {
     had_readiness: bool,
@@ -169,6 +183,37 @@ impl ServerRecovery {
             (Some(old), Some(new)) => old != new,
             (Some(_), None) => false,
             (None, _) => self.lost_readiness,
+        }
+    }
+
+    fn can_skip_idle_probe(
+        &self,
+        recovering: bool,
+        manual: bool,
+        boot: Option<&(u32, String)>,
+        is_alive: impl FnOnce(u32) -> bool,
+    ) -> bool {
+        if recovering || manual || !self.had_readiness || self.lost_readiness {
+            return false;
+        }
+        match (&self.boot, boot) {
+            (Some(observed), Some(current)) if observed == current => is_alive(current.0),
+            _ => false,
+        }
+    }
+
+    fn probe_readiness(
+        &self,
+        recovering: bool,
+        manual: bool,
+        boot: Option<&(u32, String)>,
+        is_alive: impl FnOnce(u32) -> bool,
+        probe_http: impl FnOnce() -> bool,
+    ) -> bool {
+        if self.can_skip_idle_probe(recovering, manual, boot, is_alive) {
+            true
+        } else {
+            probe_http()
         }
     }
 
@@ -336,7 +381,10 @@ impl LaunchRecovery {
             let runtime = recovery.config.server_runtime();
             let boot = runtime.as_ref().map(local_server::LocalRuntime::boot);
             let mut server = recovery.server.lock().unwrap();
-            let ready = recovery.config.is_server_ready(READINESS_TIMEOUT);
+            let ready =
+                server.probe_readiness(recovering, manual, boot.as_ref(), process_is_alive, || {
+                    recovery.config.is_server_ready(READINESS_TIMEOUT)
+                });
             let restarted = ready && server.restarted(boot.as_ref());
             if !recovering && !restarted {
                 server.observe(
@@ -821,21 +869,146 @@ mod tests {
             let tauri::window::Color(r, g, b, a) = desktop_background(&home);
             assert_eq!((r, g, b, a), expected);
         };
-        assert_rgb((6, 6, 7, 255));
+        assert_rgb((6, 10, 20, 255));
 
         fs::write(&file, "#123abc").unwrap();
         assert_rgb((18, 58, 188, 255));
         for invalid in ["", "#12ABcd", "#123abg", "#123abc\n", "#0000", "#ffffffff"] {
             fs::write(&file, invalid).unwrap();
-            assert_rgb((6, 6, 7, 255));
+            assert_rgb((6, 10, 20, 255));
         }
 
         let other = home.join("other");
         fs::write(&other, "#123abc").unwrap();
         fs::remove_file(&file).unwrap();
         symlink(other, &file).unwrap();
-        assert_rgb((6, 6, 7, 255));
+        assert_rgb((6, 10, 20, 255));
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn idle_probe_short_circuits_for_same_live_runtime_and_falls_back_on_changes() {
+        let mut recovery = ServerRecovery::default();
+        let boot_a = (4242, "2026-12-14T10:00:00Z".to_string());
+        let boot_same_pid_new_start = (4242, "2026-12-14T10:05:00Z".to_string());
+        let boot_new_pid = (9999, "2026-12-14T10:00:00Z".to_string());
+
+        // Initial check before readiness is observed must probe HTTP.
+        let mut http_probes = 0;
+        let ready = recovery.probe_readiness(
+            false,
+            false,
+            Some(&boot_a),
+            |_| true,
+            || {
+                http_probes += 1;
+                true
+            },
+        );
+        assert!(ready);
+        assert_eq!(http_probes, 1);
+        recovery.observe(ready, Some(boot_a.clone()));
+
+        // Idle poll with the same live (pid, started_at) skips the loopback HTTP probe.
+        let ready = recovery.probe_readiness(
+            false,
+            false,
+            Some(&boot_a),
+            |pid| pid == 4242,
+            || {
+                http_probes += 1;
+                panic!("idle poll should not hit HTTP when same runtime PID is alive");
+            },
+        );
+        assert!(ready);
+        assert!(!recovery.restarted(Some(&boot_a)));
+        assert_eq!(http_probes, 1);
+
+        // Manual or recovering polls always perform full HTTP readiness checks.
+        for (recovering, manual) in [(true, false), (false, true), (true, true)] {
+            let before = http_probes;
+            assert!(recovery.probe_readiness(
+                recovering,
+                manual,
+                Some(&boot_a),
+                |_| true,
+                || {
+                    http_probes += 1;
+                    true
+                },
+            ));
+            assert_eq!(http_probes, before + 1);
+        }
+
+        // Changed started_at or changed PID falls back to HTTP probe and reports restart.
+        for changed in [&boot_same_pid_new_start, &boot_new_pid] {
+            let before = http_probes;
+            let ready = recovery.probe_readiness(
+                false,
+                false,
+                Some(changed),
+                |_| true,
+                || {
+                    http_probes += 1;
+                    true
+                },
+            );
+            assert!(ready);
+            assert_eq!(http_probes, before + 1);
+            assert!(recovery.restarted(Some(changed)));
+        }
+
+        // Missing runtime record falls back to HTTP probe.
+        let before = http_probes;
+        assert!(recovery.probe_readiness(
+            false,
+            false,
+            None,
+            |_| true,
+            || {
+                http_probes += 1;
+                true
+            },
+        ));
+        assert_eq!(http_probes, before + 1);
+
+        // Dead PID with the same runtime record falls back to HTTP probe and loses readiness.
+        let before = http_probes;
+        let ready = recovery.probe_readiness(
+            false,
+            false,
+            Some(&boot_a),
+            |_| false,
+            || {
+                http_probes += 1;
+                false
+            },
+        );
+        assert!(!ready);
+        assert_eq!(http_probes, before + 1);
+        recovery.observe(ready, Some(boot_a.clone()));
+        assert!(recovery.lost_readiness);
+
+        // After readiness is lost, the next poll cannot skip HTTP even if PID looks alive.
+        let before = http_probes;
+        assert!(recovery.probe_readiness(
+            false,
+            false,
+            Some(&boot_a),
+            |_| true,
+            || {
+                http_probes += 1;
+                true
+            },
+        ));
+        assert_eq!(http_probes, before + 1);
+    }
+
+    #[test]
+    fn process_is_alive_handles_self_and_invalid_pids() {
+        assert!(process_is_alive(std::process::id()));
+        assert!(!process_is_alive(0));
+        assert!(!process_is_alive(u32::MAX));
     }
 
     #[test]

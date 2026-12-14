@@ -374,7 +374,7 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
     act(() => {
       needsYouBadge!.click();
     });
-    expect(useCockpitStore.getState().attentionInboxOpen).toBe(true);
+    expect(useCockpitStore.getState().activeLens).toBe("triage");
     expect(useCockpitStore.getState().activeThreadId).toBeNull();
 
     // Exactly ONE PermissionsPill (inside Composer, no duplicate below Composer).

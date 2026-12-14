@@ -18,7 +18,6 @@ import { createInitialActiveThreadState } from "../threadSync.ts";
 import type { FocusNeedsYouTarget, InspectedChildState } from "./types.ts";
 
 export const INITIAL_ATTENTION_STATE = {
-  attentionInboxOpen: false,
   attentionReturnPoint: null,
   attentionReturnSerial: 0,
   compareOrigin: null,

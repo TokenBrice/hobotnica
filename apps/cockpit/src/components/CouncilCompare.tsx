@@ -40,6 +40,7 @@ import {
   type ForwardedShortcutEvent,
   type LightboxImage,
   isEditableElement,
+  isImeKeyEvent,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
@@ -878,7 +879,7 @@ function CouncilSession({
       if (
         event.key !== "Escape" ||
         event.defaultPrevented ||
-        event.isComposing ||
+        isImeKeyEvent(event) ||
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||

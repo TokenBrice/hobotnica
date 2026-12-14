@@ -1,3 +1,5 @@
+import { isImeKeyEvent } from "../state/cockpitHelpers.ts";
+
 const MODEL_PICKER_GAP_PX = 8;
 const MODEL_PICKER_MARGIN_PX = 12;
 const TETHER_INSET_PX = 20;
@@ -55,14 +57,7 @@ export function placeModelPickerPanel(
 }
 
 export function modelPickerDigit(event: KeyboardEvent): number | null {
-  if (
-    !event.ctrlKey ||
-    event.altKey ||
-    event.metaKey ||
-    event.shiftKey ||
-    event.isComposing ||
-    event.keyCode === 229
-  )
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || isImeKeyEvent(event))
     return null;
   const match = event.code ? /^Digit([1-9])$/u.exec(event.code) : /^([1-9])$/u.exec(event.key);
   return match ? Number(match[1]) : null;

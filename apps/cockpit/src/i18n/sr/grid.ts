@@ -665,7 +665,6 @@ export default {
   "Low quota": "Ниска квота",
   "Quota probe failed": "Провера квоте неуспешна",
   "dashboard cache": "кеш контролне табле",
-  "Checked {age}": "Проверено {age}",
   Connection: "Веза",
   Limits: "Ограничења",
   "Open {name} in Connections": "Отвори {name} у Везама",

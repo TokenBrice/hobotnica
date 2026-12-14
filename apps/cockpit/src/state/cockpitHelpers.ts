@@ -361,3 +361,58 @@ export function isEditableElement(target: EventTarget | null): boolean {
   const tag = target.tagName.toLowerCase();
   return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
 }
+
+const EDITABLE_ANCESTOR_SELECTOR =
+  'input,textarea,select,[contenteditable=""],[contenteditable="true"],[role="textbox"],[role="combobox"],[role="searchbox"]';
+
+export interface BlockingModalState {
+  readonly settingsModalOpen: boolean;
+  readonly addProjectModalOpen: boolean;
+  readonly commandPaletteOpen: boolean;
+  readonly saveRosterTarget: unknown;
+}
+
+/** True when a top-level blocking modal dialog owns focus and keyboard input. */
+export function hasBlockingModal(state: BlockingModalState): boolean {
+  return (
+    state.settingsModalOpen ||
+    state.addProjectModalOpen ||
+    state.commandPaletteOpen ||
+    state.saveRosterTarget !== null
+  );
+}
+
+export interface KeyEventLike {
+  readonly isComposing?: boolean;
+  readonly nativeEvent?: { readonly isComposing?: boolean; readonly keyCode?: number };
+  readonly key?: string;
+  readonly keyCode?: number;
+  readonly target?: EventTarget | null;
+}
+
+/** True during IME composition or dead-key entry (including legacy WebKitGTK/Chromium keyCode 229). */
+export function isImeKeyEvent(event: KeyEventLike): boolean {
+  return (
+    event.isComposing === true ||
+    event.nativeEvent?.isComposing === true ||
+    event.key === "Process" ||
+    event.key === "Dead" ||
+    // Legacy Chromium/WebKitGTK IME keydown reports keyCode 229 even when isComposing is false.
+    event.keyCode === 229 ||
+    event.nativeEvent?.keyCode === 229
+  );
+}
+
+function isEditableControl(target: EventTarget | null): boolean {
+  if (isEditableElement(target)) return true;
+  return target instanceof HTMLElement && target.closest(EDITABLE_ANCESTOR_SELECTOR) !== null;
+}
+
+/** True when a keyboard event belongs to IME composition or an editable/combobox control. */
+export function isImeOrEditableKeyEvent(event: KeyEventLike): boolean {
+  return (
+    isImeKeyEvent(event) ||
+    isEditableControl(event.target ?? null) ||
+    isEditableControl(globalThis.document?.activeElement ?? null)
+  );
+}

@@ -20,7 +20,7 @@ import {
 
 import { useLanguage, useT, type Translator } from "../i18n/index.ts";
 import type { PaneDestination } from "./ModelPicker.tsx";
-import { getAvailableModelsForProvider } from "../state/cockpitHelpers.ts";
+import { getAvailableModelsForProvider, isImeKeyEvent } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
   describeModelDisplay,
@@ -914,7 +914,7 @@ export function ModelPickerPopover({
   };
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (isImeKeyEvent(event)) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       moveHighlight(1);

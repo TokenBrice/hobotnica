@@ -20,7 +20,6 @@ export default {
   "Toggle Fleet Rail": "Прикажи или сакриј траку Флоте",
   "No active thread": "Нема активне нити",
   "Jump to Oldest Needs You": "Иди на најстарији захтев који чека на вас",
-  "Could not open Needs You.": "Није могуће отворити захтеве који чекају на вас.",
   "Open Attention Inbox": "Отвори сандуче пажње",
   "Return to Interrupted Work": "Врати се на прекинути рад",
   "No interrupted work": "Нема прекинутог рада",

@@ -39,7 +39,7 @@ import {
 import { getT, useT } from "../i18n/index.ts";
 import { resolveThreadAttention } from "../state/attentionInbox.ts";
 import { useClaudeVillePortraitStatus } from "../state/claudevillePortraitCache.ts";
-import { formatRelativeAge, newClientId } from "../state/cockpitHelpers.ts";
+import { formatRelativeAge, isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
 import { useThreadSearch } from "./useThreadSearch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
@@ -896,7 +896,7 @@ export const NavRail = memo(function NavRail({
   const openAddProjectModal = useCockpitStore((state) => state.openAddProjectModal);
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
   const selectThread = useCockpitStore((state) => state.selectThread);
-  const setAttentionInboxOpen = useCockpitStore((state) => state.setAttentionInboxOpen);
+  const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const loadOlderSettledThreads = useCockpitStore((state) => state.loadOlderSettledThreads);
 
@@ -933,7 +933,7 @@ export const NavRail = memo(function NavRail({
       if (
         event.key !== "Escape" ||
         event.defaultPrevented ||
-        event.isComposing ||
+        isImeKeyEvent(event) ||
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||
@@ -1981,7 +1981,7 @@ export const NavRail = memo(function NavRail({
                 <button
                   type="button"
                   onClick={() => {
-                    setAttentionInboxOpen(true);
+                    setActiveLens("triage");
                     if (isOverlay) onCloseOverlay?.();
                   }}
                   aria-label={t("Open Attention Inbox ({count})", { count: globalNeedsYouCount })}

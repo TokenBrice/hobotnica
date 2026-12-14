@@ -50,6 +50,7 @@ import {
 } from "../state/boardFeedbackRouting.ts";
 import {
   IS_MAC,
+  isImeKeyEvent,
   parseBuiltinSlashCommand,
   resolveComposerSendIntent,
   type ComposerSendIntent,
@@ -820,7 +821,7 @@ function PermissionsPill({
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (
         event.key === "Escape" &&
-        !event.isComposing &&
+        !isImeKeyEvent(event) &&
         !containerRef.current?.closest("[inert]")
       ) {
         event.preventDefault();
@@ -854,7 +855,7 @@ function PermissionsPill({
   }
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (isImeKeyEvent(event)) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       openMenuAt(activeIndex);
@@ -867,7 +868,7 @@ function PermissionsPill({
   };
 
   const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (isImeKeyEvent(event)) return;
     const count = RUNTIME_MODE_OPTIONS.length;
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -1722,7 +1723,7 @@ export const Composer = memo(function Composer({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isImeKeyEvent(event)) return;
 
     if (event.key === "Escape" && inspectedRoster !== null && !showSlashMenu && !showRosterMenu) {
       event.preventDefault();
@@ -1988,7 +1989,7 @@ export const Composer = memo(function Composer({
             role="dialog"
             aria-label={t("{name} seats", { name: inspectedRoster.name })}
             onKeyDown={(event) => {
-              if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+              if (event.key !== "Escape" || isImeKeyEvent(event)) return;
               event.preventDefault();
               setInspectedRosterId(null);
             }}

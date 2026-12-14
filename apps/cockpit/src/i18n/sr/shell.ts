@@ -116,7 +116,6 @@ export default {
   "Fleet Rail": "Панел флоте",
   "Live Child Inspector": "Праћење подагента уживо",
   "Add Project": "Додавање пројекта",
-  "Attention Inbox": "Захтеви на чекању",
   "Image Lightbox": "Преглед слике",
   Menu: "Мени",
   "Command fan": "Лепеза команди",

@@ -1,9 +1,11 @@
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 
 import { getT, type Translator } from "../i18n/index.ts";
+import { hasBlockingModal } from "./cockpitHelpers.ts";
 import type { CockpitStoreState, FocusNeedsYouInput } from "./cockpitStore.ts";
-import type { FleetAgentEntry } from "./fleetReducer.ts";
+import { hasPausedDelegatedTask, type FleetAgentEntry } from "./fleetReducer.ts";
 import { findChildAttentionOwner, isLiveShellThread, type ShellState } from "./shellReducer.ts";
+import { hasPendingOperatorActions } from "./threadSync.ts";
 
 type Action = NonNullable<WireOrchestrationV2ThreadShell["pendingOperatorActions"]>[number];
 
@@ -156,4 +158,18 @@ export function reviewFleetAgent(
 ) {
   const { destination, focus } = resolveFleetAttention(state.shell, agent, fallbackId);
   state.jumpToAttention(destination, focus);
+}
+
+export function jumpToOldestAttention(state: CockpitStoreState): void {
+  if (state.authStatus !== "authenticated" || hasBlockingModal(state)) return;
+  const oldest = deriveAttentionInbox(state.shell)[0];
+  if (oldest) {
+    state.jumpToAttention(oldest.destination, oldest.focus);
+  } else if (
+    state.activeThreadId !== null &&
+    (hasPendingOperatorActions(state.activeThread.projection) ||
+      hasPausedDelegatedTask(state, state.activeThreadId))
+  ) {
+    state.jumpToAttention(state.activeThreadId);
+  }
 }

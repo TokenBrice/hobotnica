@@ -332,7 +332,6 @@ export interface CockpitStoreState {
   readonly commandPaletteOpen: boolean;
   /** Topbar runtime status popover; Escape closes it through the App arbiter. */
   readonly runtimePopoverOpen: boolean;
-  readonly attentionInboxOpen: boolean;
   readonly attentionReturnPoint: AttentionReturnPoint | null;
   readonly attentionReturnSerial: number;
   readonly attentionScrollRestores: Partial<
@@ -467,7 +466,6 @@ export interface CockpitStoreState {
   readonly setSettledShelfExpanded: (expanded: boolean) => void;
   readonly setShowClaudeVillePortraits: (enabled: boolean) => void;
   readonly setInspectorSteerDraft: (childKey: string, text: string) => void;
-  readonly setAttentionInboxOpen: (open: boolean) => void;
   readonly jumpToAttention: (threadId: string, target?: FocusNeedsYouInput) => void;
   readonly returnToInterruptedWork: () => void;
   readonly dismissAttentionReturnPoint: () => void;

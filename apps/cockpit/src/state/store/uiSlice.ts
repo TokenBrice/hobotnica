@@ -65,7 +65,6 @@ type UiActionKeys =
   | "setSettledShelfExpanded"
   | "setShowClaudeVillePortraits"
   | "setInspectorSteerDraft"
-  | "setAttentionInboxOpen"
   | "dismissAttentionReturnPoint"
   | "setInspectorTab"
   | "consumeAttentionScrollRestore"
@@ -306,7 +305,6 @@ export function createUiSlice(ctx: StoreContext) {
         ...(lens === "council" && state.activeLens !== "council"
           ? councilSeatKeysOnOpen(state, state.activeThreadId)
           : {}),
-        ...(lens === "triage" ? { attentionInboxOpen: false } : {}),
       })),
 
     setSynapseNarrativeFocus: (synapseNarrativeFocus) => set({ synapseNarrativeFocus }),
@@ -490,7 +488,6 @@ export function createUiSlice(ctx: StoreContext) {
       });
     },
 
-    setAttentionInboxOpen: (attentionInboxOpen) => set({ attentionInboxOpen }),
     dismissAttentionReturnPoint: () => set({ attentionReturnPoint: null }),
 
     setInspectorTab: (inspectorTab) =>

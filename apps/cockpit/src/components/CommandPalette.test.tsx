@@ -276,19 +276,22 @@ describe("CommandPalette thread actions and combobox semantics", () => {
       });
     };
 
-    search("attention inbox");
-    act(() => findOption(container, "Open Attention Inbox")!.click());
-    expect(useCockpitStore.getState().attentionInboxOpen).toBe(true);
-
     search("return to interrupted work");
     expect(findOption(container, "Return to Interrupted Work")?.getAttribute("aria-disabled")).toBe(
       "true",
     );
-    act(() => useCockpitStore.getState().jumpToAttention(thread.id));
+
+    search("attention inbox");
+    act(() => findOption(container, "Open Attention Inbox")!.click());
+    expect(useCockpitStore.getState().activeLens).toBe("triage");
+    expect(useCockpitStore.getState().attentionReturnPoint?.detour).toBe("triage");
+
+    search("return to interrupted work");
     const returnAction = findOption(container, "Return to Interrupted Work")!;
     expect(returnAction.getAttribute("aria-disabled")).not.toBe("true");
     act(() => returnAction.click());
     expect(useCockpitStore.getState().attentionReturnPoint).toBeNull();
+    expect(useCockpitStore.getState().activeLens).toBe("synapse");
   });
 
   it("disables Toggle Run Control Bar when the active thread has no visible task list", () => {

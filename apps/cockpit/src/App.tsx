@@ -13,7 +13,7 @@ import {
 import { soloWorkspace } from "./state/chatWorkspace.ts";
 import { PaneSwitcher, ReplacePaneDialog } from "./components/PaneSwitcher.tsx";
 import { BoardFeedbackRoutingContext } from "./state/boardFeedbackRouting.ts";
-import { useThreadDispatch, reportCommandFailure } from "./state/useThreadDispatch.ts";
+import { useThreadDispatch } from "./state/useThreadDispatch.ts";
 import { AlertTriangle, PanelLeft, PanelLeftOpen, X } from "lucide-react";
 import {
   Activity,
@@ -38,8 +38,11 @@ import {
   PanelErrorReloadContext,
   retryableLazy,
 } from "./components/PanelErrorBoundary.tsx";
+import { jumpToOldestAttention } from "./state/attentionInbox.ts";
 import {
+  hasBlockingModal,
   isEditableElement,
+  isImeKeyEvent,
   matchesLetterShortcut,
   resolvePreferredEditor,
   type ForwardedShortcutEvent,
@@ -99,10 +102,6 @@ const SaveRosterDialog = retryableLazy(() =>
 );
 const SettingsModal = retryableLazy(() =>
   import("./components/SettingsModal.tsx").then((mod) => ({ default: mod.SettingsModal })),
-);
-const loadAttentionInbox = () => import("./components/AttentionInboxModal.tsx");
-const AttentionInboxModal = retryableLazy(() =>
-  loadAttentionInbox().then((mod) => ({ default: mod.AttentionInboxModal })),
 );
 const ConstellationView = retryableLazy(() =>
   import("./components/synaptic/ConstellationView.tsx").then((mod) => ({
@@ -283,7 +282,6 @@ function CockpitWorkspace() {
   const streamWidth = useCockpitStore((state) => state.uiPrefs.streamWidth);
   const sidebarCollapsed = useCockpitStore((state) => state.uiPrefs.sidebarCollapsed ?? false);
   const commandPaletteOpen = useCockpitStore((state) => state.commandPaletteOpen);
-  const attentionInboxOpen = useCockpitStore((state) => state.attentionInboxOpen);
   const addProjectModalOpen = useCockpitStore((state) => state.addProjectModalOpen);
   const savingRoster = useCockpitStore((state) => state.saveRosterTarget !== null);
   const settingsModalOpen = useCockpitStore((state) => state.settingsModalOpen);
@@ -480,12 +478,12 @@ function CockpitWorkspace() {
         hasPendingOperatorActions(state.activeThread.projection) ||
         hasPausedDelegatedTask(state, state.activeThreadId)),
   );
-  const hasBlockingModalOpen =
-    settingsModalOpen ||
-    addProjectModalOpen ||
-    commandPaletteOpen ||
-    attentionInboxOpen ||
-    savingRoster;
+  const hasBlockingModalOpen = hasBlockingModal({
+    settingsModalOpen,
+    addProjectModalOpen,
+    commandPaletteOpen,
+    saveRosterTarget: savingRoster ? true : null,
+  });
   const hasPendingInUnloadedActiveThread = Boolean(
     activeThreadId &&
     projectedThread?.id !== activeThreadId &&
@@ -598,20 +596,11 @@ function CockpitWorkspace() {
       }
       if (currentState.workspace.replacement || currentState.saveRosterTarget !== null)
         return false;
-      const modalOpen =
-        currentState.settingsModalOpen ||
-        currentState.addProjectModalOpen ||
-        currentState.commandPaletteOpen ||
-        currentState.attentionInboxOpen;
 
       const command = workspaceCommand(shortcut);
       if (!command) return false;
       if (command === "palette") {
-        if (
-          currentState.settingsModalOpen ||
-          currentState.addProjectModalOpen ||
-          currentState.attentionInboxOpen
-        ) {
+        if (currentState.settingsModalOpen || currentState.addProjectModalOpen) {
           return false;
         }
         currentState.setCommandPaletteOpen(!currentState.commandPaletteOpen);
@@ -619,11 +608,7 @@ function CockpitWorkspace() {
       }
 
       if (command === "settings") {
-        if (
-          currentState.addProjectModalOpen ||
-          currentState.commandPaletteOpen ||
-          currentState.attentionInboxOpen
-        ) {
+        if (currentState.addProjectModalOpen || currentState.commandPaletteOpen) {
           return false;
         }
         if (currentState.settingsModalOpen) {
@@ -641,7 +626,7 @@ function CockpitWorkspace() {
         return true;
       }
 
-      if (modalOpen) {
+      if (hasBlockingModal(currentState)) {
         return false;
       }
 
@@ -812,13 +797,14 @@ function CockpitWorkspace() {
         return false;
       }
 
-      const jumpToOldest = command === "oldest";
-      if (jumpToOldest || command === "inbox") {
-        void loadAttentionInbox()
-          .then(({ jumpToOldestAttention, openAttentionInbox }) =>
-            jumpToOldest ? jumpToOldestAttention() : openAttentionInbox(),
-          )
-          .catch((error: unknown) => reportCommandFailure("open Needs You", error));
+      if (command === "oldest") {
+        jumpToOldestAttention(currentState);
+        return true;
+      }
+      if (command === "inbox") {
+        if (currentState.authStatus === "authenticated") {
+          currentState.setActiveLens("triage");
+        }
         return true;
       }
       if (command === "back" && currentState.attentionReturnPoint) {
@@ -847,10 +833,6 @@ function CockpitWorkspace() {
         }
         if (lightboxOpenRef.current) {
           setLightbox(null);
-          return true;
-        }
-        if (currentState.attentionInboxOpen) {
-          currentState.setAttentionInboxOpen(false);
           return true;
         }
         if (currentState.saveRosterTarget !== null) {
@@ -900,6 +882,10 @@ function CockpitWorkspace() {
         return true;
       }
       if (currentState.activeLens !== "synapse") {
+        if (currentState.activeLens === "triage" && currentState.attentionReturnPoint !== null) {
+          currentState.returnToInterruptedWork();
+          return true;
+        }
         if (currentState.activeThreadId !== null) {
           currentState.setActiveLens("synapse");
           return true;
@@ -959,7 +945,7 @@ function CockpitWorkspace() {
       if (
         event.key !== "Escape" ||
         event.defaultPrevented ||
-        event.isComposing ||
+        isImeKeyEvent(event) ||
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||
@@ -979,8 +965,7 @@ function CockpitWorkspace() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat)
-        return;
+      if (event.defaultPrevented || isImeKeyEvent(event) || event.repeat) return;
       if (
         triggerShortcut({
           key: event.key,
@@ -1823,18 +1808,6 @@ function CockpitWorkspace() {
         >
           <Suspense fallback={null}>
             <SaveRosterDialog />
-          </Suspense>
-        </PanelErrorBoundary>
-      ) : null}
-
-      {attentionInboxOpen ? (
-        <PanelErrorBoundary
-          panelName={t("Attention Inbox")}
-          overlay={true}
-          onDismiss={() => useCockpitStore.getState().setAttentionInboxOpen(false)}
-        >
-          <Suspense fallback={null}>
-            <AttentionInboxModal />
           </Suspense>
         </PanelErrorBoundary>
       ) : null}

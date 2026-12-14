@@ -15,18 +15,13 @@ const backgroundTaskCount = {
 };
 
 export default {
-  // Attention inbox rows and modal
+  // Attention inbox rows
   "Approval required": "Потребно одобрење",
   "Question awaiting response": "Питање чека одговор",
   "{count} more in this thread": "Још {count} у овој нити",
-  "Attention Inbox": "Сандуче пажње",
-  "Close Attention Inbox": "Затвори сандуче пажње",
-  "This item no longer needs attention.": "Ова ставка више не захтева пажњу.",
-  "You’re all caught up.": "Све је решено.",
   Approval: "Одобрење",
   Question: "Питање",
   Secret: "Тајна",
-  "Paused task": "Паузиран задатак",
 
   // Needs You tray
   "Needs You": "Чека на вас",

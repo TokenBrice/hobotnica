@@ -16,7 +16,11 @@ import {
 } from "react";
 
 import { useLanguage, useT } from "../i18n/index.ts";
-import { getAvailableModelsForProvider } from "../state/cockpitHelpers.ts";
+import {
+  getAvailableModelsForProvider,
+  hasBlockingModal,
+  isImeKeyEvent,
+} from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { localizeModelName, localizeOptionLabel } from "../state/modelDisplay.ts";
 import {
@@ -92,9 +96,7 @@ export function ModelPicker({
   const language = useLanguage();
   const contextDestination = useContext(PaneDestinationContext);
   const resolvedDestination = destination ?? contextDestination ?? undefined;
-  const hasOverlayOpen = useCockpitStore(
-    (state) => state.settingsModalOpen || state.addProjectModalOpen || state.commandPaletteOpen,
-  );
+  const hasOverlayOpen = useCockpitStore(hasBlockingModal);
   const consumedModelPickerOpenNonce = useCockpitStore(
     (state) => state.consumedModelPickerOpenNonce,
   );
@@ -155,7 +157,6 @@ export function ModelPicker({
         state.activeThreadId !== previous.activeThreadId ||
         state.navOverlayOpen !== previous.navOverlayOpen ||
         state.workspace.focus !== previous.workspace.focus ||
-        state.attentionInboxOpen !== previous.attentionInboxOpen ||
         state.saveRosterTarget !== previous.saveRosterTarget ||
         state.workspace.replacement !== previous.workspace.replacement
       )
@@ -178,7 +179,7 @@ export function ModelPicker({
         event.stopPropagation();
         return;
       }
-      if (event.key !== "Escape" || event.isComposing) return;
+      if (event.key !== "Escape" || isImeKeyEvent(event)) return;
       event.preventDefault();
       event.stopPropagation();
       handleClose({ restoreFocus: true });

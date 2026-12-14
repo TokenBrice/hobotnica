@@ -298,10 +298,3 @@
   text-shadow: 0 0 calc(5px * var(--hud-glow-scale))
     color-mix(in oklab, var(--posture-accent) 40%, transparent);
 }
-
-.ghost-cmd-empty-hint {
-  color: var(--ink-faint);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-}

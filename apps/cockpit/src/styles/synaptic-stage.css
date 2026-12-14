@@ -991,17 +991,6 @@
   white-space: nowrap;
 }
 
-.syn-seat-role {
-  flex-shrink: 1;
-  min-width: 0;
-  max-width: 40%;
-  overflow: hidden;
-  font-size: 0.625rem;
-  color: var(--ink-muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .syn-seat-meta {
   display: flex;
   min-width: 0;
@@ -1102,37 +1091,6 @@
   white-space: nowrap;
 }
 
-.syn-status-pill {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 0.25rem;
-  max-width: 7.5rem;
-  padding: 0 0.375rem;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--syn-pill-color, var(--ink-muted)) 14%, transparent);
-  font-size: 0.625rem;
-  font-weight: 550;
-  line-height: 1rem;
-  color: var(--syn-pill-color, var(--ink-muted));
-  white-space: nowrap;
-}
-
-.syn-status-pill::before {
-  content: "";
-  flex-shrink: 0;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 6px currentColor;
-}
-
-.syn-status-pill > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .syn-seat-pin {
   display: inline-flex;
   flex-shrink: 0;
@@ -1189,7 +1147,6 @@
     margin-left: 6.25rem;
   }
 
-  .syn-seat-role,
   .syn-seat-diff {
     display: none;
   }

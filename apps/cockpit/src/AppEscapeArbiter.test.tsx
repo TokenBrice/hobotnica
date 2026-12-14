@@ -590,8 +590,8 @@ describe("App topmost-layer Escape arbiter", () => {
     expect(useCockpitStore.getState().settingsModalOpen).toBe(false);
   });
 
-  it("revalidates an inbox item at click time before interrupting the current thread", async () => {
-    await import("./components/AttentionInboxModal.tsx");
+  it("routes the inbox shortcut to the Triage lens and returns to interrupted work on Escape", async () => {
+    await import("./components/synaptic/AttentionTriageView.tsx");
     const action = {
       kind: "secret" as const,
       id: "secret-1",
@@ -605,45 +605,34 @@ describe("App topmost-layer Escape arbiter", () => {
       pendingOperatorActionCount: 1,
       pendingOperatorActions: [action],
     };
-    const setPending = (pending: boolean) =>
-      useCockpitStore.setState((state) => ({
-        shell: {
-          ...state.shell,
-          threadsById: {
-            ...state.shell.threadsById,
-            [waitingThread.id]: {
-              ...waitingThread,
-              pendingOperatorActionCount: Number(pending),
-              pendingOperatorActions: pending ? [action] : [],
-            },
-          },
+    useCockpitStore.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: {
+          ...state.shell.threadsById,
+          [waitingThread.id]: waitingThread,
         },
-      }));
+      },
+    }));
 
     await act(async () => {
-      setPending(true);
-      useCockpitStore.getState().setAttentionInboxOpen(true);
       root.render(<App />);
       await vi.dynamicImportSettled();
     });
-    const actionButton = () =>
-      Array.from(container.querySelectorAll("button")).find((button) =>
-        button.textContent?.includes(action.summary),
-      )!;
-    const staleButton = actionButton();
-    act(() => {
-      setPending(false);
-      staleButton.click();
-    });
-    expect(container.textContent).toContain("This item no longer needs attention.");
-    expect(useCockpitStore.getState().attentionReturnPoint).toBeNull();
 
-    act(() => setPending(true));
-    act(() => actionButton().click());
-    expect(useCockpitStore.getState().activeThreadId).toBe(waitingThread.id);
-    expect(useCockpitStore.getState().focusNeedsYouTarget).toMatchObject({ requestId: action.id });
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "i", code: "KeyI", altKey: true, cancelable: true }),
+      );
+      await vi.dynamicImportSettled();
+    });
+    expect(useCockpitStore.getState().activeLens).toBe("triage");
     expect(useCockpitStore.getState().attentionReturnPoint?.threadId).toBe(threadShell.id);
-    expect(useCockpitStore.getState().attentionInboxOpen).toBe(false);
+
+    pressEscape();
+    expect(useCockpitStore.getState().activeLens).toBe("synapse");
+    expect(useCockpitStore.getState().activeThreadId).toBe(threadShell.id);
+    expect(useCockpitStore.getState().attentionReturnPoint).toBeNull();
   });
 
   it("closes a context menu opened over the image lightbox before the lightbox", async () => {

@@ -43,6 +43,53 @@ const FORBIDDEN_PATTERNS: ReadonlyArray<{ readonly label: string; readonly regex
   { label: "Unsafe allow-same-origin iframe sandbox", regex: /\ballow-same-origin\b/ },
 ];
 
+function extractCssClassSelectors(css: string): ReadonlySet<string> {
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//gu, "");
+  const classes = new Set<string>();
+  let buf = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < noComments.length; i += 1) {
+    const ch = noComments[i]!;
+    if (quote !== null) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      buf += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      buf += ch;
+      continue;
+    }
+    if (ch === "{") {
+      const header = buf.trim();
+      buf = "";
+      if (!header.startsWith("@")) {
+        const cleaned = header.replace(/\[[^\]]*\]/gu, "");
+        for (const match of cleaned.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/gu)) {
+          classes.add(match[1]!);
+        }
+      }
+      continue;
+    }
+    if (ch === "}" || ch === ";") {
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  return classes;
+}
+
+const DYNAMIC_CSS_CLASS_PREFIXES: ReadonlyArray<string> = [];
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
 function extractOpeningTags(source: string, tagName: string): ReadonlyArray<string> {
   const tags: string[] = [];
   const pattern = new RegExp(`<${tagName}(?=[\\s/>])`, "gu");
@@ -190,5 +237,37 @@ describe("cockpit CSS and rendering discipline audit", () => {
 
     expect(textareaCount).toBeGreaterThanOrEqual(3);
     expect(violations).toEqual([]);
+  });
+
+  it("keeps every stylesheet class selector referenced in non-test cockpit source", () => {
+    const htmlPath = NodePath.resolve(SRC_ROOT, "../index.html");
+    const sourceChunks: string[] = NodeFS.existsSync(htmlPath)
+      ? [NodeFS.readFileSync(htmlPath, "utf8")]
+      : [];
+    const cssFiles: string[] = [];
+
+    for (const filePath of collectSourceFiles(SRC_ROOT)) {
+      if (filePath.endsWith(".css")) {
+        cssFiles.push(filePath);
+      } else {
+        sourceChunks.push(NodeFS.readFileSync(filePath, "utf8"));
+      }
+    }
+
+    const nonTestSource = sourceChunks.join("\n");
+    const unused: string[] = [];
+    for (const cssPath of cssFiles.toSorted()) {
+      const relative = NodePath.relative(SRC_ROOT, cssPath).replaceAll("\\", "/");
+      const classes = extractCssClassSelectors(NodeFS.readFileSync(cssPath, "utf8"));
+      for (const cls of [...classes].toSorted()) {
+        if (DYNAMIC_CSS_CLASS_PREFIXES.some((prefix) => cls.startsWith(prefix))) continue;
+        const tokenRe = new RegExp(`(?<![a-zA-Z0-9_-])${escapeRegex(cls)}(?![a-zA-Z0-9_-])`, "u");
+        if (!tokenRe.test(nonTestSource)) {
+          unused.push(`${relative}: .${cls}`);
+        }
+      }
+    }
+
+    expect(unused).toEqual([]);
   });
 });

@@ -4,11 +4,14 @@ use crate::profile::{
 use crate::{show_window, LaunchRecovery, APP_TITLE};
 use gtk::gdk::WindowState as GdkState;
 use gtk::gio;
-use gtk::glib::{self, variant::ToVariant, Propagation};
+#[cfg(test)]
+use gtk::glib::variant::ToVariant;
+use gtk::glib::{self, Propagation};
 use gtk::prelude::{GtkWindowExt, ObjectExt, WidgetExt};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::image::Image;
@@ -21,6 +24,7 @@ const WATCHERS: [&str; 2] = [
     "org.freedesktop.StatusNotifierWatcher",
 ];
 
+#[cfg(test)]
 pub(super) fn name_has_owner(bus: &gio::DBusConnection, name: &str) -> bool {
     bus.call_sync(
         Some("org.freedesktop.DBus"),
@@ -36,6 +40,31 @@ pub(super) fn name_has_owner(bus: &gio::DBusConnection, name: &str) -> bool {
     .ok()
     .and_then(|reply| reply.get::<(bool,)>())
     .is_some_and(|(owned,)| owned)
+}
+
+struct WatcherPresence {
+    present: [AtomicBool; WATCHERS.len()],
+}
+
+impl WatcherPresence {
+    fn new() -> Self {
+        Self {
+            present: std::array::from_fn(|_| AtomicBool::new(false)),
+        }
+    }
+
+    fn set(&self, index: usize, available: bool) {
+        if let Some(slot) = self.present.get(index) {
+            slot.store(available, Ordering::Release);
+        }
+    }
+
+    fn is_owner(&self, name: &str) -> bool {
+        WATCHERS
+            .iter()
+            .position(|&candidate| candidate == name)
+            .is_some_and(|index| self.present[index].load(Ordering::Acquire))
+    }
 }
 
 fn should_hide(tray_initialized: bool, has_owner: impl Fn(&str) -> bool) -> bool {
@@ -196,6 +225,23 @@ impl Shell {
             eprintln!("Hobotnica tray unavailable: {err}");
             None
         });
+        let tray_initialized = tray.is_some();
+        // Watch StatusNotifierWatcher owners asynchronously on the GLib main loop so CloseRequested
+        // never blocks the GTK thread on synchronous D-Bus calls.
+        let watcher_presence = Arc::new(WatcherPresence::new());
+        if tray_initialized {
+            for (index, name) in WATCHERS.into_iter().enumerate() {
+                let appeared = Arc::clone(&watcher_presence);
+                let vanished = Arc::clone(&watcher_presence);
+                let _ = gio::bus_watch_name(
+                    gio::BusType::Session,
+                    name,
+                    gio::BusNameWatcherFlags::NONE,
+                    move |_, _, _| appeared.set(index, true),
+                    move |_, _| vanished.set(index, false),
+                );
+            }
+        }
         let shell = Rc::new(Self {
             tray,
             count: Cell::new(0),
@@ -203,17 +249,13 @@ impl Shell {
             renderer_stopped: Cell::new(false),
             badged: Cell::new(false),
         });
-        let tray_initialized = shell.tray.is_some();
         let closing_window = window.clone();
+        let close_watchers = Arc::clone(&watcher_presence);
         window.on_window_event(move |event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 closing_window.state::<Geometry>().flush();
-                let bus = tray_initialized
-                    .then(|| gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok())
-                    .flatten();
-                if should_hide(tray_initialized, |name| {
-                    bus.as_ref().is_some_and(|bus| name_has_owner(bus, name))
-                }) && closing_window.hide().is_ok()
+                if should_hide(tray_initialized, |name| close_watchers.is_owner(name))
+                    && closing_window.hide().is_ok()
                 {
                     api.prevent_close();
                 }
@@ -381,6 +423,23 @@ mod tests {
         }
         assert!(!should_hide(true, |_| false));
         assert!(!should_hide(false, |_| panic!("tray unavailable")));
+    }
+
+    #[test]
+    fn cached_watcher_presence_tracks_each_status_notifier_owner_without_blocking() {
+        let presence = WatcherPresence::new();
+        assert!(!should_hide(true, |name| presence.is_owner(name)));
+
+        presence.set(0, true);
+        assert!(should_hide(true, |name| presence.is_owner(name)));
+        assert!(!should_hide(false, |name| presence.is_owner(name)));
+
+        presence.set(1, true);
+        presence.set(0, false);
+        assert!(should_hide(true, |name| presence.is_owner(name)));
+
+        presence.set(1, false);
+        assert!(!should_hide(true, |name| presence.is_owner(name)));
     }
 
     #[test]

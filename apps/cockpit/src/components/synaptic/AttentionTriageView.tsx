@@ -32,7 +32,8 @@ import { useT, type Translator } from "../../i18n/index.ts";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attentionInbox.ts";
 import {
   buildMessageDispatch,
-  isEditableElement,
+  hasBlockingModal,
+  isImeOrEditableKeyEvent,
   matchesLetterShortcut,
   newClientId,
 } from "../../state/cockpitHelpers.ts";
@@ -216,15 +217,7 @@ const TOPMOST_LAYER_SELECTOR = [
  * the app's modal layers; the DOM scan covers local popovers such as the Runtime status panel.
  */
 function isTopmostLayerOpen(state: CockpitStoreState): boolean {
-  if (
-    state.attentionInboxOpen ||
-    state.commandPaletteOpen ||
-    state.settingsModalOpen ||
-    state.addProjectModalOpen ||
-    state.navOverlayOpen ||
-    state.saveRosterTarget !== null ||
-    getContextMenuState() !== null
-  ) {
+  if (hasBlockingModal(state) || state.navOverlayOpen || getContextMenuState() !== null) {
     return true;
   }
   const layers = globalThis.document?.querySelectorAll(TOPMOST_LAYER_SELECTOR) ?? [];
@@ -281,24 +274,6 @@ const STRIKE_SHORTCUTS: ReadonlyArray<
   ["d", "KeyD", "deny"],
   ["x", "KeyX", "select"],
 ];
-
-const EDITABLE_ANCESTOR_SELECTOR =
-  'input,textarea,select,[contenteditable=""],[contenteditable="true"],[role="textbox"],[role="combobox"],[role="searchbox"]';
-
-function isEditableNode(target: EventTarget | null): boolean {
-  if (isEditableElement(target)) return true;
-  return target instanceof HTMLElement && target.closest(EDITABLE_ANCESTOR_SELECTOR) !== null;
-}
-
-function isImeOrDeadKey(event: KeyboardEvent): boolean {
-  return (
-    event.isComposing ||
-    event.key === "Process" ||
-    event.key === "Dead" ||
-    // Legacy Chromium/WebKitGTK IME keydown reports keyCode 229 even when isComposing is false.
-    event.keyCode === 229
-  );
-}
 
 function matchDigitJump(event: KeyboardEvent): number | null {
   if (!event.shiftKey && /^Digit[1-9]$/u.test(event.code)) {
@@ -1087,12 +1062,10 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (
       event.defaultPrevented ||
-      isImeOrDeadKey(event) ||
+      isImeOrEditableKeyEvent(event) ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
-      isEditableNode(event.target) ||
-      isEditableNode(globalThis.document?.activeElement ?? null) ||
       isTopmostLayerOpen(useCockpitStore.getState())
     ) {
       return;

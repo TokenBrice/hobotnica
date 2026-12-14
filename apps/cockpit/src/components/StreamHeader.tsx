@@ -196,7 +196,7 @@ export const StreamHeader = memo(function StreamHeader({
   const synapseNarrativeFocus = useCockpitStore((state) => state.synapseNarrativeFocus);
   const setSynapseNarrativeFocus = useCockpitStore((state) => state.setSynapseNarrativeFocus);
   const showRawDelegationTools = useCockpitStore((state) => state.uiPrefs.showRawDelegationTools);
-  const setAttentionInboxOpen = useCockpitStore((state) => state.setAttentionInboxOpen);
+  const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const returnToInterruptedWork = useCockpitStore((state) => state.returnToInterruptedWork);
   const returnLabel = useCockpitStore((state) => {
     const point = state.activeThreadId === activeThreadId ? state.attentionReturnPoint : null;
@@ -611,7 +611,7 @@ export const StreamHeader = memo(function StreamHeader({
             {globalNeedsYouCount > 0 && !fused ? (
               <button
                 type="button"
-                onClick={() => setAttentionInboxOpen(true)}
+                onClick={() => setActiveLens("triage")}
                 data-collapsed-needs-you-badge="true"
                 aria-label={t("Open Attention Inbox ({count})", { count: globalNeedsYouCount })}
                 className="tabular-nums inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-2 font-mono text-2xs font-medium text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"

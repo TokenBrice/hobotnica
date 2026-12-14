@@ -62,9 +62,14 @@ import { sourceText, useT, type Translator } from "../i18n/index.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-palette.css";
 import "../styles/kbd.css";
-import { deriveAttentionInbox, type AttentionInboxRow } from "../state/attentionInbox.ts";
+import {
+  deriveAttentionInbox,
+  jumpToOldestAttention,
+  type AttentionInboxRow,
+} from "../state/attentionInbox.ts";
 import {
   formatCompactTokens,
+  isImeKeyEvent,
   newClientId,
   resolvePreferredEditor,
 } from "../state/cockpitHelpers.ts";
@@ -968,9 +973,7 @@ export function CommandPalette({
         icon: <AlertTriangle className="h-3.5 w-3.5 text-[var(--status-needs-you)]" />,
         run: () => {
           close();
-          void import("./AttentionInboxModal.tsx")
-            .then(({ jumpToOldestAttention }) => jumpToOldestAttention())
-            .catch(() => useCockpitStore.getState().setLastError(t("Could not open Needs You.")));
+          jumpToOldestAttention(useCockpitStore.getState());
         },
       },
       {
@@ -983,7 +986,7 @@ export function CommandPalette({
         icon: <AlertTriangle className={ICON_CLASS} />,
         run: () => {
           close();
-          useCockpitStore.getState().setAttentionInboxOpen(true);
+          useCockpitStore.getState().setActiveLens("triage");
         },
       },
       {
@@ -2295,7 +2298,7 @@ export function CommandPalette({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isImeKeyEvent(event)) return;
     if (event.key === "Tab") {
       handleModalFocusTrap(event, dialogRef.current);
       return;

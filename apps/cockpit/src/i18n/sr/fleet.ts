@@ -270,7 +270,6 @@ export default {
   "Refresh native child snapshot": "Освежи снимак нативног подређеног агента",
   "Running {tool}": "Покреће {tool}",
   Approve: "Одобрено",
-  Block: "Блокирано",
   Changes: "Измене",
   Warning: "Упозорење",
   Neutral: "Неутрално",

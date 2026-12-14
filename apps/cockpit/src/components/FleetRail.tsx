@@ -41,7 +41,7 @@ import { reviewFleetAgent } from "../state/attentionInbox.ts";
 import {
   formatCompactTokens,
   formatRelativeAge,
-  isEditableElement,
+  isImeOrEditableKeyEvent,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type StopWaveResult } from "../state/cockpitStore.ts";
 import {
@@ -1008,7 +1008,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
 
   const handleRailKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (isEditableElement(event.target)) return;
+    if (isImeOrEditableKeyEvent(event)) return;
     if (event.target instanceof Element && event.target.closest('[role="menu"]') !== null) return;
 
     if (event.key === "Escape" && confirmWaveId !== null) {

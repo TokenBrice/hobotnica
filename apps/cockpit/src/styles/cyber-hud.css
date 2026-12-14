@@ -102,22 +102,6 @@
       border-box;
 }
 
-/* Four L-shaped corner ticks painted as backgrounds, so they need no extra DOM. */
-.hud-bracket {
-  --hud-tick: 8px;
-  --hud-tick-c: color-mix(in oklab, var(--posture-accent) 70%, transparent);
-  --hud-tick-h: linear-gradient(var(--hud-tick-c), var(--hud-tick-c)) no-repeat;
-  background:
-    var(--hud-tick-h) 0 0 / var(--hud-tick) 1px,
-    var(--hud-tick-h) 0 0 / 1px var(--hud-tick),
-    var(--hud-tick-h) 100% 0 / var(--hud-tick) 1px,
-    var(--hud-tick-h) 100% 0 / 1px var(--hud-tick),
-    var(--hud-tick-h) 0 100% / var(--hud-tick) 1px,
-    var(--hud-tick-h) 0 100% / 1px var(--hud-tick),
-    var(--hud-tick-h) 100% 100% / var(--hud-tick) 1px,
-    var(--hud-tick-h) 100% 100% / 1px var(--hud-tick);
-}
-
 /* Hazard stripes: amber by default, rose when escalated to a fault. */
 .hud-hazard,
 .hud-hazard-rail {
@@ -195,15 +179,4 @@
   );
   box-shadow: 0 0 calc(6px * var(--hud-glow-scale))
     color-mix(in oklab, var(--syn-cyan) 50%, transparent);
-}
-
-/* Reticle: cardinal ticks on the element edges, tinted by the shell posture. */
-.hud-reticle {
-  --hud-reticle-c: color-mix(in oklab, var(--posture-accent) 72%, transparent);
-  --hud-reticle-g: linear-gradient(var(--hud-reticle-c), var(--hud-reticle-c)) no-repeat;
-  background:
-    var(--hud-reticle-g) 50% 0 / 1px 5px,
-    var(--hud-reticle-g) 50% 100% / 1px 5px,
-    var(--hud-reticle-g) 0 50% / 5px 1px,
-    var(--hud-reticle-g) 100% 50% / 5px 1px;
 }

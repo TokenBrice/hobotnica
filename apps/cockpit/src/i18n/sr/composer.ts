@@ -484,8 +484,6 @@ export default {
   "Queue follow-up (↵) · {action} ({shortcut})": "Стави наставак у ред (↵) · {action} ({shortcut})",
   "Write a follow-up…": "Напишите наставак…",
   "Prompt composer": "Поље за поруку",
-  "Plan mode active, click to switch to Default":
-    "Режим План је активан, кликните за прелазак на Подразумевано",
   "Plan mode": "Режим План",
   "Context is close to the auto-compact threshold": "Контекст је близу прага за ауто-сажимање",
   "Context window used": "Искоришћеност прозора контекста",

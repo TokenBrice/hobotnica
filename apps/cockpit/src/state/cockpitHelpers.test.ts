@@ -11,6 +11,9 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   extractHtmlRenderMeta,
+  hasBlockingModal,
+  isImeKeyEvent,
+  isImeOrEditableKeyEvent,
   parseBuiltinSlashCommand,
   parseMarkdownLinkTarget,
   resolveComposerSendIntent,
@@ -857,5 +860,50 @@ describe("matchesLetterShortcut physical-code fallback", () => {
         "KeyK",
       ),
     ).toBe(false);
+  });
+});
+
+describe("hasBlockingModal and IME/editable key guards", () => {
+  it("reports blocking modals consistently including saveRosterTarget", () => {
+    const clear = {
+      settingsModalOpen: false,
+      addProjectModalOpen: false,
+      commandPaletteOpen: false,
+      saveRosterTarget: null,
+    };
+    expect(hasBlockingModal(clear)).toBe(false);
+    expect(hasBlockingModal({ ...clear, settingsModalOpen: true })).toBe(true);
+    expect(hasBlockingModal({ ...clear, addProjectModalOpen: true })).toBe(true);
+    expect(hasBlockingModal({ ...clear, commandPaletteOpen: true })).toBe(true);
+    expect(hasBlockingModal({ ...clear, saveRosterTarget: { id: "r1" } })).toBe(true);
+  });
+
+  it("detects IME composition, dead keys, keyCode 229, and editable controls", () => {
+    expect(isImeKeyEvent({ key: "Enter", isComposing: false, keyCode: 13 })).toBe(false);
+    expect(isImeKeyEvent({ key: "Enter", isComposing: true })).toBe(true);
+    expect(isImeKeyEvent({ key: "Enter", nativeEvent: { isComposing: true } })).toBe(true);
+    expect(isImeKeyEvent({ key: "Process" })).toBe(true);
+    expect(isImeKeyEvent({ key: "Dead" })).toBe(true);
+    expect(isImeKeyEvent({ key: "Enter", keyCode: 229 })).toBe(true);
+    expect(isImeKeyEvent({ key: "Enter", nativeEvent: { keyCode: 229 } })).toBe(true);
+
+    const input = document.createElement("input");
+    const button = document.createElement("button");
+    const combobox = document.createElement("div");
+    combobox.setAttribute("role", "combobox");
+    const innerSpan = document.createElement("span");
+    combobox.appendChild(innerSpan);
+    document.body.append(input, button, combobox);
+    try {
+      expect(isImeOrEditableKeyEvent({ key: "j", target: button })).toBe(false);
+      expect(isImeOrEditableKeyEvent({ key: "j", target: input })).toBe(true);
+      expect(isImeOrEditableKeyEvent({ key: "j", target: innerSpan })).toBe(true);
+      input.focus();
+      expect(isImeOrEditableKeyEvent({ key: "j", target: button })).toBe(true);
+    } finally {
+      input.remove();
+      button.remove();
+      combobox.remove();
+    }
   });
 });

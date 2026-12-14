@@ -10,6 +10,7 @@ import {
   type SelectHTMLAttributes,
 } from "react";
 
+import { isImeKeyEvent } from "../state/cockpitHelpers.ts";
 import {
   advanceTypeahead,
   collectHudSelectOptions,
@@ -118,7 +119,7 @@ export function HudSelect({
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey) return;
+    if (isImeKeyEvent(event) || event.ctrlKey || event.metaKey) return;
     const { key, altKey, timeStamp } = event;
     const printable = key.length === 1 && !altKey;
     if (!isOpen) {
