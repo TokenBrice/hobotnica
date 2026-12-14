@@ -139,4 +139,25 @@ describe("AcpMockAgentOptions and toMockAgentEnv", () => {
     assert.throws(() => toMockAgentEnv({ failPromptOrdinal: 1.5 }));
     assert.throws(() => toMockAgentEnv({ httpMcpErrorMethods: ["session/bogus" as never] }));
   });
+
+  // JSON.stringify returns undefined (or throws) for these, which would leave the mock unconfigured.
+  it.each([
+    ["a function", () => 5],
+    ["a symbol", Symbol("payload")],
+    ["a bigint", 5n],
+    ["NaN", Number.NaN],
+    ["Infinity", Number.POSITIVE_INFINITY],
+    ["a nested function", { details: () => "harness down" }],
+    ["a nested undefined", { details: undefined }],
+    ["an undefined array entry", [undefined]],
+  ])("rejects %s in a JSON-valued option before spawning the mock", (_label, payload) => {
+    const value = payload as never;
+    assert.throws(() => toMockAgentEnv({ newSessionErrorData: value }));
+    assert.throws(() => toMockAgentEnv({ httpMcpNewSessionErrorData: value }));
+    assert.throws(() => toMockAgentEnv({ elicitationSchema: value }));
+    assert.throws(() => toMockAgentEnv({ emitEditUpdatesThenRequest: [value] }));
+    assert.throws(() =>
+      toMockAgentEnv({ promptStopError: { code: -32000, message: "boom", data: value } }),
+    );
+  });
 });

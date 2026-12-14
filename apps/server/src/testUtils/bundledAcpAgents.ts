@@ -6,6 +6,15 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+// A value `JSON.stringify` cannot encode (a function, `undefined`, a non-finite number, a bigint)
+// fails here instead of reaching the agent unset. Callers keep passing `unknown` payloads.
+const isJson = Schema.is(Schema.Json);
+const JsonPayload = Schema.Unknown.check(
+  Schema.makeFilter((value: unknown) => isJson(value), {
+    expected: "a JSON value",
+  }),
+);
+
 const AcpMockStopReason = Schema.Literals([
   "end_turn",
   "max_tokens",
@@ -38,7 +47,7 @@ const AcpMockHttpMcpErrorMethod = Schema.Literals([
 const AcpMockPromptStopError = Schema.Struct({
   code: Schema.Finite,
   message: Schema.String,
-  data: Schema.optional(Schema.Unknown),
+  data: Schema.optional(JsonPayload),
 });
 
 export const AcpMockAgentOptions = Schema.Struct({
@@ -63,7 +72,7 @@ export const AcpMockAgentOptions = Schema.Struct({
   emitBackgroundToolDuringAnswer: Schema.optional(Schema.Boolean),
   emitMcpToolApprovalElicitation: Schema.optional(Schema.Boolean),
   emitElicitation: Schema.optional(Schema.Boolean),
-  elicitationSchema: Schema.optional(Schema.Unknown),
+  elicitationSchema: Schema.optional(JsonPayload),
   elicitationResponseLogPath: Schema.optional(Schema.String),
   emitForeignSessionUpdates: Schema.optional(Schema.Boolean),
   completeFirstPromptOnCancel: Schema.optional(Schema.Boolean),
@@ -72,7 +81,7 @@ export const AcpMockAgentOptions = Schema.Struct({
   agentVersion: Schema.optional(Schema.String),
   idleError: Schema.optional(Schema.Literals(["none", "details", "grok-background"])),
   emitTrackedToolCallKindThenHang: Schema.optional(AcpMockToolKind),
-  emitEditUpdatesThenRequest: Schema.optional(Schema.Array(Schema.Unknown)),
+  emitEditUpdatesThenRequest: Schema.optional(Schema.Array(JsonPayload)),
   clientFsProbePath: Schema.optional(Schema.String),
   clientFsProbeLogPath: Schema.optional(Schema.String),
   emitEmptySuccessfulBashThenHang: Schema.optional(Schema.Boolean),
@@ -87,8 +96,8 @@ export const AcpMockAgentOptions = Schema.Struct({
   loadNeverReplies: Schema.optional(Schema.Boolean),
   rejectPromptUntilLoaded: Schema.optional(Schema.Boolean),
   failPrompt: Schema.optional(Schema.Boolean),
-  newSessionErrorData: Schema.optional(Schema.Unknown),
-  httpMcpNewSessionErrorData: Schema.optional(Schema.Unknown),
+  newSessionErrorData: Schema.optional(JsonPayload),
+  httpMcpNewSessionErrorData: Schema.optional(JsonPayload),
   httpMcpErrorMethods: Schema.optional(Schema.Array(AcpMockHttpMcpErrorMethod)),
   failForkSession: Schema.optional(Schema.Boolean),
   promptStopReason: Schema.optional(AcpMockStopReason),
