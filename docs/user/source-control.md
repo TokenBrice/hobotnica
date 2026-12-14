@@ -22,7 +22,7 @@ Install Git and authenticate on the machine running your Hobotnica server:
 Hobotnica automatically links open GitHub PRs matching an unsettled thread's branch, and agents can explicitly link or unlink PRs via the `link_pull_request` / `unlink_pull_request` MCP tools.
 
 - **Navigation Rail & Stream Header**: Linked PRs appear as status pills (open/passing, failing checks, merged, or closed). Click the **Pull Request Pill** in the stream header to open the **Pull Request Popover** with PR status, checks, and links.
-- **Auto-settle on merge**: Enable **Auto-settle thread on PR merge** in **Settings → General** (`Ctrl+S`) so completed threads move to **Settled** automatically once their linked PR merges.
+- **Auto-settle on merge**: Enable **Auto-settle thread on PR merge** in **Settings → General → Projects** (`Ctrl+S`) so completed threads move to **Settled** automatically once their linked PR merges.
 - **Older multi-repo projects**: A project that tracked several repositories in an older Hobotnica version still links PRs under each tracked repository.
 
 ## Agent PR tools and watching

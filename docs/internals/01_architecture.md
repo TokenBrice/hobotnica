@@ -28,60 +28,45 @@ importing Effect or duplicating server domain logic.
 
 ## Runtime home isolation and loopback boundary
 
-- **Strict `~/.t3` isolation.** Production state lives under `~/.local/share/hobotnica/userdata`
-  and `vp run dev` defaults to `<repo>/.hobotnica/dev/userdata`. `assertNotStockT3Home` and
-  `assertNoStockSqliteHardlink` in [`devHome.ts`](../../packages/shared/src/devHome.ts) reject any
-  path, symlink traversal, or SQLite hardlink pointing into stock `~/.t3` before creating directories
-  or locks.
-- **Loopback-first networking.** The server binds `127.0.0.1` (default port `3873`) and enforces
-  loopback peer, `Host`, and `Origin` checks via [`LoopbackGuard`](../../apps/server/src/security/LoopbackGuard.ts).
-  Binding a non-loopback address requires explicitly setting `HOBOTNICA_ALLOW_NON_LOOPBACK=1`.
+- **Loopback, auth, and `~/.t3` isolation.** Loopback binding, `Host`/`Origin` enforcement,
+  `local-control.sock`, and hard `~/.t3` path/hardlink refusal are owned by
+  [04_environment-auth.md](./04_environment-auth.md) and [SECURITY.md](../../SECURITY.md).
 - **Environment ID stability.** [`ServerEnvironment.ts`](../../apps/server/src/environment/ServerEnvironment.ts)
   publishes the environment ID atomically and retains repair state so concurrent initializers choose
   the same winner; do not sweep that recovery state as temp cleanup.
 
 ## Cockpit (`apps/cockpit`)
 
-The cockpit imports no Effect runtime: wire shapes arrive as types from
-[`cockpitWireTypes.ts`](../../packages/contracts/src/cockpitWireTypes.ts) and runtime workspace
-imports are limited to allowlisted `@hobotnica/shared/*` subpaths. [Cockpit](./05_cockpit.md) owns
-the store, hydration, bundle budgets, CSS rules, and render bridge; [SECURITY.md](../../SECURITY.md)
-owns the sanitizer, iframe sandbox, and local media trust rules.
+[05_cockpit.md](./05_cockpit.md) owns the zero-Effect runtime boundary, store hydration, bundle
+budgets, CSS rules, and render bridge; [11_cockpit-views.md](./11_cockpit-views.md) owns the five
+spatial lenses and timeline anchoring; [SECURITY.md](../../SECURITY.md) owns the sanitizer, iframe
+sandbox, and local media trust rules.
 
 ## Server HTML previews
 
-After the first capture, the server can prewarm one blank Chromium spare. On Linux and macOS,
-each browser has a dedicated process group. Retirement terminates the group even if the
-leader has already exited, and holds its allocation until cleanup finishes. Windows launches
-for each capture and uses taskkill for tree cleanup while the leader is still running. The
-spare expires when idle or over its Linux process-tree RSS budget.
-The defaults are 120 seconds and 512 MiB, configurable via
-`HOBOTNICA_HTML_PREVIEW_IDLE_TTL_MS` and `HOBOTNICA_HTML_PREVIEW_IDLE_RSS_MIB`.
+After the first capture, the server can prewarm one blank Chromium spare
+([`headlessChrome.ts`](../../apps/server/src/htmlRender/headlessChrome.ts)). On Linux and macOS,
+each browser runs in a verified process group; retirement closes over CDP first and then kills and
+awaits the group even if the leader has already exited, holding its allocation until cleanup
+finishes. On Windows, captures launch a fresh browser and retire through Playwright's
+`browser.close()` without POSIX process-group signals. The spare expires when idle or over its
+Linux process-tree RSS budget (defaults: 120 seconds and 512 MiB via
+`HOBOTNICA_HTML_PREVIEW_IDLE_TTL_MS` and `HOBOTNICA_HTML_PREVIEW_IDLE_RSS_MIB`).
 
 Preview measurements are cached by thread, inlined HTML, width, and appearance. Publishing
-without an explicit height uses that thread's 728 px dark measurement when available.
+without an explicit height uses that thread's 728 px dark measurement when available. Interactive
+browser previews (`preview_*` tools) are separate and owned by
+[12_preview-automation.md](./12_preview-automation.md).
 
 ## Workstation bridge (`apps/server/src/bridge/`)
 
-Six services connect the server to the local Linux desktop. All are opt-in or loopback-only, and
-their trust rules live in [SECURITY.md](../../SECURITY.md#personal-linux-workstation-integrations).
-
-- [`ClaudeVilleBridge.ts`](../../apps/server/src/bridge/ClaudeVilleBridge.ts): opt-in
-  (`HOBOTNICA_CLAUDEVILLE_BRIDGE=1`) loopback telemetry to ClaudeVille. Snapshots trim at 240 KiB
-  with a 256 KiB hard cap and authenticate with the `0600` `userdata/secrets/claudeville-bridge-token`,
-  read with `lstat`/`open(O_NOFOLLOW)`/`fstat`. Portrait reads are unauthenticated loopback GETs
-  that never carry the token.
-- [`CockpitUiCommandHub.ts`](../../apps/server/src/bridge/CockpitUiCommandHub.ts): delivers focus
-  and draft-insert commands to connected Cockpit windows, with no replay.
-- [`HyprlandFocus.ts`](../../apps/server/src/bridge/HyprlandFocus.ts): `HOBOTNICA_HYPRLAND_FOCUS=1`
-  window focus. It validates class names and uses Lua dispatch on Hyprland `>= 0.57`, falling back
-  to `focuswindow` on older releases.
-- [`WaylandPresenceService.ts`](../../apps/server/src/bridge/WaylandPresenceService.ts): independently
-  opt-in Waybar status file (`waylandPresence`) and desktop alerts (`desktopNotifications`, default `off`).
-- [`ThemeSyncService.ts`](../../apps/server/src/bridge/ThemeSyncService.ts): Caelestia scheme sync
-  and provider theme colors.
-- [`GitHobotnicaDraft.ts`](../../apps/server/src/bridge/GitHobotnicaDraft.ts): loopback-only draft
-  intake from GitHobotnica.
+Opt-in and loopback-only services under [`apps/server/src/bridge/`](../../apps/server/src/bridge)
+connect the server to the local Linux desktop (ClaudeVille telemetry/portraits, live Cockpit focus
+and draft dispatch, Hyprland window focus, Waybar presence and desktop notifications, Caelestia
+theme sync, and GitHobotnica draft intake). Their peer verification, bearer tokens, file-permission
+checks, and size caps are owned by
+[SECURITY.md](../../SECURITY.md#personal-linux-workstation-integrations) and
+[04_environment-auth.md](./04_environment-auth.md#loopback-guard-and-local-sessions).
 
 ## Settings ownership
 

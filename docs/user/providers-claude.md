@@ -11,7 +11,7 @@ mkdir -p ~/.claude_personal
 CLAUDE_CONFIG_DIR=~/.claude_personal claude auth login
 ```
 
-Add a second Claude instance under `providerInstances` in `<hobotnica-home>/userdata/settings.json` (accessible via **Settings → General → Open settings.json in editor**) pointing its config directory to `~/.claude_personal` (leave empty for the default directory). Always use `CLAUDE_CONFIG_DIR` rather than `HOME` so system keychain paths stay intact.
+Add a second Claude instance under `providerInstances` in `<hobotnica-home>/userdata/settings.json` (accessible via **Settings → General → System**) pointing its config directory to `~/.claude_personal` (leave empty for the default directory). Always use `CLAUDE_CONFIG_DIR` rather than `HOME` so system keychain paths stay intact.
 
 - Existing threads can only switch between Claude instances sharing the same config directory.
 - Put API keys and endpoint overrides in the instance's environment variables (not launch arguments).

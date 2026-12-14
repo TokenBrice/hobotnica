@@ -1,6 +1,6 @@
 # Permission modes
 
-Permission modes control when an agent must ask for your approval before running commands or editing files. Set the mode per thread from the composer's **Permissions** pill, or set the default for new threads in **Settings → General** (`Ctrl+S`).
+Permission modes control when an agent must ask for your approval before running commands or editing files. Set the mode per thread from the composer's **Permissions** pill, or set the default for new threads in **Settings → General → Defaults** (`Ctrl+S`).
 
 | Mode                  | Behavior                                                                                           |
 | --------------------- | -------------------------------------------------------------------------------------------------- |

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 const root = NodePath.resolve(import.meta.dirname, "..");
 const AGENTS_MD_MAX_BYTES = 10_500;
+const INTERNALS_DOC_MAX_BYTES = 14_000;
 const SKILL_NAME = /^[a-z0-9-]{1,64}$/;
 
 const trackedMarkdown = NodeChildProcess.execFileSync("git", ["ls-files", "-z", "--", "*.md"], {
@@ -143,6 +144,14 @@ describe("docs parity", () => {
     expect([...anchorsOf("AGENTS.md")]).toEqual(
       expect.arrayContaining(["verifying-changes", "documentation-hygiene"]),
     );
+  });
+
+  it("keeps every docs/internals/*.md file within its 14,000-byte ceiling", () => {
+    const oversized = markdownIn("docs/internals")
+      .map((file) => ({ file, size: NodeFS.statSync(NodePath.join(root, file)).size }))
+      .filter(({ size }) => size > INTERNALS_DOC_MAX_BYTES)
+      .map(({ file, size }) => `${file} (${size} > ${INTERNALS_DOC_MAX_BYTES})`);
+    expect(oversized).toEqual([]);
   });
 
   it("shares the repo skills with Claude Code through the .claude/skills link", () => {

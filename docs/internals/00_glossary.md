@@ -17,7 +17,11 @@ Shared vocabulary across Hobotnica. Architecture and lifecycle constraints belon
 | Thread                              | The durable conversation and work history for a project. Survives provider process exits.                                                                                                                                                                                                                     |
 | Turn                                | One user-to-agent cycle (a run). Provider work can end before finalization work settles.                                                                                                                                                                                                                      |
 | `local-control.sock`                | The owner-private Unix socket in the `0700` state directory that the CLI and desktop use for owner-credential calls. See [environment auth](./04_environment-auth.md).                                                                                                                                        |
-| Attention Inbox                     | The Cockpit list (`Alt+I`) of every pending approval, question, and secret request across live threads.                                                                                                                                                                                                       |
+| Constellation                       | The Cockpit star-map lens (`Ctrl+1`) showing live orchestrators, orbiting subagents, and shared-edit chords. See [cockpit views](./11_cockpit-views.md).                                                                                                                                                      |
+| Synapse (workspace)                 | The Cockpit conversation lens (`Ctrl+2`) holding up to three side-by-side thread panes, Fleet Rail, and Live Child Inspector.                                                                                                                                                                                 |
+| Council                             | The Cockpit comparison lens (`Ctrl+3`) displaying a verdict matrix, evidence drawer, and side-by-side seat columns for a wave or pinned seats. See [cockpit views](./11_cockpit-views.md).                                                                                                                    |
+| Triage                              | The Cockpit attention lens (`Ctrl+4` or `Ctrl+Shift+4`) listing every pending approval, question, secret request, paused task, and stalled seat across live threads. See [cockpit views](./11_cockpit-views.md).                                                                                              |
+| Neural Grid                         | The Cockpit provider-load and roster-planning lens (`Ctrl+5`) showing live seat distribution, quotas, and saved-roster previews. See [cockpit views](./11_cockpit-views.md).                                                                                                                                  |
 | Hobotnica home                      | The base data directory (`~/.local/share/hobotnica` in production, `<repo>/.hobotnica/dev` in `vp run dev`). State lives under `userdata` (`<repo>/.hobotnica/dev/userdata` under `vp run dev`; `<home>/dev` only occurs when running the server directly with `--dev-url` and no explicit `HOBOTNICA_HOME`). |
 
 ## Orchestration
@@ -40,14 +44,13 @@ Shared vocabulary across Hobotnica. Architecture and lifecycle constraints belon
 
 ## Providers
 
-| Term                  | Meaning                                                                                                                                 |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Provider              | The agent runtime Hobotnica controls: a driver in `BUILT_IN_DRIVERS` (Codex, Claude Code, Antigravity, Grok, DeepSeek) or an ACP agent. |
-| Driver                | The integration for a provider kind.                                                                                                    |
-| Provider instance     | One configured provider, with its own settings and lifecycle. Multiple instances can use the same driver.                               |
-| Adapter               | The boundary translating a provider's native protocol into Hobotnica operations and events.                                             |
-| Session               | The provider runtime attached to a thread. A session can be stopped and resumed without deleting the thread.                            |
-| Runtime mode          | The thread's permission policy. See [permission modes](../user/permission-modes.md).                                                    |
-| Interaction mode      | How the agent approaches the task, such as planning (`plan` vs `default`). Separate from permission policy.                             |
-| Workspace access      | A run's `workspaceAccess`: `"read_only"` runs (such as research delegates on drivers that support it) cannot use write MCP tools.       |
-| Provider worker pilot | Retired v0.2.8 Linux mode that ran the Codex adapter in a separate systemd scope. Startup only fences leftover scopes until v0.2.10.    |
+| Term              | Meaning                                                                                                                                 |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Provider          | The agent runtime Hobotnica controls: a driver in `BUILT_IN_DRIVERS` (Codex, Claude Code, Antigravity, Grok, DeepSeek) or an ACP agent. |
+| Driver            | The integration for a provider kind.                                                                                                    |
+| Provider instance | One configured provider, with its own settings and lifecycle. Multiple instances can use the same driver.                               |
+| Adapter           | The boundary translating a provider's native protocol into Hobotnica operations and events.                                             |
+| Session           | The provider runtime attached to a thread. A session can be stopped and resumed without deleting the thread.                            |
+| Runtime mode      | The thread's permission policy. See [permission modes](../user/permission-modes.md).                                                    |
+| Interaction mode  | How the agent approaches the task, such as planning (`plan` vs `default`). Separate from permission policy.                             |
+| Workspace access  | A run's `workspaceAccess`: `"read_only"` runs (such as research delegates on drivers that support it) cannot use write MCP tools.       |

@@ -35,7 +35,7 @@ Resuming a message whose workspace was already prepared skips setup and starts t
 
 Open the Model Picker with `Ctrl+G` or click the model name between permissions and send.
 
-- Pick across ready provider instances (**Claude**, **Codex**, **Antigravity**, and configured **ACP** agents), or press `Ctrl+1`–`Ctrl+9` to pick a numbered visible model directly.
+- Pick across ready provider instances (**Claude**, **Codex**, **Antigravity**, **Grok**, **DeepSeek**, and configured **ACP** agents), or press `Ctrl+1`–`Ctrl+9` to pick a numbered visible model directly.
 - Adjust reasoning effort and other options for the highlighted model. When there is room below a short list, the dial shows the selected effort within that model’s available levels. In Serbian, search for a built-in model by its Cyrillic display name or its original name.
 - Choose **Default** or **Plan** in the picker, or type `/default` or `/plan`. A Plan indicator appears beside the model when Plan mode is active.
 - Switch providers mid-thread while retaining the conversation context.

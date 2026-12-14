@@ -12,6 +12,22 @@ Start with the [development runbook](./operations/00_development.md), the [contr
 
 Internal docs preserve architectural decisions, trust boundaries, conventions, and cross-cutting traps that the source alone does not explain. Each invariant has one owner doc; others link to it. Most code changes do not need an internal documentation update. Follow the [documentation rules](../AGENTS.md#documentation-hygiene) before adding anything.
 
+### Editing path → Owner doc(s) & skill
+
+| Editing path                                                                   | Owner doc(s)                                                                                               | Skill                                                                   |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `packages/contracts/**`                                                        | [05 · Cockpit](./internals/05_cockpit.md), [16 · Perf budgets](./internals/16_performance-regressions.md)  | [wire-contract-change](../.agents/skills/wire-contract-change/SKILL.md) |
+| `apps/server/src/provider/**`, `packages/provider-*/**`                        | [03 · Providers](./internals/03_providers.md)                                                              | [add-provider](../.agents/skills/add-provider/SKILL.md)                 |
+| `apps/server/src/security/**`, `apps/desktop/**`, `apps/server/src/bridge/**`  | [SECURITY.md](../SECURITY.md), [04 · Environment auth](./internals/04_environment-auth.md)                 | —                                                                       |
+| `apps/cockpit/src/components/synaptic/**`, `apps/cockpit/src/state/**`         | [11 · Cockpit views](./internals/11_cockpit-views.md), [05 · Cockpit](./internals/05_cockpit.md)           | —                                                                       |
+| `apps/cockpit/**`                                                              | [05 · Cockpit](./internals/05_cockpit.md), [16 · Perf budgets](./internals/16_performance-regressions.md)  | —                                                                       |
+| `apps/server/src/orchestration-v2/**`                                          | [06 · Orchestration](./internals/06_orchestration.md), [01 · Architecture](./internals/01_architecture.md) | —                                                                       |
+| `apps/server/src/mcp/**`                                                       | [08 · Authoring MCP tools](./internals/08_mcp-tools.md), [SECURITY.md](../SECURITY.md)                     | —                                                                       |
+| `apps/server/src/preview/**`, `apps/server/src/mcp/PreviewAutomationBroker.ts` | [12 · Preview automation](./internals/12_preview-automation.md)                                            | —                                                                       |
+| `apps/server/src/persistence/**`                                               | [09 · Persistence & migrations](./internals/09_persistence-migrations.md)                                  | —                                                                       |
+| `apps/server/src/workspace/**`, `apps/server/src/project/**`                   | [10 · Workspaces](./internals/10_workspaces-verification.md), [SECURITY.md](../SECURITY.md)                | —                                                                       |
+| `scripts/**`                                                                   | [17 · Scripts](./internals/17_scripts.md), [15 · Testing](./internals/15_testing.md)                       | [release](../.agents/skills/release/SKILL.md)                           |
+
 ### Internals (in reading order)
 
 - [00 · Glossary](./internals/00_glossary.md)
@@ -25,6 +41,8 @@ Internal docs preserve architectural decisions, trust boundaries, conventions, a
 - [08 · Authoring MCP tools](./internals/08_mcp-tools.md)
 - [09 · Persistence and migrations](./internals/09_persistence-migrations.md)
 - [10 · Workspaces and verification](./internals/10_workspaces-verification.md)
+- [11 · Cockpit views and spatial lenses](./internals/11_cockpit-views.md)
+- [12 · Preview browser automation](./internals/12_preview-automation.md)
 - [15 · Testing](./internals/15_testing.md)
 - [16 · Performance regression checks](./internals/16_performance-regressions.md)
 - [17 · Scripts](./internals/17_scripts.md)

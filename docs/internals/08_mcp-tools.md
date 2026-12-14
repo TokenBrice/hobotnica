@@ -76,10 +76,13 @@ is the reference use.
 `hobotnica-tool-exposure: deferred` header (and accept event streams). They first list only the permitted subset of
 `DIRECT_TOOLS` (`orchestrator_capabilities`, `delegate_task`, `task_status`, `delegate_wave`,
 `hobotnica_thread_wait`, `hobotnica_background_wait`, `request_secret`, `send_to_user`, and
-`tool_search`). The same set carries `anthropic/alwaysLoad`, so Claude Code loads it up front. A successful
-`tool_search` stages up to 10 matches, which are listed from then on for that credential.
-Activation is cleared when the credential is revoked.
+`tool_search`). A successful `tool_search` stages up to 10 matches, which are listed from then on
+for that credential. Activation is cleared when the credential is revoked.
 
+- **`anthropic/alwaysLoad` derives from `DIRECT_TOOLS`.** [`McpHttpServer.ts`](../../apps/server/src/mcp/McpHttpServer.ts)
+  sets `_meta: { "anthropic/alwaysLoad": true }` on every tool in `DIRECT_TOOLS` and nowhere else,
+  so Claude Code loads that exact set up front instead of hiding it behind its own ToolSearch
+  ([`AgentContextBudget.test.ts`](../../apps/server/src/provider/AgentContextBudget.test.ts)).
 - Keep a tool out of `DIRECT_TOOLS` unless almost every session needs it before searching; each
   direct tool costs every deferring session context.
 - Write descriptions and parameter names that search can match: names score highest, then parameter
@@ -89,6 +92,28 @@ Enforced by [`McpHttpServer.test.ts`](../../apps/server/src/mcp/McpHttpServer.te
 optional tools to a deferring client only after tool_search loads them") and
 [`AcpDeferredTools.test.ts`](../../apps/server/src/mcp/AcpDeferredTools.test.ts). Trust rules:
 [Deferred ACP MCP discovery](../../SECURITY.md#deferred-acp-mcp-discovery).
+
+## Structured outputs (`hobotnica_submit_output`)
+
+When a run declares an `outputSchema` (up to `MAX_SCHEMA_CHARS` = 32,000 characters, validated in
+[`runOutput.ts`](../../apps/server/src/orchestration-v2/runOutput.ts)), the turn prompt instructs
+the agent to call `hobotnica_submit_output` with `json` text matching that schema.
+
+- **Read-only callers can answer.** `hobotnica_submit_output` uses `reportsAsCaller` and
+  `McpInvocationContext.submitOutputVisible`, so read-only and plan-mode runs can submit output
+  without checkout write access while runs not asked for a result do not list it.
+- **16 KB delegated cap and resubmit loop.** Delegated results are capped at
+  `MAX_DELEGATED_RESULT_BYTES` (`16,000` UTF-8 bytes as compact JSON). Invalid JSON, schema
+  mismatches (checked with `onExcessProperty: "error"`), or oversized payloads return a descriptive
+  `invalid_request` failure naming what did not fit so the agent can fix and resubmit in the same
+  turn.
+- **Owed-run rule.** In [`ThreadManagementService.ts`](../../apps/server/src/orchestration-v2/ThreadManagementService.ts)
+  (`submitRunOutput`), if the active run did not request output, submission can satisfy the newest
+  started non-delegated run that completed without output, provided no `/clear` context boundary
+  intervened; a stopped run always refuses late submissions.
+  Proven by [`runOutput.test.ts`](../../apps/server/src/orchestration-v2/runOutput.test.ts),
+  [`ThreadManagementService.test.ts`](../../apps/server/src/orchestration-v2/ThreadManagementService.test.ts),
+  and [`WaveCoordinator.test.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.test.ts).
 
 ## Context budget workflow
 

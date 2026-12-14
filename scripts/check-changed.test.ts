@@ -701,6 +701,7 @@ describe("planChecks test selection", () => {
       tests: [
         "apps/cockpit/src/components/SettingsModal.docs.test.ts",
         "apps/server/src/binCli.docs.test.ts",
+        "apps/server/src/mcp/mcpDocs.docs.test.ts",
         "apps/server/src/provider/builtInDrivers.docs.test.ts",
         "packages/contracts/src/projectFile.docs.test.ts",
         "scripts/docs-parity.test.ts",
@@ -712,6 +713,7 @@ describe("planChecks test selection", () => {
       tests: [
         "apps/cockpit/src/components/SettingsModal.docs.test.ts",
         "apps/server/src/binCli.docs.test.ts",
+        "apps/server/src/mcp/mcpDocs.docs.test.ts",
         "apps/server/src/provider/builtInDrivers.docs.test.ts",
         "packages/contracts/src/projectFile.docs.test.ts",
         "scripts/docs-parity.test.ts",

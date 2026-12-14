@@ -50,64 +50,32 @@ the capability and permission claims match what the protocol can enforce.
 
 ### Owned registry flavors
 
-The maintainers own GLM (`glm-acp-agent`, by registry agent id or local executable name) as a
-first-party flavor of `packages/provider-acp-registry`, so existing `glm-acp` instances, threads,
-and native sessions keep working. Inside that package its flavor code stays behind the one GLM
-check (`glmFlavor.ts`); outside it, only the server's API key secret rule (`settingsSecrets.ts`)
-and default instance discovery (`GlmAcpDiscovery.ts`) know about GLM. Every other registry or
-local agent gets the spec-only behavior above. glm-acp-agent's own `accept_edits` and
-`bypass_permissions` modes skip its workspace check or its permission requests, so the flavor owns
-the `mode` option, keeps the agent in `default` for every runtime mode (also after a session load,
-and again before a prompt when the agent switched modes itself), and makes Hobotnica's ACP client
-policy the one enforcement point. A mode update the agent sends while that reset is in flight
-outranks the reset's reply; the flavor resets once more, then refuses to prompt. It also refuses
-when the agent reports a broader mode after plan entry or the other mode writes. GLM offers three runtime modes (`approval-required`,
-`auto-accept-edits`, `full-access`): it has no reviewer for `auto`, so an `auto` thread runs as
-Supervised and an inherited `auto` delegate steps down to `auto-accept-edits`.
+GLM (`glm-acp-agent`, matched by registry agent ID or executable name) is the sole maintainer-owned
+flavor of `packages/provider-acp-registry`. All flavor logic stays behind
+[`glmFlavor.ts`](../../packages/provider-acp-registry/src/server/glmFlavor.ts); outside that package,
+only [`settingsSecrets.ts`](../../apps/server/src/settingsSecrets.ts) (API key secret) and
+[`GlmAcpDiscovery.ts`](../../apps/server/src/provider/GlmAcpDiscovery.ts) (one-time seeding/repair)
+know about GLM. Other registry and local agents remain strictly spec-only.
 
-GLM failures reuse the existing `OrchestrationV2ProviderFailureClass` literals: a new literal would
-break `hobotnica update rollback` to a release that cannot decode it. Hobotnica never resends a
-failed GLM prompt, because glm-acp-agent keeps the user message after an error and already retries
-its HTTP calls; a transient 429 instead pauses the instance's next prompts through an in-memory
-cooldown from `provider-core`'s `rateLimitCooldown`, never persisted state. A prompt the cooldown still
-holds counts as never sent: a Stop, session close, or agent exit ends its turn without a
-`session/prompt` or `session/cancel` frame. Only an ACP runtime that names its literal secrets
-(`sensitiveValues`) writes agent stderr lines to the native log, each redacted before it is cut.
-
-GLM connects to Hobotnica's MCP tools over HTTP (`mcpOverHttp`). When any session setup (new, load,
-resume, or fork) fails with an MCP connection error, that session retries it on stdio and stays on
-stdio for every later setup, including after a runtime restart. A replacement native session
-(a forced new thread) tries HTTP again and keeps the old choice if it never commits. The runtime records the transport
-only once a setup succeeds, so a failed fork or load never changes the active session's shell
-fallback hint. An endpoint that hangs instead of refusing hits Hobotnica's 90-second session setup
-timeout before glm-acp-agent's own 120-second MCP initialize timeout, so it fails rather than
-falling back. glm-acp-agent drops an HTTP MCP response whose body stays idle for 30 seconds after
-its headers, which is safe because `McpHttpServer` answers a single tool call as one buffered JSON
-body with no early headers; its 120-second overall timeout is the same on stdio. GLM runs at most three delegated sessions at once
-unless `maxConcurrentDelegatedSessions` says otherwise. Probes and text generation pass a scoped
-temporary `ACP_GLM_SESSION_DIR` so they never write into the user's session store.
-
-Default discovery seeds `glm-acp` at most once per state directory (`glm-acp-seeded.json` in
-`stateDir`, written once a GLM instance exists or is seeded, never on a fresh install without the
-executable), so a deleted instance is never recreated and
-an id another provider owns is never taken. An existing GLM instance's `commandPath` is rewritten
-only when it is empty, the bare name `glm-acp-agent`, or a path that is missing, not executable,
-or inside stock `~/.t3` by its own or its real path. A `source: "registry"` instance is never
-rewritten, and every user choice such as `enabled: false` is kept. A configured `commandPath` or
-`agentId` decides whether an instance is GLM before its id or name, so a `glm-acp` row that runs
-another agent is never repaired. The marker is created exclusively (`O_CREAT | O_EXCL`), so a
-symlink at its path counts as present and is never written through. Seeding uses a `create`
-mutation and a repair re-reads the row first, so neither overwrites a concurrent edit. Every local ACP spawn repeats that `~/.t3`
-check on the resolved executable and its real path, because a launcher can link into `~/.t3`
-after discovery.
-
-Per-model option defaults (such as `thought_level`) come from discovery, never from a live session:
-a session's active value updates a model's choices but keeps the stored `currentValue` while the
-agent still offers it, including a report that arrives before the agent's version is known, and
-discovery replaces a value only a live session reported, so such a model stays scheduled for
-discovery. The probe-snapshot cache applies learned options before a live update, so a secondary
-model's live level never becomes its cached default. The learned
-options cache binding carries a format version, so a cache written before this rule is ignored.
+- **Single permission boundary.** `glmFlavor.ts` owns `mode` and keeps `glm-acp-agent` in `default`
+  across start, load, and pre-prompt checks, refusing to prompt on a broader mode
+  ([SECURITY.md](../../SECURITY.md#glm-acp-permissions)). No `auto`: an `auto` thread runs
+  Supervised; an inherited `auto` delegate steps down to `auto-accept-edits`.
+- **Rollback-safe failures and cooldowns.** Failures reuse existing
+  `OrchestrationV2ProviderFailureClass` literals for `hobotnica update rollback`. Failed prompts are
+  never resent; 429s trigger an in-memory `rateLimitCooldown` (Stop/close/exit during cooldown ends
+  the turn unsent). Only runtimes declaring `sensitiveValues` write redacted stderr to native logs.
+- **HTTP-first MCP with sticky stdio fallback.** Sessions try `mcpOverHttp` and fall back to stdio
+  for that native session only on an MCP connection error (recorded on success; replacement sessions
+  retry HTTP). Setup hangs hit Hobotnica's 90s timeout before the agent's 120s MCP init timeout.
+  Delegated concurrency defaults to 3; probes/text-gen use a scoped `ACP_GLM_SESSION_DIR`.
+- **One-time seeding and safe repair.** `GlmAcpDiscovery.ts` seeds `glm-acp` at most once per state
+  dir via `O_CREAT | O_EXCL` (`glm-acp-seeded.json`), preserving deletions, foreign IDs, registry
+  rows, and `enabled: false`. Repair checks `commandPath`/`agentId` before row ID and re-reads
+  before writing; every local ACP spawn rechecks resolved executables against `~/.t3`.
+- **Discovery owns option defaults.** Per-model defaults (such as `thought_level`) come only from
+  discovery, never a live session's active choice; the versioned probe-snapshot cache applies
+  learned options before live updates.
 
 ## Honest capabilities and permissions
 
@@ -205,21 +173,19 @@ The adapter selects MCP transport after ACP initialize. It prefers native ACP, t
 when the flavor opts in and the agent advertises HTTP, then stdio. Deferral additionally
 requires a certification entry for the resolved executable and the selected transport.
 
-| ACP flavor or binary | Native ACP | HTTP  | Stdio |
-| -------------------- | ---------- | ----- | ----- |
-| Antigravity          | false      | false | false |
-| OpenCode             | false      | false | false |
-| Gemini CLI           | false      | false | false |
-| Grok Build           | false      | false | false |
-| DeepSeek             | false      | false | false |
-| Generic ACP          | false      | false | false |
+| ACP flavor or binary  | Native ACP | HTTP  | Stdio |
+| --------------------- | ---------- | ----- | ----- |
+| Antigravity           | false      | false | false |
+| OpenCode              | false      | false | false |
+| Gemini CLI            | false      | false | false |
+| Grok Build            | false      | false | false |
+| DeepSeek              | false      | false | false |
+| GLM (`glm-acp-agent`) | false      | false | false |
+| Generic ACP           | false      | false | false |
 
-All rows are pending live certification. Mock-agent coverage establishes the wire behavior.
-A live smoke needs an isolated working directory, provider home and Hobotnica state, plus
-explicit authorization for any credentials and model usage. Record the executable, version,
-and selected transport. Verify that the model's initial list omits a deferred read-only
-tool, a search result identifies it, the wire sends `notifications/tools/list_changed`
-before the search result, the client relists and receives its `inputSchema`, and the model
-calls it in the same session. Certify only that executable and transport. Repeat after a
-provider upgrade that changes the discovery path. For DeepSeek, test two independently authorized
-sessions on one pooled process and confirm discovery activation stays within the requesting session.
+All rows are pending live certification (mock coverage pins wire behavior). A live smoke requires
+an isolated checkout, provider home, and Hobotnica state: record executable, version, and transport,
+and verify initial listing omits a deferred tool, `tool_search` triggers
+`notifications/tools/list_changed` before the search result, the client relists its `inputSchema`,
+and calls it in the same session. Recertify after provider upgrades; for DeepSeek, verify activation
+stays isolated per session on a shared pooled process.

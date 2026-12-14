@@ -488,6 +488,7 @@ export const DOCS_AUDITS = [
   "scripts/docs-parity.test.ts",
   "apps/server/src/provider/builtInDrivers.docs.test.ts",
   "apps/server/src/binCli.docs.test.ts",
+  "apps/server/src/mcp/mcpDocs.docs.test.ts",
   "apps/cockpit/src/components/SettingsModal.docs.test.ts",
   "packages/contracts/src/projectFile.docs.test.ts",
 ];

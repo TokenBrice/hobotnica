@@ -16,7 +16,7 @@ If provider readiness checks time out on a slower machine, set `HOBOTNICA_CODEX_
 
 ## Use multiple accounts
 
-Configure multiple Codex CLI logins under `providerInstances` in `<hobotnica-home>/userdata/settings.json` (open via **Settings → General → Open settings.json in editor**) using a **shadow home** so work and personal accounts can continue the same threads:
+Configure multiple Codex CLI logins under `providerInstances` in `<hobotnica-home>/userdata/settings.json` (open via **Settings → General → System**) using a **shadow home** so work and personal accounts can continue the same threads:
 
 ```bash
 mkdir -p ~/.codex_personal

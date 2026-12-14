@@ -28,7 +28,7 @@ When a GLM turn fails, the turn shows Z.AI's own error instead of a generic "Int
 
 ## Configure other local ACP commands
 
-Configure other local ACP agents under `providerInstances` in `<hobotnica-home>/userdata/settings.json` (open directly via **Settings → General → Open settings.json in editor**) with the `acpRegistry` driver and `"source": "local"`:
+Configure other local ACP agents under `providerInstances` in `<hobotnica-home>/userdata/settings.json` (open directly via **Settings → General → System**) with the `acpRegistry` driver and `"source": "local"`:
 
 - **Executable**: `commandPath` is the agent's executable path or name on `PATH`; `commandArgs` is a literal arguments array (no shell expansion). Agents are third-party code, so review an agent's source and license before adding it.
 - **Registry entries**: an instance that names only a registry `agentId` cannot start, because Hobotnica does not download agents. Install the agent and set its `commandPath`.

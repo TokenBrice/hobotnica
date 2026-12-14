@@ -25,7 +25,7 @@ Open **Settings → Keybindings** with `Ctrl+S` for the in-app reference. The fi
 | `Ctrl+Shift+T`   | Switch between Orchestrate and Inspect in a half-width tile                                       |
 | `Ctrl+Shift+B`   | Pin or unpin the inspected seat for Council Compare                                               |
 | `Ctrl+Shift+G`   | Jump to the oldest Needs You item                                                                 |
-| `Ctrl+Shift+4`   | Open the Attention Inbox                                                                          |
+| `Ctrl+Shift+4`   | Open Triage (attention queue)                                                                     |
 | `Ctrl+Shift+S`   | Return to the work you left for a Needs You item                                                  |
 | `Ctrl+Shift+A`   | Approve the highlighted request in the palette’s `!ap` results when an inline action is available |
 | `Ctrl+Shift+D`   | Deny the highlighted inline request in the palette’s `!ap` results                                |
@@ -36,7 +36,7 @@ Open **Settings → Keybindings** with `Ctrl+S` for the in-app reference. The fi
 
 The Model Picker has priority over view shortcuts. Close it with `Escape` to use the number row for navigation again. In a browser, some shortcuts may be reserved for tabs or other browser commands.
 
-The previous shortcuts still work. Use `Alt+Shift+1` through `Alt+Shift+5` for the same views, or `Alt+Q`, `Alt+W`, `Alt+C`, `Alt+A` and `Alt+E` in that order. A second `Alt+C` returns from Council. The palette also opens with `Ctrl+K`, Settings with `Ctrl+,`, and the Model Picker with `Alt+M`. The palette’s inline approval and denial aliases are `Alt+Y` and `Alt+D`.
+**Legacy aliases:** Previous shortcuts still work alongside the primary bindings above. Use `Alt+Shift+1` through `Alt+Shift+5` or `Alt+Q`, `Alt+W`, `Alt+C`, `Alt+A`, and `Alt+E` for the five views (a second `Alt+C` returns from Council); `Ctrl+K` / `Meta+K` for the Command Palette; `Ctrl+,` / `Meta+,` for Settings; `Meta+B` for Threads; `Alt+M` for the Model Picker; `Alt+1`–`Alt+4` for Search, Composer, Fleet, and Inspector; `Alt+T`, `Alt+]`, `Alt+P`, `Alt+U`, `Alt+I`, and `Alt+R` for Plan, Half-tile Split, Pin, Oldest Needs You, Triage, and Return; and `Alt+Y` / `Alt+D` for inline palette approval and denial.
 
 ## Keyboard focus behavior
 

@@ -18,7 +18,7 @@ Repository and package scripts are written in TypeScript with Effect and `effect
   }
   ```
 
-- **References:** [`scripts/check-changed.ts`](../../scripts/check-changed.ts) and [`scripts/dev-runner.ts`](../../scripts/dev-runner.ts).
+- **References:** [`scripts/check-knip-production.ts`](../../scripts/check-knip-production.ts) and [`scripts/dev-runner.ts`](../../scripts/dev-runner.ts).
 
 Pre-commit formats and lints staged files. CI and `vp run check:changed` check for unused files and
 dependencies with `knip:check:files`, and for unused exports with `knip:check:exports`. Those count

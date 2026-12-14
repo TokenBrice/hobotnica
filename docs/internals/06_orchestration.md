@@ -23,11 +23,8 @@ high-level flow (commands, events, projections, outbox) is in
 
 ## SQLite readers and the writer
 
-- **`readOnly` wraps a whole transaction.** [`nodeSqliteClient.ts`](../../apps/server/src/lib/nodeSqliteClient.ts)
-  routes a `NodeSqliteClient.readOnly(...)` transaction to a reader worker. Inside an existing write
-  transaction it stays on the writer, and a write on a reader fails as read-only. A reader that cannot
-  start disables the pool, and reads fall back to the writer until a background retry succeeds.
-  Behavior is pinned by [`nodeSqliteClient.test.ts`](../../apps/server/src/lib/nodeSqliteClient.test.ts).
+- **`readOnly` transaction routing.** Reader-pool routing and fallback mechanics are owned by
+  [09_persistence-migrations.md](./09_persistence-migrations.md#reader-connections).
 - **No AB-BA waits.** Code holding the writer must not wait for a lane, lock, or `Deferred` that
   another fiber may hold while it waits for the writer. `makeRunOutcomeRecorder` in
   [`RunMetrics.ts`](../../apps/server/src/orchestration-v2/RunMetrics.ts) is the reference shape:
@@ -73,34 +70,38 @@ with replay. Acknowledgement and disposal may precede settlement. Claim and deli
 settled task, and a cancelled delivery run may immediately reserve a successor. MCP delegations
 default to one automatic continuation; 0 disables it; stored tasks and wave seats keep their budget.
 
-- **R1–R3.** Explicit cancellation can supersede an in-flight timeout even after the child run
-  ends. A natural result projected before a timeout claim wins. A committed timeout claim holds
-  ordinary settlement until the marker resolves, and a completed child cannot become a timeout
-  pause. An explicit parent Stop takes precedence when the owning cohort is stopped and either
-  the outbox still holds a matching delegated Stop or a Stop receipt records an interrupt for the
-  claimed child run. The claim tracks that run until the task settles, even if another run starts
-  in the child thread. A task interrupted this way keeps its disposed delivery and remains
-  eligible for the stopped-task restart note.
-- **R4–R6.** A stopping or settled wave blocks new pauses and resumes. A timeout claim survives
-  the gap before its Stop marker. Stop on a paused task records the pause source as the cancelled
-  run when it has no cancellation marker.
-- **R7–R8.** Restart gates follow task ownership, so later direct user work can recover
-  independently. An undelivered continuation refunds one manual continuation within the cap.
-  A child interrupt request suppresses the refund.
-- **R9–R10.** MCP holds provisional results while pause or descendant work still needs to settle.
-  The Cockpit gives durable settlement and pause precedence over stale telemetry. MCP waits do
-  not end on a pause with a pending automatic resume.
-- **I11–I12.** Explicit resume from an execution-timeout pause grants one fresh budget in the
-  timeout projection. A manual Resume of the child while the task is paused runs without attaching
-  to that timer. Pause wakes and observation releases match the pause occurrence. An unsuccessful
-  automatic resume is recorded as no longer pending, only after confirming the resume did not
-  commit, and leaves the pause wake eligible; it is not retried after a mode change or restart. An
-  automatic resume is refused once Stop reached the paused run. No pause wake is offered, and no
-  queued pause wake is kept, while an automatic resume is pending; a wake cancelled for that reason
-  is re-offered once under a replacement id.
-- **I13–I14.** Settlement with an owed wake plans delivery, including when the same event
-  reserves it. Entering a timeout pause clears the timeout marker and SQL claim. Explicit
-  cancellation also clears a live claim.
+- **Cancellation and completion outrank timeouts.** Explicit cancellation supersedes an in-flight
+  timeout even after the child run ends; a natural result projected before a timeout claim wins. A
+  committed timeout claim holds settlement until its marker resolves, and a completed child never
+  becomes a timeout pause. Parent Stop takes precedence when the cohort is stopped and either an
+  outbox delegated Stop or a Stop receipt covers the claimed child run; the claim tracks that run
+  until settlement, keeping disposed delivery and stopped-task restart eligibility
+  ([`DelegatedTaskLifecycle.interleavings.test.ts`](../../apps/server/src/orchestration-v2/DelegatedTaskLifecycle.interleavings.test.ts),
+  [`delegatedTaskReducer.test.ts`](../../apps/server/src/orchestration-v2/orchestrator/delegatedTaskReducer.test.ts)).
+- **Wave stop fences and crash-gap claims.** A stopping or settled wave blocks new pauses and
+  resumes. A timeout claim survives a crash before its Stop marker writes; Stop on a paused task
+  records the pause source as the cancelled run when no cancellation marker exists
+  ([`DelegatedCompletionDelivery.wakeGroups.test.ts`](../../apps/server/src/orchestration-v2/DelegatedCompletionDelivery.wakeGroups.test.ts)).
+- **Owner-scoped restart gates and refunds.** Restart gates follow task ownership so later direct
+  user work recovers independently. An undelivered continuation refunds one manual continuation
+  within the cap unless a child interrupt request suppresses it
+  ([`Orchestrator.control-reads.test.ts`](../../apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts),
+  [`delegatedTaskReducer.test.ts`](../../apps/server/src/orchestration-v2/orchestrator/delegatedTaskReducer.test.ts)).
+- **Provisional MCP gating.** MCP holds provisional results while pause or descendant work settles
+  and does not end a wait on a pause with a pending automatic resume; Cockpit gives durable state
+  precedence over stale telemetry
+  ([`DelegatedTaskLifecycle.interleavings.test.ts`](../../apps/server/src/orchestration-v2/DelegatedTaskLifecycle.interleavings.test.ts)).
+- **Timeout resume budgets and auto-resume wakes.** Explicit resume from a timeout pause grants one
+  fresh budget; manual child Resume runs outside that timer. Pause wakes match the pause occurrence.
+  A failed auto-resume clears its pending flag only after confirming non-commit (never retried on
+  mode change or restart) and is refused once Stop reached the paused run. No pause wake is kept
+  while auto-resume is pending; one cancelled for that reason re-offers once under a new ID
+  ([`WaveCoordinator.test.ts`](../../apps/server/src/orchestration-v2/WaveCoordinator.test.ts),
+  [`ProjectionStore.test.ts`](../../apps/server/src/orchestration-v2/ProjectionStore.test.ts)).
+- **Owed wake planning and claim cleanup.** Settlement with an owed wake plans delivery even when
+  the same event reserves it. Entering a timeout pause or explicit cancellation clears both the
+  timeout marker and SQL claim
+  ([`delegatedTaskReducer.test.ts`](../../apps/server/src/orchestration-v2/orchestrator/delegatedTaskReducer.test.ts)).
 - **Lost completions settle on read.** When the run reaction that tells a parent about its child
   never lands, `task_status` and `hobotnica_thread_wait` see an unsettled task over a finished
   child and run `recoverDelegatedTask` under the parent lock, so the task settles and plans its

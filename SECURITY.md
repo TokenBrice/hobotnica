@@ -36,7 +36,7 @@ the local OS user can read `owner-token.bin` and authenticate as the owner. Loca
 from the OS CLI, and the restart path verifies both the service-managed environment flag and
 systemd's MainPID before submitting a restart.
 
-On Unix, `hobotnica open`, `hobotnica project`, and `hobotnica thread` send local owner
+On Unix, `hobotnica open` and `hobotnica focus` send local owner
 credentials over the `0600` control socket in the `0700` state directory. The socket shares
 the regular HTTP Host and authentication checks. The CLI requires root- or user-owned socket
 ancestors, with sticky permissions on any shared writable directory. HTTPS is the only TCP

@@ -26,13 +26,10 @@ through the user unit's startup hooks.
   (`server-runtime.json` and `server-owner.sqlite`) so interactive CLI runs cannot silently start a
   second server against the same SQLite database. The lock lives on the file's inode, so a
   lock file replaced while a server or maintenance run acquires it fails that acquisition.
-- [`DatabaseMaintenance.ts`](../../apps/server/src/persistence/DatabaseMaintenance.ts) runs offline
-  compaction (`hobotnica doctor`) while holding the server ownership lock, pruning superseded
-  events, vacuuming `statev2.sqlite`, rebuilding both search index families (message search and
-  the extended activity and subagent indexes, marked dirty before `VACUUM` can renumber rowids),
-  and checkpointing the WAL. See [persistence](./09_persistence-migrations.md#full-text-search-indexes). If
-  an earlier version's Settings left a reclaim request (`reclaim-requested` beside the database), the
-  CLI runs it in `Effect.ensuring` once the server closes its SQLite handle.
+- Offline compaction (`hobotnica doctor` and legacy `reclaim-requested` runs executed in
+  `Effect.ensuring` after SQLite closes) acquires this ownership lock before vacuuming and
+  rebuilding search indexes; compaction mechanics are owned by
+  [09_persistence-migrations.md](./09_persistence-migrations.md#offline-maintenance).
 
 ## Recovering interrupted threads
 

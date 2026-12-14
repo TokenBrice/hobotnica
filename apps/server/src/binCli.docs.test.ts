@@ -6,7 +6,24 @@ import type { Command } from "effect/cli";
 
 import { cli } from "./binCli.ts";
 
-const CLI_DOC = NodePath.resolve(import.meta.dirname, "../../../docs/user/cli.md");
+const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../../..");
+const CLI_DOC = NodePath.join(REPO_ROOT, "docs/user/cli.md");
+
+const markdownFilesUnder = (dir: string): Array<string> => {
+  const results: Array<string> = [];
+  for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+    const full = NodePath.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...markdownFilesUnder(full));
+    } else if (entry.name.endsWith(".md")) {
+      results.push(full);
+    }
+  }
+  return results;
+};
+
+const stripFencedCode = (markdown: string) =>
+  markdown.replaceAll(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[^\n]*$/gm, "");
 
 // `start` is unlisted only to keep `--help` short; the rest are internal plumbing.
 const DOCUMENTED_UNLISTED = new Set(["start"]);
@@ -63,5 +80,48 @@ describe("CLI reference parity", () => {
   it("allowlists every unlisted command", () => {
     expect(unlisted.sort()).toEqual([...DOCUMENTED_UNLISTED, ...INTERNAL_UNLISTED].sort());
     expect([...DOCUMENTED_UNLISTED].filter((path) => !documented.has(path))).toEqual([]);
+  });
+
+  it("references only valid CLI subcommands across SECURITY.md, README.md, and docs/**/*.md", () => {
+    const validFullPaths = new Set([...listed, ...unlisted]);
+    const validPrefixes = new Set(
+      [...validFullPaths].flatMap((path) => {
+        const parts = path.split(" ");
+        return parts.map((_, index) => parts.slice(0, index + 1).join(" "));
+      }),
+    );
+    const files = [
+      NodePath.join(REPO_ROOT, "SECURITY.md"),
+      NodePath.join(REPO_ROOT, "README.md"),
+      ...markdownFilesUnder(NodePath.join(REPO_ROOT, "docs")),
+    ].sort();
+    const invalid: Array<string> = [];
+    for (const file of files) {
+      const content = stripFencedCode(NodeFS.readFileSync(file, "utf8"));
+      const rel = NodePath.relative(REPO_ROOT, file).replaceAll("\\", "/");
+      for (const [, usage] of content.matchAll(/`hobotnica ([^`\n]+)`/g)) {
+        const tokens = usage!.trim().split(/\s+/);
+        const first = tokens[0];
+        if (first === undefined || /^[[<./-]/.test(first)) continue;
+        const second = tokens[1];
+        if (second !== undefined && !/^[[<./-]/.test(second)) {
+          const candidates = second.includes("|") ? second.split("|") : [second];
+          for (const candidate of candidates) {
+            const pair = `${first} ${candidate}`;
+            if (!validFullPaths.has(pair) && !validPrefixes.has(first)) {
+              invalid.push(`${rel}: hobotnica ${pair}`);
+            } else if (second.includes("|") && !validFullPaths.has(pair)) {
+              invalid.push(`${rel}: hobotnica ${pair}`);
+            }
+          }
+          if (!validPrefixes.has(first)) {
+            invalid.push(`${rel}: hobotnica ${first}`);
+          }
+        } else if (!validPrefixes.has(first)) {
+          invalid.push(`${rel}: hobotnica ${first}`);
+        }
+      }
+    }
+    expect([...new Set(invalid)]).toEqual([]);
   });
 });

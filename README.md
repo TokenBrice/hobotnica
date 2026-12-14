@@ -32,9 +32,9 @@ Hobotnica is an independent, unofficial open-source fork of T3 Code, engineered 
 ## Key Features
 
 - **Multi-provider threads with BYO CLIs.** Drive every [supported provider](./docs/user/README.md#core-concepts) from one cockpit, with mid-thread provider and model handoff and automatic quota failover between accounts or providers.
-- **Parallel orchestration & Git workflow.** Spawn isolated Git worktrees per task, delegate up to 100-seat waves from saved **team rosters**, monitor them in the **Fleet Rail**, drill into subagent streams in the **Live Child Inspector**, compare outputs side by side in **Council Compare**, triage approvals in the **Attention Inbox**, and track linked GitHub PRs and issues.
+- **Parallel orchestration & Git workflow.** Spawn isolated Git worktrees per task, delegate up to 100-seat waves from saved **team rosters**, track live fleets in **Constellation** (`Ctrl+1`), inspect provider load and roster capacity in **Neural Grid** (`Ctrl+5`), monitor subagents in the **Fleet Rail** and **Live Child Inspector**, compare outputs side by side in **Council Compare** (`Ctrl+3`), review approvals and pending requests in **Triage** (`Ctrl+4`), and track linked GitHub PRs and issues.
 - **Forks and staged releases.** Fork a thread from its latest stable run with `/fork`, and run the Linux service from staged releases with `hobotnica update stage|activate|rollback`.
-- **Flat obsidian UI built for daily focus.** Dark-first surfaces, per-repository favicons (auto-discovered or pinned via `hobotnica.json`), sandboxed inline HTML visual replies (charts, diagrams, mockups), and masked private in-thread secret request cards.
+- **Nightrunner UI & multi-pane workspaces.** Nightrunner dark-first theme (with optional Caelestia sync), side-by-side multi-pane conversations (up to three threads at once), per-repository favicons (auto-discovered or pinned via `hobotnica.json`), sandboxed inline HTML visual replies (charts, diagrams, mockups), and masked private in-thread secret request cards.
 - **First-class Linux desktop & Hyprland integration.** Run the local server under `systemd --user` and launch into the thin native Wayland Tauri v2 shell (`hobotnica-desktop`), with automatic fallback to an isolated native Wayland Chromium `--app` window.
 - **Optional ClaudeVille bridge (off by default).** ClaudeVille is an optional local companion pixel-art villager dashboard on `127.0.0.1:4000` that receives live agent telemetry, triggers cockpit focus, and serves optional agent portraits over loopback using a `0600` shared bearer token. It is disabled by default (`HOBOTNICA_CLAUDEVILLE_BRIDGE=0`) and completely safe to ignore if you do not use ClaudeVille.
 
@@ -115,10 +115,8 @@ This packs `apps/server/dist/bin.mjs` with the static cockpit under `apps/server
 
 Key engineering and security invariants enforced by tests and build gates:
 
-- **Zero-Effect cockpit with hard gzip budgets:** `apps/cockpit` never imports runtime code from `effect` or `@hobotnica/*` beyond a few pure, allowlisted `@hobotnica/shared/*` subpaths, and every build is gated against `entryJsGz <= 175 KB`, `entryCssGz <= 15 KB`, and lazy `@pierre/words <= 95 KB`.
-- **Lean rendering discipline:** Zero `backdrop-filter`, zero `@keyframes` or continuously looping animations, and untrusted HTML render iframes run sandboxed without `allow-same-origin`.
-- **Strict `/mcp` authentication boundary:** `/mcp` admits per-thread bearer credentials issued by `McpSessionRegistry` (enforcing `subagent` runtime ceilings and `hiddenFromSubagents` tool filtering) and the durable local owner token (used by external local MCP clients), while rejecting browser cookies and `Origin` headers.
-- **Hard `~/.t3` isolation:** The server runtime, dev runner, Linux installer, desktop shell, and launcher all hard-fail if `HOBOTNICA_HOME` or any state path resolves into `~/.t3` or hardlinks to a stock `~/.t3` database.
+- **Zero-Effect cockpit, gzip budgets & lean CSS:** Enforced by tests and build gates; see [Cockpit internals](./docs/internals/05_cockpit.md) for the runtime allowlist, gzip ceilings, CSS rules, and iframe sandbox invariants.
+- **Strict `/mcp` authentication & `~/.t3` isolation:** Loopback-first auth, per-thread `/mcp` bearer credentials, and hard `~/.t3` guards are owned by [SECURITY.md](./SECURITY.md) and [Environment auth](./docs/internals/04_environment-auth.md).
 
 ## Configuration
 

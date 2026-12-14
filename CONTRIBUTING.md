@@ -48,7 +48,7 @@ Focused tests can be run directly with `vp test run <files>` (use `--maxWorkers=
 Read [`AGENTS.md`](./AGENTS.md) for full engineering conventions. Key invariants enforced by CI and tests:
 
 - **`apps/server`**: Effect services using `Effect.fn("Service.operation")` with thin transport handlers, strict loopback-by-default networking, zero phone-home, and strict isolation from `~/.t3`.
-- **`apps/cockpit`**: Zero Effect runtime imports (type-only `@hobotnica/*` imports, plus the pure `@hobotnica/shared/*` subpaths allowlisted in [`cockpitAllowedShared.ts`](./scripts/lib/cockpitAllowedShared.ts)), strict gzip budgets (`entryJsGz <= 175 KB`, `entryCssGz <= 15 KB`, lazy `@pierre/words <= 95 KB`), no `backdrop-filter`, no looping CSS animations, and no baked `VITE_HTTP_URL`/`VITE_WS_URL`.
+- **`apps/cockpit`**: Zero-Effect runtime, gzip budgets, CSS/iframe discipline, and single-origin dev rules (see [`docs/internals/05_cockpit.md`](./docs/internals/05_cockpit.md)).
 - **Tests**: Prove bug fixes with a test at the lowest layer that reproduces the issue; use `TestClock` and deterministic async draining rather than sleeps or polling loops (see [`docs/internals/15_testing.md`](./docs/internals/15_testing.md)).
 
 ## Code of conduct

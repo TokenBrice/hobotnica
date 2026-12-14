@@ -21,7 +21,7 @@ Hobotnica runs coding agents on your machine via a local Node server (`hobotnica
 ### Optional Linux desktop shell (`apps/desktop`)
 
 - **Rust toolchain** (`rustc` / `cargo`, MSRV 1.90+)
-- Native WebKitGTK / GTK / D-Bus development packages: `pkg-config`, `libdbus-1-dev`, `libwebkit2gtk-4.1-dev`, and `libgtk-3-dev` (or distro equivalents)
+- Native WebKitGTK / GTK / D-Bus / tray development packages: `pkg-config`, `libdbus-1-dev`, `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, and `libayatana-appindicator3-dev` (or distro equivalents)
 
 ## Build and run from source
 
@@ -62,7 +62,7 @@ This installs `hobotnica.service` (`systemd --user`), `~/.local/bin/hobotnica-op
 
 ## Upgrading
 
-Check out the new release and run `vp i` and `vp run --filter hobotnica build` again. For a foreground server, stop the old process and launch the new build with `vp run start`. If you use the Linux service, follow the [service upgrade steps](./background-service.md#upgrading-the-user-service). Keep the same data directory and port to retain your threads and browser session. The version badge in the Cockpit sidebar shows the connected server version.
+Check out the new release and run `vp i` and `vp run --filter hobotnica build` again. For a foreground server, stop the old process and launch the new build with `vp run start`. If you use the Linux service, follow the [service upgrade steps](./background-service.md#upgrading-the-user-service). Keep the same data directory and port to retain your threads and browser session. The connected server version appears in both the Threads rail footer and **Settings → General → System**.
 
 ## Providers
 

@@ -21,8 +21,9 @@ and upgrade, backup, and rollback flow is in [07_server-updates.md](./07_server-
   index build resumes at the next migration instead of rolling all of them back.
 - **The head is readable without the server.** [`databaseMigrationHead.ts`](../../apps/server/src/persistence/databaseMigrationHead.ts)
   reads recorded migrations through a read-only `node:sqlite` handle and exports
-  `BUILD_MIGRATION_HEAD`. [`ServerEnvironment.ts`](../../apps/server/src/environment/ServerEnvironment.ts)
-  reports the database head as `databaseMigration`, which can exceed this build's head after a newer
+  `databaseMigrationHead`, returning the maximum of this build's manifest head and recorded
+  migration IDs. [`ServerEnvironment.ts`](../../apps/server/src/environment/ServerEnvironment.ts)
+  reports that value as `databaseMigration`, which can exceed this build's head after a newer
   build ran. An unreadable database reports no head instead of a guess.
 
 Migration `016` drops the retired checkpoint tables after `015` settles pending work. It also
@@ -66,11 +67,17 @@ Returning to a build that expects the retired schema requires restoring a pre-up
 
 ## Reader connections
 
-Reads that do not need the writer's uncommitted state run under `NodeSqliteClient.readOnly`
-([`nodeSqliteClient.ts`](../../apps/server/src/lib/nodeSqliteClient.ts)) so they use reader workers
-and never queue behind writes. A write inside a `readOnly` transaction fails, and `readOnly` inside an
-existing write transaction stays on the writer. The migration ledger is rechecked "without a write
-lock" for the same reason ([`Migrations.test.ts`](../../apps/server/src/persistence/Migrations.test.ts)).
+Reads that do not need the writer's uncommitted state wrap the whole transaction in
+`NodeSqliteClient.readOnly` ([`nodeSqliteClient.ts`](../../apps/server/src/lib/nodeSqliteClient.ts))
+so they run on reader workers and never queue behind writes. A write inside a `readOnly`
+transaction fails as read-only, `readOnly` inside an existing write transaction stays on the
+writer, and a reader worker that cannot start disables the pool so reads fall back to the writer
+until a background retry succeeds
+([`nodeSqliteClient.test.ts`](../../apps/server/src/lib/nodeSqliteClient.test.ts)). The migration
+ledger is rechecked "without a write lock" for the same reason
+([`Migrations.test.ts`](../../apps/server/src/persistence/Migrations.test.ts)). Writer AB-BA
+deadlock rules live in
+[06_orchestration.md](./06_orchestration.md#sqlite-readers-and-the-writer).
 
 ## Offline maintenance
 

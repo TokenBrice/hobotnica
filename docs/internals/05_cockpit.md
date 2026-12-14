@@ -1,9 +1,11 @@
 # Cockpit
 
 The cockpit ([`apps/cockpit`](../../apps/cockpit)) is a zero-Effect React, Tailwind, and Zustand
-client that the server build bundles into `apps/server/dist/client/`. This doc owns its engineering
-invariants. The trust model for rendered HTML, local media, and auth lives in
-[SECURITY.md](../../SECURITY.md). Wire and bundle budgets are summarized in
+client that the server build bundles into `apps/server/dist/client/`. This doc owns its core runtime,
+store, bundle, CSS, and bridge invariants. The five spatial lenses (Constellation, Synapse, Council,
+Triage, Neural Grid) and timeline passage anchors are owned by
+[11_cockpit-views.md](./11_cockpit-views.md). The trust model for rendered HTML, local media, and
+auth lives in [SECURITY.md](../../SECURITY.md). Wire payload budgets live in
 [16_performance-regressions.md](./16_performance-regressions.md).
 
 ## Runtime boundary

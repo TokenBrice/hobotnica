@@ -12,12 +12,20 @@ The server exposes a Streamable HTTP MCP endpoint on loopback (`http://127.0.0.1
   ```
 - **Security boundary**: `/mcp` rejects any request carrying a browser `Origin` header or a session cookie (`403`) before checking bearer credentials, and binds to loopback unless `HOBOTNICA_ALLOW_NON_LOOPBACK=1` is set.
 
-## Available tools and limits
+## Available tools by toolkit
 
-Tools that act on behalf of a running Hobotnica thread (`delegate_task`, `request_secret`, `html_render`, `html_preview`, `hobotnica_worktree_handoff`) only work for agents running **inside** Hobotnica.
+Outside clients authenticate with the owner bearer token and pass `projectId` or `threadId` explicitly (or `allProjects: true` on `hobotnica_thread_list`). Tools available to outside clients:
 
-- Outside callers use `hobotnica_thread_launch`, `hobotnica_thread_send`, `hobotnica_thread_wait`, `hobotnica_thread_read`, `hobotnica_thread_list`, `hobotnica_thread_search`, and `hobotnica_project_list` to run and inspect work.
-- Pass `projectId` or `threadId` explicitly (or `allProjects: true` on `hobotnica_thread_list`).
+| Toolkit                | Outside-callable tools                                                                                                                                                                                                                                                                                                         |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Projects**           | `hobotnica_project_list`, `hobotnica_project_read`, `hobotnica_project_create`, `hobotnica_project_update`, `hobotnica_project_delete`, `hobotnica_project_clone`, `hobotnica_thread_launch`                                                                                                                                   |
+| **Threads**            | `hobotnica_thread_list`, `hobotnica_thread_read`, `hobotnica_thread_update`, `hobotnica_thread_send`, `hobotnica_thread_wait`, `hobotnica_thread_interrupt`, `hobotnica_thread_organize`, `hobotnica_thread_configure`, `hobotnica_thread_transfer`, `hobotnica_thread_search`, `hobotnica_queue`, `hobotnica_pending_request` |
+| **Attachments**        | `hobotnica_attachment_prepare_upload`, `hobotnica_attachment_discard`, `hobotnica_thread_send_attachments`                                                                                                                                                                                                                     |
+| **Pull requests & CI** | `pull_request_list`, `pull_request_read`, `pull_request_create`, `pull_request_update`, `pull_request_respond`, `pull_request_review`, `pull_request_merge`, `link_pull_request`, `unlink_pull_request`, `list_thread_pull_requests`, `watch_pull_request`, `ci_logs`, `ci_rerun`                                              |
+| **Issues**             | `list_issues`, `read_issue`, `create_issue`, `comment_on_issue`, `set_issue_state`, `link_issue`, `unlink_issue`, `list_thread_issues`                                                                                                                                                                                         |
+| **Worktrees & info**   | `hobotnica_worktree_list`, `orchestrator_capabilities`                                                                                                                                                                                                                                                                         |
+
+Tools that act on behalf of a running Hobotnica thread only work **inside** Hobotnica and are hidden from outside clients: delegation and waves (`delegate_task`, `delegate_wave`, `task_status`, `task_resume`, `task_cancel`, `hobotnica_background_wait`), `request_secret`, `send_to_user`, `hobotnica_submit_output`, HTML renders (`html_preview`, `html_render`), interactive browser previews (`preview_status`, `preview_open`, `preview_navigate`, `preview_snapshot`, `preview_act`, `preview_evaluate`, `preview_wait_for`, `preview_configure`, `preview_dialog`, `hobotnica_preview_close`), caller-scoped worktree actions (`hobotnica_worktree_status`, `hobotnica_worktree_handoff`, `hobotnica_worktree_cleanup`), and `tool_search`.
 
 ## Search history
 

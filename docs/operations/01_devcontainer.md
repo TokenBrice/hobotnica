@@ -9,7 +9,7 @@
 
 ## State and caching
 
-`devcontainer.json` sets `HOBOTNICA_HOME=${containerWorkspaceFolder}/.hobotnica`, so direct CLI invocations (`node apps/server/dist/bin.mjs`, `hobotnica thread`) write state under `.hobotnica/userdata`. `vp run dev` ignores that variable and keeps development state under `.hobotnica/dev/userdata`; pass `--home-dir` to choose another directory outside `~/.t3`. Named Docker volumes hold the pnpm store and root `node_modules` so container rebuilds stay fast and off slow host bind mounts. The host sees an empty `node_modules`; run tooling inside the container.
+`devcontainer.json` sets `HOBOTNICA_HOME=${containerWorkspaceFolder}/.hobotnica`, so direct CLI invocations (`node apps/server/dist/bin.mjs`, `hobotnica serve`, `hobotnica doctor`) write state under `.hobotnica/userdata`. `vp run dev` ignores that variable and keeps development state under `.hobotnica/dev/userdata`; pass `--home-dir` to choose another directory outside `~/.t3`. Named Docker volumes hold the pnpm store and root `node_modules` so container rebuilds stay fast and off slow host bind mounts. The host sees an empty `node_modules`; run tooling inside the container.
 
 ## Out of scope
 

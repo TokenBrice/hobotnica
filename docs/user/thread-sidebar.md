@@ -24,7 +24,7 @@ The divider tracks changes in the current window. It does not certify that you r
 
 - Click **New thread** in the Navigation Rail or run **New thread** from the Command Palette (`Ctrl+E`) to open a new thread draft.
 - Pick a registered project (or add/clone one via **Add project**), choose **Local checkout** or **New worktree** (with base branch), select a model (`Ctrl+G`), and set [permission mode](./permission-modes.md).
-- New threads inherit your configured defaults in **Settings → General** (unless overridden by `hobotnica.json` / `t3.json` or project settings).
+- New threads inherit your configured defaults in **Settings → General → Defaults** (unless overridden by `hobotnica.json` / `t3.json` or project settings).
 - While a new worktree is being created or running `runOnWorktreeCreate` scripts, the **Worktree Setup Strip** reports progress and lets you retry if preparation fails. If a parallel setup script fails, the agent continues. The notice shows the exit result. Select **Terminal output** to toggle the last few lines, or dismiss the notice.
 
 ## Navigation Rail and thread status
@@ -35,7 +35,7 @@ The Threads library on the left (`Ctrl+B` to collapse/expand, `Ctrl+F` to focus 
 - **Project switcher**: Filter the rail to a single project or view all projects. Right-click a project in the switcher for **Select** or **Remove**; see [Remove a project](./project-settings.md#remove-a-project).
 - **Status badges**: Each thread row shows live state—**Approval** or **Input** (needs attention), **Setting up**, **Goal**, **Working**, **Waiting**, **Limited** (quota exhausted), **Failed**, or **Done**—along with elapsed run time, active subagent count, provider icons, and linked GitHub PR status.
 - Click **Approval**, **Input**, or **Paused** to review the matching item. A paused task opens in the thread that delegated it, even when another subagent started it. Click elsewhere on the row to open the listed thread.
-- Press `Ctrl+Shift+G` to jump to the oldest pending approval, question, secret request, or paused task. Press `Ctrl+Shift+4` to open the **Attention Inbox** and `Ctrl+Shift+S` to return to your original view.
+- Press `Ctrl+Shift+G` to jump to the oldest pending approval, question, secret request, or paused task. Press `Ctrl+4` (or `Ctrl+Shift+4`) to open **Triage** and `Ctrl+Shift+S` to return to your original view.
 - **Reorder threads** by dragging a row within **Active**. To move a row without dragging, right-click it and choose **Move to top**, **Move up**, or **Move down** when available.
 - **Thread context menu** opens on right-click. Use it to rename a thread, settle it, open its workspace, or copy thread details.
 - **Settle and fork**:
@@ -54,7 +54,7 @@ You can check a reply and steer a run in **Focus** while the agents stay beside 
 
 ### Automatic settlement
 
-Configure automatic settlement in **Settings → General** (`Ctrl+S`):
+Configure automatic settlement in **Settings → General → Projects** (`Ctrl+S`):
 
 - **Auto-settle inactive threads after (days)**: Automatically settles idle threads after the configured number of days (leave blank to disable).
 - **Auto-settle thread on PR merge**: Moves a thread to **Settled** automatically once its linked GitHub pull request merges. Active work, pending approvals/questions, and watched PRs block auto-settlement.
