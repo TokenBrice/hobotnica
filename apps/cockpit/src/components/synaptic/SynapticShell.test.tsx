@@ -234,7 +234,9 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     expect(matrixToggle?.getAttribute("aria-pressed")).toBe("true");
 
     await settle(() => container.querySelector<HTMLButtonElement>("[data-fan-trigger]")!.click());
-    expect(container.querySelector('[data-lens-button="council"]')).toBeNull();
+    expect(container.querySelector('[data-fan-item="council"]')?.getAttribute("aria-current")).toBe(
+      "page",
+    );
     const triageDockBtn = container.querySelector<HTMLButtonElement>('[data-lens-button="triage"]');
     expect(triageDockBtn).not.toBeNull();
     await act(async () => {
