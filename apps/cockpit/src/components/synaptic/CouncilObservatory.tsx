@@ -281,8 +281,6 @@ export function CouncilObservatory({
       const x = round2(CX + CLUSTER_RX * Math.cos(angle));
       const y = round2(CY + CLUSTER_RY * Math.sin(angle));
       const isBlocker = row.highestSeverity === "blocker";
-      const w = count >= 6 ? 120 : isBlocker ? 148 : 134;
-      const h = count >= 6 ? 38 : isBlocker ? 50 : 42;
       const raisedBlockers = matrix.seats.filter((seat) => {
         if (!readySeatKeys.has(seat.key)) return false;
         const cell = row.cellsBySeatKey[seat.key];
@@ -292,6 +290,8 @@ export function CouncilObservatory({
         row.topicKey !== "bucket:summary" && readySeatKeys.size >= 2 && raisedBlockers.length === 1
           ? raisedBlockers[0]!
           : null;
+      const w = loneSeat !== null ? 148 : count >= 6 ? 120 : isBlocker ? 148 : 134;
+      const h = loneSeat !== null ? 52 : count >= 6 ? 38 : isBlocker ? 44 : 42;
       return {
         row,
         x,
@@ -353,7 +353,12 @@ export function CouncilObservatory({
     const total = Math.max(1, counts.total);
     const unresolved = Math.max(
       0,
-      counts.total - counts.approve - counts.caution - counts.changes - counts.block,
+      counts.total -
+        counts.approve -
+        counts.caution -
+        counts.changes -
+        counts.block -
+        counts.failed,
     );
     const buckets: ReadonlyArray<{
       readonly key: string;
@@ -363,6 +368,7 @@ export function CouncilObservatory({
       { key: "approve", count: counts.approve, tone: "approve" },
       { key: "changes", count: counts.caution + counts.changes, tone: "changes" },
       { key: "block", count: counts.block, tone: "block" },
+      { key: "failed", count: counts.failed, tone: "failed" },
       { key: "pending", count: unresolved, tone: "pending" },
     ].filter((bucket) => bucket.count > 0);
     const gap = buckets.length > 1 ? 0.06 : 0;
@@ -467,11 +473,28 @@ export function CouncilObservatory({
               >
                 {centerVerdict}
               </text>
-              <text x={CX} y={CY + 12} textAnchor="middle" className="syn-obs-center-ratio">
+              <text
+                x={CX}
+                y={CY + 11}
+                textAnchor="middle"
+                className="syn-obs-center-ratio"
+                aria-label={t("{approve} approve, {changes} changes, {block} block", {
+                  approve: counts.approve,
+                  changes: cautionAndChanges,
+                  block: counts.block,
+                })}
+              >
                 {ratioText}
               </text>
-              <text x={CX} y={CY + 26} textAnchor="middle" className="syn-obs-center-sub">
-                {t("{ready}/{total} settled", { ready: counts.ready, total: counts.total })}
+              <text
+                x={CX}
+                y={CY + 25}
+                textAnchor="middle"
+                className="syn-obs-center-sub"
+                data-observatory-ratio-legend="true"
+                aria-hidden="true"
+              >
+                {"\u2713 / \u25B3 / \u2715"}
               </text>
             </g>
 
@@ -572,13 +595,15 @@ export function CouncilObservatory({
                 const glyph =
                   pod.tone === "approve"
                     ? "\u2713"
-                    : pod.tone === "block" || pod.tone === "failed"
+                    : pod.tone === "block"
                       ? "\u2715"
-                      : pod.tone === "changes"
-                        ? "\u25B3"
-                        : pod.tone === "pending"
-                          ? "\u25CB"
-                          : "\u2022";
+                      : pod.tone === "failed"
+                        ? "!"
+                        : pod.tone === "changes"
+                          ? "\u25B3"
+                          : pod.tone === "pending"
+                            ? "\u25CB"
+                            : "\u2022";
                 return (
                   <g
                     key={pod.seat.key}
@@ -604,7 +629,7 @@ export function CouncilObservatory({
                       width={pod.w}
                       height={pod.h}
                       rx={6}
-                      className="syn-obs-pod-box"
+                      className={`syn-obs-pod-box${pod.tone === "failed" ? " syn-obs-pod-box-failed" : ""}`}
                     />
                     <rect
                       x={round2(x0 + 1)}

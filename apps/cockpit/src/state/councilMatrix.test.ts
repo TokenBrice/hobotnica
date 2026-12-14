@@ -195,7 +195,11 @@ describe("buildCouncilMatrix", () => {
       severity: "major",
       label: "Database layer: Missing index on users.email (major).",
     });
-    expect(majors.cellsBySeatKey.b).toMatchObject({ severity: "pass", label: "None found" });
+    expect(majors.cellsBySeatKey.b).toMatchObject({
+      severity: "na",
+      stance: "silent",
+      label: "Not raised",
+    });
     expect(matrix.rows[0]!.hasDivergence).toBe(false);
   });
 
@@ -218,7 +222,7 @@ describe("buildCouncilMatrix", () => {
       label: "APPROVE",
       excerpt: "Solid change, nothing blocking.",
     });
-    expect(divergent.alignedPercent).toBe(63);
+    expect(divergent.alignedPercent).toBe(50);
 
     const unanimous = buildCouncilMatrix([
       seat({ key: "a" }, "## Verdict\nAPPROVE\n\nLGTM"),
@@ -863,5 +867,251 @@ describe("prose finding extraction, silent-vs-pass consensus, focus and R1->R2 d
       persistent: 1,
       newCount: 1,
     });
+    expect(delta.resolvedDeferred).toBe(false);
+  });
+
+  it("shares negation handling with intervening adverbs and contractions so 'not yet passed' + 'passed' never yields FULL CONSENSUS", () => {
+    const matrix = buildCouncilMatrix([
+      seat({ key: "seat-a" }, "## Tests\nTests have not yet passed."),
+      seat({ key: "seat-b" }, "## Tests\nTests passed."),
+    ]);
+
+    const testsRow = matrix.rows.find((row) => row.topicKey === "tests")!;
+    expect(testsRow.cellsBySeatKey["seat-a"]).toMatchObject({
+      severity: "blocker",
+      stance: "raised",
+    });
+    expect(testsRow.cellsBySeatKey["seat-b"]).toMatchObject({
+      severity: "pass",
+      stance: "explicit_pass",
+    });
+    expect(testsRow.hasDivergence).toBe(true);
+    expect(matrix.roundSummary.consensusState).not.toBe("full_consensus");
+    expect(matrix.roundSummary.outcome).toBe("hold");
+
+    const variants = buildCouncilMatrix([
+      seat(
+        { key: "seat-v" },
+        [
+          "## Build",
+          "Build still hasn't passed.",
+          "## Auth",
+          "I cannot yet approve this change.",
+          "## Release",
+          "Not really approved for production.",
+        ].join("\n"),
+      ),
+    ]);
+    for (const row of variants.rows) {
+      expect(row.cellsBySeatKey["seat-v"]!.severity).not.toBe("pass");
+      expect(row.cellsBySeatKey["seat-v"]!.stance).toBe("raised");
+    }
+  });
+
+  it("treats clearance prose under severity headings as explicit clearances and never produces HOLD", () => {
+    const matrix = buildCouncilMatrix([
+      seat(
+        { key: "seat-a" },
+        [
+          "## Verdict",
+          "APPROVE",
+          "## Blockers",
+          "No blockers found in this revision.",
+          "## Majors",
+          "No major issues found.",
+        ].join("\n"),
+      ),
+      seat(
+        { key: "seat-b" },
+        [
+          "## Verdict",
+          "APPROVE",
+          "## Blockers",
+          "This does not block merge.",
+          "## Majors",
+          "Nothing blocking.",
+        ].join("\n"),
+      ),
+    ]);
+
+    expect(matrix.blockerCount).toBe(0);
+    expect(matrix.roundSummary.outcome).toBe("approve");
+    expect(matrix.roundSummary.consensusState).toBe("full_consensus");
+    const blockersRow = matrix.rows.find((row) => row.topicKey === "bucket:blockers")!;
+    expect(blockersRow.cellsBySeatKey["seat-a"]).toMatchObject({
+      severity: "pass",
+      stance: "explicit_pass",
+      sourceHeadingKey: "blockers",
+    });
+    expect(blockersRow.cellsBySeatKey["seat-b"]).toMatchObject({
+      severity: "pass",
+      stance: "explicit_pass",
+      sourceHeadingKey: "blockers",
+    });
+  });
+
+  it("never invents explicit passes on bare approvals in bucket mode and excludes empty buckets from alignment", () => {
+    const matrix = buildCouncilMatrix([
+      seat({ key: "seat-blocker" }, "## Verdict\nBLOCK\n## Blockers\n- Socket leak in retry loop."),
+      seat({ key: "seat-ok-1" }, "## Verdict\nAPPROVE\nLGTM."),
+      seat({ key: "seat-ok-2" }, "## Verdict\nAPPROVE\nShip it."),
+    ]);
+
+    const blockersRow = matrix.rows.find((row) => row.topicKey === "bucket:blockers")!;
+    expect(blockersRow.cellsBySeatKey["seat-blocker"]).toMatchObject({
+      severity: "blocker",
+      stance: "raised",
+    });
+    expect(blockersRow.cellsBySeatKey["seat-ok-1"]).toMatchObject({
+      severity: "na",
+      stance: "silent",
+      label: "Not raised",
+    });
+    expect(blockersRow.cellsBySeatKey["seat-ok-2"]).toMatchObject({
+      severity: "na",
+      stance: "silent",
+      label: "Not raised",
+    });
+    // Only bucket:blockers (1/3) and bucket:summary (2/3) have coverage -> mean 50%, not 83%.
+    expect(matrix.alignedPercent).toBe(50);
+  });
+
+  it("restricts split detection, blocker counts, and lone-blocker verdicts to ready seats even when a failed seat has partial blocker text", () => {
+    const matrix = buildCouncilMatrix([
+      seat({ key: "seat-ok-1" }, "## Verdict\nAPPROVE\n## Summary\nLooks good."),
+      seat({ key: "seat-ok-2" }, "## Verdict\nAPPROVE\n## Summary\nShip it."),
+      seat(
+        { key: "seat-failed", isFailed: true, status: "failed", phase: "failed" },
+        "## Verdict\nBLOCK\n## Blockers\n- Partial crash output mentioning critical blocker",
+      ),
+    ]);
+
+    expect(matrix.splitVerdict).toBe(false);
+    expect(matrix.blockerCount).toBe(0);
+    expect(matrix.roundSummary.loneBlockerSeatKeys).toEqual([]);
+    expect(matrix.roundSummary.outcome).toBe("mixed");
+    expect(matrix.roundSummary.consensusState).toBe("majority");
+    expect(matrix.roundSummary.counts).toMatchObject({
+      approve: 2,
+      block: 0,
+      failed: 1,
+      ready: 2,
+      total: 3,
+    });
+    const blockersRow = matrix.rows.find((row) => row.topicKey === "bucket:blockers")!;
+    expect(blockersRow.cellsBySeatKey["seat-failed"]).toMatchObject({
+      severity: "na",
+      stance: "silent",
+      label: "Seat failed",
+    });
+  });
+
+  it("includes unresolvedSeatCount in round coverage and disallows FULL CONSENSUS", () => {
+    const matrix = buildCouncilMatrix(
+      [
+        seat({ key: "seat-a" }, "## Verdict\nAPPROVE\n## Auth\nLooks good."),
+        seat({ key: "seat-b" }, "## Verdict\nAPPROVE\n## Auth\nVerified."),
+      ],
+      { unresolvedSeatCount: 1 },
+    );
+
+    expect(matrix.roundSummary.counts).toMatchObject({
+      approve: 2,
+      ready: 2,
+      total: 3,
+    });
+    expect(matrix.roundSummary.consensusState).toBe("majority");
+    expect(matrix.roundSummary.outcome).toBe("mixed");
+  });
+
+  it("defers marking R1 findings resolved while R2 has pending, failed, missing, or unresolved seats", () => {
+    const r1 = buildCouncilMatrix([
+      seat({ key: "r1-a" }, "## Verdict\nBLOCK\n## Blockers\n- Socket leak in retry loop."),
+      seat({ key: "r1-b" }, "## Verdict\nAPPROVE\n## Blockers\nNone."),
+    ]);
+
+    const pendingR2 = buildCouncilMatrix([
+      seat({ key: "r2-a", isActive: true, status: "running", phase: "thinking" }, ""),
+      seat({ key: "r2-b", isActive: true, status: "running", phase: "thinking" }, ""),
+    ]);
+    const pendingDelta = computeCouncilRoundDelta(r1, pendingR2)!;
+    expect(pendingDelta.resolvedDeferred).toBe(true);
+    expect(pendingDelta.resolvedTopics).toEqual([]);
+    expect(pendingDelta.counts.resolved).toBe(0);
+
+    const unresolvedR2 = buildCouncilMatrix(
+      [seat({ key: "r2-a" }, "## Verdict\nAPPROVE\n## Blockers\nNone.")],
+      { unresolvedSeatCount: 1 },
+    );
+    const unresolvedDelta = computeCouncilRoundDelta(r1, unresolvedR2)!;
+    expect(unresolvedDelta.resolvedDeferred).toBe(true);
+    expect(unresolvedDelta.resolvedTopics).toEqual([]);
+    expect(unresolvedDelta.counts.resolved).toBe(0);
+  });
+
+  it("matches individual finding content across R1->R2 buckets so replacing a socket leak with cache corruption marks leak resolved and cache new", () => {
+    const r1 = buildCouncilMatrix([
+      seat(
+        { key: "r1-a" },
+        "## Verdict\nBLOCK\n## Blockers\n- Retry loop leaks open sockets when upstream closes early.",
+      ),
+      seat({ key: "r1-b" }, "## Verdict\nAPPROVE\n## Blockers\nNone."),
+    ]);
+
+    const r2Replaced = buildCouncilMatrix([
+      seat(
+        { key: "r2-a" },
+        "## Verdict\nBLOCK\n## Blockers\n- Cache corruption during concurrent LRU eviction.",
+      ),
+      seat({ key: "r2-b" }, "## Verdict\nAPPROVE\n## Blockers\nNone."),
+    ]);
+    const replacedDelta = computeCouncilRoundDelta(r1, r2Replaced)!;
+    expect(replacedDelta.resolvedDeferred).toBe(false);
+    expect(replacedDelta.statusByTopicKey["bucket:blockers"]).toBe("new");
+    expect(replacedDelta.counts).toEqual({ resolved: 1, persistent: 0, newCount: 1 });
+    expect(replacedDelta.resolvedTopics).toEqual([
+      {
+        topicKey: "bucket:blockers",
+        topicLabel: "Retry loop leaks open sockets when upstream closes early.",
+        previousSeverity: "blocker",
+      },
+    ]);
+
+    const r2Persistent = buildCouncilMatrix([
+      seat(
+        { key: "r2-a" },
+        "## Verdict\nBLOCK\n## Blockers\n- Retry loop still leaks open sockets on early upstream close.",
+      ),
+      seat({ key: "r2-b" }, "## Verdict\nAPPROVE\n## Blockers\nNone."),
+    ]);
+    const persistentDelta = computeCouncilRoundDelta(r1, r2Persistent)!;
+    expect(persistentDelta.statusByTopicKey["bucket:blockers"]).toBe("persistent");
+    expect(persistentDelta.counts).toEqual({ resolved: 0, persistent: 1, newCount: 0 });
+    expect(persistentDelta.resolvedTopics).toEqual([]);
+  });
+
+  it("stores each cell's actual sourceHeadingKey for bucket and topic sections", () => {
+    const matrix = buildCouncilMatrix([
+      seat(
+        { key: "seat-a" },
+        [
+          "## Verdict",
+          "BLOCK",
+          "## Critical",
+          "Auth signature verification bypassed.",
+          "## Risks",
+          "Connection pool can starve under burst traffic.",
+        ].join("\n"),
+      ),
+    ]);
+
+    expect(
+      matrix.rows.find((row) => row.topicKey === "bucket:blockers")?.cellsBySeatKey["seat-a"]
+        ?.sourceHeadingKey,
+    ).toBe("critical");
+    expect(
+      matrix.rows.find((row) => row.topicKey === "bucket:minor-risks")?.cellsBySeatKey["seat-a"]
+        ?.sourceHeadingKey,
+    ).toBe("risks");
   });
 });

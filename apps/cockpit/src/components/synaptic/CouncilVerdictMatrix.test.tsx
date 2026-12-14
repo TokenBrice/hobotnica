@@ -245,21 +245,39 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
     expect(cleared.textContent).toContain("Codex seat");
     expect(cleared.textContent).toContain("Looks good, tokens are redacted before logging.");
 
-    // Section 3: Silent seats (Gemini unraised + GLM running) collapsed by default with SILENT ≠ PASS.
+    // Section 3: Silent seats (ready seat Gemini unraised) collapsed by default with SILENT ≠ PASS.
     const silent = desk.querySelector('[data-reading-desk-section="silent"]')!;
     const disclosure = silent.querySelector<HTMLButtonElement>('[data-silent-disclosure="true"]')!;
     expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-    expect(disclosure.textContent).toContain("2 seats did not raise this topic (SILENT ≠ PASS)");
+    expect(disclosure.textContent).toContain("1 seat did not raise this topic (SILENT ≠ PASS)");
     expect(silent.querySelector('[data-silent-seats-list="true"]')).toBeNull();
 
-    // Expanding disclosure reveals Gemini (Not raised) and GLM (Still running).
+    // Expanding disclosure reveals Gemini (Not raised) and NOT running GLM.
     click(disclosure);
     expect(disclosure.getAttribute("aria-expanded")).toBe("true");
     const list = silent.querySelector('[data-silent-seats-list="true"]')!;
     expect(list.textContent).toContain("Gemini seat");
     expect(list.textContent).toContain("Not raised");
-    expect(list.textContent).toContain("GLM seat");
-    expect(list.textContent).toContain("Still running");
+    expect(list.textContent).not.toContain("GLM seat");
+
+    // Section 4: Unavailable seats (GLM still running) appear in their own "Not reported" section.
+    const unavailable = desk.querySelector('[data-reading-desk-section="unavailable"]')!;
+    expect(unavailable.textContent).toContain("Not reported");
+    expect(unavailable.textContent).toContain("GLM seat");
+    expect(unavailable.textContent).toContain("Still running");
+
+    // Native keyboard select button in each testimony card heading selects that seat directly.
+    const codexSelectBtn = cleared.querySelector<HTMLButtonElement>(
+      'button[data-select-seat="seat-codex"]',
+    )!;
+    expect(codexSelectBtn.type).toBe("button");
+    expect(codexSelectBtn.getAttribute("aria-pressed")).toBe("false");
+    click(codexSelectBtn);
+    expect(
+      cleared
+        .querySelector<HTMLButtonElement>('button[data-select-seat="seat-codex"]')
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
 
     // Inspect seat & Raw report callbacks work cleanly.
     click(raised.querySelector('[data-report-seat="seat-claude"]'));
@@ -662,6 +680,155 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
         .querySelector('[data-matrix-cell="error paths::w1-b"]')
         ?.getAttribute("aria-pressed"),
     ).toBe("true");
+  });
+
+  it("sizes lone-blocker Observatory cluster boxes >= 50px even with 6+ topics, differentiates failed pods/ring segments, and drops duplicate settled counter", () => {
+    const manyTopicsReportA = [
+      "## Verdict",
+      "BLOCK",
+      "## Topic Alpha",
+      "Blocker: critical auth leak.",
+      "## Topic Beta",
+      "Major: retry drops error.",
+      "## Topic Gamma",
+      "Risk: stale cache window.",
+      "## Topic Delta",
+      "Minor: rename helper.",
+      "## Topic Epsilon",
+      "Minor: tighten type.",
+      "## Topic Zeta",
+      "Minor: formatting nit.",
+      "## Topic Eta",
+      "Looks good.",
+    ].join("\n");
+    const manyTopicsReportB = [
+      "## Verdict",
+      "APPROVE",
+      "## Topic Alpha",
+      "Looks good.",
+      "## Topic Beta",
+      "Looks good.",
+      "## Topic Gamma",
+      "Looks good.",
+      "## Topic Delta",
+      "Looks good.",
+      "## Topic Epsilon",
+      "Looks good.",
+      "## Topic Zeta",
+      "Looks good.",
+      "## Topic Eta",
+      "Looks good.",
+    ].join("\n");
+    const failedAgent = makeAgent({
+      key: "seat-fail",
+      seatIndex: 3,
+      title: "Failed seat",
+      isFailed: true,
+      status: "failed",
+      phase: "failed",
+    });
+
+    render({
+      seats: [
+        { agent: CLAUDE_AGENT, reportMarkdown: manyTopicsReportA, structuredResult: null },
+        { agent: CODEX_AGENT, reportMarkdown: manyTopicsReportB, structuredResult: null },
+        { agent: failedAgent, reportMarkdown: "", structuredResult: null },
+        { agent: RUNNING_AGENT, reportMarkdown: "", structuredResult: null },
+      ],
+    });
+
+    const svg = container.querySelector<SVGSVGElement>('[data-observatory-svg="true"]')!;
+    expect(svg.querySelectorAll("[data-observatory-cluster]").length).toBeGreaterThanOrEqual(6);
+
+    // Lone-blocker box height accommodates the LONE BLOCKER badge strictly inside the rect.
+    const loneCluster = svg.querySelector('[data-observatory-cluster="topic alpha"]')!;
+    const loneRect = loneCluster.querySelector("rect.syn-obs-cluster-box")!;
+    const loneText = loneCluster.querySelector("text.syn-obs-cluster-lone")!;
+    const rectY = Number(loneRect.getAttribute("y"));
+    const rectH = Number(loneRect.getAttribute("height"));
+    const textY = Number(loneText.getAttribute("y"));
+    expect(rectH).toBeGreaterThanOrEqual(50);
+    expect(textY).toBeLessThan(rectY + rectH);
+
+    // Failed pod uses distinct '!' glyph + dashed box class, separate from blocking '✕'.
+    const failPod = svg.querySelector('[data-observatory-pod="seat-fail"]')!;
+    const blockPod = svg.querySelector('[data-observatory-pod="seat-claude"]')!;
+    expect(failPod.querySelector(".syn-obs-pod-glyph")?.textContent).toBe("!");
+    expect(
+      failPod.querySelector(".syn-obs-pod-box")?.classList.contains("syn-obs-pod-box-failed"),
+    ).toBe(true);
+    expect(blockPod.querySelector(".syn-obs-pod-glyph")?.textContent).toBe("\u2715");
+    expect(
+      blockPod.querySelector(".syn-obs-pod-box")?.classList.contains("syn-obs-pod-box-failed"),
+    ).toBe(false);
+
+    // Coverage ring separates failed from pending, shows accessible ✓ / △ / ✕ legend, and omits duplicate settled text.
+    const center = svg.querySelector('[data-observatory-center="true"]')!;
+    expect(center.querySelector('[data-ring-tone="failed"]')).not.toBeNull();
+    expect(center.querySelector('[data-ring-tone="pending"]')).not.toBeNull();
+    expect(center.querySelector('[data-observatory-ratio-legend="true"]')?.textContent).toBe(
+      "\u2713 / \u25B3 / \u2715",
+    );
+    expect(center.querySelector(".syn-obs-center-ratio")?.getAttribute("aria-label")).toContain(
+      "1 approve, 0 changes, 1 block",
+    );
+    expect(center.textContent).not.toContain("settled");
+  });
+
+  it("renders pure Serbian Cyrillic round codes (Р1/Р2) without Latin R in R1->R2 progression and Reading Desk", async () => {
+    const r1Seats: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+      {
+        agent: makeAgent({ key: "r1-a", waveId: "wave-1", title: "R1 A" }),
+        reportMarkdown: "## Verdict\nBLOCK\n## Blockers\n### SQL injection\nRaw query.",
+        structuredResult: null,
+      },
+      {
+        agent: makeAgent({ key: "r1-b", waveId: "wave-1", title: "R1 B" }),
+        reportMarkdown: "## Verdict\nAPPROVE\n## SQL injection\nLooks good.",
+        structuredResult: null,
+      },
+    ];
+    const r2Seats: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+      {
+        agent: makeAgent({ key: "r2-a", waveId: "wave-2", title: "R2 A" }),
+        reportMarkdown: "## Verdict\nBLOCK\n## Blockers\n### Auth leak\nToken logged.",
+        structuredResult: null,
+      },
+      {
+        agent: makeAgent({ key: "r2-b", waveId: "wave-2", title: "R2 B" }),
+        reportMarkdown: "## Verdict\nAPPROVE\n## Auth leak\nLooks good.",
+        structuredResult: null,
+      },
+    ];
+    const delta = computeCouncilRoundDelta(
+      buildCouncilMatrix(r1Seats),
+      buildCouncilMatrix(r2Seats),
+    );
+
+    try {
+      await act(async () => setLanguage("sr-Cyrl"));
+      render({
+        seats: r2Seats,
+        rounds: [
+          { waveId: "wave-1", roundNumber: 1, label: "Wave 1", seatCount: 2, active: false },
+          { waveId: "wave-2", roundNumber: 2, label: "Wave 2", seatCount: 2, active: true },
+        ],
+        roundDelta: delta,
+        currentRoundNumber: 2,
+        previousRoundNumber: 1,
+        onSelectRound: vi.fn(),
+        onSelectResolvedTopic: vi.fn(),
+      });
+
+      expect(text('[data-council-round-pill="wave-1"] .syn-council-round-code')).toBe("Р1");
+      expect(text('[data-council-round-pill="wave-2"] .syn-council-round-code')).toBe("Р2");
+      expect(text(".syn-council-resolved-label")).toBe("Решено од Р1:");
+      expect(text('[data-reading-desk-round-note="new"]')).toContain(
+        "Ново у Р2 · Није пријављено у Р1",
+      );
+    } finally {
+      await act(async () => setLanguage("en"));
+    }
   });
 });
 

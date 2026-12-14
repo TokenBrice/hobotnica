@@ -57,6 +57,8 @@ import {
 import {
   buildCouncilMatrix,
   computeCouncilRoundDelta,
+  selectCouncilBlockerTargets,
+  type CouncilMatrixData,
   type CouncilMatrixInput,
   type CouncilMatrixSeat,
 } from "../state/councilMatrix.ts";
@@ -591,6 +593,54 @@ interface ColumnLimitNotice {
   readonly displacedTitle: string | null;
 }
 
+function resolveTopicKeyForColumnHeading(
+  matrix: CouncilMatrixData,
+  seatKey: string,
+  headingKey: string,
+): string | null {
+  if (headingKey.length === 0) return null;
+  for (const row of matrix.rows) {
+    if (row.cellsBySeatKey[seatKey]?.sourceHeadingKey === headingKey) {
+      return row.topicKey;
+    }
+  }
+  for (const row of matrix.rows) {
+    if (row.topicKey === headingKey) return row.topicKey;
+    const rowAnchor = extractMarkdownHeadings(`## ${row.topicLabel}`)[0];
+    if (rowAnchor !== undefined && findMatchingHeadingKey([rowAnchor], headingKey) !== null) {
+      return row.topicKey;
+    }
+  }
+  const words = headingKey.split(" ");
+  const bucketCandidate = words.some((word) =>
+    ["blocker", "blockers", "blocking", "critical", "p0"].includes(word),
+  )
+    ? "bucket:blockers"
+    : words.some((word) => ["major", "majors", "p1"].includes(word))
+      ? "bucket:majors"
+      : words.some((word) =>
+            [
+              "minor",
+              "minors",
+              "nit",
+              "nits",
+              "risk",
+              "risks",
+              "concern",
+              "concerns",
+              "p2",
+            ].includes(word),
+          )
+        ? "bucket:minor-risks"
+        : words.some((word) => ["summary", "overview", "conclusion"].includes(word))
+          ? "bucket:summary"
+          : null;
+  if (bucketCandidate !== null && matrix.rows.some((row) => row.topicKey === bucketCandidate)) {
+    return bucketCandidate;
+  }
+  return null;
+}
+
 // A large matrix would otherwise fire one raw report fetch per seat on open.
 const MAX_REPORT_HYDRATIONS_IN_FLIGHT = 4;
 
@@ -646,6 +696,7 @@ function CouncilSession({
   const togglePinForCompare = useCockpitStore((state) => state.togglePinForCompare);
   const openCompareWithKeys = useCockpitStore((state) => state.openCompareWithKeys);
   const setSelectedWaveIdForThread = useCockpitStore((state) => state.setSelectedWaveIdForThread);
+  const setCouncilTopicKeyForThread = useCockpitStore((state) => state.setCouncilTopicKeyForThread);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
 
@@ -772,44 +823,68 @@ function CouncilSession({
   const isAnalyticalView = viewMode !== "columns";
 
   const fleetT = useT("fleet");
+
+  const chronologicalWaves = useMemo(
+    () => groupFleetAgentsByWave(allAgents, "all").toReversed(),
+    [allAgents],
+  );
+  const activeWaveId = scopeResolution?.kind === "wave" ? scopeResolution.waveId : null;
+  const activeRoundIndex =
+    activeWaveId === null
+      ? -1
+      : chronologicalWaves.findIndex((wave) => wave.waveId === activeWaveId);
+  const currentRoundNumber = activeRoundIndex >= 0 ? activeRoundIndex + 1 : null;
+  const previousRoundWave =
+    activeRoundIndex > 0 ? (chronologicalWaves[activeRoundIndex - 1] ?? null) : null;
+  const previousRoundNumber = previousRoundWave !== null ? activeRoundIndex : null;
+
+  const resolveCouncilSeat = useCallback(
+    (entry: FleetAgentEntry): ResolvedCouncilSeat => {
+      const childShell =
+        entry.childThreadId !== null ? (shell.threadsById[entry.childThreadId] ?? null) : null;
+      const metaFp = computeSeatMetaFingerprint(entry);
+      const cacheLookup =
+        entry.turnItemId !== null
+          ? readCachedCouncilReport(threadId, entry.subagentId, entry.turnItemId, metaFp)
+          : null;
+      const stateKey = entry.turnItemId !== null ? reportVersionKey(entry, metaFp) : null;
+      const hydrated =
+        cacheLookup ?? (stateKey !== null ? (hydratedReports[stateKey] ?? null) : null);
+      const review = hydrated?.review ?? readCouncilReview(entry.structuredVerdict);
+      const fullReport = hydrated?.text ?? entry.fullResult;
+      const markdown = fullReport ?? review?.summary ?? entry.resultPreview ?? "";
+      const contentHash =
+        hydrated?.contentHash ??
+        (fullReport !== null || review !== undefined
+          ? computeReportContentHash(fullReport, review, hydrated?.structuredResult ?? null)
+          : null);
+      return {
+        entry,
+        seatIndex: resolveRecordedSeatIndex(entry),
+        status: describeAgentStatus(entry, childShell, fleetT),
+        markdown,
+        review,
+        hasFullReport:
+          (review !== undefined && review.findings !== null) ||
+          (fullReport !== null && fullReport.trim() !== review?.summary),
+        verdict: review?.verdict ?? parseCouncilVerdict(markdown),
+        headings: extractMarkdownHeadings(markdown),
+        structuredResult: hydrated?.structuredResult ?? null,
+        metaFp,
+        version: { metaFp, contentHash },
+      };
+    },
+    [fleetT, hydratedReports, shell.threadsById, threadId],
+  );
+
   const seats = useMemo<ReadonlyArray<ResolvedCouncilSeat>>(
-    () =>
-      candidateEntries.map((entry) => {
-        const childShell =
-          entry.childThreadId !== null ? (shell.threadsById[entry.childThreadId] ?? null) : null;
-        const metaFp = computeSeatMetaFingerprint(entry);
-        const cacheLookup =
-          entry.turnItemId !== null
-            ? readCachedCouncilReport(threadId, entry.subagentId, entry.turnItemId, metaFp)
-            : null;
-        const stateKey = entry.turnItemId !== null ? reportVersionKey(entry, metaFp) : null;
-        const hydrated =
-          cacheLookup ?? (stateKey !== null ? (hydratedReports[stateKey] ?? null) : null);
-        const review = hydrated?.review ?? readCouncilReview(entry.structuredVerdict);
-        const fullReport = hydrated?.text ?? entry.fullResult;
-        const markdown = fullReport ?? review?.summary ?? entry.resultPreview ?? "";
-        const contentHash =
-          hydrated?.contentHash ??
-          (fullReport !== null || review !== undefined
-            ? computeReportContentHash(fullReport, review, hydrated?.structuredResult ?? null)
-            : null);
-        return {
-          entry,
-          seatIndex: resolveRecordedSeatIndex(entry),
-          status: describeAgentStatus(entry, childShell, fleetT),
-          markdown,
-          review,
-          hasFullReport:
-            (review !== undefined && review.findings !== null) ||
-            (fullReport !== null && fullReport.trim() !== review?.summary),
-          verdict: review?.verdict ?? parseCouncilVerdict(markdown),
-          headings: extractMarkdownHeadings(markdown),
-          structuredResult: hydrated?.structuredResult ?? null,
-          metaFp,
-          version: { metaFp, contentHash },
-        };
-      }),
-    [candidateEntries, fleetT, hydratedReports, shell.threadsById, threadId],
+    () => candidateEntries.map(resolveCouncilSeat),
+    [candidateEntries, resolveCouncilSeat],
+  );
+
+  const previousRoundSeats = useMemo<ReadonlyArray<ResolvedCouncilSeat>>(
+    () => (previousRoundWave === null ? [] : previousRoundWave.agents.map(resolveCouncilSeat)),
+    [previousRoundWave, resolveCouncilSeat],
   );
 
   const seatVersionsByKey = useMemo<ReadonlyMap<string, SeatResultVersion>>(
@@ -1164,26 +1239,36 @@ function CouncilSession({
   }, [isSeatHydrationPending, openSeats, scopeKey, viewMode]);
 
   // Observatory and Matrix read every seat's report and structured result; raw columns hydrate only open columns.
-  // Open columns and projected blockers queue first so a bounded pump reaches critical evidence immediately.
+  // Open columns and projected blockers queue first, followed by prior-round seats for R1->R2 deltas without starving current seats.
   const hydratedSeats = useMemo(() => {
-    if (!isAnalyticalView) return openSeats;
-    const openSet = new Set(openSeats);
-    const isProjectedBlocker = (seat: ResolvedCouncilSeat) =>
-      seat.entry.structuredVerdict?.verdict === "block" ||
-      (seat.entry.structuredVerdict?.blockersCount ?? 0) > 0;
-    const focusedSubagentId = scopeMemory?.passage?.seatId ?? null;
-    const remaining = seats.filter((seat) => !openSet.has(seat));
-    const priority = remaining.filter(
-      (seat) => seat.entry.subagentId === focusedSubagentId || isProjectedBlocker(seat),
+    const currentQueue = !isAnalyticalView
+      ? openSeats
+      : (() => {
+          const openSet = new Set(openSeats);
+          const isProjectedBlocker = (seat: ResolvedCouncilSeat) =>
+            seat.entry.structuredVerdict?.verdict === "block" ||
+            (seat.entry.structuredVerdict?.blockersCount ?? 0) > 0;
+          const focusedSubagentId = scopeMemory?.passage?.seatId ?? null;
+          const remaining = seats.filter((seat) => !openSet.has(seat));
+          const priority = remaining.filter(
+            (seat) => seat.entry.subagentId === focusedSubagentId || isProjectedBlocker(seat),
+          );
+          const prioritySet = new Set(priority);
+          const rest = remaining.filter((seat) => !prioritySet.has(seat));
+          return [...openSeats, ...priority, ...rest];
+        })();
+    if (previousRoundSeats.length === 0) return currentQueue;
+    const seen = new Set(currentQueue.map((seat) => reportVersionKey(seat.entry, seat.metaFp)));
+    const priorTail = previousRoundSeats.filter(
+      (seat) => !seen.has(reportVersionKey(seat.entry, seat.metaFp)),
     );
-    const prioritySet = new Set(priority);
-    const rest = remaining.filter((seat) => !prioritySet.has(seat));
-    return [...openSeats, ...priority, ...rest];
-  }, [isAnalyticalView, openSeats, scopeMemory?.passage?.seatId, seats]);
+    return [...currentQueue, ...priorTail];
+  }, [isAnalyticalView, openSeats, previousRoundSeats, scopeMemory?.passage?.seatId, seats]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- only a committed seat version may publish a late report to the shared cache
   useLayoutEffect(() => {
-    const keys = new Set(seats.map((seat) => reportVersionKey(seat.entry, seat.metaFp)));
+    const allLiveSeats = [...seats, ...previousRoundSeats];
+    const keys = new Set(allLiveSeats.map((seat) => reportVersionKey(seat.entry, seat.metaFp)));
     for (const records of [
       completedHydrationIdsRef.current,
       emptyHydrationIdsRef.current,
@@ -1192,9 +1277,9 @@ function CouncilSession({
       for (const key of records.keys()) if (!keys.has(key)) records.delete(key);
     }
     liveReportKeysRef.current = keys;
-    latestSeatsRef.current = seats;
+    latestSeatsRef.current = allLiveSeats;
     hydrationQueueRef.current = hydratedSeats;
-  }, [seats, hydratedSeats]);
+  }, [seats, previousRoundSeats, hydratedSeats]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches omitted reports into the bounded cache and retries superseded or newly terminal seats
   useEffect(() => {
@@ -1253,7 +1338,8 @@ function CouncilSession({
               item?.structuredVerdict ?? entry.structuredVerdict,
               res.structuredResult,
             );
-            if (resultText === null && review === undefined) {
+            const hasStructured = res.structuredResult?.status === "accepted";
+            if (resultText === null && review === undefined && !hasStructured) {
               emptyHydrationIdsRef.current.set(hydrationKey, status.isTerminal);
               if (!status.isTerminal) {
                 const terminalSeat = latestSeatsRef.current.find(
@@ -1266,7 +1352,12 @@ function CouncilSession({
               }
               return;
             }
-            if (review !== undefined || status.isTerminal || entry.origin !== "app_owned") {
+            if (
+              review !== undefined ||
+              hasStructured ||
+              status.isTerminal ||
+              entry.origin !== "app_owned"
+            ) {
               completedHydrationIdsRef.current.add(hydrationKey);
             } else {
               emptyHydrationIdsRef.current.set(hydrationKey, false);
@@ -1512,14 +1603,42 @@ function CouncilSession({
     [freezeOpenColumnsPatch, openSeats, scopeKey, scrollSeatColumnToHeading],
   );
 
+  const matrixSeats = useMemo<ReadonlyArray<CouncilMatrixInput>>(
+    () =>
+      seats.map((seat) => ({
+        agent: seat.entry,
+        reportMarkdown: seat.markdown,
+        structuredResult: seat.structuredResult,
+        isLoading: seat.status.isActive && seat.markdown.trim().length === 0,
+        needsOperatorAttention: seat.status.needsOperatorAttention,
+        statusCode: seat.status.code,
+      })),
+    [seats],
+  );
+
+  const currentMatrix = useMemo(
+    () => buildCouncilMatrix(matrixSeats, { unresolvedSeatCount: unresolvedSeatKeys.length }),
+    [matrixSeats, unresolvedSeatKeys.length],
+  );
+
   const handleColumnOutlineClick = (seat: ResolvedCouncilSeat, heading: MarkdownHeadingAnchor) => {
+    const matchedTopicKey = resolveTopicKeyForColumnHeading(
+      currentMatrix,
+      seat.entry.key,
+      heading.normalizedKey,
+    );
     patchCouncilScopeMemory(scopeKey, {
       ...freezeOpenColumnsPatch(),
+      seatKey: seat.entry.key,
+      ...(matchedTopicKey !== null ? { topicKey: matchedTopicKey } : {}),
       focusedHeadingBySeatId: {
         ...focusedHeadingBySeatId,
         [seat.entry.subagentId]: { id: heading.id, normalizedKey: heading.normalizedKey },
       },
     });
+    if (matchedTopicKey !== null) {
+      setCouncilTopicKeyForThread(threadId, matchedTopicKey);
+    }
     recordRawPassage(seat, heading);
     if (scrollSeatColumnToHeading(seat.entry.key, heading.normalizedKey, heading.id)) {
       if (queuedJumpRef.current?.seatId === seat.entry.subagentId) {
@@ -1593,6 +1712,18 @@ function CouncilSession({
     } else if (!hasRetainedOpenColumns && openSeats.length > 0) {
       commitOpenColumns(effectiveOpenKeys, columnNotice);
     }
+    const blockerTarget =
+      selectCouncilBlockerTargets(currentMatrix).find((item) => item.seatKey === seatKey) ?? null;
+    const matchedTopicKey =
+      blockerTarget?.topicKey ??
+      resolveTopicKeyForColumnHeading(currentMatrix, seatKey, "blockers");
+    patchCouncilScopeMemory(scopeKey, {
+      seatKey: target.entry.key,
+      ...(matchedTopicKey !== null ? { topicKey: matchedTopicKey } : {}),
+    });
+    if (matchedTopicKey !== null) {
+      setCouncilTopicKeyForThread(threadId, matchedTopicKey);
+    }
     recordRawPassage(target);
     queueColumnJump({
       seatId: target.entry.subagentId,
@@ -1640,35 +1771,6 @@ function CouncilSession({
     copy(digest);
   };
 
-  const matrixSeats = useMemo<ReadonlyArray<CouncilMatrixInput>>(
-    () =>
-      seats.map((seat) => ({
-        agent: seat.entry,
-        reportMarkdown: seat.markdown,
-        structuredResult: seat.structuredResult,
-        isLoading: seat.status.isActive && seat.markdown.trim().length === 0,
-        needsOperatorAttention: seat.status.needsOperatorAttention,
-        statusCode: seat.status.code,
-      })),
-    [seats],
-  );
-
-  const currentMatrix = useMemo(() => buildCouncilMatrix(matrixSeats), [matrixSeats]);
-
-  const chronologicalWaves = useMemo(
-    () => groupFleetAgentsByWave(allAgents, "all").toReversed(),
-    [allAgents],
-  );
-  const activeWaveId = scopeResolution?.kind === "wave" ? scopeResolution.waveId : null;
-  const activeRoundIndex =
-    activeWaveId === null
-      ? -1
-      : chronologicalWaves.findIndex((wave) => wave.waveId === activeWaveId);
-  const currentRoundNumber = activeRoundIndex >= 0 ? activeRoundIndex + 1 : null;
-  const previousRoundWave =
-    activeRoundIndex > 0 ? (chronologicalWaves[activeRoundIndex - 1] ?? null) : null;
-  const previousRoundNumber = previousRoundWave !== null ? activeRoundIndex : null;
-
   const councilRoundTabs = useMemo<ReadonlyArray<CouncilRoundTabItem>>(
     () =>
       chronologicalWaves.length < 2
@@ -1684,30 +1786,17 @@ function CouncilSession({
   );
 
   const previousRoundMatrix = useMemo(() => {
-    if (previousRoundWave === null) return null;
-    const prevInputs: CouncilMatrixInput[] = previousRoundWave.agents.map((entry) => {
-      const childShell =
-        entry.childThreadId !== null ? (shell.threadsById[entry.childThreadId] ?? null) : null;
-      const status = describeAgentStatus(entry, childShell, fleetT);
-      const metaFp = computeSeatMetaFingerprint(entry);
-      const cached =
-        entry.turnItemId !== null
-          ? readCachedCouncilReport(threadId, entry.subagentId, entry.turnItemId, metaFp)
-          : null;
-      const review = cached?.review ?? readCouncilReview(entry.structuredVerdict);
-      const markdown =
-        cached?.text ?? entry.fullResult ?? review?.summary ?? entry.resultPreview ?? "";
-      return {
-        agent: entry,
-        reportMarkdown: markdown,
-        structuredResult: cached?.structuredResult ?? null,
-        isLoading: status.isActive && markdown.trim().length === 0,
-        needsOperatorAttention: status.needsOperatorAttention,
-        statusCode: status.code,
-      };
-    });
+    if (previousRoundSeats.length === 0) return null;
+    const prevInputs: CouncilMatrixInput[] = previousRoundSeats.map((seat) => ({
+      agent: seat.entry,
+      reportMarkdown: seat.markdown,
+      structuredResult: seat.structuredResult,
+      isLoading: seat.status.isActive && seat.markdown.trim().length === 0,
+      needsOperatorAttention: seat.status.needsOperatorAttention,
+      statusCode: seat.status.code,
+    }));
     return buildCouncilMatrix(prevInputs);
-  }, [fleetT, previousRoundWave, shell.threadsById, threadId]);
+  }, [previousRoundSeats]);
 
   const roundDelta = useMemo(
     () =>
@@ -1718,12 +1807,18 @@ function CouncilSession({
   );
 
   const resolveHeadingTargetForTopic = useCallback(
-    (topicKey: string | null): string | null => {
+    (topicKey: string | null, seatKey: string | null): string | null => {
       if (topicKey === null || topicKey === "bucket:summary") return null;
+      const row = currentMatrix.rows.find((candidate) => candidate.topicKey === topicKey);
+      if (row && seatKey !== null) {
+        const cellHeadingKey = row.cellsBySeatKey[seatKey]?.sourceHeadingKey ?? null;
+        if (cellHeadingKey !== null && cellHeadingKey.length > 0) {
+          return cellHeadingKey;
+        }
+      }
       if (topicKey === "bucket:blockers") return "blockers";
       if (topicKey === "bucket:majors") return "majors";
       if (topicKey === "bucket:minor-risks") return "minors";
-      const row = currentMatrix.rows.find((candidate) => candidate.topicKey === topicKey);
       if (row) return row.topicLabel;
       return topicKey.replace(/^(?:file:|topic:)/u, "");
     },
@@ -1738,7 +1833,10 @@ function CouncilSession({
           : seats.find((candidate) => candidate.entry.key === targetSeatKey)) ??
         openSeats[0] ??
         seats[0];
-      const headingTarget = resolveHeadingTargetForTopic(topicKey);
+      const headingTarget = resolveHeadingTargetForTopic(
+        topicKey,
+        target?.entry.key ?? targetSeatKey,
+      );
       if (target) {
         if (!openKeySet.has(target.entry.key)) {
           if (maxColumns === 1) {

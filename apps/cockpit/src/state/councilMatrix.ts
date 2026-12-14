@@ -5,9 +5,16 @@ import {
   extractMarkdownHeadings,
   findMatchingHeadingKey,
   formatCouncilVerdictLabel,
+  hasNegatedBlockClause,
+  hasNegatedCouncilApprovalOrPass,
   hasSplitVerdicts,
+  isClearanceClause,
+  isNonePlaceholder,
+  normalizeCouncilNegationSample,
   parseCouncilVerdict,
   readCouncilReview,
+  stripNegatedCouncilIssues,
+  stripNegatedCouncilPositives,
   type CouncilVerdictSummary,
   type MarkdownHeadingAnchor,
 } from "./councilCompareHelpers.ts";
@@ -28,6 +35,8 @@ export interface CouncilMatrixCell {
   readonly excerpt: string;
   readonly codeSnippet: string | null;
   readonly findingId: string;
+  readonly sourceHeadingKey?: string | null | undefined;
+  readonly findingLabels?: ReadonlyArray<string> | undefined;
 }
 
 export interface CouncilMatrixTopicRow {
@@ -114,11 +123,16 @@ export interface CouncilRoundDelta {
     readonly topicLabel: string;
     readonly previousSeverity: CouncilCellSeverity;
   }>;
+  readonly resolvedDeferred: boolean;
   readonly counts: {
     readonly resolved: number;
     readonly persistent: number;
     readonly newCount: number;
   };
+}
+
+export interface BuildCouncilMatrixOptions {
+  readonly unresolvedSeatCount?: number | undefined;
 }
 
 export interface CouncilMatrixInput {
@@ -251,6 +265,13 @@ interface SeatItem {
   readonly headline: string;
   readonly detail: string | null;
   readonly codeSnippet: string | null;
+  readonly sourceHeadingKey: string | null;
+}
+
+interface BucketClearance {
+  readonly label: string;
+  readonly excerpt: string;
+  readonly sourceHeadingKey: string | null;
 }
 
 interface SeatAnalysis {
@@ -259,6 +280,7 @@ interface SeatAnalysis {
   readonly isPending: boolean;
   readonly hasReport: boolean;
   readonly items: ReadonlyArray<SeatItem>;
+  readonly bucketClearances: ReadonlyMap<BucketKey, BucketClearance>;
   readonly summary: string | null;
 }
 
@@ -328,23 +350,20 @@ function readSeverityValue(value: unknown): CouncilCellSeverity | null {
   }
 }
 
-const NEGATED_ISSUE_PATTERN =
-  /\b(?:(?:no|zero|without)\s+(?:[a-z]+\s+){0,2}?(?:blockers?|blocking|majors?|issues?|concerns?|risks?|problems?|findings?|regressions?)|(?:does|did|do|will|would|should)\s+not\s+(?:[a-z]+\s+){0,1}?block(?:ing)?|(?:doesn't|didn't|don't|won't|wouldn't|shouldn't)\s+(?:[a-z]+\s+){0,1}?block(?:ing)?|not\s+(?:a\s+|an\s+)?(?:blocker|blockers|blocking))\b/gu;
 const NON_BLOCKING_PATTERN = /\bnon[- ]?block(?:ing|er|ers)?\b/gu;
 
 function inferCouncilSeverity(text: string): CouncilCellSeverity {
-  const sample = stripInline(text)
-    .replace(/[\u2018\u2019]/gu, "'")
-    .slice(0, 600)
-    .toLowerCase();
+  const sample = normalizeCouncilNegationSample(text, 600).toLowerCase();
   const leadTag =
     /^\W*(blocker|blocking|critical|major|risk|warning|minor|nit|note|info|pass)\b/u.exec(
       sample,
     )?.[1];
   const tagged = readSeverityValue(leadTag);
   if (tagged !== null) return tagged;
-  const cleanedNegated = sample.replace(NEGATED_ISSUE_PATTERN, " ");
+  const cleanedNegated = stripNegatedCouncilIssues(sample);
   const cleaned = cleanedNegated.replace(NON_BLOCKING_PATTERN, " ");
+  const negation = hasNegatedCouncilApprovalOrPass(cleaned);
+  if (negation.disapproval || negation.negatedPass) return "blocker";
   if (/\b(?:blockers?|blocking|critical|must[- ]fix|p0|severe)\b/u.test(cleaned)) return "blocker";
   if (
     /\b(?:major|p1|high[- ](?:priority|severity)|significant|incorrect|broken|regression)\b/u.test(
@@ -359,45 +378,16 @@ function inferCouncilSeverity(text: string): CouncilCellSeverity {
     return "risk";
   }
   if (/\b(?:minor|nits?|nitpick|p2|low[- ]priority|typo|cosmetic)\b/u.test(cleaned)) return "minor";
+  const positiveCleaned = stripNegatedCouncilPositives(cleaned);
   if (
-    cleanedNegated !== sample ||
-    /\b(?:lgtm|looks good|looks correct|all good|no action|passes|passed|verified)\b/u.test(cleaned)
+    (cleanedNegated !== sample && positiveCleaned === cleaned) ||
+    /\b(?:lgtm|looks good|looks correct|all good|no action|passes|passed|verified)\b/u.test(
+      positiveCleaned,
+    )
   ) {
     return "pass";
   }
   return "note";
-}
-
-function isNonePlaceholderText(text: string): boolean {
-  const cleaned = stripInline(text)
-    .toLowerCase()
-    .replace(/[.!;:]+$/u, "")
-    .trim();
-  if (cleaned.length === 0) return true;
-  if (
-    cleaned === "none" ||
-    cleaned === "n/a" ||
-    cleaned === "na" ||
-    cleaned === "nil" ||
-    cleaned === "-" ||
-    cleaned === "0" ||
-    cleaned === "not applicable"
-  ) {
-    return true;
-  }
-  if (
-    /^none(?:\s+(?:found|identified|detected|noted|raised|applicable|remaining|at\s+this\s+time))?$/u.test(
-      cleaned,
-    )
-  ) {
-    return true;
-  }
-  if (/^nothing(?:\s+(?:blocking|to\s+report|to\s+flag|to\s+note|found))?$/u.test(cleaned)) {
-    return true;
-  }
-  return /^(?:no|zero)\s+(?:open\s+|known\s+|new\s+|blocking\s+|major\s+|minor\s+|critical\s+)?(?:blockers?|blocking(?:\s+issues?)?|critical(?:\s+issues?)?|majors?|minors?|nits?|nitpicks?|risks?|concerns?|issues?|findings?|recommendations?)(?:\s+(?:found|identified|detected|noted|raised|remaining|here|at\s+this\s+time|to\s+report))?$/u.test(
-    cleaned,
-  );
 }
 
 type HeadingRole =
@@ -716,30 +706,45 @@ function readBulletLead(rawItem: string): {
 
 function readMarkdownItems(markdown: string): {
   readonly items: ReadonlyArray<SeatItem>;
+  readonly bucketClearances: ReadonlyMap<BucketKey, BucketClearance>;
   readonly summary: string | null;
 } {
   const sections = splitMarkdownSections(markdown);
   const headingCount = sections.filter((section) => section.heading !== null).length;
   const items: SeatItem[] = [];
+  const bucketClearances = new Map<BucketKey, BucketClearance>();
   let summary: string | null = null;
-  let bucket: { readonly severity: CouncilCellSeverity | null; readonly level: number } | null =
-    null;
-  let topic: { readonly label: string; readonly level: number; lines: string[] } | null = null;
+  let bucket: {
+    readonly severity: CouncilCellSeverity | null;
+    readonly level: number;
+    readonly headingKey: string;
+  } | null = null;
+  let topic: {
+    readonly label: string;
+    readonly headingKey: string;
+    readonly level: number;
+    lines: string[];
+  } | null = null;
   let seenHeading = false;
 
   const flushTopic = () => {
     if (topic === null) return;
     const body = readSectionBody(topic.lines);
     const lead = body.prose.length > 0 ? firstSentence(body.prose) : (body.listItems[0] ?? "");
+    const bodyText = [body.prose, ...body.listItems].filter((part) => part.length > 0).join(" ");
     const severity =
-      bucket?.severity ??
-      inferCouncilSeverity(`${topic.label} ${body.prose} ${body.listItems.join(" ")}`);
+      bodyText.length > 0 && isClearanceClause(bodyText)
+        ? "pass"
+        : bucket?.severity === "blocker" && bodyText.length > 0 && hasNegatedBlockClause(bodyText)
+          ? inferCouncilSeverity(`${topic.label} ${bodyText}`)
+          : (bucket?.severity ?? inferCouncilSeverity(`${topic.label} ${bodyText}`));
     items.push({
       topicLabel: topic.label,
       severity,
       headline: clip(lead.length > 0 ? lead : topic.label, LABEL_MAX_CHARS),
       detail: distillExcerpt(body) || null,
       codeSnippet: body.codeSnippet,
+      sourceHeadingKey: topic.headingKey || null,
     });
     topic = null;
   };
@@ -779,7 +784,12 @@ function readMarkdownItems(markdown: string): {
         continue;
       }
       case "bucket": {
-        bucket = { severity: role.severity, level: heading.level };
+        bucket = {
+          severity: role.severity,
+          level: heading.level,
+          headingKey: heading.normalizedKey,
+        };
+        const targetBucket = role.severity !== null ? bucketKeyFor(role.severity) : null;
         const body = readSectionBody(section.lines);
         const hasChildSubheading =
           nextSection !== undefined &&
@@ -787,20 +797,68 @@ function readMarkdownItems(markdown: string): {
           nextSection.heading.level > heading.level;
         const rawEntries =
           body.rawListItems.length > 0 ? body.rawListItems : body.rawProseParagraphs;
+        let clearanceText: string | null = null;
+        let pushedBucketItem = false;
         for (const rawItem of rawEntries) {
           const lead = readBulletLead(rawItem);
-          if (lead.rest.length === 0 || isNonePlaceholderText(lead.rest)) continue;
+          if (lead.rest.length === 0) continue;
+          if (isClearanceClause(lead.rest)) {
+            if (lead.topic !== null) {
+              items.push({
+                topicLabel: lead.topic,
+                severity: "pass",
+                headline: clip(firstSentence(lead.rest), LABEL_MAX_CHARS),
+                detail:
+                  lead.rest.length > LABEL_MAX_CHARS ? clip(lead.rest, ITEM_MAX_CHARS * 2) : null,
+                codeSnippet: null,
+                sourceHeadingKey: heading.normalizedKey || null,
+              });
+            } else {
+              clearanceText ??= lead.rest;
+            }
+            continue;
+          }
           if (body.rawListItems.length === 0 && hasChildSubheading && lead.rest.endsWith(":")) {
             continue;
           }
-          const severity = lead.severity ?? role.severity ?? inferCouncilSeverity(lead.rest);
+          const severity =
+            lead.severity ??
+            (role.severity === "blocker" && hasNegatedBlockClause(lead.rest)
+              ? inferCouncilSeverity(lead.rest)
+              : (role.severity ?? inferCouncilSeverity(lead.rest)));
           items.push({
             topicLabel: lead.topic,
             severity,
             headline: clip(firstSentence(lead.rest), LABEL_MAX_CHARS),
             detail: lead.rest.length > LABEL_MAX_CHARS ? clip(lead.rest, ITEM_MAX_CHARS * 2) : null,
             codeSnippet: null,
+            sourceHeadingKey: heading.normalizedKey || null,
           });
+          pushedBucketItem = true;
+        }
+        if (
+          clearanceText !== null &&
+          !pushedBucketItem &&
+          targetBucket !== null &&
+          !bucketClearances.has(targetBucket)
+        ) {
+          if (isNonePlaceholder(clearanceText)) {
+            bucketClearances.set(targetBucket, {
+              label: "None found",
+              excerpt: "",
+              sourceHeadingKey: heading.normalizedKey || null,
+            });
+          } else {
+            const label = clip(firstSentence(clearanceText), LABEL_MAX_CHARS);
+            bucketClearances.set(targetBucket, {
+              label,
+              excerpt:
+                clearanceText.length > LABEL_MAX_CHARS
+                  ? clip(clearanceText, EXCERPT_MAX_CHARS)
+                  : label,
+              sourceHeadingKey: heading.normalizedKey || null,
+            });
+          }
         }
         if (body.codeSnippet !== null && items.length > 0) {
           const last = items[items.length - 1]!;
@@ -812,16 +870,22 @@ function readMarkdownItems(markdown: string): {
       }
       case "generic":
       case "topic":
-        topic = { label: heading.text, level: heading.level, lines: [...section.lines] };
+        topic = {
+          label: heading.text,
+          headingKey: heading.normalizedKey,
+          level: heading.level,
+          lines: [...section.lines],
+        };
         continue;
     }
   }
   flushTopic();
-  return { items, summary };
+  return { items, bucketClearances, summary };
 }
 
 function readStructuredItems(result: WireDelegatedStructuredResult | null): {
   readonly items: ReadonlyArray<SeatItem>;
+  readonly bucketClearances: ReadonlyMap<BucketKey, BucketClearance>;
   readonly summary: string | null;
 } | null {
   if (result?.status !== "accepted" || !isRecord(result.value)) return null;
@@ -850,6 +914,7 @@ function readStructuredItems(result: WireDelegatedStructuredResult | null): {
       headline: clip(issue, LABEL_MAX_CHARS),
       detail: detail.length > 0 ? clip(`${issue} · ${detail}`, EXCERPT_MAX_CHARS) : null,
       codeSnippet: readString(raw, ["snippet", "codeSnippet", "code"]),
+      sourceHeadingKey: null,
     });
   }
 
@@ -869,11 +934,12 @@ function readStructuredItems(result: WireDelegatedStructuredResult | null): {
       headline: clip(firstSentence(stripInline(body)), LABEL_MAX_CHARS),
       detail: clip(stripInline(body), EXCERPT_MAX_CHARS),
       codeSnippet: readString(raw, ["snippet", "codeSnippet", "code"]),
+      sourceHeadingKey: null,
     });
   }
 
   const summary = typeof value.summary === "string" ? nonEmptyString(value.summary) : null;
-  return { items, summary };
+  return { items, bucketClearances: new Map(), summary };
 }
 
 function formatModelLabel(agent: FleetAgentEntry): string | null {
@@ -951,13 +1017,15 @@ function analyzeSeat(input: CouncilMatrixInput): SeatAnalysis {
     attentionLabel: otherAttention,
     reportState,
   };
+  const isReady = reportState === "ready";
   const summary = review?.summary ?? structured?.summary ?? parsed?.summary ?? null;
   return {
     seat,
     agent,
     isPending,
     hasReport,
-    items: isPending ? [] : (parsed?.items ?? []),
+    items: isReady ? (parsed?.items ?? []) : [],
+    bucketClearances: isReady ? (parsed?.bucketClearances ?? new Map()) : new Map(),
     summary,
   };
 }
@@ -1096,6 +1164,11 @@ function buildCellFromItems(
     excerpt: excerpt.slice(0, EXCERPT_MAX_CHARS),
     codeSnippet: ordered.find((item) => item.codeSnippet !== null)?.codeSnippet ?? null,
     findingId: `${seatKey}::${rowKey}`,
+    sourceHeadingKey:
+      top.sourceHeadingKey ??
+      ordered.find((item) => item.sourceHeadingKey !== null)?.sourceHeadingKey ??
+      null,
+    findingLabels: ordered.map((item) => describe(item)),
   };
 }
 
@@ -1104,25 +1177,29 @@ function buildEmptyCell(
   rowKey: string,
   severity: CouncilCellSeverity,
   label: string,
+  excerpt = "",
+  sourceHeadingKey: string | null = null,
 ): CouncilMatrixCell {
   return {
     seatKey: analysis.seat.key,
     severity,
     stance: stanceForSeverity(severity),
     label,
-    excerpt: "",
+    excerpt,
     codeSnippet: null,
     findingId: `${analysis.seat.key}::${rowKey}`,
+    sourceHeadingKey,
   };
 }
 
 function unavailableLabel(analysis: SeatAnalysis): string | null {
+  if (analysis.seat.reportState === "ready") return null;
   if (analysis.seat.exceptionKind === "approval") return "Needs approval";
   if (analysis.seat.attentionLabel) return analysis.seat.attentionLabel;
+  if (analysis.seat.reportState === "failed") return "Seat failed";
   if (analysis.agent.isActive) return "Still running";
   if (analysis.isPending) return "Loading report";
-  if (analysis.hasReport) return null;
-  return analysis.agent.isFailed ? "Seat failed" : "No report";
+  return "No report";
 }
 
 function finalizeRow(
@@ -1170,11 +1247,15 @@ function finalizeRow(
   };
 }
 
-export function buildCouncilMatrix(inputs: ReadonlyArray<CouncilMatrixInput>): CouncilMatrixData {
+export function buildCouncilMatrix(
+  inputs: ReadonlyArray<CouncilMatrixInput>,
+  options?: BuildCouncilMatrixOptions,
+): CouncilMatrixData {
   const analyses = inputs.map(analyzeSeat);
   const seats = analyses.map((analysis) => analysis.seat);
-  const reporting = analyses.filter((analysis) => analysis.hasReport);
+  const reporting = analyses.filter((analysis) => analysis.seat.reportState === "ready");
   const reportingSeatKeys = new Set(reporting.map((analysis) => analysis.seat.key));
+  const unresolvedSeatCount = Math.max(0, Math.trunc(options?.unresolvedSeatCount ?? 0));
 
   const aligner = new TopicAligner();
   for (const analysis of reporting) {
@@ -1249,30 +1330,36 @@ export function buildCouncilMatrix(inputs: ReadonlyArray<CouncilMatrixInput>): C
           findingId: `${analysis.seat.key}::${bucket.key}`,
         };
       }
-      return items.length > 0
-        ? buildCellFromItems(analysis.seat.key, bucket.key, items, true)
-        : buildEmptyCell(
-            analysis,
-            bucket.key,
-            bucketMode ? "pass" : "na",
-            bucketMode ? "None found" : "Not raised",
-          );
+      if (items.length > 0) {
+        return buildCellFromItems(analysis.seat.key, bucket.key, items, true);
+      }
+      const clearance = bucketMode ? analysis.bucketClearances.get(bucket.key) : undefined;
+      if (clearance !== undefined) {
+        return buildEmptyCell(
+          analysis,
+          bucket.key,
+          "pass",
+          clearance.label,
+          clearance.excerpt,
+          clearance.sourceHeadingKey,
+        );
+      }
+      return buildEmptyCell(analysis, bucket.key, "na", "Not raised");
     });
     finalRows.push(finalizeRow(bucket.key, bucket.label, cells, reportingSeatKeys));
   }
 
-  const digestSeats = analyses.map((analysis) => ({
+  const digestSeats = reporting.map((analysis) => ({
     entry: analysis.agent,
     verdict: analysis.seat.verdict,
     markdown: "",
   }));
-  const judged = analyses.filter(
-    (analysis) => analysis.hasReport && analysis.seat.verdict.kind !== "neutral",
-  );
+  const judged = reporting.filter((analysis) => analysis.seat.verdict.kind !== "neutral");
+  const scoredRows = finalRows.filter((row) => row.coverage > 0);
   let alignedPercent = 0;
   if (reporting.length >= 2) {
-    if (finalRows.length > 0) {
-      const mean = finalRows.reduce((sum, row) => sum + row.agreement, 0) / finalRows.length;
+    if (scoredRows.length > 0) {
+      const mean = scoredRows.reduce((sum, row) => sum + row.agreement, 0) / scoredRows.length;
       alignedPercent = Math.round(mean * 100);
     } else if (judged.length >= 2) {
       const counts = new Map<string, number>();
@@ -1307,6 +1394,7 @@ export function buildCouncilMatrix(inputs: ReadonlyArray<CouncilMatrixInput>): C
     splitVerdict,
     blockerCount,
     divergenceCount,
+    unresolvedSeatCount,
   });
 
   return {
@@ -1328,6 +1416,7 @@ function buildCouncilRoundSummary(input: {
   readonly splitVerdict: boolean;
   readonly blockerCount: number;
   readonly divergenceCount: number;
+  readonly unresolvedSeatCount: number;
 }): CouncilRoundSummary {
   const {
     seats,
@@ -1337,6 +1426,7 @@ function buildCouncilRoundSummary(input: {
     splitVerdict,
     blockerCount,
     divergenceCount,
+    unresolvedSeatCount,
   } = input;
 
   let approve = 0;
@@ -1346,7 +1436,7 @@ function buildCouncilRoundSummary(input: {
   let pending = 0;
   let failed = 0;
   let ready = 0;
-  let missing = 0;
+  let missing = unresolvedSeatCount;
 
   for (const seat of seats) {
     if (seat.reportState === "pending") {
@@ -1380,7 +1470,7 @@ function buildCouncilRoundSummary(input: {
     }
   }
 
-  const total = seats.length;
+  const total = seats.length + unresolvedSeatCount;
   const counts: CouncilRoundCounts = {
     approve,
     caution,
@@ -1407,7 +1497,7 @@ function buildCouncilRoundSummary(input: {
     for (const row of rows) {
       if (row.topicKey === "bucket:summary") continue;
       const rowBlockers = seats.filter((seat) => {
-        if (!reportingSeatKeys.has(seat.key)) return false;
+        if (seat.reportState !== "ready" || !reportingSeatKeys.has(seat.key)) return false;
         const cell = row.cellsBySeatKey[seat.key];
         return cell?.severity === "blocker" && cell.stance === "raised";
       });
@@ -1573,7 +1663,47 @@ export function resolveDefaultCouncilFocus(matrix: CouncilMatrixData): {
   };
 }
 
-const DELTA_STOP_WORDS = new Set(["the", "a", "an", "of", "in", "on", "for", "to", "and", "or"]);
+const DELTA_STOP_WORDS = new Set([
+  "the",
+  "a",
+  "an",
+  "of",
+  "in",
+  "on",
+  "for",
+  "to",
+  "and",
+  "or",
+  "is",
+  "are",
+  "was",
+  "were",
+  "be",
+  "been",
+  "with",
+  "when",
+  "while",
+  "that",
+  "this",
+  "these",
+  "those",
+  "by",
+  "at",
+  "from",
+  "as",
+  "it",
+  "its",
+  "still",
+  "can",
+  "may",
+  "does",
+  "do",
+  "into",
+  "under",
+  "during",
+  "after",
+  "before",
+]);
 
 function isRaisedIssueSeverity(severity: CouncilCellSeverity): boolean {
   return (
@@ -1581,13 +1711,12 @@ function isRaisedIssueSeverity(severity: CouncilCellSeverity): boolean {
   );
 }
 
-function normalizeDeltaKey(topicKey: string): string {
-  return topicKey.trim().toLowerCase().replace(/\s+/gu, " ");
+function normalizeDeltaKey(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/gu, " ");
 }
 
-function tokenizeDeltaTopic(row: CouncilMatrixTopicRow): ReadonlySet<string> {
-  const source = row.topicKey.replace(/^(?:file:|topic:|bucket:)/u, "");
-  const rawTokens = `${source} ${row.topicLabel}`
+function tokenizeDeltaText(text: string): ReadonlySet<string> {
+  const rawTokens = text
     .toLowerCase()
     .split(/[^a-z0-9]+/u)
     .filter((token) => token.length > 0)
@@ -1596,14 +1725,127 @@ function tokenizeDeltaTopic(row: CouncilMatrixTopicRow): ReadonlySet<string> {
   return new Set(filtered.length > 0 ? filtered : rawTokens);
 }
 
-function topicTokenJaccard(left: ReadonlySet<string>, right: ReadonlySet<string>): number {
-  if (left.size === 0 || right.size === 0) return 0;
+function tokenSetOverlap(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>,
+): { readonly intersection: number; readonly jaccard: number; readonly overlapCoeff: number } {
+  if (left.size === 0 || right.size === 0) {
+    return { intersection: 0, jaccard: 0, overlapCoeff: 0 };
+  }
   let intersection = 0;
   for (const token of left) {
     if (right.has(token)) intersection += 1;
   }
   const union = left.size + right.size - intersection;
-  return union === 0 ? 0 : intersection / union;
+  const minSize = Math.min(left.size, right.size);
+  return {
+    intersection,
+    jaccard: union === 0 ? 0 : intersection / union,
+    overlapCoeff: minSize === 0 ? 0 : intersection / minSize,
+  };
+}
+
+function findingMatchScore(left: ReadonlySet<string>, right: ReadonlySet<string>): number {
+  const { intersection, jaccard, overlapCoeff } = tokenSetOverlap(left, right);
+  if (jaccard >= 0.4 || (intersection >= 2 && overlapCoeff >= 0.5)) {
+    return Math.max(jaccard, overlapCoeff);
+  }
+  return 0;
+}
+
+interface DeltaFindingItem {
+  readonly rowKey: string;
+  readonly displayLabel: string;
+  readonly severity: CouncilCellSeverity;
+  readonly isBucket: boolean;
+  readonly normalizedKey: string;
+  readonly topicTokens: ReadonlySet<string>;
+  readonly contentTokens: ReadonlySet<string>;
+}
+
+function extractDeltaFindings(matrix: CouncilMatrixData): ReadonlyArray<DeltaFindingItem> {
+  const readySeatKeys = new Set(
+    matrix.seats.filter((seat) => seat.reportState === "ready").map((seat) => seat.key),
+  );
+  const findings: DeltaFindingItem[] = [];
+
+  for (const row of matrix.rows) {
+    if (row.topicKey === "bucket:summary" || !isRaisedIssueSeverity(row.highestSeverity)) continue;
+    const isBucket = row.topicKey.startsWith("bucket:");
+
+    if (!isBucket) {
+      const raisedLabels: string[] = [];
+      for (const seat of matrix.seats) {
+        if (!readySeatKeys.has(seat.key)) continue;
+        const cell = row.cellsBySeatKey[seat.key];
+        if (!cell || cell.stance !== "raised" || !isRaisedIssueSeverity(cell.severity)) continue;
+        raisedLabels.push(...(cell.findingLabels ?? [cell.label]));
+      }
+      const source = row.topicKey.replace(/^(?:file:|topic:)/u, "");
+      findings.push({
+        rowKey: row.topicKey,
+        displayLabel: row.topicLabel,
+        severity: row.highestSeverity,
+        isBucket: false,
+        normalizedKey: normalizeDeltaKey(row.topicKey),
+        topicTokens: tokenizeDeltaText(`${source} ${row.topicLabel}`),
+        contentTokens: tokenizeDeltaText(`${row.topicLabel} ${raisedLabels.join(" ")}`),
+      });
+      continue;
+    }
+
+    // For coarse severity buckets, extract and deduplicate individual finding items across seats.
+    const bucketEntries: Array<{
+      label: string;
+      severity: CouncilCellSeverity;
+      tokens: ReadonlySet<string>;
+      normalizedLabel: string;
+    }> = [];
+    for (const seat of matrix.seats) {
+      if (!readySeatKeys.has(seat.key)) continue;
+      const cell = row.cellsBySeatKey[seat.key];
+      if (!cell || cell.stance !== "raised" || !isRaisedIssueSeverity(cell.severity)) continue;
+      const labels =
+        cell.findingLabels && cell.findingLabels.length > 0 ? cell.findingLabels : [cell.label];
+      for (const rawLabel of labels) {
+        const label = rawLabel.trim();
+        if (label.length === 0) continue;
+        const normalizedLabel = normalizeDeltaKey(label);
+        const tokens = tokenizeDeltaText(label);
+        const existing = bucketEntries.find(
+          (entry) =>
+            entry.normalizedLabel === normalizedLabel ||
+            findingMatchScore(entry.tokens, tokens) > 0,
+        );
+        if (existing) {
+          if (councilSeverityRank(cell.severity) < councilSeverityRank(existing.severity)) {
+            existing.severity = cell.severity;
+          }
+        } else {
+          bucketEntries.push({
+            label,
+            severity: cell.severity,
+            tokens,
+            normalizedLabel,
+          });
+        }
+      }
+    }
+
+    for (const entry of bucketEntries) {
+      findings.push({
+        rowKey: row.topicKey,
+        displayLabel: entry.label,
+        severity: entry.severity,
+        isBucket: true,
+        normalizedKey: entry.normalizedLabel,
+        topicTokens: entry.tokens,
+        contentTokens: entry.tokens,
+      });
+    }
+  }
+
+  return findings;
 }
 
 export function computeCouncilRoundDelta(
@@ -1612,26 +1854,25 @@ export function computeCouncilRoundDelta(
 ): CouncilRoundDelta | null {
   if (previous === null) return null;
 
-  const prevRaised = previous.rows.filter(
-    (row) => row.topicKey !== "bucket:summary" && isRaisedIssueSeverity(row.highestSeverity),
-  );
-  const currRaised = current.rows.filter(
-    (row) => row.topicKey !== "bucket:summary" && isRaisedIssueSeverity(row.highestSeverity),
-  );
+  const prevFindings = extractDeltaFindings(previous);
+  const currFindings = extractDeltaFindings(current);
 
   const matchedPrev = new Set<number>();
   const matchedCurr = new Set<number>();
-  const prevByNormalizedKey = new Map<string, number[]>();
-  prevRaised.forEach((row, index) => {
-    const key = normalizeDeltaKey(row.topicKey);
-    const list = prevByNormalizedKey.get(key);
+  const prevExactTopic = new Map<string, number[]>();
+  const prevExactBucketLabel = new Map<string, number[]>();
+
+  prevFindings.forEach((item, index) => {
+    const map = item.isBucket ? prevExactBucketLabel : prevExactTopic;
+    const list = map.get(item.normalizedKey);
     if (list) list.push(index);
-    else prevByNormalizedKey.set(key, [index]);
+    else map.set(item.normalizedKey, [index]);
   });
 
-  // 1. Exact normalized topicKey matches first.
-  currRaised.forEach((currRow, currIndex) => {
-    const candidates = prevByNormalizedKey.get(normalizeDeltaKey(currRow.topicKey));
+  // 1. Exact normalized key matches: topicKey for non-bucket rows, exact finding label for buckets.
+  currFindings.forEach((currItem, currIndex) => {
+    const map = currItem.isBucket ? prevExactBucketLabel : prevExactTopic;
+    const candidates = map.get(currItem.normalizedKey);
     if (!candidates) return;
     const prevIndex = candidates.find((candidate) => !matchedPrev.has(candidate));
     if (prevIndex !== undefined) {
@@ -1640,21 +1881,25 @@ export function computeCouncilRoundDelta(
     }
   });
 
-  // 2. Strong token Jaccard overlap (>= 0.5) for remaining non-bucket topics.
-  const prevTokens = prevRaised.map(tokenizeDeltaTopic);
-  const currTokens = currRaised.map(tokenizeDeltaTopic);
+  // 2. Token similarity for remaining findings (topic Jaccard for topic<->topic, content similarity for buckets).
   const overlapCandidates: Array<{
     readonly prevIndex: number;
     readonly currIndex: number;
     readonly score: number;
   }> = [];
 
-  currRaised.forEach((currRow, currIndex) => {
-    if (matchedCurr.has(currIndex) || currRow.topicKey.startsWith("bucket:")) return;
-    prevRaised.forEach((prevRow, prevIndex) => {
-      if (matchedPrev.has(prevIndex) || prevRow.topicKey.startsWith("bucket:")) return;
-      const score = topicTokenJaccard(currTokens[currIndex]!, prevTokens[prevIndex]!);
-      if (score >= 0.5) {
+  currFindings.forEach((currItem, currIndex) => {
+    if (matchedCurr.has(currIndex)) return;
+    prevFindings.forEach((prevItem, prevIndex) => {
+      if (matchedPrev.has(prevIndex)) return;
+      let score = 0;
+      if (!currItem.isBucket && !prevItem.isBucket) {
+        const { jaccard } = tokenSetOverlap(currItem.topicTokens, prevItem.topicTokens);
+        if (jaccard >= 0.5) score = jaccard;
+      } else {
+        score = findingMatchScore(currItem.contentTokens, prevItem.contentTokens);
+      }
+      if (score > 0) {
         overlapCandidates.push({ prevIndex, currIndex, score });
       }
     });
@@ -1675,27 +1920,35 @@ export function computeCouncilRoundDelta(
   const statusByTopicKey: Record<string, "persistent" | "new"> = {};
   let persistent = 0;
   let newCount = 0;
-  currRaised.forEach((currRow, currIndex) => {
+  currFindings.forEach((currItem, currIndex) => {
     if (matchedCurr.has(currIndex)) {
-      statusByTopicKey[currRow.topicKey] = "persistent";
       persistent += 1;
+      statusByTopicKey[currItem.rowKey] ??= "persistent";
     } else {
-      statusByTopicKey[currRow.topicKey] = "new";
       newCount += 1;
+      statusByTopicKey[currItem.rowKey] = "new";
     }
   });
 
-  const resolvedTopics = prevRaised
-    .filter((_, prevIndex) => !matchedPrev.has(prevIndex))
-    .map((prevRow) => ({
-      topicKey: prevRow.topicKey,
-      topicLabel: prevRow.topicLabel,
-      previousSeverity: prevRow.highestSeverity,
-    }));
+  const resolvedDeferred =
+    current.roundSummary.counts.total === 0 ||
+    current.roundSummary.counts.ready < current.roundSummary.counts.total ||
+    current.seats.some((seat) => seat.reportState !== "ready");
+
+  const resolvedTopics = resolvedDeferred
+    ? []
+    : prevFindings
+        .filter((_, prevIndex) => !matchedPrev.has(prevIndex))
+        .map((prevItem) => ({
+          topicKey: prevItem.rowKey,
+          topicLabel: prevItem.displayLabel,
+          previousSeverity: prevItem.severity,
+        }));
 
   return {
     statusByTopicKey,
     resolvedTopics,
+    resolvedDeferred,
     counts: {
       resolved: resolvedTopics.length,
       persistent,

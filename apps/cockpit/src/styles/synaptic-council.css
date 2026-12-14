@@ -699,6 +699,11 @@
   stroke: var(--status-failed);
 }
 
+.syn-obs-ring-seg[data-ring-tone="failed"] {
+  stroke: color-mix(in oklab, var(--status-failed) 68%, var(--status-needs-you));
+  stroke-dasharray: 2 2;
+}
+
 .syn-obs-ring-seg[data-ring-tone="pending"] {
   stroke: var(--ink-faint);
   stroke-dasharray: 4 3;
@@ -837,6 +842,12 @@
   stroke-width: 1.25;
 }
 
+.syn-obs-pod-box-failed {
+  stroke-dasharray: 5 3;
+  stroke: color-mix(in oklab, var(--status-failed) 70%, var(--status-needs-you));
+  fill: color-mix(in oklab, var(--status-failed) 7%, var(--surface-panel));
+}
+
 .syn-obs-pod[data-pod-tone="pending"] .syn-obs-pod-box {
   stroke-dasharray: 4 3;
 }
@@ -876,9 +887,12 @@
   fill: var(--status-success);
 }
 
-.syn-obs-pod-glyph[data-pod-tone="block"],
-.syn-obs-pod-glyph[data-pod-tone="failed"] {
+.syn-obs-pod-glyph[data-pod-tone="block"] {
   fill: color-mix(in oklab, var(--status-failed) 82%, var(--ink-primary));
+}
+
+.syn-obs-pod-glyph[data-pod-tone="failed"] {
+  fill: color-mix(in oklab, var(--status-failed) 55%, var(--status-needs-you));
 }
 
 .syn-obs-pod-glyph[data-pod-tone="changes"] {
@@ -1312,6 +1326,27 @@
   min-width: 0;
   font-size: 12px;
   font-weight: 600;
+}
+
+.syn-council-evidence-select {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  border: 0;
+  border-radius: var(--radius-chip);
+  background-color: transparent;
+}
+
+.syn-council-evidence-select:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
 }
 
 .syn-council-evidence-title {
@@ -2006,6 +2041,19 @@
     stroke: CanvasText;
   }
 
+  .syn-obs-pod[data-lone-blocker="true"] .syn-obs-pod-box,
+  .syn-obs-cluster[data-lone-blocker="true"] .syn-obs-cluster-box {
+    stroke: CanvasText;
+    stroke-width: 2.5;
+    stroke-dasharray: 6 2;
+  }
+
+  .syn-obs-pod-box-failed {
+    stroke: CanvasText;
+    stroke-width: 1.8;
+    stroke-dasharray: 2 3;
+  }
+
   .syn-obs-pod[data-selected="true"] .syn-obs-pod-box,
   .syn-obs-cluster[data-selected="true"] .syn-obs-cluster-box {
     stroke: Highlight;
@@ -2013,9 +2061,35 @@
   }
 
   .syn-obs-chord,
-  .syn-obs-chord-fault,
   .syn-obs-ring-seg {
     stroke: CanvasText;
+  }
+
+  .syn-obs-chord-fault {
+    stroke: CanvasText;
+    stroke-width: 3;
+    stroke-dasharray: 7 3;
+  }
+
+  .syn-obs-ring-seg[data-ring-tone="approve"] {
+    stroke-dasharray: none;
+  }
+
+  .syn-obs-ring-seg[data-ring-tone="changes"] {
+    stroke-dasharray: 6 3;
+  }
+
+  .syn-obs-ring-seg[data-ring-tone="block"] {
+    stroke-dasharray: 10 2 2 2;
+    stroke-width: 8;
+  }
+
+  .syn-obs-ring-seg[data-ring-tone="failed"] {
+    stroke-dasharray: 2 2;
+  }
+
+  .syn-obs-ring-seg[data-ring-tone="pending"] {
+    stroke-dasharray: 4 4;
   }
 
   .syn-council-mark[data-mark-selected="true"],

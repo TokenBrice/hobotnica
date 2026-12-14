@@ -2861,4 +2861,319 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
       rectSpy.mockRestore();
     }
   });
+
+  it("jumps from bucket:minor-risks to the seat's actual ## Risks heading using sourceHeadingKey", async () => {
+    const subagents = [
+      makeSubagent(
+        "seat-risk",
+        "## Verdict\nWARNING\n\n## Intro\nContext.\n\n## Risks\nConnection pool can starve under burst traffic.",
+      ),
+      makeSubagent("seat-ok", "## Verdict\nAPPROVE\n\n## Summary\nLooks good."),
+    ];
+
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-risk", "seat-ok"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeRoundProjection(subagents),
+      },
+    });
+
+    const rectSpy = spyColumnRects({ headings: { Risks: 420 } });
+    try {
+      await act(async () =>
+        root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="matrix" />),
+      );
+      await flushMarkdownRender();
+
+      // Click the Minor & Risks cell for seat-risk, then jump to Raw report.
+      const riskCell = container.querySelector<HTMLButtonElement>(
+        '[data-matrix-cell="bucket:minor-risks::seat-risk"]',
+      )!;
+      expect(riskCell).not.toBeNull();
+      await act(async () => riskCell.click());
+
+      const rawReportBtn = container.querySelector<HTMLButtonElement>(
+        '[data-raw-report-seat="seat-risk"]',
+      )!;
+      expect(rawReportBtn).not.toBeNull();
+      await act(async () => rawReportBtn.click());
+      await flushMarkdownRender();
+
+      expect(
+        container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-risk"]')?.scrollTop,
+      ).toBe(420);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it("counts unresolved comparison keys in coverage (2/3 REPORTED) and disallows FULL CONSENSUS", async () => {
+    const subagents = [
+      makeSubagent("seat-a", "## Verdict\nAPPROVE\n## Auth\nLooks good."),
+      makeSubagent("seat-b", "## Verdict\nAPPROVE\n## Auth\nVerified."),
+    ];
+
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-a", "seat-b", "seat-missing"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeRoundProjection(subagents),
+      },
+    });
+
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="observatory" />),
+    );
+    await flushMarkdownRender();
+
+    expect(container.querySelector('[data-council-hero-ratio="true"]')?.textContent).toContain(
+      "2/3 REPORTED",
+    );
+    expect(container.querySelector("[data-council-consensus-badge]")?.textContent).not.toBe(
+      "FULL CONSENSUS",
+    );
+    expect(container.querySelector("[data-council-consensus-badge]")?.textContent).toBe("MAJORITY");
+  });
+
+  it("hydrates previous-round structured-only reports when opening R2 cold without starving R2 and recomputes roundDelta", async () => {
+    const r1Sub = {
+      ...makeSubagent("r1-a", null),
+      runId: "run-1",
+      title: "R1 Reviewer",
+      startedAt: "2026-11-27T09:00:00.000Z",
+      updatedAt: "2026-11-27T09:01:00.000Z",
+      completedAt: "2026-11-27T09:01:00.000Z",
+      resultOmitted: true as const,
+    };
+    const r1SubOk = {
+      ...makeSubagent("r1-b", "## Verdict\nAPPROVE\n## Auth token\nLooks good."),
+      runId: "run-1",
+      title: "R1 Approver",
+      startedAt: "2026-11-27T09:00:01.000Z",
+      updatedAt: "2026-11-27T09:01:01.000Z",
+      completedAt: "2026-11-27T09:01:01.000Z",
+    };
+    const r2Sub = {
+      ...makeSubagent("r2-a", null),
+      runId: "run-2",
+      title: "R2 Reviewer",
+      startedAt: "2026-11-27T10:00:00.000Z",
+      updatedAt: "2026-11-27T10:01:00.000Z",
+      completedAt: "2026-11-27T10:01:00.000Z",
+      resultOmitted: true as const,
+    };
+    const r2SubOk = {
+      ...makeSubagent("r2-b", "## Verdict\nAPPROVE\n## Auth token\nLooks good."),
+      runId: "run-2",
+      title: "R2 Approver",
+      startedAt: "2026-11-27T10:00:01.000Z",
+      updatedAt: "2026-11-27T10:01:01.000Z",
+      completedAt: "2026-11-27T10:01:01.000Z",
+    };
+
+    const r1Item: WireOrchestrationV2SubagentTurnItem = {
+      ...makeTurnItem(r1Sub),
+      id: "item-r1-a",
+      status: "completed",
+      completedAt: r1Sub.completedAt,
+      result: null,
+      resultOmitted: true,
+    };
+    const r2Item: WireOrchestrationV2SubagentTurnItem = {
+      ...makeTurnItem(r2Sub),
+      id: "item-r2-a",
+      status: "completed",
+      completedAt: r2Sub.completedAt,
+      result: null,
+      resultOmitted: true,
+    };
+
+    const r1Deferred = Promise.withResolvers<{
+      readonly item: WireOrchestrationV2SubagentTurnItem;
+      readonly structuredResult: {
+        readonly status: "accepted";
+        readonly sourceRunId: string;
+        readonly value: unknown;
+      };
+    }>();
+    const r2Deferred = Promise.withResolvers<{
+      readonly item: WireOrchestrationV2SubagentTurnItem;
+    }>();
+
+    const calledIds: string[] = [];
+    const getTurnItem = vi.fn().mockImplementation((_threadId: string, itemId: string) => {
+      calledIds.push(itemId);
+      if (itemId === "item-r2-a") return r2Deferred.promise;
+      if (itemId === "item-r1-a") return r1Deferred.promise;
+      return Promise.resolve({ item: null });
+    });
+
+    useCockpitStore.setState({
+      getTurnItem,
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["r2-a", "r2-b"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: {
+          ...makeRoundProjection([r1Sub, r1SubOk, r2Sub, r2SubOk]),
+          turnItems: [r1Item, r2Item],
+        },
+      },
+    });
+
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="observatory" />),
+    );
+    await flushMarkdownRender();
+
+    // Current-round seat item-r2-a is queued BEFORE previous-round seat item-r1-a.
+    expect(calledIds[0]).toBe("item-r2-a");
+    expect(calledIds).toContain("item-r1-a");
+
+    // Resolve R2 first -> while R1 structured finding is still pending, R2 finding looks NEW.
+    const { resultOmitted: _r2Omitted, ...r2Base } = r2Item;
+    await act(async () => {
+      r2Deferred.resolve({
+        item: {
+          ...r2Base,
+          result: "## Verdict\nBLOCK\n## Blockers\n### Auth token\nRefresh token leaked in logs.",
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-delta-kind="new"]')?.textContent).toBe("1 NEW");
+
+    // Resolve R1 structured-only finding -> roundDelta recomputes and reclassifies as 1 PERSISTENT, 0 NEW!
+    const { resultOmitted: _r1Omitted, ...r1Base } = r1Item;
+    await act(async () => {
+      r1Deferred.resolve({
+        item: { ...r1Base, result: null },
+        structuredResult: {
+          status: "accepted",
+          sourceRunId: "run-1",
+          value: {
+            verdict: "block",
+            summary: "Token leak in R1",
+            findings: [
+              {
+                priority: "blocker",
+                topic: "Auth token",
+                issue: "Refresh token leaked in logs.",
+              },
+            ],
+          },
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-delta-kind="persistent"]')?.textContent).toBe(
+      "1 PERSISTENT",
+    );
+    expect(container.querySelector('[data-delta-kind="new"]')?.textContent).toBe("0 NEW");
+  });
+
+  it("syncs both seatKey and topicKey when jumping via Columns outline or blocker controls before switching back to Matrix", async () => {
+    const subagents = [
+      makeSubagent(
+        "seat-a",
+        [
+          "## Verdict",
+          "BLOCK",
+          "## Blockers",
+          "### Auth token",
+          "Token leaked in logs.",
+          "## Error paths",
+          "Looks good.",
+        ].join("\n"),
+      ),
+      makeSubagent(
+        "seat-b",
+        [
+          "## Verdict",
+          "BLOCK",
+          "## Auth token",
+          "Looks good.",
+          "## Blockers",
+          "### Error paths",
+          "Retries swallow root cause.",
+        ].join("\n"),
+      ),
+    ];
+
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-a", "seat-b"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeRoundProjection(subagents),
+      },
+    });
+
+    const rectSpy = spyColumnRects({
+      headings: { "Error paths": 310, Blockers: 450, "Auth token": 120 },
+    });
+    try {
+      await act(async () =>
+        root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="matrix" />),
+      );
+      await flushMarkdownRender();
+
+      // Initially focused on Auth token + seat-a.
+      expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("Auth token");
+      expect(
+        container
+          .querySelector('[data-matrix-cell="auth token::seat-a"]')
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
+
+      // Switch to Raw Columns, open seat-b's outline, and click "Error paths".
+      await act(async () => fixtureFindButtonByText(container, "Raw Columns")!.click());
+      await flushMarkdownRender();
+
+      const seatBCol = container.querySelector('article[data-compare-column-key="seat-b"]')!;
+      act(() => fixtureFindButtonByText(seatBCol, "Outline (")!.click());
+      const errorPathsBtn = Array.from(
+        seatBCol.querySelectorAll<HTMLButtonElement>("[data-compare-column-outline] button"),
+      ).find((btn) => (btn.textContent ?? "").trim() === "Error paths")!;
+      act(() => errorPathsBtn.click());
+
+      // Switch back to Matrix -> BOTH seatKey (seat-b) and topicKey (error paths) are synced!
+      await act(async () => fixtureFindButtonByText(container, "Matrix")!.click());
+      expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("Error paths");
+      expect(
+        container
+          .querySelector('[data-matrix-cell="error paths::seat-b"]')
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
+
+      // Switch to Raw Columns and click seat-a's blocker jump chip -> switching back restores seat-a + Auth token.
+      await act(async () => fixtureFindButtonByText(container, "Raw Columns")!.click());
+      await flushMarkdownRender();
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-council-blocker-jump="seat-a"]')!.click(),
+      );
+      await act(async () => fixtureFindButtonByText(container, "Matrix")!.click());
+      expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("Auth token");
+      expect(
+        container
+          .querySelector('[data-matrix-cell="auth token::seat-a"]')
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
 });

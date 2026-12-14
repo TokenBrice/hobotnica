@@ -420,4 +420,38 @@ describe("parseCouncilVerdict negation guards and prose extraction", () => {
       minorsCount: 0,
     });
   });
+
+  it.each([
+    ["Tests have not yet passed.", "FAIL"],
+    ["CI still hasn't passed on main.", "FAIL"],
+    ["I cannot yet approve this revision.", "BLOCK"],
+    ["This PR is not really approved.", "BLOCK"],
+  ] as const)(
+    "handles intervening adverbs and contractions in negated approval/pass phrases: %s",
+    (line, expectedLabel) => {
+      const verdict = parseCouncilVerdict(line);
+      expect(verdict.kind).toBe("block");
+      expect(verdict.label).toBe(expectedLabel);
+    },
+  );
+
+  it("treats clearance prose under severity headings as non-blocking clearances and never generates BLOCK", () => {
+    const clearanceReport = [
+      "## Blockers",
+      "No blockers found in this revision.",
+      "",
+      "This does not block merge.",
+      "",
+      "Nothing blocking.",
+      "",
+      "## Majors",
+      "No major issues found.",
+    ].join("\n");
+
+    const verdict = parseCouncilVerdict(clearanceReport);
+    expect(verdict.kind).not.toBe("block");
+    expect(verdict.kind).not.toBe("changes");
+    expect(verdict.blockersCount).toBe(0);
+    expect(verdict.majorsCount).toBe(0);
+  });
 });

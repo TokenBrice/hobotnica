@@ -526,7 +526,9 @@ export function CouncilRoundProgressionBar({
                 title={round.label}
                 onClick={() => onSelectRound(round.waveId)}
               >
-                <span className="syn-council-round-code">{`R${round.roundNumber}`}</span>
+                <span className="syn-council-round-code">
+                  {t("R{round}", { round: round.roundNumber })}
+                </span>
                 <span className="syn-council-round-seats">
                   {round.seatCount === 1
                     ? t("{count} seat", { count: 1 })
@@ -538,7 +540,11 @@ export function CouncilRoundProgressionBar({
         </div>
 
         {roundDelta !== null ? (
-          <div className="syn-council-delta-pills" data-council-round-delta="true">
+          <div
+            className="syn-council-delta-pills"
+            data-council-round-delta="true"
+            data-resolved-deferred={roundDelta.resolvedDeferred ? "true" : undefined}
+          >
             <span className="syn-council-delta-pill" data-delta-kind="resolved">
               {t("{count} RESOLVED", { count: roundDelta.counts.resolved })}
             </span>
@@ -566,7 +572,7 @@ export function CouncilRoundProgressionBar({
           </span>
           {roundDelta.resolvedTopics.map((topic) => (
             <button
-              key={topic.topicKey}
+              key={`${topic.topicKey}:${topic.topicLabel}`}
               type="button"
               className="syn-council-resolved-chip"
               data-resolved-topic-key={topic.topicKey}

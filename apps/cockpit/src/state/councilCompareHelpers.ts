@@ -265,8 +265,9 @@ function extractExplicitHeadingCount(rawHeadingText: string): number | null {
   return null;
 }
 
-function isNonePlaceholder(text: string): boolean {
+export function isNonePlaceholder(text: string): boolean {
   const cleaned = stripInlineMarkdown(text)
+    .replace(/[\u2018\u2019]/gu, "'")
     .toLowerCase()
     .replace(/[.!;:]+$/u, "")
     .trim();
@@ -295,6 +296,56 @@ function isNonePlaceholder(text: string): boolean {
   return /^(?:no|zero)\s+(?:open\s+|known\s+|new\s+|blocking\s+|major\s+|minor\s+|critical\s+)?(?:blockers?|blocking(?:\s+issues?)?|critical(?:\s+issues?)?|majors?|minors?|nits?|nitpicks?|risks?|concerns?|issues?|findings?|recommendations?)(?:\s+(?:found|identified|detected|noted|raised|remaining|here|at\s+this\s+time|to\s+report))?$/u.test(
     cleaned,
   );
+}
+
+const CLEARANCE_ISSUE_NOUNS =
+  "(?:blockers?|blocking(?:\\s+(?:issues?|findings?|items?|concerns?|problems?))?|critical(?:\\s+(?:issues?|findings?|items?|problems?))?|majors?(?:\\s+(?:issues?|findings?|items?|problems?))?|minors?(?:\\s+(?:issues?|findings?|items?|problems?))?|nits?|nitpicks?|risks?|concerns?|issues?|findings?|problems?|regressions?|warnings?|recommendations?)";
+const CLEARANCE_TRAILING =
+  "(?:\\s+(?:were|are|was|is)?\\s*(?:found|identified|detected|noted|raised|observed|remaining|remain|present|left|seen|spotted|to\\s+report|to\\s+flag|to\\s+note|to\\s+block(?:\\s+(?:merge|merging|release|shipping))?|here|so\\s+far|at\\s+this\\s+time|(?:in|for|on)\\s+this\\s+(?:revision|pr|diff|patch|changes?|commit|review|round|branch|milestone|release|file|files|code)))*";
+const CLEARANCE_NO_ISSUES_CLAUSE = new RegExp(
+  `^(?:(?:there\\s+(?:are|were|is|was)|(?:i|we)\\s+(?:found|saw|see|have|spotted|noticed)|overall[,:]?|currently[,:]?)\\s+)?(?:(?:no|zero|not\\s+a\\s+single|without)\\s+(?:[a-z-]+\\s+){0,3}?${CLEARANCE_ISSUE_NOUNS}(?:\\s+(?:or|and)\\s+(?:[a-z-]+\\s+){0,3}?${CLEARANCE_ISSUE_NOUNS})?|(?:(?:i|we)\\s+)?(?:did\\s+not|didn't|do\\s+not|don't|have\\s+not|haven't)\\s+(?:yet\\s+)?(?:find|see|spot|notice|identify|detect)\\s+(?:any\\s+)?(?:[a-z-]+\\s+){0,3}?${CLEARANCE_ISSUE_NOUNS})${CLEARANCE_TRAILING}$`,
+  "u",
+);
+const CLEARANCE_NOTHING_CLAUSE =
+  /^(?:there\s+is\s+)?nothing(?:\s+(?:is|here|else))?\s+(?:blocking|blocks|to\s+block|found|to\s+report|to\s+flag|to\s+note|critical|major|minor|risky|wrong)(?:\s+(?:merge|merging|release|shipping|landing|approval|this\s+(?:pr|revision|patch|changes?)|here|(?:in|for|on)\s+this\s+(?:revision|pr|diff|patch|changes?|review|round|milestone|release)|at\s+this\s+time))*$/u;
+const CLEARANCE_DOES_NOT_BLOCK_CLAUSE = new RegExp(
+  `^(?:this|it|these|none\\s+of\\s+(?:this|these)|the\\s+(?:changes?|patch|diff|pr|revision|issue|finding|item|note|comment|nit|suggestion))\\s+(?:(?:does|did|do|will|would|should|could|has|have)\\s+not|doesn't|didn't|don't|won't|wouldn't|shouldn't|couldn't|hasn't|haven't|never)\\s+(?:(?:yet|still|really|actually|currently|even|been)\\s+){0,2}(?:block|blocks|blocking|prevent|hold\\s+up|require\\s+changes|need\\s+changes)(?:\\s+(?:merge|merging|release|shipping|landing|approval|this\\s+(?:pr|revision|patch|changes?)|in\\s+this\\s+(?:revision|pr|diff|patch)))?$`,
+  "u",
+);
+const CLEARANCE_NOT_A_BLOCKER_CLAUSE =
+  /^(?:(?:this|it)\s+(?:is|isn't)\s+|it's\s+)?(?:not\s+(?:a\s+|an\s+)?(?:blocker|blocking(?:\s+issue)?|major(?:\s+issue)?|critical(?:\s+issue)?)|non[- ]?block(?:ing|er))(?:\s+(?:(?:for|in)\s+this\s+(?:pr|revision|milestone|release|diff|patch|merge)|for\s+merge|to\s+merge|here))?$/u;
+const CLEARANCE_POSITIVE_CLAUSE =
+  /^(?:all\s+clear|lgtm|looks?\s+(?:good|solid|clean|fine|ok|correct)(?:\s+to\s+(?:merge|ship|land))?|everything\s+looks?\s+(?:good|solid|clean|fine)|(?:ready|safe|good)\s+to\s+(?:merge|ship|land|go)|all\s+checks?\s+(?:pass|passed|passing))$/u;
+
+export function isClearanceClause(text: string): boolean {
+  const sample = normalizeCouncilNegationSample(text, 400).toLowerCase();
+  if (sample.length === 0) return true;
+  if (isNonePlaceholder(sample)) return true;
+  const neg = hasNegatedCouncilApprovalOrPass(sample);
+  if (neg.disapproval || neg.negatedPass) return false;
+  const clauses = sample
+    .split(/[.!?;]+/u)
+    .map((part) => part.replace(/^[,:\s-]+|[,:\s-]+$/gu, "").trim())
+    .filter((part) => part.length > 0);
+  if (clauses.length === 0) return true;
+  let sawClearance = false;
+  for (const clause of clauses) {
+    if (
+      isNonePlaceholder(clause) ||
+      CLEARANCE_NO_ISSUES_CLAUSE.test(clause) ||
+      CLEARANCE_NOTHING_CLAUSE.test(clause) ||
+      CLEARANCE_DOES_NOT_BLOCK_CLAUSE.test(clause) ||
+      CLEARANCE_NOT_A_BLOCKER_CLAUSE.test(clause)
+    ) {
+      sawClearance = true;
+      continue;
+    }
+    if (CLEARANCE_POSITIVE_CLAUSE.test(clause)) {
+      continue;
+    }
+    return false;
+  }
+  return sawClearance;
 }
 
 function parseTopLevelListItem(line: string): string | null {
@@ -381,7 +432,7 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
     const text = stripInlineMarkdown(section.currentParagraph.join(" "));
     section.currentParagraph = [];
     if (text.length === 0) return;
-    if (isNonePlaceholder(text)) {
+    if (isClearanceClause(text)) {
       section.sawNone = true;
     } else {
       section.proseParagraphs.push(text);
@@ -447,7 +498,7 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
       }
       if (active !== null && heading.level > active.headingLevel) {
         flushParagraph(active);
-        if (!isNonePlaceholder(heading.text)) {
+        if (!isClearanceClause(heading.text)) {
           active.subheadingItems.push(heading.text);
         }
         continue;
@@ -493,7 +544,7 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
       } else {
         const rowText = parseTableRowText(trimmed);
         if (rowText !== null) {
-          if (isNonePlaceholder(rowText)) {
+          if (isClearanceClause(rowText)) {
             active.sawNone = true;
           } else {
             active.tableItems.push(rowText);
@@ -506,7 +557,7 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
     const listItem = parseTopLevelListItem(line);
     if (listItem !== null) {
       flushParagraph(active);
-      if (isNonePlaceholder(listItem)) {
+      if (isClearanceClause(listItem)) {
         active.sawNone = true;
       } else {
         active.bulletItems.push(stripInlineMarkdown(listItem));
@@ -533,42 +584,91 @@ function parseSeveritySections(markdown: string): ParsedSeveritySections {
   };
 }
 
+const NEGATION_LEAD =
+  "(?:(?:do|does|did|have|has|had|is|are|was|were|will|would|should|could|must|can)\\s+not|cannot|(?:don't|doesn't|didn't|haven't|hasn't|hadn't|isn't|aren't|wasn't|weren't|won't|wouldn't|shouldn't|couldn't|mustn't|can't)|unable\\s+to|never|not)";
+const INTERVENING_ADVERBS =
+  "(?:(?:yet|still|really|fully|actually|currently|quite|even|completely|properly|cleanly|truly|ever|always|consistently|reliably|successfully|safely|entirely|totally|strictly|definitely|clearly|simply|just|all|been|be|being|able\\s+to|ready\\s+to)\\s+){0,3}";
+
 const NEGATED_CHANGES_PATTERN =
   /\b(?:(?:no|zero|without|not\s+requesting)\s+(?:[a-z]+\s+){0,2}?(?:changes?\s+(?:requested|needed|required)|request(?:ed|ing)?\s+changes|needs?\s+changes)|(?:does\s+not|doesn't|do\s+not|don't)\s+needs?\s+changes)\b/giu;
-const NEGATED_BLOCK_PATTERN =
-  /\b(?:(?:(?:does|did|do|will|would|should)\s+not|doesn't|didn't|don't|won't|wouldn't|shouldn't|never|without)\s+(?:[a-z]+\s+){0,1}?(?:block|blocks|blocking|blocked|reject|rejects|rejected)|not\s+(?:a\s+|an\s+)?(?:blocker|blockers|blocking|blocked|rejected)|non[- ]?block(?:ing|er|ers)?|(?:no|zero|without)\s+(?:[a-z]+\s+){0,2}?(?:block|blocks|blocker|blockers|blocking|rejections?))\b/giu;
-const NEGATED_FAIL_PATTERN =
-  /\b(?:(?:(?:does|did|do|will|would)\s+not|doesn't|didn't|don't|won't|wouldn't|never)\s+(?:[a-z]+\s+){0,1}?(?:fail|fails|failed|failing)|(?:no|zero|without)\s+(?:[a-z]+\s+){0,2}?(?:fail|fails|failed|failing|failures?)|not\s+(?:fail|failed|failing))\b/giu;
+const NEGATED_BLOCK_PATTERN = new RegExp(
+  `\\b(?:(?:(?:does|did|do|will|would|should|could|has|have|had|is|are)\\s+not|doesn't|didn't|don't|won't|wouldn't|shouldn't|couldn't|hasn't|haven't|hadn't|isn't|aren't|never|without)\\s+${INTERVENING_ADVERBS}(?:[a-z]+\\s+)?(?:block|blocks|blocking|blocked|reject|rejects|rejected)|not\\s+${INTERVENING_ADVERBS}(?:a\\s+|an\\s+)?(?:blocker|blockers|blocking|blocked|rejected)|non[- ]?block(?:ing|er|ers)?|nothing\\s+(?:is\\s+)?block(?:ing|s)?|(?:no|zero|without)\\s+(?:[a-z]+\\s+){0,2}?(?:block|blocks|blocker|blockers|blocking|rejections?))\\b`,
+  "giu",
+);
+const NEGATED_FAIL_PATTERN = new RegExp(
+  `\\b(?:(?:(?:does|did|do|will|would|should|could|has|have|had|is|are)\\s+not|doesn't|didn't|don't|won't|wouldn't|shouldn't|couldn't|hasn't|haven't|hadn't|isn't|aren't|never)\\s+${INTERVENING_ADVERBS}(?:[a-z]+\\s+)?(?:fail|fails|failed|failing)|(?:no|zero|without)\\s+(?:[a-z]+\\s+){0,2}?(?:fail|fails|failed|failing|failures?)|not\\s+${INTERVENING_ADVERBS}(?:fail|failed|failing))\\b`,
+  "giu",
+);
 const NEGATED_WARN_PATTERN = /\b(?:no|zero|without)\s+(?:[a-z]+\s+){0,2}?warnings?\b/giu;
-const EXPLICIT_DISAPPROVAL_PATTERN =
-  /\b(?:(?:do\s+not|don't|cannot|can't|won't|will\s+not|would\s+not|wouldn't|unable\s+to)\s+(?:merge|approve|ship)|not\s+(?:approve|approved|ready))\b/iu;
-const NEGATED_PASS_PATTERN =
-  /\b(?:does\s+not|doesn't|did\s+not|didn't|do\s+not|don't|will\s+not|won't|cannot|can't|not)\s+(?:pass|passing|passed)\b/iu;
+const NEGATED_ISSUE_NOUNS_PATTERN =
+  /\b(?:no|zero|without)\s+(?:[a-z]+\s+){0,2}?(?:blockers?|blocking|majors?|minors?|nits?|nitpicks?|issues?|concerns?|risks?|problems?|findings?|regressions?)\b/giu;
+const EXPLICIT_DISAPPROVAL_PATTERN = new RegExp(
+  `\\b${NEGATION_LEAD}\\s+${INTERVENING_ADVERBS}(?:merge|approve|approved|approving|ship|shipped|ready)\\b`,
+  "iu",
+);
+const NEGATED_PASS_PATTERN = new RegExp(
+  `\\b${NEGATION_LEAD}\\s+${INTERVENING_ADVERBS}(?:pass|passes|passing|passed)\\b`,
+  "iu",
+);
+const NEGATED_POSITIVE_PATTERN = new RegExp(
+  `\\b${NEGATION_LEAD}\\s+${INTERVENING_ADVERBS}(?:lgtm|looks?\\s+(?:good|correct|right|fine|ok)|all\\s+good|pass|passes|passing|passed|verified)\\b`,
+  "giu",
+);
+
+export function normalizeCouncilNegationSample(raw: string, maxChars: number): string {
+  return stripInlineMarkdown(raw)
+    .replace(/[\u2018\u2019]/gu, "'")
+    .slice(0, maxChars);
+}
+
+export function stripNegatedCouncilIssues(sample: string): string {
+  return sample
+    .replace(NEGATED_CHANGES_PATTERN, " ")
+    .replace(NEGATED_BLOCK_PATTERN, " ")
+    .replace(NEGATED_FAIL_PATTERN, " ")
+    .replace(NEGATED_WARN_PATTERN, " ")
+    .replace(NEGATED_ISSUE_NOUNS_PATTERN, " ");
+}
+
+export function stripNegatedCouncilPositives(sample: string): string {
+  return sample.replace(NEGATED_POSITIVE_PATTERN, " ");
+}
+
+export function hasNegatedCouncilApprovalOrPass(sample: string): {
+  readonly disapproval: boolean;
+  readonly negatedPass: boolean;
+} {
+  return {
+    disapproval: EXPLICIT_DISAPPROVAL_PATTERN.test(sample),
+    negatedPass: NEGATED_PASS_PATTERN.test(sample),
+  };
+}
+
+export function hasNegatedBlockClause(text: string): boolean {
+  const sample = normalizeCouncilNegationSample(text, 400);
+  NEGATED_BLOCK_PATTERN.lastIndex = 0;
+  return NEGATED_BLOCK_PATTERN.test(sample);
+}
 
 function matchVerdictToken(text: string): {
   readonly label: string;
   readonly kind: CouncilVerdictKind;
 } | null {
-  const sample = stripInlineMarkdown(text)
-    .replace(/[\u2018\u2019]/gu, "'")
-    .slice(0, 240);
+  const sample = normalizeCouncilNegationSample(text, 240);
   if (sample.length === 0) return null;
 
   // Neutralize negated non-blocking / non-failing / no-changes phrases before token matching
   // so sentences like "No blockers, APPROVE" or "Does not fail" are never misclassified.
-  const stripped = sample
-    .replace(NEGATED_CHANGES_PATTERN, " ")
-    .replace(NEGATED_BLOCK_PATTERN, " ")
-    .replace(NEGATED_FAIL_PATTERN, " ")
-    .replace(NEGATED_WARN_PATTERN, " ");
+  const stripped = stripNegatedCouncilIssues(sample);
 
   if (/\b(?:changes\s+requested|request(?:ed)?\s+changes|needs?\s+changes)\b/iu.test(stripped)) {
     return { label: "CHANGES REQUESTED", kind: "changes" };
   }
-  if (EXPLICIT_DISAPPROVAL_PATTERN.test(stripped)) {
+  const negation = hasNegatedCouncilApprovalOrPass(stripped);
+  if (negation.disapproval) {
     return { label: "BLOCK", kind: "block" };
   }
-  if (NEGATED_PASS_PATTERN.test(stripped)) {
+  if (negation.negatedPass) {
     return { label: "FAIL", kind: "block" };
   }
   if (/\b(?:block|blocked|reject|rejected)\b/iu.test(stripped)) {

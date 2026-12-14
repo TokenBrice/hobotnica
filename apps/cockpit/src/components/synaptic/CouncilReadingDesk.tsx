@@ -137,21 +137,25 @@ export function CouncilReadingDesk({
   const deltaStatus = row ? (roundDelta?.statusByTopicKey[row.topicKey] ?? null) : null;
   const silentOpen = row !== null && expandedSilentTopicKey === row.topicKey;
 
-  const { raisedEntries, explicitPassEntries, silentEntries } = useMemo(() => {
+  const { raisedEntries, explicitPassEntries, silentEntries, unavailableEntries } = useMemo(() => {
     if (row === null) {
       return {
         raisedEntries: [] as ReadonlyArray<DeskEntry>,
         explicitPassEntries: [] as ReadonlyArray<DeskEntry>,
         silentEntries: [] as ReadonlyArray<DeskEntry>,
+        unavailableEntries: [] as ReadonlyArray<DeskEntry>,
       };
     }
     const raised: DeskEntry[] = [];
     const passed: DeskEntry[] = [];
     const silent: DeskEntry[] = [];
+    const unavailable: DeskEntry[] = [];
     seats.forEach((seat, order) => {
       const cell = row.cellsBySeatKey[seat.key];
       if (!cell) return;
-      if (cell.stance === "raised") {
+      if (seat.reportState !== "ready") {
+        unavailable.push({ seat, cell, order });
+      } else if (cell.stance === "raised") {
         raised.push({ seat, cell, order });
       } else if (cell.stance === "explicit_pass") {
         passed.push({ seat, cell, order });
@@ -170,6 +174,7 @@ export function CouncilReadingDesk({
       raisedEntries: raised,
       explicitPassEntries: passed,
       silentEntries: silent,
+      unavailableEntries: unavailable,
     };
   }, [loneBlockerSeatKeys, row, seats]);
 
@@ -210,15 +215,25 @@ export function CouncilReadingDesk({
         onClick={() => onSelectSeat(seat)}
       >
         <div className="syn-council-evidence-head">
-          <span className="syn-council-dot" aria-hidden="true" />
-          {seatBadge !== null ? (
-            <span className="syn-council-seat-num" data-seat-index-badge={String(seat.seatIndex)}>
-              {seatBadge}
-            </span>
-          ) : null}
-          <span className="syn-council-evidence-title" title={seat.title}>
-            {seat.title}
-          </span>
+          <button
+            type="button"
+            className="syn-council-evidence-select"
+            aria-pressed={isFocused}
+            data-select-seat={seat.key}
+            title={seat.title}
+            onClick={(event) => {
+              event.stopPropagation();
+              onSelectSeat(seat);
+            }}
+          >
+            <span className="syn-council-dot" aria-hidden="true" />
+            {seatBadge !== null ? (
+              <span className="syn-council-seat-num" data-seat-index-badge={String(seat.seatIndex)}>
+                {seatBadge}
+              </span>
+            ) : null}
+            <span className="syn-council-evidence-title">{seat.title}</span>
+          </button>
           {isLoneBlocker ? (
             <span className="syn-council-lone-chip" data-lone-blocker-chip="true">
               {t("LONE BLOCKER")}
@@ -468,6 +483,58 @@ export function CouncilReadingDesk({
                     })}
                   </ul>
                 ) : null}
+              </section>
+            ) : null}
+
+            {unavailableEntries.length > 0 ? (
+              <section
+                aria-label={t("Not reported")}
+                data-reading-desk-section="unavailable"
+                className="syn-council-desk-section"
+              >
+                <div className="syn-council-desk-section-head syn-council-mono">
+                  <span>{t("Not reported")}</span>
+                  <span className="syn-council-desk-count">{unavailableEntries.length}</span>
+                </div>
+                <ul className="syn-council-silent-list" data-unavailable-seats-list="true">
+                  {unavailableEntries.map(({ seat, cell }) => {
+                    const input = inputsByKey.get(seat.key);
+                    const seatBadge = formatSeatIdentityBadge(seat.seatIndex, t);
+                    return (
+                      <li
+                        key={seat.key}
+                        className="syn-council-silent-row"
+                        style={seatColorStyle(seat.providerColorVar)}
+                        data-evidence-seat-key={seat.key}
+                        data-report-state={seat.reportState}
+                        data-focused-passage={focusedSeatKey === seat.key ? "true" : undefined}
+                      >
+                        <span className="syn-council-dot" aria-hidden="true" />
+                        {seatBadge !== null ? (
+                          <span className="syn-council-seat-num">{seatBadge}</span>
+                        ) : null}
+                        <span className="syn-council-silent-title">{seat.title}</span>
+                        <span className="syn-council-silent-status syn-council-mono">
+                          {formatCouncilCellLabel(cell, row.topicKey, t)}
+                        </span>
+                        {input ? (
+                          <button
+                            type="button"
+                            className="syn-council-link-btn"
+                            data-report-seat={seat.subagentId}
+                            aria-label={t("Inspect {title}", { title: seat.title })}
+                            onClick={() => {
+                              onSelectSeat(seat);
+                              onInspectSeat(input.agent);
+                            }}
+                          >
+                            {t("Inspect seat")}
+                          </button>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
               </section>
             ) : null}
 
