@@ -27,6 +27,7 @@ use url::Url;
 const NIGHTRUNNER_BACKGROUND: tauri::window::Color = tauri::window::Color(6, 10, 20, 255);
 const APP_TITLE: &str = "Hobotnica";
 const READINESS_TIMEOUT: Duration = Duration::from_millis(300);
+const MAX_CONSECUTIVE_IDLE_SKIPS: u32 = 15;
 const RESUME_ARG: &str = "--resume-after-upgrade";
 
 const INIT_SCRIPT: &str = r#"
@@ -156,18 +157,63 @@ fn release_before_relaunch<R: tauri::Runtime>(
     }
 }
 
-fn process_is_alive(pid: u32) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProcIdentity {
+    state: char,
+    starttime: u64,
+}
+
+/// Parses Linux `/proc/<pid>/stat` fields 3 (`state`) and 22 (`starttime`) after the last `')'`.
+fn parse_proc_stat(stat: &str) -> Option<ProcIdentity> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_ascii_whitespace();
+    let state_field = fields.next()?;
+    if state_field.len() != 1 {
+        return None;
+    }
+    let state = state_field.chars().next()?;
+    // Field 3 (`state`) is consumed; field 22 (`starttime`) is 18 fields past field 4 (`ppid`).
+    let starttime = fields.nth(18)?.parse::<u64>().ok()?;
+    Some(ProcIdentity { state, starttime })
+}
+
+fn kill_zero_succeeds(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return false;
     };
     if pid <= 0 {
         return false;
     }
-    // SAFETY: signal 0 checks process existence without delivering a signal.
-    if unsafe { libc::kill(pid, 0) } == 0 {
-        return true;
+    // SAFETY: signal 0 checks process existence and same-user permission without delivering a signal.
+    // Only ret == 0 counts as alive; EPERM belongs to another user or privileged process.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+fn live_process_starttime_with(kill_zero_ok: bool, proc_stat: Option<&str>) -> Option<u64> {
+    if !kill_zero_ok {
+        return None;
     }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    let identity = parse_proc_stat(proc_stat?)?;
+    (!matches!(identity.state, 'Z' | 'X' | 'x')).then_some(identity.starttime)
+}
+
+fn live_process_starttime(pid: u32) -> Option<u64> {
+    if !kill_zero_succeeds(pid) {
+        return None;
+    }
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+    live_process_starttime_with(true, stat.as_deref())
+}
+
+pub(crate) fn process_is_alive(pid: u32) -> bool {
+    live_process_starttime(pid).is_some()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProbeOutcome {
+    ready: bool,
+    probed_http: bool,
+    starttime: Option<u64>,
 }
 
 #[derive(Default)]
@@ -175,6 +221,8 @@ struct ServerRecovery {
     had_readiness: bool,
     lost_readiness: bool,
     boot: Option<(u32, String)>,
+    observed_starttime: Option<u64>,
+    consecutive_idle_skips: u32,
 }
 
 impl ServerRecovery {
@@ -190,40 +238,84 @@ impl ServerRecovery {
         &self,
         recovering: bool,
         manual: bool,
+        direct_http_owner: bool,
         boot: Option<&(u32, String)>,
-        is_alive: impl FnOnce(u32) -> bool,
+        read_starttime: impl FnOnce(u32) -> Option<u64>,
     ) -> bool {
-        if recovering || manual || !self.had_readiness || self.lost_readiness {
+        if recovering
+            || manual
+            || !direct_http_owner
+            || !self.had_readiness
+            || self.lost_readiness
+            || self.consecutive_idle_skips >= MAX_CONSECUTIVE_IDLE_SKIPS
+        {
             return false;
         }
-        match (&self.boot, boot) {
-            (Some(observed), Some(current)) if observed == current => is_alive(current.0),
+        match (&self.boot, boot, self.observed_starttime) {
+            (Some(observed), Some(current), Some(expected_start)) if observed == current => {
+                read_starttime(current.0) == Some(expected_start)
+            }
             _ => false,
         }
     }
 
     fn probe_readiness(
-        &self,
+        &mut self,
         recovering: bool,
         manual: bool,
+        direct_http_owner: bool,
         boot: Option<&(u32, String)>,
-        is_alive: impl FnOnce(u32) -> bool,
+        mut read_starttime: impl FnMut(u32) -> Option<u64>,
         probe_http: impl FnOnce() -> bool,
-    ) -> bool {
-        if self.can_skip_idle_probe(recovering, manual, boot, is_alive) {
-            true
+    ) -> ProbeOutcome {
+        if self.can_skip_idle_probe(
+            recovering,
+            manual,
+            direct_http_owner,
+            boot,
+            &mut read_starttime,
+        ) {
+            self.consecutive_idle_skips += 1;
+            return ProbeOutcome {
+                ready: true,
+                probed_http: false,
+                starttime: self.observed_starttime,
+            };
+        }
+        self.consecutive_idle_skips = 0;
+        let ready = probe_http();
+        let starttime = if ready {
+            boot.and_then(|(pid, _)| read_starttime(*pid))
         } else {
-            probe_http()
+            None
+        };
+        ProbeOutcome {
+            ready,
+            probed_http: true,
+            starttime,
         }
     }
 
-    fn observe(&mut self, ready: bool, boot: Option<(u32, String)>) {
+    fn observe(
+        &mut self,
+        ready: bool,
+        boot: Option<(u32, String)>,
+        starttime: Option<u64>,
+        probed_http: bool,
+    ) {
         self.lost_readiness = self.had_readiness && !ready;
         if ready {
             self.had_readiness = true;
             if boot.is_some() {
                 self.boot = boot;
             }
+            if probed_http {
+                self.observed_starttime = starttime;
+                self.consecutive_idle_skips = 0;
+            }
+        } else {
+            self.observed_starttime = None;
+            self.consecutive_idle_skips = 0;
         }
     }
 }
@@ -380,17 +472,27 @@ impl LaunchRecovery {
         tauri::async_runtime::spawn_blocking(move || {
             let runtime = recovery.config.server_runtime();
             let boot = runtime.as_ref().map(local_server::LocalRuntime::boot);
+            let direct_http_owner = runtime
+                .as_ref()
+                .is_some_and(|rt| rt.serves_base_url_directly(&recovery.config.base_url));
             let mut server = recovery.server.lock().unwrap();
-            let ready =
-                server.probe_readiness(recovering, manual, boot.as_ref(), process_is_alive, || {
-                    recovery.config.is_server_ready(READINESS_TIMEOUT)
-                });
+            let outcome = server.probe_readiness(
+                recovering,
+                manual,
+                direct_http_owner,
+                boot.as_ref(),
+                live_process_starttime,
+                || recovery.config.is_server_ready(READINESS_TIMEOUT),
+            );
+            let ready = outcome.ready;
             let restarted = ready && server.restarted(boot.as_ref());
             if !recovering && !restarted {
                 server.observe(
                     ready
                         && (!recovery.config.requires_local_auth(&recovery.env) || boot.is_some()),
                     boot,
+                    outcome.starttime,
+                    outcome.probed_http,
                 );
                 drop(server);
                 if ready && *recovery.pending_target.lock().unwrap() != LaunchTarget::Cockpit {
@@ -421,7 +523,12 @@ impl LaunchRecovery {
                     ready,
                 )
             };
-            server.observe(launch.is_some(), boot);
+            server.observe(
+                launch.is_some(),
+                boot,
+                outcome.starttime,
+                outcome.probed_http,
+            );
             drop(server);
             let replacement = if restarted && launch.is_some() {
                 recovery
@@ -763,20 +870,20 @@ mod tests {
     fn detects_restart_only_after_http_is_ready() {
         let mut recovery = ServerRecovery::default();
         let boot = |pid| Some((pid, format!("start-{pid}")));
-        recovery.observe(false, None);
+        recovery.observe(false, None, None, true);
         assert!(!recovery.restarted(boot(1).as_ref()));
-        recovery.observe(true, boot(1));
-        recovery.observe(false, boot(2));
+        recovery.observe(true, boot(1), Some(100), true);
+        recovery.observe(false, boot(2), None, true);
         assert!(!recovery.restarted(boot(1).as_ref()));
         assert!(recovery.restarted(boot(2).as_ref()));
-        recovery.observe(true, boot(2));
+        recovery.observe(true, boot(2), Some(200), true);
         assert!(!recovery.restarted(boot(2).as_ref()));
 
         let mut no_record = ServerRecovery::default();
-        no_record.observe(true, None);
-        no_record.observe(false, None);
+        no_record.observe(true, None, None, true);
+        no_record.observe(false, None, None, true);
         assert!(no_record.restarted(None));
-        no_record.observe(true, None);
+        no_record.observe(true, None, None, true);
         assert!(!no_record.restarted(None));
     }
 
@@ -895,120 +1002,339 @@ mod tests {
 
         // Initial check before readiness is observed must probe HTTP.
         let mut http_probes = 0;
-        let ready = recovery.probe_readiness(
+        let outcome = recovery.probe_readiness(
             false,
             false,
+            true,
             Some(&boot_a),
-            |_| true,
+            |pid| (pid == 4242).then_some(1000),
             || {
                 http_probes += 1;
                 true
             },
         );
-        assert!(ready);
+        assert!(outcome.ready);
+        assert!(outcome.probed_http);
+        assert_eq!(outcome.starttime, Some(1000));
         assert_eq!(http_probes, 1);
-        recovery.observe(ready, Some(boot_a.clone()));
+        recovery.observe(
+            outcome.ready,
+            Some(boot_a.clone()),
+            outcome.starttime,
+            outcome.probed_http,
+        );
 
-        // Idle poll with the same live (pid, started_at) skips the loopback HTTP probe.
-        let ready = recovery.probe_readiness(
+        // Idle poll with the same live (pid, started_at, starttime) skips the loopback HTTP probe.
+        let outcome = recovery.probe_readiness(
             false,
             false,
+            true,
             Some(&boot_a),
-            |pid| pid == 4242,
+            |pid| (pid == 4242).then_some(1000),
             || {
                 http_probes += 1;
-                panic!("idle poll should not hit HTTP when same runtime PID is alive");
+                panic!(
+                    "idle poll should not hit HTTP when same runtime PID and starttime are alive"
+                );
             },
         );
-        assert!(ready);
+        assert!(outcome.ready);
+        assert!(!outcome.probed_http);
         assert!(!recovery.restarted(Some(&boot_a)));
         assert_eq!(http_probes, 1);
 
         // Manual or recovering polls always perform full HTTP readiness checks.
         for (recovering, manual) in [(true, false), (false, true), (true, true)] {
             let before = http_probes;
-            assert!(recovery.probe_readiness(
+            let outcome = recovery.probe_readiness(
                 recovering,
                 manual,
+                true,
                 Some(&boot_a),
-                |_| true,
+                |_| Some(1000),
                 || {
                     http_probes += 1;
                     true
                 },
-            ));
+            );
+            assert!(outcome.ready);
+            assert!(outcome.probed_http);
             assert_eq!(http_probes, before + 1);
         }
 
         // Changed started_at or changed PID falls back to HTTP probe and reports restart.
         for changed in [&boot_same_pid_new_start, &boot_new_pid] {
             let before = http_probes;
-            let ready = recovery.probe_readiness(
+            let outcome = recovery.probe_readiness(
                 false,
                 false,
+                true,
                 Some(changed),
-                |_| true,
+                |_| Some(1000),
                 || {
                     http_probes += 1;
                     true
                 },
             );
-            assert!(ready);
+            assert!(outcome.ready);
+            assert!(outcome.probed_http);
             assert_eq!(http_probes, before + 1);
             assert!(recovery.restarted(Some(changed)));
         }
 
         // Missing runtime record falls back to HTTP probe.
         let before = http_probes;
-        assert!(recovery.probe_readiness(
+        let outcome = recovery.probe_readiness(
             false,
             false,
+            true,
             None,
-            |_| true,
+            |_| Some(1000),
             || {
                 http_probes += 1;
                 true
             },
-        ));
+        );
+        assert!(outcome.ready);
+        assert!(outcome.probed_http);
         assert_eq!(http_probes, before + 1);
 
         // Dead PID with the same runtime record falls back to HTTP probe and loses readiness.
         let before = http_probes;
-        let ready = recovery.probe_readiness(
+        let outcome = recovery.probe_readiness(
             false,
             false,
+            true,
             Some(&boot_a),
-            |_| false,
+            |_| None,
             || {
                 http_probes += 1;
                 false
             },
         );
-        assert!(!ready);
+        assert!(!outcome.ready);
+        assert!(outcome.probed_http);
         assert_eq!(http_probes, before + 1);
-        recovery.observe(ready, Some(boot_a.clone()));
+        recovery.observe(
+            outcome.ready,
+            Some(boot_a.clone()),
+            outcome.starttime,
+            outcome.probed_http,
+        );
         assert!(recovery.lost_readiness);
 
         // After readiness is lost, the next poll cannot skip HTTP even if PID looks alive.
         let before = http_probes;
-        assert!(recovery.probe_readiness(
+        let outcome = recovery.probe_readiness(
             false,
             false,
+            true,
             Some(&boot_a),
-            |_| true,
+            |_| Some(1000),
             || {
                 http_probes += 1;
                 true
             },
-        ));
+        );
+        assert!(outcome.ready);
+        assert!(outcome.probed_http);
         assert_eq!(http_probes, before + 1);
     }
 
     #[test]
-    fn process_is_alive_handles_self_and_invalid_pids() {
+    fn process_is_alive_rejects_eperm_dead_and_zombie_processes() {
+        let make_stat = |comm: &str, state: char, starttime: u64| {
+            format!(
+                "4242 ({comm}) {state} 1 4242 4242 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 {starttime} 100 20"
+            )
+        };
+
+        // Live process identity handles spaces and nested parentheses inside comm.
+        let live_stat = make_stat("node (main worker)", 'S', 987_654);
+        assert_eq!(
+            parse_proc_stat(&live_stat),
+            Some(ProcIdentity {
+                state: 'S',
+                starttime: 987_654
+            })
+        );
+        assert_eq!(
+            live_process_starttime_with(true, Some(&live_stat)),
+            Some(987_654)
+        );
+        // EPERM / ESRCH (kill(pid, 0) != 0) is always rejected even if /proc/<pid>/stat is readable.
+        assert_eq!(live_process_starttime_with(false, Some(&live_stat)), None);
+        // Zombie and dead states are rejected even when kill(pid, 0) == 0.
+        for bad_state in ['Z', 'X', 'x'] {
+            let stat = make_stat("node", bad_state, 987_654);
+            assert_eq!(
+                live_process_starttime_with(true, Some(&stat)),
+                None,
+                "state {bad_state}"
+            );
+        }
+        assert_eq!(live_process_starttime_with(true, None), None);
+        assert_eq!(parse_proc_stat("4242 (truncated) S 1 2"), None);
+
         assert!(process_is_alive(std::process::id()));
+        assert!(live_process_starttime(std::process::id()).is_some());
         assert!(!process_is_alive(0));
         assert!(!process_is_alive(u32::MAX));
+        // PID 1 is owned by root; non-root kill(1, 0) returns EPERM and must not count as alive.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!process_is_alive(1));
+        }
+    }
+
+    #[test]
+    fn idle_probe_detects_pid_reuse_via_starttime_mismatch() {
+        let mut recovery = ServerRecovery::default();
+        let boot = (4242, "2026-12-14T10:00:00Z".to_string());
+        let mut http_probes = 0;
+
+        let initial = recovery.probe_readiness(
+            false,
+            false,
+            true,
+            Some(&boot),
+            |_| Some(1000),
+            || {
+                http_probes += 1;
+                true
+            },
+        );
+        recovery.observe(
+            initial.ready,
+            Some(boot.clone()),
+            initial.starttime,
+            initial.probed_http,
+        );
+        assert_eq!(http_probes, 1);
+
+        // Same PID with a different kernel starttime (PID reuse) must force an HTTP probe.
+        let reused = recovery.probe_readiness(
+            false,
+            false,
+            true,
+            Some(&boot),
+            |_| Some(2500),
+            || {
+                http_probes += 1;
+                false
+            },
+        );
+        assert!(!reused.ready);
+        assert!(reused.probed_http);
+        assert_eq!(http_probes, 2);
+        recovery.observe(
+            reused.ready,
+            Some(boot),
+            reused.starttime,
+            reused.probed_http,
+        );
+        assert!(recovery.lost_readiness);
+    }
+
+    #[test]
+    fn idle_probe_forces_periodic_http_check_after_skip_limit() {
+        let mut recovery = ServerRecovery::default();
+        let boot = (4242, "2026-12-14T10:00:00Z".to_string());
+        let mut http_probes = 0;
+
+        let initial = recovery.probe_readiness(
+            false,
+            false,
+            true,
+            Some(&boot),
+            |_| Some(1000),
+            || {
+                http_probes += 1;
+                true
+            },
+        );
+        recovery.observe(
+            initial.ready,
+            Some(boot.clone()),
+            initial.starttime,
+            initial.probed_http,
+        );
+        assert_eq!(http_probes, 1);
+
+        for _ in 0..MAX_CONSECUTIVE_IDLE_SKIPS {
+            let skipped = recovery.probe_readiness(
+                false,
+                false,
+                true,
+                Some(&boot),
+                |_| Some(1000),
+                || {
+                    http_probes += 1;
+                    true
+                },
+            );
+            assert!(skipped.ready);
+            assert!(!skipped.probed_http);
+            recovery.observe(
+                skipped.ready,
+                Some(boot.clone()),
+                skipped.starttime,
+                skipped.probed_http,
+            );
+        }
+        assert_eq!(http_probes, 1);
+
+        // The next idle tick hits the bound and runs a real HTTP probe to catch wedged listeners.
+        let periodic = recovery.probe_readiness(
+            false,
+            false,
+            true,
+            Some(&boot),
+            |_| Some(1000),
+            || {
+                http_probes += 1;
+                false
+            },
+        );
+        assert!(!periodic.ready);
+        assert!(periodic.probed_http);
+        assert_eq!(http_probes, 2);
+        recovery.observe(
+            periodic.ready,
+            Some(boot),
+            periodic.starttime,
+            periodic.probed_http,
+        );
+        assert!(recovery.lost_readiness);
+    }
+
+    #[test]
+    fn idle_probe_never_skips_when_dev_url_differs_from_backend_origin() {
+        let mut recovery = ServerRecovery::default();
+        let boot = (4242, "2026-12-14T10:00:00Z".to_string());
+        let mut http_probes = 0;
+
+        for tick in 0..3 {
+            let outcome = recovery.probe_readiness(
+                false,
+                false,
+                false,
+                Some(&boot),
+                |_| Some(1000),
+                || {
+                    http_probes += 1;
+                    true
+                },
+            );
+            assert!(outcome.ready);
+            assert!(outcome.probed_http);
+            assert_eq!(http_probes, tick + 1);
+            recovery.observe(
+                outcome.ready,
+                Some(boot.clone()),
+                outcome.starttime,
+                outcome.probed_http,
+            );
+        }
     }
 
     #[test]

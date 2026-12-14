@@ -214,6 +214,58 @@ describe("approvalResolution", () => {
     expect(buildApprovalSignature(null, request)).toBeNull();
   });
 
+  it("isolates resolveInlineApproval by thread ownership and ignores cross-thread requestId collisions", () => {
+    const request = makeRuntimeRequest({ id: "req-shared" });
+    const foreignItem = makeApprovalItem({
+      id: "item-child",
+      threadId: "child-1",
+      requestId: "req-shared",
+      prompt: "echo safe",
+    });
+    const row = makeInboxRow({
+      action: {
+        kind: "approval",
+        id: "req-shared",
+        summary: "Run tests",
+        createdAt: "2026-04-01T10:00:00.000Z",
+      },
+    });
+
+    // Only child-1 owns the approval item for req-shared; thread-1 must not match it.
+    const foreignOnlyProjection = makeProjection({
+      turnItems: [],
+      visibleTurnItems: [
+        {
+          item: foreignItem,
+          sourceThreadId: "child-1",
+          sourceItemId: "item-child",
+        } as WireOrchestrationV2ThreadProjection["visibleTurnItems"][number],
+      ],
+      runtimeRequests: [request],
+    });
+    expect(resolveInlineApproval(row, [foreignOnlyProjection])).toBeNull();
+
+    // Even when child-1 has a safe item with the same requestId, thread-1's escalated item must win.
+    const escalatedOwnItem = makeApprovalItem({
+      id: "item-own",
+      threadId: "thread-1",
+      requestId: "req-shared",
+      fullAccessOverride: "ask_rule",
+    });
+    const mixedProjection = makeProjection({
+      turnItems: [escalatedOwnItem],
+      visibleTurnItems: [
+        {
+          item: foreignItem,
+          sourceThreadId: "child-1",
+          sourceItemId: "item-child",
+        } as WireOrchestrationV2ThreadProjection["visibleTurnItems"][number],
+      ],
+      runtimeRequests: [request],
+    });
+    expect(resolveInlineApproval(row, [mixedProjection])).toBeNull();
+  });
+
   it("reviews approvals for triage and rejects resolved or drifted targets", () => {
     const item = makeApprovalItem();
     const request = makeRuntimeRequest();

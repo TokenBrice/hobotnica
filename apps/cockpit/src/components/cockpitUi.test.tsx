@@ -906,6 +906,98 @@ describe("cockpit core MVP components", () => {
     }
   });
 
+  it("QueueTray ignores Escape during IME composition and closes inline editor on plain Escape", () => {
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeBaseProjection(),
+      runs: [
+        {
+          id: "run-queued-ime",
+          threadId: "thread-1",
+          ordinal: 1,
+          providerInstanceId: "claudeAgent",
+          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          providerThreadId: null,
+          userMessageId: "msg-ime",
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "queued",
+          queuePosition: 0,
+          queueHeld: false,
+          requestedAt: T0,
+          startedAt: null,
+          completedAt: null,
+          contextHandoffId: null,
+        },
+      ],
+      messages: [
+        {
+          id: "msg-ime",
+          threadId: "thread-1",
+          runId: "run-queued-ime",
+          nodeId: null,
+          createdBy: "user",
+          creationSource: "web",
+          role: "user",
+          text: "Queued prompt",
+          attachments: [],
+          streaming: false,
+          createdAt: T0,
+          updatedAt: T0,
+        },
+      ],
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection,
+      },
+    });
+
+    act(() => {
+      root.render(<QueueTray threadId="thread-1" />);
+    });
+
+    const editBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Edit queued message"]',
+    );
+    expect(editBtn).not.toBeNull();
+    act(() => {
+      editBtn!.click();
+    });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Edit queued prompt"]',
+    );
+    expect(textarea).not.toBeNull();
+
+    // IME composing Escape must not close the inline editor.
+    act(() => {
+      textarea!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }),
+      );
+    });
+    expect(container.querySelector('textarea[aria-label="Edit queued prompt"]')).not.toBeNull();
+
+    // Legacy WebKitGTK/Chromium IME keyCode 229 must also keep the inline editor open.
+    act(() => {
+      const legacyImeEvent = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+      Object.defineProperty(legacyImeEvent, "keyCode", { value: 229 });
+      textarea!.dispatchEvent(legacyImeEvent);
+    });
+    expect(container.querySelector('textarea[aria-label="Edit queued prompt"]')).not.toBeNull();
+
+    // Plain Escape closes the inline editor.
+    act(() => {
+      textarea!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", isComposing: false, bubbles: true }),
+      );
+    });
+    expect(container.querySelector('textarea[aria-label="Edit queued prompt"]')).toBeNull();
+  });
+
   it("Composer resets non-sticky ultrathink after sending, routes Enter vs Ctrl+Enter, and avoids draft clobbering during upload/send", async () => {
     let resolveSubmit: (() => void) | null = null;
     const onSubmitMessage = vi

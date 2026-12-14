@@ -1,4 +1,11 @@
-import { useCallback, useMemo, useSyncExternalStore, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 
 import { readIsHalfTileViewport, readViewportWidth } from "./workspaceLayout.ts";
 
@@ -54,16 +61,109 @@ export interface UseElementSizeOptions {
   readonly observeWindowResize?: boolean;
 }
 
+interface ElementSizeConfig {
+  readonly enabled: boolean;
+  readonly measurement: "client" | "rect";
+  readonly observeWindowResize: boolean;
+}
+
 function createElementSizeStore() {
   const latest: { current: ElementSize } = { current: ZERO_ELEMENT_SIZE };
+  let listener: (() => void) | null = null;
+  let observedElement: HTMLElement | null = null;
+  let activeConfig: ElementSizeConfig | null = null;
+  let observer: ResizeObserver | null = null;
+  let unsubWindow: (() => void) | null = null;
+
+  const set = (next: ElementSize): boolean => {
+    if (latest.current.width === next.width && latest.current.height === next.height) {
+      return false;
+    }
+    latest.current = next;
+    return true;
+  };
+
+  const detach = () => {
+    unsubWindow?.();
+    unsubWindow = null;
+    observer?.disconnect();
+    observer = null;
+    observedElement = null;
+    activeConfig = null;
+  };
+
+  const attach = (element: HTMLElement | null, config: ElementSizeConfig) => {
+    if (!config.enabled || element === null || listener === null) {
+      detach();
+      return;
+    }
+    if (
+      observedElement === element &&
+      activeConfig !== null &&
+      activeConfig.measurement === config.measurement &&
+      activeConfig.observeWindowResize === config.observeWindowResize
+    ) {
+      return;
+    }
+    detach();
+    observedElement = element;
+    activeConfig = config;
+
+    const publish = (width: number, height: number) => {
+      if (config.measurement === "client") {
+        const w = Math.round(width);
+        const h = Math.round(height);
+        if (w === 0 || h === 0) return;
+        if (set({ width: w, height: h })) listener?.();
+        return;
+      }
+      if (width <= 0) return;
+      const nextHeight = Math.max(0, height);
+      if (set({ width, height: nextHeight })) listener?.();
+    };
+
+    const measureFromDom = () => {
+      if (observedElement === null) return;
+      if (config.measurement === "client") {
+        publish(observedElement.clientWidth, observedElement.clientHeight);
+      } else {
+        const rect = observedElement.getBoundingClientRect();
+        publish(rect.width, rect.height);
+      }
+    };
+
+    measureFromDom();
+
+    if (config.observeWindowResize) {
+      unsubWindow = subscribeWindowResize(measureFromDom);
+    }
+    if (typeof globalThis.ResizeObserver !== "undefined") {
+      observer = new globalThis.ResizeObserver((entries) => {
+        if (config.measurement === "rect") {
+          const rect = entries[0]?.contentRect;
+          if (rect !== undefined) {
+            publish(rect.width, rect.height);
+            return;
+          }
+        }
+        measureFromDom();
+      });
+      observer.observe(element);
+    }
+  };
+
   return {
     latest,
-    set(next: ElementSize): boolean {
-      if (latest.current.width === next.width && latest.current.height === next.height) {
-        return false;
-      }
-      latest.current = next;
-      return true;
+    subscribe(onStoreChange: () => void, element: HTMLElement | null, config: ElementSizeConfig) {
+      listener = onStoreChange;
+      attach(element, config);
+      return () => {
+        listener = null;
+        detach();
+      };
+    },
+    sync(element: HTMLElement | null, config: ElementSizeConfig) {
+      attach(element, config);
     },
     getSnapshot: () => latest.current,
   };
@@ -77,62 +177,18 @@ export function useElementSizeWithRef(
   const store = useMemo(() => createElementSizeStore(), []);
 
   const subscribe = useCallback(
-    (onStoreChange: () => void) => {
-      if (!enabled) return () => undefined;
-      const el = ref.current;
-      if (el === null) return () => undefined;
-
-      const publish = (width: number, height: number) => {
-        if (measurement === "client") {
-          const w = Math.round(width);
-          const h = Math.round(height);
-          if (w === 0 || h === 0) return;
-          if (store.set({ width: w, height: h })) onStoreChange();
-          return;
-        }
-        if (width <= 0) return;
-        const nextHeight = Math.max(0, height);
-        if (store.set({ width, height: nextHeight })) onStoreChange();
-      };
-
-      const measureFromDom = () => {
-        const node = ref.current;
-        if (node === null) return;
-        if (measurement === "client") {
-          publish(node.clientWidth, node.clientHeight);
-        } else {
-          const rect = node.getBoundingClientRect();
-          publish(rect.width, rect.height);
-        }
-      };
-
-      measureFromDom();
-
-      const unsubWindow = observeWindowResize ? subscribeWindowResize(measureFromDom) : null;
-      let observer: ResizeObserver | null = null;
-      if (typeof globalThis.ResizeObserver !== "undefined") {
-        observer = new globalThis.ResizeObserver((entries) => {
-          if (measurement === "rect") {
-            const rect = entries[0]?.contentRect;
-            if (rect !== undefined) {
-              publish(rect.width, rect.height);
-              return;
-            }
-          }
-          measureFromDom();
-        });
-        observer.observe(el);
-      }
-
-      return () => {
-        unsubWindow?.();
-        observer?.disconnect();
-      };
-    },
+    (onStoreChange: () => void) =>
+      store.subscribe(onStoreChange, ref.current, { enabled, measurement, observeWindowResize }),
     [enabled, measurement, observeWindowResize, ref, store],
   );
 
   const size = useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps ResizeObserver and window resize listeners attached when ref.current mounts or swaps after initial subscribe
+  useEffect(() => {
+    store.sync(ref.current, { enabled, measurement, observeWindowResize });
+  });
+
   return [size, store.latest];
 }
 
@@ -153,17 +209,104 @@ export interface UseObservedMeasurementOptions<T> {
   readonly observeWindowResize?: boolean;
 }
 
-function createMeasurementStore<T>(
-  initialValue: T,
-  resetKey: string | number | boolean | null | undefined,
-) {
-  let current = initialValue;
+const UNSET_MEASUREMENT = Symbol("unset-measurement");
+
+interface MeasurementCallbacks<T> {
+  readonly initialValue: T;
+  readonly measure: () => T | undefined;
+  readonly equals: (left: T, right: T) => boolean;
+  readonly targets?: (() => ReadonlyArray<Element | null | undefined>) | undefined;
+}
+
+function sameElementList(left: ReadonlyArray<Element>, right: ReadonlyArray<Element>): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function resolveTargets(
+  targets?: () => ReadonlyArray<Element | null | undefined>,
+): ReadonlyArray<Element> {
+  if (targets === undefined) return [];
+  return targets().filter((el): el is Element => el !== null && el !== undefined);
+}
+
+function createMeasurementStore<T>(resetKey: string | number | boolean | null | undefined) {
+  let current: T | typeof UNSET_MEASUREMENT = UNSET_MEASUREMENT;
+  let listener: (() => void) | null = null;
+  let readCallbacks: (() => MeasurementCallbacks<T>) | null = null;
+  let observer: ResizeObserver | null = null;
+  let observedElements: ReadonlyArray<Element> = [];
+  let unsubWindow: (() => void) | null = null;
+
+  const update = (
+    next: T | undefined,
+    initialValue: T,
+    equals: (left: T, right: T) => boolean,
+  ): boolean => {
+    if (next === undefined) return false;
+    const baseline = current === UNSET_MEASUREMENT ? initialValue : current;
+    if (equals(baseline, next)) return false;
+    current = next;
+    return true;
+  };
+
+  const sync = () => {
+    if (readCallbacks === null || listener === null) return;
+    const { initialValue, measure, equals } = readCallbacks();
+    if (update(measure(), initialValue, equals)) listener();
+  };
+
+  const attachTargets = (elements: ReadonlyArray<Element>) => {
+    observer?.disconnect();
+    observer = null;
+    observedElements = elements;
+    if (typeof globalThis.ResizeObserver !== "undefined" && elements.length > 0) {
+      observer = new globalThis.ResizeObserver(sync);
+      for (const el of elements) {
+        observer.observe(el);
+      }
+    }
+  };
+
+  const detach = () => {
+    unsubWindow?.();
+    unsubWindow = null;
+    observer?.disconnect();
+    observer = null;
+    observedElements = [];
+  };
+
   return {
     resetKey,
-    update(next: T | undefined, equals: (left: T, right: T) => boolean): boolean {
-      if (next === undefined || equals(current, next)) return false;
-      current = next;
-      return true;
+    subscribe(
+      onStoreChange: () => void,
+      options: {
+        readonly observeWindowResize: boolean;
+        readonly readCallbacks: () => MeasurementCallbacks<T>;
+      },
+    ) {
+      listener = onStoreChange;
+      readCallbacks = options.readCallbacks;
+      sync();
+      if (options.observeWindowResize) {
+        unsubWindow = subscribeWindowResize(sync);
+      }
+      attachTargets(resolveTargets(readCallbacks().targets));
+      return () => {
+        listener = null;
+        readCallbacks = null;
+        detach();
+      };
+    },
+    syncTargets() {
+      if (listener === null || readCallbacks === null) return;
+      const nextElements = resolveTargets(readCallbacks().targets);
+      if (sameElementList(observedElements, nextElements)) return;
+      attachTargets(nextElements);
+      sync();
     },
     getSnapshot: () => current,
   };
@@ -183,36 +326,29 @@ export function useObservedMeasurement<T>(options: UseObservedMeasurementOptions
     targets,
     observeWindowResize = false,
   } = options;
-  const store = useMemo(
-    () => createMeasurementStore(initialValue, resetKey),
-    [initialValue, resetKey],
-  );
+  const callbacksRef = useRef<MeasurementCallbacks<T>>({ initialValue, measure, equals, targets });
+  // Store resets only on `resetKey` so inline `initialValue` literals never recreate the store.
+  const store = useMemo(() => createMeasurementStore<T>(resetKey), [resetKey]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps latest measurement callbacks and ResizeObserver targets aligned with mounted DOM nodes
+  useEffect(() => {
+    callbacksRef.current = { initialValue, measure, equals, targets };
+    if (enabled) {
+      store.syncTargets();
+    }
+  });
 
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
       if (!enabled) return () => undefined;
-      const sync = () => {
-        if (store.update(measure(), equals)) onStoreChange();
-      };
-      sync();
-      const unsubWindow = observeWindowResize ? subscribeWindowResize(sync) : null;
-      let observer: ResizeObserver | null = null;
-      if (typeof globalThis.ResizeObserver !== "undefined" && targets !== undefined) {
-        const elements = targets().filter((el): el is Element => el !== null && el !== undefined);
-        if (elements.length > 0) {
-          observer = new globalThis.ResizeObserver(sync);
-          for (const el of elements) {
-            observer.observe(el);
-          }
-        }
-      }
-      return () => {
-        unsubWindow?.();
-        observer?.disconnect();
-      };
+      return store.subscribe(onStoreChange, {
+        observeWindowResize,
+        readCallbacks: () => callbacksRef.current,
+      });
     },
-    [enabled, equals, measure, observeWindowResize, store, targets],
+    [enabled, observeWindowResize, store],
   );
 
-  return useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot);
+  const measured = useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot);
+  return measured === UNSET_MEASUREMENT ? initialValue : measured;
 }

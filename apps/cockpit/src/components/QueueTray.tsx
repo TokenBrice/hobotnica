@@ -161,7 +161,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
   };
 
   const handleEditKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>, runId: string) => {
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && !isImeKeyEvent(event)) {
       event.preventDefault();
       event.stopPropagation();
       setEditingRunId(null);

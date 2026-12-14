@@ -249,7 +249,7 @@ export function resolveInlineApproval(
   const projection = projections.find((candidate) => candidate?.thread.id === row.thread.id);
   if (!projection) return null;
   const request = projection.runtimeRequests.find((candidate) => candidate.id === action.id);
-  const item = findApprovalItem(projection, action.id);
+  const item = findApprovalItem(projection, action.id, row.thread.id);
   if (!isSafeInlineApproval(request, item) || request === undefined || item === null) {
     return null;
   }

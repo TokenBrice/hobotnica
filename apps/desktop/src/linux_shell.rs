@@ -4,14 +4,13 @@ use crate::profile::{
 use crate::{show_window, LaunchRecovery, APP_TITLE};
 use gtk::gdk::WindowState as GdkState;
 use gtk::gio;
-#[cfg(test)]
 use gtk::glib::variant::ToVariant;
 use gtk::glib::{self, Propagation};
 use gtk::prelude::{GtkWindowExt, ObjectExt, WidgetExt};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::image::Image;
@@ -24,7 +23,6 @@ const WATCHERS: [&str; 2] = [
     "org.freedesktop.StatusNotifierWatcher",
 ];
 
-#[cfg(test)]
 pub(super) fn name_has_owner(bus: &gio::DBusConnection, name: &str) -> bool {
     bus.call_sync(
         Some("org.freedesktop.DBus"),
@@ -42,31 +40,72 @@ pub(super) fn name_has_owner(bus: &gio::DBusConnection, name: &str) -> bool {
     .is_some_and(|(owned,)| owned)
 }
 
+const WATCHER_UNRESOLVED: u8 = 0;
+const WATCHER_ABSENT: u8 = 1;
+const WATCHER_PRESENT: u8 = 2;
+
 struct WatcherPresence {
-    present: [AtomicBool; WATCHERS.len()],
+    states: [AtomicU8; WATCHERS.len()],
 }
 
 impl WatcherPresence {
     fn new() -> Self {
         Self {
-            present: std::array::from_fn(|_| AtomicBool::new(false)),
+            states: std::array::from_fn(|_| AtomicU8::new(WATCHER_UNRESOLVED)),
         }
     }
 
     fn set(&self, index: usize, available: bool) {
-        if let Some(slot) = self.present.get(index) {
-            slot.store(available, Ordering::Release);
+        if let Some(slot) = self.states.get(index) {
+            let next = if available {
+                WATCHER_PRESENT
+            } else {
+                WATCHER_ABSENT
+            };
+            slot.store(next, Ordering::Release);
         }
     }
 
-    fn is_owner(&self, name: &str) -> bool {
-        WATCHERS
-            .iter()
-            .position(|&candidate| candidate == name)
-            .is_some_and(|index| self.present[index].load(Ordering::Acquire))
+    fn any_owner(&self, mut fallback_has_owner: impl FnMut(&str) -> bool) -> bool {
+        let mut unresolved = Vec::new();
+        for (index, name) in WATCHERS.into_iter().enumerate() {
+            match self.states[index].load(Ordering::Acquire) {
+                WATCHER_PRESENT => return true,
+                WATCHER_ABSENT => {}
+                _ => unresolved.push((index, name)),
+            }
+        }
+        for (index, name) in unresolved {
+            let owned = fallback_has_owner(name);
+            let next = if owned {
+                WATCHER_PRESENT
+            } else {
+                WATCHER_ABSENT
+            };
+            // Only seed slots that have not yet received an async D-Bus watch callback.
+            let _ = self.states[index].compare_exchange(
+                WATCHER_UNRESOLVED,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            if owned {
+                return true;
+            }
+        }
+        false
     }
 }
 
+fn should_hide_with_presence(
+    tray_initialized: bool,
+    presence: &WatcherPresence,
+    fallback_has_owner: impl FnMut(&str) -> bool,
+) -> bool {
+    tray_initialized && presence.any_owner(fallback_has_owner)
+}
+
+#[cfg(test)]
 fn should_hide(tray_initialized: bool, has_owner: impl Fn(&str) -> bool) -> bool {
     tray_initialized && WATCHERS.into_iter().any(has_owner)
 }
@@ -211,8 +250,20 @@ fn attention(count: u32, focused: bool, renderer_stopped: bool) -> Attention {
     }
 }
 
+// gio 0.18 shadows bus_watch_name's WatcherId with dbus_connection::WatcherId; erase it via RAII.
+struct WatcherGuard(Option<Box<dyn FnOnce()>>);
+
+impl Drop for WatcherGuard {
+    fn drop(&mut self) {
+        if let Some(unwatch) = self.0.take() {
+            unwatch();
+        }
+    }
+}
+
 pub struct Shell {
     tray: Option<Tray>,
+    _watcher_guards: Vec<WatcherGuard>,
     count: Cell<u32>,
     polling: Cell<bool>,
     renderer_stopped: Cell<bool>,
@@ -227,23 +278,28 @@ impl Shell {
         });
         let tray_initialized = tray.is_some();
         // Watch StatusNotifierWatcher owners asynchronously on the GLib main loop so CloseRequested
-        // never blocks the GTK thread on synchronous D-Bus calls.
+        // avoids synchronous D-Bus calls after the initial reply arrives.
         let watcher_presence = Arc::new(WatcherPresence::new());
+        let mut watcher_guards = Vec::new();
         if tray_initialized {
             for (index, name) in WATCHERS.into_iter().enumerate() {
                 let appeared = Arc::clone(&watcher_presence);
                 let vanished = Arc::clone(&watcher_presence);
-                let _ = gio::bus_watch_name(
+                let id = gio::bus_watch_name(
                     gio::BusType::Session,
                     name,
                     gio::BusNameWatcherFlags::NONE,
                     move |_, _, _| appeared.set(index, true),
                     move |_, _| vanished.set(index, false),
                 );
+                watcher_guards.push(WatcherGuard(Some(Box::new(move || {
+                    gio::bus_unwatch_name(id);
+                }))));
             }
         }
         let shell = Rc::new(Self {
             tray,
+            _watcher_guards: watcher_guards,
             count: Cell::new(0),
             polling: Cell::new(false),
             renderer_stopped: Cell::new(false),
@@ -254,9 +310,14 @@ impl Shell {
         window.on_window_event(move |event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 closing_window.state::<Geometry>().flush();
-                if should_hide(tray_initialized, |name| close_watchers.is_owner(name))
-                    && closing_window.hide().is_ok()
-                {
+                let mut session_bus: Option<Option<gio::DBusConnection>> = None;
+                let hide = should_hide_with_presence(tray_initialized, &close_watchers, |name| {
+                    let bus = session_bus.get_or_insert_with(|| {
+                        gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()
+                    });
+                    bus.as_ref().is_some_and(|bus| name_has_owner(bus, name))
+                });
+                if hide && closing_window.hide().is_ok() {
                     api.prevent_close();
                 }
             }
@@ -428,18 +489,72 @@ mod tests {
     #[test]
     fn cached_watcher_presence_tracks_each_status_notifier_owner_without_blocking() {
         let presence = WatcherPresence::new();
-        assert!(!should_hide(true, |name| presence.is_owner(name)));
+        presence.set(0, false);
+        presence.set(1, false);
+        assert!(!should_hide_with_presence(true, &presence, |_| {
+            panic!("resolved watchers must not invoke synchronous D-Bus fallback")
+        }));
 
         presence.set(0, true);
-        assert!(should_hide(true, |name| presence.is_owner(name)));
-        assert!(!should_hide(false, |name| presence.is_owner(name)));
+        assert!(should_hide_with_presence(true, &presence, |_| {
+            panic!("resolved watcher must not invoke synchronous D-Bus fallback")
+        }));
+        assert!(!should_hide_with_presence(false, &presence, |_| {
+            panic!("tray unavailable")
+        }));
 
         presence.set(1, true);
         presence.set(0, false);
-        assert!(should_hide(true, |name| presence.is_owner(name)));
+        assert!(should_hide_with_presence(true, &presence, |_| {
+            panic!("resolved watcher must not invoke synchronous D-Bus fallback")
+        }));
 
         presence.set(1, false);
-        assert!(!should_hide(true, |name| presence.is_owner(name)));
+        assert!(!should_hide_with_presence(true, &presence, |_| {
+            panic!("resolved watchers must not invoke synchronous D-Bus fallback")
+        }));
+    }
+
+    #[test]
+    fn early_close_before_first_dbus_callback_uses_one_shot_fallback_and_caches_result() {
+        let presence = WatcherPresence::new();
+        let mut queried = Vec::new();
+        assert!(should_hide_with_presence(true, &presence, |name| {
+            queried.push(name.to_string());
+            name == WATCHERS[1]
+        }));
+        assert_eq!(queried, vec![WATCHERS[0], WATCHERS[1]]);
+
+        // Subsequent closes use the cached result without touching synchronous D-Bus again.
+        assert!(should_hide_with_presence(true, &presence, |_| {
+            panic!("fallback should not run once watcher presence is seeded")
+        }));
+
+        // When one watcher already resolved present, an unresolved sibling skips the fallback.
+        let partial_present = WatcherPresence::new();
+        partial_present.set(0, true);
+        assert!(should_hide_with_presence(true, &partial_present, |_| {
+            panic!("already-present watcher should hide without fallback")
+        }));
+
+        // When one watcher resolved absent, only the unresolved watcher is queried on early close.
+        let partial_absent = WatcherPresence::new();
+        partial_absent.set(0, false);
+        let mut partial_queries = Vec::new();
+        assert!(!should_hide_with_presence(true, &partial_absent, |name| {
+            partial_queries.push(name.to_string());
+            false
+        }));
+        assert_eq!(partial_queries, vec![WATCHERS[1]]);
+        assert!(!should_hide_with_presence(true, &partial_absent, |_| {
+            panic!("absent watcher should stay cached")
+        }));
+
+        // Without an initialized tray, early close never queries D-Bus.
+        let no_tray = WatcherPresence::new();
+        assert!(!should_hide_with_presence(false, &no_tray, |_| {
+            panic!("tray unavailable")
+        }));
     }
 
     #[test]

@@ -176,11 +176,9 @@ export function ContextBreakdownPopover({
     ? Date.parse(usage.promptCacheExpiresAt)
     : Number.NaN;
   const cacheTracked = Number.isFinite(cacheExpiresMs);
-  // An unsubscribed read gives this render's time bucket; the shared tick then runs only while
-  // this popover is mounted and the cache is still warm.
-  const renderNowMs = useSharedClock(false);
-  const cacheWarm = cacheTracked && cacheExpiresMs > renderNowMs;
-  const nowMs = useSharedClock(cacheWarm);
+  // Runs the shared 1s tick only while this popover is mounted and the cache is still warm.
+  const nowMs = useSharedClock(cacheTracked, 1_000, cacheTracked ? cacheExpiresMs : undefined);
+  const cacheWarm = cacheTracked && cacheExpiresMs > nowMs;
 
   useEffect(() => {
     const handleMouseDown = (event: MouseEvent) => {

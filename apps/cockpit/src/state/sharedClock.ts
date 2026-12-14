@@ -25,23 +25,40 @@ export function subscribeSharedTick(listener: (nowMs: number) => void): () => vo
   };
 }
 
-function createClockStore(granularityMs: number) {
+function normalizeGranularityMs(granularityMs: number): number {
+  if (!Number.isFinite(granularityMs)) return TICK_MS;
+  return Math.max(1, Math.floor(granularityMs));
+}
+
+function createClockStore(granularityMs: number, stopAtMs?: number) {
   let current = Date.now();
-  const step = granularityMs >= 500 ? granularityMs - 50 : granularityMs;
+  const safeGranularity = normalizeGranularityMs(granularityMs);
+  const step = safeGranularity >= 500 ? safeGranularity - 50 : safeGranularity;
   const advance = (now: number) => {
     if (Math.abs(now - current) < step) return false;
     current = now;
     return true;
   };
   return {
-    subscribe: (notify: () => void) =>
-      subscribeSharedTick((now) => {
+    subscribe: (notify: () => void) => {
+      if (advance(Date.now())) notify();
+      if (stopAtMs !== undefined && current >= stopAtMs) {
+        return () => {};
+      }
+      let unsub: (() => void) | null = null;
+      unsub = subscribeSharedTick((now) => {
         if (advance(now)) notify();
-      }),
-    read: () => {
-      advance(Date.now());
-      return current;
+        if (stopAtMs !== undefined && current >= stopAtMs) {
+          unsub?.();
+          unsub = null;
+        }
+      });
+      return () => {
+        unsub?.();
+        unsub = null;
+      };
     },
+    read: () => current,
   };
 }
 
@@ -49,7 +66,17 @@ function createClockStore(granularityMs: number) {
  * Shares the single 1s interval across elapsed timers and clocks; runs only while at least one
  * subscriber is enabled and re-renders only when time advances by at least `granularityMs`.
  */
-export function useSharedClock(enabled: boolean, granularityMs = TICK_MS): number {
-  const store = useMemo(() => createClockStore(granularityMs), [granularityMs]);
+export function useSharedClock(
+  enabled: boolean,
+  granularityMs = TICK_MS,
+  stopAtMs?: number,
+): number {
+  const safeGranularity = normalizeGranularityMs(granularityMs);
+  const normalizedStopAtMs =
+    stopAtMs !== undefined && Number.isFinite(stopAtMs) ? stopAtMs : undefined;
+  const store = useMemo(
+    () => createClockStore(safeGranularity, normalizedStopAtMs),
+    [safeGranularity, normalizedStopAtMs],
+  );
   return useSyncExternalStore(enabled ? store.subscribe : noop, store.read, store.read);
 }

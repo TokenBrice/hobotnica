@@ -89,6 +89,22 @@ impl LocalRuntime {
     pub fn boot(&self) -> (u32, String) {
         (self.record.pid, self.record.started_at.clone())
     }
+
+    /// True only when the recorded backend PID serves `base_url` directly (no separate dev proxy).
+    pub fn serves_base_url_directly(&self, base_url: &Url) -> bool {
+        let Ok(origin) = Url::parse(&self.record.origin) else {
+            return false;
+        };
+        if let Some(dev_url) = self.record.dev_url.as_deref() {
+            let Ok(dev) = Url::parse(dev_url) else {
+                return false;
+            };
+            if !is_same_server_origin(&dev, &origin) {
+                return false;
+            }
+        }
+        is_same_server_origin(&origin, base_url)
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -191,8 +207,7 @@ impl DesktopConfig {
             {
                 return None;
             }
-            let pid = libc::pid_t::try_from(record.pid).ok()?;
-            if unsafe { libc::kill(pid, 0) } != 0 {
+            if !crate::process_is_alive(record.pid) {
                 return None;
             }
             let origin = Url::parse(&record.origin).ok()?;
@@ -594,6 +609,26 @@ mod tests {
             config.verified_launch(&env, None, None, true),
             Some(config.base_url.clone())
         );
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn runtime_only_serves_base_url_directly_without_separate_dev_proxy() {
+        let (home, _env, mut config, state) = socket_fixture("direct-origin");
+        let socket = state.join("local-control.sock");
+        let pid = std::process::id();
+
+        // Dev mode: Vite devUrl differs from backend origin, so backend PID does not serve base_url directly.
+        write_runtime(&state, &socket, pid, 13873, Some("http://localhost:5833"));
+        let dev_runtime = config.server_runtime().unwrap();
+        assert!(!dev_runtime.serves_base_url_directly(&config.base_url));
+
+        // Direct server mode: no separate dev proxy, origin matches base_url.
+        config.base_url = Url::parse("http://localhost:3873/").unwrap();
+        write_runtime(&state, &socket, pid, 3873, None);
+        let prod_runtime = config.server_runtime().unwrap();
+        assert!(prod_runtime.serves_base_url_directly(&config.base_url));
+
         fs::remove_dir_all(home).unwrap();
     }
 }
