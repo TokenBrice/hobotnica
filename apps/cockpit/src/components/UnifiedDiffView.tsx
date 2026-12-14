@@ -30,21 +30,21 @@ const DIFF_FOLD_THRESHOLD = 120;
 const DIFF_HIGHLIGHT_MAX_LINES = 400;
 const DIFF_HIGHLIGHT_MAX_CHARS = 64_000;
 const PLAIN_DIFF_EXTENSIONS = new Set(["txt", "text", "plain", "log", "lock"]);
-const DIFF_EXT_ALIASES: Readonly<Record<string, string>> = {
-  pyi: "py",
-  conf: "ini",
-  cfg: "ini",
-};
-const DIFF_BASENAME_LANGS: Readonly<Record<string, string>> = {
-  dockerfile: "dockerfile",
-  makefile: "makefile",
-  gnumakefile: "makefile",
-  ".bashrc": "bash",
-  ".zshrc": "zsh",
-  ".profile": "sh",
-  ".bash_profile": "bash",
-  ".env": "dotenv",
-};
+const DIFF_EXT_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["pyi", "py"],
+  ["conf", "ini"],
+  ["cfg", "ini"],
+]);
+const DIFF_BASENAME_LANGS: ReadonlyMap<string, string> = new Map([
+  ["dockerfile", "dockerfile"],
+  ["makefile", "makefile"],
+  ["gnumakefile", "makefile"],
+  [".bashrc", "bash"],
+  [".zshrc", "zsh"],
+  [".profile", "sh"],
+  [".bash_profile", "bash"],
+  [".env", "dotenv"],
+]);
 
 type HighlightBridgeModule = typeof import("../markdown/highlightBridge.ts");
 
@@ -90,7 +90,7 @@ function inferDiffLanguage(fileName: string | null | undefined): string | null {
   const base = (withoutFragment.split(/[\\/]/u).at(-1) ?? "").toLowerCase();
   if (base.length === 0) return null;
 
-  const exact = DIFF_BASENAME_LANGS[base];
+  const exact = DIFF_BASENAME_LANGS.get(base);
   if (exact !== undefined) return exact;
   if (base.startsWith("dockerfile.")) return "dockerfile";
   if (base.startsWith(".env.")) return "dotenv";
@@ -99,7 +99,7 @@ function inferDiffLanguage(fileName: string | null | undefined): string | null {
   if (dotIdx <= 0 || dotIdx === base.length - 1) return null;
   const ext = base.slice(dotIdx + 1);
   if (PLAIN_DIFF_EXTENSIONS.has(ext)) return null;
-  return DIFF_EXT_ALIASES[ext] ?? ext;
+  return DIFF_EXT_ALIASES.get(ext) ?? ext;
 }
 
 function sanitizeDiffHighlightHtml(rawHtml: string): string {
@@ -107,11 +107,16 @@ function sanitizeDiffHighlightHtml(rawHtml: string): string {
   return sanitize !== null ? sanitize(rawHtml) : escapeHtmlText(rawHtml);
 }
 
-function splitHighlightedDiffLines(sanitizedPreHtml: string): ReadonlyArray<string> | null {
+function splitHighlightedDiffLines(
+  sanitizedPreHtml: string,
+  expectedSource: string,
+): ReadonlyArray<string> | null {
   if (typeof globalThis.DOMParser === "undefined") return null;
   const doc = new globalThis.DOMParser().parseFromString(sanitizedPreHtml, "text/html");
   const codeEl = doc.body.querySelector("code");
   if (!codeEl) return null;
+  // Reject highlights if the grammar stripped characters (for example ANSI escape sequences).
+  if ((codeEl.textContent ?? "") !== expectedSource) return null;
 
   const lines: string[] = [""];
   const appendNode = (node: Node) => {
@@ -162,7 +167,7 @@ function highlightDiffStream(
   const source = indices.map((idx) => lines[idx]?.text ?? "").join("\n");
   try {
     const safeHtml = sanitizeDiffHighlightHtml(engine.highlightCodeToHtml(source, lang));
-    const slices = splitHighlightedDiffLines(safeHtml);
+    const slices = splitHighlightedDiffLines(safeHtml, source);
     if (slices === null || slices.length !== indices.length) return null;
     return slices;
   } catch {

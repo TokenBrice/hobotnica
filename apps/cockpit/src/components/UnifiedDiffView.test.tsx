@@ -158,4 +158,29 @@ describe("UnifiedDiffView syntax highlighting", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(container.textContent).toContain("<script>window.__diffXss=1</script>");
   });
+
+  it("handles Object.prototype filenames like constructor and falls back when a grammar strips source text", async () => {
+    await flushDiffHighlight();
+
+    const sampleDiff = ["@@ -1,1 +1,1 @@", "-before", "+after"].join("\n");
+    for (const fileName of ["constructor", "foo.constructor", "toString", "bar.valueOf"]) {
+      act(() => {
+        root.render(<UnifiedDiffView key={fileName} diffStr={sampleDiff} fileName={fileName} />);
+      });
+      expect(container.querySelector(".cockpit-diff-add")).not.toBeNull();
+      expect(container.textContent).toContain("after");
+    }
+
+    // ANSI escape sequences in .ansi files must not vanish after highlighting.
+    const ansiDiff = ["@@ -1,1 +1,1 @@", "-\u001b[31mold\u001b[0m", "+\u001b[32mnew\u001b[0m"].join(
+      "\n",
+    );
+    act(() => {
+      root.render(<UnifiedDiffView key="ansi-file" diffStr={ansiDiff} fileName="trace.ansi" />);
+    });
+    expect(container.querySelector(".cockpit-diff-add")?.textContent).toContain(
+      "\u001b[32mnew\u001b[0m",
+    );
+    expect(container.querySelector(".cockpit-diff-code-hl")).toBeNull();
+  });
 });

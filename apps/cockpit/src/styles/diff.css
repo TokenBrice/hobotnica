@@ -43,10 +43,6 @@
   color: var(--ink-prose);
 }
 
-.cockpit-diff-del .cockpit-diff-code-hl {
-  opacity: 0.92;
-}
-
 .cockpit-diff-hunk {
   background-color: var(--surface-diff-hunk);
   color: var(--ink-muted);

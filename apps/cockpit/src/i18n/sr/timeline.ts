@@ -731,4 +731,10 @@ export default {
   "Search tools": "Претражи алате",
   "Searching tools": "Претрага алата",
   "Searched tools": "Претражени алати",
+  "{count} note": "{count} белешка",
+  "{count} notes": {
+    one: "{count} белешка",
+    few: "{count} белешке",
+    other: "{count} белешки",
+  },
 } satisfies Messages;

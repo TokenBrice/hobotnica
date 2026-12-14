@@ -4249,7 +4249,7 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     expect(readout().textContent).toBe("Turn 2/3");
     expect(scrollTop).toBe(484);
 
-    // Modifiers and editable fields ignore "[" / "]".
+    // Modifiers (including Shift) and editable fields ignore "[" / "]".
     act(() => {
       window.dispatchEvent(
         new KeyboardEvent("keydown", { key: "[", ctrlKey: true, bubbles: true }),
@@ -4258,6 +4258,58 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
         new KeyboardEvent("keydown", { key: "[", metaKey: true, bubbles: true }),
       );
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "[", altKey: true, bubbles: true }));
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "[", shiftKey: true, bubbles: true }),
+      );
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "]", shiftKey: true, bubbles: true }),
+      );
+    });
+    expect(readout().textContent).toBe("Turn 2/3");
+
+    // Clicking Prev keeps keyboard focus on the button (repeat-pressable) and readout is aria-live="polite".
+    expect(readout().getAttribute("aria-live")).toBe("polite");
+    act(() => {
+      prevBtn().focus();
+      prevBtn().click();
+    });
+    expect(readout().textContent).toBe("Turn 1/3");
+    expect(document.activeElement).toBe(prevBtn());
+
+    // Pressing "[" at Turn 1/3 is a no-op (does not preventDefault).
+    const firstTurnPrevEvent = new KeyboardEvent("keydown", {
+      key: "[",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(firstTurnPrevEvent);
+    });
+    expect(firstTurnPrevEvent.defaultPrevented).toBe(false);
+    expect(readout().textContent).toBe("Turn 1/3");
+
+    // Jump to Turn 3/3 and confirm "]" at the last turn is a no-op.
+    act(() => {
+      nextBtn().click();
+    });
+    act(() => {
+      nextBtn().click();
+    });
+    expect(readout().textContent).toBe("Turn 3/3");
+    const lastTurnNextEvent = new KeyboardEvent("keydown", {
+      key: "]",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(lastTurnNextEvent);
+    });
+    expect(lastTurnNextEvent.defaultPrevented).toBe(false);
+    expect(readout().textContent).toBe("Turn 3/3");
+
+    // Return to Turn 2/3 for editable-element checks.
+    act(() => {
+      prevBtn().click();
     });
     expect(readout().textContent).toBe("Turn 2/3");
 
@@ -4298,5 +4350,58 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
         await setLanguage("en");
       });
     }
+  });
+
+  it("subscribes and cleans up live output for failed commands with omitted output", () => {
+    const threadId = "thread-omitted-fail";
+    const subscribeCommandOutput = vi.fn();
+    const unsubscribeCommandOutput = vi.fn();
+    const failedCmd = makeCmdRow(threadId, "cmd-omitted-fail", 1, "vp test run failing.test.ts", {
+      status: "failed",
+      exitCode: 1,
+      outputOmitted: true,
+    });
+
+    useCockpitStore.setState({
+      subscribeCommandOutput,
+      unsubscribeCommandOutput,
+      commandOutputsByItemId: {},
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        synchronized: true,
+        projection: makeTimelineProjection(threadId, [failedCmd]),
+      },
+    });
+
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+    expect(subscribeCommandOutput).toHaveBeenCalledWith(threadId, "cmd-omitted-fail");
+    expect(container.querySelector('[data-failed-tool-preview="true"]')).toBeNull();
+
+    // Once the live subscription delivers command output into the store, the bounded preview appears.
+    act(() => {
+      useCockpitStore.setState({
+        commandOutputsByItemId: {
+          [`${threadId}\u0000cmd-omitted-fail`]: {
+            itemId: "cmd-omitted-fail",
+            threadId,
+            text: "FAIL src/app.test.ts\nAssertionError: boom",
+            truncated: false,
+            running: false,
+          },
+        },
+      });
+    });
+    expect(container.querySelector('[data-failed-tool-preview="true"]')?.textContent).toContain(
+      "AssertionError: boom",
+    );
+
+    act(() => {
+      root.render(null);
+    });
+    expect(unsubscribeCommandOutput).toHaveBeenCalledWith(threadId, "cmd-omitted-fail");
   });
 });

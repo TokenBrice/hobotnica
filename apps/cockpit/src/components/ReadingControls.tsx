@@ -123,18 +123,22 @@ export function ReadingControls({
     return () => observer.disconnect();
   }, [firstKey, markerMounted, contentRef, scrollerRef]);
 
+  const turnKeysRef = useRef(turnKeys);
+
   const jumpToTurn = useCallback(
-    (nextIndex: number) => {
-      if (turnKeys.length < 2) return;
-      const clamped = Math.max(0, Math.min(turnKeys.length - 1, nextIndex));
-      const targetKey = turnKeys[clamped];
-      if (!targetKey) return;
+    (nextIndex: number, options?: { readonly focusRow?: boolean }): boolean => {
+      if (turnKeys.length < 2) return false;
+      if (nextIndex < 0 || nextIndex >= turnKeys.length || nextIndex === currentTurnIndex) {
+        return false;
+      }
+      const targetKey = turnKeys[nextIndex];
+      if (!targetKey) return false;
       flushSync(showAll);
       const el = scrollerRef.current;
       const content = contentRef.current;
-      if (!el || !content) return;
+      if (!el || !content) return false;
       const turnRow = findAnchorElement(content, targetKey);
-      if (!(turnRow instanceof HTMLElement)) return;
+      if (!(turnRow instanceof HTMLElement)) return false;
       releaseFollow();
       setActiveTurnKey(targetKey);
       const nextTop = Math.max(
@@ -143,12 +147,15 @@ export function ReadingControls({
       );
       el.scrollTop = nextTop;
       lastJumpScrollTopRef.current = el.scrollTop;
-      turnRow.focus({ preventScroll: true });
+      if (options?.focusRow === true) {
+        turnRow.focus({ preventScroll: true });
+      }
+      return true;
     },
-    [contentRef, releaseFollow, scrollerRef, showAll, turnKeys],
+    [contentRef, currentTurnIndex, releaseFollow, scrollerRef, showAll, turnKeys],
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- coalesces scroll geometry reads into one rAF to keep Turn n/N synced without layout thrashing
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- coalesces scroll and geometry observer reads into one rAF so Turn n/N stays synced on scroll, restoration, and reflow
   useEffect(() => {
     if (!showTurnNav) return;
     const scroller = scrollerRef.current;
@@ -156,9 +163,10 @@ export function ReadingControls({
     let frame: number | null = null;
     const measureCurrentTurn = () => {
       frame = null;
+      const keys = turnKeysRef.current;
       const el = scrollerRef.current;
       const content = contentRef.current;
-      if (!el || !content) return;
+      if (!el || !content || keys.length < 2) return;
       const jumpTop = lastJumpScrollTopRef.current;
       if (jumpTop !== null) {
         lastJumpScrollTopRef.current = null;
@@ -168,8 +176,7 @@ export function ReadingControls({
       if (scrollerRect.height <= 0) return;
       const commitTurnAnchor = (nextAnchor: string) => {
         setActiveTurnKey((prev) => {
-          const resolved =
-            prev !== null && turnKeys.includes(prev) ? prev : (turnKeys.at(-1) ?? null);
+          const resolved = prev !== null && keys.includes(prev) ? prev : (keys.at(-1) ?? null);
           return resolved === nextAnchor ? prev : nextAnchor;
         });
       };
@@ -177,7 +184,7 @@ export function ReadingControls({
         el.scrollHeight > el.clientHeight &&
         el.scrollHeight - el.scrollTop - el.clientHeight <= 4
       ) {
-        const lastKey = turnKeys.at(-1) ?? null;
+        const lastKey = keys.at(-1) ?? null;
         if (lastKey !== null) commitTurnAnchor(lastKey);
         return;
       }
@@ -200,7 +207,7 @@ export function ReadingControls({
       const targetAnchor = pickedAnchor ?? firstAnchor;
       if (targetAnchor !== null) commitTurnAnchor(targetAnchor);
     };
-    const onScroll = () => {
+    const scheduleMeasure = () => {
       if (frame !== null) return;
       if (typeof requestAnimationFrame === "function") {
         frame = requestAnimationFrame(measureCurrentTurn);
@@ -208,19 +215,91 @@ export function ReadingControls({
         measureCurrentTurn();
       }
     };
-    scroller.addEventListener("scroll", onScroll, { passive: true });
+    scroller.addEventListener("scroll", scheduleMeasure, { passive: true });
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+      resizeObserver = new ResizeObserver(scheduleMeasure);
+      resizeObserver.observe(scroller);
+      if (contentRef.current) resizeObserver.observe(contentRef.current);
+    }
+    scheduleMeasure();
     return () => {
-      scroller.removeEventListener("scroll", onScroll);
+      scroller.removeEventListener("scroll", scheduleMeasure);
+      resizeObserver?.disconnect();
       if (frame !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(frame);
       }
     };
+  }, [contentRef, scrollerRef, showTurnNav]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-syncs Turn n/N when restored or prepended turns change the turn list without emitting a scroll event
+  useEffect(() => {
+    turnKeysRef.current = turnKeys;
+    if (!showTurnNav) return;
+    const scroller = scrollerRef.current;
+    const content = contentRef.current;
+    if (!scroller || !content) return;
+    const run = () => {
+      const scrollerRect = scroller.getBoundingClientRect();
+      if (scrollerRect.height <= 0) return;
+      if (
+        scroller.scrollHeight > scroller.clientHeight &&
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 4
+      ) {
+        const lastKey = turnKeys.at(-1) ?? null;
+        if (lastKey !== null) {
+          setActiveTurnKey((prev) => {
+            const resolved =
+              prev !== null && turnKeys.includes(prev) ? prev : (turnKeys.at(-1) ?? null);
+            return resolved === lastKey ? prev : lastKey;
+          });
+        }
+        return;
+      }
+      const turnNodes = content.querySelectorAll<HTMLElement>('[data-message-role="user"]');
+      if (turnNodes.length === 0) return;
+      const probeY = scrollerRect.top + Math.min(80, scrollerRect.height * 0.25);
+      let pickedAnchor: string | null = null;
+      let firstAnchor: string | null = null;
+      let hasGeometry = false;
+      for (const node of turnNodes) {
+        const anchorEl = node.closest<HTMLElement>("[data-scroll-anchor]") ?? node;
+        const anchor = anchorEl.dataset.scrollAnchor;
+        if (!anchor) continue;
+        firstAnchor ??= anchor;
+        const rect = anchorEl.getBoundingClientRect();
+        if (rect.height > 0 || rect.top !== scrollerRect.top) hasGeometry = true;
+        if (rect.top <= probeY) pickedAnchor = anchor;
+      }
+      if (!hasGeometry) return;
+      const targetAnchor = pickedAnchor ?? firstAnchor;
+      if (targetAnchor !== null) {
+        setActiveTurnKey((prev) => {
+          const resolved =
+            prev !== null && turnKeys.includes(prev) ? prev : (turnKeys.at(-1) ?? null);
+          return resolved === targetAnchor ? prev : targetAnchor;
+        });
+      }
+    };
+    if (typeof requestAnimationFrame === "function") {
+      const frame = requestAnimationFrame(run);
+      return () => cancelAnimationFrame(frame);
+    }
+    run();
   }, [contentRef, scrollerRef, showTurnNav, turnKeys]);
 
   useEffect(() => {
     if (!showTurnNav) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (
+        event.defaultPrevented ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
       if (event.key !== "[" && event.key !== "]") return;
       if (isEditableElement(event.target) || isEditableElement(document.activeElement)) return;
       const timelineEl =
@@ -238,12 +317,15 @@ export function ReadingControls({
         const targetTimeline = targetEl.closest<HTMLElement>("[data-thread-timeline]");
         if (targetTimeline !== null && targetTimeline !== timelineEl) return;
       }
-      event.preventDefault();
-      jumpToTurn(event.key === "[" ? currentTurnIndex - 1 : currentTurnIndex + 1);
+      const nextIndex = event.key === "[" ? currentTurnIndex - 1 : currentTurnIndex + 1;
+      if (nextIndex < 0 || nextIndex >= turnKeys.length) return;
+      if (jumpToTurn(nextIndex, { focusRow: true })) {
+        event.preventDefault();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [currentTurnIndex, jumpToTurn, scrollerRef, showTurnNav]);
+  }, [currentTurnIndex, jumpToTurn, scrollerRef, showTurnNav, turnKeys.length]);
 
   const savePlace = () => {
     if (!passage && showJumpLatest) {
@@ -318,7 +400,7 @@ export function ReadingControls({
             >
               <ChevronUp size={13} aria-hidden="true" />
             </button>
-            <span className="reading-turn-readout" data-turn-readout="">
+            <span className="reading-turn-readout" data-turn-readout="" aria-live="polite">
               {t("Turn {current}/{total}", {
                 current: currentTurnIndex + 1,
                 total: turnKeys.length,

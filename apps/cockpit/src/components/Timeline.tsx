@@ -576,6 +576,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
             </span>
           ) : null}
           <div
+            data-assistant-actions=""
             className={`flex items-center gap-2 transition-opacity ${
               copied
                 ? "opacity-100"
@@ -675,11 +676,34 @@ function FailedToolOutputPreview({
   readonly threadId: string;
   readonly item: WireOrchestrationV2TurnItem;
 }) {
+  const subscribeCommandOutput = useCockpitStore((state) => state.subscribeCommandOutput);
+  const unsubscribeCommandOutput = useCockpitStore((state) => state.unsubscribeCommandOutput);
+  const getTurnItem = useCockpitStore((state) => state.getTurnItem);
   const liveOutput = useCockpitStore((state) =>
     item.type === "command_execution"
       ? (state.commandOutputsByItemId[commandOutputKey(threadId, item.id)] ?? null)
       : null,
   );
+  const needsCommandSubscribe =
+    item.type === "command_execution" && Boolean(item.outputOmitted) && !item.output;
+  const needsToolHydrate =
+    item.type === "dynamic_tool" && Boolean(item.outputOmitted) && item.output === undefined;
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates omitted output for failed command/tool rows so their failure preview renders without manual expansion
+  useEffect(() => {
+    if (!needsCommandSubscribe) return;
+    subscribeCommandOutput(threadId, item.id);
+    return () => {
+      unsubscribeCommandOutput(threadId, item.id);
+    };
+  }, [item.id, needsCommandSubscribe, subscribeCommandOutput, threadId, unsubscribeCommandOutput]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- loads omitted dynamic tool output once for failed rows so error text surfaces immediately
+  useEffect(() => {
+    if (!needsToolHydrate) return;
+    void getTurnItem(threadId, item.id).catch(() => undefined);
+  }, [getTurnItem, item.id, needsToolHydrate, threadId]);
+
   let raw = "";
   if (item.type === "command_execution") {
     raw = liveOutput?.text ?? item.output ?? "";
@@ -842,6 +866,7 @@ function summarizeToolGroup(
   let planCount = 0;
   let thoughtCount = 0;
   let otherToolCount = 0;
+  let noteCount = 0;
 
   for (const row of rows) {
     const { item } = row;
@@ -851,7 +876,10 @@ function summarizeToolGroup(
     if (Number.isFinite(startMs) && startMs < minStartMs) minStartMs = startMs;
     if (Number.isFinite(endMs) && endMs > maxEndMs) maxEndMs = endMs;
 
-    if (item.type === "assistant_message") continue;
+    if (item.type === "assistant_message") {
+      noteCount += 1;
+      continue;
+    }
     switch (item.type) {
       case "file_change":
         if (item.fileName) {
@@ -900,9 +928,15 @@ function summarizeToolGroup(
       ? maxEndMs - minStartMs
       : null;
 
+  const noteSuffix =
+    noteCount > 0
+      ? t(noteCount === 1 ? "{count} note" : "{count} notes", { count: noteCount })
+      : null;
+  const withNotes = (base: string) => (noteSuffix !== null ? `${base} · ${noteSuffix}` : base);
+
   if (homogeneous && firstType === "command_execution") {
     return {
-      label: t(count === 1 ? "Ran {count} command" : "Ran {count} commands", { count }),
+      label: withNotes(t(count === 1 ? "Ran {count} command" : "Ran {count} commands", { count })),
       actionCountLabel: null,
       kind: "command",
       hasFailure,
@@ -914,7 +948,9 @@ function summarizeToolGroup(
   }
   if (homogeneous && firstType === "file_search") {
     return {
-      label: t(count === 1 ? "Ran {count} file search" : "Ran {count} file searches", { count }),
+      label: withNotes(
+        t(count === 1 ? "Ran {count} file search" : "Ran {count} file searches", { count }),
+      ),
       actionCountLabel: null,
       kind: "file_search",
       hasFailure,
@@ -927,9 +963,11 @@ function summarizeToolGroup(
   if (homogeneous && firstType === "file_change") {
     const fileLabelCount = editedFileCount > 0 ? editedFileCount : count;
     return {
-      label: t(fileLabelCount === 1 ? "Edited {count} file" : "Edited {count} files", {
-        count: fileLabelCount,
-      }),
+      label: withNotes(
+        t(fileLabelCount === 1 ? "Edited {count} file" : "Edited {count} files", {
+          count: fileLabelCount,
+        }),
+      ),
       actionCountLabel: null,
       kind: "file_change",
       hasFailure,
@@ -941,8 +979,9 @@ function summarizeToolGroup(
   }
   if (homogeneous && firstType === "web_search") {
     return {
-      label:
+      label: withNotes(
         count === 1 ? t("Searched the web once") : t("Searched the web {count} times", { count }),
+      ),
       actionCountLabel: null,
       kind: "web_search",
       hasFailure,
@@ -985,13 +1024,16 @@ function summarizeToolGroup(
       t(otherToolCount === 1 ? "{count} tool" : "{count} tools", { count: otherToolCount }),
     );
   }
+  if (noteSuffix !== null && hasSpecializedCategory) {
+    parts.push(noteSuffix);
+  }
 
   const fallbackActionLabel = t(count === 1 ? "Ran {count} action" : "Ran {count} actions", {
     count,
   });
   if (!hasSpecializedCategory) {
     return {
-      label: fallbackActionLabel,
+      label: withNotes(fallbackActionLabel),
       actionCountLabel: null,
       kind: "mixed",
       hasFailure,
