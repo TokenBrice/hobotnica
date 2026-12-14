@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit static source check.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { act, type ReactNode } from "react";

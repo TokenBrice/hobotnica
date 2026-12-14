@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - reads cockpit tokens.css for WCAG contrast verification.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type {

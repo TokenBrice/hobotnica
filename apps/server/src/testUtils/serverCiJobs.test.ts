@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Runs Vitest discovery and checks it against files on disk.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

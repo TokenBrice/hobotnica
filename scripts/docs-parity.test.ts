@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads tracked Markdown files straight from the checkout.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

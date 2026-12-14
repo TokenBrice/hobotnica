@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit test reads the shipped favicon.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";

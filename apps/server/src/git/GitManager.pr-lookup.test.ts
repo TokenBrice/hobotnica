@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- builds git fixture repositories directly on disk
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { it } from "@effect/vitest";

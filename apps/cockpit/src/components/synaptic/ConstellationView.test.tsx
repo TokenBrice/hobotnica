@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - static CSS discipline check in cockpit tests.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type {

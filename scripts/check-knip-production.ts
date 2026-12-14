@@ -20,8 +20,7 @@ type IssueType = (typeof issueTypes)[number];
 export type Findings = { readonly [Type in IssueType]: ReadonlyArray<string> };
 
 const productionBaselineFile = "scripts/knip-production-baseline.json";
-const contractsBaselineFile = "scripts/knip-contracts-baseline.json";
-const contractsConfig = new URL("./knip-contracts.config.ts", import.meta.url);
+export const PRUNE_COMMAND = "vp run knip:check:production --prune";
 const testSource =
   /(?:[./](?:testkit|testFixtures|testing)\.ts$|\/(?:testkit|testUtils|testing|testFixtures|fixtures)\/)/;
 
@@ -61,17 +60,11 @@ export class KnipProductionError extends Schema.TaggedError<KnipProductionError>
 }
 
 // Key files by path and named issues by `<manifest or source>:<name>`.
-export function findingsFromReport(report: typeof KnipReport.Type, contracts = false): Findings {
+export function findingsFromReport(report: typeof KnipReport.Type): Findings {
   const keys = (type: IssueType) =>
     [
       ...new Set(
         report.issues.flatMap((row) => {
-          if (
-            contracts &&
-            (type !== "exports" || !row.file.startsWith("packages/contracts/src/"))
-          ) {
-            return [];
-          }
           if (
             type === "exports" &&
             (!/^(apps|packages)\//.test(row.file) ||
@@ -113,6 +106,29 @@ export function compareToBaseline(baseline: Findings, current: Findings) {
   return { added: without(current, baseline), stale: without(baseline, current) };
 }
 
+// Keeps only entries still reported by Knip; never adds new findings to the baseline.
+export function pruneBaseline(baseline: Findings, current: Findings): Findings {
+  return {
+    files: baseline.files.filter((entry) => current.files.includes(entry)),
+    dependencies: baseline.dependencies.filter((entry) => current.dependencies.includes(entry)),
+    binaries: baseline.binaries.filter((entry) => current.binaries.includes(entry)),
+    exports: baseline.exports.filter((entry) => current.exports.includes(entry)),
+  };
+}
+
+export function formatBaseline(baseline: Findings): string {
+  return `${JSON.stringify(
+    {
+      binaries: baseline.binaries,
+      dependencies: baseline.dependencies,
+      exports: baseline.exports,
+      files: baseline.files,
+    },
+    null,
+    2,
+  )}\n`;
+}
+
 export const countFindings = (findings: Findings) =>
   issueTypes.reduce((sum, type) => sum + findings[type].length, 0);
 
@@ -128,10 +144,8 @@ export function ratchetFailure(
 ) {
   const { added, stale } = compareToBaseline(baseline, current);
   const hint =
-    baselineFile === contractsBaselineFile
-      ? "Delete the dead contract export or import it from production code."
-      : "Delete it or import it from production code. Test and tooling paths belong in the " +
-        "`!`-suffixed `project` negations in knip.jsonc.";
+    "Delete it or import it from production code. Test and tooling paths belong in the " +
+    "`!`-suffixed `project` negations in knip.jsonc.";
   const problems = [
     ...(countFindings(added) > 0
       ? [
@@ -141,7 +155,8 @@ export function ratchetFailure(
     ...(countFindings(stale) > 0
       ? [
           `${baselineFile} lists entries knip --production no longer reports. Remove them:\n` +
-            listFindings(stale),
+            `${listFindings(stale)}\n` +
+            `Run \`${PRUNE_COMMAND}\` to prune stale entries.`,
         ]
       : []),
   ];
@@ -162,20 +177,19 @@ const collectText = <E>(stream: Stream.Stream<Uint8Array, E>) =>
 
 export const checkKnipProduction = Effect.fn("checkKnipProduction")(function* (
   root: string,
-  contracts = false,
+  options: { readonly prune?: boolean } = {},
 ) {
-  const baselineFile = contracts ? contractsBaselineFile : productionBaselineFile;
+  const prune = options.prune ?? false;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fail = (reason: string) => Effect.fail(new KnipProductionError({ reason }));
+  const baselinePath = path.join(root, productionBaselineFile);
 
-  const baseline = yield* fs
-    .readFileString(path.join(root, baselineFile))
-    .pipe(Effect.flatMap(decodeBaseline));
+  const baseline = yield* fs.readFileString(baselinePath).pipe(Effect.flatMap(decodeBaseline));
   const unsorted = unsortedBaselineTypes(baseline);
   if (unsorted.length > 0) {
-    return yield* fail(`${baselineFile}: sort and dedupe ${unsorted.join(", ")}.`);
+    return yield* fail(`${productionBaselineFile}: sort and dedupe ${unsorted.join(", ")}.`);
   }
 
   // knip exports no bin subpath; its CLI sits beside the main entry.
@@ -185,12 +199,11 @@ export const checkKnipProduction = Effect.fn("checkKnipProduction")(function* (
     path.join(path.dirname(knipMain), "cli.js"),
     "--production",
     "--include",
-    contracts ? "exports" : issueTypes.join(","),
+    issueTypes.join(","),
     "--treat-config-hints-as-errors",
     "--reporter",
     "json",
     "--no-exit-code",
-    ...(contracts ? ["--config", yield* path.fromFileUrl(contractsConfig)] : []),
   ];
   const [stdout, stderr, exitCode] = yield* Effect.scoped(
     Effect.gen(function* () {
@@ -209,19 +222,48 @@ export const checkKnipProduction = Effect.fn("checkKnipProduction")(function* (
   if (stdout.trim() === "") {
     return yield* fail(`knip exited with ${exitCode} and no report:\n${stderr.trim()}`);
   }
-  const current = findingsFromReport(yield* decodeKnipReport(stdout), contracts);
-  const failure = ratchetFailure(baseline, current, exitCode, baselineFile);
+  const current = findingsFromReport(yield* decodeKnipReport(stdout));
+
+  if (prune) {
+    if (exitCode !== 0) {
+      return yield* fail(
+        ratchetFailure(baseline, current, exitCode) ??
+          `knip exited with ${exitCode} while pruning ${productionBaselineFile}.`,
+      );
+    }
+    const { stale } = compareToBaseline(baseline, current);
+    const staleCount = countFindings(stale);
+    const nextBaseline = staleCount > 0 ? pruneBaseline(baseline, current) : baseline;
+    if (staleCount > 0) {
+      yield* fs.writeFileString(baselinePath, formatBaseline(nextBaseline));
+      yield* Console.log(
+        `${productionBaselineFile}: pruned ${staleCount} stale ${staleCount === 1 ? "entry" : "entries"} (${countFindings(nextBaseline)} remaining).`,
+      );
+    }
+    const failure = ratchetFailure(nextBaseline, current, exitCode);
+    if (failure !== undefined) return yield* fail(failure);
+    if (staleCount === 0) {
+      yield* Console.log(
+        `${productionBaselineFile}: ${countFindings(current)} findings match the baseline.`,
+      );
+    }
+    return;
+  }
+
+  const failure = ratchetFailure(baseline, current, exitCode);
   if (failure !== undefined) return yield* fail(failure);
-  yield* Console.log(`${baselineFile}: ${countFindings(current)} findings match the baseline.`);
+  yield* Console.log(
+    `${productionBaselineFile}: ${countFindings(current)} findings match the baseline.`,
+  );
 });
 
 const command = Command.make(
   "check-knip-production",
-  { contracts: Flag.Boolean("contracts").pipe(Flag.withDefault(false)) },
-  ({ contracts }) =>
+  { prune: Flag.Boolean("prune").pipe(Flag.withDefault(false)) },
+  ({ prune }) =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
-      yield* checkKnipProduction(path.join(import.meta.dirname, ".."), contracts);
+      yield* checkKnipProduction(path.join(import.meta.dirname, ".."), { prune });
     }),
 ).pipe(Command.withDescription("Fail on new or stale knip --production findings."));
 

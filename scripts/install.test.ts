@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercises the local clean-break installer script in an isolated temp home.
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";

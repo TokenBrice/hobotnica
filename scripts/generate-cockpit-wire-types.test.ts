@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- resolves the repository root for fixture renders
 import * as NodePath from "node:path";
 import ts from "typescript-legacy";
 import { describe, expect, it } from "vite-plus/test";

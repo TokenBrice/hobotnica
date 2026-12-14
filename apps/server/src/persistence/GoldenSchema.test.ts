@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Scans apps/server/src for INDEXED BY hints and spies on node:sqlite DatabaseSync.prototype.prepare to verify real production queries.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

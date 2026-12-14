@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Injects a real file replacement during the native SQLite transaction.
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 

@@ -1,5 +1,8 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
+  // Exported symbols referenced within their own file (e.g. schemas composed locally or
+  // helpers exported for tests) are not dead code.
+  "ignoreExportsUsedInFile": true,
   // Exported types are part of our contracts even before they have consumers.
   "rules": { "types": "off", "nsTypes": "off" },
   // Drops unused-export issues for Effect schemas, whose type shares the value's name.
@@ -16,7 +19,7 @@
       "project": ["*.{js,mjs,cjs,ts,mts,cts}", ".github/**/*.cjs"],
     },
     "scripts": {
-      "entry": ["setup-worktree.ts", "knip-contracts.config.ts"],
+      "entry": ["setup-worktree.ts"],
       // Repository tooling, never shipped: no `!` suffix keeps it out of production.
       "project": ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}"],
     },

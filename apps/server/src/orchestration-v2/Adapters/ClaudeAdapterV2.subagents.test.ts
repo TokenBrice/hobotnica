@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- workflow fixtures use files and the fake Claude CLI uses Node streams
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";

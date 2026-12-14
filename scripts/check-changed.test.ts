@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- builds temp git repos and runs check-changed against them
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -782,18 +781,16 @@ describe("planChecks test selection", () => {
     assert.isEmpty(vitestCommands(plan));
   });
 
-  it.each([
-    "packages/contracts/README.md",
-    "scripts/knip-contracts.config.ts",
-    "scripts/knip-contracts-baseline.json",
-    "scripts/knip-production-baseline.json",
-  ])("checks for unused contract exports when %s changes", async (file) => {
-    const plan = await planFor([file]);
-    expect(plan.commands).toContainEqual({
-      name: "knip contracts",
-      args: ["run", "knip:check:contracts"],
-    });
-  });
+  it.each(["knip.jsonc", "scripts/knip-production-baseline.json"])(
+    "checks knip when %s changes",
+    async (file) => {
+      const plan = await planFor([file]);
+      expect(plan.commands).toContainEqual({
+        name: "knip production",
+        args: ["run", "knip:check:production"],
+      });
+    },
+  );
 
   it("lints and formats the whole repo when lint rules or the root config change", async () => {
     for (const file of ["oxlint-plugin-hobotnica/index.ts", "vite.config.ts"]) {
@@ -1151,7 +1148,6 @@ it("checks changed source paths through the Windows launcher", () => {
     ["run", "knip:check:files"],
     ["run", "knip:check:exports"],
     ["run", "knip:check:production"],
-    ["run", "knip:check:contracts"],
   ]);
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
   expect(result.stdout).toContain("fixture stdout: lint");

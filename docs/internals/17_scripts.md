@@ -24,15 +24,13 @@ Pre-commit formats and lints staged files. CI and `vp run check:changed` check f
 dependencies with `knip:check:files`, and for unused exports with `knip:check:exports`. Those count
 tests as entries, so code only tests reach passes. `knip:check:production`
 ([`scripts/check-knip-production.ts`](../../scripts/check-knip-production.ts)) runs `knip --production`,
-where the `!`-suffixed `project` negations in `knip.jsonc` drop tests, testkits, and tooling, and
-ratchets unused files, dependencies, binaries, and production exports against
+where `ignoreExportsUsedInFile: true` skips symbols referenced within their own file and the
+`!`-suffixed `project` negations in `knip.jsonc` drop tests, testkits, and tooling, ratcheting
+unused files, dependencies, binaries, and production exports against
 [`scripts/knip-production-baseline.json`](../../scripts/knip-production-baseline.json). Test harness
-exports are excluded. `knip:check:contracts` uses the full production graph, including the cockpit
-wire type generator's source, and checks exports under `packages/contracts/src/` with schema
-filtering disabled. It uses
-[`scripts/knip-contracts-baseline.json`](../../scripts/knip-contracts-baseline.json). Both checks
-fail on new findings and stale baseline entries. Remove the entry when you delete or use the
-orphan it names.
+exports are excluded. The check fails on new findings and stale baseline entries. Run
+`vp run knip:check:production --prune` to drop stale entries when you delete or use the orphans they
+name.
 Changes under `apps/desktop/` also run the desktop Cargo test, clippy, and rustfmt checks in `check:changed`.
 
 Generated files are checked, not trusted. Each generator takes `--check`, which exits non-zero

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Git fixtures and platform path checks use Node APIs directly.
 import * as NodeFS from "node:fs";
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";

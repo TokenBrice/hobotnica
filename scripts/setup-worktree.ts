@@ -42,8 +42,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   });
 }
 
-const hobotnicaProjectRoot = process.env.HOBOTNICA_PROJECT_ROOT;
-const projectRoot = hobotnicaProjectRoot ?? process.env.T3CODE_PROJECT_ROOT;
+const projectRoot = process.env.HOBOTNICA_PROJECT_ROOT;
 if (!projectRoot) {
   throw new Error(
     "HOBOTNICA_PROJECT_ROOT is not set. Run this through the hobotnica.json setup action.",
@@ -120,7 +119,7 @@ async function runInstall(command: string) {
 
 // pnpm needs --yes because stdin is closed during worktree setup.
 let installStatus: number | null = null;
-if (hobotnicaProjectRoot && canInstallOffline(hobotnicaProjectRoot)) {
+if (canInstallOffline(projectRoot)) {
   installStatus = await runInstall("vp i --frozen-lockfile --offline --prefer-offline -- --yes");
   if (installStatus !== 0)
     process.stderr.write("Offline install failed. Retrying standard install.\n");
@@ -169,8 +168,8 @@ for (const file of ENV_FILES) {
 // `.repos` is ignored reference material, so share the project root's copy instead of a per-worktree
 // clone. `sync:repos` refuses to write through this link. Keep any `.repos` entry the worktree has.
 // The install already succeeded, so an unreadable source or a concurrent `sync:repos` only skips the link.
-if (hobotnicaProjectRoot) {
-  const source = NodePath.join(hobotnicaProjectRoot, ".repos");
+{
+  const source = NodePath.join(projectRoot, ".repos");
   const target = NodePath.join(worktree, ".repos");
   try {
     if (

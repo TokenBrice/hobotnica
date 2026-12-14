@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- builds git fixture repositories directly on disk
 import { SourceControlProviderKind } from "@hobotnica/contracts";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";

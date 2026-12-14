@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Drives the CLI against throwaway Git fixtures.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeChildProcess from "node:child_process";

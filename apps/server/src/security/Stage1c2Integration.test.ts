@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Verifies 0600 file permissions directly on disk.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";

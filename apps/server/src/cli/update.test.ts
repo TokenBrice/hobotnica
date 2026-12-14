@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercises release artifacts, native SQLite backups and real child boots.
 import * as NodeURL from "node:url";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

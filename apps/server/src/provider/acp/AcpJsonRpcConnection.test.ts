@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- locates the mock agent script and reads its temp log files
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeFS from "node:fs";

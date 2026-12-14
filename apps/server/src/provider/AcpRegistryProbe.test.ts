@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- resolves fixture paths relative to this file
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 

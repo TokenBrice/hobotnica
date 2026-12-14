@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads the CLI reference the command tree must stay aligned with.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

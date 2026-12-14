@@ -1,4 +1,3 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- NodeHttpServer accepts the native server factory for this TCP fixture.
 import * as NodeHttp from "node:http";
 
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";

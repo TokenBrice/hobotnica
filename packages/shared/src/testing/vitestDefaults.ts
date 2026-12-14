@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - read by Vitest config files, outside any Effect runtime.
 import * as NodeURL from "node:url";
 import type { TestUserConfig } from "vite-plus/test/config";
 

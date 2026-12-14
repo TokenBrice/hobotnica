@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Runs the dependency-free setup script in isolated fixture checkouts.
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -221,5 +220,26 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("setup-worktree
     expect(
       NodeFS.readFileSync(NodePath.join(worktree, ".hobotnica/setup-failed"), "utf8"),
     ).toContain("Cancelled by SIGTERM.");
+  });
+
+  it("requires HOBOTNICA_PROJECT_ROOT and ignores legacy T3CODE_PROJECT_ROOT", () => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));
+    const worktree = NodePath.join(temp.path, "worktree");
+    NodeFS.mkdirSync(NodePath.join(worktree, "scripts"), { recursive: true });
+    NodeFS.copyFileSync(
+      new URL("./setup-worktree.ts", import.meta.url),
+      NodePath.join(worktree, "scripts/setup-worktree.ts"),
+    );
+    const { HOBOTNICA_PROJECT_ROOT: _ignored, ...restEnv } = process.env;
+    const result = NodeChildProcess.spawnSync(process.execPath, ["scripts/setup-worktree.ts"], {
+      cwd: worktree,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...restEnv, T3CODE_PROJECT_ROOT: temp.path },
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("HOBOTNICA_PROJECT_ROOT is not set");
+    expect(NodeFS.existsSync(NodePath.join(worktree, ".hobotnica/setup-failed"))).toBe(true);
   });
 });

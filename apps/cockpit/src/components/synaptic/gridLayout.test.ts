@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit policy test that reads the Grid stylesheet.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";

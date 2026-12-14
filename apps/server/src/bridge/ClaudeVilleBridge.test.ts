@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - verifies 0600 file permissions and real loopback HTTP redirect/timeout behavior.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";

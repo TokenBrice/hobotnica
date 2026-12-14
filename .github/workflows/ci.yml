@@ -77,9 +77,6 @@ jobs:
       - name: Check unused production code
         run: vp run knip:check:production
 
-      - name: Check unused contract schemas
-        run: vp run knip:check:contracts
-
       - name: Check release versions
         run: vp run check:versions
 

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Serves the page and service worker a real browser loads.
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 

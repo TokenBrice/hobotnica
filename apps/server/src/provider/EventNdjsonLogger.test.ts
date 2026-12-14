@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- inspects rotated log files in temp directories
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

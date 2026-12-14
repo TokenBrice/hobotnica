@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- UPDATE_GOLDEN=1 rewrites the committed fixture file.
 import * as NodeFS from "node:fs";
 
 import { describe, expect, it } from "vite-plus/test";

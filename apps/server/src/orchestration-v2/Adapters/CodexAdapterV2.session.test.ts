@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- the fixture must exercise Node's write callback.
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import * as NodeServices from "@effect/platform-node/NodeServices";

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit cache & component test verifying static hygiene.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type { WireAssetCreateUrlResult } from "@hobotnica/contracts/cockpitWireTypes";

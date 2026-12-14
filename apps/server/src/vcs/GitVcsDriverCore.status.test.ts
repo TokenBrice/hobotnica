@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Git fixtures and platform path checks use Node APIs directly.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as HostProcess from "@hobotnica/shared/HostProcess";

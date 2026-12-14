@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- CI gate scans production files directly on disk.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

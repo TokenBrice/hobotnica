@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads the user guides and cockpit sources the drivers must stay aligned with.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

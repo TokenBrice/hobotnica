@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Writes stand-in browser executables to a temp dir.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

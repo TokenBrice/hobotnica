@@ -1,5 +1,4 @@
 import { makeAcpSnapshotOracle } from "../testkit/acpSnapshotOracle.ts";
-// @effect-diagnostics nodeBuiltinImport:off -- serves a local HTTP fixture and reads fixture files
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";

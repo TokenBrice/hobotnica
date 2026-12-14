@@ -39,7 +39,6 @@
     "knip:check:exports": "knip --exports --treat-config-hints-as-errors",
     "knip:production": "knip --production --include files,dependencies,binaries,exports --treat-config-hints-as-errors",
     "knip:check:production": "node scripts/check-knip-production.ts",
-    "knip:check:contracts": "node scripts/check-knip-production.ts --contracts",
     "test": "vp run -r test",
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",

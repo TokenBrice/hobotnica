@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Uses raw Node HTTP requests to test arbitrary Host headers that Fetch forbids.
 import * as NodeHttp from "node:http";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";

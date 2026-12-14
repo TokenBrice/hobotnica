@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Serves local HTTP and UDP fixtures the real browser must not reach.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { ThreadId } from "@hobotnica/contracts";

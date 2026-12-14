@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- validates Linux shell scripts with bash -n and dry-run execution in an isolated temp HOME.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

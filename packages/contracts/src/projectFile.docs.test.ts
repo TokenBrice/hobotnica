@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads the hobotnica.json guide and the repository's own project file.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

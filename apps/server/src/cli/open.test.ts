@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Binds a local HTTP test server on 127.0.0.1:0.
 import * as NodeHttp from "node:http";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";

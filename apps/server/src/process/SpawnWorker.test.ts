@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off -- Fixtures need real paths, the process resource list and the live environment.
+// @effect-diagnostics processEnvInEffect:off -- Fixtures need real paths, the process resource list and the live environment.
 import * as NodeEvents from "node:events";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

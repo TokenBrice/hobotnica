@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - zero-Effect cockpit component test with static stylesheet checks.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type {

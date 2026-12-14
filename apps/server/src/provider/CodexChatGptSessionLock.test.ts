@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - A separate Node process proves filesystem exclusion.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";

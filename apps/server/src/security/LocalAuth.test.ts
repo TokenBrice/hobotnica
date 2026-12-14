@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Inspects 0600 secret file permissions directly on disk.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

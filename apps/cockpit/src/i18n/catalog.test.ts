@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - audit the cockpit's authored interface strings at test time.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { parseSync, Visitor } from "vite-plus";

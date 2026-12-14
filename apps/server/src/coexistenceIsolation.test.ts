@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Coexistence proof snapshots a synthetic ~/.t3 tree on disk and verifies byte-for-byte immutability.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

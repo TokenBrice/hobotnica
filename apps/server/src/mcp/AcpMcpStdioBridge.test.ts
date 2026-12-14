@@ -1,5 +1,4 @@
 import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
-// @effect-diagnostics nodeBuiltinImport:off -- feeds the bridge through in-memory Node streams
 import * as NodeStream from "node:stream";
 
 import { describe, expect, it } from "@effect/vitest";

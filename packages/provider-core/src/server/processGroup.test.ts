@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- spawns real child process groups
 import * as NodeChildProcess from "node:child_process";
 
 import { describe, expect, it } from "@effect/vitest";

@@ -110,7 +110,8 @@
             "options": {
               "diagnosticSeverity": {
                 "globalJsonInEffect": "off",
-                "effectFnOpportunity": "off"
+                "effectFnOpportunity": "off",
+                "nodeBuiltinImport": "off"
               }
             }
           },
@@ -128,7 +129,12 @@
               "**/integration/**/*",
               "packages/provider-testing/**/*"
             ],
-            "options": { "diagnosticSeverity": { "effectFnOpportunity": "off" } }
+            "options": {
+              "diagnosticSeverity": {
+                "effectFnOpportunity": "off",
+                "nodeBuiltinImport": "off"
+              }
+            }
           }
         ]
       }

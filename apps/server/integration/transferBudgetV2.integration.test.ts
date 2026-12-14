@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Measures real local HTTP/WebSocket sockets.
 import * as NodeHttp from "node:http";
 import * as NodeUtil from "node:util";
 import { assert, it } from "@effect/vitest";

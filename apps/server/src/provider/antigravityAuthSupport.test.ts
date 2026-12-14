@@ -1,4 +1,3 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Tests verify POSIX lstat/chmod/mode bits on token import fixtures.
 import * as NodeFSP from "node:fs/promises";
 
 import * as Sink from "effect/Sink";

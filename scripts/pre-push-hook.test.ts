@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pushes to a bare repository through the real hook and check:changed.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
