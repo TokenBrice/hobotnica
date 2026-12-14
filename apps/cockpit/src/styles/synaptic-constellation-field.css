@@ -34,35 +34,109 @@
   pointer-events: none;
 }
 
-/* SVG fallback tier for Stealth HUD, forced-colors, and unavailable Canvas 2D contexts. */
-.syn-star-svg-repo-link {
+/* SVG fallback architectural star-chart blueprint tier (Stealth HUD, forced-colors, no 2D canvas). */
+.syn-star-svg-blueprint-bg {
+  pointer-events: none;
+}
+
+.syn-star-svg-grid-line {
+  fill: none;
+  stroke: var(--hairline-subtle);
+  stroke-width: 0.75;
+  opacity: 0.55;
+}
+
+.syn-star-svg-grid-cross {
+  fill: none;
   stroke: var(--syn-cyan);
-  stroke-width: 1;
-  stroke-dasharray: 3 6;
+  stroke-width: 0.9;
+  opacity: 0.28;
+}
+
+.syn-star-svg-hatch-bg {
+  fill: var(--surface-panel);
+}
+
+.syn-star-svg-hatch-line {
+  stroke: var(--status-failed);
+  stroke-width: 1.1;
+  opacity: 0.42;
+}
+
+.syn-star-svg-hatch-accent {
+  stroke: var(--status-needs-you);
+  stroke-width: 0.9;
   opacity: 0.34;
+}
+
+.syn-star-svg-repo-link {
+  fill: none;
+  stroke: var(--syn-cyan);
+  stroke-width: 1.05;
+  stroke-dasharray: 3 6;
+  opacity: 0.42;
+}
+
+.syn-star-svg-repo-chevron {
+  fill: none;
+  stroke: var(--syn-cyan);
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.78;
 }
 
 .syn-star-svg-system[data-dimmed="true"] {
   opacity: 0.34;
 }
 
+/* Deliberate architectural stroke hierarchy: core (2.2) > inner active orbit (1.45) > outer orbit (0.9). */
 .syn-star-svg-orbit {
   fill: none;
   stroke: var(--hairline-strong);
-  stroke-width: 1.1;
+  stroke-width: 1.45;
+}
+
+.syn-star-svg-orbit[data-ring-tier="inner"] {
+  stroke: color-mix(in oklab, var(--syn-cyan) 62%, var(--hairline-strong));
+  stroke-width: 1.45;
+}
+
+.syn-star-svg-orbit[data-ring-tier="outer"] {
+  stroke: color-mix(in oklab, var(--accent-brand) 48%, var(--hairline-strong));
+  stroke-width: 0.9;
+  stroke-dasharray: 4 3;
+}
+
+.syn-star-svg-moon-orbit {
+  fill: none;
+  stroke: var(--hairline-strong);
+  stroke-width: 0.85;
+  stroke-dasharray: 2 3;
 }
 
 .syn-star-svg-corona {
   fill: none;
   stroke: var(--hairline-strong);
-  stroke-width: 1;
+  stroke-width: 1.05;
   stroke-dasharray: 2.5 4.5;
+}
+
+.syn-star-svg-crosshair {
+  fill: none;
+  stroke: var(--syn-cyan);
+  stroke-width: 0.95;
+  opacity: 0.52;
 }
 
 .syn-star-svg-core {
   fill: var(--surface-canvas);
   stroke: var(--syn-cyan);
-  stroke-width: 1.5;
+  stroke-width: 2.2;
+}
+
+.syn-star-svg-core[data-selected="true"] {
+  stroke-width: 2.6;
 }
 
 .syn-star-svg-system[data-severity="attention"] .syn-star-svg-core {
@@ -95,22 +169,49 @@
   fill: var(--ink-muted);
 }
 
+.syn-star-svg-collision-outer {
+  fill: none;
+  stroke: var(--status-failed);
+  stroke-width: 4.2;
+  stroke-linecap: round;
+  opacity: 0.56;
+}
+
 .syn-star-svg-collision {
   fill: none;
   stroke: var(--status-needs-you);
-  stroke-width: 1.4;
-  stroke-dasharray: 4 4;
+  stroke-width: 1.7;
+  stroke-dasharray: 5 3;
+  stroke-linecap: round;
+}
+
+.syn-star-svg-collision-pill-group[data-dimmed="true"] {
+  opacity: 0.34;
+}
+
+.syn-star-svg-collision-leader {
+  stroke: var(--status-needs-you);
+  stroke-width: 1;
+  opacity: 0.65;
 }
 
 .syn-star-svg-collision-pill {
-  fill: var(--surface-panel);
-  stroke: var(--status-needs-you);
-  stroke-width: 1;
+  stroke: var(--status-failed);
+  stroke-width: 1.35;
+}
+
+.syn-star-svg-collision-pill-group[data-selected="true"] .syn-star-svg-collision-pill {
+  stroke-width: 1.85;
 }
 
 .syn-star-svg-collision-label {
+  fill: var(--status-failed);
+  font: 600 8.5px/1 var(--font-mono);
+}
+
+.syn-star-svg-collision-path {
   fill: var(--status-needs-you);
-  font: 600 9.5px/1 var(--font-mono);
+  font: 500 9.5px/1 var(--font-mono);
 }
 
 .syn-star-svg-beacon {
@@ -138,10 +239,24 @@
   stroke-linecap: round;
 }
 
+.syn-star-svg-overflow-collision-pill {
+  stroke: var(--status-failed);
+  stroke-width: 1.6;
+}
+
+.syn-star-svg-overflow-collision-text {
+  fill: var(--status-needs-you);
+  font: 700 9.5px/1 var(--font-mono);
+}
+
 .syn-star-svg-overflow-pill {
   fill: var(--surface-panel);
   stroke: var(--syn-cyan);
-  stroke-width: 1;
+  stroke-width: 1.1;
+}
+
+.syn-star-svg-overflow[data-has-collision="true"] .syn-star-svg-overflow-pill {
+  stroke: var(--status-failed);
 }
 
 .syn-star-svg-overflow-text {
@@ -149,11 +264,42 @@
   font: 600 10px/1 var(--font-mono);
 }
 
+.syn-star-svg-overflow[data-has-collision="true"] .syn-star-svg-overflow-text {
+  fill: var(--status-needs-you);
+}
+
 .syn-star-svg-bracket {
   fill: none;
   stroke: var(--syn-cyan);
   stroke-width: 1.6;
   stroke-linecap: square;
+}
+
+.syn-star-svg-target-crosshair {
+  fill: none;
+  stroke: var(--syn-cyan);
+  stroke-width: 1.15;
+  stroke-linecap: square;
+  opacity: 0.85;
+}
+
+.syn-star-svg-tether-halo {
+  fill: none;
+  stroke: var(--syn-cyan);
+  stroke-width: 4;
+  stroke-linecap: round;
+  opacity: 0.22;
+}
+
+.syn-star-svg-tether {
+  fill: none;
+  stroke: var(--syn-cyan);
+  stroke-width: 1.45;
+  stroke-linecap: round;
+}
+
+.syn-star-svg-tether-port {
+  fill: var(--syn-cyan);
 }
 
 /* Keyboard & assistive hit layer. */
@@ -438,13 +584,20 @@
 .syn-star-inspector-port {
   position: absolute;
   top: 26px;
-  left: -1px;
+  left: 0;
   width: 6px;
   height: 6px;
   margin-top: -3px;
   border-radius: 999px;
   background-color: var(--syn-cyan);
   pointer-events: none;
+}
+
+.syn-star-inspector-port[data-port-edge="top"] {
+  top: 0;
+  left: 50%;
+  margin-top: 0;
+  margin-left: -3px;
 }
 
 .syn-orbit-kicker {
@@ -514,6 +667,7 @@
   min-width: 0;
   color: var(--ink-primary);
   font: 500 11.5px/1.4 var(--font-mono);
+  font-variant-numeric: tabular-nums;
   word-break: break-word;
 }
 
@@ -777,26 +931,76 @@
     width: auto;
     max-height: 58%;
   }
+
+  .syn-star-inspector-port {
+    top: 0;
+    left: 50%;
+    margin-top: 0;
+    margin-left: -3px;
+  }
 }
 
 @media (forced-colors: active) {
+  .syn-star-svg-blueprint-bg {
+    opacity: 0.35;
+  }
+
+  .syn-star-svg-grid-line,
+  .syn-star-svg-grid-cross,
   .syn-star-svg-repo-link,
   .syn-star-svg-orbit,
-  .syn-star-svg-corona {
+  .syn-star-svg-moon-orbit,
+  .syn-star-svg-corona,
+  .syn-star-svg-crosshair {
     stroke: CanvasText;
+  }
+
+  .syn-star-svg-orbit[data-ring-tier="inner"] {
+    stroke-width: 1.5;
+    stroke-dasharray: none;
+  }
+
+  .syn-star-svg-orbit[data-ring-tier="outer"] {
+    stroke-width: 0.95;
+    stroke-dasharray: 4 3;
+  }
+
+  .syn-star-svg-hatch-bg {
+    fill: Canvas;
+  }
+
+  .syn-star-svg-hatch-line {
+    stroke: Highlight;
+    opacity: 0.65;
+  }
+
+  .syn-star-svg-hatch-accent {
+    stroke: CanvasText;
+    opacity: 0.45;
   }
 
   .syn-star-svg-core,
   .syn-star-svg-overflow-pill,
-  .syn-star-svg-collision-pill,
   .syn-star-svg-failed-dot {
     fill: Canvas;
     stroke: CanvasText;
   }
 
+  .syn-star-svg-core {
+    stroke-width: 2.3;
+  }
+
+  .syn-star-svg-collision-pill,
+  .syn-star-svg-overflow-collision-pill {
+    stroke: Highlight;
+    stroke-width: 1.5;
+  }
+
   .syn-star-svg-emblem,
   .syn-star-svg-overflow-text,
-  .syn-star-svg-collision-label {
+  .syn-star-svg-collision-label,
+  .syn-star-svg-collision-path,
+  .syn-star-svg-overflow-collision-text {
     fill: CanvasText;
   }
 
@@ -807,12 +1011,19 @@
 
   .syn-star-svg-failed-ring,
   .syn-star-svg-failed-x,
-  .syn-star-svg-collision {
+  .syn-star-svg-collision-outer,
+  .syn-star-svg-collision,
+  .syn-star-svg-collision-leader,
+  .syn-star-svg-repo-chevron,
+  .syn-star-svg-bracket,
+  .syn-star-svg-target-crosshair,
+  .syn-star-svg-tether-halo,
+  .syn-star-svg-tether {
     stroke: Highlight;
   }
 
-  .syn-star-svg-bracket {
-    stroke: Highlight;
+  .syn-star-svg-tether-port {
+    fill: Highlight;
   }
 
   .syn-star-inspector-card,

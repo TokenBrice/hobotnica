@@ -744,4 +744,137 @@ describe("ConstellationView", () => {
         .selection,
     ).toBe("thread:alpha-run");
   });
+
+  it("aligns Cards activity strips in tabular mono and displays unknown token marker instead of 0 when unreported", () => {
+    seedFleet({
+      seats: [
+        makeTelemetryEntry({
+          key: "seat-reported",
+          subagentId: "seat-reported",
+          owningThreadId: "alpha-run",
+          childThreadId: null,
+          title: "Reported tokens",
+          phase: "tool_running",
+          tokenUsage: { totalTokens: 1_200 },
+        }),
+        makeTelemetryEntry({
+          key: "seat-missing",
+          subagentId: "seat-missing",
+          owningThreadId: "alpha-run",
+          childThreadId: null,
+          title: "Missing tokens",
+          phase: "thinking",
+          tokenUsage: null,
+        }),
+      ],
+    });
+    renderView();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-mode="cards"]')!.click();
+    });
+
+    const reportedCard = container.querySelector<HTMLButtonElement>(
+      '[data-seat-key="seat-reported"]',
+    )!;
+    const missingCard = container.querySelector<HTMLButtonElement>(
+      '[data-seat-key="seat-missing"]',
+    )!;
+    const reportedTok = reportedCard.querySelector<HTMLElement>(
+      '[data-slot="constellation-sat-tokens"]',
+    )!;
+    const missingTok = missingCard.querySelector<HTMLElement>(
+      '[data-slot="constellation-sat-tokens"]',
+    )!;
+
+    expect(reportedTok.dataset.telemetry).toBe("reported");
+    expect(reportedTok.textContent).toBe("1.2k tok");
+    expect(missingTok.dataset.telemetry).toBe("unknown");
+    expect(missingTok.textContent).toBe("-- tok");
+    expect(missingTok.textContent).not.toContain("0");
+    expect(missingTok.textContent).not.toContain("—");
+    expect(missingTok.getAttribute("title")).toBe("Tokens not reported");
+
+    const constellationCss = NodeFS.readFileSync(CONSTELLATION_CSS_FILES[0]!, "utf8");
+    const fieldCss = NodeFS.readFileSync(CONSTELLATION_CSS_FILES[1]!, "utf8");
+    expect(constellationCss).toContain("font-variant-numeric: tabular-nums;");
+    // Blueprint SVG ring stroke hierarchy: core (2.2) > inner active orbit (1.45) > outer orbit (0.9).
+    expect(fieldCss).toMatch(/\.syn-star-svg-core\s*\{[^}]*stroke-width:\s*2\.2;/s);
+    expect(fieldCss).toMatch(
+      /\.syn-star-svg-orbit\[data-ring-tier="inner"\]\s*\{[^}]*stroke-width:\s*1\.45;/s,
+    );
+    expect(fieldCss).toMatch(
+      /\.syn-star-svg-orbit\[data-ring-tier="outer"\]\s*\{[^}]*stroke-width:\s*0\.9;/s,
+    );
+  });
+
+  it("anchors the narrow <=720px bottom-sheet inspector port to the card top edge", () => {
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element> }> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly targets = new Set<Element>();
+        readonly callback: ResizeObserverCallback;
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+          observers.push(this);
+        }
+        observe(target: Element) {
+          this.targets.add(target);
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target);
+        }
+        disconnect() {
+          this.targets.clear();
+        }
+      },
+    );
+
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(720);
+    seedFleet();
+    renderView();
+    const stage = container.querySelector<HTMLElement>('[data-slot="constellation-view"]')!;
+    vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 720,
+      right: 640,
+      bottom: 720,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-star-id="thread:alpha-run"]')!.click();
+    });
+
+    const card = container.querySelector<HTMLElement>('[data-slot="constellation-inspector"]')!;
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue({
+      left: 12,
+      top: 420,
+      width: 616,
+      height: 288,
+      right: 628,
+      bottom: 708,
+      x: 12,
+      y: 420,
+      toJSON: () => ({}),
+    });
+    act(() => {
+      for (const obs of observers) {
+        if (obs.targets.has(card)) obs.callback([], obs as unknown as ResizeObserver);
+      }
+    });
+
+    const tether = container.querySelector<SVGGElement>('[data-slot="constellation-svg-tether"]')!;
+    expect(tether).not.toBeNull();
+    expect(tether.dataset.anchorEdge).toBe("top");
+    const portDot = tether.querySelector(".syn-star-svg-tether-port")!;
+    expect(portDot.getAttribute("cx")).toBe("320");
+    expect(portDot.getAttribute("cy")).toBe("420");
+  });
 });

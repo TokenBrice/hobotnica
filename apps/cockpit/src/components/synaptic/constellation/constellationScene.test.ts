@@ -597,4 +597,66 @@ describe("constellationScene", () => {
     const overflowFocus = scene.focusOrder.find((item) => item.kind === "seats")!;
     expect(overflowFocus.label).toBe(`+${sys.overflow!.count} more subagents`);
   });
+
+  it("emits a core-level overflow collision badge when colliding writers exceed the satellite cap", () => {
+    const t1 = makeThreadShell("t1", {
+      projectId: "proj-a",
+      title: "Dense collisions",
+      status: "running",
+    });
+    // 2 failed seats outrank colliding active seats under budget=2, pushing both colliding writers into overflow.
+    const seats = [
+      seat("t1", "fail-1", {
+        title: "Fail 1",
+        phase: "failed",
+        completedAtMs: T0_MS + 100,
+      }),
+      seat("t1", "fail-2", {
+        title: "Fail 2",
+        phase: "failed",
+        completedAtMs: T0_MS + 200,
+      }),
+      seat("t1", "w-1", {
+        title: "Hidden Writer 1",
+        phase: "tool_running",
+        workingSet: [{ path: "src/secret.ts", op: "edit", at: T0_MS, source: "push" }],
+      }),
+      seat("t1", "w-2", {
+        title: "Hidden Writer 2",
+        phase: "tool_running",
+        workingSet: [{ path: "src/secret.ts", op: "edit", at: T0_MS, source: "push" }],
+      }),
+    ];
+
+    const scene = buildConstellationScene(buildSystems([t1], seats), {
+      width: 1280,
+      height: 720,
+      seatBudgetPerSystem: 2,
+    });
+    const sys = scene.systems[0]!;
+    expect(sys.collisions).toHaveLength(0);
+    expect(sys.overflow).not.toBeNull();
+    expect(sys.overflowCollision).not.toBeNull();
+    expect(sys.overflowCollision!.collisionCount).toBe(1);
+    expect(sys.overflowCollision!.hiddenWriterCount).toBe(2);
+    expect(sys.overflowCollision!.primaryPath).toBe("src/secret.ts");
+
+    // Hidden-only collision remains reachable via keyboard focusOrder and resolves its mark anchor to the core badge.
+    const pathFocus = scene.focusOrder.find((item) => item.id === "path:t1:src/secret.ts");
+    expect(pathFocus).toBeDefined();
+    expect(pathFocus!.selection).toEqual({ kind: "path", threadId: "t1", path: "src/secret.ts" });
+
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    expect(resolveMarkAnchor(scene, frame, "path:t1:src/secret.ts", 1)?.point).toEqual(
+      sys.overflowCollision!.point,
+    );
+
+    // Hit-testing badge hits overflow-collision while core center still always resolves to thread at every zoom.
+    for (const zoom of [0.55, 1, 2.2]) {
+      expect(hitTestConstellation(scene, frame, sys.overflowCollision!.point, zoom)?.kind).toBe(
+        "overflow-collision",
+      );
+      expect(hitTestConstellation(scene, frame, sys.center, zoom)?.kind).toBe("thread");
+    }
+  });
 });

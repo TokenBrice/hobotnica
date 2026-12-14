@@ -15,11 +15,11 @@ import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-constellation.css";
 import { useT } from "../../i18n/index.ts";
 import { deriveAttentionInbox } from "../../state/attentionInbox.ts";
-import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
   fiberCurvePath,
   fiberStrokeWidth,
+  formatConstellationTokens,
   resolveFiberPhase,
   selectConstellationProjects,
   selectConstellationSystems,
@@ -145,6 +145,15 @@ function useInspectorPort(
     const hostRect = currentHost.getBoundingClientRect();
     const dotRect = currentDot.getBoundingClientRect();
     if (hostRect.width === 0 || hostRect.height === 0) return undefined;
+    if (hostRect.width <= 720) {
+      const cardRect = currentDot.parentElement?.getBoundingClientRect();
+      if (cardRect !== undefined && cardRect.width > 0) {
+        return {
+          x: Math.round(cardRect.left + cardRect.width / 2 - hostRect.left),
+          y: Math.round(cardRect.top - hostRect.top),
+        };
+      }
+    }
     return {
       x: Math.round(dotRect.left + dotRect.width / 2 - hostRect.left),
       y: Math.round(dotRect.top + dotRect.height / 2 - hostRect.top),
@@ -358,7 +367,7 @@ const SatelliteCard = memo(function SatelliteCard({
           {status.label}
         </span>
       </span>
-      <span className="flex min-w-0 items-center gap-1.5 text-[var(--ink-muted)]">
+      <span className="syn-const-sat-strip" data-slot="constellation-sat-strip">
         {nested ? (
           <span
             className="syn-const-pill min-w-0"
@@ -373,15 +382,22 @@ const SatelliteCard = memo(function SatelliteCard({
             <span className="truncate">{worktree}</span>
           </span>
         ) : null}
-        <span className="font-mono text-[10px] tabular-nums">
-          {t("{tokens} tok", { tokens: formatCompactTokens(node.totalTokens ?? 0) })}
+        <span className="syn-const-sat-telemetry">
+          <span
+            className="syn-const-sat-tokens"
+            data-slot="constellation-sat-tokens"
+            data-telemetry={node.totalTokens === null ? "unknown" : "reported"}
+            title={node.totalTokens === null ? t("Tokens not reported") : undefined}
+          >
+            {t("{tokens} tok", { tokens: formatConstellationTokens(node.totalTokens) })}
+          </span>
+          <ElapsedTimer
+            startedAtMs={agent.startedAtMs}
+            completedAtMs={agent.completedAtMs}
+            format="compact"
+            className="syn-const-sat-elapsed"
+          />
         </span>
-        <ElapsedTimer
-          startedAtMs={agent.startedAtMs}
-          completedAtMs={agent.completedAtMs}
-          format="compact"
-          className="ml-auto font-mono text-[10px]"
-        />
       </span>
     </button>
   );
@@ -613,8 +629,26 @@ function UnownedCardsSection({
                   {t("Owner unknown")}
                 </span>
               </span>
-              <span className="flex min-w-0 items-center gap-1.5 font-mono text-[10px] text-[var(--ink-muted)]">
-                <span className="truncate">{task.owningThreadId}</span>
+              <span className="syn-const-sat-strip" data-slot="constellation-sat-strip">
+                <span className="min-w-0 flex-1 truncate font-mono text-[10px]">
+                  {task.owningThreadId}
+                </span>
+                <span className="syn-const-sat-telemetry">
+                  <span
+                    className="syn-const-sat-tokens"
+                    data-slot="constellation-sat-tokens"
+                    data-telemetry={task.totalTokens === null ? "unknown" : "reported"}
+                    title={task.totalTokens === null ? t("Tokens not reported") : undefined}
+                  >
+                    {t("{tokens} tok", { tokens: formatConstellationTokens(task.totalTokens) })}
+                  </span>
+                  <ElapsedTimer
+                    startedAtMs={agent.startedAtMs}
+                    completedAtMs={agent.completedAtMs}
+                    format="compact"
+                    className="syn-const-sat-elapsed"
+                  />
+                </span>
               </span>
             </button>
           );

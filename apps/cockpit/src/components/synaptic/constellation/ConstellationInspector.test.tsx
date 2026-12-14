@@ -202,4 +202,29 @@ describe("ConstellationInspector", () => {
     act(() => revealBtn.click());
     expect(onRevealMissingOwner).toHaveBeenCalledWith("t1");
   });
+
+  it("anchors the inspector tether port to the left edge on desktop and top edge on <=720px viewports", () => {
+    renderInspector({ selection: { kind: "thread", threadId: "t1" } });
+    const desktopPort = container.querySelector<HTMLElement>(
+      '[data-slot="constellation-inspector-port"]',
+    )!;
+    expect(desktopPort.dataset.portEdge).toBe("left");
+
+    const prevWidth = window.innerWidth;
+    try {
+      Object.defineProperty(window, "innerWidth", { value: 680, configurable: true });
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      const narrowPort = container.querySelector<HTMLElement>(
+        '[data-slot="constellation-inspector-port"]',
+      )!;
+      expect(narrowPort.dataset.portEdge).toBe("top");
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: prevWidth, configurable: true });
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+      });
+    }
+  });
 });

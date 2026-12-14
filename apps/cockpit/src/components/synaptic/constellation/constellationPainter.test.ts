@@ -16,15 +16,20 @@ import {
   makeThreadShell,
 } from "../../../testUtils/cockpitFixtures.ts";
 import {
+  computeInspectorTetherRoute,
+  computeRepoSightlineArc,
   computeStarPlatePlacement,
   createStarPalette,
   paintConstellationLive,
   paintStarfieldBackdrop,
   parseCssColor,
+  placeCollisionPillRect,
   resolveBackingScale,
   screenToWorld,
+  segmentIntersectsRect,
   worldToScreen,
   type StarCamera,
+  type StarScreenRect,
 } from "./constellationPainter.ts";
 
 const IDENTITY_CAMERA: StarCamera = { panX: 0, panY: 0, zoom: 1 };
@@ -413,5 +418,235 @@ describe("constellationPainter", () => {
     expect(liveThrowing.calls.filter((call) => call === "fill").length).toBe(
       liveNoLogo.calls.filter((call) => call === "fill").length,
     );
+  });
+
+  it("renders a deterministic 0.35x midground star-dust parallax layer alongside 0.15x deep dust", () => {
+    const palette = createStarPalette();
+    const baseMock = makeMockCanvasContext();
+    paintStarfieldBackdrop(
+      baseMock.ctx,
+      1000,
+      600,
+      { panX: 0, panY: 0, zoom: 1 },
+      {
+        palette,
+        rich: false,
+      },
+    );
+    const pannedMock = makeMockCanvasContext();
+    paintStarfieldBackdrop(
+      pannedMock.ctx,
+      1000,
+      600,
+      { panX: 100, panY: 40, zoom: 1 },
+      {
+        palette,
+        rich: false,
+      },
+    );
+
+    const baseArcs = (baseMock.ctx.arc as ReturnType<typeof vi.fn>).mock.calls as Array<
+      [number, number, number, number, number]
+    >;
+    const pannedArcs = (pannedMock.ctx.arc as ReturnType<typeof vi.fn>).mock.calls as Array<
+      [number, number, number, number, number]
+    >;
+    // 1000*600/11000 = 55 deep stars + 1000*600/26000 = 24 midground stars = 79 deterministic stars.
+    expect(baseArcs).toHaveLength(79);
+    expect(pannedArcs).toHaveLength(79);
+
+    // Deep dust (index 0..54) moves by 0.15x camera pan.
+    const deepDx = (((pannedArcs[0]![0] - baseArcs[0]![0]) % 1000) + 1000) % 1000;
+    const deepDy = (((pannedArcs[0]![1] - baseArcs[0]![1]) % 600) + 600) % 600;
+    expect(deepDx).toBeCloseTo(15, 5);
+    expect(deepDy).toBeCloseTo(6, 5);
+
+    // Midground dust (index 55..78) moves by 0.35x camera pan and stays deterministic across redraws.
+    const midDx = (((pannedArcs[55]![0] - baseArcs[55]![0]) % 1000) + 1000) % 1000;
+    const midDy = (((pannedArcs[55]![1] - baseArcs[55]![1]) % 600) + 600) % 600;
+    expect(midDx).toBeCloseTo(35, 5);
+    expect(midDy).toBeCloseTo(14, 5);
+
+    const repeatMock = makeMockCanvasContext();
+    paintStarfieldBackdrop(
+      repeatMock.ctx,
+      1000,
+      600,
+      { panX: 100, panY: 40, zoom: 1 },
+      {
+        palette,
+        rich: false,
+      },
+    );
+    expect((repeatMock.ctx.arc as ReturnType<typeof vi.fn>).mock.calls).toEqual(pannedArcs);
+  });
+
+  it("computes curved quadratic repo sightlines with tangent-aligned midpoint chevrons and draws double-stroked collision bands + overflow badge", () => {
+    const arc = computeRepoSightlineArc(
+      { id: "repo:proj-a:t1:t2", from: { x: 200, y: 300 }, to: { x: 600, y: 300 } },
+      24,
+      24,
+    );
+    expect(arc).not.toBeNull();
+    expect(arc!.arcPath).toMatch(/^M .+ Q .+$/u);
+    expect(arc!.chevronPath).toMatch(/^M .+ L .+ L .+$/u);
+    // Horizontal link from left to right has unit tangent (1, 0) at t=0.5 and curved control point off-axis.
+    expect(arc!.tangent).toEqual({ x: 1, y: 0 });
+    expect(Math.abs(arc!.control.y - 300)).toBeGreaterThanOrEqual(16);
+    expect(arc!.chevronTip.x).toBeGreaterThan(arc!.chevronLeft.x);
+    expect(arc!.chevronTip.x).toBeGreaterThan(arc!.chevronRight.x);
+
+    const t1 = makeThreadShell("t1", { projectId: "proj-a", title: "Core", status: "running" });
+    const t2 = makeThreadShell("t2", {
+      projectId: "proj-a",
+      title: "Sibling",
+      status: "running",
+      createdAt: "2026-11-27T10:02:00.000Z",
+    });
+    // 2 visible writers + 1 overflow writer on src/auth.ts under budget=2 triggers both chord + core overflow badge.
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-a": makeProject({ id: "proj-a", title: "hobotnica" }) },
+        threadsById: { t1, t2 },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {
+        s1: makeTelemetryEntry({
+          key: "s1",
+          owningThreadId: "t1",
+          subagentId: "s1",
+          childThreadId: null,
+          title: "writer-1",
+          phase: "tool_running",
+          workingSet: [{ path: "src/auth.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+        s2: makeTelemetryEntry({
+          key: "s2",
+          owningThreadId: "t1",
+          subagentId: "s2",
+          childThreadId: null,
+          title: "writer-2",
+          phase: "tool_running",
+          workingSet: [{ path: "src/auth.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+        s3: makeTelemetryEntry({
+          key: "s3",
+          owningThreadId: "t1",
+          subagentId: "s3",
+          childThreadId: null,
+          title: "writer-3",
+          phase: "tool_running",
+          workingSet: [{ path: "src/auth.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+      },
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    };
+    const scene = buildConstellationScene(selectConstellationSystems(source), {
+      width: 1280,
+      height: 720,
+      seatBudgetPerSystem: 2,
+    });
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    const liveMock = makeMockCanvasContext();
+    const strokeRecords: Array<{ style: string; width: number }> = [];
+    (liveMock.ctx.stroke as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      strokeRecords.push({
+        style: String(liveMock.ctx.strokeStyle),
+        width: liveMock.ctx.lineWidth,
+      });
+    });
+
+    paintConstellationLive(liveMock.ctx, 1280, 720, scene, frame, {
+      palette: createStarPalette(),
+      rich: false,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels: {
+        sharedEdit: "shared edit",
+        needsYou: "NEEDS YOU",
+        paused: "PAUSED",
+        failed: "FAILED",
+      },
+    });
+
+    // Repo sightlines + double-stroked collision chord invoke quadraticCurveTo multiple times.
+    expect(
+      (liveMock.ctx.quadraticCurveTo as ReturnType<typeof vi.fn>).mock.calls.length,
+    ).toBeGreaterThanOrEqual(3);
+    // Double-stroked rose outer band (width ~4.2) + amber inner band (width ~1.7).
+    expect(strokeRecords.some((rec) => rec.style.includes("255,59,107") && rec.width >= 4)).toBe(
+      true,
+    );
+    expect(strokeRecords.some((rec) => rec.style.includes("255,200,87") && rec.width >= 1.6)).toBe(
+      true,
+    );
+    const drawnTexts = (liveMock.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls.map(
+      (args) => args[0],
+    );
+    expect(drawnTexts).toContain("shared edit");
+    expect(drawnTexts).toContain("src/auth.ts");
+    expect(drawnTexts).toContain("!1");
+  });
+
+  it("routes Inspector sightline tether around measured DOM plates and anchors to top edge on <=720px viewports", () => {
+    const blockingPlates: ReadonlyArray<StarScreenRect> = [
+      { x: 380, y: 220, w: 240, h: 120 },
+      { x: 660, y: 210, w: 200, h: 130 },
+    ];
+    const desktopRoute = computeInspectorTetherRoute(
+      { x: 200, y: 280 },
+      34,
+      { x: 940, y: 260 },
+      blockingPlates,
+      1280,
+      720,
+    );
+    expect(desktopRoute.anchorEdge).toBe("left");
+    expect(desktopRoute.points.at(-1)).toEqual({ x: 940, y: 260 });
+    for (let i = 0; i < desktopRoute.points.length - 1; i += 1) {
+      for (const plate of blockingPlates) {
+        expect(
+          segmentIntersectsRect(desktopRoute.points[i]!, desktopRoute.points[i + 1]!, plate, 0),
+        ).toBe(false);
+      }
+    }
+
+    // Narrow <=720px viewport anchors vertically to top edge of bottom sheet and skirts around own plate.
+    const ownPlate: ReadonlyArray<StarScreenRect> = [{ x: 180, y: 290, w: 240, h: 96 }];
+    const mobileRoute = computeInspectorTetherRoute(
+      { x: 300, y: 210 },
+      30,
+      { x: 340, y: 460 },
+      ownPlate,
+      680,
+      720,
+    );
+    expect(mobileRoute.anchorEdge).toBe("top");
+    expect(mobileRoute.points.at(-1)).toEqual({ x: 340, y: 460 });
+    const prevToPort = mobileRoute.points.at(-2)!;
+    expect(prevToPort.x).toBe(340);
+    expect(prevToPort.y).toBeLessThan(460);
+    for (let i = 0; i < mobileRoute.points.length - 1; i += 1) {
+      expect(
+        segmentIntersectsRect(mobileRoute.points[i]!, mobileRoute.points[i + 1]!, ownPlate[0]!, 0),
+      ).toBe(false);
+    }
+
+    // Collision pill placement dodges a DOM plate occupying its default midpoint.
+    const placed = placeCollisionPillRect({ x: 300, y: 330 }, 96, 26, [], ownPlate, 680, 720);
+    const overlapsPlate =
+      placed.x < ownPlate[0]!.x + ownPlate[0]!.w &&
+      placed.x + placed.w > ownPlate[0]!.x &&
+      placed.y < ownPlate[0]!.y + ownPlate[0]!.h &&
+      placed.y + placed.h > ownPlate[0]!.y;
+    expect(overlapsPlate).toBe(false);
   });
 });

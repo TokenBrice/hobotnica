@@ -370,6 +370,44 @@
   border-left-color: var(--syn-const-rose);
 }
 
+.syn-const-sat-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink-muted);
+}
+
+.syn-const-sat-telemetry {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.syn-const-sat-tokens {
+  min-width: 5.5ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.syn-const-sat-tokens[data-telemetry="unknown"] {
+  color: var(--ink-faint);
+}
+
+.syn-const-sat-elapsed {
+  min-width: 3.5ch;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
 .syn-const-more {
   flex-direction: row;
   align-items: center;
