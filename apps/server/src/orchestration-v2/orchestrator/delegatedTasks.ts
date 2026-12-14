@@ -2052,11 +2052,79 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       yield* offerPausedTaskWake(task);
   });
 
+  /** A task whose child run is still going mirrors that run's status onto the parent's rows. */
+  const syncAppOwnedSubagentTask = Effect.fn("Orchestrator.syncAppOwnedSubagentTask")(function* (
+    parentThreadId: ThreadId,
+    task: OrchestrationV2Subagent,
+    childRun: OrchestrationV2Run,
+  ) {
+    const status: "idle" | "pending" | "waiting" | "running" =
+      childRun.status === "queued"
+        ? childRun.queueHeld === true
+          ? "idle"
+          : "pending"
+        : childRun.status === "waiting"
+          ? "waiting"
+          : "running";
+    if (task.result !== null) return;
+    const synced = transitionDelegatedTask(decodeDelegatedTaskRow(task), {
+      _tag: "SyncChild",
+      status,
+    });
+    if (synced._tag !== "Next") return;
+    const parent = yield* projectionStore.getThreadRecords(parentThreadId, ["nodes", "turnItems"], {
+      nodeIds: [task.id],
+      turnItemNodeIds: [task.id],
+      turnItemTypes: ["subagent"],
+    });
+    const now = yield* DateTime.now;
+    const scope = {
+      threadId: parent.thread.id,
+      ...(task.runId === null ? {} : { runId: task.runId }),
+      nodeId: task.id,
+      providerInstanceId: task.providerInstanceId,
+      occurredAt: now,
+    };
+    const node = parent.nodes.find((row) => row.id === task.id);
+    const item = parent.turnItems.find(
+      (row) => row.type === "subagent" && row.subagentId === task.id,
+    );
+    yield* writeSystemEvents([
+      {
+        ...scope,
+        type: "subagent.updated",
+        payload: encodeDelegatedTaskLifecycle(synced.next, {
+          ...task,
+          completedAt: null,
+          updatedAt: now,
+        }),
+      },
+      ...(node === undefined
+        ? []
+        : [
+            {
+              ...scope,
+              type: "node.updated" as const,
+              payload: { ...node, status, completedAt: null },
+            },
+          ]),
+      ...(item === undefined
+        ? []
+        : [
+            {
+              ...scope,
+              type: "turn-item.updated" as const,
+              payload: { ...item, status, completedAt: null, updatedAt: now },
+            },
+          ]),
+    ]);
+  });
+
   /**
-   * Callers must hold the parent thread's dispatch lock: wake-policy updates the same
-   * subagent row with full-row payloads, so unserialized writers clobber policy or terminal status.
+   * Settle phase: picks the run the task ends on and decides its settlement. Returns undefined when
+   * the task is not ready to settle, was paused, or already sent its result.
    */
-  const finalizeAppOwnedSubagentTask = Effect.fn("Orchestrator.finalizeAppOwnedSubagentTask")(
+  const settleAppOwnedSubagentTask = Effect.fn("Orchestrator.settleAppOwnedSubagentTask")(
     function* (
       childControls: DelegatedChildControls,
       options: {
@@ -2117,67 +2185,11 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       const childStatus = delegatedTaskTerminalStatus(outcome);
       if (childStatus === null) {
         if (childRun.delegatedTaskId === undefined || childRun.id !== options.syncRunId) return;
-        const task = options.task;
-        const status: "idle" | "pending" | "waiting" | "running" =
-          childRun.status === "queued"
-            ? childRun.queueHeld === true
-              ? "idle"
-              : "pending"
-            : childRun.status === "waiting"
-              ? "waiting"
-              : "running";
-        if (task.result !== null) return;
-        const synced = transitionDelegatedTask(decodeDelegatedTaskRow(task), {
-          _tag: "SyncChild",
-          status,
-        });
-        if (synced._tag !== "Next") return;
-        const parent = yield* projectionStore.getThreadRecords(
+        yield* syncAppOwnedSubagentTask(
           childControls.thread.lineage.parentThreadId,
-          ["nodes", "turnItems"],
-          { nodeIds: [task.id], turnItemNodeIds: [task.id], turnItemTypes: ["subagent"] },
+          options.task,
+          childRun,
         );
-        const now = yield* DateTime.now;
-        const scope = {
-          threadId: parent.thread.id,
-          ...(task.runId === null ? {} : { runId: task.runId }),
-          nodeId: task.id,
-          providerInstanceId: task.providerInstanceId,
-          occurredAt: now,
-        };
-        const node = parent.nodes.find((row) => row.id === task.id);
-        const item = parent.turnItems.find(
-          (row) => row.type === "subagent" && row.subagentId === task.id,
-        );
-        yield* writeSystemEvents([
-          {
-            ...scope,
-            type: "subagent.updated",
-            payload: encodeDelegatedTaskLifecycle(synced.next, {
-              ...task,
-              completedAt: null,
-              updatedAt: now,
-            }),
-          },
-          ...(node === undefined
-            ? []
-            : [
-                {
-                  ...scope,
-                  type: "node.updated" as const,
-                  payload: { ...node, status, completedAt: null },
-                },
-              ]),
-          ...(item === undefined
-            ? []
-            : [
-                {
-                  ...scope,
-                  type: "turn-item.updated" as const,
-                  payload: { ...item, status, completedAt: null, updatedAt: now },
-                },
-              ]),
-        ]);
         return;
       }
       // A follow-up ends with the work it awaits, as the original task does. A cancelled task
@@ -2309,164 +2321,234 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         return;
       }
 
-      const now = yield* DateTime.now;
-      const failure = latestRootProviderFailure(childRun, childResult.turnItems);
-      const capped = failure?.class === "turn_limit_reached";
-      const interruptedByStop = childResult.turnItems.some(
-        (item) => item.runId === childRun.id && item.type === "run_interrupt_request",
+      return {
+        childControls,
+        childThreadId,
+        parentThreadId,
+        taskRuns,
+        timedOut,
+        settlingTimeout,
+        childRun,
+        outcome,
+        childStatus,
+        rolledBackBarrierMember,
+        childResult,
+        childProjection,
+        parentTask,
+        task,
+        lifecycle,
+        timeoutClaimed,
+        settlement,
+        terminalStatus,
+      };
+    },
+  );
+  type SettledAppOwnedTask = NonNullable<
+    Effect.Success<ReturnType<typeof settleAppOwnedSubagentTask>>
+  >;
+
+  /**
+   * A turn-limit or timeout stop pauses the task instead of delivering it. Returns true when the
+   * task paused, or the pause was refused, so nothing is delivered.
+   */
+  const pauseAppOwnedSubagentTask = Effect.fn("Orchestrator.pauseAppOwnedSubagentTask")(function* (
+    settled: SettledAppOwnedTask,
+    now: DateTime.Utc,
+  ) {
+    const {
+      childControls,
+      childThreadId,
+      parentThreadId,
+      timedOut,
+      settlingTimeout,
+      childRun,
+      outcome,
+      childStatus,
+      rolledBackBarrierMember,
+      childResult,
+      childProjection,
+      task,
+      lifecycle,
+      timeoutClaimed,
+    } = settled;
+    const failure = latestRootProviderFailure(childRun, childResult.turnItems);
+    const capped = failure?.class === "turn_limit_reached";
+    const interruptedByStop = childResult.turnItems.some(
+      (item) => item.runId === childRun.id && item.type === "run_interrupt_request",
+    );
+    const startupFailed =
+      !interruptedByStop &&
+      isUndeliveredCapContinuationFailure(
+        { ...childRun, status: outcome },
+        task,
+        childResult.providerTurns,
       );
-      const startupFailed =
-        !interruptedByStop &&
-        isUndeliveredCapContinuationFailure(
-          { ...childRun, status: outcome },
-          task,
-          childResult.providerTurns,
-        );
-      const owningWaveStopping =
-        task.waveId === undefined || eventSink.waves === undefined
-          ? false
-          : yield* eventSink.waves.find(parentThreadId, { waveId: task.waveId }).pipe(
-              Effect.map((wave) => wave?.status === "stopping" || wave?.status === "settled"),
-              Effect.orElseSucceed(() => false),
-            );
-      const previous =
-        lifecycle._tag === "Paused"
-          ? lifecycle.pause
-          : "lastPause" in lifecycle
-            ? lifecycle.lastPause
-            : null;
-      const remainingContinuations =
-        previous?.remainingContinuations ?? MAX_DELEGATED_TASK_CONTINUATIONS;
-      const hasOtherActiveChildRun = childControls.runs.some(
-        (run) => run.id !== childRun.id && isActiveRun(run),
-      );
-      const timeoutSessionId =
-        timedOut &&
+    const owningWaveStopping =
+      task.waveId === undefined || eventSink.waves === undefined
+        ? false
+        : yield* eventSink.waves.find(parentThreadId, { waveId: task.waveId }).pipe(
+            Effect.map((wave) => wave?.status === "stopping" || wave?.status === "settled"),
+            Effect.orElseSucceed(() => false),
+          );
+    const previous =
+      lifecycle._tag === "Paused"
+        ? lifecycle.pause
+        : "lastPause" in lifecycle
+          ? lifecycle.lastPause
+          : null;
+    const remainingContinuations =
+      previous?.remainingContinuations ?? MAX_DELEGATED_TASK_CONTINUATIONS;
+    const hasOtherActiveChildRun = childControls.runs.some(
+      (run) => run.id !== childRun.id && isActiveRun(run),
+    );
+    const timeoutSessionId =
+      timedOut &&
+      !owningWaveStopping &&
+      !rolledBackBarrierMember &&
+      lifecycle._tag === "StoppingForTimeout" &&
+      lifecycle.delivery._tag !== "Disposed" &&
+      remainingContinuations > 0 &&
+      !hasOtherActiveChildRun
+        ? yield* resolveResumablePauseSession({
+            childThreadId,
+            reason: "execution_timeout",
+            source: childRun,
+            providerThreads: childControls.providerThreads,
+          })
+        : null;
+    const timeoutPause = timeoutSessionId !== null;
+    const sessionId = timeoutPause
+      ? timeoutSessionId
+      : (providerTurnForRun(childProjection, childRun)?.nativeThreadRef?.nativeId ??
+        providerThreadForRun(childControls, childRun)?.nativeThreadRef?.nativeId ??
+        null);
+    if (
+      timeoutPause ||
+      (!settlingTimeout &&
         !owningWaveStopping &&
         !rolledBackBarrierMember &&
-        lifecycle._tag === "StoppingForTimeout" &&
-        lifecycle.delivery._tag !== "Disposed" &&
-        remainingContinuations > 0 &&
-        !hasOtherActiveChildRun
-          ? yield* resolveResumablePauseSession({
-              childThreadId,
-              reason: "execution_timeout",
-              source: childRun,
-              providerThreads: childControls.providerThreads,
-            })
-          : null;
-      const timeoutPause = timeoutSessionId !== null;
-      const sessionId = timeoutPause
-        ? timeoutSessionId
-        : (providerTurnForRun(childProjection, childRun)?.nativeThreadRef?.nativeId ??
-          providerThreadForRun(childControls, childRun)?.nativeThreadRef?.nativeId ??
-          null);
-      if (
-        timeoutPause ||
-        (!settlingTimeout &&
-          !owningWaveStopping &&
-          !rolledBackBarrierMember &&
-          lifecycle._tag === "Active" &&
-          (capped || startupFailed))
-      ) {
-        const evidence = failure?.turnLimit;
-        const output =
-          childResult.messages
-            .filter((message) => message.runId === childRun.id)
-            .map((message) => message.text.trim())
-            .filter(Boolean)
-            .join("\n") ||
-          childResult.turnItems
-            .flatMap((item) =>
-              item.runId === childRun.id && item.type === "assistant_message" && item.text.trim()
-                ? [item.text.trim()]
-                : [],
-            )
-            .join("\n");
-        const outputDigest = yield* Effect.promise(async () => {
-          const digest = await globalThis.crypto.subtle.digest(
-            "SHA-256",
-            new TextEncoder().encode(output),
-          );
-          return new Uint8Array(digest).toHex();
-        });
-        const toolWork =
-          !timeoutPause && capped && task.cappedOutputDigest !== undefined
-            ? yield* projectionStore.getThreadRecords(childThreadId, ["turnItems"], {
-                turnItemRunIds: [childRun.id],
-                turnItemTypes: RUN_TOOL_ITEM_TYPES,
-              })
-            : undefined;
-        const madeProgress =
-          task.cappedOutputDigest === undefined ||
-          (output !== "" && task.cappedOutputDigest !== outputDigest) ||
-          toolWork?.turnItems.some(
-            (item) =>
-              item.status === "completed" && item.startedAt !== null && item.completedAt !== null,
-          ) === true;
-        const refund = startupFailed && previous !== null && !capped && !timeoutPause;
-        const pause = {
-          sourceRunId: childRun.id,
-          reason: timeoutPause ? ("execution_timeout" as const) : ("turn_limit" as const),
-          partialSummary: (output === "" ? previous?.partialSummary : output.slice(-8_000)) ?? null,
-          ...(output === "" && previous?.partialSummary != null
-            ? {
-                ...(previous.partialSummaryTruncated === undefined
-                  ? {}
-                  : { partialSummaryTruncated: previous.partialSummaryTruncated }),
-                partialSummarySourceRunId:
-                  previous.partialSummarySourceRunId ?? previous.sourceRunId,
-              }
-            : { partialSummaryTruncated: output.length > 8_000 }),
-          requiredNativeSessionId: sessionId,
-          canContinueInSession:
-            sessionId !== null && (timeoutPause || evidence?.canContinueInSession === true),
-          remainingContinuations,
-          startedModes:
-            childResult.attempts[0]?.startedModes ??
-            childRun.turnLimitContinuationModes ??
-            unrecordedContinuationModes,
-          ...(!timeoutPause && evidence?.turnCount !== undefined
-            ? { turnCount: evidence.turnCount }
-            : {}),
-          ...(!timeoutPause && evidence?.turnLimit !== undefined
-            ? { turnLimit: evidence.turnLimit }
-            : {}),
-        };
-        const decision = transitionDelegatedTask(
-          lifecycle,
-          refund
-            ? { _tag: "ChildPaused", cause: "undelivered", occurrenceRunId: childRun.id }
-            : { _tag: "ChildPaused", cause: pause.reason, pause },
-          {
-            waveClosed: owningWaveStopping,
-            timeoutClaimed,
-            childActive: hasOtherActiveChildRun,
-            childInterrupted: interruptedByStop,
-            sourceOutcome: childStatus,
-            rolledBackBarrier: rolledBackBarrierMember,
-            madeProgress,
-          },
+        lifecycle._tag === "Active" &&
+        (capped || startupFailed))
+    ) {
+      const evidence = failure?.turnLimit;
+      const output =
+        childResult.messages
+          .filter((message) => message.runId === childRun.id)
+          .map((message) => message.text.trim())
+          .filter(Boolean)
+          .join("\n") ||
+        childResult.turnItems
+          .flatMap((item) =>
+            item.runId === childRun.id && item.type === "assistant_message" && item.text.trim()
+              ? [item.text.trim()]
+              : [],
+          )
+          .join("\n");
+      const outputDigest = yield* Effect.promise(async () => {
+        const digest = await globalThis.crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(output),
         );
-        if (decision._tag !== "Next") return;
-        const paused = encodeDelegatedTaskLifecycle(decision.next, {
-          ...task,
-          ...(!timeoutPause && capped ? { cappedOutputDigest: outputDigest } : {}),
-          updatedAt: now,
-        });
-        yield* writeSystemEvents([
-          {
-            type: "delegated_task.paused",
-            threadId: parentThreadId,
-            ...(task.runId === null ? {} : { runId: task.runId }),
-            nodeId: task.id,
-            occurredAt: now,
-            payload: paused,
-          },
-        ]);
-        yield* handlePausedTask(paused, decision);
-        return;
-      }
+        return new Uint8Array(digest).toHex();
+      });
+      const toolWork =
+        !timeoutPause && capped && task.cappedOutputDigest !== undefined
+          ? yield* projectionStore.getThreadRecords(childThreadId, ["turnItems"], {
+              turnItemRunIds: [childRun.id],
+              turnItemTypes: RUN_TOOL_ITEM_TYPES,
+            })
+          : undefined;
+      const madeProgress =
+        task.cappedOutputDigest === undefined ||
+        (output !== "" && task.cappedOutputDigest !== outputDigest) ||
+        toolWork?.turnItems.some(
+          (item) =>
+            item.status === "completed" && item.startedAt !== null && item.completedAt !== null,
+        ) === true;
+      const refund = startupFailed && previous !== null && !capped && !timeoutPause;
+      const pause = {
+        sourceRunId: childRun.id,
+        reason: timeoutPause ? ("execution_timeout" as const) : ("turn_limit" as const),
+        partialSummary: (output === "" ? previous?.partialSummary : output.slice(-8_000)) ?? null,
+        ...(output === "" && previous?.partialSummary != null
+          ? {
+              ...(previous.partialSummaryTruncated === undefined
+                ? {}
+                : { partialSummaryTruncated: previous.partialSummaryTruncated }),
+              partialSummarySourceRunId: previous.partialSummarySourceRunId ?? previous.sourceRunId,
+            }
+          : { partialSummaryTruncated: output.length > 8_000 }),
+        requiredNativeSessionId: sessionId,
+        canContinueInSession:
+          sessionId !== null && (timeoutPause || evidence?.canContinueInSession === true),
+        remainingContinuations,
+        startedModes:
+          childResult.attempts[0]?.startedModes ??
+          childRun.turnLimitContinuationModes ??
+          unrecordedContinuationModes,
+        ...(!timeoutPause && evidence?.turnCount !== undefined
+          ? { turnCount: evidence.turnCount }
+          : {}),
+        ...(!timeoutPause && evidence?.turnLimit !== undefined
+          ? { turnLimit: evidence.turnLimit }
+          : {}),
+      };
+      const decision = transitionDelegatedTask(
+        lifecycle,
+        refund
+          ? { _tag: "ChildPaused", cause: "undelivered", occurrenceRunId: childRun.id }
+          : { _tag: "ChildPaused", cause: pause.reason, pause },
+        {
+          waveClosed: owningWaveStopping,
+          timeoutClaimed,
+          childActive: hasOtherActiveChildRun,
+          childInterrupted: interruptedByStop,
+          sourceOutcome: childStatus,
+          rolledBackBarrier: rolledBackBarrierMember,
+          madeProgress,
+        },
+      );
+      if (decision._tag !== "Next") return true;
+      const paused = encodeDelegatedTaskLifecycle(decision.next, {
+        ...task,
+        ...(!timeoutPause && capped ? { cappedOutputDigest: outputDigest } : {}),
+        updatedAt: now,
+      });
+      yield* writeSystemEvents([
+        {
+          type: "delegated_task.paused",
+          threadId: parentThreadId,
+          ...(task.runId === null ? {} : { runId: task.runId }),
+          nodeId: task.id,
+          occurredAt: now,
+          payload: paused,
+        },
+      ]);
+      yield* handlePausedTask(paused, decision);
+      return true;
+    }
+    return false;
+  });
+
+  /**
+   * Deliver phase: records the task's result on the parent with its completion, wave and wake
+   * group plans. Returns undefined while the child's workspace is still being finalized.
+   */
+  const deliverAppOwnedSubagentResult = Effect.fn("Orchestrator.deliverAppOwnedSubagentResult")(
+    function* (settled: SettledAppOwnedTask, now: DateTime.Utc) {
+      const {
+        childControls,
+        childThreadId,
+        parentThreadId,
+        taskRuns,
+        childRun,
+        outcome,
+        childProjection,
+        parentTask,
+        task,
+        settlement,
+        terminalStatus,
+      } = settled;
       const { cappedOutputDigest: _digest, ...taskWithoutDigest } = task;
       let workspace = childRun.workspace;
       if (
@@ -2647,6 +2729,18 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         wavePlan?.effects ?? [],
         { updateDelegatedCompletionOnly: true },
       );
+      return { completionPlan, groupEvents, parentRun, wavePlan };
+    },
+  );
+
+  /** Release phase: offers the parent its wakes and frees the child's finished sessions. */
+  const releaseAppOwnedSubagentTask = Effect.fn("Orchestrator.releaseAppOwnedSubagentTask")(
+    function* (
+      settled: SettledAppOwnedTask,
+      delivered: NonNullable<Effect.Success<ReturnType<typeof deliverAppOwnedSubagentResult>>>,
+    ) {
+      const { childThreadId, parentThreadId, childRun, task } = settled;
+      const { completionPlan, groupEvents, parentRun, wavePlan } = delivered;
       if ((wavePlan?.offer === true || groupEvents.length > 0) && parentRun !== undefined) {
         yield* offerDelegatedCompletionDelivery(parentThreadId, parentRun.id);
       }
@@ -2655,6 +2749,25 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       if (completionPlan.offer && completionPlan.parentRun !== undefined) {
         yield* offerDelegatedCompletionDelivery(parentThreadId, completionPlan.parentRun.id);
       }
+    },
+  );
+
+  /**
+   * Callers must hold the parent thread's dispatch lock: wake-policy updates the same
+   * subagent row with full-row payloads, so unserialized writers clobber policy or terminal status.
+   */
+  const finalizeAppOwnedSubagentTask = Effect.fn("Orchestrator.finalizeAppOwnedSubagentTask")(
+    function* (
+      childControls: DelegatedChildControls,
+      options: Parameters<typeof settleAppOwnedSubagentTask>[1],
+    ) {
+      const settled = yield* settleAppOwnedSubagentTask(childControls, options);
+      if (settled === undefined) return;
+      const now = yield* DateTime.now;
+      if (yield* pauseAppOwnedSubagentTask(settled, now)) return;
+      const delivered = yield* deliverAppOwnedSubagentResult(settled, now);
+      if (delivered === undefined) return;
+      yield* releaseAppOwnedSubagentTask(settled, delivered);
     },
   );
 

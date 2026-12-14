@@ -67,7 +67,7 @@ through MCP elicitation. `askApproval` returns `"accepted"`, `"declined"`, `"unc
 `"asked"`, or `"unavailable"`. A sessionless client receives the request as the call's answer
 (`"asked"`) and calls the tool again with the reply, which the handler reads with `answered`. Treat
 `"unconfirmed"` as no approval: the client claimed acceptance for a request Hobotnica did not show.
-The push-hooks prompt in [`toolkits/pullRequests/handlers.ts`](../../apps/server/src/mcp/toolkits/pullRequests/handlers.ts)
+The push-hooks prompt in [`PullRequestMcpService.ts`](../../apps/server/src/mcp/PullRequestMcpService.ts)
 is the reference use.
 
 ## Deferred listing

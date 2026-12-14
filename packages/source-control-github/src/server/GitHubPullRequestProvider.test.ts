@@ -7,6 +7,12 @@ import { SourceControlProviderKind } from "@hobotnica/contracts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
+import {
+  type GitHubPullRequestApiError,
+  GitHubPullRequestReadError,
+  GitHubViewerLoginUnavailableError,
+  GitHubWorkflowApprovalRefusedError,
+} from "./gitHubPullRequestApiErrors.ts";
 import type { GitHubPullRequestCore } from "./gitHubPullRequestJson.ts";
 import { gitHubViewerPermissions, loginAvatarUrl, make } from "./GitHubPullRequestProvider.ts";
 import type { GitHubReviewThreadComments } from "./gitHubPullRequestJson.ts";
@@ -38,7 +44,7 @@ it.effect("maps credential verification failures without relabeling operation fa
           withVerifiedCredential: (_input, use) =>
             verificationFails
               ? Effect.fail(
-                  new GitHubPullRequestApi.GitHubViewerLoginUnavailableError({
+                  new GitHubViewerLoginUnavailableError({
                     cwd: "/w",
                   }),
                 )
@@ -668,7 +674,7 @@ it.effect("keeps an unsafe workflow approval scope visible as unknown", () =>
         listUnfinishedWorkflowRuns: () => Effect.succeed([]),
         listWorkflowRunsRequiringApproval: () =>
           Effect.fail(
-            new GitHubPullRequestApi.GitHubWorkflowApprovalRefusedError({
+            new GitHubWorkflowApprovalRefusedError({
               cwd: "/w",
               number: 7,
               reason: "head-not-unique",
@@ -701,7 +707,7 @@ describe("getViewerPermissions", () => {
   };
 
   const layerWithDetail = (
-    detail: Effect.Effect<GitHubPullRequestCore, GitHubPullRequestApi.GitHubPullRequestApiError>,
+    detail: Effect.Effect<GitHubPullRequestCore, GitHubPullRequestApiError>,
     onDetail: (allowReserve: boolean) => void = () => {},
   ) =>
     Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
@@ -753,7 +759,7 @@ describe("getViewerPermissions", () => {
           revalidateChecks: (_input, read) => read,
           getPullRequestDetail: () =>
             Effect.fail(
-              new GitHubPullRequestApi.GitHubPullRequestReadError({
+              new GitHubPullRequestReadError({
                 cwd: "/w",
                 operation: "getPullRequestDetail",
                 cause: new Error("head changed"),
@@ -837,7 +843,7 @@ describe("getChangeRequestActivity", () => {
     ),
   );
 
-  const failingThreadRead = (error: GitHubPullRequestApi.GitHubPullRequestApiError) =>
+  const failingThreadRead = (error: GitHubPullRequestApiError) =>
     Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
       getPullRequestActivity: () =>
         Effect.succeed({ author: null, comments: [], truncated: false }),

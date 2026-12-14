@@ -10,6 +10,7 @@ import type {
 
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
+import type { GitHubPullRequestApiError } from "./gitHubPullRequestApiErrors.ts";
 import {
   PullRequestProviderError,
   type PullRequestProviderFailure,
@@ -116,9 +117,7 @@ export function gitHubViewerPermissions(
   };
 }
 
-function gitHubProviderFailure(
-  error: GitHubPullRequestApi.GitHubPullRequestApiError,
-): PullRequestProviderFailure {
+function gitHubProviderFailure(error: GitHubPullRequestApiError): PullRequestProviderFailure {
   switch (error._tag) {
     case "ServerSettingsError":
       return { reason: "failed" };
@@ -249,7 +248,7 @@ const rendersEmpty = (body: string): boolean =>
 export const make = Effect.gen(function* () {
   const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
 
-  const fail = (operation: string) => (error: GitHubPullRequestApi.GitHubPullRequestApiError) =>
+  const fail = (operation: string) => (error: GitHubPullRequestApiError) =>
     new PullRequestProviderError({
       provider: SourceControlProviderKind.make("github"),
       operation,

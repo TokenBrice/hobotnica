@@ -1,3 +1,4 @@
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 /** Claude Code spills oversized results to files, losing locators; bound both text and its preferred structuredContent. */
@@ -152,4 +153,35 @@ export const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
     }
   }
   return { value: value(), text, omitted };
+};
+
+const MAX_SCREENSHOT_SLUG_LENGTH = 40;
+
+const screenshotSlug = (text: string, fallback: string): string =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, MAX_SCREENSHOT_SLUG_LENGTH)
+    .replace(/-+$/g, "") || fallback;
+
+export const screenshotSiteSlug = (rawUrl: string): string => {
+  try {
+    return screenshotSlug(new URL(rawUrl).hostname, "site");
+  } catch {
+    return "site";
+  }
+};
+
+export const htmlPreviewSlug = (payload: Schema.Json) => {
+  const path = Predicate.isReadonlyObject(payload) ? payload.path : undefined;
+  return typeof path === "string"
+    ? screenshotSlug(
+        path
+          .split("/")
+          .at(-1)!
+          .replace(/\.html?$/i, ""),
+        "page",
+      )
+    : "inline";
 };

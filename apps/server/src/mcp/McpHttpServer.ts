@@ -46,7 +46,9 @@ import {
   boundSnapshotMetadata,
   cutText,
   encodeJsonText,
+  htmlPreviewSlug,
   MAX_SNAPSHOT_IDENTIFIER_CHARS,
+  screenshotSiteSlug,
   type SnapshotMetadata,
 } from "./previewSnapshotBounds.ts";
 import { HTML_RENDER_TOOL_NAME } from "@hobotnica/shared/htmlRender";
@@ -74,6 +76,7 @@ import {
 import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
+import * as PullRequestMcpService from "./PullRequestMcpService.ts";
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
 import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
@@ -481,24 +484,6 @@ export class PreviewScreenshotSaveError extends Schema.TaggedError<PreviewScreen
     return `Could not save preview screenshot to ${this.screenshotPath}.`;
   }
 }
-
-const MAX_SCREENSHOT_SLUG_LENGTH = 40;
-
-const screenshotSlug = (text: string, fallback: string): string =>
-  text
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, MAX_SCREENSHOT_SLUG_LENGTH)
-    .replace(/-+$/g, "") || fallback;
-
-const screenshotSiteSlug = (rawUrl: string): string => {
-  try {
-    return screenshotSlug(new URL(rawUrl).hostname, "site");
-  } catch {
-    return "site";
-  }
-};
 
 /** Names the file `<kind>-<slug>-<time>-<random>.png` in the thread's browser artifacts folder. */
 const saveScreenshot = Effect.fn("McpHttpServer.saveScreenshot")(function* (
@@ -922,19 +907,6 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
 
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 
-const htmlPreviewSlug = (payload: Schema.Json) => {
-  const path = Predicate.isReadonlyObject(payload) ? payload.path : undefined;
-  return typeof path === "string"
-    ? screenshotSlug(
-        path
-          .split("/")
-          .at(-1)!
-          .replace(/\.html?$/i, ""),
-        "page",
-      )
-    : "inline";
-};
-
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
   const htmlRender = yield* HtmlRender.HtmlRender;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -1233,7 +1205,7 @@ export const layerAttachmentToolkit = toolkitRegistration(
 export const layerPullRequestsToolkit = toolkitRegistration(
   PullRequestsToolkit,
   PullRequestsHandlers.layer,
-).pipe(Layer.provide(PullRequestWatchService.layer));
+).pipe(Layer.provide(PullRequestMcpService.layer), Layer.provide(PullRequestWatchService.layer));
 
 const layerIssuesToolkit = toolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
 

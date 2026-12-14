@@ -1,4 +1,3 @@
-import { trimOptionalString as trimmed } from "@hobotnica/source-control-core/server/pullRequestUtils";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
@@ -39,6 +38,7 @@ import {
   type ProviderChangeRequestSummary,
 } from "@hobotnica/source-control-core/server/PullRequestProvider";
 
+import { nextCursorOf, nodesOf, toActor, trimmed } from "./gitHubJsonHelpers.ts";
 import type {
   PullRequestSummaryRepositoryPullRequestPullRequest as SummarizedPullRequest,
   PullRequestWatchFingerprintRepositoryPullRequestPullRequest as WatchedPullRequest,
@@ -148,12 +148,6 @@ interface CheckFields {
 interface PageInfoFields {
   readonly hasNextPage?: boolean | undefined;
   readonly endCursor?: string | null | undefined;
-}
-
-function nodesOf<A>(
-  connection: { readonly nodes?: ReadonlyArray<A | null> | null | undefined } | null | undefined,
-): ReadonlyArray<A> {
-  return (connection?.nodes ?? []).flatMap((node) => (node === null ? [] : [node]));
 }
 
 const RawWorkflowRunsSchema = Schema.Struct({
@@ -334,11 +328,6 @@ export interface GitHubPullRequestActivity {
   readonly truncated: boolean;
 }
 
-/** GitHub returns endCursor even on the last page; hasNextPage is authoritative. */
-function nextCursorOf(pageInfo: PageInfoFields | null | undefined): string | null {
-  return pageInfo?.hasNextPage === true ? trimmed(pageInfo.endCursor) : null;
-}
-
 /** Defer unknown update access to the host; unknown authorship grants no author actions. */
 function toPullRequestViewerFields(
   raw:
@@ -350,18 +339,6 @@ function toPullRequestViewerFields(
     | undefined,
 ): { readonly canUpdate: boolean; readonly didAuthor: boolean } {
   return { canUpdate: raw?.viewerCanUpdate !== false, didAuthor: raw?.viewerDidAuthor === true };
-}
-
-function toActor(raw: ActorFields | null | undefined): PullRequestActor | null {
-  const login = trimmed(raw?.login);
-  return login === null
-    ? null
-    : {
-        login,
-        name: trimmed(raw?.name),
-        avatarUrl: trimmed(raw?.avatarUrl),
-        ...(raw?.__typename === "Bot" ? { isBot: true } : {}),
-      };
 }
 
 interface RequestedTeamFields {

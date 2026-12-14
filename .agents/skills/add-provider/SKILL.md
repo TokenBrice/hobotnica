@@ -40,7 +40,7 @@ Use `<id>` for the driver kind (for example `grok`).
 ## Bridge
 
 - [ ] Map `--provider-<id>` to a live theme color in [ThemeSyncService.ts](../../../apps/server/src/bridge/ThemeSyncService.ts).
-- [ ] Map the driver kind and its aliases in [ClaudeVilleBridge.ts](../../../apps/server/src/bridge/ClaudeVilleBridge.ts).
+- [ ] Map the driver kind and its aliases in [claudeVilleProtocol.ts](../../../apps/server/src/bridge/claudeVilleProtocol.ts).
 
 ## Docs
 

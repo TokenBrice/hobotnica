@@ -10,7 +10,7 @@ import { PositiveInt, type PullRequestChecks } from "@hobotnica/contracts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import type { GitHubPullRequestDetail } from "./gitHubPullRequestJson.ts";
-import type { GitHubPullRequestApiError } from "./GitHubPullRequestApi.ts";
+import type { GitHubPullRequestApiError } from "./gitHubPullRequestApiErrors.ts";
 import type { ProviderRepositoryRef } from "@hobotnica/source-control-core/server/PullRequestProvider";
 
 const HeadSchema = Schema.Struct({

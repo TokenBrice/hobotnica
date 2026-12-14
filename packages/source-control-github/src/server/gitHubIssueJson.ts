@@ -14,6 +14,7 @@ import type {
 import { decodeJsonResult } from "@hobotnica/shared/schemaJson";
 import type { TrackerIssueSummary } from "@hobotnica/source-control-core/server/IssueTracker";
 
+import { nextCursorOf, nodesOf, toActor, trimmed } from "./gitHubJsonHelpers.ts";
 import type * as Issues from "./issues.graphql.ts";
 
 type DetailIssue = NonNullable<NonNullable<Issues.IssueDetail.Result["repository"]>["issue"]>;
@@ -31,24 +32,10 @@ type Reference = NonNullable<
   NonNullable<NonNullable<DetailIssue["closedByPullRequestsReferences"]>["nodes"]>[number]
 >;
 
-function trimmed(value: string | null | undefined): string | null {
-  const text = value?.trim() ?? "";
-  return text.length > 0 ? text : null;
-}
-
-function toActor(raw: Actor | null | undefined): IssueActor | null {
-  const login = trimmed(raw?.login);
-  return login === null
-    ? null
-    : {
-        login,
-        name: trimmed(raw != null && "name" in raw ? raw.name : null),
-        avatarUrl: trimmed(raw?.avatarUrl),
-      };
-}
+const ISSUE_ACTOR = { markBots: false };
 
 function toActors(raw: ReadonlyArray<Actor | null> | null | undefined): ReadonlyArray<IssueActor> {
-  return (raw ?? []).flatMap((entry) => toActor(entry) ?? []);
+  return (raw ?? []).flatMap((entry) => toActor(entry, ISSUE_ACTOR) ?? []);
 }
 
 function toLabels(raw: ReadonlyArray<Label | null> | null | undefined): ReadonlyArray<IssueLabel> {
@@ -98,7 +85,7 @@ export function planningStatusesOf(
     | null
     | undefined,
 ): ReadonlyArray<Issues.PlanningStatusFields> {
-  return (connection?.nodes ?? []).flatMap((node) => (node === null ? [] : [node]));
+  return nodesOf(connection);
 }
 
 /** GitHub uses uppercase close reasons; an open issue has `""` or `REOPENED`. */
@@ -127,7 +114,7 @@ function toSummary(
     displayKey: `#${raw.number}`,
     title: raw.title,
     url: raw.url,
-    author: toActor(raw.author),
+    author: toActor(raw.author, ISSUE_ACTOR),
     state: toIssueState(raw.state, raw.stateReason, raw.status),
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
@@ -209,7 +196,7 @@ function toComments(raw: Comments | null | undefined): ReadonlyArray<IssueCommen
     return [
       {
         id,
-        author: toActor(comment.author),
+        author: toActor(comment.author, ISSUE_ACTOR),
         body: comment.body ?? "",
         createdAt: comment.createdAt,
         url: trimmed(comment.url),
@@ -301,7 +288,12 @@ export function toIssueDetail(
     const id = trimmed("id" in item ? item.id : null);
     const createdAt = trimmed("createdAt" in item ? item.createdAt : null);
     if (fields === null || id === null || createdAt === null) continue;
-    events.push({ id, ...fields, actor: toActor("actor" in item ? item.actor : null), createdAt });
+    events.push({
+      id,
+      ...fields,
+      actor: toActor("actor" in item ? item.actor : null, ISSUE_ACTOR),
+      createdAt,
+    });
   }
   return {
     ...toSummary(issue),
@@ -327,7 +319,7 @@ export function toIssueSearch({
     items: (search.nodes ?? []).flatMap((node) =>
       node !== null && node.__typename === "Issue" ? [toSummary(node)] : [],
     ),
-    nextCursor: search.pageInfo.hasNextPage ? search.pageInfo.endCursor : null,
+    nextCursor: nextCursorOf(search.pageInfo),
   };
 }
 

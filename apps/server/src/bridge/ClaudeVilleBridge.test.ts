@@ -44,6 +44,7 @@ import * as LocalAuth from "../security/LocalAuth.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import * as SubagentActivityHub from "../orchestration-v2/SubagentActivityHub.ts";
 import * as ClaudeVilleBridge from "./ClaudeVilleBridge.ts";
+import * as ClaudeVilleProtocol from "./claudeVilleProtocol.ts";
 import * as CockpitUiCommandHub from "./CockpitUiCommandHub.ts";
 import * as HyprlandFocus from "./HyprlandFocus.ts";
 import { subagentFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
@@ -104,7 +105,7 @@ it.each([
   { phase: "starting", workState: "paused", mood: "paused" },
 ] as const)("uses the durable pause in the bridge mood ($mood)", ({ mood, ...entry }) => {
   assert.equal(
-    ClaudeVilleBridge.toClaudeVilleAgentPayload(makeEntry(1, "working", entry)).mood,
+    ClaudeVilleProtocol.toClaudeVilleAgentPayload(makeEntry(1, "working", entry)).mood,
     mood,
   );
 });
@@ -136,7 +137,7 @@ function listenLoopback(
 }
 
 it("pins additive ClaudeVille v1 fields without deriving turn activity from metadata", () => {
-  const [snapshot] = ClaudeVilleBridge.chunkTelemetrySnapshot({
+  const [snapshot] = ClaudeVilleProtocol.chunkTelemetrySnapshot({
     snapshotId: "phase-5",
     serverTimeMs: 1_700_000_000_080,
     entries: [
@@ -165,7 +166,7 @@ it("pins additive ClaudeVille v1 fields without deriving turn activity from meta
     },
   );
   assert.equal(
-    ClaudeVilleBridge.toClaudeVilleAgentPayload(makeEntry(2)).lastTurnActivityAtMs,
+    ClaudeVilleProtocol.toClaudeVilleAgentPayload(makeEntry(2)).lastTurnActivityAtMs,
     undefined,
   );
 });
@@ -173,158 +174,165 @@ it("pins additive ClaudeVille v1 fields without deriving turn activity from meta
 describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
   it("restricts ClaudeVille base URL strictly to loopback HTTP origins and defaults push to opt-in", () => {
     assert.equal(
-      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl(undefined),
-      ClaudeVilleBridge.DEFAULT_CLAUDEVILLE_BASE_URL,
+      ClaudeVilleProtocol.resolveLoopbackClaudeVilleUrl(undefined),
+      ClaudeVilleProtocol.DEFAULT_CLAUDEVILLE_BASE_URL,
     );
     assert.equal(
-      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl("http://127.0.0.1:4123/extra"),
+      ClaudeVilleProtocol.resolveLoopbackClaudeVilleUrl("http://127.0.0.1:4123/extra"),
       "http://127.0.0.1:4123",
     );
     assert.equal(
-      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl("http://localhost:4000"),
+      ClaudeVilleProtocol.resolveLoopbackClaudeVilleUrl("http://localhost:4000"),
       "http://localhost:4000",
     );
     assert.equal(
-      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl("http://[::1]:4000"),
+      ClaudeVilleProtocol.resolveLoopbackClaudeVilleUrl("http://[::1]:4000"),
       "http://[::1]:4000",
     );
     // Reject off-loopback, https, and malformed URLs
     assert.equal(
-      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl("http://192.168.1.50:4000"),
-      ClaudeVilleBridge.DEFAULT_CLAUDEVILLE_BASE_URL,
+      ClaudeVilleProtocol.resolveLoopbackClaudeVilleUrl("http://192.168.1.50:4000"),
+      ClaudeVilleProtocol.DEFAULT_CLAUDEVILLE_BASE_URL,
     );
     assert.equal(
-      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl("https://evil.example.com"),
-      ClaudeVilleBridge.DEFAULT_CLAUDEVILLE_BASE_URL,
+      ClaudeVilleProtocol.resolveLoopbackClaudeVilleUrl("https://evil.example.com"),
+      ClaudeVilleProtocol.DEFAULT_CLAUDEVILLE_BASE_URL,
     );
     assert.equal(
-      ClaudeVilleBridge.resolveLoopbackClaudeVilleUrl("not-a-url"),
-      ClaudeVilleBridge.DEFAULT_CLAUDEVILLE_BASE_URL,
+      ClaudeVilleProtocol.resolveLoopbackClaudeVilleUrl("not-a-url"),
+      ClaudeVilleProtocol.DEFAULT_CLAUDEVILLE_BASE_URL,
     );
 
     // Background telemetry push is opt-in (HOBOTNICA_CLAUDEVILLE_BRIDGE=1)
-    assert.isFalse(ClaudeVilleBridge.resolveDefaultPushEnabled({ bridgeFlag: undefined }));
-    assert.isFalse(ClaudeVilleBridge.resolveDefaultPushEnabled({ bridgeFlag: "0" }));
-    assert.isFalse(ClaudeVilleBridge.resolveDefaultPushEnabled({ bridgeFlag: "true" }));
-    assert.isTrue(ClaudeVilleBridge.resolveDefaultPushEnabled({ bridgeFlag: "1" }));
+    assert.isFalse(ClaudeVilleProtocol.resolveDefaultPushEnabled({ bridgeFlag: undefined }));
+    assert.isFalse(ClaudeVilleProtocol.resolveDefaultPushEnabled({ bridgeFlag: "0" }));
+    assert.isFalse(ClaudeVilleProtocol.resolveDefaultPushEnabled({ bridgeFlag: "true" }));
+    assert.isTrue(ClaudeVilleProtocol.resolveDefaultPushEnabled({ bridgeFlag: "1" }));
 
     // Explicit phase -> ClaudeVille turnState mapping
-    assert.equal(ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("starting"), "working");
-    assert.equal(ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("thinking"), "working");
-    assert.equal(ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("tool_running"), "tool_pending");
+    assert.equal(ClaudeVilleProtocol.mapPhaseToClaudeVilleTurnState("starting"), "working");
+    assert.equal(ClaudeVilleProtocol.mapPhaseToClaudeVilleTurnState("thinking"), "working");
     assert.equal(
-      ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("awaiting_approval"),
+      ClaudeVilleProtocol.mapPhaseToClaudeVilleTurnState("tool_running"),
+      "tool_pending",
+    );
+    assert.equal(
+      ClaudeVilleProtocol.mapPhaseToClaudeVilleTurnState("awaiting_approval"),
       "awaiting_input",
     );
-    assert.equal(ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("completed"), "awaiting_input");
-    assert.equal(ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("failed"), "unknown");
-    assert.equal(ClaudeVilleBridge.mapPhaseToClaudeVilleTurnState("interrupted"), "unknown");
+    assert.equal(ClaudeVilleProtocol.mapPhaseToClaudeVilleTurnState("completed"), "awaiting_input");
+    assert.equal(ClaudeVilleProtocol.mapPhaseToClaudeVilleTurnState("failed"), "unknown");
+    assert.equal(ClaudeVilleProtocol.mapPhaseToClaudeVilleTurnState("interrupted"), "unknown");
 
     // Provider normalization matches ClaudeVille canonical providers (including GLM/ZAI ACP)
-    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("claude"), "claude");
-    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("claudeAgent"), "claude");
-    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("claude-agent"), "claude");
-    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("claude_agent"), "claude");
-    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("codex"), "codex");
-    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("antigravity"), "antigravity");
-    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("zai"), "zai");
-    assert.equal(ClaudeVilleBridge.normalizeClaudeVilleProvider("glm"), "zai");
+    assert.equal(ClaudeVilleProtocol.normalizeClaudeVilleProvider("claude"), "claude");
+    assert.equal(ClaudeVilleProtocol.normalizeClaudeVilleProvider("claudeAgent"), "claude");
+    assert.equal(ClaudeVilleProtocol.normalizeClaudeVilleProvider("claude-agent"), "claude");
+    assert.equal(ClaudeVilleProtocol.normalizeClaudeVilleProvider("claude_agent"), "claude");
+    assert.equal(ClaudeVilleProtocol.normalizeClaudeVilleProvider("codex"), "codex");
+    assert.equal(ClaudeVilleProtocol.normalizeClaudeVilleProvider("antigravity"), "antigravity");
+    assert.equal(ClaudeVilleProtocol.normalizeClaudeVilleProvider("zai"), "zai");
+    assert.equal(ClaudeVilleProtocol.normalizeClaudeVilleProvider("glm"), "zai");
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "glm-5", "acpRegistry_glm"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acpRegistry", "glm-5", "acpRegistry_glm"),
       "zai",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "glm4.7", "acpRegistry"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acpRegistry", "glm4.7", "acpRegistry"),
       "zai",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "auto", "acpRegistry_zai"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acpRegistry", "auto", "acpRegistry_zai"),
       "zai",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("grok", "grok-4.7", "grok"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("grok", "grok-4.7", "grok"),
       "grok",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "grok-3", "acpRegistry_grok"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acpRegistry", "grok-3", "acpRegistry_grok"),
       "acpregistry",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp-registry", "glm-5", "acp-registry"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acp-registry", "glm-5", "acp-registry"),
       "zai",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp-registry", "glm4.7", "custom"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acp-registry", "glm4.7", "custom"),
       "zai",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp", null, "glm-lifecycle"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acp", null, "glm-lifecycle"),
       "zai",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp_registry", "auto", "zai-coding"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acp_registry", "auto", "zai-coding"),
       "zai",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp-registry", "gemini-2.5", "gemini-acp"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acp-registry", "gemini-2.5", "gemini-acp"),
       "acp-registry",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("replay", "glm-5", "replay"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("replay", "glm-5", "replay"),
       "replay",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("deepseek", "deepseek-flash", "deepseek"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("deepseek", "deepseek-flash", "deepseek"),
       "deepseek",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("DeepSeek", "deepseek-v4-pro", "ds-work"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("DeepSeek", "deepseek-v4-pro", "ds-work"),
       "deepseek",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("dsh", "deepseek-reasoner", null),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("dsh", "deepseek-reasoner", null),
       "deepseek",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "deepseek-flash", "custom"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acpRegistry", "deepseek-flash", "custom"),
       "deepseek",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp-registry", "auto", "acp-deepseek"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acp-registry", "auto", "acp-deepseek"),
       "deepseek",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "auto", "deepseek_work"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acpRegistry", "auto", "deepseek_work"),
       "deepseek",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acp", "deepseek/deepseek-flash", null),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acp", "deepseek/deepseek-flash", null),
       "deepseek",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "notdeepseek-flash", "custom"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider(
+        "acpRegistry",
+        "notdeepseek-flash",
+        "custom",
+      ),
       "acpregistry",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "auto", "notdeepseek"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acpRegistry", "auto", "notdeepseek"),
       "acpregistry",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("notdeepseek", "notdeepseek-flash", null),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("notdeepseek", "notdeepseek-flash", null),
       "notdeepseek",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("codex", "deepseek-flash", "deepseek"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("codex", "deepseek-flash", "deepseek"),
       "codex",
     );
     assert.equal(
-      ClaudeVilleBridge.normalizeClaudeVilleProvider("acpRegistry", "glm-5", "deepseek"),
+      ClaudeVilleProtocol.normalizeClaudeVilleProvider("acpRegistry", "glm-5", "deepseek"),
       "zai",
     );
-    assert.isNull(ClaudeVilleBridge.normalizeClaudeVilleProvider(null));
-    assert.isNull(ClaudeVilleBridge.normalizeClaudeVilleProvider("   "));
+    assert.isNull(ClaudeVilleProtocol.normalizeClaudeVilleProvider(null));
+    assert.isNull(ClaudeVilleProtocol.normalizeClaudeVilleProvider("   "));
 
-    const glmWire = ClaudeVilleBridge.toClaudeVilleAgentPayload(
+    const glmWire = ClaudeVilleProtocol.toClaudeVilleAgentPayload(
       makeEntry(77, "glm run", {
         providerDriver: "acpRegistry",
         providerInstanceId: "acpRegistry_glm",
@@ -337,7 +345,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
     assert.equal(glmWire.model, "glm-5");
 
     for (const model of ["deepseek-flash", "deepseek-v4-pro", "deepseek-reasoner"]) {
-      const deepseekWire = ClaudeVilleBridge.toClaudeVilleAgentPayload(
+      const deepseekWire = ClaudeVilleProtocol.toClaudeVilleAgentPayload(
         makeEntry(78, "deepseek run", {
           providerDriver: "deepseek",
           providerInstanceId: "deepseek",
@@ -367,7 +375,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
       })),
     });
 
-    const singleChunks = ClaudeVilleBridge.chunkTelemetrySnapshot({
+    const singleChunks = ClaudeVilleProtocol.chunkTelemetrySnapshot({
       snapshotId: "snap-single",
       serverTimeMs: 1_700_000_000_000,
       entries: [oversizedSingle, nativeExcluded],
@@ -379,23 +387,26 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
     assert.equal(singleChunks.length, 1);
     assert.equal(singleChunks[0]!.agents.length, 1);
     const wireAgent = singleChunks[0]!.agents[0]!;
-    assert.isAtMost(wireAgent.title!.length, ClaudeVilleBridge.CLAUDEVILLE_BRIDGE_TITLE_MAX_CHARS);
+    assert.isAtMost(
+      wireAgent.title!.length,
+      ClaudeVilleProtocol.CLAUDEVILLE_BRIDGE_TITLE_MAX_CHARS,
+    );
     assert.isAtMost(
       wireAgent.currentActivityLabel!.length,
-      ClaudeVilleBridge.CLAUDEVILLE_BRIDGE_ACTIVITY_LABEL_MAX_CHARS,
+      ClaudeVilleProtocol.CLAUDEVILLE_BRIDGE_ACTIVITY_LABEL_MAX_CHARS,
     );
     assert.isAtMost(
       wireAgent.latestSnippet!.length,
-      ClaudeVilleBridge.CLAUDEVILLE_BRIDGE_SNIPPET_MAX_CHARS,
+      ClaudeVilleProtocol.CLAUDEVILLE_BRIDGE_SNIPPET_MAX_CHARS,
     );
     assert.isAtMost(
       wireAgent.workingSet.length,
-      ClaudeVilleBridge.CLAUDEVILLE_BRIDGE_WORKING_SET_MAX_ENTRIES,
+      ClaudeVilleProtocol.CLAUDEVILLE_BRIDGE_WORKING_SET_MAX_ENTRIES,
     );
     assert.equal(wireAgent.provider, "claude");
     assert.equal(wireAgent.turnState, "tool_pending");
     const singleBytes = new TextEncoder().encode(JSON.stringify(singleChunks[0]!)).byteLength;
-    assert.isBelow(singleBytes, ClaudeVilleBridge.CLAUDEVILLE_SNAPSHOT_HARD_LIMIT_BYTES);
+    assert.isBelow(singleBytes, ClaudeVilleProtocol.CLAUDEVILLE_SNAPSHOT_HARD_LIMIT_BYTES);
 
     // 400 eligible entries + 50 provider_native entries -> chunked snapshot AND chunked delta both strictly < 256 KiB
     const eligibleEntries = Array.from({ length: 400 }, (_, i) => makeEntry(i, "x".repeat(120)));
@@ -406,7 +417,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
         childThreadId: null,
       }),
     );
-    const chunks = ClaudeVilleBridge.chunkTelemetrySnapshot({
+    const chunks = ClaudeVilleProtocol.chunkTelemetrySnapshot({
       snapshotId: "snap-1",
       serverTimeMs: 1_700_000_000_000,
       entries: [...eligibleEntries, ...nativeEntries],
@@ -419,7 +430,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
     assert.isAbove(chunks.length, 2);
     let totalAgents = 0;
     for (const [index, chunk] of chunks.entries()) {
-      assert.equal(chunk.protocol, ClaudeVilleBridge.CLAUDEVILLE_PROTOCOL_VERSION);
+      assert.equal(chunk.protocol, ClaudeVilleProtocol.CLAUDEVILLE_PROTOCOL_VERSION);
       assert.equal(chunk.instanceId, "env-test");
       assert.equal(chunk.bootId, "boot-test");
       assert.equal(chunk.seq, 10 + index);
@@ -427,7 +438,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
       assert.equal(chunk.chunkIndex, index);
       assert.equal(chunk.totalChunks, chunks.length);
       const serializedBytes = new TextEncoder().encode(JSON.stringify(chunk)).byteLength;
-      assert.isBelow(serializedBytes, ClaudeVilleBridge.CLAUDEVILLE_SNAPSHOT_HARD_LIMIT_BYTES);
+      assert.isBelow(serializedBytes, ClaudeVilleProtocol.CLAUDEVILLE_SNAPSHOT_HARD_LIMIT_BYTES);
       assert.isAtMost(serializedBytes, 64 * 1024);
       assert.isTrue(chunk.agents.every((agent) => agent.origin !== "provider_native"));
       totalAgents += chunk.agents.length;
@@ -435,7 +446,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
     assert.equal(totalAgents, eligibleEntries.length);
 
     // Large delta batch also packs strictly under 256 KiB (and maxBytes)
-    const deltaBatches = ClaudeVilleBridge.chunkTelemetryDelta({
+    const deltaBatches = ClaudeVilleProtocol.chunkTelemetryDelta({
       instanceId: "env-test",
       bootId: "boot-test",
       mode: "dev",
@@ -451,7 +462,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
     for (const [index, batch] of deltaBatches.entries()) {
       assert.equal(batch.seq, 100 + index);
       const serializedBytes = new TextEncoder().encode(JSON.stringify(batch)).byteLength;
-      assert.isBelow(serializedBytes, ClaudeVilleBridge.CLAUDEVILLE_SNAPSHOT_HARD_LIMIT_BYTES);
+      assert.isBelow(serializedBytes, ClaudeVilleProtocol.CLAUDEVILLE_SNAPSHOT_HARD_LIMIT_BYTES);
       assert.isAtMost(serializedBytes, 64 * 1024);
       assert.isTrue(batch.upserts.every((agent) => agent.origin !== "provider_native"));
       deltaUpserts += batch.upserts.length;

@@ -27,6 +27,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as ServerConfig from "./config.ts";
 import { ProjectionStoreV2 } from "./orchestration-v2/ProjectionStore.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
+import { isClaudeVilleMood, type ClaudeVillePortraitQuery } from "./bridge/claudeVilleProtocol.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
 import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
 import * as HyprlandFocus from "./bridge/HyprlandFocus.ts";
@@ -982,8 +983,8 @@ export const layerClaudeVillePortraitRoutes = Layer.unwrap(
         const subagentId = searchParams.get("subagentId");
 
         const mood = searchParams.get("mood");
-        const query: ClaudeVilleBridge.ClaudeVillePortraitQuery = {
-          ...(ClaudeVilleBridge.isClaudeVilleMood(mood) ? { mood } : {}),
+        const query: ClaudeVillePortraitQuery = {
+          ...(isClaudeVilleMood(mood) ? { mood } : {}),
           ...(model === null ? {} : { model }),
           ...(provider === null ? {} : { provider }),
           ...(effort === null ? {} : { effort }),

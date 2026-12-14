@@ -48,7 +48,8 @@ import * as McpClientInput from "../../McpClientInput.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
-import { listThreadPullRequests } from "./handlers.ts";
+import { listThreadPullRequests } from "../../PullRequestMcpService.ts";
+import * as PullRequestMcpService from "../../PullRequestMcpService.ts";
 import * as PullRequestsHandlers from "./handlers.ts";
 import {
   CHILD_PULL_REQUEST_REPORT_NEXT,
@@ -219,6 +220,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   const toolkit = yield* PullRequestsToolkit.pipe(
     Effect.provide(
       McpToolAccess.HandlersLayer.layer(PullRequestsHandlers.layer).pipe(
+        Layer.provide(PullRequestMcpService.layer),
         Layer.provide(layerDependencies),
       ),
     ),
