@@ -365,6 +365,29 @@ const decodeAntigravitySettings = Schema.decodeUnknownOption(AntigravitySettings
 const decodeDeepSeekSettings = Schema.decodeUnknownOption(DeepSeekSettings);
 const DEEPSEEK_API_KEY_NAME = deepseekClient.environmentFields[0].name;
 
+// Non-account `glm-acp-agent` runtime tuning variables (including the GLM settings card's own
+// `ACP_GLM_MAX_TOKENS` and `ACP_GLM_MAX_TURNS`) stay on the default Z.AI account and endpoint;
+// endpoint/credential/home overrides such as `ACP_GLM_BASE_URL`, `Z_AI_BASE_URL`, and
+// `XDG_CONFIG_HOME` remain rejected.
+const GLM_DASHBOARD_ALLOWED_ENV_NAMES: ReadonlySet<string> = new Set([
+  ...GLM_API_KEY_NAMES,
+  "ACP_GLM_MAX_TOKENS",
+  "ACP_GLM_MAX_TURNS",
+  "ACP_GLM_MODEL",
+  "ACP_GLM_AVAILABLE_MODELS",
+  "ACP_GLM_COMMAND_TIMEOUT_MS",
+  "ACP_GLM_COMMAND_OUTPUT_LIMIT_BYTES",
+  "ACP_GLM_TOOL_RESULT_LIMIT_BYTES",
+  "ACP_GLM_READ_FILE_LIMIT_BYTES",
+  "ACP_GLM_LIST_FILES_MAX_ENTRIES",
+  "ACP_GLM_LIST_FILES_LIMIT_BYTES",
+  "ACP_GLM_THINKING",
+  "ACP_GLM_STREAM_THINKING",
+  "ACP_GLM_STREAM_IDLE_TIMEOUT_MS",
+  "ACP_GLM_PROMPT_IMAGES",
+  "ACP_GLM_DEBUG",
+]);
+
 const environmentNames = (entry: ProviderInstanceConfig) =>
   (entry.environment ?? []).map((variable) => variable.name.toUpperCase());
 
@@ -405,7 +428,7 @@ const DASHBOARD_TARGETS: ReadonlyArray<{
     hasDefaultEntry: false,
     accepts: (instanceId, entry) =>
       isGlmAcpInstance(instanceId, entry) &&
-      environmentNames(entry).every((name) => GLM_API_KEY_NAMES.has(name)),
+      environmentNames(entry).every((name) => GLM_DASHBOARD_ALLOWED_ENV_NAMES.has(name)),
   },
   {
     // DeepSeek takes its key only from the instance, so only a saved native instance with no

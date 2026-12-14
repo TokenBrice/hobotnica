@@ -479,6 +479,28 @@ it("attributes readings only to the default local Antigravity, Grok, and GLM ins
     ["antigravity", 4],
     ["grok", 1],
   ]);
+  // GLM settings card and runtime tuning variables keep the same Z.AI account and endpoint.
+  expect(
+    dashboardOwners([providerRow("glm-acp", "acpRegistry")], {
+      "glm-acp": {
+        ...glmConfig,
+        environment: [
+          ...glmConfig.environment,
+          { name: "ACP_GLM_MAX_TOKENS", value: "98304", sensitive: false },
+          { name: "ACP_GLM_MAX_TURNS", value: "250", sensitive: false },
+          { name: "acp_glm_stream_thinking", value: "false", sensitive: false },
+        ],
+      },
+    }),
+  ).toEqual([["glm-acp", 2]]);
+  expect(
+    dashboardOwners([providerRow("glm-acp", "acpRegistry")], {
+      "glm-acp": {
+        ...glmConfig,
+        environment: [{ name: "ACP_GLM_MAX_TOKENS", value: "65536", sensitive: false }],
+      },
+    }),
+  ).toEqual([["glm-acp", 2]]);
 });
 
 it("refuses readings when an instance id, driver, flavor, or account is ambiguous", () => {
@@ -521,6 +543,19 @@ it("refuses readings when an instance id, driver, flavor, or account is ambiguou
       },
     }),
   ).toEqual([["grok", 1]]);
+  for (const foreignVar of [
+    { name: "ACP_GLM_BASE_URL", value: "https://example.invalid", sensitive: false },
+    { name: "XDG_CONFIG_HOME", value: "/srv/other-config", sensitive: false },
+    { name: "HOME", value: "/srv/other", sensitive: false },
+    { name: "ACP_GLM_SESSION_DIR", value: "/srv/other-sessions", sensitive: false },
+    { name: "HTTPS_PROXY", value: "http://127.0.0.1:8080", sensitive: false },
+  ]) {
+    expect(
+      dashboardOwners([providerRow("glm-acp", "acpRegistry")], {
+        "glm-acp": { ...glmConfig, environment: [...glmConfig.environment, foreignVar] },
+      }),
+    ).toEqual([]);
+  }
 });
 
 it("attributes the balance only to a saved native DeepSeek instance with its own key", () => {
