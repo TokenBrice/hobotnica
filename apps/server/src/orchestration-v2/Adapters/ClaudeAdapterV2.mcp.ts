@@ -32,7 +32,10 @@ export function withoutForgedMcpApp(output: ClaudeNativeToolOutput): ClaudeNativ
 
 export const CLAUDE_HOBOTNICA_MCP_TOOL_WILDCARD = MCP_CLAUDE_TOOL_WILDCARD;
 
-// ClaudeAdapterV2.permissions-mcp.test.ts checks this against OrchestratorToolkit Tool.Readonly annotations.
+// Pre-approves the Tool.Readonly tools from the 7 core read-only-checked toolkits (Orchestrator,
+// Thread, Worktree, Project, preview_status, Html, Message); ClaudeAdapterV2.permissions-mcp.test.ts
+// enforces parity. GitHub PR/Issue and ToolSearch toolkits are deliberately excluded from automatic
+// read-only pre-approval.
 export const CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   claudeHobotnicaMcpTool("orchestrator_capabilities"),
   claudeHobotnicaMcpTool("hobotnica_background_wait"),

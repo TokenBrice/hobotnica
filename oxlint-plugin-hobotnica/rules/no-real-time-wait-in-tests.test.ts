@@ -149,8 +149,8 @@ describe("hobotnica/no-real-time-wait-in-tests", () => {
     },
   );
 
-  rule.valid(
-    "leaves a predicate polling loop to no-polling-loop-in-tests, which reports it once",
+  rule.invalid(
+    "reports Effect.sleep inside a predicate polling loop",
     `
       import { it } from "@effect/vitest";
       import * as Effect from "effect/Effect";
@@ -164,6 +164,27 @@ describe("hobotnica/no-real-time-wait-in-tests", () => {
         }),
       );
     `,
+    (output) => {
+      assert.match(output, REAL_CLOCK);
+    },
+  );
+
+  rule.invalid(
+    "reports a real setTimeout wait inside a suppressed polling loop",
+    `
+      import { it } from "vitest";
+
+      let ready = false;
+      it("waits", async () => {
+        // oxlint-disable-next-line hobotnica/no-polling-loop-in-tests -- polling loop suppressed, real timer still forbidden
+        while (!ready) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      });
+    `,
+    (output) => {
+      assert.match(output, REAL_CLOCK);
+    },
   );
 
   rule.invalid(

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { sourceText } from "../i18n/index.ts";
+import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import {
   buildQuickActions,
   buildThreadActions,
@@ -132,6 +133,8 @@ describe("paletteQuickActions", () => {
     expect(filterQuickActions(translated, "focus current")).toHaveLength(1);
     expect(filterQuickActions(translated, "фокусирај")).toHaveLength(1);
     expect(filterQuickActions(translated, "zen")).toHaveLength(1);
+    expect(entries[0]?.shortcut).toBe(SHORTCUT.focus);
+    expect(filterQuickActions(translated, entries[0]!.shortcut!)).toHaveLength(1);
     expect(filterQuickActions(translated, "nonexistent")).toHaveLength(0);
   });
 });

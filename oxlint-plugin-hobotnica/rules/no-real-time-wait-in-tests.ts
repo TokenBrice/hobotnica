@@ -10,7 +10,6 @@ import {
   memberName,
   unwrapExpression,
 } from "../utils.ts";
-import { isCoveredByPollingLoop } from "./no-polling-loop-in-tests.ts";
 const TEST_CLOCK_DRIVERS = new Set(["adjust", "setTime"]);
 const TIMER_PROMISES_MODULES = new Set(["node:timers/promises", "timers/promises"]);
 const TIMER_FUNCTIONS = new Set(["setTimeout", "setInterval", "setImmediate"]);
@@ -211,8 +210,6 @@ export default defineRule({
         }
       },
       CallExpression(node) {
-        // no-polling-loop-in-tests reports the whole loop; a second report per wait is noise.
-        if (isCoveredByPollingLoop(node)) return;
         const reportFor = (message: string) => context.report({ node: node.callee, message });
 
         if (

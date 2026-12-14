@@ -119,6 +119,60 @@ const frontmatterOf = (markdown: string) => {
   return fields;
 };
 
+const matchesGlobSegment = (segment: string, candidate: string) =>
+  new RegExp(`^${segment.replaceAll(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`).test(
+    candidate,
+  );
+
+const matchesExistingRepoPath = (pattern: string): boolean => {
+  const requiresDir = pattern.endsWith("/**") || pattern.endsWith("/");
+  const trimmed = pattern.replace(/\/\*\*$/u, "").replace(/\/+$/u, "");
+  const segments = trimmed.split("/").filter(Boolean);
+  if (segments.length === 0) return false;
+  const walk = (dir: string, index: number): boolean => {
+    const segment = segments[index]!;
+    const isLast = index === segments.length - 1;
+    if (segment === "**") {
+      return isLast
+        ? NodeFS.existsSync(dir) && NodeFS.statSync(dir).isDirectory()
+        : walk(dir, index + 1) ||
+            NodeFS.readdirSync(dir, { withFileTypes: true }).some(
+              (entry) => entry.isDirectory() && walk(NodePath.join(dir, entry.name), index),
+            );
+    }
+    if (!segment.includes("*")) {
+      const next = NodePath.join(dir, segment);
+      if (!NodeFS.existsSync(next)) return false;
+      const isDir = NodeFS.statSync(next).isDirectory();
+      return isLast ? !requiresDir || isDir : isDir && walk(next, index + 1);
+    }
+    if (!NodeFS.existsSync(dir) || !NodeFS.statSync(dir).isDirectory()) return false;
+    return NodeFS.readdirSync(dir, { withFileTypes: true }).some((entry) => {
+      if (!matchesGlobSegment(segment, entry.name)) return false;
+      return isLast
+        ? !requiresDir || entry.isDirectory()
+        : entry.isDirectory() && walk(NodePath.join(dir, entry.name), index + 1);
+    });
+  };
+  return walk(root, 0);
+};
+
+const routingTablePatterns = (markdown: string): ReadonlyArray<string> => {
+  const lines = markdown.split(/\r?\n/u);
+  const headerIndex = lines.findIndex((line) => /^\|\s*Editing path\s*\|/.test(line));
+  if (headerIndex === -1) return [];
+  const patterns: Array<string> = [];
+  for (let index = headerIndex + 2; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (!line.startsWith("|")) break;
+    const firstColumn = line.split("|")[1] ?? "";
+    for (const [, pattern] of firstColumn.matchAll(/`([^`]+)`/g)) {
+      patterns.push(pattern!);
+    }
+  }
+  return patterns;
+};
+
 describe("docs parity", () => {
   it("resolves every relative Markdown link and heading anchor", () => {
     const broken = trackedMarkdown.flatMap(linksIn).flatMap((link) => {
@@ -135,6 +189,13 @@ describe("docs parity", () => {
     const linked = linkedFiles(index);
     const orphans = dirs.flatMap(markdownIn).filter((file) => file !== index && !linked.has(file));
     expect(orphans).toEqual([]);
+  });
+
+  it("matches every routing table path pattern in docs/README.md to an existing path", () => {
+    const patterns = routingTablePatterns(read("docs/README.md"));
+    expect(patterns.length).toBeGreaterThan(0);
+    const missing = patterns.filter((pattern) => !matchesExistingRepoPath(pattern));
+    expect(missing).toEqual([]);
   });
 
   it("keeps AGENTS.md within its byte budget and its linked headings", () => {

@@ -777,6 +777,19 @@ describe("planChecks test selection", () => {
     assert.notInclude(args, file);
   });
 
+  it.each([
+    "apps/server/src/mcp/toolkits/html/tools.ts",
+    "apps/server/src/mcp/McpToolExposure.ts",
+    "apps/server/src/mcp/McpHttpServer.ts",
+  ])("runs MCP docs parity and Claude MCP permission tests for %s", async (file) => {
+    const args = vitestArgs(await planFor([file]));
+    assert.include(args, "apps/server/src/mcp/mcpDocs.docs.test.ts");
+    assert.include(
+      args,
+      "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.permissions-mcp.test.ts",
+    );
+  });
+
   it.each([1, 2, 8])("separates all four lanes with a %i-slot budget", async (concurrency) => {
     const parallel = "apps/server/scripts/syncClientDistAdditive.test.ts";
     const serial = "apps/server/src/security/noPhoneHome.test.ts";

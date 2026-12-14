@@ -29,8 +29,9 @@ sanitization and trust rules live in [SECURITY.md](../../SECURITY.md).
 
 - **Caelestia is display-only.** Live Caelestia theme tokens
   ([`themeSync.ts`](../../apps/cockpit/src/state/themeSync.ts)) and local dashboard quota readings
-  ([`NeuralGridView.tsx`](../../apps/cockpit/src/components/synaptic/NeuralGridView.tsx)) never
-  affect server routing or failover ([Local quota display](./03_providers.md#local-quota-display)).
+  ([`NeuralGridView.tsx`](../../apps/cockpit/src/components/synaptic/NeuralGridView.tsx),
+  [`NeuralGridInspectors.tsx`](../../apps/cockpit/src/components/synaptic/NeuralGridInspectors.tsx))
+  never affect server routing or failover ([Local quota display](./03_providers.md#local-quota-display)).
   Pre-mount cached tokens reject `url()`, bad keys, control chars, and non-6-digit hex, survive
   transient disconnects, and clear on Nightrunner/Obsidian selection or auth reset. Dashboard quota
   windows expire locally while disconnected

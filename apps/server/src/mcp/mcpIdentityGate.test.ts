@@ -12,14 +12,51 @@ import {
   MCP_SERVER_ID,
 } from "@hobotnica/shared/mcpIdentity";
 import type * as EffectAcpSchema from "effect-acp/compat";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
+import { McpProviderSessions } from "@hobotnica/provider-core/server/McpProviderSessions";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { McpServer } from "effect/ai";
 
+import { AssetSigner } from "../assets/AssetSigner.ts";
+import { GitManager } from "../git/GitManager.ts";
+import { GitWorkflowService } from "../git/GitWorkflowService.ts";
+import { IssueService } from "../issue/IssueService.ts";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import {
   CLAUDE_HOBOTNICA_MCP_TOOL_WILDCARD,
   CLAUDE_READ_ONLY_HOBOTNICA_MCP_ALLOWED_TOOLS,
 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.mcp.ts";
+import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
+import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
+import { ProviderAdapterRegistryV2 } from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { ThreadIssueService } from "../orchestration-v2/ThreadIssueService.ts";
+import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { ThreadSearch } from "../orchestration-v2/ThreadSearch.ts";
+import { PreviewManager } from "../preview/Manager.ts";
+import { PreviewBrowser } from "../preview/PreviewBrowser.ts";
+import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
+import { ProjectCloneTracker } from "../project/ProjectCloneTracker.ts";
+import { ProjectService } from "../project/ProjectService.ts";
+import { WorktreeSetupRunner } from "../project/WorktreeSetupRunner.ts";
+import { DocumentText } from "../provider/DocumentText.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { antigravityPermissionDisposition } from "../provider/acp/AntigravityAcpSupport.ts";
+import { PullRequestService } from "../pullRequest/PullRequestService.ts";
+import { SecretRequests } from "../secrets/SecretRequests.ts";
+import { ServerSecretStore } from "../security/ServerSecretStore.ts";
+import { layerTest as layerTestSettings } from "../serverSettings.ts";
+import { SourceControlRepositoryService } from "../sourceControl/SourceControlRepositoryService.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
+import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { VcsStatusBroadcaster } from "../vcs/VcsStatusBroadcaster.ts";
+import { TaskFolders } from "../workspace/TaskFolders.ts";
+import * as McpHttpServer from "./McpHttpServer.ts";
 import { SERVER_MCP_TOOLKITS } from "./McpHttpServer.ts";
+import * as McpToolAccess from "./McpToolAccess.ts";
+import { layerTestSubagentActivity } from "./McpToolAccess.testkit.ts";
+import { PreviewAutomationBroker } from "./PreviewAutomationBroker.ts";
 
 function makeToolCallState(
   title: string,
@@ -96,7 +133,68 @@ function collectProductionSourceFiles(repoRoot: string): ReadonlyArray<string> {
   return results;
 }
 
+const toolHandlerServices = Layer.mergeAll(
+  Layer.mock(AssetSigner)({}),
+  Layer.mock(DocumentText)({}),
+  Layer.mock(GitVcsDriver)({}),
+  Layer.mock(GitWorkflowService)({}),
+  Layer.mock(TaskFolders)({}),
+  Layer.mock(IssueService)({}),
+  Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "" }),
+  Layer.mock(McpProviderSessions)({
+    watchCredential: () => undefined,
+    toolResultEpoch: () => Effect.succeed(0),
+    recordToolResult: () => Effect.void,
+  }),
+  Layer.mock(OrchestratorV2)({}),
+  Layer.mock(PreviewAutomationBroker)({}),
+  Layer.mock(PreviewBrowser)({}),
+  Layer.mock(PreviewManager)({}),
+  Layer.mock(ProjectCloneTracker)({}),
+  Layer.mock(ProjectService)({}),
+  Layer.mock(ProjectionStoreV2)({}),
+  Layer.mock(WorktreeSetupRunner)({}),
+  Layer.mock(ProviderAdapterRegistryV2)({}),
+  Layer.mock(ProviderRegistry)({}),
+  Layer.mock(PullRequestService)({}),
+  Layer.mock(GitManager)({}),
+  Layer.mock(SecretRequests)({}),
+  NodeSqliteClient.layer({ filename: ":memory:" }),
+  configTest("hobotnica-mcp-identity-gate-"),
+  Layer.mock(ServerSecretStore)({}),
+  layerTestSettings(),
+  Layer.mock(SourceControlRepositoryService)({}),
+  Layer.mock(ThreadIssueService)({ linkedThreads: () => Effect.succeed({ threads: [] }) }),
+  Layer.mock(ThreadLaunchService)({}),
+  Layer.mock(ThreadManagementService)({}),
+  Layer.mock(ThreadSearch)({}),
+  Layer.mock(VcsStatusBroadcaster)({}),
+).pipe(Layer.provideMerge(layerNodePlatform));
+
+const layerLiveMcpTools = Layer.merge(McpHttpServer.layerTools, McpHttpServer.layerToolSearch).pipe(
+  Layer.provide(
+    Layer.sync(McpToolAccess.Discovery, (): McpToolAccess.Discovery["Service"] => new Map()),
+  ),
+  Layer.provide(layerTestSubagentActivity),
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(toolHandlerServices),
+);
+
 describe("MCP identity gate", () => {
+  it.effect(
+    "registers every SERVER_MCP_TOOLKITS tool on the live McpHttpServer layer without drift",
+    () =>
+      Effect.gen(function* () {
+        const mcp = yield* McpServer.McpServer;
+        const servedNames = mcp.tools.map(({ tool }) => tool.name);
+        const served = new Set(servedNames);
+        const listed = new Set(
+          SERVER_MCP_TOOLKITS.flatMap((toolkit) => Object.keys(toolkit.tools)),
+        );
+        expect(servedNames.length).toBe(served.size);
+        expect([...served].toSorted()).toEqual([...listed].toSorted());
+      }).pipe(Effect.provide(layerLiveMcpTools)),
+  );
   it("keeps KNOWN_HOBOTNICA_TOOLS strictly equal to the live McpHttpServer toolkit inventory", () => {
     const registered = new Set(
       SERVER_MCP_TOOLKITS.flatMap((toolkit) => Object.keys(toolkit.tools)),

@@ -452,6 +452,13 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
   ],
   [/^\.github\/scripts\/release-gate\.mjs$/, ["scripts/release-gate.test.mjs"]],
   [/^packaging\/linux\//, ["apps/server/src/bridge/LinuxPackaging.test.ts"]],
+  [
+    /^apps\/server\/src\/mcp\/(?:toolkits\/|McpToolExposure\.ts$|McpHttpServer\.ts$)/,
+    [
+      "apps/server/src/mcp/mcpDocs.docs.test.ts",
+      "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.permissions-mcp.test.ts",
+    ],
+  ],
 ];
 
 const ORCHESTRATION_DIR = "apps/server/src/orchestration-v2";

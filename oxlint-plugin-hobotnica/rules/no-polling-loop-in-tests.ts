@@ -11,11 +11,6 @@ import {
   unwrapExpression,
 } from "../utils.ts";
 
-const LOOP_TYPES: ReadonlySet<string> = new Set([
-  "ForStatement",
-  "WhileStatement",
-  "DoWhileStatement",
-]);
 const COUNTER_OPERATORS = new Set(["<", "<=", ">", ">="]);
 const TIMERS = new Set(["setImmediate", "setTimeout"]);
 const MESSAGE =
@@ -144,28 +139,6 @@ const hasPredicateExit = (loop: LoopNode): boolean =>
 
 const isPollingLoop = (loop: LoopNode) =>
   someDescendant(loop.body, isWait) && hasPredicateExit(loop);
-
-const contains = (outer: ESTree.Node, node: ESTree.Node) => {
-  for (let current: ESTree.Node | null = node; current; current = current.parent) {
-    if (current === outer) return true;
-  }
-  return false;
-};
-
-// Whether this rule already reports the loop `node` waits in, so other wait rules can skip it.
-export const isCoveredByPollingLoop = (node: ESTree.Node): boolean => {
-  for (let current = node.parent; current; current = current.parent) {
-    if (!LOOP_TYPES.has(current.type)) continue;
-    const loop = current as LoopNode;
-    if (
-      hasPredicateExit(loop) &&
-      someDescendant(loop.body, (wait) => isWait(wait) && contains(wait, node))
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
 
 export default defineRule({
   meta: {

@@ -12,9 +12,12 @@ and budgeted. Credential kinds, bearer scopes, and the threat model live in
   `McpToolAccess` declaration per tool). Handlers stay thin and call a service method that holds the
   logic, as [`toolkits/worktree/handlers.ts`](../../apps/server/src/mcp/toolkits/worktree/handlers.ts)
   does with `WorktreeMcpService`.
-- Every toolkit is registered once in `SERVER_MCP_TOOLKITS` in
-  [`McpHttpServer.ts`](../../apps/server/src/mcp/McpHttpServer.ts). That file is the only place
-  allowed to touch Effect's `McpServer`; the `hobotnica/no-raw-mcp-registration` rule
+- Every toolkit is registered with `toolkitRegistration(Toolkit, Handlers.layer)` (or an image-tool
+  registration) wired into `layerTools` in
+  [`McpHttpServer.ts`](../../apps/server/src/mcp/McpHttpServer.ts) (with `layerToolSearch` merged
+  at the transport layer), listed in `SERVER_MCP_TOOLKITS`, and mirrored in `KNOWN_HOBOTNICA_TOOLS`
+  in [`mcpIdentity.ts`](../../packages/shared/src/mcpIdentity.ts). `McpHttpServer.ts` is the only
+  file allowed to touch Effect's `McpServer`; the `hobotnica/no-raw-mcp-registration` rule
   ([`no-raw-mcp-registration.ts`](../../oxlint-plugin-hobotnica/rules/no-raw-mcp-registration.ts))
   fails lint anywhere else, because a raw registration skips the access checks below.
 
