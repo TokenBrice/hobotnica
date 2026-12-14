@@ -9,7 +9,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useT } from "../i18n/index.ts";
-import { findProviderForCanonicalKey } from "../state/cockpitHelpers.ts";
+import { findProviderForCanonicalKey } from "../state/providerOptions.ts";
 import { type SettingsModalTab, useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { errorMessageOf } from "../state/valueHelpers.ts";
@@ -37,6 +37,7 @@ import {
 } from "./settings/settingsNav.tsx";
 import { CANONICAL_SETTINGS_PROVIDERS, type SettingsTone } from "./settings/shared.tsx";
 import { TeamsSettingsTab } from "./TeamsSettingsTab.tsx";
+import "../styles/kbd.css";
 import "../styles/settings-console.css";
 
 export interface SettingsModalProps {

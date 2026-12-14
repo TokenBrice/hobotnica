@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 
+import { registerClaudeVillePortraitRefresh } from "./claudevillePortraitRefresh.ts";
 import { createExternalStoreCache } from "./externalStoreCache.ts";
 
 const CLAUDEVILLE_PORTRAIT_MOODS = ["working", "reviewing", "blocked", "paused", "done"] as const;
@@ -315,6 +316,8 @@ export function refreshClaudeVillePortraitStatus(
     forceEpochBump: force,
   });
 }
+
+registerClaudeVillePortraitRefresh(refreshClaudeVillePortraitStatus);
 
 export function notifyClaudeVillePortraitLoadError(): void {
   if (!currentStatus.available || errorRefreshTimer !== null) return;

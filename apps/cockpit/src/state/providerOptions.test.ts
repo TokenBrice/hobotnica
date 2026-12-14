@@ -5,7 +5,6 @@ import type {
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeProvider } from "../testUtils/cockpitFixtures.ts";
-import { findProviderForCanonicalKey } from "./cockpitHelpers.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
   CANONICAL_PROVIDER_META,
@@ -16,6 +15,7 @@ import {
   clearNonStickyOptionsAfterSend,
   evaluateQuotaWindow,
   filterSlashCommands,
+  findProviderForCanonicalKey,
   formatModelEffortLabel,
   formatResetCountdown,
   getOptionValue,

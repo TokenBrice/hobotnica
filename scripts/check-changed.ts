@@ -45,6 +45,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import { vitePlusCommand } from "./check-changed-command.ts";
+import { COCKPIT_ALLOWED_SHARED_SOURCES } from "./lib/cockpitAllowedShared.ts";
 
 const GiB = 1024 ** 3;
 
@@ -503,6 +504,14 @@ const VERSION_MANIFESTS = new Set([
 // Inputs and output of `scripts/generate-cockpit-wire-types.ts`.
 const COCKPIT_WIRE_TYPES_INPUT =
   /^(?:packages\/contracts\/(?:src|scripts)\/|(?:scripts\/generate-cockpit-wire-types\.ts|tsconfig\.base\.json|packages\/contracts\/tsconfig\.json|pnpm-lock\.yaml|scripts\/package\.json)$)/;
+const COCKPIT_BUDGET_SHARED_INPUTS = new Set(
+  COCKPIT_ALLOWED_SHARED_SOURCES.map((source) => `packages/shared/src/${source}`),
+);
+const COCKPIT_BUDGET_TOOLING_INPUTS = new Set([
+  "scripts/lib/cockpitAllowedShared.ts",
+  "scripts/lib/cockpit-budgets.ts",
+  "scripts/check-cockpit-budgets.ts",
+]);
 // Lint rules and the root config apply to every file, not just the changed ones.
 const WHOLE_REPO_LINT = /^(oxlint-plugin-hobotnica\/|vite\.config\.ts$)/;
 const VITEST_WORKERS = 4;
@@ -694,6 +703,12 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
     files.some((file) => file.startsWith(`${dir}/`)),
   );
   const cockpitWireTypes = files.some((file) => COCKPIT_WIRE_TYPES_INPUT.test(file));
+  const cockpitBudgets = files.some(
+    (file) =>
+      file.startsWith("apps/cockpit/") ||
+      COCKPIT_BUDGET_SHARED_INPUTS.has(file) ||
+      COCKPIT_BUDGET_TOOLING_INPUTS.has(file),
+  );
   const wholeRepo = files.some((file) => WHOLE_REPO_LINT.test(file));
   const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
   const typecheckWorkers = Math.min(concurrency, affected.length);
@@ -728,6 +743,9 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
     })),
     ...(cockpitWireTypes
       ? [{ name: "cockpit wire types", args: ["run", "check:cockpit-wire-types"] }]
+      : []),
+    ...(cockpitBudgets
+      ? [{ name: "cockpit budgets", args: ["run", "check:cockpit-budgets"] }]
       : []),
     ...(files.some((file) => VERSION_MANIFESTS.has(file))
       ? [{ name: "versions", args: ["run", "check:versions"] }]

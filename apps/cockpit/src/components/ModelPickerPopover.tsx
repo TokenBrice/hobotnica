@@ -45,6 +45,7 @@ import {
 import { modelPickerDigit, placeModelPickerPanel } from "./modelPickerLayout.ts";
 import { ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
 import { QuotaMicroBars } from "./QuotaMicroBars.tsx";
+import "../styles/kbd.css";
 import "../styles/model-picker.css";
 
 const FAVORITES_RAIL_ID = "__favorites__";

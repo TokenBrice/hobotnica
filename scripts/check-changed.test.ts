@@ -912,6 +912,31 @@ describe("planChecks test selection", () => {
     assert.isUndefined(plan.commands.find(({ name }) => name === "cockpit wire types"));
   });
 
+  it.each([
+    "apps/cockpit/src/App.tsx",
+    "apps/cockpit/src/styles/synaptic.css",
+    "packages/shared/src/rosterMatch.ts",
+    "scripts/lib/cockpitAllowedShared.ts",
+    "scripts/lib/cockpit-budgets.ts",
+    "scripts/check-cockpit-budgets.ts",
+  ])("checks cockpit bundle budgets when %s changes", async (file) => {
+    const plan = await planFor([file]);
+    assert.deepStrictEqual(plan.commands.find(({ name }) => name === "cockpit budgets")?.args, [
+      "run",
+      "check:cockpit-budgets",
+    ]);
+  });
+
+  it.each([
+    "apps/server/src/http.ts",
+    "packages/shared/src/HostProcess.ts",
+    "apps/desktop/src/main.rs",
+    "scripts/check-changed.ts",
+  ])("leaves cockpit bundle budgets out when only %s changes", async (file) => {
+    const plan = await planFor([file]);
+    assert.isUndefined(plan.commands.find(({ name }) => name === "cockpit budgets"));
+  });
+
   it("lists the jobs only CI runs, desktop build included", async () => {
     assert.deepStrictEqual((await planFor(["apps/desktop/src/main.rs"])).ciOnly, ["desktop:build"]);
     assert.deepStrictEqual((await planFor(["apps/server/src/security/localAuthHttp.ts"])).ciOnly, [

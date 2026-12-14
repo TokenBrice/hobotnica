@@ -4,7 +4,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
 import "../../styles/synaptic.css";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
-import { selectConstellationTopbarSummary } from "../../state/constellationSelectors.ts";
+import { selectConstellationTopbarSummary } from "../../state/constellationTopbarSummary.ts";
 
 export interface SynapticTopbarProps {
   /** Synapse hands the bar's middle to the live stream header, which portals into the slot. */
@@ -160,7 +160,11 @@ export const SynapticTopbar = memo(function SynapticTopbar({
             className="flex h-full min-w-0 flex-1 items-center"
           />
         ) : (
-          <span data-slot="synaptic-topbar-lens" title={breadcrumb} className="syn-topbar-lens">
+          <span
+            data-slot="synaptic-topbar-lens"
+            title={breadcrumb}
+            className="flex min-w-0 flex-1 items-baseline overflow-hidden leading-tight"
+          >
             <span className="syn-topbar-lens-name">{lensName}</span>
             {lensDetail === null ? null : (
               <>
@@ -213,7 +217,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
             className="syn-topbar-runtime"
           >
             <span aria-hidden="true" className="syn-topbar-led" />
-            {showHostInline ? <span className="syn-topbar-host">{hostLabel}</span> : null}
+            {showHostInline ? <span>{hostLabel}</span> : null}
           </button>
 
           {runtimeOpen ? (
@@ -222,23 +226,27 @@ export const SynapticTopbar = memo(function SynapticTopbar({
               aria-label={t("Runtime status")}
               data-topmost-layer="runtime-popover"
               data-slot="synaptic-runtime-popover"
-              className="syn-runtime-popover"
+              className="syn-runtime-popover absolute top-full right-0 z-[var(--z-popover)] mt-1.5 rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-3"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="syn-runtime-eyebrow">{t("LOCAL RUNTIME")}</span>
-                <span className="syn-runtime-state">
+                <span className="syn-runtime-eyebrow font-mono text-[10px] leading-none font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
+                  {t("LOCAL RUNTIME")}
+                </span>
+                <span className="syn-runtime-state inline-flex items-center gap-1.5 font-mono text-[11px] leading-none font-medium">
                   <span aria-hidden="true" className="syn-topbar-led" />
                   {t(connectionState)}
                 </span>
               </div>
-              <p className="syn-runtime-host">{hostLabel}</p>
+              <p className="syn-runtime-host mt-2.5 rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] px-2 py-1.5 font-mono text-xs font-medium text-[var(--ink-primary)] tabular-nums">
+                {hostLabel}
+              </p>
               <button
                 type="button"
                 onClick={() => {
                   setRuntimeOpen(false);
                   setActiveLens("grid");
                 }}
-                className="syn-runtime-link"
+                className="syn-runtime-link mt-2.5 inline-flex h-7 w-full cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] font-mono text-[11px] leading-none font-medium text-[var(--ink-secondary)]"
               >
                 {t("Open Neural Grid")}
               </button>

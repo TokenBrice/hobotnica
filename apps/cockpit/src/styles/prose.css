@@ -330,6 +330,20 @@
   cursor: zoom-in;
 }
 
+.cockpit-prose kbd {
+  display: inline-flex;
+  align-items: center;
+  background-color: var(--surface-kbd);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-chip);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  padding: 0.18rem 0.38rem;
+  color: var(--ink-secondary);
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+}
+
 .cockpit-prose[data-streaming="true"]
   > div:last-child
   > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,

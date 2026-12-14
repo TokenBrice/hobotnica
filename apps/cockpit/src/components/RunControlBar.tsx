@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, type KeyboardEvent } from "react";
 
+import "../styles/kbd.css";
 import { useT, type Translator } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { formatCompactDuration } from "../state/elapsedTimer.ts";

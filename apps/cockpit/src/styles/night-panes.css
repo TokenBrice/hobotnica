@@ -443,9 +443,18 @@
   --hud-chamfer: 0px;
   --shadow-composer: none;
 }
-[data-chat-focus] :is(.hud-rim-dual, .hud-composer, .syn-strip) {
+[data-chat-focus] :is(.hud-rim-dual, .hud-composer, .syn-strip, .syn-topbar) {
   background: var(--surface-canvas);
   box-shadow: none;
+}
+[data-chat-focus] .syn-topbar-brand:hover {
+  filter: none;
+}
+[data-chat-focus] :is(.syn-topbar-alert, .syn-topbar-led) {
+  box-shadow: none;
+}
+[data-chat-focus] .syn-runtime-popover {
+  box-shadow: var(--shadow-popover);
 }
 [data-chat-focus] .hud-hdr-bracket {
   background-image: none;

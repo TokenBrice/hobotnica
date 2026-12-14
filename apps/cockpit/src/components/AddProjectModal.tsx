@@ -27,6 +27,7 @@ import {
   type ReactNode,
 } from "react";
 
+import "../styles/kbd.css";
 import { getT, useT, type Translator } from "../i18n/index.ts";
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";

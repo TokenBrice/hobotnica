@@ -25,7 +25,7 @@ import {
 import { checkpoint } from "./threadReading.ts";
 import { CockpitRpcClient } from "../wire/rpcClient.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
-import { refreshClaudeVillePortraitStatus } from "./claudevillePortraitCache.ts";
+import { triggerClaudeVillePortraitRefresh } from "./claudevillePortraitRefresh.ts";
 import { newClientId } from "./cockpitHelpers.ts";
 import {
   MAX_PENDING_GITHOBOTNICA_DRAFTS,
@@ -517,7 +517,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
               previousState === "reconnecting" &&
               get().uiPrefs.showClaudeVillePortraits !== false
             ) {
-              void refreshClaudeVillePortraitStatus({ force: true });
+              triggerClaudeVillePortraitRefresh({ force: true });
             }
           }
         },

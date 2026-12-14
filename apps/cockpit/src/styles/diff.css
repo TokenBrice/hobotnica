@@ -1,3 +1,9 @@
+:root {
+  --surface-diff-add: rgba(40, 245, 163, 0.11);
+  --surface-diff-del: rgba(255, 59, 107, 0.12);
+  --surface-diff-hunk: rgba(46, 242, 255, 0.045);
+}
+
 .cockpit-diff {
   font-family: var(--font-mono);
   font-size: 12px;

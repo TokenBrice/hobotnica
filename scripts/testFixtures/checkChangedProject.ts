@@ -24,7 +24,11 @@ export function writeCheckChangedProject(root: string) {
       'vitePlusCommand(args, "win32")',
     ),
   );
-  for (const file of ["scripts/check-changed-command.ts", ".github/scripts/ci-changes.cjs"]) {
+  for (const file of [
+    "scripts/check-changed-command.ts",
+    "scripts/lib/cockpitAllowedShared.ts",
+    ".github/scripts/ci-changes.cjs",
+  ]) {
     write(file, copy(file));
   }
   write(".gitignore", "node_modules/\nrecords/\ncargo-records/\nstub-bin/\n");

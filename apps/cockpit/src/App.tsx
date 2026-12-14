@@ -2,7 +2,7 @@ import { isCouncilInspection } from "./state/store/attentionSlice.ts";
 import { useInterruptedFocus } from "./state/useInterruptedFocus.ts";
 import { ReadingSuspended } from "./components/ReadingVisibility.ts";
 import { workspaceCommand, shortcutLens } from "./state/workspaceShortcuts.ts";
-import { hudSelectOwnsEscape } from "./components/hudSelectModel.ts";
+import { hudSelectOwnsEscape } from "./components/hudSelectEscape.ts";
 import { useT } from "./i18n/index.ts";
 import {
   dismissFocusPanel,

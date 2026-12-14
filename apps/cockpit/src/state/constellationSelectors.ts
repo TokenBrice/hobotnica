@@ -260,30 +260,6 @@ export function selectVisibleUnownedTasks(
   );
 }
 
-/** Packed topbar readout (`orchestrators:activeAgents`) in one pass, skipping archived repos and paused seats. */
-export function selectConstellationTopbarSummary(state: ConstellationSourceState): string {
-  const index = selectFleetIndex(state);
-  const { projectsById, threadsById } = state.shell;
-  let orchestrators = 0;
-  let activeAgents = 0;
-  for (const root of index.roots) {
-    if (root.settled || !isProjectActive(projectsById, root.thread.projectId)) continue;
-    orchestrators += 1;
-    for (const task of root.liveTasks) {
-      if (task.agent.isActive) activeAgents += 1;
-    }
-  }
-  for (const task of index.unowned) {
-    if (
-      task.agent.isActive &&
-      isProjectActive(projectsById, resolveTaskProjectId(threadsById, task))
-    ) {
-      activeAgents += 1;
-    }
-  }
-  return `${orchestrators}:${activeAgents}`;
-}
-
 /** Flat orchestrator-first star systems across all projects (no project hub grouping). */
 export function selectConstellationSystems(
   state: ConstellationSourceState,

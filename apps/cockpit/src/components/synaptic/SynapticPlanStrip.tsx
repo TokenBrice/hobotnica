@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { memo, useId, useMemo, useRef, type KeyboardEvent } from "react";
 
 import "../../styles/cyber-hud.css";
+import "../../styles/kbd.css";
 import "../../styles/synaptic-plan.css";
 import { getT, useT, type Translator } from "../../i18n/index.ts";
 import { rootSession } from "../../state/chatWorkspace.ts";

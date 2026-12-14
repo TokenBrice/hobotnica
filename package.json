@@ -30,6 +30,7 @@
     "check:versions": "node scripts/check-versions.ts",
     "generate:cockpit-wire-types": "node scripts/generate-cockpit-wire-types.ts",
     "check:cockpit-wire-types": "node scripts/generate-cockpit-wire-types.ts --check",
+    "check:cockpit-budgets": "node scripts/check-cockpit-budgets.ts",
     "release:bump": "node scripts/release-bump.mjs",
     "check:changed": "node scripts/check-changed.ts",
     "lint": "vp lint",

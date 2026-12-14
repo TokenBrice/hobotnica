@@ -5,9 +5,9 @@ import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeZlib from "node:zlib";
 import ts from "typescript-legacy";
 import { selectCliRuntimeExternalDependencies } from "./lib/cli-external-packages.ts";
+import { readClientSourceMap, verifyClientBundleBudgets } from "./lib/cockpit-budgets.ts";
 import { COCKPIT_ALLOWED_SHARED_SOURCES } from "./lib/cockpitAllowedShared.ts";
 import { deriveRuntimeLockfile } from "./lib/stage-runtime-deps.ts";
 
@@ -25,13 +25,6 @@ const EFFECT_SOURCE_PATTERN =
 const EFFECT_JS_REFERENCE_PATTERN = /["']@?effect\//i;
 const SHARED_SOURCE_PATTERN = /(?:^|\/)packages\/shared\/src\/(.*)$/;
 const ALLOWED_SHARED_SOURCES = new Set<string>(COCKPIT_ALLOWED_SHARED_SOURCES);
-const ENTRY_JS_GZIP_BUDGET_BYTES = 175_000;
-const ENTRY_CSS_GZIP_BUDGET_BYTES = 15_000;
-const PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES = 95_000;
-const PIERRE_WORDS_SOURCE_PATTERN = /(?:^|[/\\])(?:@pierre[+/\\]words|pierre-words)(?=[@/\\]|$)/i;
-const FORBIDDEN_BAKED_ORIGIN_PATTERN = /\bVITE_(?:HTTP|WS)_URL\b/;
-const FORBIDDEN_LOOPBACK_ORIGIN_PATTERN =
-  /(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+/i;
 
 function assertCondition(condition: unknown, message: string): asserts condition {
   if (!condition) {
@@ -282,187 +275,6 @@ function verifyBuiltCssCompliance(assetsDir: string): number {
     );
   }
   return cssFiles.length;
-}
-
-function parseEntryAssetsFromIndexHtml(indexHtml: string): {
-  readonly entryJsFiles: ReadonlyArray<string>;
-  readonly entryCssFiles: ReadonlyArray<string>;
-} {
-  const entryJsFiles = new Set<string>();
-  const entryCssFiles = new Set<string>();
-
-  for (const match of indexHtml.matchAll(/<script\b[^>]*>/gi)) {
-    const tag = match[0];
-    if (!/\btype\s*=\s*["']module["']/i.test(tag)) continue;
-    const srcMatch = /\bsrc\s*=\s*["']\/assets\/([^"']+\.m?js)["']/i.exec(tag);
-    if (srcMatch?.[1]) entryJsFiles.add(srcMatch[1]);
-  }
-
-  for (const match of indexHtml.matchAll(/<link\b[^>]*>/gi)) {
-    const tag = match[0];
-    if (/\brel\s*=\s*["']stylesheet["']/i.test(tag)) {
-      const hrefMatch = /\bhref\s*=\s*["']\/assets\/([^"']+\.css)["']/i.exec(tag);
-      if (hrefMatch?.[1]) entryCssFiles.add(hrefMatch[1]);
-    } else if (/\brel\s*=\s*["']modulepreload["']/i.test(tag)) {
-      const hrefMatch = /\bhref\s*=\s*["']\/assets\/([^"']+\.m?js)["']/i.exec(tag);
-      if (hrefMatch?.[1]) entryJsFiles.add(hrefMatch[1]);
-    }
-  }
-
-  return {
-    entryJsFiles: [...entryJsFiles],
-    entryCssFiles: [...entryCssFiles],
-  };
-}
-
-function gzipSizeOfFile(filePath: string): number {
-  return NodeZlib.gzipSync(NodeFS.readFileSync(filePath)).byteLength;
-}
-
-function readClientSourceMap(mapPath: string) {
-  const parsed = JSON.parse(NodeFS.readFileSync(mapPath, "utf8")) as {
-    readonly sources?: ReadonlyArray<unknown>;
-    readonly sourcesContent?: ReadonlyArray<unknown>;
-  };
-  return {
-    sources: Array.isArray(parsed.sources) ? parsed.sources : [],
-    sourcesContent: Array.isArray(parsed.sourcesContent) ? parsed.sourcesContent : [],
-  };
-}
-
-function warnOnBudgetHeadroom(metric: string, bytes: number, budget: number): void {
-  if (bytes > budget * 0.9) {
-    console.warn(
-      `smoke:artifact warning: ${metric} is ${bytes}B, above 90% of its ${budget}B budget`,
-    );
-  }
-}
-
-function printLargestEntrySources(assetsDir: string, entryJsFiles: ReadonlyArray<string>): void {
-  const modules: Array<{ source: string; bytes: number }> = [];
-  for (const jsFile of entryJsFiles) {
-    const mapPath = NodePath.join(assetsDir, `${jsFile}.map`);
-    if (!NodeFS.existsSync(mapPath)) continue;
-    const { sources, sourcesContent } = readClientSourceMap(mapPath);
-    for (const [index, source] of sources.entries()) {
-      const content = sourcesContent[index];
-      if (typeof source === "string" && typeof content === "string") {
-        modules.push({ source, bytes: Buffer.byteLength(content) });
-      }
-    }
-  }
-  console.warn("Largest entry JS modules by original source bytes:");
-  for (const { source, bytes } of modules.sort((a, b) => b.bytes - a.bytes).slice(0, 5)) {
-    console.warn(`  ${bytes}B ${source}`);
-  }
-}
-
-function verifyClientBundleBudgets(
-  assetsDir: string,
-  stagedIndexHtml: string,
-): {
-  readonly entryJsGzipBytes: number;
-  readonly entryCssGzipBytes: number;
-  readonly pierreWordsGzipBytes: number;
-} {
-  const indexHtml = NodeFS.readFileSync(stagedIndexHtml, "utf8");
-  const { entryJsFiles, entryCssFiles } = parseEntryAssetsFromIndexHtml(indexHtml);
-  assertCondition(
-    entryJsFiles.length > 0,
-    `Could not identify any entry module <script src="/assets/*.js"> in ${stagedIndexHtml}`,
-  );
-  assertCondition(
-    entryCssFiles.length > 0,
-    `Could not identify any entry stylesheet <link href="/assets/*.css"> in ${stagedIndexHtml}`,
-  );
-
-  let entryJsGzipBytes = 0;
-  for (const jsFile of entryJsFiles) {
-    const fullPath = NodePath.join(assetsDir, jsFile);
-    assertCondition(NodeFS.existsSync(fullPath), `Missing entry JS asset ${jsFile}`);
-    entryJsGzipBytes += gzipSizeOfFile(fullPath);
-  }
-  warnOnBudgetHeadroom("entryJsGz", entryJsGzipBytes, ENTRY_JS_GZIP_BUDGET_BYTES);
-  if (entryJsGzipBytes > ENTRY_JS_GZIP_BUDGET_BYTES) {
-    printLargestEntrySources(assetsDir, entryJsFiles);
-  }
-  assertCondition(
-    entryJsGzipBytes <= ENTRY_JS_GZIP_BUDGET_BYTES,
-    `Entry JS gzip size ${entryJsGzipBytes}B exceeds budget ${ENTRY_JS_GZIP_BUDGET_BYTES}B (${entryJsFiles.join(", ")})`,
-  );
-
-  let entryCssGzipBytes = 0;
-  for (const cssFile of entryCssFiles) {
-    const fullPath = NodePath.join(assetsDir, cssFile);
-    assertCondition(NodeFS.existsSync(fullPath), `Missing entry CSS asset ${cssFile}`);
-    entryCssGzipBytes += gzipSizeOfFile(fullPath);
-  }
-  warnOnBudgetHeadroom("entryCssGz", entryCssGzipBytes, ENTRY_CSS_GZIP_BUDGET_BYTES);
-  assertCondition(
-    entryCssGzipBytes <= ENTRY_CSS_GZIP_BUDGET_BYTES,
-    `Entry CSS gzip size ${entryCssGzipBytes}B exceeds budget ${ENTRY_CSS_GZIP_BUDGET_BYTES}B (${entryCssFiles.join(", ")})`,
-  );
-
-  const jsFiles = NodeFS.readdirSync(assetsDir)
-    .filter((name) => /\.m?js$/.test(name))
-    .sort();
-  assertCondition(jsFiles.length > 0, `No emitted .js assets in ${assetsDir}`);
-
-  const pierreWordsChunks: string[] = [];
-  for (const jsFile of jsFiles) {
-    const jsPath = NodePath.join(assetsDir, jsFile);
-    const jsContent = NodeFS.readFileSync(jsPath, "utf8");
-    const bakedOrigin = FORBIDDEN_BAKED_ORIGIN_PATTERN.exec(jsContent);
-    assertCondition(
-      bakedOrigin === null,
-      `Built JS ${jsFile} references forbidden baked origin env var ${bakedOrigin?.[0] ?? ""}`,
-    );
-    const bakedLoopback = FORBIDDEN_LOOPBACK_ORIGIN_PATTERN.exec(jsContent);
-    assertCondition(
-      bakedLoopback === null,
-      `Built JS ${jsFile} contains forbidden baked loopback origin ${bakedLoopback?.[0] ?? ""}`,
-    );
-
-    const mapPath = `${jsPath}.map`;
-    if (!NodeFS.existsSync(mapPath)) {
-      if (PIERRE_WORDS_SOURCE_PATTERN.test(jsContent)) {
-        pierreWordsChunks.push(jsFile);
-      }
-      continue;
-    }
-    const { sources } = readClientSourceMap(mapPath);
-    if (
-      sources.some(
-        (source) => typeof source === "string" && PIERRE_WORDS_SOURCE_PATTERN.test(source),
-      )
-    ) {
-      pierreWordsChunks.push(jsFile);
-    }
-  }
-
-  assertCondition(
-    pierreWordsChunks.length > 0,
-    `Could not locate lazy @pierre/words chunk in ${assetsDir}`,
-  );
-  const entryJsSet = new Set(entryJsFiles);
-  for (const chunk of pierreWordsChunks) {
-    assertCondition(
-      !entryJsSet.has(chunk),
-      `@pierre/words chunk ${chunk} must be lazy-loaded, not bundled into the entry JS`,
-    );
-  }
-
-  const pierreWordsGzipBytes = pierreWordsChunks.reduce(
-    (sum, chunk) => sum + gzipSizeOfFile(NodePath.join(assetsDir, chunk)),
-    0,
-  );
-  warnOnBudgetHeadroom("pierreWordsGz", pierreWordsGzipBytes, PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES);
-  assertCondition(
-    pierreWordsGzipBytes <= PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES,
-    `Lazy @pierre/words chunk gzip size ${pierreWordsGzipBytes}B exceeds budget ${PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES}B (${pierreWordsChunks.join(", ")})`,
-  );
-
-  return { entryJsGzipBytes, entryCssGzipBytes, pierreWordsGzipBytes };
 }
 
 function verifyClaudeHistoryWorker(stagedDist: string, stageRoot: string, tempHome: string): void {
@@ -852,7 +664,10 @@ async function main(): Promise<void> {
 
     const mapCount = verifyZeroEffectInClientMaps(stagedAssetsDir);
     const cssCount = verifyBuiltCssCompliance(stagedAssetsDir);
-    const budgets = verifyClientBundleBudgets(stagedAssetsDir, stagedIndexHtml);
+    const budgets = verifyClientBundleBudgets(stagedAssetsDir, stagedIndexHtml, {
+      label: "smoke:artifact",
+      githubActions: process.env.GITHUB_ACTIONS === "true",
+    });
 
     const stageRequire = NodeModule.createRequire(stagedBin);
     const resolvedPlaywright = stageRequire.resolve("playwright-core");

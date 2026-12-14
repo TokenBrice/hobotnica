@@ -61,6 +61,7 @@ import {
 import { sourceText, useT, type Translator } from "../i18n/index.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-palette.css";
+import "../styles/kbd.css";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../state/attentionInbox.ts";
 import {
   formatCompactTokens,

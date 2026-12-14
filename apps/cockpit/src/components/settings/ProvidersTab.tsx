@@ -26,9 +26,9 @@ import {
   useState,
 } from "react";
 import { useT, type Translator } from "../../i18n/index.ts";
-import { findProviderForCanonicalKey } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
+  findProviderForCanonicalKey,
   resolveProviderIdentityMeta,
   type CanonicalProviderKey,
 } from "../../state/providerOptions.ts";

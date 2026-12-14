@@ -308,7 +308,7 @@ export const SynapticDock = memo(function SynapticDock({
     >
       <div
         ref={anchorRef}
-        className="syn-fan-anchor"
+        className="relative z-[var(--z-popover)] flex h-full items-center"
         data-fan-open={open ? "true" : undefined}
         onKeyDown={handleAnchorKeyDown}
         onBlur={handleAnchorBlur}
@@ -400,7 +400,7 @@ export const SynapticDock = memo(function SynapticDock({
       {children}
 
       {focusMode ? null : (
-        <div className="syn-strip-end">
+        <div className="syn-strip-end ml-auto flex items-center gap-1.5">
           <button
             type="button"
             className="syn-strip-btn"
@@ -441,7 +441,7 @@ export const SynapticDock = memo(function SynapticDock({
               <span
                 data-provider-health-dot="warning"
                 aria-hidden="true"
-                className="syn-strip-dot"
+                className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--status-needs-you)]"
               />
             ) : null}
           </button>

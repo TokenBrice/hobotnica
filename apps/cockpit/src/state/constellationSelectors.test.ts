@@ -23,11 +23,11 @@ import {
   openMissionDraft,
   resolveFiberPhase,
   selectConstellationSystems,
-  selectConstellationTopbarSummary,
   selectVisibleUnownedTasks,
   type ConstellationSourceState,
   type FiberCurve,
 } from "./constellationSelectors.ts";
+import { selectConstellationTopbarSummary } from "./constellationTopbarSummary.ts";
 import { createInitialShellState } from "./shellReducer.ts";
 import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
 import { createInitialActiveThreadState } from "./threadSync.ts";
@@ -366,6 +366,67 @@ describe("selectConstellationSystems", () => {
 
     // 2 unarchived unsettled roots (alpha-run, alpha-idle); active agents = seatClaude + orphanActive (paused & archived excluded).
     expect(selectConstellationTopbarSummary(archivedBeta)).toBe("2:2");
+  });
+
+  it("matches constellation systems and unowned counts across nested delegates, duplicates, and settled roots", () => {
+    const nestedChild = makeThreadShell("alpha-child", {
+      projectId: "proj-a",
+      lineage: {
+        parentThreadId: "alpha-run",
+        rootThreadId: "alpha-run",
+        relationshipToParent: "subagent",
+      },
+    });
+    const settledChild = makeThreadShell("settled-child", {
+      projectId: "proj-b",
+      lineage: {
+        parentThreadId: "beta-done",
+        rootThreadId: "beta-done",
+        relationshipToParent: "subagent",
+      },
+    });
+    const directSeat = makeTelemetryEntry({
+      key: "seat-shared",
+      subagentId: "seat-shared",
+      owningThreadId: "alpha-run",
+      phase: "tool_running",
+    });
+    const nestedDuplicate = makeTelemetryEntry({
+      key: "seat-shared-nested",
+      subagentId: "seat-shared",
+      owningThreadId: "alpha-child",
+      parentThreadId: "alpha-child",
+      phase: "tool_running",
+    });
+    const nestedUnique = makeTelemetryEntry({
+      key: "seat-nested",
+      subagentId: "seat-nested",
+      owningThreadId: "alpha-child",
+      parentThreadId: "alpha-child",
+      phase: "thinking",
+    });
+    const settledRootNested = makeTelemetryEntry({
+      key: "seat-on-settled",
+      subagentId: "seat-on-settled",
+      owningThreadId: "settled-child",
+      parentThreadId: "settled-child",
+      phase: "tool_running",
+    });
+    const source = buildSource(
+      [...ALL_THREADS, nestedChild, settledChild],
+      [directSeat, nestedDuplicate, nestedUnique, settledRootNested],
+    );
+
+    const systems = selectConstellationSystems(source);
+    const unowned = selectVisibleUnownedTasks(source);
+    const expectedActive =
+      systems.reduce(
+        (sum, system) => sum + system.agents.filter((entry) => entry.agent.isActive).length,
+        0,
+      ) + unowned.filter((task) => task.agent.isActive).length;
+
+    expect(selectConstellationTopbarSummary(source)).toBe(`${systems.length}:${expectedActive}`);
+    expect(selectConstellationTopbarSummary(source)).toBe("3:2");
   });
 });
 

@@ -1,4 +1,4 @@
-/* Eager Synaptic shell chrome (command strip and Topbar). The fan and lens surfaces load lazily. */
+/* Eager Synaptic shell chrome (command strip and Topbar). Focus, fan, and lens surfaces load lazily. */
 
 .syn-topbar {
   border-bottom: 1px solid var(--hairline-subtle);
@@ -39,15 +39,6 @@
   );
 }
 
-.syn-topbar-lens {
-  display: flex;
-  align-items: baseline;
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-  line-height: 1.25;
-}
-
 .syn-topbar-lens-name {
   flex-shrink: 0;
   color: color-mix(in oklab, var(--posture-accent) 74%, var(--ink-primary));
@@ -74,6 +65,17 @@
   white-space: nowrap;
 }
 
+.syn-topbar-alert,
+.syn-topbar-runtime,
+.syn-runtime-link,
+.syn-crest-trigger,
+.syn-strip-btn {
+  transition:
+    color 120ms ease,
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
 .syn-topbar-alert {
   display: inline-flex;
   align-items: center;
@@ -92,9 +94,6 @@
   letter-spacing: 0.06em;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
 }
 
 .syn-topbar-alert:hover,
@@ -133,10 +132,6 @@
   letter-spacing: 0.02em;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    color 120ms ease,
-    background-color 120ms ease,
-    border-color 120ms ease;
 }
 
 .syn-topbar-runtime-wrap:not([data-connection="connected"]) .syn-topbar-runtime {
@@ -166,70 +161,19 @@
     color-mix(in oklab, var(--syn-runtime-tone) 62%, transparent);
 }
 
-.syn-topbar-host {
-  color: inherit;
-}
-
 .syn-runtime-popover {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  z-index: var(--z-popover);
   width: 256px;
-  margin-top: 6px;
-  padding: 12px;
-  border: 1px solid var(--hairline-strong);
-  border-radius: var(--radius-shell);
-  background: var(--surface-popover);
   box-shadow:
     var(--shadow-popover),
     inset 0 1px 0 color-mix(in oklab, var(--syn-runtime-tone) 32%, transparent);
 }
 
-.syn-runtime-eyebrow {
-  color: var(--ink-muted);
-  font: 600 10.5px/1 var(--font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
 .syn-runtime-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   color: var(--syn-runtime-tone);
-  font: 500 11px/1 var(--font-mono);
-}
-
-.syn-runtime-host {
-  margin-top: 10px;
-  padding: 6px 8px;
-  border: 1px solid var(--hairline-subtle);
-  border-radius: var(--radius-chip);
-  background: var(--surface-code);
-  color: var(--ink-primary);
-  font: 500 12px/1.3 var(--font-mono);
-  font-variant-numeric: tabular-nums;
 }
 
 .syn-runtime-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 30px;
-  margin-top: 10px;
-  border: 1px solid var(--hairline-strong);
-  border-radius: var(--radius-control);
-  background: var(--surface-panel);
-  color: var(--ink-secondary);
-  font: 500 11px/1 var(--font-mono);
   letter-spacing: 0.06em;
-  cursor: pointer;
-  transition:
-    color 120ms ease,
-    background-color 120ms ease,
-    border-color 120ms ease;
 }
 
 .syn-runtime-link:hover {
@@ -248,34 +192,24 @@
   );
 }
 
-[data-hud="stealth"] .syn-topbar,
-[data-chat-focus] .syn-topbar {
+[data-hud="stealth"] .syn-topbar {
   background: var(--surface-rail);
   box-shadow: none;
-}
-
-[data-chat-focus] .syn-topbar {
-  background: var(--surface-canvas);
 }
 
 [data-hud="stealth"] .syn-ribbon-line {
   display: none;
 }
 
-[data-hud="stealth"] .syn-topbar-brand:hover,
-[data-chat-focus] .syn-topbar-brand:hover {
+[data-hud="stealth"] .syn-topbar-brand:hover {
   filter: none;
 }
 
-[data-hud="stealth"] .syn-topbar-alert,
-[data-chat-focus] .syn-topbar-alert,
-[data-hud="stealth"] .syn-topbar-led,
-[data-chat-focus] .syn-topbar-led {
+[data-hud="stealth"] :is(.syn-topbar-alert, .syn-topbar-led) {
   box-shadow: none;
 }
 
-[data-hud="stealth"] .syn-runtime-popover,
-[data-chat-focus] .syn-runtime-popover {
+[data-hud="stealth"] .syn-runtime-popover {
   box-shadow: var(--shadow-popover);
 }
 
@@ -283,7 +217,9 @@
   .syn-topbar-brand,
   .syn-topbar-alert,
   .syn-topbar-runtime,
-  .syn-runtime-link {
+  .syn-runtime-link,
+  .syn-crest-trigger,
+  .syn-strip-btn {
     transition: none;
   }
 }
@@ -367,14 +303,6 @@
   background: var(--surface-rail);
 }
 
-.syn-fan-anchor {
-  position: relative;
-  z-index: var(--z-popover);
-  display: flex;
-  align-items: center;
-  height: 100%;
-}
-
 .syn-crest-trigger {
   position: relative;
   z-index: 2;
@@ -391,9 +319,6 @@
   text-transform: uppercase;
   cursor: pointer;
   touch-action: none;
-  transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
 }
 
 .syn-crest-trigger:hover,
@@ -436,10 +361,6 @@
   text-transform: uppercase;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    color 120ms ease,
-    background-color 120ms ease,
-    border-color 120ms ease;
 }
 
 .syn-strip-btn:hover {
@@ -456,23 +377,6 @@
 
 .syn-strip-icon {
   padding: 0 8px;
-}
-
-.syn-strip-end {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-}
-
-.syn-strip-dot {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--status-needs-you);
 }
 
 .syn-layout-picker,

@@ -140,15 +140,8 @@ export const INTERACTION_MODE_OPTIONS: ReadonlyArray<{
 
 const QUOTA_LOW_REMAINING_THRESHOLD_PERCENT = 20;
 
-export const EFFORT_OPTION_IDS: ReadonlySet<string> = new Set([
-  "reasoningEffort",
-  "effort",
-  "reasoning",
-  "thinkingLevel",
-  "thinkingEffort",
-  "thinking",
-  "thought_level",
-]);
+import { EFFORT_OPTION_IDS } from "./effortOptionIds.ts";
+export { EFFORT_OPTION_IDS };
 
 const CANONICAL_EFFORT_LABELS: Readonly<Record<string, string>> = {
   minimal: "Minimal",
@@ -301,6 +294,17 @@ export function resolveProviderIdentityKey(
 ): string {
   const meta = resolveProviderIdentityMeta(driver, instanceId);
   return meta.key === "custom" ? driver || instanceId || "" : meta.key;
+}
+
+export function findProviderForCanonicalKey(
+  providers: ReadonlyArray<WireProviderStatus>,
+  key: CanonicalProviderKey,
+): WireProviderStatus | null {
+  return (
+    providers.find(
+      (provider) => resolveProviderIdentityMeta(provider.driver, provider.instanceId).key === key,
+    ) ?? null
+  );
 }
 
 export function resolveModelOptionDescriptors(

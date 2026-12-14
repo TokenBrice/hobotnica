@@ -7,8 +7,6 @@ import type {
   WireServerProviderModel,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
-import { resolveProviderIdentityMeta, type CanonicalProviderKey } from "./providerOptions.ts";
-
 let fallbackIdCounter = 0;
 
 export function newClientId(prefix: string): string {
@@ -54,17 +52,6 @@ export function getAvailableModelsForProvider(
     }
   }
   return provider.models;
-}
-
-export function findProviderForCanonicalKey(
-  providers: ReadonlyArray<WireProviderStatus>,
-  key: CanonicalProviderKey,
-): WireProviderStatus | null {
-  return (
-    providers.find(
-      (provider) => resolveProviderIdentityMeta(provider.driver, provider.instanceId).key === key,
-    ) ?? null
-  );
 }
 
 export function formatCompactTokens(tokens: number): string {
