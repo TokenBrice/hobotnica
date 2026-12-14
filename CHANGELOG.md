@@ -29,7 +29,7 @@ Hobotnica 0.4.2 focuses on runtime hardening, agent orchestration ergonomics, se
 
 - **Server ownership and provider safety:** rejected ownership lock replacement immediately during server acquisition, bounded all ACP session setup RPCs with deadlines, enforced live permission-mode policy across admission waits, plan writes, prompt-steer and busy retries (including Antigravity native mode mapping and Grok model retry guards), and capped Codex diagnostic payload memory.
 - **Delegated orchestration and PR tools:** self-healed lost child completions on `task_status` and `hobotnica_thread_wait`, typed orchestrator dispatch rejections for clearer agent retryability, fixed `ci_logs` ignoring `failedStepOnly` when a check name was given, fixed team reviewer validation in `pull_request_update`, bounded browser preview capture-lock waits and `select` deadlines while returning `snapshotError` without losing successful clicks, and gated `html_preview(save=true)` behind write access.
-- **DeepSeek model list:** removed `deepseek-v4-pro` from selectable DeepSeek models.
+- **DeepSeek and GLM providers:** removed `deepseek-v4-pro` from selectable DeepSeek models, and allowed GLM tuning env vars and the default Coding Plan `ACP_GLM_BASE_URL` when attributing Caelestia quotas.
 
 ## [0.4.1] - 2026-12-14
 
