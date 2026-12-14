@@ -23,8 +23,8 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
-import { layerStandard } from "./handlers.ts";
-import { PreviewStandardToolkit } from "./tools.ts";
+import { layerSnapshot, layerStandard } from "./handlers.ts";
+import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./tools.ts";
 
 it.effect("preview_open navigates the opened tab to a dev server in one tool call", () =>
   Effect.gen(function* () {
@@ -167,4 +167,98 @@ it.effect.each([
       expect((yield* manager.list({ threadId })).sessions).toEqual([tab]);
     }
   }),
+);
+
+it.effect.each([
+  {
+    name: "default unscoped snapshot",
+    args: {},
+    expectedSections: ["accessibilityTree", "consoleEntries", "networkEntries"],
+  },
+  {
+    name: "incremental snapshot adds actionTimeline",
+    args: { sinceLastSnapshot: true },
+    expectedSections: ["accessibilityTree", "consoleEntries", "networkEntries", "actionTimeline"],
+  },
+  {
+    name: "locator-scoped snapshot adds visibleText",
+    args: { locator: "#summary" },
+    expectedSections: ["visibleText", "accessibilityTree", "consoleEntries", "networkEntries"],
+  },
+  {
+    name: "selector-scoped incremental snapshot adds visibleText and actionTimeline",
+    args: { selector: "main", sinceLastSnapshot: true },
+    expectedSections: [
+      "visibleText",
+      "accessibilityTree",
+      "consoleEntries",
+      "networkEntries",
+      "actionTimeline",
+    ],
+  },
+  {
+    name: "explicit sections override defaults",
+    args: { sections: ["visibleText"] as const },
+    expectedSections: ["visibleText"],
+  },
+])("preview_snapshot sections: $name", ({ args, expectedSections }) =>
+  Effect.gen(function* () {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+    const connected = yield* Deferred.make<void>();
+    const requests: PreviewAutomationRequest[] = [];
+    const events = yield* broker.connect({
+      clientId: "snapshot-sections-client",
+      environmentId: scope.environmentId,
+    });
+    yield* Stream.runForEach(events, (event) => {
+      if (event.type === "connected") return Deferred.succeed(connected, undefined);
+      requests.push(event.request);
+      return broker.respond({
+        clientId: "snapshot-sections-client",
+        connectionId: event.connectionId,
+        requestId: event.request.requestId,
+        ok: true,
+        result: {
+          url: "http://example.test/",
+          title: "Example",
+          loading: false,
+          visibleText: "",
+          accessibilityTree: "",
+          consoleEntries: [],
+          networkEntries: [],
+          actionTimeline: [],
+          screenshot: { width: 10, height: 10 },
+        },
+      });
+    }).pipe(Effect.forkScoped);
+    yield* Deferred.await(connected);
+    const toolkit = yield* PreviewSnapshotToolkit.pipe(
+      Effect.provide(McpToolAccess.HandlersLayer.layer(layerSnapshot)),
+    );
+    yield* toolkit.handle("preview_snapshot", args).pipe(Stream.unwrap, Stream.runCollect);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.input).toMatchObject({
+      sections: expectedSections,
+      pixelsRequired: false,
+    });
+  }).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, {
+      environmentId: EnvironmentId.make("environment-1"),
+      requestNamespace: "provider-session-1",
+      thread: {
+        threadId: ThreadId.make("thread-1"),
+        providerSessionId: "provider-session-1",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+      capabilities: new Set(["preview"] as const),
+      issuedAt: 1,
+    }),
+    Effect.provide(
+      Layer.mergeAll(PreviewAutomationBroker.layer, liveThreadsLayer).pipe(
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
 );

@@ -197,14 +197,19 @@ const targetPoint = async (
   return { x: (viewport?.width ?? 0) / 2, y: (viewport?.height ?? 0) / 2 };
 };
 
-const SNAPSHOT_SCRIPT = `(() => {
-  return {
-    url: location.href,
-    title: document.title,
-    loading: document.readyState !== "complete",
-    visibleText: document.body?.innerText || "",
-  };
-})()`;
+const SNAPSHOT_STATE_SCRIPT = `(() => ({
+  url: location.href,
+  title: document.title,
+  loading: document.readyState !== "complete",
+  visibleText: "",
+}))()`;
+
+const SNAPSHOT_SCRIPT_WITH_TEXT = `(() => ({
+  url: location.href,
+  title: document.title,
+  loading: document.readyState !== "complete",
+  visibleText: document.body?.innerText || "",
+}))()`;
 
 const MASKED_VALUE = "••••••••";
 
@@ -733,11 +738,13 @@ const capture = async (
           )
         : undefined))
     : undefined;
+  const pageStateScript =
+    includes("visibleText") && target === null ? SNAPSHOT_SCRIPT_WITH_TEXT : SNAPSHOT_STATE_SCRIPT;
   const pageAndScreenshot = Promise.all([
     track(
       "page state",
       () =>
-        input.page.evaluate(SNAPSHOT_SCRIPT) as Promise<
+        input.page.evaluate(pageStateScript) as Promise<
           Pick<PreviewAutomationSnapshot, "url" | "title" | "loading" | "visibleText">
         >,
     ),

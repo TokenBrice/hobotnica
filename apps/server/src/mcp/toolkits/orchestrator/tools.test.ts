@@ -102,4 +102,14 @@ it("describes delegate wake, continuation, role, task and roster options on the 
   for (const token of ["first_failure_or_all", "max 20", "the roster's policy, else all_settled"]) {
     expect(wakePolicy, token).toContain(token);
   }
+
+  expect(descriptionAt(direct, ["properties", "mode"])).toContain(
+    "A question or approval ends the wait.",
+  );
+  expect(descriptionAt(direct, ["properties", "timeoutMs"])).toContain(
+    "A timeout does not cancel the child.",
+  );
+  expect(descriptionAt(direct, ["properties", "runtimeMode"])).toContain(
+    "Narrow modes pause for human approval",
+  );
 });

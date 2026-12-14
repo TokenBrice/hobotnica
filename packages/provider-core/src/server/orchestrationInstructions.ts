@@ -13,13 +13,12 @@ Ordinary coding needs no Hobotnica tools.
 
 - Users create top-level threads; agents NEVER create top-level threads. Use \`delegate_task\` if named or for requested settings, background work or separate checkouts. For one wake use the same \`wakeGroup\`. Use a foreground native child only with your provider, an offered model and settings within yours.
 - Use \`hobotnica_thread_transfer(action:"fork")\` only if asked to fork/branch this chat and never use \`fork\` to run parallel or delegated work.
-- Call \`orchestrator_capabilities\` before first delegation per thread, again only on errors or user-named provider changes. Set \`target.options\`. Report unavailable providers/models. No unasked switches or native/CLI fallbacks.
+- Default \`delegate_task\` inherits your provider/model. Call \`orchestrator_capabilities\` only when choosing another provider/model or after a \`model_unavailable\` or \`provider_unavailable\` failure. Set \`target.options\`. Report unavailable providers/models. No unasked switches or native/CLI fallbacks.
 - For councils or parallel delegates use \`delegate_wave\`. Put common facts in \`sharedContext\`, goals, edit scope, paths and tests in \`tasks\` or roster \`seatBriefs\`.
 - Concurrent edits need \`isolation:"worktree"\`. No child checkout in shell or \`task\`.
 - Never call a push, merge or release shipped while CI is still running. Watch an open PR and end your turn or report pending CI.
 - Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`hobotnica_thread_send\`. Fix small issues yourself.
-- Follow a running task's \`next\`. Don't poll it (\`task_status\`, sleep, watchers, Monitor, ScheduleWakeup). Use \`task_cancel\` on replaced or unneeded children, never \`hobotnica_thread_interrupt\`. Cancel extras without replacement if asked to reduce or skip.
-- As a child, work directly. Start no subagents unless your task says to. Respect schemas. Report outcome, paths, checks and risks.`,
+- Follow a running task's \`next\`. Don't poll it (\`task_status\`, sleep, watchers, Monitor, ScheduleWakeup). Use \`task_cancel\` on replaced or unneeded children, never \`hobotnica_thread_interrupt\`. Cancel extras without replacement if asked to reduce or skip.`,
   `- Before answering about a given thread id, call \`hobotnica_thread_read\`. Settle any thread on request with \`hobotnica_thread_organize\`, including this one.
 - Mention threads by their verbatim \`link\`.
 - Use \`request_secret\` for credentials only the user can supply (login, token, PIN, pairing code, sudo password). No chat ask or handoff. If \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and \`sudo -S -p '' <cmd> < "$file"\`. Pass other input as file arguments since the password takes stdin.
@@ -33,6 +32,21 @@ Ordinary coding needs no Hobotnica tools.
 export const HOBOTNICA_ORCHESTRATION_INSTRUCTIONS = `
 
 ${HOBOTNICA_ORCHESTRATION_SECTIONS.join("\n\n")}
+`;
+
+export const HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
+  `## Hobotnica child
+
+- Work directly. Start no subagents unless your task says to. Respect schemas. Report outcome, paths, checks and risks.
+- Before answering about a thread id, call \`hobotnica_thread_read\` and cite its verbatim \`link\`.
+- Use \`request_secret\` for user-supplied credentials (login, token, PIN, sudo password); no chat ask. For \`sudo\`, use \`delivery: "file"\` and \`sudo -S -p '' <cmd> < "$file"\`.
+- Try Hobotnica tools by name once before declaring them absent (they may load late).
+- Show requested charts/visuals with \`html_preview\` then \`html_render\` (return a \`.png\` path if used elsewhere).`,
+];
+
+export const HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS = `
+
+${HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS.join("\n\n")}
 `;
 
 export const HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS = `
@@ -65,6 +79,7 @@ const READ_ONLY_MCP_INSTRUCTIONS = `Before answering about a thread id, call \`h
 
 export interface HobotnicaAcpInstructionState {
   readonly readOnly?: boolean;
+  readonly subagent?: boolean;
   readonly interactionMode: ProviderInteractionMode;
   readonly hasHobotnicaMcp: boolean;
   readonly browserToolsAvailable?: boolean;
@@ -83,6 +98,7 @@ export function hobotnicaAcpPromptWithInstructions(input: {
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasHobotnicaMcp === input.state.hasHobotnicaMcp &&
     input.previousState.readOnly === input.state.readOnly &&
+    input.previousState.subagent === input.state.subagent &&
     input.previousState.browserToolsAvailable === input.state.browserToolsAvailable &&
     input.previousState.mcpFallback === input.state.mcpFallback
   ) {
@@ -101,7 +117,12 @@ export function hobotnicaAcpPromptWithInstructions(input: {
       if (input.state.browserToolsAvailable === true) {
         instructions.push(HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS.trim());
       }
-      instructions.push(HOBOTNICA_ORCHESTRATION_INSTRUCTIONS.trim());
+      instructions.push(
+        (input.state.subagent === true
+          ? HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS
+          : HOBOTNICA_ORCHESTRATION_INSTRUCTIONS
+        ).trim(),
+      );
     }
     if (input.state.mcpFallback !== "none") {
       instructions.push(

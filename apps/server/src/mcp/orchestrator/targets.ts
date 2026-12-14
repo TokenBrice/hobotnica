@@ -408,10 +408,6 @@ export function mergeRosterSeatTarget(
       ...(driverKind === undefined ? {} : { driverKind }),
       ...(model === undefined ? {} : { model }),
       ...(options === undefined ? {} : { options }),
-      ...(overrideTarget.environmentId === undefined
-        ? {}
-        : { environmentId: overrideTarget.environmentId }),
-      ...(overrideTarget.projectId === undefined ? {} : { projectId: overrideTarget.projectId }),
     },
     inheritParentOptions: !clearedBySeat,
   };

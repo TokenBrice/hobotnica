@@ -143,8 +143,12 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
           ? mcpCapabilities?.http === true && mcpCapabilities.acp !== true
           : mcpTransport === "http"));
     const readOnly = turnInput.runtimePolicy.workspaceAccess === "read_only";
+    const subagent =
+      turnInput.appThread.lineage.relationshipToParent === "subagent" ||
+      turnInput.appThread.delegatedFrom != null;
     const instructionState = {
       readOnly,
+      subagent,
       interactionMode: turnInput.runtimePolicy.interactionMode,
       hasHobotnicaMcp: mcpSession !== undefined,
       browserToolsAvailable: mcpSession?.browserToolsAvailable === true,
@@ -184,9 +188,7 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
       model: turnInput.modelSelection.model,
       pullRequestLinking: mcpSession !== undefined,
       forge: mcpSession?.forge,
-      subagent:
-        turnInput.appThread.lineage.relationshipToParent === "subagent" ||
-        turnInput.appThread.delegatedFrom != null,
+      subagent,
     };
     const workspaceContext = turnInput.runtimePolicy.workspaceContext;
     const setupContext = workspaceContext?.setupScript === undefined ? undefined : workspaceContext;

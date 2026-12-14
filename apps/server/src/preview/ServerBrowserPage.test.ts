@@ -513,3 +513,84 @@ describe("server browser net errors", () => {
     expect(ServerBrowserPage.parseNetError(errorText)).toEqual({ description, code });
   });
 });
+
+describe("snapshot innerText evaluation", () => {
+  const png1x1 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+  const runCapture = async (input: {
+    readonly sections?: Parameters<typeof ServerBrowserPage.snapshot>[0]["sections"];
+    readonly locator?: string;
+  }) => {
+    const scripts: Array<string> = [];
+    const scopedInnerText = vi.fn(async () => "Scoped text");
+    const frame = {};
+    const page = {
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      mainFrame: () => frame,
+      frames: () => [frame],
+      on: () => {},
+      locator: () => ({
+        innerText: scopedInnerText,
+        ariaSnapshot: async () => "- text: Scoped",
+      }),
+      evaluate: async (script: string) => {
+        scripts.push(script);
+        return {
+          url: "https://example.test/",
+          title: "Example",
+          loading: false,
+          visibleText: script.includes("innerText") ? "Body text" : "",
+        };
+      },
+      ariaSnapshot: async () => "- text: Full",
+    } as unknown as Page;
+    const cdp = {
+      send: async (method: string) => {
+        if (method === "Page.captureScreenshot") return { data: png1x1 };
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method === "Runtime.evaluate") return { result: { value: [] } };
+        throw new Error(`Unexpected command: ${method}`);
+      },
+    } as unknown as CDPSession;
+    const result = await ServerBrowserPage.snapshot({
+      page,
+      cdp,
+      renderScale: 1,
+      consoleEntries: [],
+      networkEntries: [],
+      actionTimeline: [],
+      ...input,
+    });
+    return { result, scripts, scopedInnerText };
+  };
+
+  it("skips document.body.innerText when visibleText is omitted", async () => {
+    const { result, scripts } = await runCapture({
+      sections: ["accessibilityTree", "consoleEntries", "networkEntries"],
+    });
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0]).not.toContain("innerText");
+    expect(result.visibleText).toBe("");
+  });
+
+  it("reads document.body.innerText when unscoped visibleText is requested", async () => {
+    const { result, scripts } = await runCapture({
+      sections: ["visibleText", "accessibilityTree"],
+    });
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0]).toContain("innerText");
+    expect(result.visibleText).toBe("Body text");
+  });
+
+  it("skips document.body.innerText when visibleText is scoped to a locator", async () => {
+    const { result, scripts, scopedInnerText } = await runCapture({
+      locator: "#panel",
+      sections: ["visibleText", "accessibilityTree"],
+    });
+    expect(scopedInnerText).toHaveBeenCalledTimes(1);
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0]).not.toContain("innerText");
+    expect(result.visibleText).toBe("Scoped text");
+  });
+});

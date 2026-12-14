@@ -154,7 +154,7 @@ const PreviewNavigateTool = safeBrowserTool(
 export const PreviewSnapshotTool = safeBrowserTool(
   Tool.make("preview_snapshot", {
     description:
-      "Inspect page and diagnostics, including user-driven tabs. Use accessibilityTree refs as locator='aria-ref=<ref>'. Refs expire on navigation, snapshot, or handoff. Select sections or scope to a locator; includeBoxes opts into coordinates. sinceLastSnapshot shows new diagnostics. For requested screenshots use save=true and embed ![alt](screenshotPath).",
+      "Inspect page/diagnostics, including user tabs. Default sections: accessibilityTree, consoleEntries, networkEntries (+actionTimeline on sinceLastSnapshot, +visibleText when scoped); pass sections to override. Use refs as locator='aria-ref=<ref>' (expire on navigation/snapshot/handoff). includeBoxes adds boxes. Use save=true and embed ![alt](screenshotPath).",
     parameters: Schema.Struct({
       ...PreviewAutomationTabTargetInput.fields,
       ...Struct.omit(PreviewAutomationSnapshotInput.fields, ["fullScreenshot", "pixelsRequired"]),

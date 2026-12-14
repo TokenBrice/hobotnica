@@ -8,7 +8,6 @@ import {
   OrchestratorMcpRequestSecretInput,
   OrchestratorMcpRequestSecretResult,
   OrchestratorMcpFailure,
-  OrchestratorMcpIsolationDescription,
   OrchestratorMcpTaskCancelInput,
   OrchestratorMcpTaskCancelResult,
   OrchestratorMcpTaskResumeInput,
@@ -70,21 +69,7 @@ const DelegateWaveTool = Tool.make("delegate_wave", {
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
     "Start one child agent with only `task` to spawn, test, or delegate work in Fleet. No history/secrets. Keep `taskId`.",
-  parameters: OrchestratorMcpDelegateTaskInput.mapFields((fields) => ({
-    ...fields,
-    isolation: fields.isolation.annotate({
-      description: OrchestratorMcpIsolationDescription,
-    }),
-    mode: fields.mode.annotate({
-      description: "Default async. Wait yields for user input.",
-    }),
-    timeoutMs: fields.timeoutMs.annotate({
-      description: "Wait up to 45 s. Child keeps running.",
-    }),
-    runtimeMode: fields.runtimeMode.annotate({
-      description: "User-requested only. Your mode caps it.",
-    }),
-  })),
+  parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -167,10 +152,7 @@ const BackgroundWaitTool = Tool.make("hobotnica_background_wait", {
 const RequestSecretTool = Tool.make("request_secret", {
   description:
     'Open a private card now, even if asked how. One value per single-line input. Returns a file for command-only reads (e.g. `adb pair <ip:port> "$(cat <file>)"`). Sign-in: `url`. Pasted secret for child/script: `value`. Never reuse old thread secrets.',
-  parameters: OrchestratorMcpRequestSecretInput.mapFields((fields) => ({
-    ...fields,
-    url: fields.url.annotate({ description: "Sign-in/setup page, shown as a button." }),
-  })),
+  parameters: OrchestratorMcpRequestSecretInput,
   success: OrchestratorMcpRequestSecretResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -226,15 +208,7 @@ const ThreadUpdateTool = Tool.make("hobotnica_thread_update", {
 const ThreadSendTool = Tool.make("hobotnica_thread_send", {
   description:
     "Message a thread. Use delegate_task for new reviews or re-checks, task_resume to continue paused children.",
-  parameters: OrchestratorMcpThreadSendInput.mapFields((fields) => ({
-    ...fields,
-    freshContext: fields.freshContext.annotate({
-      description: "Start fresh. Never steers.",
-    }),
-    outputSchema: fields.outputSchema.annotate({
-      description: "Result schema. Never steers.",
-    }),
-  })),
+  parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -247,15 +221,7 @@ const ThreadSendTool = Tool.make("hobotnica_thread_send", {
 const ThreadWaitTool = Tool.make("hobotnica_thread_wait", {
   description:
     "Wait for run completion (latest by default). Idle returns immediately. Timeout: end turn if `next`, else retry.",
-  parameters: OrchestratorMcpThreadWaitInput.mapFields((fields) => ({
-    ...fields,
-    untilDelegatedWorkSettled: fields.untilDelegatedWorkSettled.annotate({
-      description: "Wait for delegated work. resultRun is the final answer.",
-    }),
-    untilOutput: fields.untilOutput.annotate({
-      description: "Wait for requested output.",
-    }),
-  })),
+  parameters: OrchestratorMcpThreadWaitInput,
   success: OrchestratorMcpThreadWaitResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",

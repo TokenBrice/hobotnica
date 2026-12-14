@@ -63,6 +63,22 @@ describe("Codex orchestration context", () => {
     // The ACP terminal fallback is ACP-only; Codex agents never need it.
     NodeAssert.ok(!orchestration.includes("acp-mcp-call"));
   });
+
+  it("emits lean child instructions for delegated subagents without parent-only tools", () => {
+    const childContext = buildCodexAdditionalContext({ model: "gpt-6.1-sol", subagent: true });
+    const entries = Object.entries(childContext).filter(([key]) =>
+      key.startsWith("hobotnica_orchestration_"),
+    );
+    NodeAssert.equal(entries.length, 1);
+    const childText = entries.map(([, entry]) => entry.value).join("\n");
+    NodeAssert.ok(childText.includes("Start no subagents unless your task says to."));
+    NodeAssert.ok(childText.includes("hobotnica_thread_read"));
+    NodeAssert.ok(childText.includes("request_secret"));
+    NodeAssert.ok(!childText.includes("spawn_agent"));
+    NodeAssert.ok(!childText.includes("delegate_task"));
+    NodeAssert.ok(!childText.includes("hobotnica_thread_organize"));
+    NodeAssert.ok(!childText.includes("hobotnica_thread_transfer"));
+  });
 });
 
 describe("Codex browser tool context", () => {

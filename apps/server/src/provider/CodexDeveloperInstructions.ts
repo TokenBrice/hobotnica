@@ -3,6 +3,7 @@ import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtim
 
 import {
   HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS,
+  HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS,
   HOBOTNICA_ORCHESTRATION_SECTIONS,
 } from "@hobotnica/provider-core/server/orchestrationInstructions";
 
@@ -38,15 +39,19 @@ export function buildCodexAdditionalContext(
   toolsAvailable: boolean | HobotnicaToolAvailability = true,
 ): Record<string, V2TurnStartParams__AdditionalContextEntry> {
   const tools = toolInstructions(toolsAvailable);
+  const sections =
+    runtime.subagent === true
+      ? HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS
+      : HOBOTNICA_ORCHESTRATION_SECTIONS;
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(
-      HOBOTNICA_ORCHESTRATION_SECTIONS.map((section, index) => [
+      sections.map((section, index) => [
         `hobotnica_orchestration_${String(index + 1).padStart(2, "0")}`,
         {
           kind: "application" as const,
           value:
-            index === 0
+            !runtime.subagent && index === 0
               ? `${section}\n- For native children, use spawn_agent and wait. delegate_task is outside Code Mode ALL_TOOLS.`
               : section,
         },

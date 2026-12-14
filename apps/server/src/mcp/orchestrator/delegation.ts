@@ -489,17 +489,6 @@ export const makeDelegation = (
     const reservationDirectory = yield* Effect.cached(worktreesDirectory);
     const resolvedSeats = yield* Effect.forEach(tasks, (task, seatIndex) =>
       Effect.gen(function* () {
-        if (
-          (task.target?.environmentId !== undefined &&
-            task.target.environmentId !== scope.environmentId) ||
-          (task.target?.projectId !== undefined &&
-            task.target.projectId !== parent.thread.projectId)
-        ) {
-          return yield* failure(
-            "invalid_request",
-            "A wave seat must use the parent project and environment.",
-          );
-        }
         if (task.task.trim() === "" || task.task.length > 120_000) {
           return yield* failure(
             "invalid_request",
@@ -650,26 +639,7 @@ export const makeDelegation = (
   const delegateTask: OrchestratorMcpServiceShape["delegateTask"] = Effect.fn(
     "OrchestratorMcpService.delegateTask",
   )(function* (callerScope, input) {
-    // A task never runs elsewhere, so a foreign environment is refused, never run here.
-    if (
-      input.target?.environmentId !== undefined &&
-      input.target.environmentId !== callerScope.environmentId
-    ) {
-      return yield* failure(
-        "invalid_request",
-        "Delegated tasks run only in this environment. Omit target.environmentId.",
-      );
-    }
     const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
-    if (
-      input.target?.projectId !== undefined &&
-      input.target.projectId !== parent.thread.projectId
-    ) {
-      return yield* failure(
-        "invalid_request",
-        "A delegated task runs in this thread's project. Omit target.projectId.",
-      );
-    }
     const key = yield* requestKey(input.clientRequestId);
     const commandId = stableCommandId({ scope, requestKey: key, operation: "delegate-task" });
     const isRetryOfAcceptedDelegation =

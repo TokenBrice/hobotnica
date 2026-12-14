@@ -17,6 +17,7 @@ import { compileClaudeModelSelection } from "../../claudeModelOptions.ts";
 import { type ClaudeModelCatalog } from "../../provider/ClaudeModelCatalog.ts";
 import {
   HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS,
+  HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS,
   HOBOTNICA_ORCHESTRATION_INSTRUCTIONS,
 } from "@hobotnica/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
@@ -263,8 +264,10 @@ export function makeClaudeQueryOptions(input: {
           },
         }) +
           (hasFleet
-            ? HOBOTNICA_ORCHESTRATION_INSTRUCTIONS +
-              "\nUse delegate_task for cross-provider or background jobs and delegate_wave for batches. Native Agent: run_in_background:false.\n" +
+            ? (input.subagent === true
+                ? HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS
+                : HOBOTNICA_ORCHESTRATION_INSTRUCTIONS +
+                  "\nUse delegate_task for cross-provider or background jobs and delegate_wave for batches. Native Agent: run_in_background:false.\n") +
               (input.browserToolsAvailable === true ? HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS : "") +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               CLAUDE_SEND_TO_USER_INSTRUCTIONS

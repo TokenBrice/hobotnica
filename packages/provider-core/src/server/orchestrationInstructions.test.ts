@@ -2,6 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 
 import {
   HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS,
+  HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS,
+  HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS,
   HOBOTNICA_ORCHESTRATION_INSTRUCTIONS,
   HOBOTNICA_ORCHESTRATION_SECTIONS,
   hobotnicaAcpPromptWithInstructions,
@@ -30,6 +32,8 @@ describe("Hobotnica orchestration instructions", () => {
       "hobotnica_thread_organize",
       "hobotnica_thread_interrupt",
       "delegate_task",
+      "Default `delegate_task` inherits your provider/model",
+      "Call `orchestrator_capabilities` only when choosing another provider/model or after a `model_unavailable` or `provider_unavailable` failure",
       "request_secret",
       "html_preview",
       "html_render",
@@ -59,12 +63,93 @@ describe("Hobotnica orchestration instructions", () => {
       assert.notInclude(combined, forbidden);
     }
 
-    for (const section of HOBOTNICA_ORCHESTRATION_SECTIONS) {
+    for (const section of [
+      ...HOBOTNICA_ORCHESTRATION_SECTIONS,
+      ...HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS,
+    ]) {
       assert.isBelow(
         Buffer.byteLength(section, "utf8"),
         4_000,
         "Codex truncates orchestration sections over 4,000 bytes",
       );
+    }
+    assert.isBelow(
+      Buffer.byteLength(HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS.trim(), "utf8"),
+      700,
+      "writable-child instructions should stay lean",
+    );
+  });
+
+  it("splits ACP instructions across parent, writable child, and read-only variants", () => {
+    const parentState = {
+      interactionMode: "default",
+      hasHobotnicaMcp: true,
+      mcpFallback: "none",
+    } as const;
+    const childState = { ...parentState, subagent: true } as const;
+    const readOnlyState = { ...childState, readOnly: true } as const;
+
+    const parent = hobotnicaAcpPromptWithInstructions({ prompt: "Lead.", state: parentState });
+    assert.include(parent, HOBOTNICA_ORCHESTRATION_INSTRUCTIONS.trim());
+    assert.include(parent, "delegate_wave");
+    assert.include(parent, "hobotnica_thread_organize");
+    assert.include(parent, "hobotnica_thread_transfer");
+
+    const child = hobotnicaAcpPromptWithInstructions({
+      prompt: "Implement.",
+      state: childState,
+      previousState: parentState,
+    });
+    assert.include(child, HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS.trim());
+    for (const required of [
+      "Start no subagents unless your task says to.",
+      "hobotnica_thread_read",
+      "link",
+      "request_secret",
+      'delivery: "file"',
+      "Try Hobotnica tools by name once before declaring them absent",
+      "html_preview",
+      "html_render",
+    ]) {
+      assert.include(child, required);
+    }
+    for (const forbidden of [
+      "delegate_task",
+      "delegate_wave",
+      "wakeGroup",
+      "orchestrator_capabilities",
+      "hobotnica_thread_organize",
+      "hobotnica_thread_transfer",
+      "hobotnica_thread_send",
+      "hobotnica_thread_interrupt",
+    ]) {
+      assert.notInclude(child, forbidden);
+    }
+    assert.equal(
+      hobotnicaAcpPromptWithInstructions({
+        prompt: "Continue.",
+        state: childState,
+        previousState: childState,
+      }),
+      "Continue.",
+    );
+
+    const readOnly = hobotnicaAcpPromptWithInstructions({
+      prompt: "Review.",
+      state: readOnlyState,
+      previousState: childState,
+    });
+    assert.include(readOnly, "## Hobotnica read-only access");
+    assert.include(readOnly, "hobotnica_thread_read");
+    assert.include(readOnly, "hobotnica_submit_output");
+    for (const forbidden of [
+      "request_secret",
+      "html_render",
+      "delegate_task",
+      "hobotnica_thread_organize",
+      "hobotnica_thread_transfer",
+    ]) {
+      assert.notInclude(readOnly, forbidden);
     }
   });
 

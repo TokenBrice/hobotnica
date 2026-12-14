@@ -3460,40 +3460,6 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           assert.isUndefined(
             yield* sink.waves!.find(parent.threadId, { clientRequestId: "unavailable" }),
           );
-          // An otherwise valid request naming another environment records no wave, task, or thread.
-          const foreign = { environmentId: EnvironmentId.make("environment:foreign") };
-          const shellBeforeForeign = yield* orchestrator.getShellSnapshot();
-          const recordsBeforeForeign = yield* orchestrator.getThreadRecords(parent.threadId, [
-            "subagents",
-          ]);
-          const foreignWave = yield* mcp
-            .delegateWave(scope, {
-              clientRequestId: "foreign-wave",
-              tasks: [{ task: "Review" }, { task: "Review", target: foreign }],
-            })
-            .pipe(Effect.flip);
-          assert.equal(foreignWave.code, "invalid_request");
-          assert.include(foreignWave.message, "parent project and environment");
-          assert.isUndefined(
-            yield* sink.waves!.find(parent.threadId, { clientRequestId: "foreign-wave" }),
-          );
-          const foreignTask = yield* mcp
-            .delegateTask(scope, {
-              task: "Review",
-              clientRequestId: "foreign-task",
-              target: foreign,
-            })
-            .pipe(Effect.flip);
-          assert.equal(foreignTask.code, "invalid_request");
-          assert.include(foreignTask.message, "Omit target.environmentId");
-          assert.deepEqual(
-            (yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"])).subagents,
-            recordsBeforeForeign.subagents,
-          );
-          assert.equal(
-            (yield* orchestrator.getShellSnapshot()).snapshotSequence,
-            shellBeforeForeign.snapshotSequence,
-          );
 
           const shared = yield* mcp.delegateWave(scope, {
             clientRequestId: "shared",
@@ -3784,7 +3750,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               clientRequestId: "unusable-schema",
               roster: "review",
               tasks: [
-                { task: "Inspect", target: { environmentId: EnvironmentId.make("other") } },
+                { task: "Inspect", target: { model: "absent-model" } },
                 { task: "Inspect", outputSchema: { type: "invalid" } },
               ],
             })

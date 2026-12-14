@@ -13,8 +13,12 @@ import {
   IssueTrackerKind,
   MessageId,
   type OrchestrationV2Run,
+  OrchestratorMcpCapabilitiesResult,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
+  type ServerProvider,
+  type ServerProviderModel,
   ThreadId,
   type ThreadIssueLink,
 } from "@hobotnica/contracts";
@@ -44,6 +48,8 @@ import { layerTestSubagentActivity, liveThreadShell } from "../mcp/McpToolAccess
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
 import * as McpToolExposure from "../mcp/McpToolExposure.ts";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import { makeThreadProjection } from "../mcp/OrchestratorMcpService.testkit.ts";
 import { PreviewAutomationBroker } from "../mcp/PreviewAutomationBroker.ts";
 import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/claudeQueryOptions.ts";
 import { CLAUDE_PROVIDER } from "../orchestration-v2/Adapters/claudeIdentity.ts";
@@ -113,8 +119,25 @@ const toolHandlerServices = Layer.mergeAll(
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
+const encodeCapabilitiesResult = Schema.encodeEffect(OrchestratorMcpCapabilitiesResult);
 
-const claudeSystemAppend = () => {
+const expectBudgets = (
+  entries: ReadonlyArray<readonly [label: string, measuredBytes: number, ceilingBytes: number]>,
+) => {
+  const failures = entries
+    .filter(([, measuredBytes, ceilingBytes]) => measuredBytes > ceilingBytes)
+    .map(([label, measuredBytes, ceilingBytes]) => {
+      const delta = measuredBytes - ceilingBytes;
+      return `${label}: measured ${measuredBytes} bytes vs ceiling ${ceilingBytes} bytes (delta +${delta} bytes)`;
+    });
+  expect(failures, failures.join("\n")).toEqual([]);
+};
+
+const expectWithinBudget = (label: string, measuredBytes: number, ceilingBytes: number) => {
+  expectBudgets([[label, measuredBytes, ceilingBytes]]);
+};
+
+const claudeSystemAppend = (subagent = false) => {
   const { systemPrompt } = makeClaudeQueryOptions({
     modelSelection: {
       instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
@@ -123,16 +146,17 @@ const claudeSystemAppend = () => {
     nativeThreadId: "context-budget",
     resume: false,
     cwd: null,
+    subagent,
     browserToolsAvailable: true,
     mcpServers: { hobotnica: { type: "http", url: "http://127.0.0.1/mcp" } },
   });
   return typeof systemPrompt === "object" && "append" in systemPrompt ? systemPrompt.append : "";
 };
 
-const codexAdditionalContext = () =>
+const codexAdditionalContext = (subagent = false) =>
   Object.values(
     buildCodexAdditionalContext(
-      { model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", reasoningEffort: "high" },
+      { model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", reasoningEffort: "high", subagent },
       { browser: true },
     ),
   )
@@ -145,22 +169,115 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provide(toolHandlerServices),
 );
 
-const acpInstructions = (harness: "ACP" | "Antigravity") => {
+const acpInstructions = (harness: "ACP" | "Antigravity", subagent = false) => {
   const fallback = harness === "Antigravity" ? "none" : "shell";
   const prompt = hobotnicaAcpPromptWithInstructions({
     prompt: "",
     state: {
       interactionMode: "default",
       hasHobotnicaMcp: true,
+      subagent,
       browserToolsAvailable: true,
       mcpFallback: fallback,
     },
   }).split("\n\n<user_request>")[0]!;
   return [
     prompt,
-    buildRuntimeInstructions({ harness }),
+    buildRuntimeInstructions({ harness, subagent }),
     ...(harness === "Antigravity" ? [ANTIGRAVITY_NATIVE_TOOL_INSTRUCTIONS] : []),
   ].join("\n\n");
+};
+
+const budgetCapabilityModel = (
+  slug: string,
+  name: string,
+  options: ReadonlyArray<{
+    readonly id: string;
+    readonly values: ReadonlyArray<string>;
+    readonly defaultValue?: string;
+  }> = [],
+): ServerProviderModel => ({
+  slug,
+  name,
+  isCustom: false,
+  capabilities:
+    options.length === 0
+      ? null
+      : {
+          optionDescriptors: options.map((option) => ({
+            id: option.id,
+            label: option.id,
+            type: "select" as const,
+            options: option.values.map((value) => ({
+              id: value,
+              label: value,
+              ...(option.defaultValue === value ? { isDefault: true } : {}),
+            })),
+            ...(option.defaultValue === undefined ? {} : { currentValue: option.defaultValue }),
+          })),
+        },
+});
+
+const budgetCapabilitiesProviders = (): ReadonlyArray<ServerProvider> => {
+  const checkedAt = "2026-01-01T00:00:00.000Z";
+  const provider = (
+    id: string,
+    driver: string,
+    displayName: string,
+    models: ReadonlyArray<ServerProviderModel>,
+  ): ServerProvider => ({
+    instanceId: ProviderInstanceId.make(id),
+    driver: ProviderDriverKind.make(driver),
+    displayName,
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt,
+    models,
+    slashCommands: [],
+    skills: [],
+    supportedRuntimeModes: ["approval-required", "full-access"],
+  });
+  return [
+    provider("codex", "codex", "Codex", [
+      budgetCapabilityModel("gpt-6.1-sol", "GPT-6.1 Sol", [
+        {
+          id: "reasoningEffort",
+          values: ["low", "medium", "high", "xhigh"],
+          defaultValue: "high",
+        },
+      ]),
+      budgetCapabilityModel("gpt-6.1-mini", "GPT-6.1 Mini", [
+        { id: "reasoningEffort", values: ["low", "medium", "high"], defaultValue: "medium" },
+      ]),
+    ]),
+    provider(CLAUDE_PROVIDER, CLAUDE_PROVIDER, "Claude", [
+      budgetCapabilityModel("claude-opus-5-5", "Claude Opus 5.5", [
+        { id: "effort", values: ["low", "medium", "high", "max"], defaultValue: "high" },
+      ]),
+      budgetCapabilityModel("claude-sonnet-5-5", "Claude Sonnet 5.5", [
+        { id: "effort", values: ["low", "medium", "high"], defaultValue: "medium" },
+      ]),
+    ]),
+    provider("antigravity", "antigravity", "Antigravity", [
+      budgetCapabilityModel("gemini-4-neon", "Gemini 4 Neon", [
+        { id: "thinking", values: ["low", "medium", "high"], defaultValue: "high" },
+      ]),
+      budgetCapabilityModel("gemini-4-flash", "Gemini 4 Flash", [
+        { id: "thinking", values: ["low", "medium"], defaultValue: "medium" },
+      ]),
+    ]),
+    provider("grok", "grok", "Grok", [
+      budgetCapabilityModel("grok-5-code", "Grok 5 Code", [
+        { id: "reasoningEffort", values: ["low", "high"], defaultValue: "high" },
+      ]),
+    ]),
+    provider("deepseek", "deepseek", "DeepSeek", [
+      budgetCapabilityModel("deepseek-reasoner", "DeepSeek Reasoner"),
+    ]),
+  ];
 };
 
 const toolListBytes = (
@@ -205,17 +322,81 @@ it.effect("agent context stays within the committed budget", () =>
       codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
       antigravityInstructionsBytes: utf8Bytes(acpInstructions("Antigravity")),
       acpInstructionsBytes: utf8Bytes(acpInstructions("ACP")),
+      claudeChildSystemAppendBytes: utf8Bytes(claudeSystemAppend(true)),
+      codexChildAdditionalContextBytes: utf8Bytes(codexAdditionalContext(true)),
+      antigravityChildInstructionsBytes: utf8Bytes(acpInstructions("Antigravity", true)),
+      acpChildInstructionsBytes: utf8Bytes(acpInstructions("ACP", true)),
     };
-    for (const key of Object.keys(measured) as ReadonlyArray<keyof typeof measured>) {
-      expect(measured[key], key).toBeLessThan(budget[key]);
-    }
     const wave = advertisedTools.find((tool) => tool.name === "delegate_wave");
     expect(wave).toBeDefined();
     expect(
       JSON.stringify(wave?.inputSchema.properties?.tasks).match(/WaveTaskTarget/g),
     ).toHaveLength(1);
-    expect(toolListBytes(advertisedTools)).toBeLessThanOrEqual(budget.mcpToolListJsonBytes);
+    expectBudgets([
+      ...(Object.keys(measured) as ReadonlyArray<keyof typeof measured>).map(
+        (key) => [key, measured[key], budget[key]] as const,
+      ),
+      ["mcpToolListJsonBytes", toolListBytes(advertisedTools), budget.mcpToolListJsonBytes],
+    ]);
   }).pipe(Effect.provide(layerAdvertisedTools)),
+);
+
+it.effect("orchestrator_capabilities result stays within the committed budget", () =>
+  Effect.gen(function* () {
+    const providers = budgetCapabilitiesProviders();
+    const threadId = ThreadId.make("context-budget-capabilities");
+    const shell = liveThreadShell(threadId);
+    const scope: McpThreadInvocationScope = {
+      environmentId: EnvironmentId.make("context-budget"),
+      issuedAt: 1,
+      requestNamespace: "context-budget-capabilities",
+      capabilities: new Set(["orchestration"] as const),
+      thread: {
+        threadId,
+        providerSessionId: "context-budget-capabilities",
+        providerInstanceId: shell.providerInstanceId,
+      },
+      client: undefined,
+    };
+    const projection = makeThreadProjection({
+      thread: {
+        id: threadId,
+        projectId: shell.projectId,
+        title: shell.title,
+        createdBy: shell.createdBy,
+        creationSource: shell.creationSource,
+        modelSelection: shell.modelSelection,
+        runtimeMode: shell.runtimeMode,
+        interactionMode: shell.interactionMode,
+      },
+      runs: [],
+      subagents: [],
+    });
+    const capabilitiesLayer = OrchestratorMcpService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          toolHandlerServices,
+          layerTestSubagentActivity,
+          Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
+          Layer.mock(ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed(providers.map(({ instanceId }) => instanceId)),
+          }),
+          Layer.mock(ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
+            getThreadRecords: () => Effect.succeed(projection),
+          }),
+        ),
+      ),
+    );
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+      Effect.provide(capabilitiesLayer),
+    );
+    const result = yield* service.capabilities(scope);
+    const encoded = yield* encodeCapabilitiesResult(result);
+    const measured = utf8Bytes(JSON.stringify(encoded));
+    expectWithinBudget("capabilitiesResultBytes", measured, budget.capabilitiesResultBytes);
+  }),
 );
 
 it.effect("exact-name search matches authenticated tools/list for each caller scope", () =>
@@ -502,6 +683,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         ),
       );
 
+    const callerBudgetChecks: Array<readonly [string, number, number]> = [];
     for (const scope of scopes) {
       const deferred = scope === budgetScopes.deferredFirstList;
       const response = yield* request(scope, deferred, "tools/list");
@@ -513,10 +695,11 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       for (const retired of RETIRED_TOOLS) expect(listed.has(retired), retired).toBe(false);
       for (const [name, budgetScope] of Object.entries(budgetScopes)) {
         if (scope === budgetScope) {
-          const measured = toolListBytes(result.tools);
-          expect(measured, name).toBeLessThanOrEqual(
+          callerBudgetChecks.push([
+            `callerToolListJsonBytes.${name}`,
+            toolListBytes(result.tools),
             budget.callerToolListJsonBytes[name as keyof typeof budgetScopes],
-          );
+          ]);
         }
       }
       expect(listed.has("tool_search")).toBe(deferred);
@@ -627,6 +810,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       }
       expect(searched, scope.requestNamespace).toEqual(listed);
     }
+    expectBudgets(callerBudgetChecks);
     {
       const name = "hobotnica_worktree_cleanup";
       const found = yield* exposure

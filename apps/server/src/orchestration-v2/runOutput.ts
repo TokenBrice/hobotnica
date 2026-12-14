@@ -1,5 +1,6 @@
 import {
   DelegatedVerdict,
+  MAX_DELEGATED_RESULT_BYTES,
   type DelegatedStructuredResult,
   type NodeId,
   type OrchestrationV2Run,
@@ -69,7 +70,7 @@ export const outputInstructions = (schema: OutputSchema): string =>
     "A program reads the result of this turn, not a person.",
     "When the work is done, call the `hobotnica_submit_output` tool once with `json` set to JSON text matching this JSON Schema:",
     JSON.stringify(schema),
-    "Delegated JSON results are capped at 16,000 UTF-8 bytes.",
+    `Delegated JSON results are capped at ${MAX_DELEGATED_RESULT_BYTES.toLocaleString("en-US")} UTF-8 bytes.`,
     "If you could not finish, still submit, with the fields that say so. A rejected submission names what did not fit: correct it and submit again.",
   ].join("\n");
 
@@ -118,7 +119,7 @@ export const checkOutput = Effect.fn("runOutput.checkOutput")(function* (
     : Result.succeed(parsed.success);
 });
 
-export const MAX_DELEGATED_RESULT_BYTES = 16_000;
+export { MAX_DELEGATED_RESULT_BYTES };
 
 export const delegatedOutputTooLarge = (value: Schema.Json) =>
   Buffer.byteLength(JSON.stringify(value)) > MAX_DELEGATED_RESULT_BYTES;

@@ -49,6 +49,50 @@ const FORBIDDEN_LEGACY_TOKENS = [
   "read_pull_request_guide",
 ] as const;
 
+const findAdvertisedPropertyPaths = (
+  node: unknown,
+  propertyName: string,
+  prefix = "",
+  seen = new Set<object>(),
+): Array<string> => {
+  if (!Predicate.isObject(node) || seen.has(node)) return [];
+  seen.add(node);
+  const paths: Array<string> = [];
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      paths.push(...findAdvertisedPropertyPaths(item, propertyName, prefix, seen));
+    }
+    return paths;
+  }
+  const properties = node.properties;
+  if (Predicate.isObject(properties) && !Array.isArray(properties)) {
+    for (const [key, value] of Object.entries(properties)) {
+      const nextPrefix = prefix === "" ? key : `${prefix}.${key}`;
+      if (key === propertyName) paths.push(nextPrefix);
+      paths.push(...findAdvertisedPropertyPaths(value, propertyName, nextPrefix, seen));
+    }
+  }
+  for (const branch of ["items", "additionalProperties", "anyOf", "oneOf", "allOf"] as const) {
+    paths.push(...findAdvertisedPropertyPaths(node[branch], propertyName, prefix, seen));
+  }
+  for (const defsKey of ["$defs", "definitions"] as const) {
+    const defs = node[defsKey];
+    if (Predicate.isObject(defs) && !Array.isArray(defs)) {
+      for (const [defName, value] of Object.entries(defs)) {
+        paths.push(
+          ...findAdvertisedPropertyPaths(
+            value,
+            propertyName,
+            prefix === "" ? `$defs.${defName}` : `${prefix}.$defs.${defName}`,
+            seen,
+          ),
+        );
+      }
+    }
+  }
+  return paths;
+};
+
 describe("AgentInstructionsSmoke", () => {
   it("advertises optional output schemas for direct tasks and wave seats", () => {
     const direct = advertisedJsonSchema(OrchestratorToolkit.tools.delegate_task);
@@ -114,12 +158,29 @@ describe("AgentInstructionsSmoke", () => {
     const update = advertisedJsonSchema(ProjectToolkit.tools.hobotnica_project_update).properties;
     expect(update).toHaveProperty("defaultModelSelection");
     // The server refuses an argument no tool advertises, so a foreign environment never runs here.
-    const routed = SERVER_MCP_TOOLKITS.flatMap((toolkit) =>
-      Object.values<Tool.Any>(toolkit.tools).filter((tool) =>
-        Object.hasOwn(advertisedJsonSchema(tool).properties ?? {}, "environmentId"),
+    // Only external-only hobotnica_thread_launch carries origin provenance (delegatedFrom/workflowRun).
+    const environmentIdPaths = SERVER_MCP_TOOLKITS.flatMap((toolkit) =>
+      Object.values<Tool.Any>(toolkit.tools).flatMap((tool) =>
+        findAdvertisedPropertyPaths(advertisedJsonSchema(tool), "environmentId").map(
+          (path) => `${tool.name}.${path}`,
+        ),
       ),
-    ).map((tool) => tool.name);
-    expect(routed).toEqual([]);
+    );
+    expect(environmentIdPaths).toEqual([
+      "hobotnica_thread_launch.delegatedFrom.environmentId",
+      "hobotnica_thread_launch.workflowRun.environmentId",
+    ]);
+    const delegateProperties = advertisedJsonSchema(
+      OrchestratorToolkit.tools.delegate_task,
+    ).properties;
+    const delegateTarget = Predicate.isObject(delegateProperties)
+      ? delegateProperties.target
+      : undefined;
+    expect(findAdvertisedPropertyPaths(delegateTarget, "environmentId")).toEqual([]);
+    expect(findAdvertisedPropertyPaths(delegateTarget, "projectId")).toEqual([]);
+    const waveSchema = advertisedJsonSchema(OrchestratorToolkit.tools.delegate_wave);
+    expect(findAdvertisedPropertyPaths(waveSchema, "environmentId")).toEqual([]);
+    expect(findAdvertisedPropertyPaths(waveSchema, "projectId")).toEqual([]);
     for (const field of ["projectIcon", "faviconPath", "pinned"]) {
       expect(update).not.toHaveProperty(field);
     }
@@ -182,10 +243,68 @@ describe("AgentInstructionsSmoke", () => {
       ["acp", acpText],
     ] as const) {
       expect(text.trim().length, label).toBeGreaterThan(0);
-      for (const token of [...CORE_ORCHESTRATION_TOKENS, ...CHILD_CONSTRAINT_TOKENS]) {
+      for (const token of CORE_ORCHESTRATION_TOKENS) {
         expect(text, `${label} missing ${token}`).toContain(token);
       }
       for (const forbidden of FORBIDDEN_LEGACY_TOKENS) {
+        expect(text, `${label} must not contain ${forbidden}`).not.toContain(forbidden);
+      }
+    }
+
+    const claudeChildOptions = makeClaudeQueryOptions({
+      modelSelection: {
+        instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
+        model: "claude-opus-5-5",
+      },
+      nativeThreadId: "instructions-smoke-child",
+      resume: false,
+      cwd: null,
+      subagent: true,
+      mcpServers: { [MCP_SERVER_ID]: { type: "http", url: "http://127.0.0.1/mcp" } },
+    });
+    const claudeChildText =
+      typeof claudeChildOptions.systemPrompt === "object" &&
+      "append" in claudeChildOptions.systemPrompt
+        ? claudeChildOptions.systemPrompt.append
+        : "";
+    const codexChildText = Object.values(
+      buildCodexAdditionalContext(
+        { model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", reasoningEffort: "high", subagent: true },
+        { browser: false },
+      ),
+    )
+      .map((entry) => entry.value)
+      .join("\n\n");
+    const acpChildText = hobotnicaAcpPromptWithInstructions({
+      prompt: delegatedReviewPrompt,
+      state: {
+        interactionMode: "default",
+        hasHobotnicaMcp: true,
+        subagent: true,
+        mcpFallback: "none",
+      },
+    });
+    for (const [label, text] of [
+      ["claude-child", claudeChildText],
+      ["codex-child", codexChildText],
+      ["acp-child", acpChildText],
+    ] as const) {
+      for (const token of [
+        ...CHILD_CONSTRAINT_TOKENS,
+        "hobotnica_thread_read",
+        "request_secret",
+        "html_preview",
+        "html_render",
+      ]) {
+        expect(text, `${label} missing ${token}`).toContain(token);
+      }
+      for (const forbidden of [
+        ...FORBIDDEN_LEGACY_TOKENS,
+        "hobotnica_thread_organize",
+        "hobotnica_thread_transfer",
+        "delegate_wave",
+        "wakeGroup",
+      ]) {
         expect(text, `${label} must not contain ${forbidden}`).not.toContain(forbidden);
       }
     }

@@ -13,6 +13,7 @@ import {
   type PreviewAutomationResizeResult,
   type PreviewAutomationSetColorSchemeResult,
   type PreviewAutomationSnapshot,
+  type PreviewAutomationSnapshotInput,
   type PreviewAutomationSnapshotMetadata,
   type PreviewAutomationStatus,
   type PreviewTabId,
@@ -86,6 +87,20 @@ const invokeTargeted = <A extends object>(
   );
 };
 
+const defaultSnapshotSections = (input: {
+  readonly sinceLastSnapshot?: boolean | undefined;
+  readonly locator?: string | undefined;
+  readonly selector?: string | undefined;
+}): NonNullable<PreviewAutomationSnapshotInput["sections"]> => [
+  ...(input.locator !== undefined || input.selector !== undefined
+    ? (["visibleText"] as const)
+    : []),
+  "accessibilityTree",
+  "consoleEntries",
+  "networkEntries",
+  ...(input.sinceLastSnapshot === true ? (["actionTimeline"] as const) : []),
+];
+
 const decodeActInput = Record.map(PreviewAutomationActInputs, (schema) =>
   Schema.decodeUnknownEffect(schema),
 );
@@ -141,11 +156,13 @@ const handlers = {
   ),
   preview_snapshot: McpToolAccess.readsAsCaller((input) => {
     const { includeImage, save, ...operationInput } = input ?? {};
+    const sections = operationInput.sections ?? defaultSnapshotSections(operationInput);
     // The saved file is for people, so it keeps the resolution the agent's image is capped below.
     return invokeTargeted<PreviewAutomationSnapshot | PreviewAutomationSnapshotMetadata>(
       "snapshot",
       {
         ...operationInput,
+        sections,
         ...(save === true ? { fullScreenshot: true } : {}),
         ...(includeImage === true || save === true ? {} : { pixelsRequired: false }),
       },

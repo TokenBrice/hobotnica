@@ -683,18 +683,60 @@ const saveScreenshot = Effect.fn("McpHttpServer.saveScreenshot")(function* (
 
 const MAX_NAMED_ARGUMENTS = 5;
 const MAX_ARGUMENT_NAME_CHARS = 64;
+const REFUSED_NESTED_TARGET_KEYS = ["environmentId", "projectId"] as const;
+
+const parseTargetObject = (value: unknown): Readonly<Record<string, unknown>> | undefined => {
+  if (Predicate.isObject(value) && !Array.isArray(value)) return value;
+  if (typeof value !== "string") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Predicate.isObject(parsed) && !Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const unknownTargetKeys = (
+  input: Readonly<Record<string, unknown>>,
+  properties: Readonly<Record<string, unknown>> | undefined,
+): Array<string> => {
+  if (properties === undefined) return [];
+  const unknown: Array<string> = [];
+  const inspect = (value: unknown, prefix: string) => {
+    const target = parseTargetObject(value);
+    if (target === undefined) return;
+    for (const key of REFUSED_NESTED_TARGET_KEYS) {
+      if (Object.hasOwn(target, key) && target[key] !== undefined) {
+        unknown.push(`${prefix}.${key}`);
+      }
+    }
+  };
+  if (Object.hasOwn(properties, "target")) inspect(input.target, "target");
+  if (Object.hasOwn(properties, "tasks") && Array.isArray(input.tasks)) {
+    for (const [index, task] of input.tasks.entries()) {
+      if (Predicate.isObject(task) && !Array.isArray(task)) {
+        inspect(task.target, `tasks[${index}].target`);
+      }
+    }
+  }
+  return unknown;
+};
 
 /**
- * Rejects top-level arguments the advertised schema does not list, naming them. Nested objects stay lenient:
- * the advertised schema merges tagged unions, so strict decoding would reject keys agents were shown.
+ * Rejects top-level arguments the advertised schema does not list, plus foreign routing keys on nested targets.
+ * Other nested objects stay lenient: the advertised schema merges tagged unions, so strict decoding would reject keys agents were shown.
  */
 const advertisedArgumentsOnly = (tool: Tool.Any) => {
   const { properties } = advertisedJsonSchema(tool);
-  const accepted = new Set(Predicate.isObject(properties) ? Object.keys(properties) : []);
+  const propertyMap = Predicate.isObject(properties) ? properties : undefined;
+  const accepted = new Set(propertyMap ? Object.keys(propertyMap) : []);
   const acceptedText = [...accepted].join(", ") || "none";
   return Schema.Record(Schema.String, Schema.Unknown).check(
     Schema.makeFilter((input) => {
-      const unknown = Object.keys(input).filter((key) => !accepted.has(key));
+      const unknown = [
+        ...Object.keys(input).filter((key) => !accepted.has(key)),
+        ...unknownTargetKeys(input, propertyMap),
+      ];
       if (unknown.length === 0) return undefined;
       const named = unknown
         .slice(0, MAX_NAMED_ARGUMENTS)

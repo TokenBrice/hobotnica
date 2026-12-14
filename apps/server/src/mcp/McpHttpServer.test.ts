@@ -375,6 +375,7 @@ it.effect.each([
           threadId,
         });
         expect(event.request.input).toEqual({
+          sections: ["accessibilityTree", "consoleEntries", "networkEntries"],
           ...(images && requests !== 7 ? {} : { pixelsRequired: false }),
           ...("fullPage" in input && requests !== 7 ? { fullPage: true } : {}),
         });
@@ -462,7 +463,10 @@ it.effect("saves the uncapped screenshot while the agent sees the capped one", (
       const events = yield* broker.connect({ clientId: "mcp-save-client", environmentId });
       yield* Stream.runForEach(events, (event) => {
         if (event.type === "connected") return Deferred.succeed(connected, undefined);
-        expect(event.request.input).toEqual({ fullScreenshot: true });
+        expect(event.request.input).toEqual({
+          sections: ["accessibilityTree", "consoleEntries", "networkEntries"],
+          fullScreenshot: true,
+        });
         return broker.respond({
           clientId: "mcp-save-client",
           connectionId: event.connectionId,
@@ -512,7 +516,12 @@ it.effect("names the screenshot destination when saving it fails", () =>
       const snapshot = yield* callSnapshot({ tabId: alternateTabId, save: true });
       const text = snapshot.content[0]?.type === "text" ? snapshot.content[0].text : "";
 
-      expect(inputs).toEqual([{ fullScreenshot: true }]);
+      expect(inputs).toEqual([
+        {
+          sections: ["accessibilityTree", "consoleEntries", "networkEntries"],
+          fullScreenshot: true,
+        },
+      ]);
       expect(snapshot.isError).toBe(true);
       expect(text).toMatch(/^Preview snapshot failed: Could not save preview screenshot to /);
       expect(text).toContain(config.browserArtifactsDir);
@@ -2150,6 +2159,40 @@ it.effect("refuses an environmentId argument instead of running the call here", 
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect("refuses foreign target.environmentId and target.projectId on delegate tools", () => {
+  const calls: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const call = (name: "delegate_task" | "delegate_wave", args: Record<string, unknown>) =>
+      server
+        .callTool({ name, arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.flip,
+        );
+
+    const directEnv = yield* call("delegate_task", {
+      task: "Review",
+      target: { environmentId: "environment:foreign" },
+    });
+    expect(directEnv.message).toContain('Unknown argument "target.environmentId"');
+
+    const directJsonTarget = yield* call("delegate_task", {
+      task: "Review",
+      target: JSON.stringify({ projectId: "project:other" }),
+    });
+    expect(directJsonTarget.message).toContain('Unknown argument "target.projectId"');
+
+    const waveEnv = yield* call("delegate_wave", {
+      clientRequestId: "wave-foreign",
+      tasks: [{ task: "Review" }, { task: "Review", target: { environmentId: "other" } }],
+    });
+    expect(waveEnv.message).toContain('Unknown argument "tasks[1].target.environmentId"');
+    expect(calls).toEqual([]);
+  }).pipe(Effect.provide(layerRecordingTools(calls)));
+});
 
 it.effect(
   "lists watch tools only to threads that are not delegated children, and forge tools only where the project has a forge",

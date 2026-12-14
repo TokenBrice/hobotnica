@@ -145,16 +145,6 @@ export const OrchestratorMcpTarget = Schema.Struct({
       description: "Use advertised options. [] clears.",
     }),
   ),
-  environmentId: Schema.optional(
-    EnvironmentId.annotate({
-      description: "This environment only; others are refused.",
-    }),
-  ),
-  projectId: Schema.optional(
-    ProjectId.annotate({
-      description: "Default: match repository.",
-    }),
-  ),
 });
 export type OrchestratorMcpTarget = typeof OrchestratorMcpTarget.Type;
 
@@ -199,10 +189,12 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+export const MAX_DELEGATED_RESULT_BYTES = 16_000;
+const MAX_DELEGATED_RESULT_BYTES_LABEL = MAX_DELEGATED_RESULT_BYTES.toLocaleString("en-US");
+
 const DelegateOutputSchema = Schema.optionalKey(
   Schema.Union([Schema.Record(Schema.String, Schema.Json), Schema.Literal(false)]).annotate({
-    description:
-      'JSON Schema for the result. The child submits with hobotnica_submit_output; the value returns as structuredResult (16,000-byte cap). role "review" implies a verdict schema unless this is false (no structured result).',
+    description: `JSON Schema for the result. The child submits with hobotnica_submit_output; the value returns as structuredResult (${MAX_DELEGATED_RESULT_BYTES_LABEL}-byte cap). role "review" implies a verdict schema unless this is false (no structured result).`,
   }),
 );
 
@@ -236,7 +228,7 @@ const DelegateTaskBrief = OrchestratorMcpPrompt.annotate({
     'Brief for a child with no history. State the output you need and cap the final report, for example "under 300 words".',
 });
 
-export const OrchestratorMcpIsolationDescription =
+const OrchestratorMcpIsolationDescription =
   "Shared checkout or new worktree. Pass file contents or in-worktree paths to confined children. Before writing briefs, check orchestrator_capabilities.worktreeSetup. Omit duplicate install steps when the setup script runs (parallel or blocking).";
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
@@ -255,24 +247,23 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   role: Schema.optional(DelegateRole),
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
-      description:
-        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
+      description: OrchestratorMcpIsolationDescription,
     }),
   ),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
       description:
-        "Default 'async'. 'wait' only if this turn needs the result. A question or approval ends the wait.",
+        "Default async; wait only if needed this turn. A question or approval ends the wait.",
     }),
   ),
   timeoutMs: Schema.optional(Schema.Finite).annotate({
-    description: "Mode 'wait' only. At most 45 s. A timeout does not cancel the child.",
+    description: "Wait only, max 45 s. A timeout does not cancel the child.",
   }),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   runtimeMode: Schema.optional(
     OrchestratorMcpRuntimeMode.annotate({
       description:
-        "Omit unless the user asks for a supervised child. Narrow modes pause for human approval, not read-only. Above yours is rejected.",
+        "User-requested only; capped by yours. Narrow modes pause for human approval, not read-only.",
     }),
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
@@ -284,8 +275,6 @@ const WaveTaskTarget = Schema.Struct({
   driverKind: Schema.optional(ProviderDriverKind),
   model: Schema.optional(TrimmedNonEmptyString),
   options: Schema.optional(OrchestratorMcpTargetOptions),
-  environmentId: Schema.optional(EnvironmentId),
-  projectId: Schema.optional(ProjectId),
 }).annotate({ identifier: "WaveTaskTarget" });
 
 const WaveTask = Schema.Struct({
@@ -892,14 +881,12 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Start a new provider session without the thread's earlier context, like /clear. Never steers.",
+      description: "Fresh session without prior context, like /clear. Never steers.",
     }),
   ),
   outputSchema: Schema.optional(
     Schema.Record(Schema.String, Schema.Json).annotate({
-      description:
-        "JSON Schema for a result the turn must return as data, read back as `output` from `hobotnica_thread_wait`. Never steers.",
+      description: "JSON Schema returned as `output` via `hobotnica_thread_wait`. Never steers.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
@@ -924,13 +911,12 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   untilDelegatedWorkSettled: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "Also wait for its delegated and background tasks and their completions to settle. `resultRun` then names the run with its final answer.",
+        "Wait for delegated/background work to settle; `resultRun` names the final answer.",
     }),
   ),
   untilOutput: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Also wait for the `output` the run was asked for, which a later turn may submit.",
+      description: "Wait for the requested `output` (may arrive on a later turn).",
     }),
   ),
 });
@@ -1104,7 +1090,7 @@ export const OrchestratorMcpRequestSecretInput = Schema.Struct({
       }),
     ),
   ).annotate({
-    description: "Sign-in or setup page for the value. Shown as a button.",
+    description: "Sign-in/setup page, shown as a button.",
   }),
   placeholder: Schema.optional(TrimmedNonEmptyString),
   delivery: Schema.optional(Schema.Literals(["secretRef", "file"])).annotate({
