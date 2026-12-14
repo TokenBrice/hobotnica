@@ -1436,18 +1436,37 @@ const make = Effect.gen(function* () {
     deadlineMs: number,
     operation: () => Promise<A>,
   ): Promise<A> => {
-    const run = tab.captureLock.then(() => {
+    const expiredError = () =>
+      new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationTimeoutError",
+        message:
+          "The request's deadline passed while its snapshot waited for another capture. Take another snapshot.",
+      });
+    const remaining = deadlineMs - performance.now();
+    if (remaining <= 0) return Promise.reject(expiredError());
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const acquired = new Promise<void>((resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        reject(expiredError());
+      }, remaining);
+      void tab.captureLock.then(() => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        if (!timedOut) resolve();
+      });
+    });
+    const queued = tab.captureLock.then(() => {
+      if (timedOut) return undefined;
       if (tab.closing) throw new Error("The preview tab closed.");
-      if (performance.now() >= deadlineMs)
-        throw new ServerBrowserPage.ServerBrowserOperationError({
-          tag: "PreviewAutomationTimeoutError",
-          message:
-            "The request's deadline passed while its snapshot waited for another capture. Take another snapshot.",
-        });
+      if (performance.now() >= deadlineMs) throw expiredError();
       return operation();
     });
-    tab.captureLock = run.then(constVoid, constVoid);
-    return run;
+    tab.captureLock = queued.then(constVoid, constVoid);
+    return acquired.then(() => queued as Promise<A>);
   };
 
   const recordAction = <A>(tab: ServerTab, action: string, run: () => Promise<A>): Promise<A> => {

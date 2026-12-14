@@ -777,14 +777,17 @@ const capture = async (
         ),
   ]);
   void pageAndScreenshot.catch(constVoid);
-  // Leaves time for the second read; a frame that never loads holds the tree until then.
+  // Leaves time for the second read; scale the reserve to short follow-up deadlines so the
+  // accessibility tree still receives a meaningful share of the capture budget.
+  const remainingForTree = Math.max(1, deadline - Date.now());
+  const secondReadReserve = Math.min(2_000, Math.floor(remainingForTree / 3));
   const tree = !includes("accessibilityTree")
     ? ""
     : await track("accessibility tree", () =>
         (target ?? input.page).ariaSnapshot({
           mode: "ai",
           boxes: input.includeBoxes === true,
-          timeout: Math.max(1, deadline - Date.now() - 2_000),
+          timeout: Math.max(1, remainingForTree - secondReadReserve),
         }),
       );
   const after = await track("frames", () => read(before));
@@ -1132,18 +1135,35 @@ export const select = async (
 ): Promise<PreviewAutomationSelectResult> => {
   const locator = targetLocator(page, input)!;
   const timeout = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const options = await locator.evaluate(
-    (element) =>
-      element.tagName === "SELECT"
-        ? Array.from(
-            (element as unknown as { options: ArrayLike<{ value: string; label: string }> })
-              .options,
-            ({ value, label }) => ({ value, label: label.trim() }),
-          )
-        : null,
-    undefined,
-    { timeout },
-  );
+  const deadline = Date.now() + timeout;
+  const timedOutError = () =>
+    new ServerBrowserOperationError({
+      tag: "PreviewAutomationTimeoutError",
+      message: `Select timed out after ${timeout}ms.`,
+      detail: { timeoutMs: timeout },
+    });
+  const evalBudget = deadline - Date.now();
+  if (evalBudget <= 0) throw timedOutError();
+  let evalTimer: ReturnType<typeof setTimeout> | undefined;
+  const options = await Promise.race([
+    locator.evaluate(
+      (element) =>
+        element.tagName === "SELECT"
+          ? Array.from(
+              (element as unknown as { options: ArrayLike<{ value: string; label: string }> })
+                .options,
+              ({ value, label }) => ({ value, label: label.trim() }),
+            )
+          : null,
+      undefined,
+      { timeout: evalBudget },
+    ),
+    new Promise<never>((_resolve, reject) => {
+      evalTimer = setTimeout(() => reject(timedOutError()), evalBudget);
+    }),
+  ]).finally(() => {
+    if (evalTimer !== undefined) clearTimeout(evalTimer);
+  });
   const values =
     options &&
     input.values.map(
@@ -1158,7 +1178,9 @@ export const select = async (
       tag: "PreviewAutomationTargetNotEditableError",
       message: "This element is not a <select>. Click a custom dropdown, then click its option.",
     });
-  return { selected: await locator.selectOption(values, { timeout }) };
+  const selectBudget = deadline - Date.now();
+  if (selectBudget <= 0) throw timedOutError();
+  return { selected: await locator.selectOption(values, { timeout: selectBudget }) };
 };
 
 export const drag = async (

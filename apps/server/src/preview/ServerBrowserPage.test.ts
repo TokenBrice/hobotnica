@@ -117,6 +117,96 @@ describe("snapshot deadline diagnostics", () => {
     expect(page.on).not.toHaveBeenCalled();
   });
 
+  it("scales the second-read reserve so a short follow-up deadline still gives the tree a meaningful timeout", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    try {
+      const seenTimeouts: Array<number | undefined> = [];
+      const frame = {};
+      const page = {
+        viewportSize: () => ({ width: 1280, height: 800 }),
+        mainFrame: () => frame,
+        frames: () => [frame],
+        on: () => {},
+        evaluate: async () => ({
+          url: "https://example.test/",
+          title: "Example",
+          loading: false,
+          visibleText: "",
+        }),
+        ariaSnapshot: async (options?: { timeout?: number }) => {
+          seenTimeouts.push(options?.timeout);
+          return "- text: Ready";
+        },
+      } as unknown as Page;
+      const cdp = {
+        send: async (method: string) => {
+          if (method === "Page.captureScreenshot")
+            return {
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+            };
+          if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+          if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+          if (method === "Runtime.evaluate") return { result: { value: [] } };
+          if (method === "Page.getLayoutMetrics")
+            return { cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } };
+          throw new Error(`Unexpected command: ${method}`);
+        },
+      } as unknown as CDPSession;
+      await ServerBrowserPage.snapshot({
+        page,
+        cdp,
+        renderScale: 1,
+        consoleEntries: [],
+        networkEntries: [],
+        actionTimeline: [],
+        deadline: 11_500,
+      });
+      expect(seenTimeouts).toEqual([1_000]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shares one deadline across select option lookup and selection and refuses selection after expiry", async () => {
+    vi.useFakeTimers();
+    try {
+      const selectTimeouts: Array<number | undefined> = [];
+      const pageFor = (lookupAdvanceMs: number) =>
+        ({
+          locator: () => ({
+            evaluate: async () => {
+              vi.advanceTimersByTime(lookupAdvanceMs);
+              return [{ value: "a", label: "A" }];
+            },
+            selectOption: async (values: string[], options?: { timeout?: number }) => {
+              selectTimeouts.push(options?.timeout);
+              return values;
+            },
+          }),
+        }) as unknown as Page;
+
+      const selected = await ServerBrowserPage.select(pageFor(6_500), {
+        selector: "#pick",
+        values: ["a"],
+        timeoutMs: 10_000,
+      });
+      expect(selected).toEqual({ selected: ["a"] });
+      expect(selectTimeouts).toEqual([3_500]);
+
+      selectTimeouts.length = 0;
+      const expired = await ServerBrowserPage.select(pageFor(10_000), {
+        selector: "#pick",
+        values: ["a"],
+        timeoutMs: 10_000,
+      }).catch((cause: unknown) => cause);
+      expect(expired).toMatchObject({ tag: "PreviewAutomationTimeoutError" });
+      expect(selectTimeouts).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps an accessibility tree that hit its own timeout", async () => {
     const timedOut = Object.assign(new Error("Timeout exceeded"), { name: "TimeoutError" });
     const captured = await stalledSnapshot({

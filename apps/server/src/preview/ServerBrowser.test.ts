@@ -749,8 +749,10 @@ it.effect(
           input: { selector: "#pick", values: ["a"], timeoutMs: 10_000, snapshot: {} },
           timeoutMs: 10_000,
         });
-        // 10s less the 2.5s snapshot reserve, not the 15s default.
-        expect(timeouts).toEqual([7_500, 7_500]);
+        // 10s less the 2.5s snapshot reserve, shared across option lookup and selection.
+        expect(timeouts[0]).toBe(7_500);
+        expect(timeouts[1]).toBeGreaterThan(0);
+        expect(timeouts[1]).toBeLessThanOrEqual(7_500);
         expect(result).toMatchObject({
           selected: ["a"],
           pageUrl: page.url(),
@@ -783,6 +785,72 @@ it.effect("a click that navigates keeps its result when its snapshot's locator w
       expect(result).not.toHaveProperty("snapshot");
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "a follow-up snapshot queued behind a slow observer times out at its own deadline before the observer finishes",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { broker, tabId } = yield* ready;
+        const page = contexts[0]!.page;
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+        const observerStarted = Promise.withResolvers<void>();
+        const releaseObserver = Promise.withResolvers<void>();
+        page.ariaSnapshot.mockImplementationOnce(async () => {
+          observerStarted.resolve();
+          await releaseObserver.promise;
+          return "- text: Observer";
+        });
+        const clickDone = Promise.withResolvers<void>();
+        const click = vi.fn(async () => {
+          clickDone.resolve();
+        });
+        Object.assign(page, { mouse: { click }, off: vi.fn() });
+
+        const observerScope = {
+          ...scope,
+          thread: { ...testThread, providerSessionId: "agent-observer" },
+        };
+        const observerFiber = yield* broker
+          .invoke<PreviewAutomationSnapshot>({
+            scope: observerScope,
+            tabId,
+            operation: "snapshot",
+            input: {},
+          })
+          .pipe(Effect.forkChild);
+        yield* Effect.promise(() => observerStarted.promise);
+
+        const clickFiber = yield* broker
+          .invoke<Record<string, unknown>>({
+            scope,
+            tabId,
+            operation: "click",
+            input: { x: 10, y: 20, snapshot: {} },
+            timeoutMs: 1_000,
+          })
+          .pipe(Effect.forkChild);
+
+        yield* Effect.promise(() => clickDone.promise);
+        // Let executeWithFollowUp enter withCaptureLock and register its deadline timer.
+        yield* Effect.promise(() => Promise.resolve().then(() => Promise.resolve()));
+        vi.advanceTimersByTime(1_000);
+        const clickResult = yield* Fiber.join(clickFiber);
+        expect(click).toHaveBeenCalledTimes(1);
+        expect(clickResult).toMatchObject({
+          pageUrl: page.url(),
+          snapshotError: expect.stringMatching(/deadline passed/),
+        });
+        expect(clickResult).not.toHaveProperty("snapshot");
+
+        releaseObserver.resolve();
+        yield* Fiber.join(observerFiber);
+        // The expired follow-up capture was skipped once the observer released the lock.
+        expect(page.ariaSnapshot).toHaveBeenCalledTimes(1);
+      }),
+    ).pipe(Effect.provide(layer)),
 );
 
 it.effect("reports a pending dialog without evaluating the page and resolves it explicitly", () =>
