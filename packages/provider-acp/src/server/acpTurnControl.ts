@@ -45,21 +45,24 @@ const ACP_BUSY_PROMPT_RETRY_INTERVAL: Duration.Input = "1 second";
 // Agents such as omp advertise a loaded session's commands shortly after answering session/load.
 const ACP_LOADED_COMMANDS_WAIT: Duration.Input = "2 seconds";
 
+type AcpPromptError = EffectAcpErrors.AcpError | ProviderAdapter.ProviderAdapterProtocolError;
+
+const isBusyPromptError = (error: AcpPromptError) =>
+  error._tag !== "ProviderAdapterProtocolError" && isAgentBusyPromptError(error);
+
 function sendPromptWhenIdle<A>(
   turn: Pick<ActiveAcpTurn, "interrupted" | "finalized" | "promptDispatched">,
-  prompt: () => Effect.Effect<A, EffectAcpErrors.AcpError>,
+  prompt: () => Effect.Effect<A, AcpPromptError>,
   superseded: () => boolean = () => false,
-): Effect.Effect<A, EffectAcpErrors.AcpError> {
+): Effect.Effect<A, AcpPromptError> {
   // A Stop or a prompt-steer can land during the wait, so both are rechecked before each resend.
   const stopped = () => turn.interrupted || turn.finalized || superseded();
   return prompt().pipe(
     Effect.tapError((error) =>
-      isAgentBusyPromptError(error)
-        ? Deferred.succeed(turn.promptDispatched, undefined)
-        : Effect.void,
+      isBusyPromptError(error) ? Deferred.succeed(turn.promptDispatched, undefined) : Effect.void,
     ),
     Effect.catchIf(
-      (error) => isAgentBusyPromptError(error) && !stopped(),
+      (error) => isBusyPromptError(error) && !stopped(),
       (error) =>
         Effect.sleep(ACP_BUSY_PROMPT_RETRY_INTERVAL).pipe(
           Effect.andThen(
@@ -198,7 +201,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
     context: ActiveAcpTurn,
     prompt: (
       superseded: () => boolean,
-    ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>,
+    ) => Effect.Effect<EffectAcpSchema.PromptResponse, AcpPromptError>,
     settle: {
       readonly generation: number;
       readonly checkPromptOutcome:
@@ -838,7 +841,16 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
           (superseded) =>
             sendPromptWhenIdle(
               context,
-              () => ctx.cell.runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
+              // The agent can leave the policy's mode while this turn awaits admission or
+              // retries a busy agent, so every attempt rechecks it before sending.
+              () =>
+                ctx.ops
+                  .assertPolicyModePermitted(turnInput.runtimePolicy)
+                  .pipe(
+                    Effect.andThen(
+                      ctx.cell.runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
+                    ),
+                  ),
               superseded,
             ),
           {

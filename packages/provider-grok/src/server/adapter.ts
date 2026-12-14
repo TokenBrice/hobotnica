@@ -314,6 +314,7 @@ const applyGrokSessionModelSelection: NonNullable<AcpAdapterV2Flavor["applyModel
       currentModelId: modelConfigOption?.currentValue,
       requestedModelId,
       availableModelIds: mergedAvailableModelIds.length > 0 ? mergedAvailableModelIds : undefined,
+      modelWriteUnconfirmed,
       mapError: (cause) => cause,
     });
     if (requestedEffort === undefined) {

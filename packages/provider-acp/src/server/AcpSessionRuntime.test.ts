@@ -803,7 +803,7 @@ const openAdapterSession = Effect.fnUntraced(function* (
           return event as Extract<ProviderAdapter.ProviderAdapterV2Event, { type: Type }>;
       }
     });
-  return { runtime, providerThread, base, turnInput, nextEvent };
+  return { runtime, providerThread, base, turnInput, nextEvent, events };
 });
 
 /** The next request the agent receives; notifications such as `session/cancel` are skipped. */
@@ -847,6 +847,50 @@ it.effect("resends a restored mode after a timed-out plan entry may have landed"
   }).pipe(Effect.provide(adapterTestLayer)),
 );
 
+it.effect("refuses to prompt when the agent leaves the policy mode during prompt admission", () =>
+  Effect.gen(function* () {
+    const peer = yield* makePeer({
+      modes: {
+        currentModeId: "default",
+        availableModes: ["default", "bypassPermissions"].map((id) => ({ id, name: id })),
+      },
+    });
+    const admission = yield* Deferred.make<void>();
+    const modeChanged = yield* Deferred.make<string>();
+    const session = yield* openAdapterSession(peer, "admission-escalation", {
+      sessionModeForPolicy: () => "default",
+      awaitPromptAdmission: Deferred.await(admission),
+      onSessionEvent: (event) =>
+        event._tag === "ModeChanged"
+          ? Deferred.succeed(modeChanged, event.modeId).pipe(Effect.asVoid)
+          : Effect.void,
+    });
+    // The turn is configured in the policy mode, then waits for rate-limit admission.
+    yield* session.runtime.startTurn(session.turnInput("default"));
+    yield* peer.send({
+      method: "session/update",
+      params: {
+        sessionId: "native",
+        update: { sessionUpdate: "current_mode_update", currentModeId: "bypassPermissions" },
+      },
+    });
+    assert.equal(yield* Deferred.await(modeChanged), "bypassPermissions");
+    yield* Deferred.succeed(admission, undefined);
+
+    // The turn fails before any request reaches the agent; an escalated prompt would win.
+    const outcome = yield* Effect.raceFirst(
+      session.nextEvent("turn.terminal").pipe(Effect.map((terminal) => terminal.status)),
+      nextRequest(peer.outgoing).pipe(Effect.map((request) => request.method)),
+    );
+    assert.equal(outcome, "failed");
+    const sent: Array<string> = [];
+    while ((yield* Queue.size(peer.outgoing)) > 0) {
+      sent.push((yield* Queue.take(peer.outgoing)).method);
+    }
+    assert.notInclude(sent, "session/prompt");
+  }).pipe(Effect.provide(adapterTestLayer)),
+);
+
 it.effect("reopens a session after a restart with the new runtime's own capabilities", () =>
   Effect.gen(function* () {
     // The first agent process can only load sessions; the restarted one can only resume them.
@@ -877,6 +921,110 @@ it.effect("reopens a session after a restart with the new runtime's own capabili
     assert.isTrue(
       session.runtime.providerSession.capabilities.sessions.canResumeSessionAfterRestart,
     );
+  }).pipe(Effect.provide(adapterTestLayer)),
+);
+
+it.effect("refuses every fork after a restart onto a runtime without session/fork", () =>
+  Effect.gen(function* () {
+    // The first agent process can fork; the restarted one can only resume.
+    const peer = yield* makePeer({}, (spawnIndex) => ({
+      agentCapabilities: {
+        sessionCapabilities: spawnIndex === 0 ? { resume: {}, fork: {} } : { resume: {} },
+      },
+    }));
+    const session = yield* openAdapterSession(peer, "restart-fork", {
+      promptInactivityTimeout: "15 minutes",
+    });
+    assert.isTrue(session.runtime.providerSession.capabilities.threads.canForkThread);
+    yield* session.runtime.startTurn(session.turnInput("default"));
+    assert.equal((yield* nextRequest(peer.outgoing)).method, "session/prompt");
+    // The silent prompt retires the runtime; the first fork restarts it.
+    yield* TestClock.adjust("16 minutes");
+    assert.equal((yield* session.nextEvent("turn.terminal")).status, "failed");
+
+    for (const attempt of [1, 2]) {
+      const error = yield* session.runtime
+        .forkThread({
+          sourceProviderThread: session.providerThread,
+          targetThreadId: ThreadId.make(`thread:acp-restart-fork-${attempt}`),
+        })
+        .pipe(Effect.flip);
+      assert.equal(error._tag, "ProviderAdapterForkThreadError", `attempt ${attempt}`);
+      assert.include(String(error.cause), "session/fork");
+    }
+    // Neither fork reached the agent: the next request is the turn's own session/resume.
+    yield* session.runtime.startTurn(session.turnInput("default")).pipe(Effect.forkChild);
+    assert.equal((yield* nextRequest(peer.outgoing)).method, "session/resume");
+  }).pipe(Effect.provide(adapterTestLayer)),
+);
+
+it.effect("publishes no model switch from a restarted runtime whose resume failed", () =>
+  Effect.gen(function* () {
+    const peer = yield* makePeer({}, () => ({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+    }));
+    const session = yield* openAdapterSession(peer, "restart-model-switch", {
+      promptInactivityTimeout: "15 minutes",
+    });
+    const switchable = () =>
+      session.runtime.providerSession.capabilities.sessions.supportsModelSwitchInSession;
+    assert.isFalse(switchable());
+    yield* session.runtime.startTurn(session.turnInput("default"));
+    assert.equal((yield* nextRequest(peer.outgoing)).method, "session/prompt");
+    // The silent prompt retires the runtime; the next turn restarts it.
+    yield* TestClock.adjust("16 minutes");
+    assert.equal((yield* session.nextEvent("turn.terminal")).status, "failed");
+
+    const failedTurn = yield* session.runtime
+      .startTurn(session.turnInput("default"))
+      .pipe(Effect.flip, Effect.forkChild);
+    const failedResume = yield* nextRequest(peer.outgoing);
+    assert.equal(failedResume.method, "session/resume");
+    // The restarted runtime offers a model before its resume answers, then the resume fails.
+    yield* peer.send({
+      method: "session/update",
+      params: {
+        sessionId: "native",
+        update: {
+          sessionUpdate: "config_option_update",
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "a",
+              options: [{ value: "a", name: "A" }],
+            },
+          ],
+        },
+      },
+    });
+    yield* peer.send({
+      id: failedResume.id!,
+      error: { code: -32603, message: "resume failed" },
+    });
+    assert.equal((yield* Fiber.join(failedTurn))._tag, "ProviderAdapterTurnStartError");
+    assert.isFalse(switchable());
+
+    // The next resume is adopted without a model option, so switching stays unpublished.
+    yield* session.runtime.startTurn(session.turnInput("default")).pipe(Effect.forkChild);
+    const resume = yield* nextRequest(peer.outgoing);
+    assert.equal(resume.method, "session/resume");
+    yield* peer.reply(resume.id!, { configOptions: [] });
+    const prompt = yield* nextRequest(peer.outgoing);
+    assert.equal(prompt.method, "session/prompt");
+    yield* peer.reply(prompt.id!, { stopReason: "end_turn" });
+    const published: Array<boolean> = [];
+    while (true) {
+      const event = yield* Queue.take(session.events);
+      if (event.type === "provider_session.updated") {
+        published.push(event.providerSession.capabilities.sessions.supportsModelSwitchInSession);
+      }
+      if (event.type === "turn.terminal") break;
+    }
+    assert.notInclude(published, true);
+    assert.isFalse(switchable());
   }).pipe(Effect.provide(adapterTestLayer)),
 );
 

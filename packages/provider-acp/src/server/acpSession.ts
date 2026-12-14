@@ -699,6 +699,9 @@ export interface AcpOps {
   readonly resolvePolicySessionMode: (
     runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   ) => Effect.Effect<string | undefined>;
+  readonly assertPolicyModePermitted: (
+    runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly configureSession: (
     startResult: AcpStartResult,
     modelSelection: ModelSelection,

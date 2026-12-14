@@ -2721,4 +2721,33 @@ describe("source control tools", () => {
       expect(calls).toHaveLength(5);
     }),
   );
+
+  it.effect("refuses an invalid reviewer before writing the title, body, or labels", () =>
+    Effect.gen(function* () {
+      const calls: Array<unknown> = [];
+      const record = (name: string) => () => Effect.sync(() => void calls.push(name));
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          update: record("update"),
+          setLabels: record("labels"),
+          requestReviewers: record("reviewers"),
+          runAction: record("action"),
+        },
+      });
+      const error = yield* Effect.flip(
+        harness.call("pull_request_update", {
+          title: "New title",
+          body: "New body",
+          addLabels: ["bug"],
+          removeLabels: ["wip"],
+          requestReviewers: ["Octo", "other-org/core"],
+          ready: true,
+          updateBranch: true,
+        }),
+      );
+      expect(error._tag).toBe("PullRequestForgeError");
+      expect(calls).toEqual([]);
+    }),
+  );
 });

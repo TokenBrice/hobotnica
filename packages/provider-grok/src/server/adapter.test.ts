@@ -300,6 +300,53 @@ describe("Grok reasoning effort", () => {
     }),
   );
 
+  it.live("protocol 2 resends a cached model after a timed-out switch lands late", () =>
+    Effect.gen(function* () {
+      // The agent applies the switch, but its reply misses the deadline, so the cached
+      // model option still names the previous model.
+      let staleModel: string | undefined;
+      const lateSwitch = (runtime: AcpSessionRuntime.AcpSessionRuntime["Service"]) => ({
+        ...runtime,
+        getConfigOptions: runtime.getConfigOptions.pipe(
+          Effect.map((options) =>
+            staleModel === undefined
+              ? options
+              : options.map((option) =>
+                  option.type === "select" && option.category === "model"
+                    ? { ...option, currentValue: staleModel ?? option.currentValue }
+                    : option,
+                ),
+          ),
+        ),
+        setModel: (model: string) =>
+          Effect.gen(function* () {
+            const cached = staleModel;
+            staleModel = undefined;
+            if (cached !== undefined) return yield* runtime.setModel(model);
+            const before = (yield* runtime.getConfigOptions).find(
+              (option) => option.type === "select" && option.category === "model",
+            );
+            yield* runtime.setModel(model);
+            staleModel = before?.type === "select" ? before.currentValue : undefined;
+            return yield* new AcpErrors.AcpTransportError({
+              operation: "call-rpc",
+              method: "session/set_config_option",
+              detail: "session/set_config_option timed out waiting for RPC response",
+              cause: undefined,
+            });
+          }),
+      });
+      assert.deepEqual(
+        yield* writesPerSelection(
+          [select("grok-4.6"), select("grok-4.6-fast"), select("grok-4.6")],
+          { HOBOTNICA_GROK_MOCK_PROTOCOL: "2" },
+          lateSwitch,
+        ),
+        [[], ["set_config_option model=grok-4.6-fast"], ["set_config_option model=grok-4.6"]],
+      );
+    }),
+  );
+
   it.live("protocol 2 can switch to grok-build advertised only in live configOptions", () =>
     Effect.gen(function* () {
       assert.deepEqual(

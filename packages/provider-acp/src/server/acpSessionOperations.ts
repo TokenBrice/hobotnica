@@ -749,19 +749,26 @@ export function makeAcpSessionOperations(
           Effect.gen(function* () {
             yield* ctx.ops.awaitRuntimeTeardown();
             ctx.ops.useProviderThreadIdentity(forkInput.sourceProviderThread);
-            const restarted = yield* ctx.ops.restartRuntimeAfterTeardownIfRequired(
+            yield* ctx.ops.restartRuntimeAfterTeardownIfRequired(
               forkInput.sourceProviderThread.appThreadId,
             );
-            // A restart's fresh runtime has not set up a session yet; its own initialize decides.
-            const canForkThread = restarted
-              ? acpSessionDispatch(yield* ctx.cell.runtime.initialize(), pooled).canForkSession
-              : ctx.cell.negotiated.capabilities.threads.canForkThread;
-            if (!canForkThread) {
-              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                driver,
-                detail: "ACP driver did not negotiate session/fork",
-              });
-            }
+            // Until a runtime adopts a session setup (after a restart), the published
+            // capabilities describe a retired runtime, so the current one's initialize decides.
+            const respawnRuntime = (yield* Ref.get(activeSessionId)) === null;
+            const canForkThread = Effect.suspend(() =>
+              respawnRuntime
+                ? Effect.map(
+                    ctx.cell.runtime.initialize(),
+                    (initializeResult) =>
+                      acpSessionDispatch(initializeResult, pooled).canForkSession,
+                  )
+                : Effect.succeed(ctx.cell.negotiated.capabilities.threads.canForkThread),
+            );
+            const forkRefused = new ProviderAdapter.ProviderAdapterProtocolError({
+              driver,
+              detail: "ACP driver did not negotiate session/fork",
+            });
+            if (!(yield* canForkThread)) return yield* forkRefused;
             const forkMeta = forkFromTurnMetaFor(forkInput);
             if (forkMeta === null) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -771,19 +778,22 @@ export function makeAcpSessionOperations(
             }
             const sourceSessionId = yield* nativeThreadId(driver, forkInput.sourceProviderThread);
             ctx.ops.prepareTerminalEnvironment(yield* readMcpContext(forkInput.targetThreadId));
-            const respawnRuntime = (yield* Ref.get(activeSessionId)) === null;
             const forked = yield* ctx.ops.withHttpMcpFallback(
               forkInput.targetThreadId,
               (mcpContext) =>
-                ctx.ops
-                  .activateMcpContext(mcpContext)
-                  .pipe(
-                    Effect.flatMap((activationOptions) =>
-                      ctx.cell.runtime.forkSession(sourceSessionId, activationOptions, forkMeta),
-                    ),
-                  ),
+                Effect.gen(function* () {
+                  const activationOptions = yield* ctx.ops.activateMcpContext(mcpContext);
+                  // An HTTP MCP fallback may have spawned yet another runtime.
+                  if (!(yield* canForkThread)) return null;
+                  return yield* ctx.cell.runtime.forkSession(
+                    sourceSessionId,
+                    activationOptions,
+                    forkMeta,
+                  );
+                }),
               { respawnRuntime },
             );
+            if (forked === null) return yield* forkRefused;
             ctx.ops.rememberTerminalEnvironment(
               forked.sessionId,
               yield* readMcpContext(forkInput.targetThreadId),

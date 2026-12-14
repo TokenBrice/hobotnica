@@ -301,9 +301,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (capabilities.sessions.supportsModelSwitchInSession) {
             return;
           }
+          // A restarted runtime's options describe no adopted session yet; its adoption
+          // renegotiates from the live options instead.
+          const setup = yield* Ref.get(activeSessionSetup);
+          if (setup === null || ctx.cell.runtime !== publishedRuntime) return;
           const supportsModelSwitchInSession = canSwitchModelInSession(
             yield* ctx.cell.runtime.getConfigOptions,
-            (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models,
+            setup.sessionSetupResult.models,
           );
           if (!supportsModelSwitchInSession) {
             return;

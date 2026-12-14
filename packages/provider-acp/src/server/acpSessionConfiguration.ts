@@ -160,28 +160,32 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
             )
           : Effect.succeed(ctx.cell.negotiated),
     );
+    const cannotReopen = new ProviderAdapter.ProviderAdapterProtocolError({
+      driver,
+      detail: `ACP driver cannot load or resume session ${sessionId}`,
+    });
     const activated = yield* Effect.gen(function* () {
       const { canLoadSession, canResumeSession } = yield* dispatch;
-      if (!canLoadSession && !canResumeSession) {
-        return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-          driver,
-          detail: `ACP driver cannot load or resume session ${sessionId}`,
-        });
-      }
+      if (!canLoadSession && !canResumeSession) return yield* cannotReopen;
       yield* ctx.cell.reportStartupPhase("resume");
       if (pooled) return yield* ctx.ops.startAcpRuntime(threadId, sessionId);
-      return yield* ctx.ops.withHttpMcpFallback(
+      const reopened = yield* ctx.ops.withHttpMcpFallback(
         threadId,
         (mcpContext) =>
           Effect.gen(function* () {
             const activationOptions = yield* ctx.ops.activateMcpContext(mcpContext);
             // An HTTP MCP fallback may have spawned yet another runtime.
-            return (yield* dispatch).canLoadSession
-              ? yield* ctx.cell.runtime.loadSession(sessionId, activationOptions)
-              : yield* ctx.cell.runtime.resumeSession(sessionId, activationOptions);
+            const current = yield* dispatch;
+            if (current.canLoadSession) {
+              return yield* ctx.cell.runtime.loadSession(sessionId, activationOptions);
+            }
+            if (!current.canResumeSession) return null;
+            return yield* ctx.cell.runtime.resumeSession(sessionId, activationOptions);
           }),
         { respawnRuntime },
       );
+      if (reopened === null) return yield* cannotReopen;
+      return reopened;
     }).pipe(
       Effect.onError(() => Ref.set(loadingSessionId, null)),
       Effect.ensuring(Effect.suspend(() => ctx.cell.reportStartupPhase(undefined))),
@@ -197,6 +201,51 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
     const policyMode = flavor.sessionModeForPolicy?.(runtimePolicy);
     if (policyMode === undefined || flavor.nativeSessionMode === undefined) return policyMode;
     return flavor.nativeSessionMode(policyMode, yield* ctx.cell.runtime.getModeState);
+  });
+
+  // Both the legacy mode state and every mode option must report the mode.
+  const liveModeIds = Effect.gen(function* () {
+    const modeIds = new Set<string>();
+    const state = yield* ctx.cell.runtime.getModeState;
+    if (state !== undefined) modeIds.add(state.currentModeId);
+    for (const option of yield* ctx.cell.runtime.getConfigOptions) {
+      if (option.type === "select" && option.category === "mode") {
+        modeIds.add(option.currentValue);
+      }
+    }
+    return [...modeIds];
+  });
+
+  // Modes known to be permission levels are also bounded by the thread's runtime mode.
+  const runtimeModeCeiling = (runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy) =>
+    flavor.runtimeModeForSessionMode === undefined ||
+    (runtimePolicy.maxRuntimeMode !== undefined &&
+      isRuntimeModeAbove(runtimePolicy.runtimeMode, runtimePolicy.maxRuntimeMode))
+      ? runtimePolicy.maxRuntimeMode
+      : runtimePolicy.runtimeMode;
+
+  /** Refuses to prompt while either live mode representation is broader than the policy. */
+  const assertPolicyModePermitted = Effect.fnUntraced(function* (
+    runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  ) {
+    const policyMode = yield* resolvePolicySessionMode(runtimePolicy);
+    if (policyMode === undefined) return;
+    const ceiling = runtimeModeCeiling(runtimePolicy);
+    const permitted = (modeId: string) => {
+      if (modeId === policyMode) return true;
+      if (runtimePolicy.interactionMode === "plan" && isAcpPlanModeId(modeId)) return true;
+      const granted = flavor.runtimeModeForSessionMode?.(modeId);
+      return (
+        granted !== undefined && (ceiling === undefined || !isRuntimeModeAbove(granted, ceiling))
+      );
+    };
+    const broader = (yield* liveModeIds).find((modeId) => !permitted(modeId));
+    if (broader !== undefined) {
+      return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+        driver,
+        detail: `The agent reported the ${broader} mode, which its permission policy does not allow.`,
+      });
+    }
   });
 
   const validateModelSelection = Effect.fn("AcpAdapterV2.validateModelSelection")(function* (
@@ -319,14 +368,8 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
     }
     const configOptions = yield* ctx.cell.runtime.getConfigOptions;
     // A picked mode applies only when the flavor places it within the bound; an unknown mode
-    // could be the agent's own skip-approval mode. Modes known to be permission levels are
-    // also bounded by the thread's runtime mode, so model options cannot widen it.
-    const ceiling =
-      flavor.runtimeModeForSessionMode === undefined ||
-      (runtimePolicy.maxRuntimeMode !== undefined &&
-        isRuntimeModeAbove(runtimePolicy.runtimeMode, runtimePolicy.maxRuntimeMode))
-        ? runtimePolicy.maxRuntimeMode
-        : runtimePolicy.runtimeMode;
+    // could be the agent's own skip-approval mode, and model options cannot widen the bound.
+    const ceiling = runtimeModeCeiling(runtimePolicy);
     const isModeChoice = (id: string) =>
       id === ACP_SESSION_MODE_OPTION_ID ||
       configOptions.some(
@@ -391,18 +434,6 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
         }),
       );
     }
-    // Both the legacy mode state and every mode option must report the mode.
-    const liveModeIds = Effect.gen(function* () {
-      const modeIds = new Set<string>();
-      const state = yield* ctx.cell.runtime.getModeState;
-      if (state !== undefined) modeIds.add(state.currentModeId);
-      for (const option of yield* ctx.cell.runtime.getConfigOptions) {
-        if (option.type === "select" && option.category === "mode") {
-          modeIds.add(option.currentValue);
-        }
-      }
-      return [...modeIds];
-    });
     const policyMode = yield* resolvePolicySessionMode(runtimePolicy);
     if (policyMode !== undefined) {
       const policyModeHolds = Effect.map(liveModeIds, (modeIds) =>
@@ -491,24 +522,8 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
         nativeBuildConfigurationBySessionId.delete(startResult.sessionId);
       }
     }
-    if (policyMode !== undefined) {
-      // Plan entry and option writes can race a mode update too; never prompt in a broader mode.
-      const permitted = (modeId: string) => {
-        if (modeId === policyMode) return true;
-        if (runtimePolicy.interactionMode === "plan" && isAcpPlanModeId(modeId)) return true;
-        const granted = flavor.runtimeModeForSessionMode?.(modeId);
-        return (
-          granted !== undefined && (ceiling === undefined || !isRuntimeModeAbove(granted, ceiling))
-        );
-      };
-      const broader = (yield* liveModeIds).find((modeId) => !permitted(modeId));
-      if (broader !== undefined) {
-        return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-          driver,
-          detail: `The agent reported the ${broader} mode, which its permission policy does not allow.`,
-        });
-      }
-    }
+    // Plan entry and option writes can race a mode update too; never prompt in a broader mode.
+    yield* assertPolicyModePermitted(runtimePolicy);
     yield* validateModelSelection(modelSelection);
     yield* Ref.set(configuredModes, yield* ctx.ops.readModes);
     yield* Ref.set(configuredRuntimeMode, runtimePolicy.runtimeMode);
@@ -519,8 +534,13 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
     validateModelSelection,
     configureSession,
     resolvePolicySessionMode,
+    assertPolicyModePermitted,
   } satisfies Pick<
     AcpOps,
-    "activateSession" | "validateModelSelection" | "configureSession" | "resolvePolicySessionMode"
+    | "activateSession"
+    | "validateModelSelection"
+    | "configureSession"
+    | "resolvePolicySessionMode"
+    | "assertPolicyModePermitted"
   >;
 }

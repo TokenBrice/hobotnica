@@ -1429,6 +1429,13 @@ const make = Effect.gen(function* () {
           });
         }
         const { target, ref, thread } = yield* locate(input);
+        // An invalid reviewer refuses the whole update before any other write lands.
+        const reviewers =
+          input.requestReviewers === undefined
+            ? undefined
+            : yield* Effect.forEach(input.requestReviewers, (name) =>
+                reviewerNamed(name, target.repository),
+              );
         if (input.title !== undefined || input.body !== undefined) {
           yield* pullRequests
             .update({
@@ -1448,10 +1455,7 @@ const make = Effect.gen(function* () {
               .pipe(Effect.mapError(forgeFailure));
           }
         }
-        if (input.requestReviewers !== undefined) {
-          const reviewers = yield* Effect.forEach(input.requestReviewers, (name) =>
-            reviewerNamed(name, target.repository),
-          );
+        if (reviewers !== undefined) {
           yield* pullRequests
             .requestReviewers({
               ...ref,
