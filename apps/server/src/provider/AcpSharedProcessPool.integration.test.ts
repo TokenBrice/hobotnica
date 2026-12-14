@@ -42,6 +42,7 @@ import * as ProviderEventIngestor from "../orchestration-v2/ProviderEventIngesto
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
+import { toMockAgentEnv } from "../testUtils/bundledAcpAgents.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const sqlite = SqliteTestkit.layerMemory;
@@ -131,13 +132,13 @@ it.live(
         ],
         neutralSpawnCwd: cwd,
         stateHome: home,
-        instanceOnlyEnv: {
-          T3_ACP_MOCK_MULTI_SESSION: "1",
-          T3_ACP_MOCK_FD3: "1",
-          T3_ACP_MOCK_EARLY_UPDATE: "1",
-          T3_ACP_MOCK_PERMISSION: "1",
-          T3_ACP_REQUEST_LOG_PATH: logPath,
-        },
+        instanceOnlyEnv: toMockAgentEnv({
+          mockMultiSession: true,
+          mockFd3: true,
+          mockEarlyUpdate: true,
+          mockPermission: true,
+          requestLogPath: logPath,
+        }),
         credentialsGeneration: 1,
         permissionPolicyKey: "approval-required",
         overlayHash: "mock",

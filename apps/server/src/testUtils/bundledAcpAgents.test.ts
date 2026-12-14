@@ -1,0 +1,142 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+
+import { toMockAgentEnv, type AcpMockAgentOptions } from "./bundledAcpAgents.ts";
+
+const ALL_MOCK_OPTIONS: Required<AcpMockAgentOptions> = {
+  requestLogPath: "/tmp/requests.jsonl",
+  systemPromptAppend: true,
+  antigravity: true,
+  antigravityThoughtLevel: true,
+  antigravityThirdPartyDefault: true,
+  resumeThoughtLevel: "xhigh",
+  copilotModes: true,
+  modeOptionCategory: "collaboration_mode",
+  availableCommands: ["compact", "plan"],
+  loadedCommands: ["compact"],
+  loadedCommandsDelayMs: 50,
+  emitToolCalls: true,
+  emitInterleavedAssistantToolCalls: true,
+  emitV2Fidelity: true,
+  emitNotice: true,
+  hangCloseSession: true,
+  emitGenericToolPlaceholders: true,
+  emitInTurnTaskOutputThenLateDuplicate: true,
+  emitBackgroundToolDuringAnswer: true,
+  emitMcpToolApprovalElicitation: true,
+  emitElicitation: true,
+  elicitationSchema: { type: "object", properties: { approved: { type: "boolean" } } },
+  elicitationResponseLogPath: "/tmp/elicitation.jsonl",
+  emitForeignSessionUpdates: true,
+  completeFirstPromptOnCancel: true,
+  floodStderr: true,
+  hangPromptForever: true,
+  agentVersion: "1.5.12",
+  idleError: "details",
+  emitTrackedToolCallKindThenHang: "execute",
+  emitEditUpdatesThenRequest: [{ sessionUpdate: "tool_call_update", toolCallId: "edit-tracked" }],
+  clientFsProbePath: "/tmp/probe.txt",
+  clientFsProbeLogPath: "/tmp/probe.jsonl",
+  emitEmptySuccessfulBashThenHang: true,
+  failLoadSession: true,
+  failLoadSessionAfterConfigReplay: true,
+  emitLoadReplay: true,
+  delayLoadSessionAfterReplay: true,
+  loadSessionDelayMs: 500,
+  notifyModeBeforeLoadReply: "code",
+  holdSetConfigOptionUntilLoadReply: true,
+  loadReplyDelayMs: 500,
+  loadNeverReplies: true,
+  rejectPromptUntilLoaded: true,
+  failPrompt: true,
+  newSessionErrorData: { code: -32603, detail: "unreachable" },
+  httpMcpNewSessionErrorData: { details: "MCP hobotnica initialize failed: fetch failed" },
+  httpMcpErrorMethods: ["session/new", "session/load"],
+  failForkSession: true,
+  promptStopReason: "error",
+  promptStopError: { code: -32000, message: "boom", data: { retryable: false } },
+  failPromptOrdinal: 2,
+  compactionPromptOrdinals: [2, 4],
+  openCompactionPromptOrdinals: [9],
+  failSetModeConfigOption: true,
+  emitEmptyDefaultAgentOption: true,
+  promptResponseText: '{"title":"Migrate Sessions to Postgres"}',
+  promptDelayMs: 100,
+  emitTerminalOutputBytes: 1024,
+  sessionLifecycle: true,
+  mcpRegistry: "reload",
+  mcpAcp: true,
+  mcpHttp: true,
+  v2Management: true,
+  failDeleteSession: true,
+  authMethodId: "test",
+  requireAuth: true,
+  failAuthenticateAuthRequired: true,
+  initialMode: "yolo",
+  omitModelOptions: false,
+  mockMultiSession: true,
+  mockFd3: true,
+  mockEarlyUpdate: true,
+  mockPermission: true,
+  runtimeAmbient: "sentinel",
+  runtimeExplicit: "kept",
+};
+
+describe("AcpMockAgentOptions and toMockAgentEnv", () => {
+  it.effect("covers every T3_ACP_* env var read by scripts/acp-mock-agent.ts", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const scriptPath = yield* path.fromFileUrl(
+        new URL("../../scripts/acp-mock-agent.ts", import.meta.url),
+      );
+      const source = yield* fs.readFileString(scriptPath);
+      const scriptEnvVars = [...new Set(source.match(/T3_ACP_[A-Z0-9_]+/g) ?? [])].toSorted();
+      const encodedEnvVars = Object.keys(toMockAgentEnv(ALL_MOCK_OPTIONS)).toSorted();
+
+      assert.deepEqual(encodedEnvVars, scriptEnvVars);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it("encodes booleans, numbers, arrays, JSON payloads, and omits undefined fields", () => {
+    assert.deepEqual(toMockAgentEnv({}), {});
+    assert.deepEqual(
+      toMockAgentEnv({
+        antigravity: true,
+        omitModelOptions: false,
+        loadSessionDelayMs: 500,
+        availableCommands: ["compact", "plan"],
+        compactionPromptOrdinals: [2, 4],
+        httpMcpErrorMethods: ["session/new", "session/resume"],
+        promptStopReason: "error",
+        promptStopError: { code: -32000, message: "denied" },
+        newSessionErrorData: { details: "harness down" },
+        emitEditUpdatesThenRequest: [{ toolCallId: "edit-tracked" }],
+        requestLogPath: undefined,
+      }),
+      {
+        T3_ACP_ANTIGRAVITY: "1",
+        T3_ACP_OMIT_MODEL_OPTIONS: "0",
+        T3_ACP_LOAD_SESSION_DELAY_MS: "500",
+        T3_ACP_AVAILABLE_COMMANDS: "compact,plan",
+        T3_ACP_COMPACTION_PROMPT_ORDINALS: "2,4",
+        T3_ACP_HTTP_MCP_ERROR_METHODS: "session/new,session/resume",
+        T3_ACP_PROMPT_STOP_REASON: "error",
+        T3_ACP_PROMPT_STOP_ERROR: '{"code":-32000,"message":"denied"}',
+        T3_ACP_NEW_SESSION_ERROR_DATA: '{"details":"harness down"}',
+        T3_ACP_EMIT_EDIT_UPDATES_THEN_REQUEST: '[{"toolCallId":"edit-tracked"}]',
+      },
+    );
+  });
+
+  it("rejects invalid option shapes through Schema validation", () => {
+    assert.throws(() => toMockAgentEnv({ promptStopReason: "not_a_real_stop_reason" as never }));
+    assert.throws(() => toMockAgentEnv({ idleError: "unknown" as never }));
+    assert.throws(() => toMockAgentEnv({ promptDelayMs: Number.NaN }));
+    assert.throws(() => toMockAgentEnv({ failPromptOrdinal: 1.5 }));
+    assert.throws(() => toMockAgentEnv({ httpMcpErrorMethods: ["session/bogus" as never] }));
+  });
+});

@@ -19,6 +19,7 @@ import {
   probeAcpRegistryConfiguration,
 } from "@hobotnica/provider-acp-registry/testing";
 import * as AcpRegistrySupport from "@hobotnica/provider-acp-registry/server/AcpRegistrySupport";
+import { toMockAgentEnv } from "../testUtils/bundledAcpAgents.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const instanceId = ProviderInstanceId.make("acpRegistry_codex");
@@ -371,9 +372,11 @@ describe("ACP Registry probe", () => {
                 args: [mockAgentPath],
                 env: {
                   ...process.env,
-                  T3_ACP_V2_MANAGEMENT: "1",
-                  T3_ACP_REQUEST_LOG_PATH: requestLogPath,
-                  ...(deleteOutcome === "fails" ? { T3_ACP_FAIL_DELETE_SESSION: "1" } : {}),
+                  ...toMockAgentEnv({
+                    v2Management: true,
+                    requestLogPath,
+                    ...(deleteOutcome === "fails" ? { failDeleteSession: true } : {}),
+                  }),
                 },
               },
             }),
@@ -426,11 +429,13 @@ describe("ACP Registry probe", () => {
                     args: [mockAgentPath],
                     env: {
                       ...process.env,
-                      T3_ACP_SESSION_LIFECYCLE: "1",
-                      T3_ACP_V2_MANAGEMENT: "1",
-                      T3_ACP_REQUEST_LOG_PATH: requestLogPath,
-                      T3_ACP_PROMPT_RESPONSE_TEXT: '{"title":"Migrate Sessions to Postgres"}',
-                      T3_ACP_OMIT_MODEL_OPTIONS: omitModelOptions ? "1" : "0",
+                      ...toMockAgentEnv({
+                        sessionLifecycle: true,
+                        v2Management: true,
+                        requestLogPath,
+                        promptResponseText: '{"title":"Migrate Sessions to Postgres"}',
+                        omitModelOptions,
+                      }),
                     },
                   },
                 }),
@@ -546,10 +551,12 @@ describe("ACP Registry probe", () => {
                 args: [mockAgentPath],
                 env: {
                   ...process.env,
-                  T3_ACP_SESSION_LIFECYCLE: "1",
-                  T3_ACP_V2_MANAGEMENT: "1",
-                  T3_ACP_REQUEST_LOG_PATH: requestLogPath,
-                  T3_ACP_PROMPT_RESPONSE_TEXT: '{"title":"Migrate Sessions to Postgres"}',
+                  ...toMockAgentEnv({
+                    sessionLifecycle: true,
+                    v2Management: true,
+                    requestLogPath,
+                    promptResponseText: '{"title":"Migrate Sessions to Postgres"}',
+                  }),
                   ...input.agentEnvironment,
                 },
               },
@@ -584,7 +591,7 @@ describe("ACP Registry probe", () => {
     ({ model, omitModelOptions, detail }) =>
       Effect.gen(function* () {
         const { result, requests } = yield* runTextGeneration({
-          agentEnvironment: { T3_ACP_OMIT_MODEL_OPTIONS: omitModelOptions ? "1" : "0" },
+          agentEnvironment: toMockAgentEnv({ omitModelOptions }),
           settings: { agentId: "mock-agent" },
           modelSelection: { model },
         });
@@ -598,7 +605,7 @@ describe("ACP Registry probe", () => {
   it.live("applies the advertised options the title request names, never a mode", () =>
     Effect.gen(function* () {
       const { result, requests } = yield* runTextGeneration({
-        agentEnvironment: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL: "1" },
+        agentEnvironment: toMockAgentEnv({ antigravity: true, antigravityThoughtLevel: true }),
         settings: { agentId: "mock-agent" },
         modelSelection: {
           model: "gemini-test-high",
@@ -625,12 +632,12 @@ describe("ACP Registry probe", () => {
     }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
   );
 
-  it.live.each(["max_tokens", "refusal", "cancelled"])(
+  it.live.each(["max_tokens", "refusal", "cancelled"] as const)(
     "fails a title whose prompt stopped with %s before reading its reply",
     (stopReason) =>
       Effect.gen(function* () {
         const { result } = yield* runTextGeneration({
-          agentEnvironment: { T3_ACP_PROMPT_STOP_REASON: stopReason },
+          agentEnvironment: toMockAgentEnv({ promptStopReason: stopReason }),
           settings: { agentId: "mock-agent" },
           modelSelection: { model: "default" },
         });
@@ -646,7 +653,7 @@ describe("ACP Registry probe", () => {
   it.live("never applies an uncategorized mode option or switches away from an auto model", () =>
     Effect.gen(function* () {
       const { result, requests } = yield* runTextGeneration({
-        agentEnvironment: { T3_ACP_MODE_OPTION_CATEGORY: "none" },
+        agentEnvironment: toMockAgentEnv({ modeOptionCategory: "none" }),
         settings: { agentId: "mock-agent" },
         modelSelection: { model: "auto", options: [{ id: "mode", value: "architect" }] },
       });
@@ -659,14 +666,14 @@ describe("ACP Registry probe", () => {
   it.live("surfaces a prompt's redacted error when it stops with an error", () =>
     Effect.gen(function* () {
       const { result } = yield* runTextGeneration({
-        agentEnvironment: {
-          T3_ACP_PROMPT_STOP_REASON: "error",
-          T3_ACP_PROMPT_STOP_ERROR: JSON.stringify({
+        agentEnvironment: toMockAgentEnv({
+          promptStopReason: "error",
+          promptStopError: {
             code: -32603,
             message: "Internal error",
             data: { details: "401 Unauthorized: key zai-secret-key rejected" },
-          }),
-        },
+          },
+        }),
         settings: { source: "local", commandPath: "/opt/glm/bin/glm-acp-agent" },
         sensitiveValues: ["zai-secret-key"],
         modelSelection: { model: "default" },
@@ -713,7 +720,7 @@ describe("ACP Registry probe", () => {
                 spawn: {
                   command: "node",
                   args: [mockAgentPath],
-                  env: { ...process.env, T3_ACP_V2_MANAGEMENT: "1" },
+                  env: { ...process.env, ...toMockAgentEnv({ v2Management: true }) },
                 },
               };
             }),

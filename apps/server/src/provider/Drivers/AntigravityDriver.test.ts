@@ -43,6 +43,7 @@ import * as ModelManifestTestkit from "../ModelManifest.testkit.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { knownProviderFailureMessage } from "@hobotnica/provider-core/server/failure";
+import { toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
 import { resolveProviderCompatibility } from "../providerCompatibility.ts";
 import { AntigravityDriver } from "./AntigravityDriver.ts";
 import * as ProviderHostLive from "../ProviderHostLive.ts";
@@ -112,6 +113,16 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     yield* fs.makeDirectory(directory, { recursive: true });
     const authorizationUrl =
       "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51234%2F&state=fixture-state";
+    const mockExports = Object.entries(
+      toMockAgentEnv({
+        ...(options.failAuthenticate ? { failAuthenticateAuthRequired: true } : {}),
+        ...(options.newSessionErrorData === undefined
+          ? {}
+          : { newSessionErrorData: options.newSessionErrorData }),
+        ...(options.initialMode === undefined ? {} : { initialMode: options.initialMode }),
+        agentVersion: options.agentVersion ?? "1.5.12",
+      }),
+    ).map(([key, value]) => `export ${key}=${shellQuote(value)}`);
     yield* fs.writeFileString(
       executablePath,
       [
@@ -119,16 +130,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         ...(options.loginRequired
           ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
           : []),
-        ...(options.failAuthenticate ? ["export T3_ACP_FAIL_AUTHENTICATE_AUTH_REQUIRED=1"] : []),
-        ...(options.newSessionErrorData === undefined
-          ? []
-          : [
-              `export T3_ACP_NEW_SESSION_ERROR_DATA=${shellQuote(JSON.stringify(options.newSessionErrorData))}`,
-            ]),
-        ...(options.initialMode === undefined
-          ? []
-          : [`export T3_ACP_INITIAL_MODE=${shellQuote(options.initialMode)}`]),
-        `export T3_ACP_AGENT_VERSION=${shellQuote(options.agentVersion ?? "1.5.12")}`,
+        ...mockExports,
         `exec ${shellQuote(nodePath)} ${shellQuote(mockAgentPath)} "$@"`,
         "",
       ].join("\n"),
@@ -244,8 +246,9 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     config: { ...AntigravityDriver.defaultConfig(), ...options.config },
     environment: [
       { name: "PATH", value: instancePath },
-      { name: "T3_ACP_ANTIGRAVITY", value: "1" },
-      { name: "T3_ACP_REQUEST_LOG_PATH", value: requestLog },
+      ...Object.entries(toMockAgentEnv({ antigravity: true, requestLogPath: requestLog })).map(
+        ([name, value]) => ({ name, value }),
+      ),
       { name: "GEMINI_API_KEY", value: "must-not-be-used" },
       { name: "google_api_key", value: "must-not-be-used" },
       { name: "GOOGLE_APPLICATION_CREDENTIALS", value: "/must-not-be-used.json" },
@@ -802,10 +805,12 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
     () =>
       Effect.gen(function* () {
         const h = yield* makeHarness({
-          environment: [
-            { name: "T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL", value: "1" },
-            { name: "T3_ACP_RESUME_THOUGHT_LEVEL", value: "xhigh" },
-          ],
+          environment: Object.entries(
+            toMockAgentEnv({
+              antigravityThoughtLevel: true,
+              resumeThoughtLevel: "xhigh",
+            }),
+          ).map(([name, value]) => ({ name, value })),
         });
         yield* h.refresh();
         const levelOf = (snapshot: ServerProvider, slug: string) => {
@@ -944,10 +949,12 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
     () =>
       Effect.gen(function* () {
         const h = yield* makeHarness({
-          environment: [
-            { name: "T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL", value: "1" },
-            { name: "T3_ACP_ANTIGRAVITY_THIRD_PARTY_DEFAULT", value: "1" },
-          ],
+          environment: Object.entries(
+            toMockAgentEnv({
+              antigravityThoughtLevel: true,
+              antigravityThirdPartyDefault: true,
+            }),
+          ).map(([name, value]) => ({ name, value })),
         });
         yield* h.refresh();
 

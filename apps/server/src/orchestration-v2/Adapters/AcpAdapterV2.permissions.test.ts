@@ -32,6 +32,7 @@ import {
   type AcpAdapterV2RuntimeInput,
 } from "@hobotnica/provider-acp/server/adapter";
 import { acpScopedNativeId } from "@hobotnica/provider-acp/testing";
+import { toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
 import {
   openAcpTestSession,
   makeTurnInput,
@@ -54,7 +55,7 @@ describe("AcpAdapterV2", () => {
   it.effect("holds the inactivity timeout while the agent waits on an approval", () =>
     Effect.gen(function* () {
       const harness = yield* makePromptInactivityHarness({
-        environment: () => ({ T3_ACP_EMIT_TOOL_CALLS: "1" }),
+        environment: () => toMockAgentEnv({ emitToolCalls: true }),
         runtimeMode: "approval-required",
       });
       yield* harness.startTurn(1);
@@ -117,10 +118,10 @@ describe("AcpAdapterV2", () => {
               childProcessSpawner,
               mockAgentPath,
               protocolEvents,
-              environment: {
-                T3_ACP_CLIENT_FS_PROBE_PATH: probePath,
-                T3_ACP_CLIENT_FS_PROBE_LOG_PATH: probeLogPath,
-              },
+              environment: toMockAgentEnv({
+                clientFsProbePath: probePath,
+                clientFsProbeLogPath: probeLogPath,
+              }),
             }),
           },
           selfInvocation,
@@ -183,7 +184,7 @@ describe("AcpAdapterV2", () => {
       const makeRuntime = makeMockRuntime({
         childProcessSpawner,
         mockAgentPath,
-        environment: { T3_ACP_HANG_PROMPT_FOREVER: "1" },
+        environment: toMockAgentEnv({ hangPromptForever: true }),
         wrapRuntime: (runtime) => ({
           ...runtime,
           handleRequestPermission: (handler) =>
@@ -337,7 +338,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
             mockAgentPath: yield* bundledMockAgentPath,
-            environment: { T3_ACP_HANG_PROMPT_FOREVER: "1" },
+            environment: toMockAgentEnv({ hangPromptForever: true }),
             wrapRuntime: (runtime) => ({
               ...runtime,
               handleMcpConnect: (handler) =>
@@ -436,7 +437,7 @@ describe("AcpAdapterV2", () => {
       const makeRuntime = makeMockRuntime({
         childProcessSpawner,
         mockAgentPath,
-        environment: { T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: kind },
+        environment: toMockAgentEnv({ emitTrackedToolCallKindThenHang: kind }),
         wrapRuntime: (runtime) => ({
           ...runtime,
           handleRequestPermission: (handler) =>
@@ -599,7 +600,7 @@ describe("AcpAdapterV2", () => {
       const makeRuntime = makeMockRuntime({
         childProcessSpawner,
         mockAgentPath,
-        environment: { T3_ACP_HANG_PROMPT_FOREVER: "1" },
+        environment: toMockAgentEnv({ hangPromptForever: true }),
         wrapRuntime: (runtime) => ({
           ...runtime,
           handleRequestPermission: (handler) =>
@@ -708,7 +709,7 @@ describe("AcpAdapterV2", () => {
       childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
       mockAgentPath: yield* bundledMockAgentPath,
       environment: {
-        T3_ACP_HANG_PROMPT_FOREVER: "1",
+        ...toMockAgentEnv({ hangPromptForever: true }),
         ...agentEnvironment?.({ workspace, elsewhere }),
       },
       wrapRuntime: (runtime) => ({
@@ -954,23 +955,25 @@ describe("AcpAdapterV2", () => {
 
   it.effect("auto-accepts an edit named by id whose updates from the agent were all read", () =>
     Effect.gen(function* () {
-      const turn = yield* startAutoAcceptEditsTurn("edit-read-updates", ({ workspace }) => ({
-        T3_ACP_EMIT_EDIT_UPDATES_THEN_REQUEST: JSON.stringify([
-          {
-            sessionUpdate: "tool_call_update",
-            toolCallId: "edit-tracked",
-            title: "Edit file",
-            kind: "edit",
-            status: "pending",
-            locations: [{ path: `${workspace}/src/a.ts` }],
-          },
-          {
-            sessionUpdate: "tool_call_update",
-            toolCallId: "edit-tracked",
-            locations: [{ path: `${workspace}/src/a.ts`, line: 3 }],
-          },
-        ]),
-      }));
+      const turn = yield* startAutoAcceptEditsTurn("edit-read-updates", ({ workspace }) =>
+        toMockAgentEnv({
+          emitEditUpdatesThenRequest: [
+            {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "edit-tracked",
+              title: "Edit file",
+              kind: "edit",
+              status: "pending",
+              locations: [{ path: `${workspace}/src/a.ts` }],
+            },
+            {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "edit-tracked",
+              locations: [{ path: `${workspace}/src/a.ts`, line: 3 }],
+            },
+          ],
+        }),
+      );
       const answerOrRequest = Option.getOrThrow(
         yield* turn.runtime.events.pipe(
           Stream.filter(
@@ -1030,8 +1033,8 @@ describe("AcpAdapterV2", () => {
         // The agent process writes these to its output, so they pass through protocol decoding.
         const turn = yield* startAutoAcceptEditsTurn("edit-unread-update", ({ workspace }) => {
           const inside = `${workspace}/src/a.ts`;
-          return {
-            T3_ACP_EMIT_EDIT_UPDATES_THEN_REQUEST: JSON.stringify([
+          return toMockAgentEnv({
+            emitEditUpdatesThenRequest: [
               {
                 sessionUpdate: "tool_call_update",
                 toolCallId: "edit-tracked",
@@ -1041,8 +1044,8 @@ describe("AcpAdapterV2", () => {
                 locations: [{ path: inside }],
               },
               later(inside),
-            ]),
-          };
+            ],
+          });
         });
         const answerOrRequest = Option.getOrThrow(
           yield* turn.runtime.events.pipe(
@@ -1089,7 +1092,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            environment: { T3_ACP_EMIT_TOOL_CALLS: "1" },
+            environment: toMockAgentEnv({ emitToolCalls: true }),
             wrapCancel: (cancel) => Deferred.await(releaseCancel).pipe(Effect.andThen(cancel)),
           }),
         },
@@ -1169,7 +1172,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            environment: { T3_ACP_EMIT_TOOL_CALLS: "1" },
+            environment: toMockAgentEnv({ emitToolCalls: true }),
             wrapOutgoingResponse: (onOutgoingResponse) => (requestId) =>
               Deferred.succeed(responseEnqueued, undefined).pipe(
                 Effect.andThen(Deferred.await(releaseResponseAcknowledgement)),
@@ -1500,7 +1503,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            environment: { T3_ACP_EMIT_MCP_TOOL_APPROVAL_ELICITATION: "1" },
+            environment: toMockAgentEnv({ emitMcpToolApprovalElicitation: true }),
           }),
         },
         selfInvocation,
@@ -1549,7 +1552,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            environment: { T3_ACP_EMIT_TOOL_CALLS: "1" },
+            environment: toMockAgentEnv({ emitToolCalls: true }),
             wrapOutgoingResponse: (onOutgoingResponse) => (requestId) =>
               Deferred.succeed(responseWritten, undefined).pipe(
                 Effect.andThen(Deferred.await(releaseResponseAcknowledgement)),

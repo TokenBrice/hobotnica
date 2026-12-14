@@ -28,6 +28,7 @@ import {
   makeAcpAdapterV2,
 } from "@hobotnica/provider-acp/server/adapter";
 import { acpScopedNativeId } from "@hobotnica/provider-acp/testing";
+import { toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
 import {
   openAcpTestSession,
   makeTurnInput,
@@ -53,10 +54,12 @@ describe("AcpAdapterV2", () => {
           idleSessionUpdate,
           sessionUpdateDuringNextPreparation,
           reportNextPromptStopped,
-        } = yield* makeInstructionCompactionHarness({
-          T3_ACP_COMPACTION_PROMPT_ORDINALS: "2,4",
-          T3_ACP_OPEN_COMPACTION_PROMPT_ORDINALS: "9",
-        });
+        } = yield* makeInstructionCompactionHarness(
+          toMockAgentEnv({
+            compactionPromptOrdinals: [2, 4],
+            openCompactionPromptOrdinals: [9],
+          }),
+        );
         const expectedStatus = stopReason === "cancelled" ? "cancelled" : "failed";
         yield* reportNextPromptStopped(stopReason);
         assertReinjectedInstructions(yield* runTurn("Start work.", expectedStatus), "Start work.");
@@ -141,9 +144,9 @@ describe("AcpAdapterV2", () => {
     "reinjects ACP instructions after successful native compact, but not failed compact",
     () =>
       Effect.gen(function* () {
-        const { runTurn } = yield* makeInstructionCompactionHarness({
-          T3_ACP_FAIL_PROMPT_ORDINAL: "2",
-        });
+        const { runTurn } = yield* makeInstructionCompactionHarness(
+          toMockAgentEnv({ failPromptOrdinal: 2 }),
+        );
         yield* runTurn("Start work.");
         assert.deepEqual(yield* runTurn("/compact", "failed"), [
           { type: "text", text: "/compact" },
@@ -170,10 +173,12 @@ describe("AcpAdapterV2", () => {
     "sends a bare /compact prompt with protocol compaction %s",
     (structured) =>
       Effect.gen(function* () {
-        const harness = yield* makeAdvertisedCompactionHarness({
-          T3_ACP_AVAILABLE_COMMANDS: "compact,plan",
-          T3_ACP_COMPACTION_PROMPT_ORDINALS: structured ? "1" : "",
-        });
+        const harness = yield* makeAdvertisedCompactionHarness(
+          toMockAgentEnv({
+            availableCommands: ["compact", "plan"],
+            compactionPromptOrdinals: structured ? [1] : [],
+          }),
+        );
         const compacted = yield* harness.compact();
         assert.isTrue(Exit.isSuccess(compacted));
         assert.deepEqual(yield* harness.nextPromptTexts(), [{ type: "text", text: "/compact" }]);
@@ -219,13 +224,13 @@ describe("AcpAdapterV2", () => {
     "validates the target session's compact command ($active -> $target)",
     ({ active, target, allowed, loadedCommandsDelayMs }) =>
       Effect.gen(function* () {
-        const harness = yield* makeAdvertisedCompactionHarness({
-          T3_ACP_AVAILABLE_COMMANDS: active,
-          ...(target === undefined ? {} : { T3_ACP_LOADED_COMMANDS: target }),
-          ...(loadedCommandsDelayMs === undefined
-            ? {}
-            : { T3_ACP_LOADED_COMMANDS_DELAY_MS: String(loadedCommandsDelayMs) }),
-        });
+        const harness = yield* makeAdvertisedCompactionHarness(
+          toMockAgentEnv({
+            availableCommands: [active],
+            ...(target === undefined ? {} : { loadedCommands: [target] }),
+            ...(loadedCommandsDelayMs === undefined ? {} : { loadedCommandsDelayMs }),
+          }),
+        );
         const result = yield* harness.compact(true);
         assert.equal(Exit.isSuccess(result), allowed);
         if (allowed) {

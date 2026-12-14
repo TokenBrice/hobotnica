@@ -22,7 +22,11 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type * as EffectAcpProtocol from "effect-acp/protocol";
 
-import { bundledMockAgentPath, useBundledAcpAgents } from "../../testUtils/bundledAcpAgents.ts";
+import {
+  bundledMockAgentPath,
+  toMockAgentEnv,
+  useBundledAcpAgents,
+} from "../../testUtils/bundledAcpAgents.ts";
 import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 const mockAgentCommand = process.execPath;
@@ -109,10 +113,10 @@ const promptThenCancel = (input: {
       ...mockRuntimeOptions,
       spawn: {
         ...mockRuntimeOptions.spawn,
-        env: {
-          T3_ACP_COMPLETE_FIRST_PROMPT_ON_CANCEL: "1",
-          T3_ACP_REQUEST_LOG_PATH: requestLogPath,
-        },
+        env: toMockAgentEnv({
+          completeFirstPromptOnCancel: true,
+          requestLogPath,
+        }),
       },
       cancelBehavior: input.cancelBehavior,
       interruptPromptOnCancel: false,
@@ -194,7 +198,7 @@ describe("AcpSessionRuntime", () => {
             ? {
                 spawn: {
                   ...mockRuntimeOptions.spawn,
-                  env: { T3_ACP_SESSION_LIFECYCLE: "1" },
+                  env: toMockAgentEnv({ sessionLifecycle: true }),
                 },
                 resumeSessionId: "mock-session-1",
                 resumeMethod: "resume" as const,
@@ -266,7 +270,7 @@ describe("AcpSessionRuntime", () => {
         ...mockRuntimeOptions,
         spawn: {
           ...mockRuntimeOptions.spawn,
-          env: { T3_ACP_COMPLETE_FIRST_PROMPT_ON_CANCEL: "1" },
+          env: toMockAgentEnv({ completeFirstPromptOnCancel: true }),
         },
         cancelBehavior: "wait-for-prompt",
         requestLogger: (event) =>
@@ -406,7 +410,7 @@ describe("AcpSessionRuntime", () => {
         ...mockRuntimeOptions,
         spawn: {
           ...mockRuntimeOptions.spawn,
-          env: { T3_ACP_COMPLETE_FIRST_PROMPT_ON_CANCEL: "1" },
+          env: toMockAgentEnv({ completeFirstPromptOnCancel: true }),
         },
         cancelBehavior: "wait-for-prompt",
       });
@@ -447,7 +451,7 @@ describe("AcpSessionRuntime", () => {
       });
       const runtime = yield* AcpSessionRuntime.make({
         ...mockRuntimeOptions,
-        spawn: { ...mockRuntimeOptions.spawn, env: { T3_ACP_FLOOD_STDERR: "1" } },
+        spawn: { ...mockRuntimeOptions.spawn, env: toMockAgentEnv({ floodStderr: true }) },
         onStderr: () => Effect.fail(failure),
       });
       expect(yield* runtime.start().pipe(Effect.flip)).toBe(failure);
@@ -516,7 +520,7 @@ describe("AcpSessionRuntime", () => {
         yield* Effect.gen(function* () {
           const runtime = yield* AcpSessionRuntime.make({
             ...mockRuntimeOptions,
-            spawn: { ...mockRuntimeOptions.spawn, env: { T3_ACP_FLOOD_STDERR: "1" } },
+            spawn: { ...mockRuntimeOptions.spawn, env: toMockAgentEnv({ floodStderr: true }) },
             ...(logStderr
               ? {
                   onStderr: (text: string) =>
@@ -584,7 +588,7 @@ describe("AcpSessionRuntime", () => {
             command: process.execPath,
             args: mockAgentArgs,
             ...(extendEnv === undefined ? {} : { extendEnv }),
-            env: { T3_ACP_RUNTIME_EXPLICIT: "kept" },
+            env: toMockAgentEnv({ runtimeExplicit: "kept" }),
           },
         });
         yield* runtime.initialize();
@@ -626,7 +630,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: { T3_ACP_MCP_ACP: "1" },
+            env: toMockAgentEnv({ mcpAcp: true }),
           },
           cwd: process.cwd(),
           clientInfo: { name: "t3-test", version: "0.0.0" },
@@ -681,7 +685,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: { T3_ACP_V2_MANAGEMENT: "1" },
+            env: toMockAgentEnv({ v2Management: true }),
           },
           cwd: process.cwd(),
           clientInfo: { name: "t3-test", version: "0.0.0" },
@@ -723,10 +727,10 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_AUTH_METHOD_ID: "test",
-              T3_ACP_REQUIRE_AUTH: "1",
-            },
+            env: toMockAgentEnv({
+              authMethodId: "test",
+              requireAuth: true,
+            }),
           },
           cwd: process.cwd(),
           clientInfo: { name: "t3-test", version: "0.0.0" },
@@ -761,10 +765,10 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_AUTH_METHOD_ID: "test",
-              T3_ACP_REQUIRE_AUTH: "1",
-            },
+            env: toMockAgentEnv({
+              authMethodId: "test",
+              requireAuth: true,
+            }),
           },
           cwd: process.cwd(),
           clientInfo: { name: "t3-test", version: "0.0.0" },
@@ -907,9 +911,9 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_EMIT_FOREIGN_SESSION_UPDATES: "1",
-            },
+            env: toMockAgentEnv({
+              emitForeignSessionUpdates: true,
+            }),
           },
           cwd: process.cwd(),
           clientInfo: { name: "t3-test", version: "0.0.0" },
@@ -968,9 +972,9 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_EMIT_INTERLEAVED_ASSISTANT_TOOL_CALLS: "1",
-            },
+            env: toMockAgentEnv({
+              emitInterleavedAssistantToolCalls: true,
+            }),
           },
           cwd: process.cwd(),
           clientInfo: { name: "t3-test", version: "0.0.0" },
@@ -1016,7 +1020,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: { T3_ACP_EMIT_BACKGROUND_TOOL_DURING_ANSWER: "1" },
+            env: toMockAgentEnv({ emitBackgroundToolDuringAnswer: true }),
           },
           cwd: process.cwd(),
           clientInfo: { name: "t3-test", version: "0.0.0" },
@@ -1061,9 +1065,9 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_EMIT_GENERIC_TOOL_PLACEHOLDERS: "1",
-            },
+            env: toMockAgentEnv({
+              emitGenericToolPlaceholders: true,
+            }),
           },
           cwd: process.cwd(),
           clientInfo: { name: "t3-test", version: "0.0.0" },
@@ -1123,9 +1127,9 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_SESSION_LIFECYCLE: "1",
-            },
+            env: toMockAgentEnv({
+              sessionLifecycle: true,
+            }),
           },
           additionalDirectories: ["/tmp/t3-attachments"],
           extraRoots: ["/tmp/t3-tracked"],
@@ -1173,10 +1177,10 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_REQUIRE_AUTH: "1",
-              T3_ACP_SESSION_LIFECYCLE: "1",
-            },
+            env: toMockAgentEnv({
+              requireAuth: true,
+              sessionLifecycle: true,
+            }),
           },
           cwd: process.cwd(),
           resumeSessionId: "mock-session-1",
@@ -1202,9 +1206,9 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_FAIL_LOAD_SESSION: "1",
-            },
+            env: toMockAgentEnv({
+              failLoadSession: true,
+            }),
           },
           cwd: process.cwd(),
           resumeSessionId: "stale-session-id",
@@ -1223,10 +1227,10 @@ describe("AcpSessionRuntime", () => {
         ...mockRuntimeOptions,
         spawn: {
           ...mockRuntimeOptions.spawn,
-          env: {
-            T3_ACP_DELAY_LOAD_SESSION_AFTER_REPLAY: "1",
-            T3_ACP_LOAD_SESSION_DELAY_MS: "500",
-          },
+          env: toMockAgentEnv({
+            delayLoadSessionAfterReplay: true,
+            loadSessionDelayMs: 500,
+          }),
         },
         resumeSessionId: "mock-session-1",
         sessionLoadReplayIdleGap: "100 millis",
@@ -1256,11 +1260,11 @@ describe("AcpSessionRuntime", () => {
         ...mockRuntimeOptions,
         spawn: {
           ...mockRuntimeOptions.spawn,
-          env: {
-            T3_ACP_DELAY_LOAD_SESSION_AFTER_REPLAY: "1",
-            T3_ACP_LOAD_SESSION_DELAY_MS: "500",
-            T3_ACP_HOLD_SET_CONFIG_OPTION_UNTIL_LOAD_REPLY: "1",
-          },
+          env: toMockAgentEnv({
+            delayLoadSessionAfterReplay: true,
+            loadSessionDelayMs: 500,
+            holdSetConfigOptionUntilLoadReply: true,
+          }),
         },
         resumeSessionId: "mock-session-1",
         sessionLoadReplayIdleGap: "100 millis",
@@ -1292,11 +1296,11 @@ describe("AcpSessionRuntime", () => {
         ...mockRuntimeOptions,
         spawn: {
           ...mockRuntimeOptions.spawn,
-          env: {
-            T3_ACP_DELAY_LOAD_SESSION_AFTER_REPLAY: "1",
-            T3_ACP_LOAD_SESSION_DELAY_MS: "500",
-            T3_ACP_NOTIFY_MODE_BEFORE_LOAD_REPLY: "code",
-          },
+          env: toMockAgentEnv({
+            delayLoadSessionAfterReplay: true,
+            loadSessionDelayMs: 500,
+            notifyModeBeforeLoadReply: "code",
+          }),
         },
         resumeSessionId: "mock-session-1",
         sessionLoadReplayIdleGap: "100 millis",
@@ -1337,10 +1341,10 @@ describe("AcpSessionRuntime", () => {
         ...mockRuntimeOptions,
         spawn: {
           ...mockRuntimeOptions.spawn,
-          env: {
-            T3_ACP_DELAY_LOAD_SESSION_AFTER_REPLAY: "1",
-            T3_ACP_LOAD_SESSION_DELAY_MS: "500",
-          },
+          env: toMockAgentEnv({
+            delayLoadSessionAfterReplay: true,
+            loadSessionDelayMs: 500,
+          }),
         },
         resumeSessionId: "mock-session-1",
         sessionLoadReplayIdleGap: "100 millis",
@@ -1389,9 +1393,9 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_FAIL_LOAD_SESSION_AFTER_CONFIG_REPLAY: "1",
-            },
+            env: toMockAgentEnv({
+              failLoadSessionAfterConfigReplay: true,
+            }),
           },
           cwd: process.cwd(),
           clientInfo: { name: "t3-test", version: "0.0.0" },
@@ -1425,9 +1429,9 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_EMIT_LOAD_REPLAY: "1",
-            },
+            env: toMockAgentEnv({
+              emitLoadReplay: true,
+            }),
           },
           cwd: process.cwd(),
           resumeSessionId: "mock-session-1",
@@ -1456,11 +1460,11 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_EMIT_LOAD_REPLAY: "1",
-              T3_ACP_LOAD_REPLY_DELAY_MS: "500",
-              T3_ACP_REJECT_PROMPT_UNTIL_LOADED: "1",
-            },
+            env: toMockAgentEnv({
+              emitLoadReplay: true,
+              loadReplyDelayMs: 500,
+              rejectPromptUntilLoaded: true,
+            }),
           },
           cwd: process.cwd(),
           resumeSessionId: "mock-session-1",
@@ -1488,10 +1492,10 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_EMIT_LOAD_REPLAY: "1",
-              T3_ACP_LOAD_NEVER_REPLIES: "1",
-            },
+            env: toMockAgentEnv({
+              emitLoadReplay: true,
+              loadNeverReplies: true,
+            }),
           },
           cwd: process.cwd(),
           resumeSessionId: "mock-session-1",
@@ -1541,9 +1545,9 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: {
-              T3_ACP_REQUEST_LOG_PATH: requestLogPath,
-            },
+            env: toMockAgentEnv({
+              requestLogPath,
+            }),
           },
           cwd: process.cwd(),
           clientInfo: { name: "t3-test", version: "0.0.0" },
@@ -1581,7 +1585,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
-            env: { T3_ACP_REQUEST_LOG_PATH: requestLogPath },
+            env: toMockAgentEnv({ requestLogPath }),
           },
           customModels: ["cline-free/custom-model"],
         }),
@@ -1666,7 +1670,10 @@ describe("AcpSessionRuntime", () => {
         let promptsStarted = 0;
         const runtime = yield* AcpSessionRuntime.make({
           ...mockRuntimeOptions,
-          spawn: { ...mockRuntimeOptions.spawn, env: { T3_ACP_REQUEST_LOG_PATH: requestLogPath } },
+          spawn: {
+            ...mockRuntimeOptions.spawn,
+            env: toMockAgentEnv({ requestLogPath }),
+          },
           interruptPromptOnCancel: false,
           // The cancel spends a test-clock second in its outgoing record, the window in which the
           // next prompt could overtake it.

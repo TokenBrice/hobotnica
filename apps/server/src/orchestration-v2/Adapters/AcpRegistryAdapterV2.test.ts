@@ -43,6 +43,7 @@ import * as AcpRegistrySupport from "@hobotnica/provider-acp-registry/server/Acp
 import * as AcpRegistryRuntimeCoordinator from "@hobotnica/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import { ACP_SESSION_MODE_OPTION_ID } from "@hobotnica/provider-acp/server/sessionConfig";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
+import { toMockAgentEnv, type AcpMockAgentOptions } from "../../testUtils/bundledAcpAgents.ts";
 import {
   acpProcessFailure,
   type AcpAdapterV2RuntimeInput,
@@ -1479,7 +1480,7 @@ describe("AcpRegistryAdapterV2", () => {
                   spawn: {
                     command: process.execPath,
                     args: [mockAgentPath],
-                    env: { T3_ACP_SESSION_LIFECYCLE: "1" },
+                    env: toMockAgentEnv({ sessionLifecycle: true }),
                   },
                 }),
             }),
@@ -1574,17 +1575,19 @@ describe("AcpRegistryAdapterV2", () => {
                 env: {
                   ...processEnvironment,
                   // This profile advertises a `default` mode, as glm-acp-agent does.
-                  T3_ACP_ANTIGRAVITY: "1",
-                  T3_ACP_MCP_HTTP: "1",
-                  T3_ACP_REQUEST_LOG_PATH: requestLog,
-                  T3_ACP_HANG_PROMPT_FOREVER: "1",
-                  ...(httpMcpFails
-                    ? {
-                        T3_ACP_HTTP_MCP_NEW_SESSION_ERROR_DATA: JSON.stringify({
-                          details: "MCP hobotnica initialize failed: fetch failed",
-                        }),
-                      }
-                    : {}),
+                  ...toMockAgentEnv({
+                    antigravity: true,
+                    mcpHttp: true,
+                    requestLogPath: requestLog,
+                    hangPromptForever: true,
+                    ...(httpMcpFails
+                      ? {
+                          httpMcpNewSessionErrorData: {
+                            details: "MCP hobotnica initialize failed: fetch failed",
+                          },
+                        }
+                      : {}),
+                  }),
                 },
               },
             }).pipe(
@@ -1637,7 +1640,7 @@ describe("AcpRegistryAdapterV2", () => {
 
   /** A GLM session on the mock agent whose HTTP MCP setups fail for `httpMcpErrorMethods`. */
   const openGlmHttpMcpFallbackSession = Effect.fnUntraced(function* (input: {
-    readonly httpMcpErrorMethods: ReadonlyArray<string>;
+    readonly httpMcpErrorMethods: NonNullable<AcpMockAgentOptions["httpMcpErrorMethods"]>;
     /** Extra agent environment for the n-th spawned agent process, counting from 1. */
     readonly agentEnvironment?: (ordinal: number) => Record<string, string>;
   }) {
@@ -1681,14 +1684,16 @@ describe("AcpRegistryAdapterV2", () => {
             args: [mockAgentPath],
             env: {
               ...processEnvironment,
-              T3_ACP_ANTIGRAVITY: "1",
-              T3_ACP_MCP_HTTP: "1",
-              T3_ACP_SESSION_LIFECYCLE: "1",
-              T3_ACP_REQUEST_LOG_PATH: requestLog,
-              T3_ACP_HTTP_MCP_NEW_SESSION_ERROR_DATA: JSON.stringify({
-                details: "MCP hobotnica initialize failed: fetch failed",
+              ...toMockAgentEnv({
+                antigravity: true,
+                mcpHttp: true,
+                sessionLifecycle: true,
+                requestLogPath: requestLog,
+                httpMcpNewSessionErrorData: {
+                  details: "MCP hobotnica initialize failed: fetch failed",
+                },
+                httpMcpErrorMethods: input.httpMcpErrorMethods,
               }),
-              T3_ACP_HTTP_MCP_ERROR_METHODS: input.httpMcpErrorMethods.join(","),
               ...input.agentEnvironment?.(natives.length + 1),
             },
           },
@@ -1760,13 +1765,18 @@ describe("AcpRegistryAdapterV2", () => {
     };
   });
 
-  const ALL_SESSION_SETUPS = ["session/new", "session/load", "session/resume", "session/fork"];
+  const ALL_SESSION_SETUPS = [
+    "session/new",
+    "session/load",
+    "session/resume",
+    "session/fork",
+  ] as const;
 
   it.effect("keeps a stdio-fallback GLM session on stdio when a fork fails", () =>
     Effect.gen(function* () {
       const session = yield* openGlmHttpMcpFallbackSession({
         httpMcpErrorMethods: ALL_SESSION_SETUPS,
-        agentEnvironment: () => ({ T3_ACP_FAIL_FORK_SESSION: "1" }),
+        agentEnvironment: () => toMockAgentEnv({ failForkSession: true }),
       });
       yield* session.runtime
         .forkThread({
@@ -1802,7 +1812,8 @@ describe("AcpRegistryAdapterV2", () => {
       const session = yield* openGlmHttpMcpFallbackSession({
         httpMcpErrorMethods: ALL_SESSION_SETUPS,
         // The first agent refuses HTTP MCP; the second hosts a prompt that never ends.
-        agentEnvironment: (ordinal) => (ordinal === 2 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {}),
+        agentEnvironment: (ordinal) =>
+          ordinal === 2 ? toMockAgentEnv({ hangPromptForever: true }) : {},
       });
       const hung = yield* session.runTurn.pipe(Effect.forkScoped);
       yield* Queue.take(session.prompts);
@@ -1826,7 +1837,8 @@ describe("AcpRegistryAdapterV2", () => {
       const session = yield* openGlmHttpMcpFallbackSession({
         // ACP v2 resumes through `session/resume`, which the mock serves as a load.
         httpMcpErrorMethods: ["session/load", "session/resume"],
-        agentEnvironment: (ordinal) => (ordinal === 1 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {}),
+        agentEnvironment: (ordinal) =>
+          ordinal === 1 ? toMockAgentEnv({ hangPromptForever: true }) : {},
       });
       const hung = yield* session.runTurn.pipe(Effect.forkScoped);
       assert.notInclude(yield* Queue.take(session.prompts), "acp-mcp-call");

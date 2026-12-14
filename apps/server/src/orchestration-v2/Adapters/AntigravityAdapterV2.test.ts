@@ -43,6 +43,7 @@ import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
 import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
+import { toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
 import { makeAcpAdapterV2 } from "@hobotnica/provider-acp/server/adapter";
 import {
   makeAntigravityAcpRuntime,
@@ -253,11 +254,11 @@ describe("AntigravityAdapterV2 compaction", () => {
                 command: process.execPath,
                 args: [mockAgentPath],
                 cwd: input.cwd,
-                env: {
-                  T3_ACP_ANTIGRAVITY: "1",
-                  T3_ACP_AVAILABLE_COMMANDS: compact ? "compact" : "",
-                  T3_ACP_REQUEST_LOG_PATH: requestLog,
-                },
+                env: toMockAgentEnv({
+                  antigravity: true,
+                  availableCommands: compact ? ["compact"] : [],
+                  requestLogPath: requestLog,
+                }),
               },
             }).pipe(
               Effect.provideService(SecureRandom.SecureRandom, crypto),
@@ -441,7 +442,7 @@ describe("AntigravityAdapterV2 client file system", () => {
               command: process.execPath,
               args: [mockAgentPath],
               cwd: input.cwd,
-              env: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_REQUEST_LOG_PATH: requestLog },
+              env: toMockAgentEnv({ antigravity: true, requestLogPath: requestLog }),
             },
           }).pipe(
             Effect.provideService(SecureRandom.SecureRandom, crypto),
@@ -602,7 +603,7 @@ describe("AntigravityAdapterV2 workspace changes", () => {
               command: process.execPath,
               args: [mockAgentPath],
               cwd: input.cwd,
-              env: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_HANG_PROMPT_FOREVER: "1" },
+              env: toMockAgentEnv({ antigravity: true, hangPromptForever: true }),
             },
           }).pipe(
             Effect.provideService(SecureRandom.SecureRandom, crypto),
@@ -764,7 +765,7 @@ describe("AntigravityAdapterV2 html_render pages", () => {
               command: process.execPath,
               args: [mockAgentPath],
               cwd: input.cwd,
-              env: { T3_ACP_ANTIGRAVITY: "1" },
+              env: toMockAgentEnv({ antigravity: true }),
             },
           }).pipe(
             Effect.provideService(SecureRandom.SecureRandom, crypto),
@@ -1044,7 +1045,7 @@ describe("AntigravityAdapterV2 html_render pages", () => {
                 command: process.execPath,
                 args: [mockAgentPath],
                 cwd: input.cwd,
-                env: { T3_ACP_ANTIGRAVITY: "1" },
+                env: toMockAgentEnv({ antigravity: true }),
               },
             }).pipe(
               Effect.provideService(SecureRandom.SecureRandom, crypto),
@@ -1393,13 +1394,11 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
           command: process.execPath,
           args: [mockAgentPath],
           cwd: input.cwd,
-          env: {
-            T3_ACP_ANTIGRAVITY: "1",
-            ...(steering === undefined ? {} : { T3_ACP_AGENT_VERSION: steering.agentVersion }),
-            ...(options?.thoughtLevel === undefined
-              ? {}
-              : { T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL: "1" }),
-          },
+          env: toMockAgentEnv({
+            antigravity: true,
+            ...(steering === undefined ? {} : { agentVersion: steering.agentVersion }),
+            ...(options?.thoughtLevel === undefined ? {} : { antigravityThoughtLevel: true }),
+          }),
         },
       }).pipe(
         Effect.provideService(SecureRandom.SecureRandom, crypto),
@@ -3443,7 +3442,7 @@ describe("AntigravityAdapterV2 subagent reads", () => {
               command: process.execPath,
               args: [mockAgentPath],
               cwd: input.cwd,
-              env: { T3_ACP_ANTIGRAVITY: "1" },
+              env: toMockAgentEnv({ antigravity: true }),
             },
           }).pipe(
             Effect.provideService(SecureRandom.SecureRandom, crypto),
@@ -3625,7 +3624,7 @@ describe("AntigravityAdapterV2 runtime mode ceiling", () => {
               command: process.execPath,
               args: [mockAgentPath],
               cwd: input.cwd,
-              env: { T3_ACP_ANTIGRAVITY: "1" },
+              env: toMockAgentEnv({ antigravity: true }),
             },
           }).pipe(
             Effect.provideService(SecureRandom.SecureRandom, crypto),
@@ -3706,7 +3705,7 @@ describe("AntigravityAdapterV2 runtime mode ceiling", () => {
                 args: [mockAgentPath],
                 cwd: input.cwd,
                 // The agent reports a mode the driver never writes.
-                env: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_INITIAL_MODE: "yolo" },
+                env: toMockAgentEnv({ antigravity: true, initialMode: "yolo" }),
               },
             }).pipe(
               Effect.provideService(SecureRandom.SecureRandom, crypto),
@@ -3760,7 +3759,7 @@ describe("AntigravityAdapterV2 runtime mode ceiling", () => {
               command: process.execPath,
               args: [mockAgentPath],
               cwd: input.cwd,
-              env: { T3_ACP_ANTIGRAVITY: "1" },
+              env: toMockAgentEnv({ antigravity: true }),
             },
           }).pipe(
             Effect.provideService(SecureRandom.SecureRandom, crypto),
@@ -3848,13 +3847,13 @@ describe("AntigravityAdapterV2 session system prompt", () => {
                 command: process.execPath,
                 args: [mockAgentPath],
                 cwd: input.cwd,
-                env: {
-                  T3_ACP_ANTIGRAVITY: "1",
-                  T3_ACP_SYSTEM_PROMPT_APPEND: supportsAppend ? "1" : "0",
-                  T3_ACP_MCP_HTTP: "1",
-                  T3_ACP_REQUEST_LOG_PATH: requestLog,
-                  T3_ACP_HANG_PROMPT_FOREVER: "1",
-                },
+                env: toMockAgentEnv({
+                  antigravity: true,
+                  systemPromptAppend: supportsAppend,
+                  mcpHttp: true,
+                  requestLogPath: requestLog,
+                  hangPromptForever: true,
+                }),
               },
             }).pipe(
               Effect.provideService(SecureRandom.SecureRandom, crypto),
@@ -4000,7 +3999,7 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
               command: process.execPath,
               args: [mockAgentPath],
               cwd: input.cwd,
-              env: { T3_ACP_ANTIGRAVITY: "1" },
+              env: toMockAgentEnv({ antigravity: true }),
             },
           }).pipe(
             Effect.provideService(SecureRandom.SecureRandom, crypto),

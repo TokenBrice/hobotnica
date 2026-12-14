@@ -35,6 +35,7 @@ import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
+import { toMockAgentEnv } from "../testUtils/bundledAcpAgents.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const environmentId = EnvironmentId.make("deferred-acp");
@@ -192,12 +193,12 @@ const openAgent = Effect.fn("AcpDeferredTools.openAgent")(function* (
       command: process.execPath,
       args: [script],
       shell: false,
-      env: {
-        T3_ACP_MCP_REGISTRY: mode,
-        T3_ACP_MCP_HTTP: transport === "stdio" ? "0" : "1",
-        T3_ACP_MCP_ACP: transport === "acp" ? "1" : "0",
-        T3_ACP_SESSION_LIFECYCLE: "1",
-      },
+      env: toMockAgentEnv({
+        mcpRegistry: mode,
+        mcpHttp: transport !== "stdio",
+        mcpAcp: transport === "acp",
+        sessionLifecycle: true,
+      }),
     },
     cwd: process.cwd(),
     clientInfo: { name: "acp-test", version: "1" },

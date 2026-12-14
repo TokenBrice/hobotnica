@@ -41,6 +41,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   bundledAgentCompileCache,
   bundledMockAgentPath,
+  toMockAgentEnv,
 } from "../../testUtils/bundledAcpAgents.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { assert } from "@effect/vitest";
@@ -401,7 +402,6 @@ export const layerTest = Layer.mergeAll(
 export const ACP_TEST_DRIVER = ProviderDriverKind.make("acp-test");
 
 export const decodeUnknownJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
-const encodeUnknownJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 export function makeMockRuntime(input: {
   readonly childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
@@ -486,7 +486,7 @@ export function makeMockRuntime(input: {
             args: [input.mockAgentPath],
             cwd: runtimeInput.cwd,
             env: {
-              T3_ACP_SESSION_LIFECYCLE: "1",
+              ...toMockAgentEnv({ sessionLifecycle: true }),
               NODE_COMPILE_CACHE: yield* bundledAgentCompileCache,
               ...(typeof input.environment === "function"
                 ? input.environment(runtimeOrdinal)
@@ -905,11 +905,11 @@ export const runFormElicitation = (input: {
         makeRuntime: makeMockRuntime({
           childProcessSpawner,
           mockAgentPath,
-          environment: {
-            T3_ACP_EMIT_ELICITATION: "1",
-            T3_ACP_ELICITATION_SCHEMA: yield* encodeUnknownJson(input.requestedSchema),
-            T3_ACP_ELICITATION_RESPONSE_LOG_PATH: responseLog,
-          },
+          environment: toMockAgentEnv({
+            emitElicitation: true,
+            elicitationSchema: input.requestedSchema,
+            elicitationResponseLogPath: responseLog,
+          }),
         }),
       },
       selfInvocation: yield* resolveSelfInvocation(),

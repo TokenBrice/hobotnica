@@ -44,6 +44,7 @@ import {
   type AcpAdapterV2RuntimeInput,
 } from "@hobotnica/provider-acp/server/adapter";
 import { acpScopedNativeId, parseUnifiedCgroupPath } from "@hobotnica/provider-acp/testing";
+import { toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
 import {
   openAcpTestSession,
   makeTurnInput,
@@ -700,7 +701,7 @@ describe("AcpAdapterV2", () => {
             makeRuntime: makeMockRuntime({
               childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
               mockAgentPath: yield* bundledMockAgentPath,
-              environment: { T3_ACP_IDLE_ERROR: details },
+              environment: toMockAgentEnv({ idleError: details }),
             }),
           },
         });
@@ -814,7 +815,7 @@ describe("AcpAdapterV2", () => {
             childProcessSpawner,
             mockAgentPath,
             protocolEvents,
-            environment: () => ({ T3_ACP_FAIL_LOAD_SESSION: "1" }),
+            environment: () => toMockAgentEnv({ failLoadSession: true }),
           }),
         },
         selfInvocation,
@@ -874,7 +875,7 @@ describe("AcpAdapterV2", () => {
             childProcessSpawner,
             mockAgentPath,
             protocolEvents,
-            environment: { T3_ACP_FAIL_SET_MODE_CONFIG_OPTION: "1" },
+            environment: toMockAgentEnv({ failSetModeConfigOption: true }),
           }),
         },
         selfInvocation: yield* resolveSelfInvocation(),
@@ -1175,7 +1176,7 @@ describe("AcpAdapterV2", () => {
             mockAgentPath,
             protocolEvents,
             environment: (runtimeOrdinal) =>
-              runtimeOrdinal === 1 ? { T3_ACP_FAIL_LOAD_SESSION: "1" } : {},
+              runtimeOrdinal === 1 ? toMockAgentEnv({ failLoadSession: true }) : {},
           }),
         },
         selfInvocation,
@@ -1324,7 +1325,7 @@ describe("AcpAdapterV2", () => {
     Effect.gen(function* () {
       const harness = yield* makePromptInactivityHarness({
         environment: (runtimeOrdinal) =>
-          runtimeOrdinal === 1 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {},
+          runtimeOrdinal === 1 ? toMockAgentEnv({ hangPromptForever: true }) : {},
       });
       const thought = (sessionId: string) => ({
         sessionId,
@@ -1366,7 +1367,7 @@ describe("AcpAdapterV2", () => {
       } as const;
       // The agent logs the upstream error and leaves session/prompt open.
       const harness = yield* makePromptInactivityHarness({
-        environment: () => ({ T3_ACP_HANG_PROMPT_FOREVER: "1" }),
+        environment: () => toMockAgentEnv({ hangPromptForever: true }),
         watchPromptOutcome: () =>
           Effect.succeed((_result, options) =>
             Effect.succeed(
@@ -1387,7 +1388,7 @@ describe("AcpAdapterV2", () => {
   it.effect("retires a silent prompt whose outcome check dies", () =>
     Effect.gen(function* () {
       const harness = yield* makePromptInactivityHarness({
-        environment: () => ({ T3_ACP_HANG_PROMPT_FOREVER: "1" }),
+        environment: () => toMockAgentEnv({ hangPromptForever: true }),
         watchPromptOutcome: () => Effect.succeed(() => Effect.die("session log unreadable")),
       });
       yield* harness.startTurn(1);
@@ -1427,7 +1428,7 @@ describe("AcpAdapterV2", () => {
         yield* Effect.gen(function* () {
           const harness = yield* makePromptInactivityHarness({
             environment: (runtimeOrdinal) =>
-              runtimeOrdinal === 1 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {},
+              runtimeOrdinal === 1 ? toMockAgentEnv({ hangPromptForever: true }) : {},
           });
           yield* harness.startTurn(1);
           yield* TestClock.adjust("5 minutes");
@@ -1463,7 +1464,9 @@ describe("AcpAdapterV2", () => {
       Effect.gen(function* () {
         const harness = yield* makePromptInactivityHarness({
           environment: (runtimeOrdinal) =>
-            runtimeOrdinal === 1 ? { T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute" } : {},
+            runtimeOrdinal === 1
+              ? toMockAgentEnv({ emitTrackedToolCallKindThenHang: "execute" })
+              : {},
         });
         yield* harness.startTurn(1);
         yield* harness.runtime.events.pipe(
@@ -1584,9 +1587,9 @@ describe("AcpAdapterV2", () => {
       const harness = yield* makePromptInactivityHarness({
         environment: (runtimeOrdinal) =>
           runtimeOrdinal === 1
-            ? { T3_ACP_EMIT_TOOL_CALLS: "1" }
+            ? toMockAgentEnv({ emitToolCalls: true })
             : runtimeOrdinal === 2
-              ? { T3_ACP_HANG_PROMPT_FOREVER: "1" }
+              ? toMockAgentEnv({ hangPromptForever: true })
               : {},
         runtimeMode: "approval-required",
       });
@@ -1624,10 +1627,10 @@ describe("AcpAdapterV2", () => {
       const harness = yield* makePromptInactivityHarness({
         environment: (runtimeOrdinal) =>
           runtimeOrdinal === 1
-            ? {
-                T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute",
-                ...(agentExits ? {} : { T3_ACP_FAIL_PROMPT: "1" }),
-              }
+            ? toMockAgentEnv({
+                emitTrackedToolCallKindThenHang: "execute",
+                ...(agentExits ? {} : { failPrompt: true }),
+              })
             : {},
       });
       yield* harness.startTurn(1);
@@ -1665,7 +1668,7 @@ describe("AcpAdapterV2", () => {
       const sessionScope = yield* Scope.make();
       const harness = yield* makePromptInactivityHarness({
         sessionScope,
-        environment: () => ({ T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "other" }),
+        environment: () => toMockAgentEnv({ emitTrackedToolCallKindThenHang: "other" }),
       });
       const trackedToolStatus = (event: ProviderAdapter.ProviderAdapterV2Event) =>
         event.type === "turn_item.updated" &&
@@ -2004,7 +2007,7 @@ describe("AcpAdapterV2", () => {
         childProcessSpawner,
         mockAgentPath,
         protocolEvents,
-        environment: { T3_ACP_PROMPT_DELAY_MS: "100" },
+        environment: toMockAgentEnv({ promptDelayMs: 100 }),
         wrapRuntime: (nativeRuntime) => {
           nativeRuntimes.push(nativeRuntime);
           return nativeRuntime;
@@ -2482,7 +2485,7 @@ describe("AcpAdapterV2", () => {
         childProcessSpawner,
         mockAgentPath,
         protocolEvents,
-        environment: { T3_ACP_HANG_CLOSE_SESSION: "1" },
+        environment: toMockAgentEnv({ hangCloseSession: true }),
       });
       let runtimeClosed = false;
       const instanceId = ProviderInstanceId.make("acp-test");
@@ -2558,7 +2561,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath: yield* bundledMockAgentPath,
-            environment: { T3_ACP_COMPLETE_FIRST_PROMPT_ON_CANCEL: "1" },
+            environment: toMockAgentEnv({ completeFirstPromptOnCancel: true }),
             protocolEvents,
             cancelBehavior: "wait-for-prompt",
             wrapRuntime: (runtime) => {
@@ -2698,7 +2701,7 @@ describe("AcpAdapterV2", () => {
             mockAgentPath,
             ownDetachedProcessGroup: true,
             processGroupTerminationGrace: 0,
-            environment: { T3_ACP_HANG_PROMPT_FOREVER: "1" },
+            environment: toMockAgentEnv({ hangPromptForever: true }),
             protocolEvents,
           }),
         },
@@ -2768,7 +2771,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            environment: { T3_ACP_HANG_PROMPT_FOREVER: "1" },
+            environment: toMockAgentEnv({ hangPromptForever: true }),
             protocolEvents,
           }),
         },
@@ -2850,7 +2853,7 @@ describe("AcpAdapterV2", () => {
               ),
             environment: (runtimeOrdinal) => {
               runtimeOrdinalSeen = runtimeOrdinal;
-              return runtimeOrdinal === 1 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {};
+              return runtimeOrdinal === 1 ? toMockAgentEnv({ hangPromptForever: true }) : {};
             },
             protocolEvents,
           }),
@@ -2941,7 +2944,7 @@ describe("AcpAdapterV2", () => {
               ),
             environment: (runtimeOrdinal) => {
               runtimeOrdinalSeen = runtimeOrdinal;
-              return runtimeOrdinal === 1 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {};
+              return runtimeOrdinal === 1 ? toMockAgentEnv({ hangPromptForever: true }) : {};
             },
             protocolEvents,
           }),

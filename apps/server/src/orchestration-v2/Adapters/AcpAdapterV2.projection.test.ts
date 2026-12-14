@@ -28,6 +28,7 @@ import {
   makeAcpAdapterV2,
 } from "@hobotnica/provider-acp/server/adapter";
 import { acpScopedNativeId } from "@hobotnica/provider-acp/testing";
+import { toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
 import {
   openAcpTestSession,
   makeTurnInput,
@@ -751,7 +752,7 @@ describe("AcpAdapterV2", () => {
             childProcessSpawner,
             mockAgentPath,
             protocolEvents,
-            environment: { T3_ACP_EMIT_NOTICE: "1" },
+            environment: toMockAgentEnv({ emitNotice: true }),
           }),
         },
         selfInvocation,
@@ -819,7 +820,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            environment: { T3_ACP_EMIT_V2_FIDELITY: "1" },
+            environment: toMockAgentEnv({ emitV2Fidelity: true }),
             wrapRuntime: (runtime) => ({
               ...runtime,
               handleSessionUpdate: (handler) =>
@@ -1066,7 +1067,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            environment: { T3_ACP_EMIT_TERMINAL_OUTPUT_BYTES: String(1024 * 1024) },
+            environment: toMockAgentEnv({ emitTerminalOutputBytes: 1024 * 1024 }),
           }),
         },
         selfInvocation: yield* resolveSelfInvocation(),
@@ -1118,7 +1119,7 @@ describe("AcpAdapterV2", () => {
             childProcessSpawner,
             mockAgentPath,
             environment: (runtimeOrdinal) =>
-              runtimeOrdinal === 1 ? { T3_ACP_EMIT_EMPTY_SUCCESSFUL_BASH_THEN_HANG: "1" } : {},
+              runtimeOrdinal === 1 ? toMockAgentEnv({ emitEmptySuccessfulBashThenHang: true }) : {},
             ownDetachedProcessGroup: true,
             processGroupTerminationGrace: 0,
             protocolEvents,

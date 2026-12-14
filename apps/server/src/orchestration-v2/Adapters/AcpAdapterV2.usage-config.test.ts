@@ -35,6 +35,7 @@ import {
   makeAcpAdapterV2,
 } from "@hobotnica/provider-acp/server/adapter";
 import { acpScopedNativeId } from "@hobotnica/provider-acp/testing";
+import { toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
 import {
   openAcpTestSession,
   decodeAcpReplayTranscript,
@@ -423,14 +424,17 @@ describe("AcpAdapterV2", () => {
     { modeIds: "plain", environment: {}, planModeId: "architect", buildModeId: "ask" },
     {
       modeIds: "Copilot URL",
-      environment: { T3_ACP_COPILOT_MODES: "1" },
+      environment: toMockAgentEnv({ copilotModes: true }),
       planModeId: "https://agentclientprotocol.com/protocol/session-modes#plan",
       buildModeId: "https://agentclientprotocol.com/protocol/session-modes#agent",
     },
     {
       // Without a `mode` category, T3 derives no mode state and only the config option switches.
       modeIds: "Copilot URL collaboration_mode",
-      environment: { T3_ACP_COPILOT_MODES: "1", T3_ACP_MODE_OPTION_CATEGORY: "collaboration_mode" },
+      environment: toMockAgentEnv({
+        copilotModes: true,
+        modeOptionCategory: "collaboration_mode",
+      }),
       planModeId: "https://agentclientprotocol.com/protocol/session-modes#plan",
       buildModeId: "https://agentclientprotocol.com/protocol/session-modes#agent",
     },
@@ -594,7 +598,7 @@ describe("AcpAdapterV2", () => {
             childProcessSpawner,
             mockAgentPath,
             protocolEvents,
-            environment: { T3_ACP_FAIL_SET_MODE_CONFIG_OPTION: "1" },
+            environment: toMockAgentEnv({ failSetModeConfigOption: true }),
           }),
         },
         selfInvocation: yield* resolveSelfInvocation(),
@@ -840,10 +844,10 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            environment: {
-              T3_ACP_DELAY_LOAD_SESSION_AFTER_REPLAY: "1",
-              T3_ACP_LOAD_SESSION_DELAY_MS: "500",
-            },
+            environment: toMockAgentEnv({
+              delayLoadSessionAfterReplay: true,
+              loadSessionDelayMs: 500,
+            }),
             sessionLoadReplayIdleGap: "100 millis",
             wrapRuntime: (runtime) => {
               acpRuntime = runtime;
@@ -935,10 +939,10 @@ describe("AcpAdapterV2", () => {
             childProcessSpawner,
             mockAgentPath,
             protocolEvents,
-            environment: {
-              T3_ACP_DELAY_LOAD_SESSION_AFTER_REPLAY: "1",
-              T3_ACP_LOAD_SESSION_DELAY_MS: "500",
-            },
+            environment: toMockAgentEnv({
+              delayLoadSessionAfterReplay: true,
+              loadSessionDelayMs: 500,
+            }),
             sessionLoadReplayIdleGap: "100 millis",
             wrapRuntime: (runtime) => {
               acpRuntime = runtime;
@@ -1032,10 +1036,10 @@ describe("AcpAdapterV2", () => {
               childProcessSpawner,
               mockAgentPath,
               protocolEvents,
-              environment: {
-                T3_ACP_DELAY_LOAD_SESSION_AFTER_REPLAY: "1",
-                T3_ACP_LOAD_SESSION_DELAY_MS: "500",
-              },
+              environment: toMockAgentEnv({
+                delayLoadSessionAfterReplay: true,
+                loadSessionDelayMs: 500,
+              }),
               sessionLoadReplayIdleGap: "100 millis",
               wrapRuntime: (runtime) => {
                 acpRuntime = runtime;
@@ -1140,7 +1144,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            environment: { T3_ACP_EMIT_EMPTY_DEFAULT_AGENT_OPTION: "1" },
+            environment: toMockAgentEnv({ emitEmptyDefaultAgentOption: true }),
             protocolEvents,
           }),
           onSessionConfigurationUpdate: (configOptions, modeState) =>

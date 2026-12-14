@@ -25,6 +25,7 @@ import {
   type AcpAdapterV2SubagentUpdate,
 } from "@hobotnica/provider-acp/server/adapter";
 import { acpPostSettleWakeEvidence, acpScopedNativeId } from "@hobotnica/provider-acp/testing";
+import { toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
 import {
   openAcpTestSession,
   makeTurnInput,
@@ -192,7 +193,7 @@ describe("AcpAdapterV2", () => {
             makeRuntime: makeMockRuntime({
               childProcessSpawner,
               mockAgentPath,
-              environment: { T3_ACP_EMIT_GENERIC_TOOL_PLACEHOLDERS: "1" },
+              environment: toMockAgentEnv({ emitGenericToolPlaceholders: true }),
             }),
           },
           selfInvocation,
@@ -341,7 +342,7 @@ describe("AcpAdapterV2", () => {
               makeRuntime: makeMockRuntime({
                 childProcessSpawner,
                 mockAgentPath,
-                environment: { T3_ACP_EMIT_GENERIC_TOOL_PLACEHOLDERS: "1" },
+                environment: toMockAgentEnv({ emitGenericToolPlaceholders: true }),
                 wrapRuntime: (runtime) => ({
                   ...runtime,
                   handleSessionUpdate: (handler) =>
@@ -582,7 +583,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            environment: { T3_ACP_EMIT_GENERIC_TOOL_PLACEHOLDERS: "1" },
+            environment: toMockAgentEnv({ emitGenericToolPlaceholders: true }),
             protocolEvents,
             wrapRuntime: (runtime) => ({
               ...runtime,
@@ -809,7 +810,7 @@ describe("AcpAdapterV2", () => {
             makeRuntime: makeMockRuntime({
               childProcessSpawner,
               mockAgentPath,
-              environment: { T3_ACP_EMIT_GENERIC_TOOL_PLACEHOLDERS: "1" },
+              environment: toMockAgentEnv({ emitGenericToolPlaceholders: true }),
               wrapRuntime: (runtime) => ({
                 ...runtime,
                 handleSessionUpdate: (handler) =>
@@ -1086,7 +1087,7 @@ describe("AcpAdapterV2", () => {
               mockAgentPath,
               environment: (runtimeOrdinal) => {
                 runtimeOrdinalSeen = Math.max(runtimeOrdinalSeen, runtimeOrdinal);
-                return { T3_ACP_EMIT_GENERIC_TOOL_PLACEHOLDERS: "1" };
+                return toMockAgentEnv({ emitGenericToolPlaceholders: true });
               },
               wrapCancel: (cancel) =>
                 Effect.sync(() => {
@@ -1207,7 +1208,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            environment: { T3_ACP_HANG_PROMPT_FOREVER: "1" },
+            environment: toMockAgentEnv({ hangPromptForever: true }),
             ownDetachedProcessGroup: true,
             processGroupTerminationGrace: 0,
             protocolEvents,
@@ -1325,9 +1326,9 @@ describe("AcpAdapterV2", () => {
             makeRuntime: makeMockRuntime({
               childProcessSpawner,
               mockAgentPath,
-              environment: {
-                T3_ACP_EMIT_IN_TURN_TASKOUTPUT_THEN_LATE_DUPLICATE: "1",
-              },
+              environment: toMockAgentEnv({
+                emitInTurnTaskOutputThenLateDuplicate: true,
+              }),
               protocolEvents,
               wrapRuntime: (runtime) => {
                 native.current = runtime;
@@ -1648,7 +1649,7 @@ describe("AcpAdapterV2", () => {
             makeRuntime: makeMockRuntime({
               childProcessSpawner,
               mockAgentPath,
-              environment: { T3_ACP_HANG_PROMPT_FOREVER: "1" },
+              environment: toMockAgentEnv({ hangPromptForever: true }),
               protocolEvents,
               wrapRuntime: (runtime) => ({
                 ...runtime,
@@ -1877,7 +1878,7 @@ describe("AcpAdapterV2", () => {
             makeRuntime: makeMockRuntime({
               childProcessSpawner,
               mockAgentPath,
-              environment: { T3_ACP_HANG_PROMPT_FOREVER: "1" },
+              environment: toMockAgentEnv({ hangPromptForever: true }),
               protocolEvents,
               wrapRuntime: (runtime) => ({
                 ...runtime,
@@ -2176,7 +2177,7 @@ describe("AcpAdapterV2", () => {
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
-            environment: { T3_ACP_HANG_PROMPT_FOREVER: "1" },
+            environment: toMockAgentEnv({ hangPromptForever: true }),
             wrapRuntime: (runtime) => ({
               ...runtime,
               handleSessionUpdate: (handler) =>
@@ -2324,7 +2325,7 @@ describe("AcpAdapterV2", () => {
             makeRuntime: makeMockRuntime({
               childProcessSpawner,
               mockAgentPath,
-              environment: { T3_ACP_EMIT_GENERIC_TOOL_PLACEHOLDERS: "1" },
+              environment: toMockAgentEnv({ emitGenericToolPlaceholders: true }),
             }),
           },
           selfInvocation,
