@@ -1665,12 +1665,36 @@ describe("StreamHeader fused instrument header and context instrument", () => {
       },
     }));
 
-    // Split 2-line header: slot 02, 2 strong cuts, and drift warning inside .night-identity.
+    // Split single-row unified header: slot 02, 2 strong cuts, drift warning, and stream controls inside one .night-identity <header>.
+    useCockpitStore.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: {
+          ...state.shell.threadsById,
+          [threadId]: {
+            ...state.shell.threadsById[threadId]!,
+            latestRunStopRequested: true,
+          },
+        },
+      },
+      activeThread: {
+        ...state.activeThread,
+        projection: {
+          ...state.activeThread.projection!,
+          runs: [makeActiveRun(threadId, "run-split-1")],
+        },
+      },
+      subagentTelemetryByKey: {
+        "child-split-1": makeTelemetry("child-split-1", "sub-split-1", threadId),
+      },
+    }));
     await act(async () => {
-      root.render(<StreamHeader threadId={threadId} paneSlot={2} />);
+      root.render(<StreamHeader threadId={threadId} paneSlot={2} paneWorking={true} />);
       await Promise.resolve();
     });
-    const identity = container.querySelector<HTMLElement>(".night-identity")!;
+    expect(container.querySelectorAll("header")).toHaveLength(1);
+    const identity = container.querySelector<HTMLElement>("header.night-identity")!;
+    expect(identity).not.toBeNull();
     expect(identity.dataset.paneNumber).toBe("2");
     expect(identity.querySelector(".night-slot b")?.textContent).toBe("02");
     expect(
@@ -1681,6 +1705,30 @@ describe("StreamHeader fused instrument header and context instrument", () => {
     const splitDrift = identity.querySelector<HTMLElement>('[data-checkout-drift="true"]');
     expect(splitDrift?.textContent).toContain("hotfix/drift");
     expect(splitDrift?.getAttribute("title")).toBe("Launched on main");
+    expect(identity.querySelector(".hud-hdr-title")?.textContent).toContain("Release check");
+    expect(identity.querySelector('button[aria-label^="Context window"]')).not.toBeNull();
+    expect(
+      identity.querySelector('button[aria-label="Toggle Fleet Rail (Ctrl+D)"]'),
+    ).not.toBeNull();
+    expect(identity.querySelector('button[aria-label="Force stop thread"]')).not.toBeNull();
+    expect(identity.querySelector('button[aria-label="Thread actions"]')).not.toBeNull();
+    expect(identity.querySelector('button[aria-label="Focus pane 2"]')).not.toBeNull();
+    expect(identity.querySelector('button[aria-label="Close pane 2"]')).not.toBeNull();
+
+    // Inline rename works directly inside the unified split PaneHeading row.
+    act(() => {
+      identity.querySelector<HTMLButtonElement>('button[aria-label="Rename thread"]')!.click();
+    });
+    const splitTitleInput = identity.querySelector<HTMLInputElement>(
+      'input[aria-label="Thread title"]',
+    );
+    expect(splitTitleInput).not.toBeNull();
+    act(() => {
+      splitTitleInput!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    expect(identity.querySelector('input[aria-label="Thread title"]')).toBeNull();
 
     // Focus fused header: soft slot 02 + 2 cuts and reserved amber drift warning.
     const slot = document.createElement("div");

@@ -103,11 +103,16 @@ describe("SynapticTopbar", () => {
     const runtimeTrigger = topbar.querySelector<HTMLButtonElement>(
       '[data-slot="synaptic-runtime-trigger"]',
     )!;
-    expect(runtimeTrigger.textContent).toContain(":");
+    // Nominal connected loopback hides inline host text while keeping the LED, aria-label, and popover host.
+    expect(runtimeTrigger.querySelector(".syn-topbar-led")).not.toBeNull();
+    expect(runtimeTrigger.textContent?.trim()).toBe("");
+    expect(runtimeTrigger.getAttribute("aria-label")).toContain(":");
+    expect(runtimeTrigger.getAttribute("title")).toContain(":");
     act(() => runtimeTrigger.click());
     const popover = topbar.querySelector('[data-slot="synaptic-runtime-popover"]')!;
     expect(popover.textContent).toContain("LOCAL RUNTIME");
     expect(popover.textContent).toContain("connected");
+    expect(popover.querySelector(".syn-runtime-host")?.textContent).toContain(":");
     expect(popover.querySelector('[data-slot="quota-micro-bars"]')).toBeNull();
     expect(popover.textContent).not.toContain("5%");
     expect(popover.textContent).not.toContain("Claude");
@@ -118,11 +123,12 @@ describe("SynapticTopbar", () => {
     });
     expect(topbar.querySelector('[data-slot="synaptic-runtime-popover"]')).toBeNull();
 
-    // Reopening exposes degraded state and the Neural Grid health link.
+    // Reopening exposes degraded state, auto-shows inline host text, and links to Neural Grid.
     act(() => {
       useCockpitStore.setState({ connectionState: "reconnecting" });
       runtimeTrigger.click();
     });
+    expect(runtimeTrigger.textContent).toContain(":");
     const reopened = topbar.querySelector('[data-slot="synaptic-runtime-popover"]')!;
     expect(reopened.textContent).toContain("reconnecting");
     const gridLink = Array.from(reopened.querySelectorAll("button")).find((button) =>
@@ -132,6 +138,92 @@ describe("SynapticTopbar", () => {
     act(() => gridLink!.click());
     expect(useCockpitStore.getState().activeLens).toBe("grid");
     expect(useCockpitStore.getState().runtimePopoverOpen).toBe(false);
+  });
+
+  it("renders the 4-lens topbar switcher when unfused, compacts cleanly, hides when fused, and shows non-loopback host inline", async () => {
+    seedTopbarState();
+
+    act(() => {
+      root.render(<SynapticTopbar compact={false} />);
+    });
+
+    const switcher = container.querySelector<HTMLElement>('[data-slot="synaptic-lens-switcher"]')!;
+    expect(switcher).not.toBeNull();
+    const tabs = Array.from(switcher.querySelectorAll<HTMLButtonElement>("[data-lens-tab]"));
+    expect(tabs.map((tab) => tab.dataset.lensTab)).toEqual([
+      "constellation",
+      "synapse",
+      "council",
+      "grid",
+    ]);
+    expect(switcher.querySelector('[data-lens-tab="triage"]')).toBeNull();
+    expect(tabs[0]?.getAttribute("aria-current")).toBe("page");
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "1Constellation",
+      "2Synapse",
+      "3Council",
+      "5Grid",
+    ]);
+
+    act(() => tabs[2]!.click());
+    expect(useCockpitStore.getState().activeLens).toBe("council");
+    expect(tabs[2]?.getAttribute("aria-current")).toBe("page");
+    expect(tabs[0]?.getAttribute("aria-current")).toBeNull();
+
+    try {
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+      expect(tabs.map((tab) => tab.textContent)).toEqual([
+        "1Сазвежђе",
+        "2Синапса",
+        "3Веће",
+        "5Мрежа",
+      ]);
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+    }
+
+    // Compact unfused topbar folds labels into numbered pills while preserving accessible names.
+    act(() => {
+      root.render(<SynapticTopbar compact={true} fusedStream={false} />);
+    });
+    const compactTabs = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-slot="synaptic-lens-switcher"] [data-lens-tab]',
+      ),
+    );
+    expect(compactTabs.map((tab) => tab.textContent)).toEqual(["1", "2", "3", "5"]);
+    expect(compactTabs[1]?.getAttribute("aria-label")).toBe("Synapse (Ctrl+2)");
+
+    // Fused stream topbar omits the lens switcher so StreamHeader owns the full horizontal slot.
+    act(() => {
+      root.render(<SynapticTopbar compact={false} fusedStream={true} />);
+    });
+    expect(container.querySelector('[data-slot="synaptic-lens-switcher"]')).toBeNull();
+
+    // Non-loopback host stays visible inline even when connected.
+    const originalLocation = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...originalLocation, host: "devbox.tailnet:3873" },
+    });
+    try {
+      act(() => {
+        useCockpitStore.setState({ connectionState: "connected" });
+        root.render(<SynapticTopbar compact={false} fusedStream={false} />);
+      });
+      expect(
+        container.querySelector('[data-slot="synaptic-runtime-trigger"]')?.textContent,
+      ).toContain("devbox.tailnet:3873");
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
   });
 
   it("preserves attention navigation, responsive identity, fused slot, and live Serbian Cyrillic status line", async () => {

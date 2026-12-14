@@ -1,6 +1,6 @@
 import { useChangeBadge } from "../threadChanges.ts";
 import { Maximize2, X } from "lucide-react";
-import { memo, type ReactNode } from "react";
+import { memo, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useT } from "../../i18n/index.ts";
 import { rootSession } from "../../state/chatWorkspace.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
@@ -50,9 +50,15 @@ export function PaneHeading({
   slot,
   working,
   attention,
+  onContextMenu,
+  titleSlot,
+  actionsSlot,
   children,
 }: {
   readonly children?: ReactNode;
+  readonly titleSlot?: ReactNode;
+  readonly actionsSlot?: ReactNode;
+  readonly onContextMenu?: ((event: ReactMouseEvent<HTMLElement>) => void) | undefined;
   readonly threadId: string;
   readonly projectId: string;
   readonly slot: number;
@@ -89,7 +95,11 @@ export function PaneHeading({
           ? t("Working")
           : t("Idle");
   return (
-    <div className="night-identity @container/header" data-pane-number={slot}>
+    <header
+      className="night-identity @container/header"
+      data-pane-number={slot}
+      onContextMenu={onContextMenu}
+    >
       <ProjectOrbit slot={slot} />
       <span className="night-slot" data-open-pane={slot}>
         <b>0{slot}</b>
@@ -103,6 +113,7 @@ export function PaneHeading({
       <span className="night-project truncate" title={project?.title}>
         {project?.title ?? t("Scratch")}
       </span>
+      {titleSlot ? <div className="night-title">{titleSlot}</div> : null}
       <div className="night-checkout">{children}</div>
       <span
         data-state={status}
@@ -112,6 +123,7 @@ export function PaneHeading({
       >
         {change?.label ?? statusLabel}
       </span>
+      {actionsSlot ? <div className="night-actions">{actionsSlot}</div> : null}
       <button
         type="button"
         title={t("Focus this chat")}
@@ -129,6 +141,6 @@ export function PaneHeading({
       >
         <X size={15} />
       </button>
-    </div>
+    </header>
   );
 }

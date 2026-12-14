@@ -25,6 +25,9 @@ export default {
   "CONSTELLATION // ORCHESTRATORS {orchestrators} · ACTIVE AGENTS {seats}":
     "САЗВЕЖЂЕ // ОРКЕСТРАТОРИ {orchestrators} · АКТИВНИ АГЕНТИ {seats}",
   SYNAPSE: "СИНАПСА",
+  Synapse: "Синапса",
+  Grid: "Мрежа",
+  Lenses: "Прикази",
   "Untitled thread": "Нит без наслова",
   "SYNAPSE // NEW MISSION": "СИНАПСА // НОВИ ЗАДАТАК",
   "COUNCIL ARENA": "ВЕЋЕ",

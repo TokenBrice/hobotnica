@@ -475,7 +475,7 @@ export function PullRequestPill({ thread, checkoutDrift = false }: PullRequestPi
         title={circuit
           .map((node) => `${circuitStageLabel(node.stage, t)}: ${node.detail}`)
           .join(" ▸ ")}
-        className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 font-mono text-xs ${
+        className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 font-mono text-xs ${
           open
             ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
             : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"

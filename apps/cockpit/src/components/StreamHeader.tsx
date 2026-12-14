@@ -590,6 +590,328 @@ export const StreamHeader = memo(function StreamHeader({
     </>
   );
 
+  const titleCluster = (
+    <>
+      {editingTitle ? (
+        <form onSubmit={commitTitle} className="hud-hdr-title flex-1">
+          <input
+            type="text"
+            autoFocus
+            value={titleDraft}
+            onChange={(event) => setTitleDraft(event.target.value)}
+            onBlur={() => commitTitle()}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                committedRef.current = true;
+                restoreTitleFocusRef.current = true;
+                setTitleDraft(thread.title);
+                setEditingTitle(false);
+              }
+            }}
+            aria-label={t("Thread title")}
+            className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-focus)] bg-[var(--surface-panel)] px-2 py-0.5 text-sm font-medium tracking-[-0.01em] text-[var(--ink-primary)] focus:outline-none"
+          />
+        </form>
+      ) : (
+        <div className="hud-hdr-title group/title flex flex-1 items-center gap-1">
+          <button
+            ref={titleButtonRef}
+            type="button"
+            onDoubleClick={startEditingTitle}
+            title={displayTitle}
+            aria-label={t("Thread title: {title}", { title: displayTitle })}
+            className="min-w-0 max-w-full cursor-default truncate rounded-[var(--radius-control)] px-1 py-0.5 text-left text-sm font-medium tracking-[-0.01em] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+          >
+            {displayTitle}
+          </button>
+          <button
+            type="button"
+            onClick={startEditingTitle}
+            aria-label={t("Rename thread")}
+            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] opacity-0 transition-opacity group-hover/title:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100"
+          >
+            <Pencil className="h-3 w-3" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {settled ? (
+        <span
+          data-settled-chip="true"
+          className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] px-1.5 text-2xs font-medium text-[var(--ink-muted)]"
+        >
+          {t("Settled")}
+        </span>
+      ) : null}
+
+      {returnLabel !== null ? (
+        <button
+          type="button"
+          onClick={returnToInterruptedWork}
+          aria-label={returnLabel}
+          title={`${returnLabel} (${SHORTCUT.back})`}
+          className="inline-flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-full px-2 text-2xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        >
+          <Undo2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span className="hidden truncate @[480px]/header:inline">{returnLabel}</span>
+        </button>
+      ) : null}
+    </>
+  );
+
+  const actionsCluster = (
+    <div className="flex shrink-0 flex-nowrap items-center gap-1">
+      {contextUsage !== null ? (
+        <div ref={contextContainerRef} className="relative shrink-0">
+          <button
+            ref={contextTriggerRef}
+            type="button"
+            onClick={() =>
+              setContextPopoverThreadId((prev) => (prev === activeThreadId ? null : activeThreadId))
+            }
+            aria-haspopup="dialog"
+            aria-expanded={contextPopoverOpen}
+            title={formatContextBreakdownTitle(contextUsage, t)}
+            aria-label={t("Context window {tokens} tokens used", {
+              tokens: formatCompactTokens(contextUsage.usedTokens),
+            })}
+            data-context-instrument-tone={contextTone}
+            className={`hud-hdr-bracket inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-xs tabular-nums transition-colors ${
+              contextPopoverOpen
+                ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                : contextCritical
+                  ? "bg-[var(--status-failed-surface)] text-[var(--status-failed)] hover:bg-[var(--status-failed)]/20"
+                  : contextWarn
+                    ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
+                    : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            <span
+              data-context-instrument="full"
+              className="hidden items-center gap-1.5 @[760px]/header:inline-flex"
+            >
+              <HudLedMeter
+                percent={contextMeterPercent}
+                cachedPercent={contextCachedPercent}
+                thresholdPercent={contextThresholdPercent}
+                segments={24}
+                width={96}
+                height={12}
+                tone={contextTone}
+                ariaLabel={t("Context window usage")}
+              />
+              <span className="font-mono text-2xs">
+                {formatCompactTokens(contextUsage.usedTokens)}
+                {contextUsage.maxTokens !== null
+                  ? `/${formatCompactTokens(contextUsage.maxTokens)}`
+                  : ""}
+              </span>
+            </span>
+            <span
+              data-context-instrument="micro"
+              className="inline-flex items-center gap-1 @[760px]/header:hidden"
+            >
+              <HudLedMeter
+                percent={contextMeterPercent}
+                cachedPercent={contextCachedPercent}
+                thresholdPercent={contextThresholdPercent}
+                segments={10}
+                width={40}
+                height={10}
+                tone={contextTone}
+                ariaLabel={t("Context window usage")}
+                className="hud-hdr-tight"
+              />
+              <span
+                data-context-warn-badge={contextWarn ? "true" : undefined}
+                className="inline-flex items-center gap-1 font-mono text-2xs font-medium"
+              >
+                {contextPercentRounded !== null ? (
+                  `${contextPercentRounded}%`
+                ) : (
+                  <>
+                    {contextWarn ? (
+                      <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    ) : null}
+                    <span>
+                      {Number.isFinite(contextUsage.usedTokens) && contextUsage.usedTokens > 0
+                        ? formatCompactTokens(contextUsage.usedTokens)
+                        : contextWarn
+                          ? t("Warn")
+                          : "0"}
+                    </span>
+                  </>
+                )}
+              </span>
+            </span>
+          </button>
+
+          {contextPopoverOpen ? (
+            <PanelErrorBoundary
+              panelName={t("Context Window")}
+              inline={true}
+              onDismiss={() => closeContextPopover()}
+            >
+              <Suspense fallback={null}>
+                <ContextBreakdownPopover
+                  usage={contextUsage}
+                  runLedger={runLedger}
+                  containerRef={contextContainerRef}
+                  onClose={closeContextPopover}
+                />
+              </Suspense>
+            </PanelErrorBoundary>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!showRawDelegationTools ? (
+        <button
+          ref={narrativeToggleRef}
+          type="button"
+          data-narrative-focus-toggle=""
+          onClick={() => setSynapseNarrativeFocus(!synapseNarrativeFocus)}
+          aria-pressed={synapseNarrativeFocus}
+          aria-label={t("Summarize routine tools")}
+          title={
+            synapseNarrativeFocus
+              ? t("Show individual routine tools")
+              : t("Summarize routine tools")
+          }
+          className={`hud-hdr-bracket hud-hdr-fold inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 font-mono text-2xs transition-colors ${
+            synapseNarrativeFocus
+              ? "bg-[var(--syn-cyan-surface)] text-[var(--syn-cyan)]"
+              : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          }`}
+        >
+          <ListCollapse className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span className="hud-hdr-label hidden @[560px]/header:inline">
+            {synapseNarrativeFocus ? t("Grouped") : t("Tools")}
+          </span>
+        </button>
+      ) : null}
+
+      {showFleetToggle ? (
+        <button
+          ref={fleetToggleRef}
+          type="button"
+          onClick={handleToggleFleet}
+          aria-label={t("Toggle Fleet Rail ({keys})", { keys: SHORTCUT.fleet })}
+          title={t("{total} total in thread, {active} active ({keys})", {
+            keys: SHORTCUT.fleet,
+            total: totalAgentCount,
+            active: activeAgentCount,
+          })}
+          aria-pressed={effectiveFleetVisible}
+          className={`hud-hdr-bracket hud-hdr-tight inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] text-xs transition-colors ${
+            totalAgentCount > 0 ? "px-2" : "w-7"
+          } ${
+            effectiveFleetVisible
+              ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
+              : fleetNeedsYouTint
+                ? "bg-[var(--status-needs-you-surface)] font-medium text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
+                : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          }`}
+        >
+          <PanelRight className="h-3.5 w-3.5 shrink-0" />
+          {totalAgentCount > 0 ? (
+            <>
+              <span className="hud-hdr-label hidden @[560px]/header:inline">{t("Fleet")}</span>
+              <span
+                data-fleet-status-dot={fleetSummary.worstTone}
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: FLEET_TONE_DOT_COLOR[fleetSummary.worstTone] }}
+              />
+              <span className="tabular-nums font-mono text-2xs">
+                {activeAgentCount > 0 ? `${activeAgentCount}/${totalAgentCount}` : totalAgentCount}
+              </span>
+            </>
+          ) : null}
+        </button>
+      ) : null}
+
+      {!synapseStageInline && (compareCandidateCount >= 2 || compareOpen) ? (
+        <button
+          ref={compareToggleRef}
+          type="button"
+          onClick={handleToggleCompare}
+          title={t("Toggle Council Compare ({keys})", { keys: SHORTCUT.council })}
+          aria-label={t("Toggle Council Compare ({keys})", { keys: SHORTCUT.council })}
+          aria-pressed={compareOpen}
+          className={`hud-hdr-bracket hud-hdr-fold inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-xs ${
+            compareOpen
+              ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
+              : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          }`}
+        >
+          <Columns2 className="h-3.5 w-3.5 shrink-0" />
+          <span className="hud-hdr-compare hidden @[480px]/header:inline">{t("Compare")}</span>
+        </button>
+      ) : null}
+
+      {activeRun && stopRequested ? (
+        <button
+          type="button"
+          disabled={stopping === true}
+          onClick={() => void stopRun(thread.id, activeRun.id, "force")}
+          aria-label={t("Force stop thread")}
+          data-urgent-stop="true"
+          className="hud-hdr-bracket hud-hdr-urgent inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-2 text-xs font-medium text-[var(--status-failed)] hover:bg-[var(--status-failed)]/20 disabled:opacity-50"
+        >
+          <OctagonX className="h-3.5 w-3.5 shrink-0" />
+          <span className="hud-hdr-stop-label">
+            {stopping ? t("Stopping...") : t("Force stop")}
+          </span>
+        </button>
+      ) : null}
+
+      <button
+        type="button"
+        onClick={handleToggleSettle}
+        aria-label={settled ? t("Move thread to active") : t("Settle thread")}
+        title={settled ? t("Move to active") : t("Settle")}
+        className="hidden size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] @[920px]/header:inline-flex"
+      >
+        {settled ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
+      </button>
+
+      <button
+        type="button"
+        onPointerDown={() => {
+          menuWasOpenOnPressRef.current = menuOpen;
+        }}
+        onPointerCancel={() => {
+          menuWasOpenOnPressRef.current = false;
+        }}
+        onClick={(event) => {
+          const menuWasOpenOnPress = menuWasOpenOnPressRef.current;
+          menuWasOpenOnPressRef.current = false;
+          // The menu's outside-press handler already closed it; a second press must not reopen.
+          // Keyboard activation (detail 0) never follows that press, so it always opens.
+          if (event.detail !== 0 && menuWasOpenOnPress) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          openOverflowMenu(rect.right, rect.bottom + 6, {
+            returnFocusTo: event.currentTarget,
+            align: "end",
+          });
+        }}
+        aria-label={overflowMenuLabel}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        className={`hud-hdr-bracket inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] ${
+          menuOpen
+            ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+            : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        }`}
+      >
+        <MoreHorizontal className="h-4 w-4" />
+      </button>
+    </div>
+  );
+
   const row = (
     <div className="flex h-full w-full flex-nowrap items-center justify-between gap-2.5">
       <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -667,331 +989,11 @@ export const StreamHeader = memo(function StreamHeader({
           </>
         ) : null}
 
-        {editingTitle ? (
-          <form onSubmit={commitTitle} className="hud-hdr-title flex-1">
-            <input
-              type="text"
-              autoFocus
-              value={titleDraft}
-              onChange={(event) => setTitleDraft(event.target.value)}
-              onBlur={() => commitTitle()}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  committedRef.current = true;
-                  restoreTitleFocusRef.current = true;
-                  setTitleDraft(thread.title);
-                  setEditingTitle(false);
-                }
-              }}
-              aria-label={t("Thread title")}
-              className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-focus)] bg-[var(--surface-panel)] px-2 py-0.5 text-sm font-medium tracking-[-0.01em] text-[var(--ink-primary)] focus:outline-none"
-            />
-          </form>
-        ) : (
-          <div className="hud-hdr-title group/title flex flex-1 items-center gap-1">
-            <button
-              ref={titleButtonRef}
-              type="button"
-              onDoubleClick={startEditingTitle}
-              title={displayTitle}
-              aria-label={t("Thread title: {title}", { title: displayTitle })}
-              className="min-w-0 max-w-full cursor-default truncate rounded-[var(--radius-control)] px-1 py-0.5 text-left text-sm font-medium tracking-[-0.01em] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
-            >
-              {displayTitle}
-            </button>
-            <button
-              type="button"
-              onClick={startEditingTitle}
-              aria-label={t("Rename thread")}
-              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] opacity-0 transition-opacity group-hover/title:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100"
-            >
-              <Pencil className="h-3 w-3" aria-hidden="true" />
-            </button>
-          </div>
-        )}
-
-        {settled ? (
-          <span
-            data-settled-chip="true"
-            className="inline-flex h-5 shrink-0 items-center rounded-[var(--radius-chip)] border border-[var(--hairline-subtle)] px-1.5 text-2xs font-medium text-[var(--ink-muted)]"
-          >
-            {t("Settled")}
-          </span>
-        ) : null}
-
-        {paneSlot === undefined ? checkout : null}
-        {returnLabel !== null ? (
-          <button
-            type="button"
-            onClick={returnToInterruptedWork}
-            aria-label={returnLabel}
-            title={`${returnLabel} (${SHORTCUT.back})`}
-            className="inline-flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-full px-2 text-2xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-          >
-            <Undo2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span className="hidden truncate @[480px]/header:inline">{returnLabel}</span>
-          </button>
-        ) : null}
+        {titleCluster}
+        {checkout}
       </div>
 
-      <div className="flex shrink-0 flex-nowrap items-center gap-1">
-        {contextUsage !== null ? (
-          <div ref={contextContainerRef} className="relative shrink-0">
-            <button
-              ref={contextTriggerRef}
-              type="button"
-              onClick={() =>
-                setContextPopoverThreadId((prev) =>
-                  prev === activeThreadId ? null : activeThreadId,
-                )
-              }
-              aria-haspopup="dialog"
-              aria-expanded={contextPopoverOpen}
-              title={formatContextBreakdownTitle(contextUsage, t)}
-              aria-label={t("Context window {tokens} tokens used", {
-                tokens: formatCompactTokens(contextUsage.usedTokens),
-              })}
-              data-context-instrument-tone={contextTone}
-              className={`hud-hdr-bracket inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-xs tabular-nums transition-colors ${
-                contextPopoverOpen
-                  ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                  : contextCritical
-                    ? "bg-[var(--status-failed-surface)] text-[var(--status-failed)] hover:bg-[var(--status-failed)]/20"
-                    : contextWarn
-                      ? "bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
-                      : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              <span
-                data-context-instrument="full"
-                className="hidden items-center gap-1.5 @[760px]/header:inline-flex"
-              >
-                <HudLedMeter
-                  percent={contextMeterPercent}
-                  cachedPercent={contextCachedPercent}
-                  thresholdPercent={contextThresholdPercent}
-                  segments={24}
-                  width={96}
-                  height={12}
-                  tone={contextTone}
-                  ariaLabel={t("Context window usage")}
-                />
-                <span className="font-mono text-2xs">
-                  {formatCompactTokens(contextUsage.usedTokens)}
-                  {contextUsage.maxTokens !== null
-                    ? `/${formatCompactTokens(contextUsage.maxTokens)}`
-                    : ""}
-                </span>
-              </span>
-              <span
-                data-context-instrument="micro"
-                className="inline-flex items-center gap-1 @[760px]/header:hidden"
-              >
-                <HudLedMeter
-                  percent={contextMeterPercent}
-                  cachedPercent={contextCachedPercent}
-                  thresholdPercent={contextThresholdPercent}
-                  segments={10}
-                  width={40}
-                  height={10}
-                  tone={contextTone}
-                  ariaLabel={t("Context window usage")}
-                  className="hud-hdr-tight"
-                />
-                <span
-                  data-context-warn-badge={contextWarn ? "true" : undefined}
-                  className="inline-flex items-center gap-1 font-mono text-2xs font-medium"
-                >
-                  {contextPercentRounded !== null ? (
-                    `${contextPercentRounded}%`
-                  ) : (
-                    <>
-                      {contextWarn ? (
-                        <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      ) : null}
-                      <span>
-                        {Number.isFinite(contextUsage.usedTokens) && contextUsage.usedTokens > 0
-                          ? formatCompactTokens(contextUsage.usedTokens)
-                          : contextWarn
-                            ? t("Warn")
-                            : "0"}
-                      </span>
-                    </>
-                  )}
-                </span>
-              </span>
-            </button>
-
-            {contextPopoverOpen ? (
-              <PanelErrorBoundary
-                panelName={t("Context Window")}
-                inline={true}
-                onDismiss={() => closeContextPopover()}
-              >
-                <Suspense fallback={null}>
-                  <ContextBreakdownPopover
-                    usage={contextUsage}
-                    runLedger={runLedger}
-                    containerRef={contextContainerRef}
-                    onClose={closeContextPopover}
-                  />
-                </Suspense>
-              </PanelErrorBoundary>
-            ) : null}
-          </div>
-        ) : null}
-
-        {!showRawDelegationTools ? (
-          <button
-            ref={narrativeToggleRef}
-            type="button"
-            data-narrative-focus-toggle=""
-            onClick={() => setSynapseNarrativeFocus(!synapseNarrativeFocus)}
-            aria-pressed={synapseNarrativeFocus}
-            aria-label={t("Summarize routine tools")}
-            title={
-              synapseNarrativeFocus
-                ? t("Show individual routine tools")
-                : t("Summarize routine tools")
-            }
-            className={`hud-hdr-bracket hud-hdr-fold inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 font-mono text-2xs transition-colors ${
-              synapseNarrativeFocus
-                ? "bg-[var(--syn-cyan-surface)] text-[var(--syn-cyan)]"
-                : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            <ListCollapse className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span className="hud-hdr-label hidden @[560px]/header:inline">
-              {synapseNarrativeFocus ? t("Grouped") : t("Tools")}
-            </span>
-          </button>
-        ) : null}
-
-        {showFleetToggle ? (
-          <button
-            ref={fleetToggleRef}
-            type="button"
-            onClick={handleToggleFleet}
-            aria-label={t("Toggle Fleet Rail ({keys})", { keys: SHORTCUT.fleet })}
-            title={t("{total} total in thread, {active} active ({keys})", {
-              keys: SHORTCUT.fleet,
-              total: totalAgentCount,
-              active: activeAgentCount,
-            })}
-            aria-pressed={effectiveFleetVisible}
-            className={`hud-hdr-bracket hud-hdr-tight inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] text-xs transition-colors ${
-              totalAgentCount > 0 ? "px-2" : "w-7"
-            } ${
-              effectiveFleetVisible
-                ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
-                : fleetNeedsYouTint
-                  ? "bg-[var(--status-needs-you-surface)] font-medium text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
-                  : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            <PanelRight className="h-3.5 w-3.5 shrink-0" />
-            {totalAgentCount > 0 ? (
-              <>
-                <span className="hud-hdr-label hidden @[560px]/header:inline">{t("Fleet")}</span>
-                <span
-                  data-fleet-status-dot={fleetSummary.worstTone}
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: FLEET_TONE_DOT_COLOR[fleetSummary.worstTone] }}
-                />
-                <span className="tabular-nums font-mono text-2xs">
-                  {activeAgentCount > 0
-                    ? `${activeAgentCount}/${totalAgentCount}`
-                    : totalAgentCount}
-                </span>
-              </>
-            ) : null}
-          </button>
-        ) : null}
-
-        {!synapseStageInline && (compareCandidateCount >= 2 || compareOpen) ? (
-          <button
-            ref={compareToggleRef}
-            type="button"
-            onClick={handleToggleCompare}
-            title={t("Toggle Council Compare ({keys})", { keys: SHORTCUT.council })}
-            aria-label={t("Toggle Council Compare ({keys})", { keys: SHORTCUT.council })}
-            aria-pressed={compareOpen}
-            className={`hud-hdr-bracket hud-hdr-fold inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] px-2 text-xs ${
-              compareOpen
-                ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)]"
-                : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            <Columns2 className="h-3.5 w-3.5 shrink-0" />
-            <span className="hud-hdr-compare hidden @[480px]/header:inline">{t("Compare")}</span>
-          </button>
-        ) : null}
-
-        {activeRun && stopRequested ? (
-          <button
-            type="button"
-            disabled={stopping === true}
-            onClick={() => void stopRun(thread.id, activeRun.id, "force")}
-            aria-label={t("Force stop thread")}
-            data-urgent-stop="true"
-            className="hud-hdr-bracket hud-hdr-urgent inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-2 text-xs font-medium text-[var(--status-failed)] hover:bg-[var(--status-failed)]/20 disabled:opacity-50"
-          >
-            <OctagonX className="h-3.5 w-3.5 shrink-0" />
-            <span className="hud-hdr-stop-label">
-              {stopping ? t("Stopping...") : t("Force stop")}
-            </span>
-          </button>
-        ) : null}
-
-        <button
-          type="button"
-          onClick={handleToggleSettle}
-          aria-label={settled ? t("Move thread to active") : t("Settle thread")}
-          title={settled ? t("Move to active") : t("Settle")}
-          className="hidden size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] @[920px]/header:inline-flex"
-        >
-          {settled ? (
-            <ArchiveRestore className="h-3.5 w-3.5" />
-          ) : (
-            <Archive className="h-3.5 w-3.5" />
-          )}
-        </button>
-
-        <button
-          type="button"
-          onPointerDown={() => {
-            menuWasOpenOnPressRef.current = menuOpen;
-          }}
-          onPointerCancel={() => {
-            menuWasOpenOnPressRef.current = false;
-          }}
-          onClick={(event) => {
-            const menuWasOpenOnPress = menuWasOpenOnPressRef.current;
-            menuWasOpenOnPressRef.current = false;
-            // The menu's outside-press handler already closed it; a second press must not reopen.
-            // Keyboard activation (detail 0) never follows that press, so it always opens.
-            if (event.detail !== 0 && menuWasOpenOnPress) return;
-            const rect = event.currentTarget.getBoundingClientRect();
-            openOverflowMenu(rect.right, rect.bottom + 6, {
-              returnFocusTo: event.currentTarget,
-              align: "end",
-            });
-          }}
-          aria-label={overflowMenuLabel}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          className={`hud-hdr-bracket inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] ${
-            menuOpen
-              ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-              : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-          }`}
-        >
-          <MoreHorizontal className="h-4 w-4" />
-        </button>
-      </div>
+      {actionsCluster}
     </div>
   );
 
@@ -1011,25 +1013,29 @@ export const StreamHeader = memo(function StreamHeader({
     );
   }
 
-  return (
-    <>
-      {paneSlot !== undefined ? (
-        <PaneHeading
-          threadId={activeThreadId}
-          projectId={thread.projectId}
-          slot={paneSlot}
-          working={paneWorking}
-          attention={paneAttention}
-        >
-          {checkout}
-        </PaneHeading>
-      ) : null}
-      <header
+  if (paneSlot !== undefined) {
+    return (
+      <PaneHeading
+        threadId={activeThreadId}
+        projectId={thread.projectId}
+        slot={paneSlot}
+        working={paneWorking}
+        attention={paneAttention}
         onContextMenu={handleHeaderContextMenu}
-        className="h-[var(--topbar-height)] shrink-0 border-b border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3.5 @container/header"
+        titleSlot={titleCluster}
+        actionsSlot={actionsCluster}
       >
-        {row}
-      </header>
-    </>
+        {checkout}
+      </PaneHeading>
+    );
+  }
+
+  return (
+    <header
+      onContextMenu={handleHeaderContextMenu}
+      className="h-[var(--topbar-height)] shrink-0 border-b border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] px-3.5 @container/header"
+    >
+      {row}
+    </header>
   );
 });

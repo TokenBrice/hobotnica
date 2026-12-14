@@ -5,6 +5,21 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import "../../styles/synaptic.css";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { selectConstellationTopbarSummary } from "../../state/constellationTopbarSummary.ts";
+import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
+
+const TOPBAR_LENSES = [
+  { id: "constellation", index: "1", labelKey: "Constellation", shortcut: SHORTCUT.constellation },
+  { id: "synapse", index: "2", labelKey: "Synapse", shortcut: SHORTCUT.synapse },
+  { id: "council", index: "3", labelKey: "Council", shortcut: SHORTCUT.council },
+  { id: "grid", index: "5", labelKey: "Grid", shortcut: SHORTCUT.grid },
+] as const;
+
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  if (normalized === "::1" || normalized.startsWith("[::1]")) return true;
+  const hostname = normalized.split(":")[0] ?? "";
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname.startsWith("127.");
+}
 
 export interface SynapticTopbarProps {
   /** Synapse hands the bar's middle to the live stream header, which portals into the slot. */
@@ -127,7 +142,8 @@ export const SynapticTopbar = memo(function SynapticTopbar({
       ? globalThis.window.location.host
       : "127.0.0.1:3873";
 
-  const showHostInline = !fusedStream && !compact;
+  const showHostInline =
+    !fusedStream && !compact && !(connectionState === "connected" && isLoopbackHost(hostLabel));
   const needsYouLabel = compact
     ? String(globalNeedsYouCount)
     : t("{count} NEEDS YOU", { count: globalNeedsYouCount });
@@ -177,6 +193,31 @@ export const SynapticTopbar = memo(function SynapticTopbar({
           </span>
         )}
       </div>
+
+      {fusedStream ? null : (
+        <nav aria-label={t("Lenses")} data-slot="synaptic-lens-switcher" className="syn-lens-nav">
+          {TOPBAR_LENSES.map((lens) => {
+            const label = t(lens.labelKey);
+            return (
+              <button
+                key={lens.id}
+                type="button"
+                data-lens-tab={lens.id}
+                aria-current={activeLens === lens.id ? "page" : undefined}
+                aria-label={`${label} (${lens.shortcut})`}
+                title={`${label} (${lens.shortcut})`}
+                onClick={() => setActiveLens(lens.id)}
+                className="syn-lens-btn"
+              >
+                <span className="syn-lens-idx" aria-hidden="true">
+                  {lens.index}
+                </span>
+                {compact ? null : <span>{label}</span>}
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       <div className="flex shrink-0 items-center gap-2">
         {globalNeedsYouCount <= 0 ? null : (

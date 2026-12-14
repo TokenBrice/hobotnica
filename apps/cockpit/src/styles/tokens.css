@@ -24,19 +24,65 @@
 }
 
 @font-face {
-  font-family: "Hobotnica Mono";
-  src: url("../assets/fonts/jetbrains-mono-400.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
+  font-family: "Hobotnica Sans";
+  src: url("../assets/fonts/inter-var-italic-latin.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: italic;
   font-display: swap;
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2190-2199, U+2212, U+25A0-25FF, U+2713-2717, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Hobotnica Sans";
+  src: url("../assets/fonts/inter-var-italic-cyrillic.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: italic;
+  font-display: swap;
+  unicode-range: U+0400-04FF, U+0500-052F;
 }
 
 @font-face {
   font-family: "Hobotnica Mono";
-  src: url("../assets/fonts/jetbrains-mono-500.woff2") format("woff2");
-  font-weight: 500;
+  src: url("../assets/fonts/martian-mono-var-latin.woff2") format("woff2");
+  font-weight: 300 800;
+  font-stretch: 75% 112.5%;
   font-style: normal;
   font-display: swap;
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2190-2199, U+2212, U+25A0-25FF, U+2713-2717, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Hobotnica Mono";
+  src: url("../assets/fonts/martian-mono-var-cyrillic.woff2") format("woff2");
+  font-weight: 300 800;
+  font-stretch: 75% 112.5%;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0400-04FF, U+0500-052F;
+}
+
+@font-face {
+  font-family: "Hobotnica Display";
+  src: url("../assets/fonts/unbounded-var-latin.woff2") format("woff2");
+  font-weight: 500 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2190-2199, U+2212, U+25A0-25FF, U+2713-2717, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Hobotnica Display";
+  src: url("../assets/fonts/unbounded-var-cyrillic.woff2") format("woff2");
+  font-weight: 500 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0400-04FF, U+0500-052F;
 }
 
 @theme {
@@ -44,8 +90,8 @@
     "Hobotnica Sans", "Inter Variable", "Inter", "Adwaita Sans", -apple-system, BlinkMacSystemFont,
     "Segoe UI", system-ui, sans-serif;
   --font-mono:
-    "Hobotnica Mono", "JetBrains Mono", "SF Mono", "SFMono-Regular", Menlo, Consolas, ui-monospace,
-    monospace;
+    "Hobotnica Mono", "JetBrains Mono", "SF Mono", "Hobotnica Sans", ui-monospace, monospace;
+  --font-display: "Hobotnica Display", var(--font-sans);
 }
 
 @theme inline {
@@ -135,7 +181,17 @@
   --radius-card: 8px;
   --radius-shell: 12px;
   --stream-measure: 744px;
-  --topbar-height: 40px;
+  --topbar-height: 44px;
+
+  --t-micro: 0.625rem;
+  --t-label: 0.6875rem;
+  --t-code: 0.78125rem;
+  --t-ui: 0.8125rem;
+  --t-body: 0.9375rem;
+  --t-h: 1.125rem;
+  --t-display: 1.375rem;
+  --hud-tracking: 0.1em;
+  --hud-mono-wdth: 85;
 
   /* HUD axis (data-hud): these :root values are the default "tactical" intensity. */
   --hud-glow-scale: 1;
@@ -162,6 +218,11 @@
   --radius-chip: 2px;
   --radius-control: 4px;
   --radius-card: 6px;
+  --radius-shell: 6px;
+}
+
+:root:lang(sr) {
+  --hud-tracking: 0.04em;
 }
 
 [data-posture="working"] {
@@ -274,6 +335,7 @@
 }
 
 .cockpit-brand-wordmark {
+  font-family: var(--font-display);
   background-image: linear-gradient(
     96deg,
     color-mix(in oklab, var(--accent-brand) 12%, white) 0%,

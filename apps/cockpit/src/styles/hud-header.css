@@ -18,6 +18,7 @@
  * hover, warn) still paint underneath. Focus rings are outlines, never clipped.
  */
 .hud-hdr-bracket {
+  border-radius: 2px;
   --hud-hdr-tick: 5px;
   --hud-hdr-tick-c: color-mix(in oklab, var(--posture-accent) 58%, transparent);
   --hud-hdr-tick-g: linear-gradient(var(--hud-hdr-tick-c), var(--hud-hdr-tick-c));
@@ -68,8 +69,9 @@
 
 .hud-hdr-label {
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.14em;
+  font-size: var(--t-micro);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
+  letter-spacing: var(--hud-tracking);
   text-transform: uppercase;
 }
 
@@ -168,15 +170,16 @@
 .hud-ctx-eyebrow {
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.14em;
+  font-size: var(--t-micro);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
+  letter-spacing: var(--hud-tracking);
   text-transform: uppercase;
 }
 
 .hud-ctx-value {
   color: var(--ink-primary);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--t-ui);
   font-variant-numeric: tabular-nums;
   text-shadow: 0 0 calc(6px * var(--hud-glow-scale))
     color-mix(in oklab, var(--syn-cyan) 40%, transparent);
@@ -186,7 +189,7 @@
   margin-left: auto;
   color: var(--ink-secondary);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--t-label);
   font-variant-numeric: tabular-nums;
 }
 
@@ -277,9 +280,10 @@
   background-color: color-mix(in oklab, var(--hud-ctx-cache-c) 10%, transparent);
   color: var(--hud-ctx-cache-c);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--t-micro);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--hud-tracking);
   line-height: 18px;
 }
 
@@ -326,9 +330,10 @@
   gap: 6px;
   color: var(--syn-cyan);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--t-micro);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.14em;
+  letter-spacing: var(--hud-tracking);
 }
 
 .hud-monitor-led {
@@ -402,8 +407,9 @@
   color: var(--syn-cyan);
   cursor: pointer;
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.14em;
+  font-size: var(--t-micro);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
+  letter-spacing: var(--hud-tracking);
   text-transform: uppercase;
 }
 

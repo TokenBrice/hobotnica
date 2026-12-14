@@ -430,7 +430,7 @@ describe("PullRequestPill lazy popover split and focus restoration", () => {
     );
     expect(trigger).not.toBeNull();
     expect(trigger?.className).toContain("h-7");
-    expect(trigger?.className).toContain("rounded-md");
+    expect(trigger?.className).toContain("rounded-[var(--radius-control)]");
     expect(trigger?.className).not.toContain("border-[var(--hairline-subtle)]");
 
     const stateSpan = Array.from(trigger!.querySelectorAll("span")).find(

@@ -42,15 +42,16 @@
 .syn-topbar-lens-name {
   flex-shrink: 0;
   color: color-mix(in oklab, var(--posture-accent) 74%, var(--ink-primary));
-  font: 600 11px/1.2 var(--font-mono);
-  letter-spacing: 0.11em;
+  font: 600 var(--t-label) / 1.2 var(--font-mono);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
+  letter-spacing: var(--hud-tracking);
   white-space: nowrap;
 }
 
 .syn-topbar-lens-sep {
   flex-shrink: 0;
   color: color-mix(in oklab, var(--posture-accent) 46%, var(--ink-faint));
-  font: 500 11px/1.2 var(--font-mono);
+  font: 500 var(--t-label) / 1.2 var(--font-mono);
   white-space: pre;
 }
 
@@ -58,13 +59,79 @@
   min-width: 0;
   overflow: hidden;
   color: var(--ink-secondary);
-  font: 500 11.5px/1.2 var(--font-mono);
+  font: 500 var(--t-label) / 1.2 var(--font-mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.04em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.syn-lens-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.syn-lens-btn {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  color: var(--ink-secondary);
+  font: 600 var(--t-micro) / 1 var(--font-mono);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
+  letter-spacing: var(--hud-tracking);
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.syn-lens-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  transform: skewX(-14deg);
+  border: 1px solid transparent;
+  border-radius: 2px;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.syn-lens-btn:hover {
+  color: var(--ink-primary);
+}
+
+.syn-lens-btn:hover::before {
+  border-color: var(--hairline-strong);
+  background: var(--surface-hover);
+}
+
+.syn-lens-btn[aria-current="page"] {
+  color: var(--syn-cyan);
+}
+
+.syn-lens-btn[aria-current="page"]::before {
+  border-color: var(--syn-cyan-border);
+  background: var(--syn-cyan-surface);
+  box-shadow: inset 0 -2px 0 var(--syn-cyan);
+}
+
+.syn-lens-idx {
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.syn-lens-btn[aria-current="page"] .syn-lens-idx {
+  color: var(--syn-cyan);
+}
+
+.syn-lens-btn,
 .syn-topbar-alert,
 .syn-topbar-runtime,
 .syn-runtime-link,
@@ -89,9 +156,10 @@
   box-shadow: 0 0 calc(8px * var(--hud-glow-scale))
     color-mix(in oklab, var(--status-needs-you) 18%, transparent);
   color: var(--status-needs-you);
-  font: 600 11px/1 var(--font-mono);
+  font: 600 var(--t-label) / 1 var(--font-mono);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--hud-tracking);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -213,8 +281,14 @@
   box-shadow: var(--shadow-popover);
 }
 
+[data-hud="stealth"] .syn-lens-btn::before {
+  transform: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .syn-topbar-brand,
+  .syn-lens-btn,
+  .syn-lens-btn::before,
   .syn-topbar-alert,
   .syn-topbar-runtime,
   .syn-runtime-link,
@@ -253,6 +327,20 @@
   .syn-runtime-eyebrow,
   .syn-runtime-state {
     color: CanvasText;
+  }
+
+  .syn-lens-btn {
+    color: ButtonText;
+  }
+
+  .syn-lens-btn::before {
+    border-color: ButtonBorder;
+    background: ButtonFace;
+    box-shadow: none;
+  }
+
+  .syn-lens-btn[aria-current="page"]::before {
+    border-color: Highlight;
   }
 
   .syn-topbar-alert,
@@ -314,8 +402,9 @@
   border: 1px solid transparent;
   border-radius: var(--radius-card);
   color: color-mix(in oklab, var(--syn-cyan) 70%, var(--ink-primary));
-  font: 500 11px/1 var(--font-mono);
-  letter-spacing: 0.08em;
+  font: 500 var(--t-label) / 1 var(--font-mono);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
+  letter-spacing: var(--hud-tracking);
   text-transform: uppercase;
   cursor: pointer;
   touch-action: none;
@@ -341,7 +430,8 @@
   border-radius: 999px;
   background: var(--status-needs-you);
   color: var(--status-needs-you-foreground);
-  font: 700 9px/16px var(--font-mono);
+  font: 700 var(--t-micro) / 16px var(--font-mono);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
   letter-spacing: 0;
   text-align: center;
 }
@@ -356,8 +446,9 @@
   border: 1px solid var(--hairline-subtle);
   border-radius: var(--radius-control);
   color: var(--ink-secondary);
-  font: 500 11px/1 var(--font-mono);
-  letter-spacing: 0.06em;
+  font: 500 var(--t-label) / 1 var(--font-mono);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
+  letter-spacing: var(--hud-tracking);
   text-transform: uppercase;
   white-space: nowrap;
   cursor: pointer;

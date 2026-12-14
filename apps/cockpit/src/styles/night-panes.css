@@ -53,25 +53,36 @@
   box-shadow: inset 0 2px 0 var(--pane-signal);
 }
 
-/* Compact high-contrast 2-line split header with radar etched behind inactive panes and masked clear of controls. */
+/* Single-row 36px split pane header with radar etched behind panes and masked clear of controls. */
 .night-identity {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 7px;
-  min-height: 30px;
+  gap: 6px;
+  height: 36px;
+  min-height: 36px;
   flex-shrink: 0;
-  padding: 4px 10px 2px 12px;
-  font: 500 11.5px/1.3 var(--font-mono);
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--hairline-strong);
+  background: linear-gradient(
+    90deg,
+    var(--surface-panel) 26%,
+    color-mix(in oklab, var(--surface-canvas) 82%, transparent)
+  );
+  font: 500 var(--t-label) / 1.3 var(--font-mono);
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--hud-tracking);
   color: var(--pane-signal);
+}
+[data-split][data-pane-active="true"] .night-identity {
+  border-bottom-color: color-mix(in oklab, var(--pane-signal) 52%, var(--hairline-strong));
 }
 .night-orbit {
   position: absolute;
   right: clamp(92px, 24%, 172px);
   top: 0;
   width: min(44%, 240px);
-  height: 64px;
+  height: 36px;
   z-index: -1;
   pointer-events: none;
   opacity: 0.14;
@@ -97,10 +108,11 @@
   gap: 5px;
   flex-shrink: 0;
 }
-.night-identity b {
+.night-slot b {
   background: var(--surface-code);
   color: var(--pane-signal);
-  font-size: 11px;
+  font-size: var(--t-label);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
   font-weight: 600;
   line-height: 1.3;
   border: 1px solid color-mix(in oklab, var(--pane-signal) 42%, var(--hairline-strong));
@@ -108,7 +120,7 @@
   padding: 1px 5px;
   font-variant-numeric: tabular-nums;
 }
-[data-pane-active="true"] .night-identity b {
+[data-pane-active="true"] .night-slot b {
   background: var(--pane-signal);
   color: var(--accent-primary-foreground);
   border-color: var(--pane-signal);
@@ -117,12 +129,30 @@
 .night-project {
   min-width: 0;
   flex: 0 1 auto;
-  max-width: min(24cqi, 220px);
+  max-width: min(18cqi, 150px);
   color: var(--ink-prose);
   font-weight: 600;
 }
 [data-pane-active="true"] .night-project {
   color: var(--ink-primary);
+}
+.night-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  text-transform: none;
+  letter-spacing: normal;
+  font-family: var(--font-sans);
+}
+.night-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  text-transform: none;
+  letter-spacing: normal;
+  font-family: var(--font-sans);
 }
 .night-checkout {
   display: flex;
@@ -134,12 +164,17 @@
   letter-spacing: normal;
 }
 .night-checkout [data-thread-checkout] {
-  max-width: min(28cqi, 210px);
+  max-width: min(24cqi, 180px);
   padding-block: 2px;
 }
 .night-checkout [data-thread-checkout][data-checkout-drift="true"] {
   flex-shrink: 0;
-  max-width: min(34cqi, 180px);
+  max-width: min(30cqi, 160px);
+}
+@container header (width < 520px) {
+  [data-split] .night-project {
+    display: none;
+  }
 }
 @container header (width < 600px) {
   [data-split] .hud-hdr-compare {
@@ -151,8 +186,8 @@
     display: none;
   }
   .night-checkout [data-thread-checkout] {
-    max-width: 28cqi;
-    font-size: 11px;
+    max-width: 24cqi;
+    font-size: var(--t-label);
   }
   .night-checkout [data-blocked-stage] > button {
     padding-inline: 2px;
@@ -161,9 +196,10 @@
 .night-state {
   margin-left: auto;
   flex-shrink: 0;
-  font-size: 10.5px;
+  font-size: var(--t-micro);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--hud-tracking);
   color: var(--ink-secondary);
   padding: 2px 6px;
   border: 1px solid var(--hairline-subtle);
@@ -202,27 +238,10 @@
   background: var(--surface-elevated);
   border-color: var(--hairline-strong);
 }
-[data-split] .night-identity + header {
-  height: 34px;
-  padding-inline: 12px;
-  background: linear-gradient(
-    90deg,
-    var(--surface-panel) 26%,
-    color-mix(in oklab, var(--surface-canvas) 82%, transparent)
-  );
-  border-bottom-color: var(--hairline-strong);
-}
-[data-split][data-pane-active="true"] .night-identity + header {
-  border-bottom-color: color-mix(in oklab, var(--pane-signal) 52%, var(--hairline-strong));
-}
-[data-split] .hud-hdr-project,
-[data-split] [data-header-project-detail] {
-  display: none;
-}
 [data-split] .hud-hdr-title button:first-child {
-  font-size: clamp(14px, 2.8cqi, 17px);
+  font-size: var(--t-ui);
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
   color: var(--ink-primary);
 }
 [data-split] .hud-hdr-bracket {
@@ -326,8 +345,9 @@
   min-width: 0;
   color: var(--ink-secondary);
   text-transform: uppercase;
-  font: 500 11px/1.4 var(--font-mono);
-  letter-spacing: 0.055em;
+  font: 500 var(--t-label) / 1.4 var(--font-mono);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
+  letter-spacing: var(--hud-tracking);
   padding: 8px 14px 0;
 }
 [data-pane-active="true"] .night-recipient {
@@ -431,7 +451,8 @@
   border-radius: 2px;
   background: color-mix(in oklab, var(--pane-signal) 8%, var(--surface-code));
   color: color-mix(in oklab, var(--pane-signal) 82%, var(--ink-primary));
-  font: 600 11px/1.3 var(--font-mono);
+  font: 600 var(--t-label) / 1.3 var(--font-mono);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
   font-variant-numeric: tabular-nums;
 }
 .night-focus-slot .pane-cuts > span {
@@ -470,7 +491,7 @@
 }
 [data-chat-focus] .night-recipient {
   padding: 6px 14px 0;
-  font-size: 10.5px;
+  font-size: var(--t-micro);
   font-weight: 500;
   color: color-mix(in oklab, var(--pane-signal) 56%, var(--ink-secondary));
 }
@@ -491,11 +512,11 @@
 }
 @media (max-height: 640px) {
   .night-identity {
-    min-height: 28px;
-    padding-top: 2px;
+    height: 34px;
+    min-height: 34px;
   }
   .night-orbit {
-    height: 58px;
+    height: 34px;
   }
 }
 [data-chat-focus]
