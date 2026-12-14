@@ -16,6 +16,7 @@ import {
   makeThreadShell,
 } from "../../../testUtils/cockpitFixtures.ts";
 import {
+  computeStarPlatePlacement,
   createStarPalette,
   paintConstellationLive,
   paintStarfieldBackdrop,
@@ -162,7 +163,6 @@ describe("constellationPainter", () => {
       focusedId: "seat:t1/s1",
       hoveredId: "seat:t1/s1",
       hoveredThreadId: "t1",
-      paneSlots: { t1: 1 },
       inspectorPort: { x: 920, y: 260 },
       labels: {
         sharedEdit: "shared edit",
@@ -175,13 +175,15 @@ describe("constellationPainter", () => {
     const drawnTexts = (liveMock.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls.map(
       (args) => args[0],
     );
-    expect(drawnTexts).toContain("Refactor auth");
-    expect(drawnTexts).toContain("[fire-sharker]");
     expect(drawnTexts).toContain("shared edit");
-    expect(drawnTexts).toContain("01");
+    expect(drawnTexts.some((text) => typeof text === "string" && text.includes("NEEDS YOU"))).toBe(
+      true,
+    );
+    // Orchestrator title cards are rendered in the DOM overlay layer rather than painted on canvas.
+    expect(drawnTexts).not.toContain("[fire-sharker]");
   });
 
-  it("places star title plates clear of satellites and preserves urgent Serbian callouts across zoom limits", () => {
+  it("places star card plates clear of satellites and preserves urgent Serbian callouts across zoom limits", () => {
     const t1 = makeThreadShell("t143", {
       projectId: "proj-a",
       title: "Very long orchestrator title that would collide with an orbiting beacon on the right",
@@ -224,7 +226,8 @@ describe("constellationPainter", () => {
       width: 1280,
       height: 720,
     });
-    const sat = scene.systems[0]!.satellites[0]!;
+    const sys = scene.systems[0]!;
+    const sat = sys.satellites[0]!;
     // Offset the satellite directly to angle 0 (right of the core, where a naive right title plate would cover it).
     const frame = evaluateOrbitalFrame(scene, new Map([[sat.id, -sat.baseAngleRad]]));
     const satWorld = frame.satelliteById.get(sat.id)!.point;
@@ -242,7 +245,6 @@ describe("constellationPainter", () => {
         focusedId: null,
         hoveredId: null,
         hoveredThreadId: null,
-        paneSlots: {},
         inspectorPort: null,
         labels: {
           sharedEdit: "заједничка измена",
@@ -255,57 +257,33 @@ describe("constellationPainter", () => {
       const fillCalls = (liveMock.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls as Array<
         [string, number, number]
       >;
-      const titleCall = fillCalls.find(([text]) => text.startsWith("Very long"));
       const calloutCall = fillCalls.find(([text]) => text.includes("ЧЕКА НА ВАС"));
-      expect(titleCall).toBeDefined();
       expect(calloutCall).toBeDefined();
 
-      // Title plate must stay locked below the orbit and never cover the satellite's projected center.
+      // Sidebar card plate must stay clear of the satellite's projected center at every zoom level.
+      const plate = computeStarPlatePlacement(sys, camera, 1280, 720);
       const satScreen = worldToScreen(satWorld, camera);
-      const [titleText, tx, ty] = titleCall!;
-      const titleW = titleText.length * 6.5;
       const overlapsSat =
-        satScreen.x >= tx - 6 &&
-        satScreen.x <= tx + titleW + 6 &&
-        satScreen.y >= ty - 14 &&
-        satScreen.y <= ty + 20;
+        satScreen.x >= plate.x - 6 &&
+        satScreen.x <= plate.x + plate.width + 6 &&
+        satScreen.y >= plate.y - 6 &&
+        satScreen.y <= plate.y + plate.height + 6;
       expect(overlapsSat).toBe(false);
     }
 
-    // Sweeping the satellite across a full 360-degree orbit must never move the session title plate.
-    const positions = new Set<string>();
-    const sys = scene.systems[0]!;
+    // Sweeping the satellite across a full 360-degree orbit never moves the locked card plate.
     const centerScreen = worldToScreen(sys.center, IDENTITY_CAMERA);
     const outerRingBottom = centerScreen.y + sys.shellRadii[0]!;
-    for (let step = 0; step < 12; step += 1) {
-      const angleOffset = (step / 12) * Math.PI * 2;
-      const sweptFrame = evaluateOrbitalFrame(scene, new Map([[sat.id, angleOffset]]));
-      const mock = makeMockCanvasContext();
-      paintConstellationLive(mock.ctx, 1280, 720, scene, sweptFrame, {
-        palette,
-        rich: false,
-        camera: IDENTITY_CAMERA,
-        selectedId: null,
-        selectedThreadId: null,
-        focusedId: null,
-        hoveredId: null,
-        hoveredThreadId: null,
-        paneSlots: {},
-        inspectorPort: null,
-        labels: {
-          sharedEdit: "shared edit",
-          needsYou: "NEEDS YOU",
-          paused: "PAUSED",
-          failed: "FAILED",
-        },
-      });
-      const fillCalls = (mock.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls as Array<
-        [string, number, number]
-      >;
-      const titleCall = fillCalls.find(([text]) => text.startsWith("Very long"))!;
-      expect(titleCall[2]).toBeGreaterThan(outerRingBottom);
-      positions.add(`${titleCall[1]}:${titleCall[2]}`);
-    }
-    expect(positions.size).toBe(1);
+    const plate = computeStarPlatePlacement(sys, IDENTITY_CAMERA, 1280, 720);
+    expect(plate.above).toBe(false);
+    expect(plate.anchorY).toBeGreaterThan(outerRingBottom);
+
+    // Near the bottom viewport edge, the plate flips cleanly above the orbital ring.
+    const lowCamera: StarCamera = { panX: 0, panY: 340, zoom: 1 };
+    const flipped = computeStarPlatePlacement(sys, lowCamera, 1280, 720);
+    expect(flipped.above).toBe(true);
+    expect(flipped.anchorY).toBeLessThan(
+      worldToScreen(sys.center, lowCamera).y - sys.shellRadii[0]!,
+    );
   });
 });

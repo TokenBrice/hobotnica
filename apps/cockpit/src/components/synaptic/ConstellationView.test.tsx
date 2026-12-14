@@ -277,13 +277,19 @@ describe("ConstellationView", () => {
     expect(localStorage.getItem(VIEW_STORAGE_KEY)).toBe("cards");
     expect(container.querySelectorAll('[data-slot="constellation-system-card"]')).toHaveLength(3);
 
-    // Clicking a card core opens the same floating inspector card.
+    // Clicking a card core opens the same floating inspector card and reuses the sidebar card layout.
+    const alphaCore = container.querySelector<HTMLButtonElement>(
+      '[data-slot="constellation-core"][data-thread-id="alpha-run"]',
+    )!;
+    expect(alphaCore.classList.contains("nav-thread")).toBe(true);
+    expect(alphaCore.querySelector('[data-thread-project="true"]')?.textContent).toBe(
+      "fire-sharker",
+    );
+    expect(alphaCore.querySelector('[data-thread-branch="true"]')?.textContent).toContain(
+      "feat/auth-v2",
+    );
     act(() => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-slot="constellation-core"][data-thread-id="alpha-run"]',
-        )!
-        .click();
+      alphaCore.click();
     });
     expect(
       container.querySelector<HTMLElement>('[data-slot="constellation-inspector"]')?.dataset

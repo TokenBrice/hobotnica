@@ -631,7 +631,7 @@ export function formatCockpitDocumentTitle(needsYouCount: number): string {
   return needsYouCount > 0 ? `(${needsYouCount}) Хоботница` : "Хоботница";
 }
 
-function resolvePrimaryPullRequest(thread: WireOrchestrationV2ThreadShell): {
+export function resolvePrimaryPullRequest(thread: WireOrchestrationV2ThreadShell): {
   readonly primary: WireThreadPullRequestLink | null;
   readonly count: number;
 } {

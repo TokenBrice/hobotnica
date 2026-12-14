@@ -6,6 +6,7 @@ import {
   type NodeSeverity,
   type OrbitalFrame,
   type StarPoint,
+  type StarSystemMark,
 } from "./constellationScene.ts";
 
 /* Pure Canvas 2D renderer for the full-screen 2D Astronomical Star-Chart Constellation.
@@ -65,9 +66,18 @@ export interface LivePaintOptions {
   readonly focusedId: string | null;
   readonly hoveredId: string | null;
   readonly hoveredThreadId: string | null;
-  readonly paneSlots: Readonly<Record<string, 1 | 2 | 3>>;
   readonly inspectorPort: StarPoint | null;
   readonly labels: StarPaintLabels;
+}
+
+export interface StarPlatePlacement {
+  readonly x: number;
+  readonly y: number;
+  readonly anchorY: number;
+  readonly width: number;
+  readonly height: number;
+  readonly scale: number;
+  readonly above: boolean;
 }
 
 interface Rect {
@@ -80,7 +90,10 @@ interface Rect {
 const TAU = Math.PI * 2;
 const MAX_BACKING_PIXELS = 4_500_000;
 const MONO_FONT = '"Hobotnica Mono", "JetBrains Mono", ui-monospace, monospace';
-const SANS_FONT = '"Hobotnica Sans", "Inter", system-ui, sans-serif';
+export const STAR_PLATE_WIDTH = 240;
+const STAR_PLATE_ESTIMATED_HEIGHT = 88;
+const STAR_PLATE_MIN_SCALE = 0.72;
+const STAR_PLATE_SCALE_THRESHOLD_ZOOM = 0.85;
 
 const hex = (value: string): StarRgb => ({
   r: Number.parseInt(value.slice(1, 3), 16),
@@ -175,8 +188,49 @@ export function screenToWorld(point: StarPoint, camera: StarCamera): StarPoint {
   };
 }
 
-function truncateText(text: string, maxChars: number): string {
-  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
+/**
+ * Screen-space placement for an orchestrator sidebar card locked clear of its orbital envelope.
+ * Shared by the DOM card overlay and the canvas satellite-callout obstacle pass.
+ */
+export function computeStarPlatePlacement(
+  sys: Pick<StarSystemMark, "center" | "shellRadii" | "envelopeRadius" | "coronaRadius">,
+  camera: StarCamera,
+  viewportWidth: number,
+  viewportHeight: number,
+): StarPlatePlacement {
+  const centerScreen = worldToScreen(sys.center, camera);
+  const scale =
+    camera.zoom < STAR_PLATE_SCALE_THRESHOLD_ZOOM
+      ? Math.max(STAR_PLATE_MIN_SCALE, camera.zoom / STAR_PLATE_SCALE_THRESHOLD_ZOOM)
+      : 1;
+  const width = STAR_PLATE_WIDTH * scale;
+  const height = STAR_PLATE_ESTIMATED_HEIGHT * scale;
+  const orbitClearance =
+    sys.shellRadii.length > 0
+      ? Math.round(sys.envelopeRadius * camera.zoom) + 8
+      : Math.round(sys.coronaRadius * camera.zoom) + 12;
+
+  const centeredX = centerScreen.x - width / 2;
+  const inHorizontalView =
+    centerScreen.x >= -width / 2 && centerScreen.x <= viewportWidth + width / 2;
+  const x = inHorizontalView
+    ? Math.max(8, Math.min(viewportWidth - width - 8, centeredX))
+    : centeredX;
+
+  const belowY = centerScreen.y + orbitClearance;
+  const aboveAnchorY = centerScreen.y - orbitClearance;
+  const aboveY = aboveAnchorY - height;
+  const above = belowY + height > viewportHeight - 10 && aboveY >= 10;
+
+  return {
+    x,
+    y: above ? aboveY : belowY,
+    anchorY: above ? aboveAnchorY : belowY,
+    width,
+    height,
+    scale,
+    above,
+  };
 }
 
 function rectsOverlap(a: Rect, b: Rect, pad = 4): boolean {
@@ -587,7 +641,6 @@ export function paintConstellationLive(
     focusedId,
     hoveredId,
     hoveredThreadId,
-    paneSlots,
     inspectorPort,
     labels,
   } = options;
@@ -850,71 +903,10 @@ export function paintConstellationLive(
   const placedLabels: Rect[] = [];
   const showSatelliteLabels = camera.zoom >= 0.72 && scene.systems.length <= 6;
 
-  // Place orchestrator title plates locked below each system's orbital envelope so they never jump while satellites orbit.
+  // Reserve orchestrator DOM card bounds so satellite callout pills steer clear of the sidebar cards.
   for (const liveSys of frame.systems) {
-    const sys = liveSys.mark;
-    const isSystemSelected = selectedThreadId === sys.threadId;
-    const isSystemHovered = hoveredThreadId === sys.threadId;
-    const dim = selectedThreadId !== null && !isSystemSelected ? 0.34 : 1;
-    const centerScreen = worldToScreen(sys.center, camera);
-    const paneNumber = paneSlots[sys.threadId];
-    const titleText = truncateText(sys.title, camera.zoom < 0.7 ? 20 : 30);
-    const repoText = `[${truncateText(sys.projectTitle, 22)}]`;
-
-    ctx.font = `600 12px ${SANS_FONT}`;
-    const titleW = ctx.measureText(titleText).width;
-    ctx.font = `500 10px ${MONO_FONT}`;
-    const repoW = ctx.measureText(repoText).width;
-    const paneExtra = paneNumber !== undefined ? 26 : 0;
-    const plateW = Math.max(titleW + paneExtra, repoW) + 20;
-    const plateH = 36;
-    const orbitClearance =
-      sys.shellRadii.length > 0
-        ? Math.round(sys.envelopeRadius * camera.zoom) + 6
-        : Math.round(sys.coronaRadius * camera.zoom) + 10;
-    const plateX = Math.max(8, Math.min(width - plateW - 8, centerScreen.x - plateW / 2));
-    const belowY = centerScreen.y + orbitClearance;
-    const aboveY = centerScreen.y - orbitClearance - plateH;
-    const plateY = belowY + plateH > height - 8 && aboveY >= 8 ? aboveY : belowY;
-    const bestRect: Rect = { x: plateX, y: plateY, w: plateW, h: plateH };
-    placedLabels.push(bestRect);
-
-    ctx.save();
-    ctx.globalAlpha = dim;
-    drawRoundedRect(ctx, bestRect.x, bestRect.y, bestRect.w, bestRect.h, 6);
-    ctx.fillStyle = rgba(tokens.panel, isSystemSelected ? 0.94 : 0.86);
-    ctx.fill();
-    ctx.strokeStyle = isSystemSelected
-      ? rgba(tokens.cyan, 0.72)
-      : rgba(tokens.inkMuted, isSystemHovered ? 0.45 : 0.24);
-    ctx.lineWidth = isSystemSelected ? 1.3 : 1;
-    ctx.stroke();
-
-    let textStartX = bestRect.x + 10;
-    if (paneNumber !== undefined) {
-      const paneLabel = String(paneNumber).padStart(2, "0");
-      drawRoundedRect(ctx, textStartX, bestRect.y + 6, 20, 14, 3);
-      ctx.fillStyle = rgba(tokens.cyan, 0.16);
-      ctx.fill();
-      ctx.strokeStyle = rgba(tokens.cyan, 0.55);
-      ctx.lineWidth = 0.9;
-      ctx.stroke();
-      ctx.font = `600 9.5px ${MONO_FONT}`;
-      ctx.fillStyle = rgba(tokens.cyan, 0.98);
-      ctx.textBaseline = "middle";
-      ctx.fillText(paneLabel, textStartX + 4, bestRect.y + 13.5);
-      textStartX += 25;
-    }
-
-    ctx.font = `600 12px ${SANS_FONT}`;
-    ctx.fillStyle = rgba(tokens.inkPrimary, 0.96);
-    ctx.textBaseline = "middle";
-    ctx.fillText(titleText, textStartX, bestRect.y + 13);
-
-    ctx.font = `500 10px ${MONO_FONT}`;
-    ctx.fillStyle = rgba(tokens.inkMuted, 0.92);
-    ctx.fillText(repoText, bestRect.x + 10, bestRect.y + 27);
-    ctx.restore();
+    const plate = computeStarPlatePlacement(liveSys.mark, camera, width, height);
+    placedLabels.push({ x: plate.x, y: plate.y, w: plate.width, h: plate.height });
   }
 
   // Place satellite callouts (eliding low-priority ones only if they would collide with a mark/plate).

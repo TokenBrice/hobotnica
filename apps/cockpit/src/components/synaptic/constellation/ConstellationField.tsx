@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -21,7 +22,14 @@ import type {
   ConstellationSystem,
 } from "../../../state/constellationSelectors.ts";
 import {
+  buildProviderDriverByInstanceId,
+  OrchestratorThreadCard,
+  useNowMinute,
+} from "../../ThreadCardParts.tsx";
+import {
   DEFAULT_STAR_TOKENS,
+  STAR_PLATE_WIDTH,
+  computeStarPlatePlacement,
   createStarPalette,
   paintConstellationLive,
   paintStarfieldBackdrop,
@@ -318,6 +326,12 @@ export function ConstellationField({
   const [stage, measuredStageRef] = useElementSize(stageRef);
 
   const intensity = useCockpitStore((state) => state.hudIntensity);
+  const providers = useCockpitStore((state) => state.providers);
+  const nowMs = useNowMinute();
+  const providerDriverByInstanceId = useMemo(
+    () => buildProviderDriverByInstanceId(providers),
+    [providers],
+  );
   const forcedColors = useMediaQuery("(forced-colors: active)");
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const visible = useSyncExternalStore(
@@ -395,7 +409,6 @@ export function ConstellationField({
     focusedMarkId,
     hoveredId,
     hoveredThreadId,
-    paneSlots,
     inspectorPort,
     paintLabels,
     stageWidth,
@@ -469,7 +482,6 @@ export function ConstellationField({
         focusedId: props.focusedMarkId,
         hoveredId: props.hoveredId,
         hoveredThreadId: props.hoveredThreadId,
-        paneSlots: props.paneSlots,
         inspectorPort: props.inspectorPort,
         labels: props.paintLabels,
       });
@@ -590,7 +602,6 @@ export function ConstellationField({
       focusedMarkId,
       hoveredId,
       hoveredThreadId,
-      paneSlots,
       inspectorPort,
       paintLabels,
       stageWidth,
@@ -646,7 +657,6 @@ export function ConstellationField({
     paintBackdropNow,
     paintLabels,
     paintLiveNow,
-    paneSlots,
     rich,
     scene,
     selectedId,
@@ -769,6 +779,7 @@ export function ConstellationField({
     if (event.button !== 0) return;
     const targetEl = event.target as HTMLElement;
     if (targetEl.closest("[data-constellation-chrome]")) return;
+    if (targetEl.closest("[data-constellation-plate]")) return;
     if (!material && targetEl.closest("[data-star-id]")) return;
 
     const pt = toStagePoint(event.clientX, event.clientY);
@@ -812,6 +823,7 @@ export function ConstellationField({
       return;
     }
     if (!material) return;
+    if ((event.target as HTMLElement).closest("[data-constellation-plate]")) return;
     const pt = toStagePoint(event.clientX, event.clientY);
     if (pt === null) return;
     const world = screenToWorld(pt, camera);
@@ -1025,30 +1037,6 @@ export function ConstellationField({
                     )}
                     className="syn-star-svg-emblem"
                   />
-                  <text
-                    x={sys.center.x}
-                    y={
-                      sys.center.y +
-                      (sys.shellRadii.length > 0 ? sys.envelopeRadius : sys.coronaRadius) +
-                      18
-                    }
-                    textAnchor="middle"
-                    className="syn-star-svg-title"
-                  >
-                    {sys.title}
-                  </text>
-                  <text
-                    x={sys.center.x}
-                    y={
-                      sys.center.y +
-                      (sys.shellRadii.length > 0 ? sys.envelopeRadius : sys.coronaRadius) +
-                      32
-                    }
-                    textAnchor="middle"
-                    className="syn-star-svg-repo"
-                  >
-                    [{sys.projectTitle}]
-                  </text>
                   {liveSys.collisions.map((chord) => (
                     <g key={chord.mark.id} className="syn-star-svg-collision-group">
                       {chord.segments.map((seg) => (
@@ -1215,6 +1203,71 @@ export function ConstellationField({
                 startMotionLoopIfNeeded();
               }}
             />
+          );
+        })}
+      </div>
+
+      {/* Reused sidebar thread cards locked clear of each orchestrator's orbital envelope. */}
+      <div className="syn-star-plates-layer" data-slot="constellation-plates">
+        {scene.systems.map((sys) => {
+          const plate = computeStarPlatePlacement(sys, camera, stageWidth, stageHeight);
+          const isSystemSelected = selectedThread === sys.threadId;
+          const isSystemHovered = hoveredThreadId === sys.threadId;
+          const dimmed = selectedThread !== null && !isSystemSelected;
+          const paneNumber = paneSlots[sys.threadId] ?? 0;
+          const wrapperStyle: CSSProperties = {
+            left: `${plate.x}px`,
+            ...(plate.above
+              ? {
+                  bottom: `${Math.round(stageHeight - plate.anchorY)}px`,
+                  transformOrigin: "bottom left",
+                }
+              : {
+                  top: `${plate.anchorY}px`,
+                  transformOrigin: "top left",
+                }),
+            width: `${STAR_PLATE_WIDTH}px`,
+            ...(plate.scale < 1 ? { transform: `scale(${plate.scale})` } : {}),
+          };
+          return (
+            <div
+              key={sys.id}
+              className="syn-star-plate-anchor"
+              data-dimmed={dimmed ? "true" : undefined}
+              data-elevated={isSystemSelected || isSystemHovered ? "true" : undefined}
+              style={wrapperStyle}
+            >
+              <OrchestratorThreadCard
+                system={sys.system}
+                paneNumber={paneNumber}
+                isSelected={isSystemSelected}
+                isTraced={isSystemSelected}
+                nowMs={nowMs}
+                providerDriverByInstanceId={providerDriverByInstanceId}
+                className="syn-star-plate-card w-full"
+                slotName="constellation-plate"
+                plateAttr={true}
+                tabIndex={-1}
+                ariaLabel={t("Select {title}", { title: sys.title })}
+                onClick={() => onSelect({ kind: "thread", threadId: sys.threadId })}
+                onDoubleClick={() => onOpenThread(sys.threadId)}
+                onPointerEnter={() => {
+                  hoveredEnvelopeRef.current = sys.threadId;
+                  setHoveredId(sys.id);
+                  setHoveredThreadId(sys.threadId);
+                  setTooltip(null);
+                  startMotionLoopIfNeeded();
+                }}
+                onPointerLeave={() => {
+                  if (hoveredEnvelopeRef.current === sys.threadId) {
+                    hoveredEnvelopeRef.current = null;
+                    startMotionLoopIfNeeded();
+                  }
+                  setHoveredId((cur) => (cur === sys.id ? null : cur));
+                  setHoveredThreadId((cur) => (cur === sys.threadId ? null : cur));
+                }}
+              />
+            </div>
           );
         })}
       </div>

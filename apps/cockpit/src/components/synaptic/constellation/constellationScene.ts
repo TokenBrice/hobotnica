@@ -1051,14 +1051,16 @@ export function buildConstellationScene(
       });
     }
 
-    minX = Math.min(minX, center.x - geometry.envelopeRadius);
+    const plateHalfW = 124;
+    const plateReserveBottom = 100;
+    minX = Math.min(minX, center.x - Math.max(geometry.envelopeRadius, plateHalfW));
     minY = Math.min(minY, center.y - geometry.envelopeRadius);
-    maxX = Math.max(maxX, center.x + geometry.envelopeRadius);
+    maxX = Math.max(maxX, center.x + Math.max(geometry.envelopeRadius, plateHalfW));
     maxY = Math.max(
       maxY,
       center.y +
         (geometry.shellRadii.length > 0 ? geometry.envelopeRadius : geometry.coronaRadius) +
-        46,
+        plateReserveBottom,
     );
 
     return {

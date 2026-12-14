@@ -1,13 +1,4 @@
-import {
-  FolderGit2,
-  GitBranch,
-  GitPullRequest,
-  LayoutGrid,
-  Plus,
-  Sparkles,
-  TriangleAlert,
-  Users,
-} from "lucide-react";
+import { GitBranch, LayoutGrid, Plus, Sparkles, TriangleAlert, Users } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -49,18 +40,19 @@ import {
   resolveTotalTokens,
 } from "../../state/subagentFormat.ts";
 import { ElapsedTimer } from "../ElapsedTimer.tsx";
-import { ProjectFavicon } from "../ProjectFavicon.tsx";
+import {
+  buildProviderDriverByInstanceId,
+  OrchestratorThreadCard,
+  useNowMinute,
+} from "../ThreadCardParts.tsx";
 import { ConstellationField } from "./constellation/ConstellationField.tsx";
 import {
   ConstellationInspector,
-  PaneTicks,
-  formatPaneNumber,
   inspectSeat,
   paneSlotsFromOrder,
   resolvePaneNumber,
   resolveWorkspacePaneOrder,
   type MissingSelectionContext,
-  type PaneSlotNumber,
 } from "./constellation/ConstellationInspector.tsx";
 import {
   buildConstellationScene,
@@ -71,7 +63,6 @@ import {
   seatSeverity,
   selectionMarkId,
   severityUrgency,
-  threadStatusLabel,
   type ConstellationSelection,
   type StarPoint,
 } from "./constellation/constellationScene.ts";
@@ -136,12 +127,6 @@ const MAX_COLLISION_BANNERS = 3;
 const SAT_HEIGHT = 64;
 const SAT_GAP = 10;
 const TENTACLE_WIDTH = 84;
-
-const PR_STATE_LABEL: Readonly<Record<"open" | "closed" | "merged", string>> = {
-  open: "open",
-  closed: "closed",
-  merged: "merged",
-};
 
 interface ElementSize {
   readonly width: number;
@@ -428,30 +413,23 @@ const SatelliteCard = memo(function SatelliteCard({
   );
 });
 
-function PaneChip({ pane }: { readonly pane: PaneSlotNumber | null }) {
-  if (pane === null) return null;
-  return (
-    <span
-      className="syn-const-pane-badge"
-      data-slot="constellation-pane-badge"
-      data-pane-number={pane}
-    >
-      {formatPaneNumber(pane)}
-    </span>
-  );
-}
-
 /** Orchestrator-first card row (no wrapping project node). */
 const OrchestratorSystemCard = memo(function OrchestratorSystemCard({
   system,
   selection,
   onSelect,
+  onOpenThread,
   effectivePaneOrder,
+  nowMs,
+  providerDriverByInstanceId,
 }: {
   readonly system: ConstellationSystem;
   readonly selection: ConstellationSelection | null;
   readonly onSelect: (selection: ConstellationSelection) => void;
+  readonly onOpenThread: (threadId: string) => void;
   readonly effectivePaneOrder: ReadonlyArray<string | null>;
+  readonly nowMs: number;
+  readonly providerDriverByInstanceId: ReadonlyMap<string, string>;
 }) {
   const t = useT("constellation");
   const [expanded, setExpanded] = useState(false);
@@ -472,10 +450,6 @@ const OrchestratorSystemCard = memo(function OrchestratorSystemCard({
     selection.threadId === threadId;
   const isTraced = selection?.threadId === threadId;
   const pane = resolvePaneNumber(effectivePaneOrder, threadId);
-  const worktreeLabel =
-    system.worktreeBranch ?? pathTail(system.worktreePath) ?? system.thread.thread.branch;
-  const pr = system.pullRequest;
-  const prTone = pr === null ? undefined : pr.state === "merged" ? "pr-merged" : `pr-${pr.state}`;
   const visibleCollisions = collisionsExpanded
     ? system.collisions
     : system.collisions.slice(0, MAX_COLLISION_BANNERS);
@@ -493,57 +467,19 @@ const OrchestratorSystemCard = memo(function OrchestratorSystemCard({
         data-slot="constellation-thread-group"
         data-thread-id={threadId}
       >
-        <button
-          type="button"
-          className="syn-const-core syn-surface-rim"
-          data-slot="constellation-core"
-          data-thread-id={threadId}
-          data-tone={system.thread.tone}
-          data-pane-number={pane ?? undefined}
-          data-traced={isTraced ? "true" : "false"}
-          aria-pressed={isSelected}
+        <OrchestratorThreadCard
+          system={system}
+          paneNumber={pane ?? 0}
+          isSelected={isSelected}
+          isTraced={isTraced}
+          nowMs={nowMs}
+          providerDriverByInstanceId={providerDriverByInstanceId}
+          className="syn-const-core"
+          slotName="constellation-core"
+          ariaLabel={t("Select {title}", { title: system.thread.thread.title })}
           onClick={() => onSelect({ kind: "thread", threadId })}
-          aria-label={t("Select {title}", { title: system.thread.thread.title })}
-        >
-          <span className="syn-const-core-head" data-slot="constellation-core-head">
-            <span className="syn-const-core-identity">
-              <PaneChip pane={pane} />
-              <ProjectFavicon project={system.project} title={system.projectTitle} size="xs" />
-              <span className="syn-const-core-project">{system.projectTitle}</span>
-              {pane !== null ? <PaneTicks pane={pane} /> : null}
-            </span>
-          </span>
-          <span className="line-clamp-2 text-sm leading-snug font-medium text-[var(--ink-primary)]">
-            {system.thread.thread.title}
-          </span>
-          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="syn-const-pill" data-tone={system.thread.tone}>
-              {threadStatusLabel(system.thread, t)}
-            </span>
-            {worktreeLabel ? (
-              <span className="syn-const-pill min-w-0" title={system.worktreePath ?? worktreeLabel}>
-                <FolderGit2 className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{worktreeLabel}</span>
-              </span>
-            ) : null}
-            {pr !== null ? (
-              <span
-                className="syn-const-pill"
-                data-tone={prTone}
-                data-slot="constellation-pr"
-                title={`${pr.repository}#${pr.number}`}
-              >
-                <GitPullRequest className="h-2.5 w-2.5" aria-hidden="true" />#{pr.number}{" "}
-                {t(pr.isDraft ? "draft" : PR_STATE_LABEL[pr.state])}
-              </span>
-            ) : null}
-            {system.needsYouCount > 0 ? (
-              <span className="syn-const-pill" data-tone="needs_you">
-                {t("{count} needs you", { count: system.needsYouCount })}
-              </span>
-            ) : null}
-          </span>
-        </button>
+          onDoubleClick={() => onOpenThread(threadId)}
+        />
 
         {visible.length === 0 ? (
           <p className="syn-const-no-seats">{t("No active child agents")}</p>
@@ -834,6 +770,11 @@ export function ConstellationView({
   const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
   const providers = useCockpitStore((state) => state.providers);
   const selectedWaveIdByThreadId = useCockpitStore((state) => state.selectedWaveIdByThreadId);
+  const nowMs = useNowMinute();
+  const providerDriverByInstanceId = useMemo(
+    () => buildProviderDriverByInstanceId(providers),
+    [providers],
+  );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const cardsScrollRef = useRef<HTMLDivElement | null>(null);
@@ -1328,7 +1269,10 @@ export function ConstellationView({
                 system={system}
                 selection={selection}
                 onSelect={setSelection}
+                onOpenThread={(threadId) => useCockpitStore.getState().selectThread(threadId)}
                 effectivePaneOrder={effectivePaneOrder}
+                nowMs={nowMs}
+                providerDriverByInstanceId={providerDriverByInstanceId}
               />
             ))}
             {unownedTasks.length > 0 ? (

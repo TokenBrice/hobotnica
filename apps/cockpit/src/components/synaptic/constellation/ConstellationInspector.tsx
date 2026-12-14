@@ -69,11 +69,11 @@ export function paneSlotsFromOrder(
   return slots;
 }
 
-export function formatPaneNumber(pane: PaneSlotNumber): string {
+function formatPaneNumber(pane: PaneSlotNumber): string {
   return String(pane).padStart(2, "0");
 }
 
-export function PaneTicks({ pane }: { readonly pane: PaneSlotNumber }) {
+function PaneTicks({ pane }: { readonly pane: PaneSlotNumber }) {
   return (
     <svg
       className="syn-const-pane-ticks"

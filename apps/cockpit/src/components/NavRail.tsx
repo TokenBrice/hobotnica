@@ -13,7 +13,6 @@ import {
   Command,
   Folder,
   GitBranch,
-  GitPullRequest,
   PanelLeftClose,
   Search,
   Settings,
@@ -30,21 +29,16 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
-import { useShallow } from "zustand/react/shallow";
 
-import { getT, useT, type Translator } from "../i18n/index.ts";
+import { getT, useT } from "../i18n/index.ts";
 import { resolveThreadAttention } from "../state/attentionInbox.ts";
-import {
-  useClaudeVillePortraitStatus,
-  type ClaudeVillePortraitMood,
-} from "../state/claudevillePortraitCache.ts";
+import { useClaudeVillePortraitStatus } from "../state/claudevillePortraitCache.ts";
 import { formatRelativeAge, newClientId } from "../state/cockpitHelpers.ts";
 import { useThreadSearch } from "./useThreadSearch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -59,7 +53,6 @@ import {
 } from "../state/contextMenu.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { projectRemovalBlock } from "../state/projectRemoval.ts";
-import { getOptionValue, resolveProviderIdentityMeta } from "../state/providerOptions.ts";
 import {
   createSettledNavSummaryFromAppThread,
   isListedOrchestratorThread,
@@ -70,7 +63,6 @@ import {
   selectOlderSettledCursorForScope,
   type FlatNavThreadsResult,
   type FlatNavThreadSummary,
-  type ThreadCardStatus,
 } from "../state/shellReducer.ts";
 import {
   isNoOpVisibleReorder,
@@ -82,11 +74,21 @@ import "../styles/hud-workspace.css";
 import "../styles/nav-rail.css";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { resolveContextMenuContent } from "./contextMenuBuilders.ts";
-import { ElapsedTimer } from "./ElapsedTimer.tsx";
-import { selectNavPlanReadoutOrEmpty, type NavPlanReadout } from "./navThreadPlan.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
-import { ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
+import { ProviderIcon } from "./ProviderIcons.tsx";
+import {
+  buildProviderDriverByInstanceId,
+  extractPortraitEffort,
+  resolvePortraitProviderDriver,
+  resolveThreadTone,
+  ThreadCardBody,
+  ThreadPlanChip,
+  ThreadPlanTrace,
+  useNowMinute,
+  useThreadPlanReadout,
+  type AgentTone,
+} from "./ThreadCardParts.tsx";
 
 const ProjectSwitcher = retryableLazy(() =>
   import("./ProjectSwitcher.tsx").then((mod) => ({ default: mod.ProjectSwitcher })),
@@ -97,7 +99,6 @@ const RemoveProjectDialog = retryableLazy(() =>
 
 type NavProjectRef = Pick<WireOrchestrationProjectShell, "id" | "title" | "workspaceRoot">;
 
-const MINUTE_TICK_MS = 60_000;
 const NAV_SEARCH_DEBOUNCE_MS = 180;
 const MIN_REMOTE_SEARCH_LENGTH = 2;
 const DRAG_ACTIVATION_DISTANCE_PX = 5;
@@ -182,8 +183,6 @@ export interface NavRailProps {
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }
 
-type AgentTone = "approval" | "input" | "working";
-
 interface TelemetryChildSummary {
   readonly activeCount: number;
   readonly needsApproval: boolean;
@@ -198,281 +197,12 @@ interface RemoteNavSearchRow {
   readonly timestamp: string | null;
 }
 
-function useNowMinute(): number {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timerId = setInterval(() => {
-      setNowMs(Date.now());
-    }, MINUTE_TICK_MS);
-    return () => clearInterval(timerId);
-  }, []);
-
-  return nowMs;
-}
-
 function ownPendingCount(summary: FlatNavThreadSummary): number {
   const { thread } = summary;
   if (typeof thread.pendingOperatorActionCount === "number") {
     return Math.max(0, thread.pendingOperatorActionCount);
   }
   return thread.pendingRuntimeRequest !== null ? 1 : 0;
-}
-
-function collectPriorProviders(
-  currentProviderKey: string,
-  history: ReadonlyArray<string> | undefined,
-  providerDriverByInstanceId: ReadonlyMap<string, string>,
-): ReadonlyArray<string> {
-  if (!history || history.length === 0) return [];
-  const iconProvider = (instanceId: string) =>
-    resolvePortraitProviderDriver(instanceId, providerDriverByInstanceId);
-  const seenIconKeys = new Set<string>([resolveProviderIconKey(iconProvider(currentProviderKey))]);
-  const priors: string[] = [];
-  for (let idx = history.length - 1; idx >= 0; idx -= 1) {
-    const candidate = history[idx];
-    if (!candidate) continue;
-    const provider = iconProvider(candidate);
-    const iconKey = resolveProviderIconKey(provider);
-    if (seenIconKeys.has(iconKey)) continue;
-    seenIconKeys.add(iconKey);
-    priors.push(provider ?? candidate);
-    if (priors.length >= 2) break;
-  }
-  return priors;
-}
-
-const PORTRAIT_EFFORT_OPTION_IDS: ReadonlyArray<string> = [
-  "effort",
-  "reasoningEffort",
-  "thought_level",
-  "thinkingLevel",
-  "thinkingEffort",
-  "reasoning",
-  "thinking",
-];
-
-function extractPortraitEffort(
-  options: WireOrchestrationV2ThreadShell["modelSelection"]["options"],
-): string | null {
-  if (!options || options.length === 0) return null;
-  for (const optionId of PORTRAIT_EFFORT_OPTION_IDS) {
-    const value = getOptionValue(options, optionId);
-    if (typeof value === "string") {
-      const trimmed = value.trim();
-      if (trimmed.length > 0) return trimmed;
-    }
-  }
-  return null;
-}
-
-function resolvePortraitProviderDriver(
-  instanceId: string | null | undefined,
-  providerDriverByInstanceId: ReadonlyMap<string, string>,
-): string | null | undefined {
-  if (!instanceId) return instanceId;
-  const configuredDriver = providerDriverByInstanceId.get(instanceId);
-  if (
-    configuredDriver === "codex" ||
-    configuredDriver === "claudeAgent" ||
-    configuredDriver === "antigravity"
-  ) {
-    return configuredDriver;
-  }
-  const visualKey = resolveProviderIdentityMeta(configuredDriver, instanceId).key;
-  switch (visualKey) {
-    case "codex":
-      return "codex";
-    case "claude":
-      return "claudeAgent";
-    case "gemini":
-      return "antigravity";
-    case "glm":
-      return instanceId;
-    default:
-      return configuredDriver || instanceId;
-  }
-}
-
-function resolvePortraitMood(status: ThreadCardStatus): ClaudeVillePortraitMood | undefined {
-  switch (status.kind) {
-    case "approval":
-    case "input":
-    case "paused":
-    case "failed":
-    case "limited":
-      return "blocked";
-    case "preparing":
-    case "goal":
-    case "working":
-      return "working";
-    case "waiting":
-      return "paused";
-    case "done":
-      return "done";
-    case "idle":
-      return undefined;
-  }
-}
-
-function resolvePortraitStatusPip(status: ThreadCardStatus): {
-  readonly colorVar: string | null;
-  readonly active: boolean;
-} {
-  switch (status.kind) {
-    case "approval":
-    case "paused":
-    case "limited":
-      return { colorVar: "--status-needs-you", active: true };
-    case "input":
-      return { colorVar: "--status-input", active: true };
-    case "failed":
-      return { colorVar: "--status-failed", active: true };
-    case "preparing":
-    case "goal":
-    case "working":
-      return { colorVar: "--status-working", active: true };
-    case "done":
-      return { colorVar: "--status-success", active: false };
-    case "idle":
-    case "waiting":
-      return { colorVar: null, active: false };
-  }
-}
-
-function resolvePullRequestColorClass(
-  primaryPullRequest: NonNullable<FlatNavThreadSummary["primaryPullRequest"]>,
-): string {
-  const state = primaryPullRequest.snapshot?.state;
-  if (state === "merged") return "text-[var(--status-merged)]";
-  if (state === "closed" || primaryPullRequest.snapshot?.checksState === "failing") {
-    return "text-[var(--status-failed)]";
-  }
-  return "text-[var(--status-success)]";
-}
-
-function ThreadCardStatusBadge({
-  status,
-  updatedAt,
-  nowMs,
-}: {
-  readonly status: ThreadCardStatus;
-  readonly updatedAt: string;
-  readonly nowMs: number;
-}) {
-  const t = useT("navigation");
-  switch (status.kind) {
-    case "approval":
-      return (
-        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-needs-you)] tabular-nums">
-          <span className="hud-rail-tag">
-            {status.attentionCount > 1
-              ? t("Approval · {count}", { count: status.attentionCount })
-              : t("Approval")}
-          </span>
-        </span>
-      );
-    case "input":
-      return (
-        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-input)] tabular-nums">
-          <span className="hud-rail-tag">
-            {status.attentionCount > 1
-              ? t("Input · {count}", { count: status.attentionCount })
-              : t("Input")}
-          </span>
-        </span>
-      );
-    case "paused":
-      return (
-        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-needs-you)] tabular-nums">
-          <span className="hud-rail-tag">
-            {status.attentionCount > 1
-              ? t("Paused · {count}", { count: status.attentionCount })
-              : t("Paused")}
-          </span>
-        </span>
-      );
-    case "preparing":
-      return (
-        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-working)]">
-          <span className="hud-rail-tag">{t("Setting up")}</span>
-          {status.startedAtMs !== null ? (
-            <ElapsedTimer
-              startedAtMs={status.startedAtMs}
-              completedAtMs={null}
-              format="compact"
-              className="text-2xs"
-            />
-          ) : null}
-        </span>
-      );
-    case "goal":
-      return (
-        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-working)]">
-          <span className="hud-rail-tag">{t("Goal")}</span>
-          {status.startedAtMs !== null ? (
-            <ElapsedTimer
-              startedAtMs={status.startedAtMs}
-              completedAtMs={null}
-              format="compact"
-              className="text-2xs"
-            />
-          ) : null}
-        </span>
-      );
-    case "working":
-      return (
-        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-working)]">
-          <span className="hud-rail-tag">{t("Working")}</span>
-          {status.startedAtMs !== null ? (
-            <ElapsedTimer
-              startedAtMs={status.startedAtMs}
-              completedAtMs={null}
-              format="compact"
-              className="text-2xs"
-            />
-          ) : null}
-        </span>
-      );
-    case "waiting":
-      return (
-        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--ink-muted)]">
-          <span className="hud-rail-tag">{t("Waiting")}</span>
-          {status.startedAtMs !== null ? (
-            <ElapsedTimer
-              startedAtMs={status.startedAtMs}
-              completedAtMs={null}
-              format="compact"
-              className="text-2xs"
-            />
-          ) : null}
-        </span>
-      );
-    case "limited":
-      return (
-        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-needs-you)]">
-          <span className="hud-rail-tag">{t("Limited")}</span>
-        </span>
-      );
-    case "failed":
-      return (
-        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-failed)]">
-          <span className="hud-rail-tag">{t("Failed")}</span>
-        </span>
-      );
-    case "done":
-      return (
-        <span className="inline-flex items-center gap-1 text-2xs font-medium text-[var(--status-success)]">
-          <span className="hud-rail-tag">{t("Done")}</span>
-        </span>
-      );
-    case "idle":
-      return (
-        <span className="text-2xs text-[var(--ink-muted)] tabular-nums">
-          {formatRelativeAge(updatedAt, nowMs)}
-        </span>
-      );
-  }
 }
 
 function InlineTitleRenameForm({
@@ -683,148 +413,6 @@ function ThreadRowActions({
   );
 }
 
-type ThreadTone = "needs" | "input" | "failed" | "working" | "done";
-
-function resolveThreadTone(status: ThreadCardStatus): ThreadTone | undefined {
-  switch (status.kind) {
-    case "approval":
-    case "paused":
-    case "limited":
-      return "needs";
-    case "input":
-      return "input";
-    case "failed":
-      return "failed";
-    case "preparing":
-    case "goal":
-    case "working":
-      return "working";
-    case "done":
-      return "done";
-    case "idle":
-    case "waiting":
-      return undefined;
-  }
-}
-
-// Seams stop reading as steps past this count; the trace then draws as one continuous run.
-const PLAN_TRACE_MAX_SEAMS = 24;
-
-function useThreadPlanReadout(threadId: string): NavPlanReadout | null {
-  const readout = useCockpitStore(
-    useShallow((state) => selectNavPlanReadoutOrEmpty(state, threadId)),
-  );
-  return readout.total > 0 ? readout : null;
-}
-
-function describePlanState(plan: NavPlanReadout, t: Translator): string {
-  switch (plan.state) {
-    case "completed":
-      return t("plan complete");
-    case "failed":
-      return t("failed steps: {count}", { count: plan.failed });
-    case "paused":
-      return t("plan paused");
-    case "running":
-      return t("plan running");
-    case "pending":
-      return t("plan queued");
-  }
-}
-
-function ThreadPlanChip({ plan }: { readonly plan: NavPlanReadout }) {
-  const t = useT("navigation");
-  const label = t("Plan {done} of {count} steps, {state}", {
-    done: plan.completed,
-    count: plan.total,
-    state: describePlanState(plan, t),
-  });
-  return (
-    <span
-      data-thread-plan={plan.planId}
-      data-plan-state={plan.state}
-      role="img"
-      aria-label={label}
-      title={label}
-      className="nav-chip nav-plan-chip"
-    >
-      <span aria-hidden="true" className="nav-chip-label">
-        {t("Plan")}
-      </span>
-      <span aria-hidden="true" className="nav-chip-value">
-        {plan.completed}/{plan.total}
-      </span>
-    </span>
-  );
-}
-
-function ThreadPlanTrace({ plan }: { readonly plan: NavPlanReadout }) {
-  return (
-    <span
-      aria-hidden="true"
-      data-plan-trace={plan.state}
-      data-seams={plan.total <= PLAN_TRACE_MAX_SEAMS ? "true" : undefined}
-      className="nav-plan-trace"
-      style={
-        {
-          "--nav-plan-fill": `${(plan.completed / plan.total) * 100}%`,
-          "--nav-plan-steps": plan.total,
-        } as CSSProperties
-      }
-    />
-  );
-}
-
-function AgentCountChip({ count, tone }: { readonly count: number; readonly tone: AgentTone }) {
-  const t = useT("navigation");
-  return (
-    <span
-      role="img"
-      aria-label={t("{count} active subagents", { count })}
-      data-agent-tone={tone}
-      className={`nav-chip nav-agent-chip ${
-        tone === "approval"
-          ? "text-[var(--status-needs-you)]"
-          : tone === "input"
-            ? "text-[var(--status-input)]"
-            : "text-[var(--status-working)]"
-      }`}
-    >
-      <span aria-hidden="true" className="nav-chip-label">
-        {t("Agents")}
-      </span>
-      <span aria-hidden="true" className="nav-chip-value">
-        {count}
-      </span>
-    </span>
-  );
-}
-
-/** Slot chip and 1-3 slanted cuts matching the open pane; keeps unopened rows aligned. */
-function PaneLocator({ slot }: { readonly slot: number }) {
-  const t = useT("navigation");
-  if (slot === 0) {
-    return <span aria-hidden="true" data-pane-locator-spacer="" className="nav-pane-locator" />;
-  }
-  return (
-    <span
-      data-open-pane={slot}
-      data-pane-number={slot}
-      title={t("Open in pane {slot}", { slot })}
-      className="nav-pane-locator"
-    >
-      <span className="nav-pane-slot">
-        <span className="sr-only">{t("Pane")} </span>0{slot}
-      </span>
-      <span aria-hidden="true" data-pane-cuts={slot} className="nav-pane-cuts">
-        {[1, 2, 3].map((cut) => (
-          <span key={cut} data-lit={cut <= slot ? "true" : undefined} />
-        ))}
-      </span>
-    </span>
-  );
-}
-
 const ThreadCard = memo(function ThreadCard({
   summary,
   telemetrySummary,
@@ -913,36 +501,6 @@ const ThreadCard = memo(function ThreadCard({
       ? status.kind
       : null;
   const canReview = attentionBadge !== null && !confirmDelete && !isRenaming;
-  const isEmphasizedTitle =
-    isSelected ||
-    status.kind === "approval" ||
-    status.kind === "input" ||
-    status.kind === "paused" ||
-    status.kind === "preparing" ||
-    status.kind === "goal" ||
-    status.kind === "working" ||
-    status.kind === "done";
-
-  const providerKey = thread.modelSelection.instanceId || thread.providerInstanceId;
-  const portraitProvider = resolvePortraitProviderDriver(providerKey, providerDriverByInstanceId);
-  const priorProviders = collectPriorProviders(
-    providerKey,
-    thread.providerInstanceHistory,
-    providerDriverByInstanceId,
-  );
-  const resolvedEffort = extractPortraitEffort(thread.modelSelection.options);
-  const portraitStatusPip = resolvePortraitStatusPip(status);
-  const hideCurrentProviderIcon = showPortrait;
-  const showBranch = Boolean(thread.branch && thread.branch.length > 0);
-  const showProviderIcons = priorProviders.length > 0 || !hideCurrentProviderIcon;
-  const hasMetaRow =
-    hasGitHobotnicaDraft ||
-    plan !== null ||
-    effectiveActiveChildCount > 0 ||
-    primaryPullRequest !== null ||
-    showBranch ||
-    showProviderIcons;
-
   const tone = resolveThreadTone(status);
 
   const statusSlotVisibilityClass =
@@ -979,160 +537,57 @@ const ThreadCard = memo(function ThreadCard({
         : status.kind === "paused"
           ? t("Review Paused for {title}", { title: displayTitle })
           : t("Review {title}", { title: displayTitle });
-  const cardLines = (
-    <>
-      <div className="flex h-5 items-center gap-1.5">
-        <ProjectFavicon project={project} title={project?.title ?? t("Scratch")} size="xs" />
-        {paneCount > 0 ? <PaneLocator slot={paneNumber} /> : null}
-        {hideProjectLabel ? null : (
-          <span data-thread-project="true" className="nav-thread-project min-w-0 flex-1 truncate">
-            {project?.title ?? t("No project")}
-          </span>
-        )}
-        <div
-          data-thread-status-slot="true"
-          className={`relative ml-auto flex shrink-0 items-center transition-[opacity,margin] ${statusSlotVisibilityClass}`}
-        >
-          {canReview ? (
-            <button
-              type="button"
-              data-thread-attention=""
-              aria-label={reviewAriaLabel}
-              onClick={() => {
-                const state = useCockpitStore.getState();
-                const row = resolveThreadAttention(state.shell, thread.id, attentionBadge);
-                state.jumpToAttention(row?.destination ?? thread.id, row?.focus);
-              }}
-              className="pointer-events-auto inline-flex h-5 cursor-pointer items-center rounded-[var(--radius-chip)] hover:bg-[var(--surface-active)]"
-            >
-              <ThreadCardStatusBadge status={status} updatedAt={thread.updatedAt} nowMs={nowMs} />
-            </button>
-          ) : (
-            <ThreadCardStatusBadge status={status} updatedAt={thread.updatedAt} nowMs={nowMs} />
-          )}
-        </div>
-      </div>
-
-      <div className={`mt-0.5 flex min-w-0 items-start ${canReview ? reviewPadClass : ""}`}>
-        {isRenaming ? (
+  const agentTone: AgentTone =
+    effectiveChildNeedsApproval || effectiveChildHasPausedTask || status.kind === "paused"
+      ? "approval"
+      : effectiveChildNeedsInput
+        ? "input"
+        : "working";
+  const cardInner = (
+    <ThreadCardBody
+      thread={thread}
+      project={project}
+      status={status}
+      nowMs={nowMs}
+      paneNumber={paneNumber}
+      showPaneLocator={paneCount > 0}
+      showPaneSpacer={true}
+      hideProjectLabel={hideProjectLabel}
+      activeChildCount={effectiveActiveChildCount}
+      agentTone={agentTone}
+      primaryPullRequest={primaryPullRequest}
+      pullRequestCount={summary.pullRequestCount}
+      hasGitHobotnicaDraft={hasGitHobotnicaDraft}
+      providerDriverByInstanceId={providerDriverByInstanceId}
+      plan={plan}
+      change={change}
+      isSelected={isSelected}
+      showPortrait={showPortrait}
+      isRenaming={isRenaming}
+      confirmDelete={confirmDelete}
+      statusSlotVisibilityClass={statusSlotVisibilityClass}
+      reviewPadClass={reviewPadClass}
+      canReview={canReview}
+      reviewAriaLabel={reviewAriaLabel}
+      onReviewAttention={
+        canReview && attentionBadge !== null
+          ? () => {
+              const state = useCockpitStore.getState();
+              const row = resolveThreadAttention(state.shell, thread.id, attentionBadge);
+              state.jumpToAttention(row?.destination ?? thread.id, row?.focus);
+            }
+          : undefined
+      }
+      titleOverride={
+        isRenaming ? (
           <InlineTitleRenameForm
             initialTitle={thread.title}
             inputClassName="text-ui leading-[1.3]"
             onEnd={(nextTitle) => onRenameEnd(thread.id, nextTitle)}
           />
-        ) : (
-          <span
-            data-thread-title="true"
-            title={thread.title || undefined}
-            className={`line-clamp-2 min-w-0 flex-1 text-ui leading-[1.3] break-words ${
-              isEmphasizedTitle
-                ? "font-medium text-[var(--ink-primary)]"
-                : "font-normal text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            {displayTitle}
-          </span>
-        )}
-      </div>
-
-      {change && !isRenaming && !confirmDelete ? (
-        <span data-thread-changes={change.tone} className="nav-changes" title={change.description}>
-          {change.label}
-        </span>
-      ) : null}
-      {hasMetaRow ? (
-        <div className="nav-thread-meta mt-1 text-2xs">
-          {hasGitHobotnicaDraft ? (
-            <span
-              data-githobotnica-draft-badge="true"
-              title={t("Draft waiting from GitHobotnica")}
-              className="inline-flex shrink-0 items-center rounded-[var(--radius-chip)] bg-[var(--surface-chip)] px-1 font-mono text-2xs font-medium text-[var(--accent-brand)]"
-            >
-              {t("Draft")}
-            </span>
-          ) : null}
-
-          {plan !== null ? <ThreadPlanChip plan={plan} /> : null}
-
-          {effectiveActiveChildCount > 0 ? (
-            <AgentCountChip
-              count={effectiveActiveChildCount}
-              tone={
-                effectiveChildNeedsApproval ||
-                effectiveChildHasPausedTask ||
-                status.kind === "paused"
-                  ? "approval"
-                  : effectiveChildNeedsInput
-                    ? "input"
-                    : "working"
-              }
-            />
-          ) : null}
-
-          {primaryPullRequest !== null ? (
-            <span
-              className={`inline-flex shrink-0 items-center gap-0.5 font-mono text-2xs tabular-nums ${resolvePullRequestColorClass(primaryPullRequest)}`}
-            >
-              <GitPullRequest className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span>
-                #{primaryPullRequest.number}
-                {summary.pullRequestCount > 1 ? ` +${summary.pullRequestCount - 1}` : ""}
-              </span>
-            </span>
-          ) : null}
-          {showBranch ? (
-            <span
-              data-thread-branch="true"
-              title={thread.branch ?? undefined}
-              className="inline-flex min-w-0 items-center gap-1 font-mono text-[var(--ink-muted)]"
-            >
-              <GitBranch className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 truncate">{thread.branch}</span>
-            </span>
-          ) : null}
-
-          {showProviderIcons ? (
-            <span className="nav-thread-providers ml-auto flex items-center gap-1">
-              {priorProviders.map((prior) => (
-                <ProviderIcon
-                  key={prior}
-                  provider={prior}
-                  size={12}
-                  colored
-                  className="opacity-50"
-                />
-              ))}
-              {!hideCurrentProviderIcon ? (
-                <ProviderIcon provider={portraitProvider} size={13} colored />
-              ) : null}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-    </>
-  );
-
-  const cardInner = showPortrait ? (
-    <div className="flex min-w-0 items-start gap-2">
-      <AgentPortrait
-        provider={portraitProvider}
-        model={thread.modelSelection.model}
-        effort={resolvedEffort}
-        threadId={thread.id}
-        nativeSessionId={thread.activeProviderThreadId}
-        mood={resolvePortraitMood(status)}
-        size={28}
-        fallbackIconSize={14}
-        framed={true}
-        statusDotColorVar={portraitStatusPip.colorVar}
-        statusActive={portraitStatusPip.active}
-        statusRingClass="ring-[var(--row-bg)]"
-        className="mt-0.5"
-      />
-      <div className="min-w-0 flex-1">{cardLines}</div>
-    </div>
-  ) : (
-    cardLines
+        ) : undefined
+      }
+    />
   );
 
   return (
@@ -1147,7 +602,7 @@ const ThreadCard = memo(function ThreadCard({
       onPointerDown={
         isRenaming || confirmDelete ? undefined : (event) => onDragPointerDown(event, thread.id)
       }
-      className={`nav-thread group relative rounded-[var(--radius-control)] ${
+      className={`nav-thread nav-thread-card group relative rounded-[var(--radius-control)] ${
         isDragging ? "opacity-45" : ""
       }`}
     >
@@ -1606,15 +1061,10 @@ export const NavRail = memo(function NavRail({
     return result;
   }, [subagentTelemetryByKey]);
 
-  const providerDriverByInstanceId = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const provider of providers) {
-      if (provider.driver) {
-        map.set(provider.instanceId, provider.driver);
-      }
-    }
-    return map;
-  }, [providers]);
+  const providerDriverByInstanceId = useMemo(
+    () => buildProviderDriverByInstanceId(providers),
+    [providers],
+  );
 
   const hasProviderWarning = useMemo(
     () =>

@@ -12,7 +12,9 @@ import { createInitialActiveThreadState } from "../../../state/threadSync.ts";
 import {
   T0,
   T0_MS,
+  makeActiveRun,
   makeClaudeProvider,
+  makeCodexProjection,
   makeProject,
   makeProvider,
   makeTelemetryEntry,
@@ -406,5 +408,153 @@ describe("ConstellationField", () => {
     expect(
       container.querySelector<HTMLElement>('[data-slot="constellation-field"]')?.dataset.renderTier,
     ).toBe("svg");
+  });
+
+  it("reuses the sidebar thread card under each star with plan progress, agents, branch, PR, pane cuts, and click actions", () => {
+    const t1 = makeThreadShell("t1", {
+      projectId: "proj-a",
+      title: "HOBOTNICA-V0.4.2",
+      status: "running",
+      branch: "feat/star-cards",
+      activeSubagentCount: 3,
+      pullRequests: [
+        {
+          host: "github.com",
+          repository: "org/hobotnica",
+          number: 42,
+          url: "https://github.com/org/hobotnica/pull/42",
+          stack: null,
+          source: "created",
+          linkedAt: T0,
+          snapshot: {
+            state: "open",
+            isDraft: false,
+            title: "Star cards",
+            headBranch: "feat/star-cards",
+            baseBranch: "main",
+            checksState: "passing",
+            updatedAt: T0,
+            syncedAt: T0,
+          },
+        },
+      ],
+      createdAt: T0,
+    });
+    const t2 = makeThreadShell("t2", {
+      projectId: "proj-b",
+      title: "PHAROSVILLE-UPGRADE",
+      status: "waiting",
+      branch: "main",
+      createdAt: "2026-11-27T10:02:00.000Z",
+    });
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: {
+          "proj-a": makeProject({ id: "proj-a", title: "hobotnica" }),
+          "proj-b": makeProject({ id: "proj-b", title: "pharosville" }),
+        },
+        threadsById: { t1, t2 },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {
+        s1: makeTelemetryEntry({
+          key: "s1",
+          owningThreadId: "t1",
+          subagentId: "s1",
+          childThreadId: null,
+          title: "worker-1",
+          phase: "tool_running",
+        }),
+      },
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider(), makeProvider()],
+    };
+    const projection = makeCodexProjection("t1", {
+      runs: [makeActiveRun("t1", "run-1")],
+      plans: [
+        {
+          id: "plan-t1",
+          threadId: "t1",
+          runId: "run-1",
+          nodeId: "node-1",
+          status: "active",
+          kind: "todo_list",
+          steps: [
+            { id: "s1", text: "Extract card", status: "completed" },
+            { id: "s2", text: "Wire map", status: "running" },
+            { id: "s3", text: "Verify", status: "pending" },
+          ],
+        },
+      ],
+    });
+    useCockpitStore.setState({
+      providers: [makeClaudeProvider(), makeProvider()],
+      activeThreadId: "t1",
+      activeThread: { ...createInitialActiveThreadState(), threadId: "t1", projection },
+    });
+
+    const onSelect = vi.fn();
+    const onOpenThread = vi.fn();
+    const onDismiss = vi.fn();
+    renderField({
+      systems: selectConstellationSystems(source),
+      selection: { kind: "thread", threadId: "t1" },
+      paneSlots: { t1: 1, t2: 2 },
+      onSelect,
+      onOpenThread,
+      onDismiss,
+    });
+
+    const plate1 = container.querySelector<HTMLButtonElement>(
+      '[data-slot="constellation-plate"][data-thread-id="t1"]',
+    )!;
+    const plate2 = container.querySelector<HTMLButtonElement>(
+      '[data-slot="constellation-plate"][data-thread-id="t2"]',
+    )!;
+    expect(plate1).not.toBeNull();
+    expect(plate2).not.toBeNull();
+
+    // Sidebar card content: pane cuts, project name, title, plan chip + trace, agents, PR, branch.
+    expect(plate1.classList.contains("nav-thread")).toBe(true);
+    expect(plate1.dataset.selected).toBe("true");
+    expect(plate1.dataset.paneNumber).toBe("1");
+    expect(plate1.querySelector('[data-open-pane="1"]')).not.toBeNull();
+    expect(plate1.querySelector('[data-thread-project="true"]')?.textContent).toBe("hobotnica");
+    expect(plate1.querySelector('[data-thread-title="true"]')?.textContent).toBe(
+      "HOBOTNICA-V0.4.2",
+    );
+    expect(plate1.querySelector('[data-thread-plan="plan-t1"]')?.textContent).toContain("1/3");
+    expect(plate1.querySelector('[data-plan-trace="running"]')).not.toBeNull();
+    expect(plate1.querySelector(".nav-agent-chip")?.textContent).toContain("3");
+    expect(plate1.textContent).toContain("#42");
+    expect(plate1.querySelector('[data-thread-branch="true"]')?.textContent).toContain(
+      "feat/star-cards",
+    );
+
+    // Unselected star card dims while selected card stays elevated.
+    expect(plate1.parentElement?.dataset.elevated).toBe("true");
+    expect(plate1.parentElement?.dataset.dimmed).toBeUndefined();
+    expect(plate2.parentElement?.dataset.dimmed).toBe("true");
+    expect(plate2.dataset.paneNumber).toBe("2");
+
+    // Clicking a plate selects its orchestrator without triggering empty-sky dismiss; double-click opens thread.
+    act(() => {
+      plate2.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 9 }),
+      );
+      plate2.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 9 }),
+      );
+      plate2.click();
+    });
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(onSelect).toHaveBeenCalledWith({ kind: "thread", threadId: "t2" });
+
+    act(() => {
+      plate2.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    expect(onOpenThread).toHaveBeenCalledWith("t2");
   });
 });
