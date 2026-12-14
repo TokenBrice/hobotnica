@@ -81,7 +81,6 @@ jobs:
         run: vp run knip:check:production
 
       - name: Check release versions
-        if: needs.changes.outputs.typecheck != 'false' || needs.changes.outputs.test_desktop != 'false'
         run: vp run check:versions
 
       - name: Zero phone-home audit
@@ -93,6 +92,7 @@ jobs:
           scripts/docs-parity.test.ts
           apps/server/src/provider/builtInDrivers.docs.test.ts
           apps/server/src/binCli.docs.test.ts
+          apps/server/src/mcp/mcpDocs.docs.test.ts
           apps/cockpit/src/components/SettingsModal.docs.test.ts
           packages/contracts/src/projectFile.docs.test.ts
 
