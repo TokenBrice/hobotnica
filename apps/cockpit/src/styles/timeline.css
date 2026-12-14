@@ -10,6 +10,35 @@
   contain-intrinsic-size: auto 140px;
 }
 
+.timeline-item-message[data-scroll-anchor]:focus-visible {
+  outline: 2px solid var(--pane-signal, var(--syn-cyan));
+  outline-offset: 2px;
+  border-radius: var(--radius-card);
+}
+
+.timeline-item
+  + .timeline-item-message
+  > .hud-turn-assistant:not([data-assistant-narration="true"]) {
+  padding-top: 10px;
+  border-top: 1px solid
+    color-mix(in oklab, var(--hud-turn-tint, var(--hairline-strong)) 22%, var(--hairline-subtle));
+}
+
+.timeline-failed-output {
+  margin: 4px 0 0 28px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in oklab, var(--status-failed) 34%, transparent);
+  border-left: 2px solid var(--status-failed);
+  border-radius: var(--radius-control);
+  background: color-mix(in oklab, var(--status-failed-surface) 45%, var(--surface-panel));
+  color: var(--ink-secondary);
+  font: 11.5px/1.45 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Quote into…: inline picker under an assistant reply; appends to another open draft only. */
 .quote-into {
   --quote-c: var(--syn-cyan, var(--accent-brand));
@@ -283,8 +312,33 @@
   color: var(--ink-primary);
   cursor: pointer;
 }
-.reading-actions button + button {
+.reading-actions button + button,
+.reading-actions > .reading-turn-nav + button,
+.reading-actions > button + .reading-turn-nav {
   border-inline-start: 1px solid var(--hairline-strong);
+}
+.reading-turn-nav {
+  display: inline-flex;
+  align-items: center;
+}
+.reading-turn-nav button {
+  min-width: 24px;
+  padding-inline: 5px;
+}
+.reading-turn-nav button:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+.reading-turn-nav button:disabled:hover {
+  background: transparent;
+}
+.reading-turn-readout {
+  padding-inline: 5px;
+  color: var(--ink-secondary);
+  font: 500 11px/1.4 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
 }
 .reading-actions [data-first-change],
 .reading-actions [data-jump-latest] svg {

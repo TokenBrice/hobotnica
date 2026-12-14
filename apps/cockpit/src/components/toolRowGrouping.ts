@@ -42,25 +42,45 @@ function isGroupableCompletedToolRow(row: WireOrchestrationV2ProjectedTurnItem):
   }
 }
 
+/** A completed, plain mid-turn narration row eligible to bridge consecutive tool rows in a run. */
+function isBridgeableNarrationRow(row: WireOrchestrationV2ProjectedTurnItem): boolean {
+  const { item } = row;
+  if (item.type !== "assistant_message") return false;
+  if (item.deferredWork !== undefined) return false;
+  if (item.status !== "completed") return false;
+  if (item.streaming) return false;
+  if (item.phase === "final_answer") return false;
+  if (item.attachments && item.attachments.length > 0) return false;
+  return true;
+}
+
 /**
  * Folds consecutive groupable tool rows into groups. A run never spans two runs or two source
- * threads, and a lone groupable row stays a plain entry.
+ * threads, and a lone groupable row stays a plain entry. When `bridgeRowOf` identifies a completed,
+ * plain mid-turn narration row inside the same run and source thread, it bridges across tool rows
+ * only when preceded and followed by groupable tool rows; trailing narration flushes out standalone.
  */
 export function groupToolRuns<Entry, Group>(
   entries: Iterable<Entry>,
   groupableRowOf: (entry: Entry) => WireOrchestrationV2ProjectedTurnItem | null,
   makeGroup: (run: ReadonlyArray<Entry>) => Group,
   expandedTools?: ReadonlySet<string>,
+  bridgeRowOf?: (entry: Entry) => WireOrchestrationV2ProjectedTurnItem | null,
 ): Array<Entry | Group> {
   const grouped: Array<Entry | Group> = [];
   let run: Entry[] = [];
+  let pendingBridge: Entry[] = [];
   let runHead: WireOrchestrationV2ProjectedTurnItem | null = null;
+  let toolCount = 0;
 
   const flush = () => {
-    if (run.length === 1) grouped.push(run[0]!);
-    else if (run.length > 1) grouped.push(makeGroup(run));
+    if (toolCount === 1) grouped.push(run[0]!);
+    else if (toolCount > 1) grouped.push(makeGroup(run));
+    for (const bridged of pendingBridge) grouped.push(bridged);
     run = [];
+    pendingBridge = [];
     runHead = null;
+    toolCount = 0;
   };
 
   for (const entry of entries) {
@@ -75,19 +95,45 @@ export function groupToolRuns<Entry, Group>(
         continue;
       }
     }
-    if (row === null || !isGroupableCompletedToolRow(row)) {
-      flush();
-      grouped.push(entry);
+    if (row !== null && isGroupableCompletedToolRow(row)) {
+      if (
+        runHead !== null &&
+        (runHead.item.runId !== row.item.runId || runHead.sourceThreadId !== row.sourceThreadId)
+      ) {
+        flush();
+      }
+      if (pendingBridge.length > 0) {
+        run.push(...pendingBridge);
+        pendingBridge = [];
+      }
+      runHead ??= row;
+      run.push(entry);
+      toolCount += 1;
       continue;
     }
-    if (
-      runHead !== null &&
-      (runHead.item.runId !== row.item.runId || runHead.sourceThreadId !== row.sourceThreadId)
-    ) {
-      flush();
+
+    if (runHead !== null && bridgeRowOf !== undefined) {
+      const bridgeRow = bridgeRowOf(entry);
+      if (
+        bridgeRow !== null &&
+        isBridgeableNarrationRow(bridgeRow) &&
+        bridgeRow.item.runId === runHead.item.runId &&
+        bridgeRow.sourceThreadId === runHead.sourceThreadId
+      ) {
+        const key = `${bridgeRow.sourceThreadId}:${bridgeRow.sourceItemId}`;
+        const blockedByStop =
+          expandedTools !== undefined &&
+          expandedTools.size > 0 &&
+          (expandedTools.has(key) || expandedTools.has(`tool-group:${key}`));
+        if (!blockedByStop) {
+          pendingBridge.push(entry);
+          continue;
+        }
+      }
     }
-    runHead ??= row;
-    run.push(entry);
+
+    flush();
+    grouped.push(entry);
   }
   flush();
   return grouped;

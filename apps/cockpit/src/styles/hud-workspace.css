@@ -178,7 +178,7 @@ button.hud-stamp.hud-tag:hover {
   color: color-mix(in oklab, var(--syn-cyan) 64%, transparent);
 }
 
-/* Assistant turn: a calm provider-tinted spine; the prose itself stays untouched. */
+/* Assistant turn: concluding answer carries a bright provider spine; mid-turn narration demotes to quiet marginalia. */
 .hud-turn-assistant {
   position: relative;
   padding-left: 12px;
@@ -191,14 +191,30 @@ button.hud-stamp.hud-tag:hover {
   left: 0;
   width: 2px;
   background-image: linear-gradient(
-    color-mix(in oklab, var(--hud-turn-tint, var(--syn-cyan)) 72%, transparent),
-    color-mix(in oklab, var(--hud-turn-tint, var(--syn-cyan)) 6%, transparent)
+    color-mix(
+      in oklab,
+      var(--hud-turn-tint, var(--pane-signal, var(--syn-cyan))) 92%,
+      var(--ink-primary) 8%
+    ),
+    color-mix(in oklab, var(--hud-turn-tint, var(--pane-signal, var(--syn-cyan))) 24%, transparent)
   );
   pointer-events: none;
 }
 
+.hud-turn-assistant[data-assistant-narration="true"] {
+  padding-left: 10px;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  --prose-size: 13px;
+  --prose-leading: 1.5;
+  --prose-ink: var(--ink-secondary);
+}
+
 .hud-turn-assistant[data-assistant-narration="true"]::before {
-  opacity: 0.45;
+  width: 1px;
+  background-image: none;
+  background-color: var(--hairline-strong);
+  opacity: 0.7;
 }
 
 /* Composer shell: dual rim, square top-right corner, and a chamfer drawn as an overlay so the

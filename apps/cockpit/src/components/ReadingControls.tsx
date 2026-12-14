@@ -1,5 +1,14 @@
-import { ArrowDown, Bookmark, Check, History, Terminal, X } from "lucide-react";
-import { useLayoutEffect, useState } from "react";
+import {
+  ArrowDown,
+  Bookmark,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  History,
+  Terminal,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { findAnchorElement } from "../state/passageAnchor.ts";
 import { useT } from "../i18n/index.ts";
@@ -8,6 +17,14 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import { checkpoint, type ThreadChanges } from "../state/threadReading.ts";
 import type { UseFollowBottomResult } from "../state/useFollowBottom.ts";
 import { changeDescription, formatClock } from "./threadChanges.ts";
+
+function isEditableElement(node: EventTarget | null): boolean {
+  if (!(node instanceof Element)) return false;
+  const tag = node.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (node instanceof HTMLElement && node.isContentEditable) return true;
+  return node.closest("[contenteditable]") !== null;
+}
 
 export function ReadingMarker({
   id,
@@ -47,6 +64,7 @@ type ControlsProps = {
   readonly id: string;
   readonly changes: ThreadChanges | null;
   readonly markerMounted: boolean;
+  readonly turnKeys: ReadonlyArray<string>;
   readonly follow: UseFollowBottomResult;
   readonly showAll: () => void;
   readonly loadEarlier: (() => void) | undefined;
@@ -58,6 +76,7 @@ export function ReadingControls({
   id,
   changes,
   markerMounted,
+  turnKeys,
   follow,
   showAll,
   loadEarlier,
@@ -79,8 +98,15 @@ export function ReadingControls({
   const update = useCockpitStore((s) => s.setThreadReading);
   const [missing, setMissing] = useState(false);
   const [visibleMark, setVisibleMark] = useState<string | null>(null);
+  const [activeTurnKey, setActiveTurnKey] = useState<string | null>(null);
+  const lastJumpScrollTopRef = useRef<number | null>(null);
   const firstKey = changes?.firstKey;
   const canJumpToChange = firstKey !== undefined && (!markerMounted || visibleMark !== firstKey);
+  const showTurnNav = turnKeys.length >= 2;
+  const resolvedTurnIndex =
+    activeTurnKey !== null ? turnKeys.indexOf(activeTurnKey) : turnKeys.length - 1;
+  const currentTurnIndex =
+    turnKeys.length === 0 ? 0 : resolvedTurnIndex >= 0 ? resolvedTurnIndex : turnKeys.length - 1;
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- a short thread with the marker already visible needs no floating shortcut
   useLayoutEffect(() => {
     if (!markerMounted || !firstKey || typeof IntersectionObserver === "undefined") return;
@@ -96,6 +122,128 @@ export function ReadingControls({
     observer.observe(target);
     return () => observer.disconnect();
   }, [firstKey, markerMounted, contentRef, scrollerRef]);
+
+  const jumpToTurn = useCallback(
+    (nextIndex: number) => {
+      if (turnKeys.length < 2) return;
+      const clamped = Math.max(0, Math.min(turnKeys.length - 1, nextIndex));
+      const targetKey = turnKeys[clamped];
+      if (!targetKey) return;
+      flushSync(showAll);
+      const el = scrollerRef.current;
+      const content = contentRef.current;
+      if (!el || !content) return;
+      const turnRow = findAnchorElement(content, targetKey);
+      if (!(turnRow instanceof HTMLElement)) return;
+      releaseFollow();
+      setActiveTurnKey(targetKey);
+      const nextTop = Math.max(
+        0,
+        el.scrollTop + turnRow.getBoundingClientRect().top - el.getBoundingClientRect().top - 16,
+      );
+      el.scrollTop = nextTop;
+      lastJumpScrollTopRef.current = el.scrollTop;
+      turnRow.focus({ preventScroll: true });
+    },
+    [contentRef, releaseFollow, scrollerRef, showAll, turnKeys],
+  );
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- coalesces scroll geometry reads into one rAF to keep Turn n/N synced without layout thrashing
+  useEffect(() => {
+    if (!showTurnNav) return;
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    let frame: number | null = null;
+    const measureCurrentTurn = () => {
+      frame = null;
+      const el = scrollerRef.current;
+      const content = contentRef.current;
+      if (!el || !content) return;
+      const jumpTop = lastJumpScrollTopRef.current;
+      if (jumpTop !== null) {
+        lastJumpScrollTopRef.current = null;
+        if (Math.abs(el.scrollTop - jumpTop) <= 2) return;
+      }
+      const scrollerRect = el.getBoundingClientRect();
+      if (scrollerRect.height <= 0) return;
+      const commitTurnAnchor = (nextAnchor: string) => {
+        setActiveTurnKey((prev) => {
+          const resolved =
+            prev !== null && turnKeys.includes(prev) ? prev : (turnKeys.at(-1) ?? null);
+          return resolved === nextAnchor ? prev : nextAnchor;
+        });
+      };
+      if (
+        el.scrollHeight > el.clientHeight &&
+        el.scrollHeight - el.scrollTop - el.clientHeight <= 4
+      ) {
+        const lastKey = turnKeys.at(-1) ?? null;
+        if (lastKey !== null) commitTurnAnchor(lastKey);
+        return;
+      }
+      const turnNodes = content.querySelectorAll<HTMLElement>('[data-message-role="user"]');
+      if (turnNodes.length === 0) return;
+      const probeY = scrollerRect.top + Math.min(80, scrollerRect.height * 0.25);
+      let pickedAnchor: string | null = null;
+      let firstAnchor: string | null = null;
+      let hasGeometry = false;
+      for (const node of turnNodes) {
+        const anchorEl = node.closest<HTMLElement>("[data-scroll-anchor]") ?? node;
+        const anchor = anchorEl.dataset.scrollAnchor;
+        if (!anchor) continue;
+        firstAnchor ??= anchor;
+        const rect = anchorEl.getBoundingClientRect();
+        if (rect.height > 0 || rect.top !== scrollerRect.top) hasGeometry = true;
+        if (rect.top <= probeY) pickedAnchor = anchor;
+      }
+      if (!hasGeometry) return;
+      const targetAnchor = pickedAnchor ?? firstAnchor;
+      if (targetAnchor !== null) commitTurnAnchor(targetAnchor);
+    };
+    const onScroll = () => {
+      if (frame !== null) return;
+      if (typeof requestAnimationFrame === "function") {
+        frame = requestAnimationFrame(measureCurrentTurn);
+      } else {
+        measureCurrentTurn();
+      }
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      if (frame !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(frame);
+      }
+    };
+  }, [contentRef, scrollerRef, showTurnNav, turnKeys]);
+
+  useEffect(() => {
+    if (!showTurnNav) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key !== "[" && event.key !== "]") return;
+      if (isEditableElement(event.target) || isEditableElement(document.activeElement)) return;
+      const timelineEl =
+        scrollerRef.current?.closest<HTMLElement>("[data-thread-timeline]") ?? null;
+      if (!timelineEl) return;
+      const openDialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+      if (openDialog !== null && !openDialog.contains(timelineEl)) return;
+      const targetEl = event.target instanceof Element ? event.target : null;
+      const pane = timelineEl.closest<HTMLElement>("[data-chat-pane]");
+      if (pane !== null) {
+        const targetPane = targetEl?.closest<HTMLElement>("[data-chat-pane]") ?? null;
+        if (targetPane !== null && targetPane !== pane) return;
+        if (targetPane === null && pane.getAttribute("data-pane-active") === "false") return;
+      } else if (targetEl !== null) {
+        const targetTimeline = targetEl.closest<HTMLElement>("[data-thread-timeline]");
+        if (targetTimeline !== null && targetTimeline !== timelineEl) return;
+      }
+      event.preventDefault();
+      jumpToTurn(event.key === "[" ? currentTurnIndex - 1 : currentTurnIndex + 1);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [currentTurnIndex, jumpToTurn, scrollerRef, showTurnNav]);
 
   const savePlace = () => {
     if (!passage && showJumpLatest) {
@@ -134,7 +282,7 @@ export function ReadingControls({
     return () => row?.removeAttribute("data-return-passage");
   }, [passage, contentRef]);
 
-  if (!showJumpLatest && !passage && !canJumpToChange) return null;
+  if (!showJumpLatest && !passage && !canJumpToChange && !showTurnNav) return null;
   const replies = changes?.replies ?? 0;
   const jumpLabel = t("Jump to latest");
   const latestLabel = hasNewActivity
@@ -158,6 +306,36 @@ export function ReadingControls({
         </div>
       ) : null}
       <div className="reading-actions">
+        {showTurnNav ? (
+          <div className="reading-turn-nav" data-turn-nav="">
+            <button
+              type="button"
+              data-turn-prev=""
+              disabled={currentTurnIndex <= 0}
+              aria-label={t("Previous turn ([)")}
+              title={t("Previous turn ([)")}
+              onClick={() => jumpToTurn(currentTurnIndex - 1)}
+            >
+              <ChevronUp size={13} aria-hidden="true" />
+            </button>
+            <span className="reading-turn-readout" data-turn-readout="">
+              {t("Turn {current}/{total}", {
+                current: currentTurnIndex + 1,
+                total: turnKeys.length,
+              })}
+            </span>
+            <button
+              type="button"
+              data-turn-next=""
+              disabled={currentTurnIndex >= turnKeys.length - 1}
+              aria-label={t("Next turn (])")}
+              title={t("Next turn (])")}
+              onClick={() => jumpToTurn(currentTurnIndex + 1)}
+            >
+              <ChevronDown size={13} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
         {passage ? (
           <>
             <button type="button" data-passage-return="" onClick={() => move("back")}>
@@ -195,6 +373,7 @@ export function ReadingControls({
             aria-label={latestAriaLabel}
             onClick={() => {
               savePlace();
+              if (turnKeys.length > 0) setActiveTurnKey(turnKeys.at(-1) ?? null);
               jumpToLatest();
               scrollerRef.current?.focus({ preventScroll: true });
             }}

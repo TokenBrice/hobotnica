@@ -46,7 +46,19 @@
     inset 2px 0 0 color-mix(in oklab, var(--pane-signal) 34%, transparent),
     inset 0 0 28px color-mix(in oklab, var(--pane-signal) 11%, transparent);
 }
-[data-hud="stealth"] [data-chat-pane][data-split] {
+[data-chat-pane][data-split] [data-thread-timeline] > [role="region"] {
+  transition: opacity 110ms ease;
+}
+[data-chat-pane][data-split][data-pane-active="false"] [data-thread-timeline] > [role="region"] {
+  opacity: 0.8;
+}
+[data-chat-pane][data-split][data-pane-active="false"]:is(:hover, :focus-within)
+  [data-thread-timeline]
+  > [role="region"] {
+  opacity: 1;
+}
+[data-hud="stealth"] [data-chat-pane][data-split],
+[data-hud="stealth"] [data-chat-pane][data-split] [data-thread-timeline] > [role="region"] {
   transition-duration: 0s;
 }
 [data-hud="stealth"] [data-chat-pane][data-split][data-pane-active="true"] {
@@ -267,9 +279,6 @@
 }
 [data-split] .hud-hdr-bracket {
   background-image: none;
-}
-[data-split] .hud-hdr-fold[data-narrative-focus-toggle] {
-  display: none;
 }
 
 /* Composer cascade from pane elements: active pane lights in --pane-signal, secondary Send buttons outline. */
@@ -571,13 +580,18 @@
   border-radius: var(--radius-control);
 }
 [data-chat-pane][data-split] .hud-operator-frame {
-  background: linear-gradient(105deg, var(--syn-brand-surface), var(--surface-panel));
-  border-left: 2px solid var(--accent-brand);
+  background: linear-gradient(
+    105deg,
+    color-mix(in oklab, var(--pane-signal) 10%, var(--surface-panel)),
+    var(--surface-panel)
+  );
+  border-left: 2px solid var(--pane-signal);
   border-radius: 0;
   box-shadow: none;
+  padding-inline: 14px;
 }
 [data-chat-pane][data-split] .hud-operator-head {
-  color: color-mix(in oklab, var(--accent-brand) 58%, var(--ink-primary));
+  color: color-mix(in oklab, var(--pane-signal) 68%, var(--ink-primary));
   font-size: 11px;
   margin-bottom: 5px;
 }
@@ -586,10 +600,7 @@
 [data-chat-pane][data-split] .hud-operator-caret {
   display: none;
 }
-[data-chat-pane][data-split] .hud-operator-frame {
-  padding-inline: 14px;
-}
-[data-chat-pane][data-split] .hud-turn-assistant:has([data-quote-trigger]) > .transition-opacity {
+[data-chat-pane][data-split] .hud-turn-assistant:has([data-quote-trigger]) .transition-opacity {
   opacity: 1;
   flex-wrap: wrap;
 }
@@ -611,6 +622,9 @@
   [data-chat-pane][data-split][data-pane-active="true"] {
     border: 2px solid Highlight;
     box-shadow: none;
+  }
+  [data-chat-pane][data-split][data-pane-active="false"] [data-thread-timeline] > [role="region"] {
+    opacity: 1;
   }
   .pane-cuts > span,
   [data-chat-pane][data-split] .night-recipient::before {

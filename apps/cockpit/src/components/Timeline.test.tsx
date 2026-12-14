@@ -3816,3 +3816,487 @@ describe("Conversation catch-up", () => {
     }
   });
 });
+
+describe("Timeline hierarchy, work-log summaries, failure expansion, and turn navigation", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  const makeReadTool = (
+    threadId: string,
+    id: string,
+    ordinal: number,
+    path: string,
+  ): WireOrchestrationV2ProjectedTurnItem => ({
+    position: ordinal,
+    visibility: "local",
+    sourceThreadId: threadId,
+    sourceItemId: id,
+    item: {
+      id,
+      type: "dynamic_tool",
+      threadId,
+      runId: "run-1",
+      nodeId: `node-${id}`,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed",
+      title: `Read ${path}`,
+      toolName: "Read",
+      input: { file_path: path },
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    },
+  });
+
+  const makeCmdRow = (
+    threadId: string,
+    id: string,
+    ordinal: number,
+    input: string,
+    extra: Partial<
+      Extract<WireOrchestrationV2ProjectedTurnItem["item"], { type: "command_execution" }>
+    > = {},
+  ): WireOrchestrationV2ProjectedTurnItem => ({
+    position: ordinal,
+    visibility: "local",
+    sourceThreadId: threadId,
+    sourceItemId: id,
+    item: {
+      id,
+      type: "command_execution",
+      threadId,
+      runId: "run-1",
+      nodeId: `node-${id}`,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed",
+      title: input,
+      input,
+      exitCode: 0,
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+      ...extra,
+    },
+  });
+
+  const makeEditRow = (
+    threadId: string,
+    id: string,
+    ordinal: number,
+    fileName: string,
+    additions: number,
+    deletions: number,
+  ): WireOrchestrationV2ProjectedTurnItem => ({
+    position: ordinal,
+    visibility: "local",
+    sourceThreadId: threadId,
+    sourceItemId: id,
+    item: {
+      id,
+      type: "file_change",
+      threadId,
+      runId: "run-1",
+      nodeId: `node-${id}`,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed",
+      title: null,
+      fileName,
+      additions,
+      deletions,
+      startedAt: T0,
+      completedAt: T0,
+      updatedAt: T0,
+    },
+  });
+
+  it("bridges mid-turn narration inside a mixed tool run, reports concrete category counts, and keeps workedDuration visible without hover", async () => {
+    const threadId = "thread-unbroken-mixed";
+    const tEnd = "2026-11-27T10:00:08.000Z";
+    const rows: WireOrchestrationV2ProjectedTurnItem[] = [
+      makeUserRow(threadId, "u-1", 0, "Audit and fix"),
+      makeReadTool(threadId, "r-1", 1, "src/a.ts"),
+      makeReadTool(threadId, "r-2", 2, "src/b.ts"),
+      makeAssistantRow(threadId, "n-mid", 3, {
+        text: "Now running checks after reading files.",
+        phase: "commentary",
+      }),
+      makeReadTool(threadId, "r-3", 4, "src/c.ts"),
+      makeReadTool(threadId, "r-4", 5, "src/d.ts"),
+      makeCmdRow(threadId, "c-1", 6, "vp fmt"),
+      makeCmdRow(threadId, "c-2", 7, "vp lint"),
+      makeCmdRow(threadId, "c-3", 8, "vp test"),
+      makeEditRow(threadId, "e-1", 9, "/repo/src/a.ts", 12, 3),
+      makeEditRow(threadId, "e-2", 10, "/repo/src/b.ts", 8, 1),
+      makeAssistantRow(threadId, "a-final", 11, {
+        text: "All fixes applied.",
+        phase: "final_answer",
+        startedAt: T0,
+        completedAt: tEnd,
+        updatedAt: tEnd,
+      }),
+    ];
+
+    useCockpitStore.setState({
+      synapseNarrativeFocus: false,
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: {
+          ...makeTimelineProjection(threadId, rows, tEnd),
+          runs: [
+            {
+              id: "run-1",
+              threadId,
+              ordinal: 1,
+              providerInstanceId: "claudeAgent",
+              modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+              providerThreadId: null,
+              userMessageId: "msg-u-1",
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "completed",
+              requestedAt: T0,
+              startedAt: T0,
+              completedAt: tEnd,
+              contextHandoffId: null,
+            },
+          ],
+        },
+      },
+    });
+
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+
+    // Mid-turn narration bridges into ONE unbroken tool group instead of splitting it.
+    const groups = container.querySelectorAll<HTMLElement>('[data-work-log-group="true"]');
+    expect(groups).toHaveLength(1);
+    const groupBtn = groups[0]!.querySelector<HTMLButtonElement>("button")!;
+    expect(groupBtn.textContent).toContain("Read 4 · 3 cmds · Edited 2");
+    expect(groupBtn.textContent).toContain("Edit · 2 files");
+    expect(groupBtn.textContent).toContain("+20");
+    expect(groupBtn.textContent).toContain("−4");
+    expect(container.querySelector('[data-message-item-id="n-mid"]')).toBeNull();
+
+    // Expanding reveals bridged narration in chronological order between r-2 and r-3.
+    act(() => groupBtn.click());
+    const expandedChildren = Array.from(
+      groups[0]!.querySelectorAll("button, [data-message-item-id]"),
+    );
+    const textOrder = expandedChildren.map((el) => el.textContent ?? "");
+    const idxR2 = textOrder.findIndex((text) => text.includes("src/b.ts"));
+    const idxMid = textOrder.findIndex((text) =>
+      text.includes("Now running checks after reading files."),
+    );
+    const idxR3 = textOrder.findIndex((text) => text.includes("src/c.ts"));
+    expect(idxR2).toBeGreaterThan(-1);
+    expect(idxMid).toBeGreaterThan(idxR2);
+    expect(idxR3).toBeGreaterThan(idxMid);
+    expect(
+      groups[0]!
+        .querySelector('[data-message-item-id="n-mid"]')
+        ?.getAttribute("data-assistant-narration"),
+    ).toBe("true");
+
+    // Final answer workedDuration is always visible (no opacity-0 ancestor).
+    const workedEl = container.querySelector<HTMLElement>(
+      '[data-message-item-id="a-final"] [data-worked-duration]',
+    );
+    expect(workedEl?.textContent).toBe("Worked 8s");
+    expect(workedEl?.closest(".opacity-0")).toBeNull();
+
+    // Serbian localization updates concrete category counts live.
+    try {
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+      expect(groupBtn.textContent).toContain("Прочитано 4 · 3 команде · Измењено 2");
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+    }
+  });
+
+  it("surfaces failure output immediately for failed commands and auto-expands failed tool groups", () => {
+    const threadId = "thread-failed-autoexpand";
+    const todoInitRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 2,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: "todo-init",
+      item: {
+        id: "todo-init",
+        type: "todo_list",
+        threadId,
+        runId: "run-1",
+        nodeId: "node-todo-1",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed",
+        title: null,
+        planId: "plan-1",
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+        steps: [
+          { id: "s1", text: "Compile package", status: "completed" },
+          { id: "s2", text: "Run smoke gate", status: "running" },
+        ],
+      },
+    };
+    const todoFailedRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 3,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: "todo-fail",
+      item: {
+        id: "todo-fail",
+        type: "todo_list",
+        threadId,
+        runId: "run-1",
+        nodeId: "node-todo-2",
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 3,
+        status: "completed",
+        title: null,
+        planId: "plan-1",
+        startedAt: T0,
+        completedAt: T0,
+        updatedAt: T0,
+        steps: [
+          { id: "s1", text: "Compile package", status: "completed" },
+          { id: "s2", text: "Run smoke gate", status: "failed" },
+        ],
+      },
+    };
+    const rows: WireOrchestrationV2ProjectedTurnItem[] = [
+      makeUserRow(threadId, "u-1", 0, "Build and verify"),
+      makeReadTool(threadId, "r-1", 1, "src/index.ts"),
+      todoInitRow,
+      todoFailedRow,
+      makeCmdRow(threadId, "c-fail", 4, "vp build", {
+        status: "failed",
+        exitCode: 2,
+        output: "src/index.ts(14,5): error TS2322: Type mismatch",
+      }),
+    ];
+
+    useCockpitStore.setState({
+      synapseNarrativeFocus: false,
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeTimelineProjection(threadId, rows),
+      },
+    });
+
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+
+    // Group containing a failed todo step opens expanded by default with failed signal.
+    const group = container.querySelector<HTMLElement>('[data-work-log-group="true"]')!;
+    const groupBtn = group.querySelector<HTMLButtonElement>("button")!;
+    expect(groupBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(groupBtn.dataset.signal).toBe("failed");
+    expect(groupBtn.textContent).toContain("Fail");
+    expect(group.textContent).toContain("Run smoke gate");
+
+    // Standalone failed command immediately previews its failure output without needing a click.
+    const preview = container.querySelector<HTMLElement>('[data-failed-tool-preview="true"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.textContent).toContain("error TS2322: Type mismatch");
+
+    // Expanding the command row hides the compact preview to avoid duplicating output.
+    const cmdBtn = container.querySelector<HTMLButtonElement>(
+      `[data-scroll-anchor="${threadId}:c-fail"] button`,
+    )!;
+    act(() => cmdBtn.click());
+    expect(container.querySelector('[data-failed-tool-preview="true"]')).toBeNull();
+  });
+
+  it("navigates operator turns with [ / ] hotkeys, Turn n/N controls, and scroll updates while ignoring editable inputs and modifiers", async () => {
+    const threadId = "thread-turn-nav";
+    const rows: WireOrchestrationV2ProjectedTurnItem[] = [
+      makeUserRow(threadId, "u-1", 0, "First prompt"),
+      makeAssistantRow(threadId, "a-1", 1, { text: "First reply" }),
+      makeUserRow(threadId, "u-2", 2, "Second prompt"),
+      makeAssistantRow(threadId, "a-2", 3, { text: "Second reply" }),
+      makeUserRow(threadId, "u-3", 4, "Third prompt"),
+      makeAssistantRow(threadId, "a-3", 5, { text: "Third reply" }),
+    ];
+
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeTimelineProjection(threadId, rows),
+      },
+    });
+
+    const viewportTop = 100;
+    const viewportHeight = 400;
+    let scrollTop = 1000;
+    const offsets: Record<string, number> = {
+      [`${threadId}:u-1`]: 0,
+      [`${threadId}:a-1`]: 160,
+      [`${threadId}:u-2`]: 500,
+      [`${threadId}:a-2`]: 660,
+      [`${threadId}:u-3`]: 1000,
+      [`${threadId}:a-3`]: 1160,
+    };
+    const makeRect = (top: number, height: number) =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: 600,
+        width: 600,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.classList.contains("scrollbar-gutter-both")) {
+        return makeRect(viewportTop, viewportHeight);
+      }
+      const key = this.getAttribute("data-scroll-anchor");
+      if (key && key in offsets) {
+        return makeRect(viewportTop + offsets[key]! - scrollTop, 140);
+      }
+      return makeRect(0, 0);
+    });
+
+    let rafCallback: FrameRequestCallback | null = null;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallback = cb;
+      return 1;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {
+      rafCallback = null;
+    });
+
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+
+    const scroller = container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!;
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = Math.max(0, Math.min(1000, value));
+      },
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "scrollHeight", { value: 1400, configurable: true });
+    Object.defineProperty(scroller, "clientHeight", { value: viewportHeight, configurable: true });
+
+    const readout = () => container.querySelector<HTMLElement>("[data-turn-readout]")!;
+    const prevBtn = () => container.querySelector<HTMLButtonElement>("[data-turn-prev]")!;
+    const nextBtn = () => container.querySelector<HTMLButtonElement>("[data-turn-next]")!;
+
+    expect(readout().textContent).toBe("Turn 3/3");
+    expect(nextBtn().disabled).toBe(true);
+    expect(prevBtn().disabled).toBe(false);
+
+    // Pressing "[" steps to Turn 2/3, scrolls to u-2 (500 - 16 = 484), and focuses it.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true }));
+    });
+    expect(readout().textContent).toBe("Turn 2/3");
+    expect(scrollTop).toBe(484);
+    expect(document.activeElement?.getAttribute("data-scroll-anchor")).toBe(`${threadId}:u-2`);
+
+    // Clicking Prev steps to Turn 1/3 and disables Prev at start.
+    act(() => prevBtn().click());
+    expect(readout().textContent).toBe("Turn 1/3");
+    expect(scrollTop).toBe(0);
+    expect(prevBtn().disabled).toBe(true);
+    expect(nextBtn().disabled).toBe(false);
+
+    // Pressing "]" advances to Turn 2/3.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true }));
+    });
+    expect(readout().textContent).toBe("Turn 2/3");
+    expect(scrollTop).toBe(484);
+
+    // Modifiers and editable fields ignore "[" / "]".
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "[", ctrlKey: true, bubbles: true }),
+      );
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "[", metaKey: true, bubbles: true }),
+      );
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "[", altKey: true, bubbles: true }));
+    });
+    expect(readout().textContent).toBe("Turn 2/3");
+
+    const textarea = document.createElement("textarea");
+    container.appendChild(textarea);
+    textarea.focus();
+    act(() => {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true }));
+    });
+    expect(readout().textContent).toBe("Turn 2/3");
+
+    const editable = document.createElement("div");
+    editable.setAttribute("contenteditable", "true");
+    container.appendChild(editable);
+    act(() => {
+      editable.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true }));
+    });
+    expect(readout().textContent).toBe("Turn 2/3");
+
+    // Manual scrolling updates the current turn index cleanly via rAF.
+    act(() => {
+      scroller.scrollTop = 10;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      rafCallback?.(16);
+    });
+    expect(readout().textContent).toBe("Turn 1/3");
+
+    // Serbian localization for Turn n/N and buttons.
+    try {
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+      expect(readout().textContent).toBe("Потез 1/3");
+      expect(prevBtn().getAttribute("aria-label")).toBe("Претходни потез ([)");
+      expect(nextBtn().getAttribute("aria-label")).toBe("Следећи потез (])");
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+    }
+  });
+});

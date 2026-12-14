@@ -6,9 +6,11 @@ import type {
   WireOrchestrationV2PlanStep,
   WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2Run,
+  WireOrchestrationV2TurnItem,
   WireOrchestrationV2UserMessageTurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
+  AlertCircle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -44,6 +46,7 @@ import {
   type LightboxImage,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
+import { commandOutputKey } from "../state/store/commandOutput.ts";
 import { formatDurationMs, formatElapsedDuration } from "../state/elapsedTimer.ts";
 import {
   buildDelegationWaveLookups,
@@ -563,33 +566,40 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
       ) : null}
 
       {!isNarration ? (
-        <div
-          className={`mt-1 flex items-center justify-end gap-2 text-2xs text-[var(--ink-muted)] transition-opacity ${
-            copied
-              ? "opacity-100"
-              : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
-          }`}
-        >
+        <div className="mt-1 flex items-center justify-end gap-2 text-2xs text-[var(--ink-muted)]">
           {workedDuration ? (
-            <span className="tabular-nums font-mono text-2xs text-[var(--ink-muted)]">
+            <span
+              data-worked-duration=""
+              className="tabular-nums font-mono text-2xs text-[var(--ink-muted)]"
+            >
               {workedDuration}
             </span>
           ) : null}
-          <button
-            type="button"
-            onClick={() => copy(item.text)}
-            aria-label={t("Copy assistant response")}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          <div
+            className={`flex items-center gap-2 transition-opacity ${
+              copied
+                ? "opacity-100"
+                : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+            }`}
           >
-            {copied ? (
-              <Check className="h-3 w-3 text-[var(--status-success)]" />
-            ) : (
-              <Copy className="h-3 w-3" />
-            )}
-            {copied ? t("Copied") : t("Copy")}
-          </button>
-          {quote.trigger}
-          {relativeAge ? <RelativeAgeBadge iso={item.updatedAt} relativeAge={relativeAge} /> : null}
+            <button
+              type="button"
+              onClick={() => copy(item.text)}
+              aria-label={t("Copy assistant response")}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              {copied ? (
+                <Check className="h-3 w-3 text-[var(--status-success)]" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
+              {copied ? t("Copied") : t("Copy")}
+            </button>
+            {quote.trigger}
+            {relativeAge ? (
+              <RelativeAgeBadge iso={item.updatedAt} relativeAge={relativeAge} />
+            ) : null}
+          </div>
         </div>
       ) : null}
       {quote.panel}
@@ -626,6 +636,73 @@ const DeferredWorkDivider = memo(function DeferredWorkDivider({
   );
 });
 
+const FAILED_PREVIEW_MAX_LINES = 10;
+
+function isFailedToolItem(item: WireOrchestrationV2TurnItem): boolean {
+  switch (item.type) {
+    case "command_execution":
+      return (
+        item.status !== "cancelled" &&
+        item.status !== "interrupted" &&
+        (item.status === "failed" ||
+          Boolean(item.outputIndicatesFailure) ||
+          (item.exitCode !== undefined && item.exitCode !== 0))
+      );
+    case "dynamic_tool":
+    case "file_change":
+    case "file_search":
+    case "web_search":
+      return item.status === "failed";
+    case "todo_list":
+      return item.steps.some((step) => step.status === "failed");
+    default:
+      return false;
+  }
+}
+
+function formatFailurePreviewText(raw: string): string | null {
+  const trimmed = raw.replace(/^\s*\n|\s+$/gu, "");
+  if (trimmed.length === 0) return null;
+  const lines = trimmed.split("\n");
+  if (lines.length <= FAILED_PREVIEW_MAX_LINES) return trimmed;
+  return `…\n${lines.slice(-FAILED_PREVIEW_MAX_LINES).join("\n")}`;
+}
+
+function FailedToolOutputPreview({
+  threadId,
+  item,
+}: {
+  readonly threadId: string;
+  readonly item: WireOrchestrationV2TurnItem;
+}) {
+  const liveOutput = useCockpitStore((state) =>
+    item.type === "command_execution"
+      ? (state.commandOutputsByItemId[commandOutputKey(threadId, item.id)] ?? null)
+      : null,
+  );
+  let raw = "";
+  if (item.type === "command_execution") {
+    raw = liveOutput?.text ?? item.output ?? "";
+  } else if (item.type === "dynamic_tool") {
+    if (typeof item.output === "string") {
+      raw = item.output;
+    } else if (item.output !== undefined && item.output !== null) {
+      try {
+        raw = JSON.stringify(item.output, null, 2);
+      } catch {
+        raw = String(item.output);
+      }
+    }
+  }
+  const preview = formatFailurePreviewText(raw);
+  if (preview === null) return null;
+  return (
+    <pre data-failed-tool-preview="true" className="timeline-failed-output">
+      {preview}
+    </pre>
+  );
+}
+
 const TimelineRow = memo(function TimelineRow({
   threadId,
   anchorKey,
@@ -661,6 +738,7 @@ const TimelineRow = memo(function TimelineRow({
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
 }) {
+  const [commandExpanded, setCommandExpanded] = useState(false);
   const deferred = row.item.deferredWork;
   const owningThreadId = row.sourceThreadId || row.item.threadId || threadId;
   const isCompletedCapabilitiesLookup =
@@ -669,10 +747,15 @@ const TimelineRow = memo(function TimelineRow({
     isCapabilitiesLookupToolItem(row.item);
   const isMessageRow = row.item.type === "user_message" || row.item.type === "assistant_message";
   const intrinsicClass = isMessageRow ? "timeline-item-message" : "timeline-item";
+  const showFailedPreview =
+    !commandExpanded &&
+    (row.item.type === "command_execution" || row.item.type === "dynamic_tool") &&
+    isFailedToolItem(row.item);
 
   return (
     <div
       data-scroll-anchor={anchorKey}
+      tabIndex={row.item.type === "user_message" ? -1 : undefined}
       className={`${intrinsicClass} space-y-1.5 ${spacingClass}`.trim()}
     >
       {deferred !== undefined ? (
@@ -696,38 +779,53 @@ const TimelineRow = memo(function TimelineRow({
           onOpenImage={onOpenImage}
         />
       ) : (
-        <CommandRow
-          threadId={owningThreadId}
-          sourceThreadId={row.sourceThreadId}
-          item={row.item}
-          projectRoot={projectRoot}
-          onExpandedChange={(expanded) => onToolExpansion(anchorKey, expanded)}
-          subtle={isCompletedCapabilitiesLookup}
-          showRawToolName={showRawDelegationTools}
-          planDeltaLabel={planDeltaLabel}
-          onJumpToPlan={row.item.type === "todo_list" ? onJumpToPlan : undefined}
-          onOpenImage={onOpenImage}
-          onForwardedShortcut={onForwardedShortcut}
-        />
+        <>
+          <CommandRow
+            threadId={owningThreadId}
+            sourceThreadId={row.sourceThreadId}
+            item={row.item}
+            projectRoot={projectRoot}
+            onExpandedChange={(expanded) => {
+              setCommandExpanded(expanded);
+              onToolExpansion(anchorKey, expanded);
+            }}
+            subtle={isCompletedCapabilitiesLookup}
+            showRawToolName={showRawDelegationTools}
+            planDeltaLabel={planDeltaLabel}
+            onJumpToPlan={row.item.type === "todo_list" ? onJumpToPlan : undefined}
+            onOpenImage={onOpenImage}
+            onForwardedShortcut={onForwardedShortcut}
+          />
+          {showFailedPreview ? (
+            <FailedToolOutputPreview threadId={owningThreadId} item={row.item} />
+          ) : null}
+        </>
       )}
     </div>
   );
 });
+
+const READ_TOOL_NAMES = new Set(["read", "read file", "read_file", "readfile"]);
+const SEARCH_TOOL_NAMES = new Set(["grep", "glob", "ls", "search"]);
 
 function summarizeToolGroup(
   rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
   t: Translator,
 ): {
   readonly label: string;
+  readonly actionCountLabel: string | null;
   readonly kind: "command" | "file_search" | "file_change" | "web_search" | "mixed";
+  readonly hasFailure: boolean;
   readonly editedFileCount: number;
   readonly additions: number;
   readonly deletions: number;
   readonly durationMs: number | null;
 } {
-  const count = rows.length;
-  const firstType = rows[0]?.item.type;
-  const homogeneous = firstType !== undefined && rows.every((row) => row.item.type === firstType);
+  const toolRows = rows.filter((row) => row.item.type !== "assistant_message");
+  const count = toolRows.length;
+  const firstType = toolRows[0]?.item.type;
+  const homogeneous =
+    firstType !== undefined && toolRows.every((row) => row.item.type === firstType);
 
   const editedFiles = new Set<string>();
   let fallbackFileChanges = 0;
@@ -735,22 +833,65 @@ function summarizeToolGroup(
   let deletions = 0;
   let minStartMs = Number.POSITIVE_INFINITY;
   let maxEndMs = 0;
+  let hasFailure = false;
+
+  let readCount = 0;
+  let searchCount = 0;
+  let commandCount = 0;
+  let webSearchCount = 0;
+  let planCount = 0;
+  let thoughtCount = 0;
+  let otherToolCount = 0;
 
   for (const row of rows) {
     const { item } = row;
-    if (item.type === "file_change") {
-      if (item.fileName) {
-        editedFiles.add(item.fileName);
-      } else {
-        fallbackFileChanges += 1;
-      }
-      additions += item.additions ?? 0;
-      deletions += item.deletions ?? 0;
-    }
+    if (isFailedToolItem(item)) hasFailure = true;
     const startMs = item.startedAt ? Date.parse(item.startedAt) : Number.NaN;
     const endMs = item.completedAt ? Date.parse(item.completedAt) : Number.NaN;
     if (Number.isFinite(startMs) && startMs < minStartMs) minStartMs = startMs;
     if (Number.isFinite(endMs) && endMs > maxEndMs) maxEndMs = endMs;
+
+    if (item.type === "assistant_message") continue;
+    switch (item.type) {
+      case "file_change":
+        if (item.fileName) {
+          editedFiles.add(item.fileName);
+        } else {
+          fallbackFileChanges += 1;
+        }
+        additions += item.additions ?? 0;
+        deletions += item.deletions ?? 0;
+        break;
+      case "command_execution":
+        commandCount += 1;
+        break;
+      case "file_search":
+        searchCount += 1;
+        break;
+      case "web_search":
+        webSearchCount += 1;
+        break;
+      case "todo_list":
+        planCount += 1;
+        break;
+      case "reasoning":
+        thoughtCount += 1;
+        break;
+      case "dynamic_tool": {
+        const normalizedName = item.toolName?.trim().toLowerCase() ?? "";
+        if (READ_TOOL_NAMES.has(normalizedName)) {
+          readCount += 1;
+        } else if (SEARCH_TOOL_NAMES.has(normalizedName)) {
+          searchCount += 1;
+        } else {
+          otherToolCount += 1;
+        }
+        break;
+      }
+      default:
+        otherToolCount += 1;
+        break;
+    }
   }
 
   const editedFileCount = editedFiles.size + fallbackFileChanges;
@@ -762,7 +903,9 @@ function summarizeToolGroup(
   if (homogeneous && firstType === "command_execution") {
     return {
       label: t(count === 1 ? "Ran {count} command" : "Ran {count} commands", { count }),
+      actionCountLabel: null,
       kind: "command",
+      hasFailure,
       editedFileCount,
       additions,
       deletions,
@@ -772,7 +915,9 @@ function summarizeToolGroup(
   if (homogeneous && firstType === "file_search") {
     return {
       label: t(count === 1 ? "Ran {count} file search" : "Ran {count} file searches", { count }),
+      actionCountLabel: null,
       kind: "file_search",
+      hasFailure,
       editedFileCount,
       additions,
       deletions,
@@ -785,7 +930,9 @@ function summarizeToolGroup(
       label: t(fileLabelCount === 1 ? "Edited {count} file" : "Edited {count} files", {
         count: fileLabelCount,
       }),
+      actionCountLabel: null,
       kind: "file_change",
+      hasFailure,
       editedFileCount,
       additions,
       deletions,
@@ -796,16 +943,70 @@ function summarizeToolGroup(
     return {
       label:
         count === 1 ? t("Searched the web once") : t("Searched the web {count} times", { count }),
+      actionCountLabel: null,
       kind: "web_search",
+      hasFailure,
       editedFileCount,
       additions,
       deletions,
       durationMs,
     };
   }
+
+  const parts: string[] = [];
+  if (readCount > 0) parts.push(t("Read {count}", { count: readCount }));
+  if (searchCount > 0) {
+    parts.push(
+      t(searchCount === 1 ? "{count} search" : "{count} searches", { count: searchCount }),
+    );
+  }
+  if (commandCount > 0) {
+    parts.push(t(commandCount === 1 ? "{count} cmd" : "{count} cmds", { count: commandCount }));
+  }
+  if (editedFileCount > 0) parts.push(t("Edited {count}", { count: editedFileCount }));
+  if (webSearchCount > 0) {
+    parts.push(
+      t(webSearchCount === 1 ? "{count} web search" : "{count} web searches", {
+        count: webSearchCount,
+      }),
+    );
+  }
+  if (planCount > 0) {
+    parts.push(t(planCount === 1 ? "{count} plan" : "{count} plans", { count: planCount }));
+  }
+  if (thoughtCount > 0) {
+    parts.push(
+      t(thoughtCount === 1 ? "{count} thought" : "{count} thoughts", { count: thoughtCount }),
+    );
+  }
+  const hasSpecializedCategory = parts.length > 0;
+  if (otherToolCount > 0 && hasSpecializedCategory) {
+    parts.push(
+      t(otherToolCount === 1 ? "{count} tool" : "{count} tools", { count: otherToolCount }),
+    );
+  }
+
+  const fallbackActionLabel = t(count === 1 ? "Ran {count} action" : "Ran {count} actions", {
+    count,
+  });
+  if (!hasSpecializedCategory) {
+    return {
+      label: fallbackActionLabel,
+      actionCountLabel: null,
+      kind: "mixed",
+      hasFailure,
+      editedFileCount,
+      additions,
+      deletions,
+      durationMs,
+    };
+  }
+
   return {
-    label: t(count === 1 ? "Ran {count} action" : "Ran {count} actions", { count }),
+    label: parts.join(" · "),
+    actionCountLabel: count > 1 ? fallbackActionLabel : null,
     kind: "mixed",
+    hasFailure,
     editedFileCount,
     additions,
     deletions,
@@ -819,6 +1020,7 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
   onToolExpansion,
   rows,
   projectRoot,
+  providerColorVar,
   planDeltaLabels,
   spacingClass,
   onJumpToPlan,
@@ -830,6 +1032,7 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
   readonly onToolExpansion: (key: string, expanded: boolean) => void;
   readonly rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
   readonly projectRoot: string | null;
+  readonly providerColorVar: string;
   readonly planDeltaLabels: ReadonlyArray<string | undefined>;
   readonly spacingClass: string;
   readonly onJumpToPlan: () => void;
@@ -837,11 +1040,13 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
 }) {
   const t = useT("timeline");
-  const [expanded, setExpanded] = useState(false);
   const summary = useMemo(() => summarizeToolGroup(rows, t), [rows, t]);
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const expanded = userExpanded ?? summary.hasFailure;
 
-  const GroupIcon =
-    summary.kind === "command"
+  const GroupIcon = summary.hasFailure
+    ? AlertCircle
+    : summary.kind === "command"
       ? Terminal
       : summary.kind === "file_search"
         ? Search
@@ -850,8 +1055,9 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
           : summary.kind === "web_search"
             ? Globe
             : Layers;
-  const signal =
-    summary.kind === "file_search"
+  const signal = summary.hasFailure
+    ? "failed"
+    : summary.kind === "file_search"
       ? "search"
       : summary.kind === "web_search"
         ? "web"
@@ -867,14 +1073,24 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
         type="button"
         aria-expanded={expanded}
         onClick={() => {
-          onToolExpansion(anchorKey, !expanded);
-          setExpanded(!expanded);
+          const nextExpanded = !expanded;
+          onToolExpansion(anchorKey, nextExpanded);
+          setUserExpanded(nextExpanded);
         }}
         data-signal={signal}
-        className="hud-signal group/row flex min-h-[26px] w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left text-ui text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+        className={`hud-signal group/row flex min-h-[26px] w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left text-ui ${
+          summary.hasFailure
+            ? "text-[var(--ink-secondary)] hover:bg-[var(--status-failed-surface)]/45"
+            : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+        }`}
       >
-        <GroupIcon className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+        <GroupIcon
+          className={`h-3.5 w-3.5 shrink-0 ${
+            summary.hasFailure ? "text-[var(--status-failed)]" : "text-[var(--ink-muted)]"
+          }`}
+        />
         <span className="min-w-0 flex-1 truncate">{summary.label}</span>
+        {summary.hasFailure ? <HudTag tone="fail">{t("Fail")}</HudTag> : null}
         {summary.editedFileCount > 0 ? (
           <span className="tabular-nums inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs">
             <HudTag tone="success">
@@ -889,6 +1105,11 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
               <span className="text-[var(--status-failed)]">−{summary.deletions}</span>
             ) : null}
             <GroupDiffRatio additions={summary.additions} deletions={summary.deletions} />
+          </span>
+        ) : null}
+        {summary.actionCountLabel !== null ? (
+          <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
+            {summary.actionCountLabel}
           </span>
         ) : null}
         {summary.durationMs !== null ? (
@@ -908,6 +1129,21 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
           {rows.map((row, index) => {
             const owningThreadId = row.sourceThreadId || row.item.threadId || threadId;
             const rowKey = `${row.sourceThreadId}:${row.sourceItemId}`;
+            if (row.item.type === "assistant_message") {
+              return (
+                <div key={rowKey} className="py-1">
+                  <AssistantMessageRow
+                    threadId={owningThreadId}
+                    item={row.item}
+                    projectRoot={projectRoot}
+                    providerColorVar={providerColorVar}
+                    isNarration={true}
+                    workedDuration={null}
+                    onOpenImage={onOpenImage}
+                  />
+                </div>
+              );
+            }
             return (
               <CommandRow
                 key={rowKey}
@@ -1418,6 +1654,13 @@ export const Timeline = memo(function Timeline({
           : null,
       (run) => makeToolGroup(run as ReadonlyArray<Extract<RawDisplayEntry, { kind: "row" }>>),
       groupingStops,
+      (entry) =>
+        !showRawDelegationTools &&
+        entry.kind === "row" &&
+        entry.isNarration &&
+        entry.row.item.type === "assistant_message"
+          ? entry.row
+          : null,
     );
     if (!narrativeFocus) return grouped;
     // Lone tool rows fold into the same summary chip a run of them gets; an expanded row stays open.
@@ -1437,6 +1680,14 @@ export const Timeline = memo(function Timeline({
     layoutRows,
     waveByTurnItemId,
   ]);
+
+  const turnKeys = useMemo(
+    () =>
+      displayEntries
+        .filter((entry) => entry.kind === "row" && entry.row.item.type === "user_message")
+        .map((entry) => entry.key),
+    [displayEntries],
+  );
 
   const marker = useMemo(() => {
     if (!changes) return;
@@ -1681,6 +1932,7 @@ export const Timeline = memo(function Timeline({
               onToolExpansion={onToolExpansion}
               rows={entry.rows}
               projectRoot={projectRoot}
+              providerColorVar={providerColorVar}
               planDeltaLabels={entry.planDeltaLabels}
               spacingClass={spacingClass}
               onJumpToPlan={handleJumpToPlan}
@@ -1871,6 +2123,7 @@ export const Timeline = memo(function Timeline({
             id={threadId}
             changes={marker ? changes : null}
             markerMounted={marker !== undefined && marker.index >= hiddenCount}
+            turnKeys={turnKeys}
             follow={follow}
             loading={loadingOlderHistory}
             loadEarlier={hasMoreHistory ? handleLoadOlder : undefined}
