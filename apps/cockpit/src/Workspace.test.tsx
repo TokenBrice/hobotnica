@@ -700,9 +700,6 @@ describe("independent conversation workspace", () => {
     await import("./components/synaptic/NeuralGridView.tsx");
     store.setState({ activeLens: "grid" });
     await mount();
-    act(() =>
-      container.querySelector<HTMLButtonElement>('[data-grid-mode-toggle="preview"]')!.click(),
-    );
     const create = Array.from(container.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("New Roster"),
     )!;
