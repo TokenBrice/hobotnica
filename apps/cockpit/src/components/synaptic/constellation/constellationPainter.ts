@@ -850,7 +850,7 @@ export function paintConstellationLive(
   const placedLabels: Rect[] = [];
   const showSatelliteLabels = camera.zoom >= 0.72 && scene.systems.length <= 6;
 
-  // Place orchestrator title plates first (always clear of cores and satellites).
+  // Place orchestrator title plates locked below each system's orbital envelope so they never jump while satellites orbit.
   for (const liveSys of frame.systems) {
     const sys = liveSys.mark;
     const isSystemSelected = selectedThreadId === sys.threadId;
@@ -868,41 +868,15 @@ export function paintConstellationLive(
     const paneExtra = paneNumber !== undefined ? 26 : 0;
     const plateW = Math.max(titleW + paneExtra, repoW) + 20;
     const plateH = 36;
-    const gap = Math.round((sys.coreRadius + 16) * camera.zoom);
-
-    const candidates: ReadonlyArray<Rect> = [
-      // Preferred side, opposite side, below core, above core, then outside outer orbit.
-      sys.labelSide === "right"
-        ? { x: centerScreen.x + gap, y: centerScreen.y - plateH / 2, w: plateW, h: plateH }
-        : {
-            x: centerScreen.x - gap - plateW,
-            y: centerScreen.y - plateH / 2,
-            w: plateW,
-            h: plateH,
-          },
-      sys.labelSide === "right"
-        ? { x: centerScreen.x - gap - plateW, y: centerScreen.y - plateH / 2, w: plateW, h: plateH }
-        : { x: centerScreen.x + gap, y: centerScreen.y - plateH / 2, w: plateW, h: plateH },
-      { x: centerScreen.x - plateW / 2, y: centerScreen.y + gap, w: plateW, h: plateH },
-      { x: centerScreen.x - plateW / 2, y: centerScreen.y - gap - plateH, w: plateW, h: plateH },
-      {
-        x: centerScreen.x - plateW / 2,
-        y: centerScreen.y + Math.round(sys.envelopeRadius * camera.zoom) + 6,
-        w: plateW,
-        h: plateH,
-      },
-    ];
-
-    let bestRect = candidates[0]!;
-    let bestPenalty = Number.POSITIVE_INFINITY;
-    for (const candidate of candidates) {
-      const score = scoreLabelRect(candidate, obstacles, placedLabels, width, height);
-      if (score < bestPenalty) {
-        bestPenalty = score;
-        bestRect = candidate;
-        if (score === 0) break;
-      }
-    }
+    const orbitClearance =
+      sys.shellRadii.length > 0
+        ? Math.round(sys.envelopeRadius * camera.zoom) + 6
+        : Math.round(sys.coronaRadius * camera.zoom) + 10;
+    const plateX = Math.max(8, Math.min(width - plateW - 8, centerScreen.x - plateW / 2));
+    const belowY = centerScreen.y + orbitClearance;
+    const aboveY = centerScreen.y - orbitClearance - plateH;
+    const plateY = belowY + plateH > height - 8 && aboveY >= 8 ? aboveY : belowY;
+    const bestRect: Rect = { x: plateX, y: plateY, w: plateW, h: plateH };
     placedLabels.push(bestRect);
 
     ctx.save();

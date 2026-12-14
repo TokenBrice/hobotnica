@@ -260,7 +260,7 @@ describe("constellationPainter", () => {
       expect(titleCall).toBeDefined();
       expect(calloutCall).toBeDefined();
 
-      // Title plate must never cover the satellite's projected screen center.
+      // Title plate must stay locked below the orbit and never cover the satellite's projected center.
       const satScreen = worldToScreen(satWorld, camera);
       const [titleText, tx, ty] = titleCall!;
       const titleW = titleText.length * 6.5;
@@ -271,5 +271,41 @@ describe("constellationPainter", () => {
         satScreen.y <= ty + 20;
       expect(overlapsSat).toBe(false);
     }
+
+    // Sweeping the satellite across a full 360-degree orbit must never move the session title plate.
+    const positions = new Set<string>();
+    const sys = scene.systems[0]!;
+    const centerScreen = worldToScreen(sys.center, IDENTITY_CAMERA);
+    const outerRingBottom = centerScreen.y + sys.shellRadii[0]!;
+    for (let step = 0; step < 12; step += 1) {
+      const angleOffset = (step / 12) * Math.PI * 2;
+      const sweptFrame = evaluateOrbitalFrame(scene, new Map([[sat.id, angleOffset]]));
+      const mock = makeMockCanvasContext();
+      paintConstellationLive(mock.ctx, 1280, 720, scene, sweptFrame, {
+        palette,
+        rich: false,
+        camera: IDENTITY_CAMERA,
+        selectedId: null,
+        selectedThreadId: null,
+        focusedId: null,
+        hoveredId: null,
+        hoveredThreadId: null,
+        paneSlots: {},
+        inspectorPort: null,
+        labels: {
+          sharedEdit: "shared edit",
+          needsYou: "NEEDS YOU",
+          paused: "PAUSED",
+          failed: "FAILED",
+        },
+      });
+      const fillCalls = (mock.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls as Array<
+        [string, number, number]
+      >;
+      const titleCall = fillCalls.find(([text]) => text.startsWith("Very long"))!;
+      expect(titleCall[2]).toBeGreaterThan(outerRingBottom);
+      positions.add(`${titleCall[1]}:${titleCall[2]}`);
+    }
+    expect(positions.size).toBe(1);
   });
 });

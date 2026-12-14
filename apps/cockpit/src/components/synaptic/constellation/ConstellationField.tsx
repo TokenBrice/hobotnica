@@ -1026,25 +1026,25 @@ export function ConstellationField({
                     className="syn-star-svg-emblem"
                   />
                   <text
-                    x={
-                      sys.labelSide === "right"
-                        ? sys.center.x + sys.coreRadius + 14
-                        : sys.center.x - sys.coreRadius - 14
+                    x={sys.center.x}
+                    y={
+                      sys.center.y +
+                      (sys.shellRadii.length > 0 ? sys.envelopeRadius : sys.coronaRadius) +
+                      18
                     }
-                    y={sys.center.y - 2}
-                    textAnchor={sys.labelSide === "right" ? "start" : "end"}
+                    textAnchor="middle"
                     className="syn-star-svg-title"
                   >
                     {sys.title}
                   </text>
                   <text
-                    x={
-                      sys.labelSide === "right"
-                        ? sys.center.x + sys.coreRadius + 14
-                        : sys.center.x - sys.coreRadius - 14
+                    x={sys.center.x}
+                    y={
+                      sys.center.y +
+                      (sys.shellRadii.length > 0 ? sys.envelopeRadius : sys.coronaRadius) +
+                      32
                     }
-                    y={sys.center.y + 13}
-                    textAnchor={sys.labelSide === "right" ? "start" : "end"}
+                    textAnchor="middle"
                     className="syn-star-svg-repo"
                   >
                     [{sys.projectTitle}]

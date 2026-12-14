@@ -263,7 +263,6 @@ export interface StarSystemMark {
   readonly overflow: OverflowMark | null;
   readonly collisions: ReadonlyArray<CollisionMark>;
   readonly activeOrbitCount: number;
-  readonly labelSide: "right" | "left";
 }
 
 export interface RepoConstellationLink {
@@ -532,7 +531,7 @@ function placeStarCenters(
     });
   }
 
-  const minGap = count <= 4 ? 42 : 34;
+  const minGap = count <= 4 ? 46 : 40;
 
   // Phase 1 (only for 5+ systems): mild neighbor-only cohesion for adjacent same-repo indices.
   if (count >= 5) {
@@ -1055,7 +1054,12 @@ export function buildConstellationScene(
     minX = Math.min(minX, center.x - geometry.envelopeRadius);
     minY = Math.min(minY, center.y - geometry.envelopeRadius);
     maxX = Math.max(maxX, center.x + geometry.envelopeRadius);
-    maxY = Math.max(maxY, center.y + geometry.envelopeRadius);
+    maxY = Math.max(
+      maxY,
+      center.y +
+        (geometry.shellRadii.length > 0 ? geometry.envelopeRadius : geometry.coronaRadius) +
+        46,
+    );
 
     return {
       id: `thread:${threadId}`,
@@ -1074,7 +1078,6 @@ export function buildConstellationScene(
       overflow,
       collisions,
       activeOrbitCount,
-      labelSide: center.x > width * 0.72 ? "left" : "right",
     };
   });
 
