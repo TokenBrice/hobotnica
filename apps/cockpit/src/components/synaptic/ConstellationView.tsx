@@ -33,6 +33,7 @@ import { attributeProvider, selectFleetIndex, type FleetTask } from "../../state
 import { groupFleetAgentsByWave, selectThreadFleet } from "../../state/fleetReducer.ts";
 import { resolveStorage } from "../../state/localPersistence.ts";
 import { resolveProviderIdentityMeta } from "../../state/providerOptions.ts";
+import { useElementSize, useObservedMeasurement } from "../../state/useElementSize.ts";
 import { selectOlderSettledCursorForScope } from "../../state/shellReducer.ts";
 import {
   describeAgentStatus,
@@ -128,35 +129,8 @@ const SAT_HEIGHT = 64;
 const SAT_GAP = 10;
 const TENTACLE_WIDTH = 84;
 
-interface ElementSize {
-  readonly width: number;
-  readonly height: number;
-}
-
-const ZERO_SIZE: ElementSize = { width: 0, height: 0 };
-
-function useStageSize(ref: RefObject<HTMLElement | null>): ElementSize {
-  const [size, setSize] = useState<ElementSize>(ZERO_SIZE);
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mirrors stage box so overflow lists match drawn marks
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (el === null) return;
-    const measure = () => {
-      const width = Math.round(el.clientWidth);
-      const height = Math.round(el.clientHeight);
-      if (width === 0 || height === 0) return;
-      setSize((current) =>
-        current.width === width && current.height === height ? current : { width, height },
-      );
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [ref]);
-  return size;
-}
+const sameStarPoint = (left: StarPoint | null, right: StarPoint | null) =>
+  left !== null && right !== null && left.x === right.x && left.y === right.y;
 
 function useInspectorPort(
   stageRef: RefObject<HTMLElement | null>,
@@ -164,30 +138,30 @@ function useInspectorPort(
   active: boolean,
   inspectorKey: string | null,
 ): StarPoint | null {
-  const [port, setPort] = useState<StarPoint | null>(null);
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- measures floating inspector filament anchor relative to stage under resize and selection remounts
-  useLayoutEffect(() => {
-    const host = stageRef.current;
-    const initialDot = portRef.current;
-    if (!active || inspectorKey === null || host === null || initialDot === null) return;
-    const measure = () => {
-      const currentHost = stageRef.current;
-      const currentDot = portRef.current;
-      if (currentHost === null || currentDot === null) return;
-      const hostRect = currentHost.getBoundingClientRect();
-      const dotRect = currentDot.getBoundingClientRect();
-      if (hostRect.width === 0 || hostRect.height === 0) return;
-      const x = Math.round(dotRect.left + dotRect.width / 2 - hostRect.left);
-      const y = Math.round(dotRect.top + dotRect.height / 2 - hostRect.top);
-      setPort((cur) => (cur !== null && cur.x === x && cur.y === y ? cur : { x, y }));
+  const measure = useCallback((): StarPoint | undefined => {
+    const currentHost = stageRef.current;
+    const currentDot = portRef.current;
+    if (currentHost === null || currentDot === null) return undefined;
+    const hostRect = currentHost.getBoundingClientRect();
+    const dotRect = currentDot.getBoundingClientRect();
+    if (hostRect.width === 0 || hostRect.height === 0) return undefined;
+    return {
+      x: Math.round(dotRect.left + dotRect.width / 2 - hostRect.left),
+      y: Math.round(dotRect.top + dotRect.height / 2 - hostRect.top),
     };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(host);
-    if (initialDot.parentElement !== null) observer.observe(initialDot.parentElement);
-    return () => observer.disconnect();
-  }, [active, inspectorKey, portRef, stageRef]);
+  }, [portRef, stageRef]);
+  const targets = useCallback(
+    () => [stageRef.current, portRef.current?.parentElement],
+    [portRef, stageRef],
+  );
+  const port = useObservedMeasurement<StarPoint | null>({
+    enabled: active && inspectorKey !== null,
+    resetKey: inspectorKey,
+    initialValue: null,
+    measure,
+    equals: sameStarPoint,
+    targets,
+  });
   return active ? port : null;
 }
 
@@ -780,7 +754,7 @@ export function ConstellationView({
   const cardsScrollRef = useRef<HTMLDivElement | null>(null);
   const portRef = useRef<HTMLSpanElement | null>(null);
   const pendingFocusRestoreRef = useRef<FocusRestoreTarget | null>(null);
-  const stageSize = useStageSize(stageRef);
+  const stageSize = useElementSize(stageRef);
 
   const [scope, setScopeState] = useState<SettledScope>(rememberedScope);
   const [view, setView] = useState<ConstellationMode>(readPersistedView);

@@ -1,8 +1,4 @@
-import type {
-  WireOrchestrationV2ApprovalRequestTurnItem,
-  WireOrchestrationV2ThreadProjection,
-  WireProviderApprovalDecision,
-} from "@hobotnica/contracts/cockpitWireTypes";
+import type { WireProviderApprovalDecision } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   Activity,
   Bot,
@@ -29,6 +25,12 @@ import "../../styles/cyber-hud.css";
 import "../../styles/hud-rail.css";
 import "../../styles/synaptic-triage.css";
 import { useT, type Translator } from "../../i18n/index.ts";
+import {
+  approvalCheckedSignature,
+  inboxRowBaseSignature,
+  matchesReviewedTarget,
+  reviewApproval,
+} from "../../state/approvalResolution.ts";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attentionInbox.ts";
 import {
   buildMessageDispatch,
@@ -38,6 +40,7 @@ import {
   newClientId,
 } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore, type CockpitStoreState } from "../../state/cockpitStore.ts";
+import { useSharedClock } from "../../state/elapsedTimer.ts";
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { getContextMenuState } from "../../state/contextMenu.ts";
 import type { NeuralTape } from "../../state/neuralTape.ts";
@@ -56,7 +59,6 @@ import {
   TRIAGE_CATEGORIES,
   trayCardKeyOfRow,
   type ApprovalStrikeBlock,
-  type ApprovalStrikeCandidate,
   type ApprovalStrikeVerdict,
   type CommandApprovalBatch,
   type StalledSeat,
@@ -146,37 +148,6 @@ const matchesItem = (item: QueueItem, category: TriageCategory) =>
   item.type === "stalled"
     ? category === "all" || category === "stalled"
     : matchesTriageCategory(item.row, category);
-
-const approvalKey = (threadId: string, requestId: string) => `${threadId}\n${requestId}`;
-
-const NO_APPROVAL_ITEMS: ReadonlyMap<string, WireOrchestrationV2ApprovalRequestTurnItem> =
-  new Map();
-
-const approvalItemsByProjection = new WeakMap<
-  WireOrchestrationV2ThreadProjection,
-  ReadonlyMap<string, WireOrchestrationV2ApprovalRequestTurnItem>
->();
-
-/** Approval items the hydrated projection already holds, keyed by owning thread and request. */
-function indexApprovalItems(
-  projection: WireOrchestrationV2ThreadProjection | null,
-): ReadonlyMap<string, WireOrchestrationV2ApprovalRequestTurnItem> {
-  if (projection === null) return NO_APPROVAL_ITEMS;
-  const cached = approvalItemsByProjection.get(projection);
-  if (cached !== undefined) return cached;
-  const items = new Map<string, WireOrchestrationV2ApprovalRequestTurnItem>();
-  for (const item of projection.turnItems) {
-    if (item.type !== "approval_request") continue;
-    items.set(approvalKey(item.threadId || projection.thread.id, item.requestId), item);
-  }
-  for (const row of projection.visibleTurnItems) {
-    if (row.item.type !== "approval_request") continue;
-    const threadId = row.sourceThreadId || row.item.threadId || projection.thread.id;
-    items.set(approvalKey(threadId, row.item.requestId), row.item);
-  }
-  approvalItemsByProjection.set(projection, items);
-  return items;
-}
 
 function resolveSeatRunId(seat: StalledSeat): string | null {
   const marker = seat.waveId?.indexOf(":wave-") ?? -1;
@@ -298,90 +269,7 @@ function itemBaseSignature(item: QueueItem): string {
       seat.origin,
     ]);
   }
-  const { row } = item;
-  return JSON.stringify([
-    "inbox",
-    row.key,
-    row.thread.projectId,
-    row.thread.id,
-    row.destination,
-    row.thread.worktreePath,
-    row.action?.kind ?? null,
-    row.action?.id ?? null,
-    row.action?.summary ?? null,
-    row.action?.createdAt ?? null,
-  ]);
-}
-
-interface ReviewedApproval extends ApprovalStrikeCandidate {
-  readonly baseSig: string;
-  readonly approvalSig: string | null;
-  readonly resolved: boolean;
-}
-
-function reviewApproval(
-  row: AttentionInboxRow,
-  projection: WireOrchestrationV2ThreadProjection | null,
-): ReviewedApproval | null {
-  const action = row.action;
-  if (action?.kind !== "approval") return null;
-  const threadId = row.thread.id;
-  const item = indexApprovalItems(projection).get(approvalKey(threadId, action.id)) ?? null;
-  const runtime =
-    projection?.thread.id === threadId
-      ? projection.runtimeRequests.find((r) => r.id === action.id)
-      : undefined;
-  const baseSig = itemBaseSignature({ type: "inbox", key: row.key, row });
-  const approvalSig =
-    item === null
-      ? null
-      : JSON.stringify([
-          item.id,
-          item.requestId,
-          item.runId,
-          item.nodeId,
-          item.startedAt,
-          item.requestKind,
-          item.prompt,
-          item.fullAccessOverride,
-          item.pushHooks,
-          item.options,
-          runtime?.createdAt,
-          runtime?.responseCapability,
-        ]);
-  const resolved =
-    (runtime !== undefined &&
-      (runtime.status !== "pending" || runtime.responseCapability.type !== "live")) ||
-    (item !== null &&
-      item.status !== "waiting" &&
-      item.status !== "pending" &&
-      item.status !== "running");
-  return {
-    key: row.key,
-    threadId,
-    requestId: action.id,
-    checkout: row.thread.worktreePath,
-    item,
-    baseSig,
-    approvalSig,
-    resolved,
-  };
-}
-
-function approvalCheckedSignature(candidate: ReviewedApproval): string {
-  return JSON.stringify([candidate.baseSig, candidate.approvalSig]);
-}
-
-function matchesReviewedTarget(
-  target: Pick<StrikeTarget, "baseSig" | "approvalSig">,
-  current: ReviewedApproval | null,
-): current is ReviewedApproval {
-  return (
-    current !== null &&
-    !current.resolved &&
-    target.baseSig === current.baseSig &&
-    target.approvalSig === current.approvalSig
-  );
+  return inboxRowBaseSignature(item.row);
 }
 
 function focusTargetMatchesKey(
@@ -547,11 +435,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const listRef = useRef<HTMLOListElement>(null);
   const deckRef = useRef<HTMLDivElement>(null);
 
-  const [nowMs, setNowMs] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), FLATLINE_TICK_MS);
-    return () => clearInterval(timer);
-  }, []);
+  const nowMs = useSharedClock(true, FLATLINE_TICK_MS);
 
   const rows = useMemo(() => deriveAttentionInbox(shell, t), [shell, t]);
   const stalledSeats = useMemo(

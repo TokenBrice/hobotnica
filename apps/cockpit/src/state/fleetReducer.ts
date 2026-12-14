@@ -29,7 +29,7 @@ import {
 import { extractHtmlRenderMeta, extractSentMessage } from "./cockpitHelpers.ts";
 import type { CockpitStoreState } from "./cockpitStore.ts";
 import { getProjectionTurnItemTypeKey } from "./orchestrationV2Projection.ts";
-import { EFFORT_OPTION_IDS } from "./effortOptionIds.ts";
+import { EFFORT_OPTION_IDS } from "@hobotnica/shared/wireConstants";
 import { nonEmptyString, parseIsoMs, truncatePreview } from "./valueHelpers.ts";
 
 export type FleetFilterMode = "active" | "all" | "failed" | "attention";

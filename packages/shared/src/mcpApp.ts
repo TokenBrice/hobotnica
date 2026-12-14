@@ -1,4 +1,6 @@
 import * as Predicate from "effect/Predicate";
+import { MCP_APP_DOCUMENT_MESSAGE } from "./wireConstants.ts";
+export { MCP_APP_DOCUMENT_MESSAGE };
 export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app";
 export const MCP_APP_EXTENSION_ID = "io.modelcontextprotocol/ui";
 export const MCP_APP_RESOURCE_SCHEME = "ui://";
@@ -180,8 +182,6 @@ export function injectMcpAppCookieBootstrap(html: string): string {
     )![0];
   return `${prefix}${bootstrap}${html.slice(prefix.length)}`;
 }
-
-export const MCP_APP_DOCUMENT_MESSAGE = "t3-mcp-app-document";
 
 /**
  * Binds the host bridge to this document rather than to the frame's window, which outlives it.

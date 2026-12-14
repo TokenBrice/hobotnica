@@ -44,22 +44,18 @@ import {
   formatAge,
   planRoster,
   type QuotaReadout,
-  readQuota,
   settingsFailoverRank,
-  quotaFreshness,
   sourceFromKey,
 } from "./gridWorkload.ts";
+import {
+  type AllowanceBucket,
+  assessProviderCapacity,
+  instanceCaptionOf,
+  type ProviderHealthDetail,
+} from "./providerCapacity.ts";
 import { useQuotaClock, useQuotaProviders } from "./useQuotaProviders.ts";
 
-type CandidateHealth =
-  | "ok"
-  | "disabled"
-  | "not-installed"
-  | "unavailable"
-  | "error"
-  | "unauthenticated";
-
-type AllowanceBucket = "healthy" | "low" | "unknown" | "refresh-failed" | "exhausted";
+type CandidateHealth = ProviderHealthDetail;
 
 type SplitScope = "one" | "all";
 
@@ -88,27 +84,6 @@ interface EvaluatedCandidate {
   readonly refreshError: string | null;
   readonly chainRank: number;
   readonly originalIndex: number;
-}
-
-function candidateHealthOf(provider: WireProviderStatus): CandidateHealth {
-  if (!provider.enabled || provider.status === "disabled") return "disabled";
-  if (!provider.installed) return "not-installed";
-  if (provider.availability === "unavailable") return "unavailable";
-  if (provider.status === "error") return "error";
-  if (provider.auth.status === "unauthenticated") return "unauthenticated";
-  return "ok";
-}
-
-function instanceCaptionOf(
-  provider: WireProviderStatus,
-  providers: ReadonlyArray<WireProviderStatus>,
-): string | null {
-  const shared = providers.filter((entry) => entry.driver === provider.driver).length > 1;
-  const named =
-    provider.displayName !== undefined &&
-    provider.displayName.toLowerCase() !== provider.instanceId.toLowerCase();
-  if (provider.driver === provider.instanceId) return shared ? provider.instanceId : null;
-  return shared || named ? `${provider.instanceId} · ${provider.driver}` : null;
 }
 
 function modelFamilyOf(provider: WireProviderStatus, model: string | undefined): string | null {
@@ -247,19 +222,6 @@ function buildProposedDraft(
     ...draft,
     seats: draft.seats.map((seat, index) => (index === slotIndex ? updatedSeat : seat)),
   };
-}
-
-function allowanceBucketOf(provider: WireProviderStatus, quota: QuotaReadout): AllowanceBucket {
-  if (provider.driver === "deepseek") {
-    const balance = provider.dashboardBalance;
-    if (balance === undefined) return "unknown";
-    if (balance.lastProbeFailed) return "refresh-failed";
-    return balance.balance <= 0 ? "exhausted" : "healthy";
-  }
-  if (quota.state === "limited") return "exhausted";
-  if (quota.state === "refresh-failed") return "refresh-failed";
-  if (quota.state === "reported") return quota.tightest?.isWarning ? "low" : "healthy";
-  return "unknown";
 }
 
 function unavailableDetails(
@@ -427,12 +389,14 @@ export function RosterAlternatives({
   const evaluated = useMemo<ReadonlyArray<EvaluatedCandidate>>(() => {
     const currentModel = seat?.target?.model;
     return providers.map((provider, originalIndex) => {
-      const health = candidateHealthOf(provider);
       const isStaged = provider.instanceId === stagedProviderId;
       // Preserve the user's staged model verbatim if a refresh drops it so we never silently fall back to default.
       const effectiveModel = isStaged ? stagedModel : resolveInitialModel(provider, currentModel);
-      const quota = readQuota(provider, effectiveModel);
-      const bucket = allowanceBucketOf(provider, quota);
+      const refreshError =
+        modelRefreshErrors[provider.instanceId] ?? provider.modelRefreshError ?? null;
+      const assessment = assessProviderCapacity({ provider, refreshError }, 0, "connected", {
+        model: effectiveModel,
+      });
       const meta = resolveProviderIdentityMeta(provider.driver, provider.instanceId);
       const listedModel =
         effectiveModel === undefined
@@ -447,24 +411,22 @@ export function RosterAlternatives({
                 language,
               ).label
             : effectiveModel;
-      const isCash = provider.driver === "deepseek";
-      const checkedAt = isCash ? (provider.dashboardBalance?.checkedAt ?? null) : quota.checkedAt;
       return {
         provider,
         label: provider.displayName ?? (meta.key === "custom" ? provider.instanceId : meta.label),
         caption: instanceCaptionOf(provider, providers),
         colorVar: meta.colorVar,
-        health,
-        eligible: health === "ok",
+        health: assessment.detailedHealth,
+        eligible: assessment.detailedHealth === "ok",
         isCurrentProvider: currentProviderId === provider.instanceId,
         effectiveModel,
         modelDisplayLabel,
         modelFamily: modelFamilyOf(provider, effectiveModel),
-        quota,
-        bucket,
-        isCash,
-        checkedAt,
-        refreshError: modelRefreshErrors[provider.instanceId] ?? provider.modelRefreshError ?? null,
+        quota: assessment.quota,
+        bucket: assessment.allowanceBucket,
+        isCash: assessment.isPrepaid,
+        checkedAt: assessment.checkedAt,
+        refreshError: assessment.refreshError,
         chainRank: chainRanks.get(provider.instanceId) ?? Number.MAX_SAFE_INTEGER,
         originalIndex,
       };
@@ -796,10 +758,14 @@ export function RosterAlternatives({
             const age = formatAge(candidate.checkedAt, now);
             const account = candidate.provider.dashboardBalance;
             const isDashboard = candidate.isCash || candidate.quota.source === "dashboard";
-            const probeFailed =
-              Boolean(account?.lastProbeFailed) || candidate.quota.lastProbeFailed;
-            const fresh = quotaFreshness(candidate.checkedAt, connectionState, probeFailed, now);
-            const stale = fresh === "disconnected" || fresh === "aged" || fresh === "probe-failed";
+            const liveAssessment = assessProviderCapacity(
+              { provider: candidate.provider, refreshError: candidate.refreshError },
+              now,
+              connectionState,
+              { quota: candidate.quota },
+            );
+            const stale = liveAssessment.stale;
+            const probeFailed = liveAssessment.probeFailed;
             return (
               <button
                 key={candidate.provider.instanceId}

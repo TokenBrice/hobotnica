@@ -2,19 +2,12 @@ import { usePinnedSeatKeys } from "../../state/usePinnedSeatKeys.ts";
 import { HudSelect } from "../HudSelect.tsx";
 import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpitWireTypes";
 import { ArrowRight, Pin, Square, X } from "lucide-react";
-import {
-  memo,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent,
-} from "react";
+import { memo, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 
 import { getT, useT, type Translator } from "../../i18n/index.ts";
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
+import { useSharedClock } from "../../state/elapsedTimer.ts";
 import {
   cubicBezierPoint,
   diamondPoints,
@@ -42,8 +35,11 @@ import {
 import {
   describeAgentStatus,
   resolveTotalTokens,
+  seatColorStyle,
+  sumWaveTokens,
   type AgentStatusDescription,
 } from "../../state/subagentFormat.ts";
+export { seatColorStyle };
 import { ProviderIcon } from "../ProviderIcons.tsx";
 import { SeatExceptionGlyph } from "./SeatExceptionGlyph.tsx";
 import { DiffTapeBar, NeuralTapeSpark } from "./SynapticMeters.tsx";
@@ -125,10 +121,6 @@ function phasePipLabel(pip: string, t: Translator): string {
 
 export function resolveSeatColorVar(agent: FleetAgentEntry): string {
   return resolveProviderVisualMeta(agent.providerDriver ?? agent.providerInstanceId).colorVar;
-}
-
-export function seatColorStyle(colorVar: string): CSSProperties {
-  return { "--syn-seat-color": colorVar } as CSSProperties;
 }
 
 function matchesFilter(
@@ -520,21 +512,6 @@ const SeatCard = memo(function SeatCard({
   );
 });
 
-function useSeatClock(live: boolean): number {
-  const [nowMs, setNowMs] = useState(Date.now);
-  useEffect(() => {
-    if (!live) return;
-    const timer = setInterval(() => setNowMs(Date.now()), SEAT_CLOCK_TICK_MS);
-    return () => clearInterval(timer);
-  }, [live]);
-  return nowMs;
-}
-
-/** Σ of every seat's reported tokens in the wave; seats without usage count as zero. */
-function sumWaveTokens(agents: ReadonlyArray<FleetAgentEntry>): number {
-  return agents.reduce((total, agent) => total + (resolveTotalTokens(agent.tokenUsage) ?? 0), 0);
-}
-
 export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   threadId,
   waves,
@@ -569,7 +546,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
 
   const wave = waves.find((entry) => entry.waveId === selectedWaveId) ?? waves[0] ?? null;
-  const nowMs = useSeatClock((wave?.activeCount ?? 0) > 0);
+  const nowMs = useSharedClock((wave?.activeCount ?? 0) > 0, SEAT_CLOCK_TICK_MS);
   if (wave === null) {
     return (
       <section aria-label={t("Wave graph")} data-synaptic-wave-graph="" className="syn-graph">

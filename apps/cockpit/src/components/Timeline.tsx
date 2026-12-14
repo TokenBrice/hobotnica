@@ -56,6 +56,7 @@ import {
 import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { selectStickyTodoPlan } from "../state/threadSync.ts";
 import { toScrollAnchor } from "../state/passageAnchor.ts";
+import { useObservedMeasurement } from "../state/useElementSize.ts";
 import {
   useFollowBottom,
   type PersistedScrollPosition,
@@ -68,6 +69,7 @@ import { ReadingControls, ReadingMarker } from "./ReadingControls.tsx";
 import { LIVE_ROW_LIMIT } from "../state/threadReading.ts";
 import { useThreadChanges, useReadingBoundary } from "./threadChanges.ts";
 import { CommandRow } from "./CommandRow.tsx";
+import { HudTag } from "./commandRowShared.tsx";
 import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownContent.tsx";
 import { MessageAttachments } from "./MessageAttachments.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
@@ -251,16 +253,6 @@ function RelativeAgeBadge({
   );
 }
 
-type HudTagTone = "cyan" | "brand" | "success" | "muted";
-
-function HudTag({ tone, children }: { readonly tone: HudTagTone; readonly children: ReactNode }) {
-  return (
-    <span data-tone={tone} className="hud-stamp hud-tag">
-      {children}
-    </span>
-  );
-}
-
 /** Ten-cell added/removed ratio; mirrors CommandRow's per-file bar for a whole tool group. */
 function GroupDiffRatio({
   additions,
@@ -334,26 +326,42 @@ const UserMessageRow = memo(function UserMessageRow({
 
   const textRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [isOverflowing, setIsOverflowing] = useState(heuristicLongPrompt);
-  const [hiddenLines, setHiddenLines] = useState(() => Math.max(1, lineCount - 8));
   const { copied, copy } = useCopyFeedback();
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- measures real prompt DOM overflow height while falling back deterministically when layout metrics are zero
-  useLayoutEffect(() => {
+  const defaultHiddenLines = Math.max(1, lineCount - 8);
+  const initialOverflow = useMemo(
+    () => ({ isOverflowing: heuristicLongPrompt, hiddenLines: defaultHiddenLines }),
+    [defaultHiddenLines, heuristicLongPrompt],
+  );
+  const measureOverflow = useCallback(() => {
     const el = textRef.current;
-    if (!el || item.text.length === 0) return;
+    if (!el || item.text.length === 0) return undefined;
     if (el.scrollHeight > 0) {
       const overflows = el.scrollHeight > USER_MESSAGE_COLLAPSE_MAX_PX;
-      setIsOverflowing(overflows);
-      if (overflows) {
-        const extraPx = el.scrollHeight - USER_MESSAGE_COLLAPSE_MAX_PX;
-        setHiddenLines(Math.max(1, Math.round(extraPx / USER_MESSAGE_LINE_HEIGHT_PX)));
-      }
-    } else {
-      setIsOverflowing(heuristicLongPrompt);
-      setHiddenLines(Math.max(1, lineCount - 8));
+      if (!overflows) return { isOverflowing: false, hiddenLines: defaultHiddenLines };
+      const extraPx = el.scrollHeight - USER_MESSAGE_COLLAPSE_MAX_PX;
+      return {
+        isOverflowing: true,
+        hiddenLines: Math.max(1, Math.round(extraPx / USER_MESSAGE_LINE_HEIGHT_PX)),
+      };
     }
-  }, [heuristicLongPrompt, item.text.length, lineCount]);
+    return { isOverflowing: heuristicLongPrompt, hiddenLines: defaultHiddenLines };
+  }, [defaultHiddenLines, heuristicLongPrompt, item.text.length]);
+  const overflowTargets = useCallback(() => [textRef.current], []);
+  const sameOverflow = useCallback(
+    (
+      left: { readonly isOverflowing: boolean; readonly hiddenLines: number },
+      right: { readonly isOverflowing: boolean; readonly hiddenLines: number },
+    ) => left.isOverflowing === right.isOverflowing && left.hiddenLines === right.hiddenLines,
+    [],
+  );
+  const { isOverflowing, hiddenLines } = useObservedMeasurement({
+    enabled: item.text.length > 0,
+    resetKey: `${item.text.length}:${lineCount}`,
+    initialValue: initialOverflow,
+    targets: overflowTargets,
+    measure: measureOverflow,
+    equals: sameOverflow,
+  });
 
   const contextRecords = item.context?.records ?? [];
 

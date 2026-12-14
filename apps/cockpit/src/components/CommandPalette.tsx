@@ -1,12 +1,10 @@
 import { workspaceCommand, shortcutLens, SHORTCUT } from "../state/workspaceShortcuts.ts";
 import type {
   WireOrchestrationProjectShell,
-  WireOrchestrationV2ApprovalRequestTurnItem,
   WireOrchestrationV2SubagentSummary,
   WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
-  WireProviderApprovalDecision,
   WireSubagentTelemetryEntry,
   WireSubagentWorkingSetEntry,
   WireTeamRoster,
@@ -63,6 +61,11 @@ import "../styles/cyber-hud.css";
 import "../styles/hud-palette.css";
 import "../styles/kbd.css";
 import {
+  formatAttentionActionKindLabel,
+  resolveInlineApproval,
+  type InlineApproval,
+} from "../state/approvalResolution.ts";
+import {
   deriveAttentionInbox,
   jumpToOldestAttention,
   type AttentionInboxRow,
@@ -75,6 +78,7 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { useThreadSearch } from "./useThreadSearch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { useSharedClock } from "../state/elapsedTimer.ts";
 import { resolveCouncilSeatKeys } from "../state/store/uiSlice.ts";
 import {
   groupFleetAgentsByWave,
@@ -101,6 +105,8 @@ import {
   type ThreadContextWindowUsage,
 } from "../state/threadSync.ts";
 import { toggleFleetPanel, toggleThreadLibrary } from "../state/workspaceCommands.ts";
+import { splitPathParts as splitPath } from "../state/formatHelpers.ts";
+import { normalizeWorkingPath } from "../state/valueHelpers.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
@@ -128,13 +134,6 @@ const TERMINAL_SEAT_PHASES = new Set<WireSubagentTelemetryEntry["phase"]>([
   "failed",
   "interrupted",
 ]);
-// Only plain command and file requests may be answered from the palette; everything else goes to Triage.
-const INLINE_APPROVAL_KINDS: ReadonlySet<string> = new Set(["command", "file-change", "file-read"]);
-const DEFAULT_APPROVAL_DECISIONS: ReadonlyArray<WireProviderApprovalDecision> = [
-  "accept",
-  "acceptForSession",
-  "decline",
-];
 
 /** Pane-layout commands owned by the workspace; the palette closes before invoking each one. */
 export interface PaletteWorkspaceActions {
@@ -219,12 +218,6 @@ interface SeatResultEntry {
   readonly flatline: boolean;
   readonly run: () => void;
   readonly altRun?: () => void;
-}
-
-interface InlineApproval {
-  readonly threadId: string;
-  readonly requestId: string;
-  readonly payloadKey: string;
 }
 
 interface ApprovalAnchor {
@@ -354,25 +347,6 @@ function emptyModeCopy(mode: PaletteMode, t: Translator): string {
       return t("No waves match.");
     case "files":
       return t("No working-set files match.");
-  }
-}
-
-/** Approval kinds are wire codes, so each known one maps to its own catalog entry. */
-function approvalKindLabel(
-  kind: NonNullable<AttentionInboxRow["action"]>["kind"] | null,
-  t: Translator,
-): string {
-  switch (kind) {
-    case null:
-      return t("MORE");
-    case "approval":
-      return t("APPROVAL");
-    case "question":
-      return t("QUESTION");
-    case "secret":
-      return t("SECRET");
-    case "paused_task":
-      return t("PAUSED_TASK");
   }
 }
 
@@ -514,100 +488,6 @@ function seatTokenCount(seat: WireSubagentTelemetryEntry): number | null {
   if (usage.totalTokens !== undefined) return usage.totalTokens;
   const summed = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
   return summed > 0 ? summed : null;
-}
-
-function normalizeWorkingPath(path: string): string {
-  return path
-    .trim()
-    .replace(/\\/gu, "/")
-    .replace(/\/+/gu, "/")
-    .replace(/^(?:\.\/)+/u, "")
-    .replace(/\/+$/u, "");
-}
-
-function splitPath(path: string): { readonly dir: string; readonly base: string } {
-  const index = path.lastIndexOf("/");
-  return index === -1
-    ? { dir: "", base: path }
-    : { dir: path.slice(0, index + 1), base: path.slice(index + 1) };
-}
-
-function findApprovalItem(
-  projection: WireOrchestrationV2ThreadProjection,
-  requestId: string,
-): WireOrchestrationV2ApprovalRequestTurnItem | null {
-  for (const item of projection.turnItems) {
-    if (item.type === "approval_request" && item.requestId === requestId) return item;
-  }
-  for (const projected of projection.visibleTurnItems) {
-    const item = projected.item;
-    if (item.type === "approval_request" && item.requestId === requestId) return item;
-  }
-  return null;
-}
-
-/**
- * Inline approval is offered only when the loaded projection proves a live, pending command or
- * file request whose options carry no warning, no full-access override, and no push hooks.
- */
-function resolveInlineApproval(
-  row: AttentionInboxRow,
-  projections: ReadonlyArray<WireOrchestrationV2ThreadProjection | null>,
-): InlineApproval | null {
-  const action = row.action;
-  if (action === null || action.kind !== "approval") return null;
-  const projection = projections.find((candidate) => candidate?.thread.id === row.thread.id);
-  if (!projection) return null;
-  const request = projection.runtimeRequests.find((candidate) => candidate.id === action.id);
-  if (
-    request === undefined ||
-    request.status !== "pending" ||
-    !INLINE_APPROVAL_KINDS.has(request.kind) ||
-    request.responseCapability.type !== "live"
-  ) {
-    return null;
-  }
-  const item = findApprovalItem(projection, action.id);
-  if (
-    item === null ||
-    !INLINE_APPROVAL_KINDS.has(item.requestKind) ||
-    item.fullAccessOverride ||
-    item.pushHooks
-  ) {
-    return null;
-  }
-  const options = item.options ?? DEFAULT_APPROVAL_DECISIONS.map((decision) => ({ decision }));
-  const warned = options.some(
-    (option) =>
-      "warning" in option && typeof option.warning === "string" && option.warning.trim() !== "",
-  );
-  if (warned) return null;
-  const decisions = new Set(options.map((option) => option.decision));
-  if (!decisions.has("accept") || !decisions.has("decline")) return null;
-  const payloadKey = JSON.stringify([
-    row.key,
-    row.destination,
-    row.label,
-    action.summary,
-    action.createdAt,
-    request.id,
-    request.kind,
-    request.createdAt,
-    request.nodeId,
-    request.providerTurnId,
-    request.nativeRequestRef,
-    request.responseCapability.providerSessionId,
-    item.id,
-    item.runId,
-    item.requestKind,
-    item.title,
-    item.reason ?? null,
-    item.prompt ?? null,
-    item.appName ?? null,
-    item.deferredWork ?? null,
-    options.map((option) => [option.decision, "label" in option ? option.label : ""]),
-  ]);
-  return { threadId: row.thread.id, requestId: action.id, payloadKey };
 }
 
 function inspectSeatAndClose(seat: InspectableSeat, close: () => void): void {
@@ -860,7 +740,7 @@ export function CommandPalette({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [filterIntentId, setFilterIntentId] = useState(0);
   const [approvalAnchor, setApprovalAnchor] = useState<ApprovalAnchor | null>(null);
-  const [nowMs, setNowMs] = useState(Date.now);
+  const nowMs = useSharedClock(paletteOpen, SEAT_CLOCK_TICK_MS);
   const [respondingKeys, setRespondingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [armedStop, setArmedStop] = useState<StopWaveBinding | null>(null);
   const [rosterLaunch, setRosterLaunch] = useState<RosterLaunchState | null>(null);
@@ -879,13 +759,6 @@ export function CommandPalette({
   const pressedApprovalRef = useRef<PressedApprovalTarget | null>(null);
 
   useRestoreFocus(true, inputRef);
-
-  // One coarse clock while open, so flatline stamps age without per-frame renders.
-  useEffect(() => {
-    if (!paletteOpen) return;
-    const timer = setInterval(() => setNowMs(Date.now()), SEAT_CLOCK_TICK_MS);
-    return () => clearInterval(timer);
-  }, [paletteOpen]);
 
   const hasActiveThread = activeThreadId !== null;
   const hasVisiblePlan = useMemo(
@@ -1598,7 +1471,7 @@ export function CommandPalette({
       const destination = shell.threadsById[row.destination] ?? row.thread;
       const project = shell.projectsById[row.thread.projectId] ?? null;
       const sourceKindLabel = row.action === null ? "MORE" : row.action.kind.toUpperCase();
-      const kindLabel = approvalKindLabel(row.action?.kind ?? null, t);
+      const kindLabel = formatAttentionActionKindLabel(row.action?.kind ?? null, t);
       const threadTitle = destination.title || t("Untitled thread");
       const fields = [row.label, kindLabel, sourceKindLabel, threadTitle, project?.title];
       if (!matchesTerm(parsed.term, fields)) continue;

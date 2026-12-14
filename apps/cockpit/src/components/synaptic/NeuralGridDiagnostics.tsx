@@ -20,22 +20,16 @@ import { type ReactNode, useState } from "react";
 
 import { useT } from "../../i18n/index.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
-import { formatResetCountdown, type QuotaMicroBarWindow } from "../../state/providerOptions.ts";
+import { formatResetCountdown } from "../../state/providerOptions.ts";
 import {
   balanceSummary,
   formatQuotaWindowLabel,
   formatResetDuration,
 } from "../../state/quotaDisplay.ts";
-import { errorMessageOf, parseIsoMs } from "../../state/valueHelpers.ts";
+import { errorMessageOf } from "../../state/valueHelpers.ts";
 import type { CockpitRpcConnectionState } from "../../wire/rpcClient.ts";
 import { requestGridSettings, requestProviderSettings } from "../providerSettingsTarget.ts";
-import {
-  formatAge,
-  quotaFreshness,
-  type QuotaFreshnessKind,
-  type QuotaReadout,
-  readQuota,
-} from "./gridWorkload.ts";
+import { formatAge, readQuota } from "./gridWorkload.ts";
 import {
   FAILOVER_MODE_LABEL,
   HEALTH_PILL,
@@ -43,25 +37,21 @@ import {
   Pill,
   type Tone,
 } from "./NeuralGridParts.tsx";
+import {
+  assessProviderCapacity,
+  type CapacityAlertKind,
+  operationalDetailOf,
+  type ProviderCapacityAssessment,
+  summarizeProviderClock,
+  tightestReportedWindow,
+} from "./providerCapacity.ts";
 import { ReleaseStack } from "./ReleaseStack.tsx";
 import { useQuotaClock } from "./useQuotaProviders.ts";
 
 type OpenSettingsTab = (tab: SettingsModalTab) => void;
 type RowKind = "measured" | "policy";
 type DiagPosture = "nominal" | "attention" | "fault";
-type CapacityAlertKind = "exhausted" | "balance-empty" | "low" | "probe-failed" | "stale" | null;
-
-interface ProviderAssessment {
-  readonly entry: MeshEntry;
-  readonly quota: QuotaReadout;
-  readonly tightestWindow: QuotaMicroBarWindow | null;
-  readonly isPrepaid: boolean;
-  readonly operationalTone: Tone;
-  readonly capacityAlert: CapacityAlertKind;
-  readonly isExhausted: boolean;
-  readonly ledTone: Tone;
-  readonly primaryNextStep: "connections" | "limits" | null;
-}
+type ProviderAssessment = ProviderCapacityAssessment<MeshEntry>;
 
 const FALLBACK_ENDPOINT = "127.0.0.1:3873";
 const POLICY_ROW_COUNT = 3;
@@ -90,117 +80,6 @@ export const CONNECTION_META: Readonly<
 function readEndpointHost(): string {
   const host = globalThis.window?.location?.host;
   return host !== undefined && host.length > 0 ? host : FALLBACK_ENDPOINT;
-}
-
-function operationalToneOf(entry: MeshEntry): Tone {
-  if (entry.refreshError !== null || entry.health === "unavailable") return "fail";
-  if (entry.health === "auth") return "warn";
-  return "ok";
-}
-
-function tightestReportedWindow(
-  windows: ReadonlyArray<QuotaMicroBarWindow>,
-): QuotaMicroBarWindow | null {
-  let tightest: QuotaMicroBarWindow | null = null;
-  for (const window of windows) {
-    if (
-      tightest === null ||
-      window.remainingPercent < tightest.remainingPercent ||
-      (window.remainingPercent === tightest.remainingPercent &&
-        window.isWarning &&
-        !tightest.isWarning)
-    ) {
-      tightest = window;
-    }
-  }
-  return tightest;
-}
-
-function operationalDetailOf(entry: MeshEntry, t: ReturnType<typeof useT>): string | null {
-  if (entry.health === "ok") return null;
-  if (entry.health === "auth") {
-    const message = entry.provider.message?.trim();
-    return message !== undefined && message.length > 0
-      ? `${t("Not authenticated")} · ${message}`
-      : t("Not authenticated");
-  }
-  const reason = entry.provider.unavailableReason?.trim();
-  if (reason !== undefined && reason.length > 0) return reason;
-  const message = entry.provider.message?.trim();
-  if (message !== undefined && message.length > 0) return message;
-  if (!entry.provider.enabled || entry.provider.status === "disabled") return t("Disabled");
-  if (!entry.provider.installed) return t("Not installed");
-  return t("Provider error");
-}
-
-function assessProvider(
-  entry: MeshEntry,
-  quota: QuotaReadout,
-  now: number,
-  connectionState: CockpitRpcConnectionState,
-): ProviderAssessment {
-  const isPrepaid = entry.provider.driver === "deepseek";
-  const balance = entry.provider.dashboardBalance;
-  const operationalTone = operationalToneOf(entry);
-  const tightestWindow = tightestReportedWindow(quota.windows);
-  const hasReportedReading = isPrepaid ? balance !== undefined : quota.windows.length > 0;
-  const readingCheckedAt = isPrepaid ? (balance?.checkedAt ?? null) : quota.checkedAt;
-  const readingProbeFailed = isPrepaid ? balance?.lastProbeFailed === true : quota.lastProbeFailed;
-  const freshness: QuotaFreshnessKind = hasReportedReading
-    ? quotaFreshness(readingCheckedAt, connectionState, readingProbeFailed, now)
-    : "unknown";
-  const hasExhaustedWindow =
-    quota.state === "limited" || quota.windows.some((window) => window.remainingPercent <= 0);
-  const hasLowWindow = quota.windows.some(
-    (window) => window.remainingPercent < 10 || window.isWarning,
-  );
-  const isEmptyProbeFailure = quota.windows.length === 0 && quota.state === "refresh-failed";
-
-  let capacityAlert: CapacityAlertKind = null;
-  if (entry.health === "ok") {
-    if (isPrepaid) {
-      if (balance !== undefined && balance.balance <= 0) {
-        capacityAlert = "balance-empty";
-      } else if (freshness === "probe-failed") {
-        capacityAlert = "probe-failed";
-      } else if (freshness === "aged" || freshness === "disconnected") {
-        capacityAlert = "stale";
-      }
-    } else if (hasExhaustedWindow) {
-      capacityAlert = "exhausted";
-    } else if (isEmptyProbeFailure || freshness === "probe-failed") {
-      capacityAlert = "probe-failed";
-    } else if (freshness === "aged" || freshness === "disconnected") {
-      capacityAlert = "stale";
-    } else if (hasLowWindow) {
-      capacityAlert = "low";
-    }
-  }
-
-  const isExhausted = capacityAlert === "exhausted" || capacityAlert === "balance-empty";
-  const ledTone: Tone =
-    operationalTone !== "ok" ? operationalTone : capacityAlert !== null ? "warn" : "ok";
-  const primaryNextStep: "connections" | "limits" | null =
-    operationalTone !== "ok" ||
-    capacityAlert === "balance-empty" ||
-    capacityAlert === "probe-failed" ||
-    capacityAlert === "stale"
-      ? "connections"
-      : capacityAlert === "exhausted" || capacityAlert === "low"
-        ? "limits"
-        : null;
-
-  return {
-    entry,
-    quota,
-    tightestWindow,
-    isPrepaid,
-    operationalTone,
-    capacityAlert,
-    isExhausted,
-    ledTone,
-    primaryNextStep,
-  };
 }
 
 function ledColor(tone: Tone): string {
@@ -1166,28 +1045,13 @@ export function GridDiagnostics({
 
   const readouts = entries.map((entry) => ({
     entry,
+    provider: entry.provider,
     quota: readQuota(entry.provider),
   }));
-  let newestCheckedAt: string | null = null;
-  let newestCheckedMs = -Infinity;
-  let hasResetCountdown = false;
-  for (const { entry, quota } of readouts) {
-    const checkedAt =
-      entry.provider.driver === "deepseek"
-        ? (entry.provider.dashboardBalance?.checkedAt ?? null)
-        : quota.checkedAt;
-    const checkedMs = parseIsoMs(checkedAt);
-    if (checkedAt !== null && checkedMs !== null && checkedMs > newestCheckedMs) {
-      newestCheckedMs = checkedMs;
-      newestCheckedAt = checkedAt;
-    }
-    if (quota.windows.some((window) => window.resetsAt !== null && window.resetsAt !== undefined)) {
-      hasResetCountdown = true;
-    }
-  }
+  const { newestCheckedAt, hasResetCountdown } = summarizeProviderClock(readouts);
   const now = useQuotaClock(isOpen ? newestCheckedAt : null, isOpen && hasResetCountdown);
   const assessments = readouts.map(({ entry, quota }) =>
-    assessProvider(entry, quota, now, connectionState),
+    assessProviderCapacity(entry, now, connectionState, { quota }),
   );
   const readyCount = entries.filter((entry) => entry.health === "ok").length;
   const hasProviderFault = entries.some(

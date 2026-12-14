@@ -4,6 +4,7 @@ import type {
   WireSourceControlCloneProtocol,
   WireSourceControlLookupRepositoryResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { WINDOWS_RESERVED_NAME } from "@hobotnica/shared/wireConstants";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -29,6 +30,7 @@ import {
 
 import "../styles/kbd.css";
 import { getT, useT, type Translator } from "../i18n/index.ts";
+import { renderWithSlot, renderWithTwoSlots } from "../i18n/renderSlots.ts";
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
@@ -61,7 +63,6 @@ interface SourceOption {
 const GITHUB_SHORTHAND_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]+(?:\.git)?$/u;
 const GIT_URL_PATTERN = /^(?:https?:\/\/|ssh:\/\/|git:\/\/|git@[^\s:]+:)/i;
 const WINDOWS_DRIVE_PATTERN = /^[A-Za-z]:[\\/]/u;
-const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const HOME_ROOT_PATTERN = /^(\/(?:home|Users)\/[^/]+)(?:\/(.*))?$/u;
 
 const CLONE_PROTOCOL_OPTIONS: ReadonlyArray<{
@@ -272,43 +273,6 @@ function clonePhaseLabel(phase: WireProjectCloneSnapshot["phase"] | string, t: T
     default:
       return phase;
   }
-}
-
-function renderWithSlot(template: string, slot: ReactNode) {
-  const [before, after = ""] = template.split("\0");
-  return (
-    <>
-      {before}
-      {slot}
-      {after}
-    </>
-  );
-}
-
-function renderWithTwoSlots(template: string, first: ReactNode, second: ReactNode) {
-  const firstIndex = template.indexOf("\u0001");
-  const secondIndex = template.indexOf("\u0002");
-  if (firstIndex === -1 || secondIndex === -1) return template;
-  if (firstIndex < secondIndex) {
-    return (
-      <>
-        {template.slice(0, firstIndex)}
-        {first}
-        {template.slice(firstIndex + 1, secondIndex)}
-        {second}
-        {template.slice(secondIndex + 1)}
-      </>
-    );
-  }
-  return (
-    <>
-      {template.slice(0, secondIndex)}
-      {second}
-      {template.slice(secondIndex + 1, firstIndex)}
-      {first}
-      {template.slice(firstIndex + 1)}
-    </>
-  );
 }
 
 function isCloneDonePhase(phase: WireProjectCloneSnapshot["phase"] | string): boolean {

@@ -1,9 +1,9 @@
+import { ORCHESTRATION_PROTOCOL_HEADER } from "@hobotnica/shared/wireConstants";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import golden from "../../../../packages/contracts/src/__fixtures__/orchestrationV2.golden.json" with { type: "json" };
 import {
   CockpitHttpError,
-  ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION,
   bootstrapLocalAuth,
   consumeLaunchFragment,

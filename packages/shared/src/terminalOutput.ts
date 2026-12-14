@@ -1,4 +1,6 @@
 import { eastAsianWidth } from "get-east-asian-width";
+import { TERMINAL_OUTPUT_TAIL_CHARS } from "./wireConstants.ts";
+export { TERMINAL_OUTPUT_TAIL_CHARS };
 
 /** Server/client folds must agree: only the last LIVE_LINES are cursor-addressable, with no wrapping.
  * SGR resets at line boundaries for safe tail cuts; unfinished escapes carry through pending. */
@@ -36,9 +38,6 @@ export const EMPTY_TERMINAL_OUTPUT: TerminalOutputState = {
   pending: "",
   screen: { settled: ["", ""], lines: [[]], row: 0, col: 0, pen: "", saved: null },
 };
-
-/** Default command tail, in UTF-16 code units. */
-export const TERMINAL_OUTPUT_TAIL_CHARS = 64 * 1024;
 
 const LIVE_LINES = 64;
 

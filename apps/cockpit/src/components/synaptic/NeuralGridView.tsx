@@ -79,8 +79,6 @@ import {
   missingSourceKey,
   planRoster,
   type PlannedSlot,
-  quotaFreshness,
-  type QuotaFreshnessKind,
   type QuotaReadout,
   readQuota,
   type RosterPlan,
@@ -90,6 +88,12 @@ import {
   sourceLoad,
   warningTraceTarget,
 } from "./gridWorkload.ts";
+import {
+  assessProviderCapacity,
+  instanceCaptionOf,
+  resolveProviderRemediation,
+  summarizeProviderClock,
+} from "./providerCapacity.ts";
 
 const LimitedThreadStrip = retryableLazy(() =>
   import("../LimitedThreadStrip.tsx").then((mod) => ({ default: mod.LimitedThreadStrip })),
@@ -215,19 +219,6 @@ function ProviderName({ source }: { readonly source: GridSource }) {
   );
 }
 
-/** Shows the instance id when the display name hides it or several instances share a driver. */
-function instanceCaption(
-  provider: WireProviderStatus,
-  providers: ReadonlyArray<WireProviderStatus>,
-): string | null {
-  const shared = providers.filter((entry) => entry.driver === provider.driver).length > 1;
-  const named =
-    provider.displayName &&
-    provider.displayName.toLowerCase() !== provider.instanceId.toLowerCase();
-  if (provider.driver === provider.instanceId) return shared ? provider.instanceId : null;
-  return shared || named ? `${provider.instanceId} · ${provider.driver}` : null;
-}
-
 function balanceCaption(provider: WireProviderStatus, t: Translator): string {
   const account = provider.dashboardBalance;
   if (!account) return t("Balance unavailable");
@@ -277,152 +268,6 @@ function secondaryWindowCaption(
     percent: Math.round(other.remainingPercent),
     window: formatQuotaWindowLabel(rawLabel, t),
   });
-}
-
-function resolveSourceNextStep({
-  source,
-  entry,
-  quota,
-  freshness,
-  t,
-}: {
-  readonly source: GridSource;
-  readonly entry: MeshEntry | null;
-  readonly quota: QuotaReadout | null;
-  readonly freshness: QuotaFreshnessKind;
-  readonly t: Translator;
-}): { readonly kind: string; readonly text: string } | null {
-  if (source.kind === "missing") {
-    return {
-      kind: "missing",
-      text: t("Configure instance {instance} in Provider settings or reassign affected seats.", {
-        instance: source.instanceId ?? "",
-      }),
-    };
-  }
-  if (source.kind === "unknown") {
-    return {
-      kind: "ambiguous",
-      text: t(
-        "Assign an exact provider instance ID in the roster or launch settings so seats map unambiguously.",
-      ),
-    };
-  }
-  if (source.kind === "inherited") {
-    return {
-      kind: "inherited",
-      text: t(
-        "These seats inherit the launching thread's provider unless you target a specific instance.",
-      ),
-    };
-  }
-  if (entry === null) return null;
-  if (entry.health === "unavailable") {
-    return {
-      kind: "unavailable",
-      text: t(
-        "Install, enable, or repair this provider in Provider settings and inspect Diagnostics.",
-      ),
-    };
-  }
-  if (entry.health === "auth") {
-    return {
-      kind: "auth",
-      text: t("Sign in to this provider in Provider settings before launching seats."),
-    };
-  }
-  const cash = entry.provider.driver === "deepseek";
-  const account = entry.provider.dashboardBalance;
-  if (
-    entry.refreshError !== null ||
-    quota?.state === "refresh-failed" ||
-    freshness === "probe-failed"
-  ) {
-    return {
-      kind: "refresh-failed",
-      text: t("Retry Refresh All in Diagnostics or verify credentials in Provider settings."),
-    };
-  }
-  if (cash) {
-    if (account === undefined) {
-      return {
-        kind: "balance-unavailable",
-        text: t("Check DeepSeek credentials in Provider settings or refresh Caelestia."),
-      };
-    }
-    if (account.balance <= 0) {
-      return {
-        kind: "exhausted",
-        text: t("Top up this DeepSeek account or pick another provider for planned seats."),
-      };
-    }
-    if (account.topUp) {
-      return {
-        kind: "prepaid-top-up",
-        text: t(
-          "A balance top-up reset today's baseline; daily spend resumes after the next day's samples.",
-        ),
-      };
-    }
-    if (account.spentToday === undefined) {
-      return {
-        kind: "prepaid-no-daily",
-        text: t(
-          "Keep working normally; today's estimate appears after a second balance sample today.",
-        ),
-      };
-    }
-    if (freshness === "disconnected") {
-      return {
-        kind: "stale",
-        text: t(
-          "Wait for the local server to reconnect before relying on cached allowance readings.",
-        ),
-      };
-    }
-    return null;
-  }
-  if (quota?.exhausted) {
-    return {
-      kind: "exhausted",
-      text: t(
-        "Wait for the reset, pick another provider for planned seats, or review failover in Provider settings.",
-      ),
-    };
-  }
-  if (freshness === "disconnected") {
-    return {
-      kind: "stale",
-      text: t(
-        "Wait for the local server to reconnect before relying on cached allowance readings.",
-      ),
-    };
-  }
-  if (freshness === "aged") {
-    return {
-      kind: "stale",
-      text: t(
-        "This reading is older than 6 hours. Run Refresh All in Diagnostics to verify current allowance.",
-      ),
-    };
-  }
-  if (quota?.state === "unsupported") {
-    return {
-      kind: "quota-unsupported",
-      text: t(
-        "This CLI does not report usage windows; monitor limits on the provider's own dashboard.",
-      ),
-    };
-  }
-  if (quota?.state === "unknown") {
-    return {
-      kind: "quota-unknown",
-      text: t(
-        "No allowance window is reported yet. Run Refresh All in Diagnostics or check Provider settings.",
-      ),
-    };
-  }
-  return null;
 }
 
 function DiagnosticsJump({ instanceId }: { readonly instanceId: string }) {
@@ -762,14 +607,20 @@ function QuotaReadoutBlock({
 }) {
   const t = useT("grid");
   const connectionState = useCockpitStore((state) => state.connectionState);
-  const quota = selectApplicableQuota(source.provider, applicableModels);
-  const account = source.provider?.dashboardBalance;
-  const cash = source.provider?.driver === "deepseek";
-  const checkedAt = cash ? (account?.checkedAt ?? null) : quota.checkedAt;
+  const assessment =
+    source.provider !== null
+      ? assessProviderCapacity({ provider: source.provider }, now, connectionState, {
+          applicableModels,
+        })
+      : null;
+  const quota = assessment?.quota ?? selectApplicableQuota(source.provider, applicableModels);
+  const account = assessment?.balance;
+  const cash = assessment?.isPrepaid ?? false;
+  const checkedAt = assessment?.checkedAt ?? null;
   const dashboard = cash || quota.source === "dashboard";
   const age = formatAge(checkedAt, now);
-  const probeFailed = Boolean(account?.lastProbeFailed || quota.lastProbeFailed);
-  const freshness = quotaFreshness(checkedAt, connectionState, probeFailed, now);
+  const probeFailed = assessment?.probeFailed ?? false;
+  const freshness = assessment?.freshness ?? "unknown";
   const stale =
     connectionState !== "connected" || freshness === "aged" || freshness === "probe-failed";
   const applicableIds = new Set(quota.dialWindows.map((window) => window.id));
@@ -935,21 +786,16 @@ function SourceInspector({
       (edge) => edge.consumerId === consumer.threadId && edge.sourceKey === source.key,
     ),
   );
-  const quota = entry !== null ? selectApplicableQuota(entry.provider, applicableModels) : null;
-  const cash = entry?.provider.driver === "deepseek";
-  const checkedAt = cash
-    ? (entry?.provider.dashboardBalance?.checkedAt ?? null)
-    : (quota?.checkedAt ?? null);
-  const probeFailed = Boolean(
-    entry?.provider.dashboardBalance?.lastProbeFailed || quota?.lastProbeFailed,
-  );
-  const freshness =
-    entry !== null ? quotaFreshness(checkedAt, connectionState, probeFailed, now) : "unknown";
+  const assessment =
+    entry !== null
+      ? assessProviderCapacity(entry, now, connectionState, { applicableModels })
+      : null;
+  const quota = assessment?.quota ?? null;
   const sameDriverCount =
     entry !== null
       ? providers.filter((provider) => provider.driver === entry.provider.driver).length
       : 0;
-  const nextStep = resolveSourceNextStep({ source, entry, quota, freshness, t });
+  const nextStep = resolveProviderRemediation({ source, assessment, t });
   return (
     <section
       data-grid-inspector="source"
@@ -974,16 +820,13 @@ function SourceInspector({
         <>
           <div className="flex flex-wrap gap-1.5">
             <Pill tone={HEALTH_PILL[entry.health].tone}>{t(HEALTH_PILL[entry.health].label)}</Pill>
-            {entry.health === "ok" &&
-            (quota?.exhausted || (cash && (entry.provider.dashboardBalance?.balance ?? 1) <= 0)) ? (
+            {assessment?.isApplicableExhausted ? (
               <Pill tone="warn">{t("Allowance exhausted")}</Pill>
             ) : null}
-            {freshness === "disconnected" || freshness === "aged" ? (
+            {assessment?.freshness === "disconnected" || assessment?.freshness === "aged" ? (
               <Pill tone="warn">{t("Stale reading")}</Pill>
             ) : null}
-            {entry.refreshError !== null || quota?.state === "refresh-failed" || probeFailed ? (
-              <Pill tone="fail">{t("Refresh failed")}</Pill>
-            ) : null}
+            {assessment?.hasRefreshFailure ? <Pill tone="fail">{t("Refresh failed")}</Pill> : null}
             {load.limitedRoots > 0 ? (
               <Pill tone="warn">
                 {countLabel(t, load.limitedRoots, "{count} limited root", "{count} limited roots")}
@@ -1301,17 +1144,12 @@ function SlotInspector({
   const load = sourceLoad(workload, source.key);
   const slotModel = slot.seat.target?.model;
   const applicableModels = slotModel ? [slotModel] : [];
-  const quota = entry !== null ? selectApplicableQuota(entry.provider, applicableModels) : null;
-  const cash = entry?.provider.driver === "deepseek";
-  const checkedAt = cash
-    ? (entry?.provider.dashboardBalance?.checkedAt ?? null)
-    : (quota?.checkedAt ?? null);
-  const probeFailed = Boolean(
-    entry?.provider.dashboardBalance?.lastProbeFailed || quota?.lastProbeFailed,
-  );
-  const freshness =
-    entry !== null ? quotaFreshness(checkedAt, connectionState, probeFailed, now) : "unknown";
-  const nextStep = resolveSourceNextStep({ source, entry, quota, freshness, t });
+  const assessment =
+    entry !== null
+      ? assessProviderCapacity(entry, now, connectionState, { applicableModels })
+      : null;
+  const quota = assessment?.quota ?? null;
+  const nextStep = resolveProviderRemediation({ source, assessment, t });
   return (
     <section data-grid-inspector="slot" data-inspector-key={slot.slotId}>
       <div className="syn-grid-k">{t("Role · {access}", { access: slot.access })}</div>
@@ -1440,21 +1278,16 @@ function PlanSourceInspector({
   const connectionState = useCockpitStore((state) => state.connectionState);
   const slots = plan.slots.filter((slot) => slot.source.key === source.key);
   const load = sourceLoad(workload, source.key);
-  const quota = entry !== null ? selectApplicableQuota(entry.provider, applicableModels) : null;
-  const cash = entry?.provider.driver === "deepseek";
-  const checkedAt = cash
-    ? (entry?.provider.dashboardBalance?.checkedAt ?? null)
-    : (quota?.checkedAt ?? null);
-  const probeFailed = Boolean(
-    entry?.provider.dashboardBalance?.lastProbeFailed || quota?.lastProbeFailed,
-  );
-  const freshness =
-    entry !== null ? quotaFreshness(checkedAt, connectionState, probeFailed, now) : "unknown";
+  const assessment =
+    entry !== null
+      ? assessProviderCapacity(entry, now, connectionState, { applicableModels })
+      : null;
+  const quota = assessment?.quota ?? null;
   const sameDriverCount =
     entry !== null
       ? providers.filter((provider) => provider.driver === entry.provider.driver).length
       : 0;
-  const nextStep = resolveSourceNextStep({ source, entry, quota, freshness, t });
+  const nextStep = resolveProviderRemediation({ source, assessment, t });
   return (
     <section
       data-grid-inspector="plan-source"
@@ -1479,16 +1312,13 @@ function PlanSourceInspector({
         <>
           <div className="flex flex-wrap gap-1.5">
             <Pill tone={HEALTH_PILL[entry.health].tone}>{t(HEALTH_PILL[entry.health].label)}</Pill>
-            {entry.health === "ok" &&
-            (quota?.exhausted || (cash && (entry.provider.dashboardBalance?.balance ?? 1) <= 0)) ? (
+            {assessment?.isApplicableExhausted ? (
               <Pill tone="warn">{t("Allowance exhausted")}</Pill>
             ) : null}
-            {freshness === "disconnected" || freshness === "aged" ? (
+            {assessment?.freshness === "disconnected" || assessment?.freshness === "aged" ? (
               <Pill tone="warn">{t("Stale reading")}</Pill>
             ) : null}
-            {entry.refreshError !== null || quota?.state === "refresh-failed" || probeFailed ? (
-              <Pill tone="fail">{t("Refresh failed")}</Pill>
-            ) : null}
+            {assessment?.hasRefreshFailure ? <Pill tone="fail">{t("Refresh failed")}</Pill> : null}
           </div>
           {sameDriverCount > 1 ? (
             <p className="syn-grid-fine" data-shared-driver={entry.provider.driver}>
@@ -1851,19 +1681,8 @@ export function NeuralGridView({
   };
 
   // Standby tiles can have the newest sample or the next reset.
-  let clockCheckedAt: string | null = null;
-  let clockCountdown = false;
-  for (const provider of providers) {
-    const cash = provider.driver === "deepseek";
-    const quota = readQuota(provider);
-    const checked = cash ? (provider.dashboardBalance?.checkedAt ?? null) : quota.checkedAt;
-    if (
-      checked !== null &&
-      (clockCheckedAt === null || Date.parse(checked) > Date.parse(clockCheckedAt))
-    )
-      clockCheckedAt = checked;
-    if (!cash && quota.windows.some((window) => window.resetsAt !== null)) clockCountdown = true;
-  }
+  const { newestCheckedAt: clockCheckedAt, hasResetCountdown: clockCountdown } =
+    summarizeProviderClock(providers.map((provider) => ({ provider, quota: readQuota(provider) })));
   const now = useQuotaClock(clockCheckedAt, clockCountdown);
 
   const renderSource = (source: GridSource, index: number, variant: "row" | "tile") => {
@@ -1875,20 +1694,22 @@ export function NeuralGridView({
     const plannedCount = plan?.bySource.get(source.key) ?? 0;
     const before = savedPlan?.bySource.get(source.key) ?? 0;
     const linked = (variant === "row" ? linkedRows : linkedStandby).has(source.key);
-    const caption = entry !== null ? instanceCaption(entry.provider, providers) : null;
+    const caption = entry !== null ? instanceCaptionOf(entry.provider, providers) : null;
     const applicableModels = modelsForSource(source.key, source.instanceId);
-    const quota = entry !== null ? selectApplicableQuota(entry.provider, applicableModels) : null;
-    const cash = entry?.provider.driver === "deepseek";
+    const assessment =
+      entry !== null
+        ? assessProviderCapacity(entry, now, connectionState, { applicableModels })
+        : null;
+    const quota = assessment?.quota ?? null;
+    const cash = assessment?.isPrepaid ?? false;
     const account = entry?.health === "ok" ? entry.provider.dashboardBalance : undefined;
-    const checkedAt = cash ? (account?.checkedAt ?? null) : (quota?.checkedAt ?? null);
-    const probeFailed = Boolean(account?.lastProbeFailed || quota?.lastProbeFailed);
+    const checkedAt =
+      assessment !== null && (!cash || entry?.health === "ok") ? assessment.checkedAt : null;
     const freshness =
-      entry !== null ? quotaFreshness(checkedAt, connectionState, probeFailed, now) : "unknown";
-    const exhausted =
-      entry?.health === "ok" &&
-      (cash ? account !== undefined && account.balance <= 0 : Boolean(quota?.exhausted));
+      assessment !== null && (!cash || entry?.health === "ok") ? assessment.freshness : "unknown";
+    const exhausted = assessment?.isApplicableExhausted ?? false;
     const stale =
-      freshness === "disconnected" || freshness === "probe-failed" || freshness === "aged";
+      assessment !== null && (!cash || entry?.health === "ok") ? assessment.stale : false;
     const loadText =
       [
         load.roots > 0 ? countLabel(t, load.roots, "{count} root", "{count} roots") : null,
@@ -2379,43 +2200,23 @@ export function NeuralGridView({
     plan?.slots.some((slot) => {
       const provider = sourceByKey.get(slot.source.key)?.provider ?? null;
       if (provider === null) return true;
-      const quota = readQuota(provider, slot.seat.target?.model);
-      const reading = provider.driver === "deepseek" ? provider.dashboardBalance : quota;
       return (
-        quotaFreshness(
-          reading?.checkedAt ?? null,
-          connectionState,
-          reading?.lastProbeFailed === true,
-          now,
-        ) !== "fresh"
+        assessProviderCapacity({ provider }, now, connectionState, {
+          model: slot.seat.target?.model,
+        }).freshness !== "fresh"
       );
     });
+  const entryAssessments = entries.map((entry) =>
+    assessProviderCapacity(entry, now, connectionState, {
+      applicableModels: modelsForSource(
+        instanceSourceKey(entry.provider.instanceId),
+        entry.provider.instanceId,
+      ),
+    }),
+  );
   const connectedCount = entries.filter((entry) => entry.health === "ok").length;
-  const exhaustedCount = entries.filter((entry) => {
-    if (entry.health !== "ok") return false;
-    if (entry.provider.driver === "deepseek") {
-      return (
-        entry.provider.dashboardBalance !== undefined &&
-        entry.provider.dashboardBalance.balance <= 0
-      );
-    }
-    const models = modelsForSource(
-      instanceSourceKey(entry.provider.instanceId),
-      entry.provider.instanceId,
-    );
-    return selectApplicableQuota(entry.provider, models).exhausted;
-  }).length;
-  const refreshFailedCount = entries.filter((entry) => {
-    if (entry.refreshError !== null) return true;
-    if (entry.provider.driver === "deepseek") {
-      return entry.provider.dashboardBalance?.lastProbeFailed === true;
-    }
-    const quota = selectApplicableQuota(
-      entry.provider,
-      modelsForSource(instanceSourceKey(entry.provider.instanceId), entry.provider.instanceId),
-    );
-    return quota.state === "refresh-failed" || quota.lastProbeFailed;
-  }).length;
+  const exhaustedCount = entryAssessments.filter((item) => item.isApplicableExhausted).length;
+  const refreshFailedCount = entryAssessments.filter((item) => item.hasRefreshFailure).length;
   const pad = (value: number) => String(value).padStart(2, "0");
   const configuredInUse = entries.filter((entry) =>
     engagedLive.has(instanceSourceKey(entry.provider.instanceId)),

@@ -15,6 +15,7 @@ import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-council.css";
 import { useT, type Translator } from "../../i18n/index.ts";
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
+import { seatColorStyle } from "../../state/subagentFormat.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
   type CouncilMatrixInput,
@@ -136,10 +137,6 @@ function radarArcPath(radius: number, start: number, end: number, gapPx: number)
   const a = polar(radius, from);
   const b = polar(radius, to);
   return `M ${a.x} ${a.y} A ${radius} ${radius} 0 0 1 ${b.x} ${b.y}`;
-}
-
-function seatColorStyle(colorVar: string): CSSProperties {
-  return { "--syn-seat-color": colorVar } as CSSProperties;
 }
 
 function resolveSeatPill(

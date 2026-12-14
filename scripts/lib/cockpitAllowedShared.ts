@@ -11,6 +11,7 @@ export const COCKPIT_ALLOWED_SHARED_SOURCES = [
   "pinOrderKey.ts",
   "rosterMatch.ts",
   "usageWindows.ts",
+  "wireConstants.ts",
 ] as const;
 
 export const cockpitAllowedSharedSpecifiers = COCKPIT_ALLOWED_SHARED_SOURCES.map(

@@ -12,7 +12,7 @@ import {
 } from "./state/workspaceCommands.ts";
 import { soloWorkspace } from "./state/chatWorkspace.ts";
 import { PaneSwitcher, ReplacePaneDialog } from "./components/PaneSwitcher.tsx";
-import { BoardFeedbackRoutingContext } from "./state/boardFeedbackRouting.ts";
+import { BoardFeedbackRoutingContext } from "./state/boardFeedbackContext.ts";
 import { useThreadDispatch } from "./state/useThreadDispatch.ts";
 import { AlertTriangle, PanelLeft, PanelLeftOpen, X } from "lucide-react";
 import {

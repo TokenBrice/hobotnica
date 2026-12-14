@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import type {
   WireClaudeVilleFocusStatus,
   WireDelegatedTaskPause,
@@ -619,6 +620,18 @@ export function resolveWaveCompletedAtMs(wave: FleetWaveGroup, isLive: boolean):
     }
   }
   return maxCompletedAt ?? (wave.startedAtMs > 0 ? wave.startedAtMs : null);
+}
+
+export function sumWaveTokens(agents: ReadonlyArray<FleetAgentEntry>): number {
+  let total = 0;
+  for (const agent of agents) {
+    total += resolveTotalTokens(agent.tokenUsage) ?? 0;
+  }
+  return total;
+}
+
+export function seatColorStyle(colorVar: string): CSSProperties {
+  return { "--syn-seat-color": colorVar } as CSSProperties;
 }
 
 export function labelForClaudeVilleStatus(status: WireClaudeVilleFocusStatus): string {

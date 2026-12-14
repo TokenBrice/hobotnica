@@ -1,8 +1,7 @@
 import type { WireCommandOutputFrame } from "@hobotnica/contracts/cockpitWireTypes";
+import { TERMINAL_OUTPUT_TAIL_CHARS } from "@hobotnica/shared/wireConstants";
 
 import type { CommandOutputTail } from "./types.ts";
-
-const TERMINAL_OUTPUT_TAIL_CHARS = 64 * 1024;
 
 function foldCarriageReturnLine(line: string): string {
   if (!line.includes("\r")) return line;

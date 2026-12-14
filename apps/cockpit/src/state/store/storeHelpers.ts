@@ -8,6 +8,7 @@ import type {
   WireWorktreeSetupSnapshot,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { compareDelegatedTaskObservations } from "@hobotnica/shared/delegatedTaskLifecycle";
+import { SUPPORTED_IMAGE_MIME_TYPES } from "@hobotnica/shared/wireConstants";
 
 import type { CockpitRpcClient, CockpitRpcError } from "../../wire/rpcClient.ts";
 import { readSessionStorage, recordChunkReloadAttempt } from "../chunkReloadGuard.ts";
@@ -25,15 +26,8 @@ export const INITIAL_ATTENTION_STATE = {
   inspectorTab: "all",
 } as const;
 
-const SUPPORTED_IMAGE_MIME_TYPES = new Set<WireSupportedImageMimeType>([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-]);
-
 export function isSupportedImageMimeType(mimeType: string): mimeType is WireSupportedImageMimeType {
-  return SUPPORTED_IMAGE_MIME_TYPES.has(mimeType as WireSupportedImageMimeType);
+  return (SUPPORTED_IMAGE_MIME_TYPES as ReadonlyArray<string>).includes(mimeType);
 }
 
 export function defaultSetDocumentTitle(title: string): void {

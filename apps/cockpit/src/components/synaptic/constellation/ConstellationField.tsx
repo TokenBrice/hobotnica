@@ -9,7 +9,6 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
-  type RefObject,
   type WheelEvent as ReactWheelEvent,
 } from "react";
 
@@ -17,6 +16,7 @@ import "../../../styles/synaptic-constellation-field.css";
 import { useT } from "../../../i18n/index.ts";
 import { formatCompactTokens } from "../../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
+import { useElementSizeWithRef } from "../../../state/useElementSize.ts";
 import type {
   ConstellationAgentNode,
   ConstellationSystem,
@@ -64,42 +64,9 @@ import {
 
 const EMPTY_OFFSETS: ReadonlyMap<string, number> = new Map();
 
-interface ElementSize {
-  readonly width: number;
-  readonly height: number;
-}
-
-const ZERO_SIZE: ElementSize = { width: 0, height: 0 };
 const MIN_ZOOM = 0.42;
 const MAX_ZOOM = 2.2;
 const DRAG_THRESHOLD_PX = 5;
-
-function useElementSize(
-  ref: RefObject<HTMLElement | null>,
-): readonly [ElementSize, RefObject<ElementSize>] {
-  const [size, setSize] = useState<ElementSize>(ZERO_SIZE);
-  const latest = useRef<ElementSize>(ZERO_SIZE);
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mirrors stage box from layout and ResizeObserver so canvas and layout stay aligned
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (el === null) return;
-    const measure = () => {
-      const width = Math.round(el.clientWidth);
-      const height = Math.round(el.clientHeight);
-      if (width === 0 || height === 0) return;
-      latest.current = { width, height };
-      setSize((current) =>
-        current.width === width && current.height === height ? current : { width, height },
-      );
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [ref]);
-  return [size, latest];
-}
 
 function subscribeMedia(query: string) {
   return (onChange: () => void) => {
@@ -323,7 +290,7 @@ export function ConstellationField({
   const backdropRef = useRef<HTMLCanvasElement | null>(null);
   const liveRef = useRef<HTMLCanvasElement | null>(null);
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
-  const [stage, measuredStageRef] = useElementSize(stageRef);
+  const [stage, measuredStageRef] = useElementSizeWithRef(stageRef);
 
   const intensity = useCockpitStore((state) => state.hudIntensity);
   const providers = useCockpitStore((state) => state.providers);

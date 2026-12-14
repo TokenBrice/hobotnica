@@ -1,11 +1,15 @@
 import type {
   WireOrchestrationV2ApprovalRequestTurnItem,
   WireOrchestrationV2ThreadShell,
-  WireProviderApprovalOption,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import { getT, type Translator } from "../i18n/index.ts";
+import {
+  DEFAULT_APPROVAL_OPTIONS,
+  hasApprovalOptionWarning,
+  isApprovalEscalated,
+} from "./approvalResolution.ts";
 import type { AttentionInboxRow } from "./attentionInbox.ts";
 import { computeSeatFlatlineMs } from "./neuralTape.ts";
 import { findChildAttentionOwner, isLiveShellThread, type ShellState } from "./shellReducer.ts";
@@ -373,12 +377,6 @@ export type ApprovalStrikeVerdict =
   | { readonly safe: true; readonly requestId: string; readonly command: string | null }
   | { readonly safe: false; readonly reason: ApprovalStrikeBlock };
 
-const DEFAULT_APPROVAL_OPTIONS: ReadonlyArray<WireProviderApprovalOption> = [
-  { decision: "accept", label: "Approve" },
-  { decision: "acceptForSession", label: "Approve Session" },
-  { decision: "decline", label: "Deny" },
-];
-
 const RESOLVED_ITEM_STATUSES = new Set<WireOrchestrationV2ApprovalRequestTurnItem["status"]>([
   "completed",
   "cancelled",
@@ -401,11 +399,11 @@ export function classifyApprovalStrike(candidate: ApprovalStrikeCandidate): Appr
     return { safe: false, reason: "unverified" };
   }
   if (RESOLVED_ITEM_STATUSES.has(item.status)) return { safe: false, reason: "resolved" };
-  if (item.fullAccessOverride !== undefined || item.pushHooks !== undefined) {
+  if (isApprovalEscalated(item)) {
     return { safe: false, reason: "escalated" };
   }
   const options = item.options ?? DEFAULT_APPROVAL_OPTIONS;
-  if (options.some((option) => (option.warning?.trim().length ?? 0) > 0)) {
+  if (hasApprovalOptionWarning(options)) {
     return { safe: false, reason: "warned" };
   }
   if (!options.some((option) => option.decision === "accept")) {

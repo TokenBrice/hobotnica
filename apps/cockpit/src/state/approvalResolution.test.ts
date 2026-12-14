@@ -1,0 +1,309 @@
+import type {
+  WireOrchestrationV2ApprovalRequestTurnItem,
+  WireOrchestrationV2RuntimeRequest,
+  WireOrchestrationV2ThreadProjection,
+  WireOrchestrationV2UserInputRequestTurnItem,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { describe, expect, it } from "vite-plus/test";
+
+import { sourceText } from "../i18n/index.ts";
+import type { AttentionInboxRow } from "./attentionInbox.ts";
+import type { ChildPendingOperatorAction } from "./shellReducer.ts";
+import {
+  APPROVAL_KIND_LABEL,
+  approvalCheckedSignature,
+  buildApprovalSignature,
+  deriveRuntimeRequestTurnItemId,
+  findApprovalItem,
+  formatAttentionActionKindLabel,
+  formatTrayCardKindLabel,
+  indexApprovalItems,
+  isSafeInlineApproval,
+  matchesReviewedTarget,
+  resolveChildActionItemId,
+  resolveInlineApproval,
+  reviewApproval,
+  toCardRuntimeRequest,
+  toChildCardRuntimeRequest,
+  toStrikeApprovalKind,
+} from "./approvalResolution.ts";
+
+function makeApprovalItem(
+  overrides: Partial<WireOrchestrationV2ApprovalRequestTurnItem> = {},
+): WireOrchestrationV2ApprovalRequestTurnItem {
+  return {
+    type: "approval_request",
+    id: "item-1",
+    runId: "run-1",
+    status: "waiting",
+    startedAt: "2026-04-01T10:00:00.000Z",
+    updatedAt: "2026-04-01T10:00:00.000Z",
+    threadId: "thread-1",
+    title: "Run tests",
+    requestId: "req-1",
+    nodeId: "node-1",
+    providerTurnId: "pturn-1",
+    providerThreadId: "pthread-1",
+    completedAt: null,
+    ordinal: 1,
+    nativeItemRef: null,
+    parentItemId: null,
+    requestKind: "command",
+    prompt: "vp test run",
+    options: [
+      { decision: "accept", label: "Approve" },
+      { decision: "decline", label: "Deny" },
+    ],
+    ...overrides,
+  };
+}
+
+function makeRuntimeRequest(
+  overrides: Partial<WireOrchestrationV2RuntimeRequest> = {},
+): WireOrchestrationV2RuntimeRequest {
+  return {
+    id: "req-1",
+    nodeId: "node-1",
+    providerTurnId: "pturn-1",
+    nativeRequestRef: null,
+    kind: "command",
+    status: "pending",
+    responseCapability: { type: "live", providerSessionId: "sess-1" },
+    createdAt: "2026-04-01T10:00:00.000Z",
+    resolvedAt: null,
+    ...overrides,
+  };
+}
+
+function makeProjection(
+  overrides: Partial<WireOrchestrationV2ThreadProjection> = {},
+): WireOrchestrationV2ThreadProjection {
+  return {
+    thread: {
+      id: "thread-1",
+      projectId: "proj-1",
+      title: "Root thread",
+      worktreePath: "/tmp/wt",
+    } as WireOrchestrationV2ThreadProjection["thread"],
+    turnItems: [],
+    visibleTurnItems: [],
+    runtimeRequests: [],
+    ...overrides,
+  } as WireOrchestrationV2ThreadProjection;
+}
+
+function makeInboxRow(overrides: Partial<AttentionInboxRow> = {}): AttentionInboxRow {
+  return {
+    key: "row-1",
+    destination: "thread-1",
+    label: "Run tests",
+    focus: { requestId: "req-1" },
+    thread: {
+      id: "thread-1",
+      projectId: "proj-1",
+      title: "Root thread",
+      worktreePath: "/tmp/wt",
+    } as AttentionInboxRow["thread"],
+    action: {
+      kind: "approval",
+      id: "req-1",
+      summary: "Run tests",
+      createdAt: "2026-04-01T10:00:00.000Z",
+    },
+    ...overrides,
+  } as AttentionInboxRow;
+}
+
+describe("approvalResolution", () => {
+  it("finds and indexes approval items across turnItems and visibleTurnItems", () => {
+    const rootItem = makeApprovalItem({ requestId: "req-root", threadId: "thread-1" });
+    const childItem = makeApprovalItem({
+      id: "item-child",
+      requestId: "req-child",
+      threadId: "child-1",
+    });
+    const projection = makeProjection({
+      turnItems: [rootItem],
+      visibleTurnItems: [
+        {
+          item: childItem,
+          sourceThreadId: "child-1",
+          sourceItemId: "item-child",
+        } as WireOrchestrationV2ThreadProjection["visibleTurnItems"][number],
+      ],
+    });
+
+    const indexed = indexApprovalItems(projection);
+    expect(indexApprovalItems(projection)).toBe(indexed);
+    expect(findApprovalItem(projection, "req-root")).toBe(rootItem);
+    expect(findApprovalItem(projection, "req-child")).toBe(childItem);
+    expect(findApprovalItem(projection, "req-child", "child-1")).toBe(childItem);
+    expect(findApprovalItem(projection, "req-child", "thread-1")).toBeNull();
+    expect(findApprovalItem(null, "req-root")).toBeNull();
+  });
+
+  it("verifies inline approval safety rules strictly", () => {
+    const request = makeRuntimeRequest();
+    const item = makeApprovalItem();
+
+    expect(isSafeInlineApproval(request, item)).toBe(true);
+    expect(isSafeInlineApproval({ ...request, status: "resolved" }, item)).toBe(false);
+    expect(isSafeInlineApproval({ ...request, kind: "permission" }, item)).toBe(false);
+    expect(
+      isSafeInlineApproval({ ...request, responseCapability: { type: "message" } }, item),
+    ).toBe(false);
+    expect(isSafeInlineApproval(request, null)).toBe(false);
+    expect(isSafeInlineApproval(request, makeApprovalItem({ requestKind: "permission" }))).toBe(
+      false,
+    );
+    expect(
+      isSafeInlineApproval(request, makeApprovalItem({ fullAccessOverride: "ask_rule" })),
+    ).toBe(false);
+    expect(
+      isSafeInlineApproval(request, makeApprovalItem({ fullAccessOverride: "provider_check" })),
+    ).toBe(false);
+    expect(
+      isSafeInlineApproval(
+        request,
+        makeApprovalItem({ pushHooks: { branch: "main", files: [], commands: [] } }),
+      ),
+    ).toBe(false);
+    expect(
+      isSafeInlineApproval(
+        request,
+        makeApprovalItem({
+          options: [
+            { decision: "accept", label: "Approve", warning: "Destructive command" },
+            { decision: "decline", label: "Deny" },
+          ],
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isSafeInlineApproval(
+        request,
+        makeApprovalItem({
+          options: [{ decision: "decline", label: "Deny" }],
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("resolves inline approvals and detects payload drift via signature", () => {
+    const item = makeApprovalItem();
+    const request = makeRuntimeRequest();
+    const projection = makeProjection({ turnItems: [item], runtimeRequests: [request] });
+    const row = makeInboxRow();
+
+    const first = resolveInlineApproval(row, [projection]);
+    expect(first).not.toBeNull();
+    expect(first?.threadId).toBe("thread-1");
+    expect(first?.requestId).toBe("req-1");
+
+    const driftedProjection = makeProjection({
+      turnItems: [makeApprovalItem({ prompt: "rm -rf /tmp/foo" })],
+      runtimeRequests: [request],
+    });
+    const second = resolveInlineApproval(row, [driftedProjection]);
+    expect(second).not.toBeNull();
+    expect(second?.payloadKey).not.toBe(first?.payloadKey);
+
+    expect(buildApprovalSignature(item, request)).not.toBe(
+      buildApprovalSignature(makeApprovalItem({ title: "Other" }), request),
+    );
+    expect(buildApprovalSignature(null, request)).toBeNull();
+  });
+
+  it("reviews approvals for triage and rejects resolved or drifted targets", () => {
+    const item = makeApprovalItem();
+    const request = makeRuntimeRequest();
+    const projection = makeProjection({ turnItems: [item], runtimeRequests: [request] });
+    const row = makeInboxRow();
+
+    const reviewed = reviewApproval(row, projection);
+    expect(reviewed).not.toBeNull();
+    expect(reviewed?.resolved).toBe(false);
+    expect(matchesReviewedTarget(reviewed!, reviewed)).toBe(true);
+    expect(approvalCheckedSignature(reviewed!)).toBe(
+      JSON.stringify([reviewed!.baseSig, reviewed!.approvalSig]),
+    );
+
+    const resolvedProjection = makeProjection({
+      turnItems: [makeApprovalItem({ status: "completed" })],
+      runtimeRequests: [request],
+    });
+    const resolvedReview = reviewApproval(row, resolvedProjection);
+    expect(resolvedReview?.resolved).toBe(true);
+    expect(matchesReviewedTarget(reviewed!, resolvedReview)).toBe(false);
+
+    const changedProjection = makeProjection({
+      turnItems: [makeApprovalItem({ prompt: "git push --force" })],
+      runtimeRequests: [request],
+    });
+    const changedReview = reviewApproval(row, changedProjection);
+    expect(matchesReviewedTarget(reviewed!, changedReview)).toBe(false);
+  });
+
+  it("normalizes card and child runtime requests", () => {
+    const full = makeRuntimeRequest();
+    expect(toCardRuntimeRequest(full, null)).toBe(full);
+
+    const userInputItem: WireOrchestrationV2UserInputRequestTurnItem = {
+      type: "user_input_request",
+      id: "ui-1",
+      runId: "run-1",
+      status: "waiting",
+      startedAt: "2026-04-01T10:00:00.000Z",
+      updatedAt: "2026-04-01T10:00:00.000Z",
+      threadId: "child-1",
+      title: "Question",
+      requestId: "req-q",
+      nodeId: "node-q",
+      providerTurnId: "pturn-q",
+      providerThreadId: null,
+      completedAt: null,
+      ordinal: 1,
+      nativeItemRef: null,
+      parentItemId: null,
+      questions: [],
+      responseMode: "message",
+    };
+
+    const summaryCard = toCardRuntimeRequest(
+      {
+        id: "req-q",
+        kind: "user_input",
+        createdAt: "2026-04-01T10:00:00.000Z",
+      },
+      userInputItem,
+    );
+    expect(summaryCard.responseCapability).toEqual({ type: "message" });
+    expect(summaryCard.nodeId).toBe("node-q");
+
+    const childAction: ChildPendingOperatorAction = {
+      kind: "approval",
+      id: "req-child",
+      threadId: "child-1",
+      title: "Worker",
+      summary: "Run command",
+      createdAt: "2026-04-01T10:00:00.000Z",
+      request: null,
+    };
+    const childCard = toChildCardRuntimeRequest(
+      childAction,
+      makeApprovalItem({ requestKind: "file-change" }),
+    );
+    expect(childCard.kind).toBe("file-change");
+    expect(childCard.responseCapability).toEqual({ type: "live", providerSessionId: "" });
+    expect(resolveChildActionItemId(childAction)).toBe(deriveRuntimeRequestTurnItemId("req-child"));
+  });
+
+  it("formats shared approval and attention kind labels", () => {
+    expect(toStrikeApprovalKind("command")).toBe("command");
+    expect(toStrikeApprovalKind("unknown-kind")).toBe("permission");
+    expect(APPROVAL_KIND_LABEL[toStrikeApprovalKind("mcp-elicitation")]).toBe("MCP INPUT");
+    expect(formatTrayCardKindLabel("paused")).toBe("Paused");
+    expect(formatAttentionActionKindLabel("approval", sourceText)).toBe("APPROVAL");
+    expect(formatAttentionActionKindLabel(null, sourceText)).toBe("MORE");
+  });
+});

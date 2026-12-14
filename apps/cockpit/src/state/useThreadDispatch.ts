@@ -8,7 +8,7 @@ import {
   endDraftSubmission,
   hasBlockingDraftUploads,
   type BoardFeedbackRouting,
-} from "./boardFeedbackRouting.ts";
+} from "./boardFeedbackContext.ts";
 export function reportCommandFailure(action: string, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   useCockpitStore.getState().setLastError(`Could not ${action}. ${message}`);

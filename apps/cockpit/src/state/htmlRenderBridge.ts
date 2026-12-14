@@ -1,3 +1,5 @@
+import { MCP_APP_DOCUMENT_MESSAGE } from "@hobotnica/shared/wireConstants";
+
 import { boardShortcuts, workspaceCommand } from "./workspaceShortcuts.ts";
 import {
   clampHtmlFrameHeight,
@@ -20,7 +22,7 @@ export type HtmlRenderBridgeEvent =
       readonly items: ReadonlyArray<BoardSelectionItem>;
     };
 
-export const MCP_APP_DOCUMENT_MESSAGE = "t3-mcp-app-document";
+export { MCP_APP_DOCUMENT_MESSAGE };
 export const BOARD_READY_METHOD = "hobotnica/notifications/board-ready";
 export const BOARD_SELECTION_CHANGED_METHOD = "hobotnica/notifications/board-selection-changed";
 const BOARD_SET_SELECTION_METHOD = "hobotnica/notifications/board-set-selection";

@@ -31,9 +31,10 @@ import {
   settingsFailoverRank,
   readQuota,
 } from "./gridWorkload.ts";
+import { meshHealthOf, type CapacityTone, type MeshHealth } from "./providerCapacity.ts";
 
-export type Tone = "ok" | "warn" | "fail" | "cyan" | "brand" | "neutral";
-export type MeshHealth = "ok" | "auth" | "unavailable";
+export type Tone = CapacityTone;
+export type { MeshHealth };
 
 export const HEALTH_PILL: Readonly<
   Record<MeshHealth, { readonly label: string; readonly tone: Tone }>
@@ -50,19 +51,6 @@ export const FAILOVER_MODE_LABEL: Readonly<
   "same-driver": "Same-driver failover",
   "cross-provider": "Cross-provider failover",
 };
-
-function meshHealthOf(provider: WireProviderStatus): MeshHealth {
-  if (
-    !provider.enabled ||
-    provider.status === "disabled" ||
-    !provider.installed ||
-    provider.availability === "unavailable"
-  ) {
-    return "unavailable";
-  }
-  if (provider.auth.status === "unauthenticated") return "auth";
-  return provider.status === "error" ? "unavailable" : "ok";
-}
 
 export function Pill({
   tone = "neutral",

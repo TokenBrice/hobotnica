@@ -4,10 +4,10 @@ import { useEffect, useRef, type RefObject } from "react";
 import "../styles/hud-header.css";
 import { useT, type Translator } from "../i18n/index.ts";
 import { formatCompactTokens } from "../state/cockpitHelpers.ts";
-import { formatDurationMs } from "../state/elapsedTimer.ts";
+import { formatDurationMs, useSharedClock } from "../state/elapsedTimer.ts";
 import type { ThreadContextWindowUsage } from "../state/threadSync.ts";
 import { useViewportClampX } from "../state/useViewportClampX.ts";
-import { useSharedClock } from "./QuotaMicroBars.tsx";
+import { clampPercent } from "../state/formatHelpers.ts";
 
 export interface ContextBreakdownPopoverProps {
   readonly usage: ThreadContextWindowUsage;
@@ -29,11 +29,6 @@ const SEGMENT_FILL: Readonly<Record<ContextSegment, string>> = {
   output: "var(--status-success)",
   used: "var(--syn-cyan)",
 };
-
-function clampPercent(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.min(100, Math.max(0, value));
-}
 
 function finiteOrNull(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;

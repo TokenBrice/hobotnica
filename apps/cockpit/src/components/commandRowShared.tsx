@@ -1,6 +1,30 @@
-// Shared by CommandRow and its lazily loaded CommandRowExpanded.
+// Shared by CommandRow, Timeline, and lazily loaded CommandRowExpanded.
 import type { WireOrchestrationV2TurnItemStatus } from "@hobotnica/contracts/cockpitWireTypes";
+import type { ReactNode } from "react";
 import type { Translator } from "../i18n/index.ts";
+import { splitPathParts } from "../state/formatHelpers.ts";
+
+export type HudTagTone = "cyan" | "brand" | "success" | "warn" | "input" | "fail" | "muted";
+
+export function HudTag({
+  tone,
+  children,
+  className,
+}: {
+  readonly tone: HudTagTone;
+  readonly children: ReactNode;
+  readonly className?: string | undefined;
+}) {
+  return (
+    <span
+      data-hud-tag={tone}
+      data-tone={tone}
+      className={className ? `hud-stamp hud-tag ${className}` : "hud-stamp hud-tag"}
+    >
+      {children}
+    </span>
+  );
+}
 
 export function translateTurnItemStatus(
   status: WireOrchestrationV2TurnItemStatus,
@@ -49,15 +73,6 @@ export function relativizePath(rawPath: string, projectRoot?: string | null): st
     return trimmed.slice(normRoot.length + 1);
   }
   return trimmed;
-}
-
-function splitPathParts(displayPath: string): { readonly dir: string; readonly base: string } {
-  const lastSep = Math.max(displayPath.lastIndexOf("/"), displayPath.lastIndexOf("\\"));
-  if (lastSep === -1) return { dir: "", base: displayPath };
-  return {
-    dir: displayPath.slice(0, lastSep + 1),
-    base: displayPath.slice(lastSep + 1),
-  };
 }
 
 export function SplitFilePath({

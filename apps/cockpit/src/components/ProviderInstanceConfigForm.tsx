@@ -4,10 +4,12 @@ import type {
   WireProviderInstanceMutation,
   WireProviderStatus,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { AGY_CLI_IMPORT_METHOD_ID, GLM_REGISTRY_AGENT_ID } from "@hobotnica/shared/wireConstants";
 import { CheckCircle2, ExternalLink, KeyRound, LogOut } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 
 import { useT, type Translator } from "../i18n/index.ts";
+import { renderWithSlot, renderWithTwoSlots } from "../i18n/renderSlots.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { CanonicalProviderKey } from "../state/providerOptions.ts";
 import { errorMessageOf } from "../state/valueHelpers.ts";
@@ -19,43 +21,6 @@ interface ConfigFeedback {
   readonly render: FeedbackRenderer;
   /** The input the error belongs to, so editing that input clears it. */
   readonly field?: "apiKey" | "sessions" | "path" | "maxTokens" | "maxTurns" | "concurrency";
-}
-
-function renderWithSlot(template: string, slot: ReactNode) {
-  const [before, after = ""] = template.split("\0");
-  return (
-    <>
-      {before}
-      {slot}
-      {after}
-    </>
-  );
-}
-
-function renderWithTwoSlots(template: string, first: ReactNode, second: ReactNode) {
-  const firstIndex = template.indexOf("\u0001");
-  const secondIndex = template.indexOf("\u0002");
-  if (firstIndex === -1 || secondIndex === -1) return template;
-  if (firstIndex < secondIndex) {
-    return (
-      <>
-        {template.slice(0, firstIndex)}
-        {first}
-        {template.slice(firstIndex + 1, secondIndex)}
-        {second}
-        {template.slice(secondIndex + 1)}
-      </>
-    );
-  }
-  return (
-    <>
-      {template.slice(0, secondIndex)}
-      {second}
-      {template.slice(secondIndex + 1, firstIndex)}
-      {first}
-      {template.slice(firstIndex + 1)}
-    </>
-  );
 }
 
 /** What an enabled provider's refreshed status says beyond a clean check, or null. */
@@ -194,11 +159,9 @@ function ProviderInstanceConfigForm({
   );
 }
 
-const AGY_CLI_IMPORT_METHOD_ID = "agy-cli-import";
-
 const ANTIGRAVITY_GOOGLE_METHOD_ID = "oauth-personal";
 
-export const DEFAULT_GLM_COMMAND_PATH = "glm-acp-agent";
+export const DEFAULT_GLM_COMMAND_PATH = GLM_REGISTRY_AGENT_ID;
 
 export const DEFAULT_PROVIDER_BINARY: Readonly<Record<CanonicalProviderKey, string>> = {
   codex: "codex",

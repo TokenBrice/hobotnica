@@ -1,6 +1,7 @@
 import { ProviderInstanceId, type ProviderInstanceConfig } from "@hobotnica/contracts";
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { GLM_REGISTRY_AGENT_ID } from "@hobotnica/shared/wireConstants";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -82,7 +83,6 @@ export const validateGlmExecutableCandidate = Effect.fnUntraced(function* (
 
 // Mirror the GLM flavor's rules in @hobotnica/provider-acp-registry (`glmFlavor.ts`).
 const GLM_EXECUTABLE_NAME = /^glm(?:-acp-agent)?(?:\.exe|\.cmd)?$/i;
-const GLM_REGISTRY_AGENT_ID = "glm-acp-agent";
 
 const isGlmExecutableName = (commandPath: string): boolean =>
   GLM_EXECUTABLE_NAME.test(commandPath.split(/[\\/]/).pop() ?? "");

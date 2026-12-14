@@ -12,6 +12,7 @@ import {
 } from "@hobotnica/contracts";
 import { isSlashCommand } from "@hobotnica/shared/composerTrigger";
 import { latestExecutedRun } from "@hobotnica/shared/orchestrationV2ThreadError";
+import { ACTIVE_RUN_STATUSES } from "@hobotnica/shared/wireConstants";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -142,12 +143,7 @@ export function resolveMessageDispatchIntent(
     : mode;
 }
 
-export const ACTIVE_RUN_STATUSES = [
-  "preparing",
-  "starting",
-  "running",
-  "waiting",
-] as const satisfies ReadonlyArray<OrchestrationV2Run["status"]>;
+export { ACTIVE_RUN_STATUSES };
 
 /** A run that still owns the thread's provider turn. */
 export function isActiveRun(run: OrchestrationV2Run): boolean {

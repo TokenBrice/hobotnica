@@ -1,6 +1,8 @@
 import { sourceText, type Translator } from "../i18n/index.ts";
+import { subscribeSharedTick, useSharedClock } from "./sharedClock.ts";
 
-const TICK_INTERVAL_MS = 1_000;
+export { useSharedClock };
+
 // oxlint-disable-next-line hobotnica/no-em-dash-copy -- missing-timestamp placeholder glyph, not prose copy
 const EMPTY_DURATION_PLACEHOLDER = "—";
 
@@ -9,7 +11,7 @@ const QUIET_DURATION_THRESHOLD_MS = 90_000;
 export type ElapsedTimerFormat = "detailed" | "compact" | "quiet";
 
 const activeElements = new Map<HTMLElement, (nowMs: number) => void>();
-let sharedIntervalId: ReturnType<typeof setInterval> | null = null;
+let unsubscribeSharedTick: (() => void) | null = null;
 
 export function formatCompactDuration(ms: number, t: Translator = sourceText): string {
   const seconds = Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1_000) : 0;
@@ -75,14 +77,13 @@ export function formatDurationMs(
 }
 
 function stopSharedIntervalIfIdle(): void {
-  if (activeElements.size === 0 && sharedIntervalId !== null) {
-    clearInterval(sharedIntervalId);
-    sharedIntervalId = null;
+  if (activeElements.size === 0 && unsubscribeSharedTick !== null) {
+    unsubscribeSharedTick();
+    unsubscribeSharedTick = null;
   }
 }
 
-function tickActiveElements(): void {
-  const nowMs = Date.now();
+function tickActiveElements(nowMs: number): void {
   for (const [element, update] of activeElements) {
     if (!element.isConnected) {
       activeElements.delete(element);
@@ -94,8 +95,8 @@ function tickActiveElements(): void {
 }
 
 function ensureSharedIntervalRunning(): void {
-  if (sharedIntervalId !== null) return;
-  sharedIntervalId = setInterval(tickActiveElements, TICK_INTERVAL_MS);
+  if (unsubscribeSharedTick !== null) return;
+  unsubscribeSharedTick = subscribeSharedTick(tickActiveElements);
 }
 
 function subscribeClock(element: HTMLElement, live: boolean, update: (nowMs: number) => void) {

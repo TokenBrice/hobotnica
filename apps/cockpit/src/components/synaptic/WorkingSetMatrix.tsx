@@ -7,6 +7,8 @@ import {
   detectWorkingSetCollisions,
   type WorkingSetCollision,
 } from "../../state/subagentDetails.ts";
+import { splitPathParts } from "../../state/formatHelpers.ts";
+import { normalizeWorkingPath } from "../../state/valueHelpers.ts";
 import { resolveSeatColorVar, seatColorStyle } from "./SynapticWaveGraph.tsx";
 
 export interface WorkingSetMatrixProps {
@@ -61,12 +63,7 @@ const EMPTY_COUNTS: Readonly<Record<TouchOp, number>> = {
 
 // Mirrors detectWorkingSetCollisions' path normalization so collision paths match matrix rows.
 function normalizePath(rawPath: string): string | null {
-  const normalized = rawPath
-    .trim()
-    .replace(/\\/gu, "/")
-    .replace(/\/+/gu, "/")
-    .replace(/^(?:\.\/)+/u, "")
-    .replace(/\/+$/u, "");
+  const normalized = normalizeWorkingPath(rawPath);
   return normalized.length > 0 ? normalized : null;
 }
 
@@ -314,10 +311,8 @@ export function countWorkingSetCollisionFiles(agents: ReadonlyArray<FleetAgentEn
 }
 
 function splitPath(path: string): { readonly dir: string; readonly name: string } {
-  const slash = path.lastIndexOf("/");
-  return slash === -1
-    ? { dir: "", name: path }
-    : { dir: path.slice(0, slash + 1), name: path.slice(slash + 1) };
+  const { dir, base } = splitPathParts(path);
+  return { dir, name: base };
 }
 
 export const WorkingSetMatrix = memo(function WorkingSetMatrix({

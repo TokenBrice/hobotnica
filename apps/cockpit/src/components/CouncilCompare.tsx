@@ -91,7 +91,11 @@ import {
   resolveTotalTokens,
 } from "../state/subagentFormat.ts";
 import { parseWorkspaceDiffStat } from "../state/neuralTape.ts";
-import { readViewportWidth, readIsHalfTileViewport } from "../state/workspaceLayout.ts";
+import {
+  useElementSize,
+  useIsHalfTileViewport,
+  useViewportWidth,
+} from "../state/useElementSize.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
@@ -646,8 +650,6 @@ function CouncilSession({
   const updateThreadDraft = useCockpitStore((state) => state.updateThreadDraft);
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
 
-  const [isHalfTileViewport, setIsHalfTileViewport] = useState(readIsHalfTileViewport);
-  const [containerWidth, setContainerWidth] = useState<number>(readViewportWidth);
   const [columnNotice, setColumnNotice] = useState<ColumnLimitNotice | null>(null);
   const [hydratedReports, setHydratedReports] = useState<
     Readonly<
@@ -833,34 +835,13 @@ function CouncilSession({
 
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks container width via ResizeObserver (with viewport resize fallback) to cap visible columns cleanly
-  useEffect(() => {
-    const syncFromWindow = () => {
-      setIsHalfTileViewport(readIsHalfTileViewport());
-      const rectWidth = sectionRef.current?.getBoundingClientRect().width ?? 0;
-      setContainerWidth(rectWidth > 0 ? rectWidth : readViewportWidth());
-    };
-
-    syncFromWindow();
-    globalThis.window?.addEventListener("resize", syncFromWindow);
-
-    const el = sectionRef.current;
-    let observer: ResizeObserver | null = null;
-    if (el && typeof globalThis.ResizeObserver !== "undefined") {
-      observer = new globalThis.ResizeObserver((entries) => {
-        const measured = entries[0]?.contentRect.width ?? el.getBoundingClientRect().width;
-        if (measured > 0) {
-          setContainerWidth(measured);
-        }
-      });
-      observer.observe(el);
-    }
-
-    return () => {
-      globalThis.window?.removeEventListener("resize", syncFromWindow);
-      observer?.disconnect();
-    };
-  }, []);
+  const isHalfTileViewport = useIsHalfTileViewport();
+  const viewportWidth = useViewportWidth();
+  const measuredSectionSize = useElementSize(sectionRef, {
+    measurement: "rect",
+    observeWindowResize: true,
+  });
+  const containerWidth = measuredSectionSize.width > 0 ? measuredSectionSize.width : viewportWidth;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- retire pending fetches before a different owner can commit
   useLayoutEffect(() => {

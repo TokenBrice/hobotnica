@@ -33,3 +33,12 @@ export function compareIsoTimestamps(left: string, right: string): number {
 export function errorMessageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+export function normalizeWorkingPath(rawPath: string): string {
+  return rawPath
+    .trim()
+    .replace(/\\/gu, "/")
+    .replace(/\/+/gu, "/")
+    .replace(/^(?:\.\/)+/u, "")
+    .replace(/\/+$/u, "");
+}

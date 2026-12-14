@@ -1,38 +1,9 @@
 import { useT, type Translator } from "../i18n/index.ts";
-import { useSyncExternalStore } from "react";
 
+import { useSharedClock } from "../state/elapsedTimer.ts";
 import { formatResetCountdown, type QuotaMicroBarWindow } from "../state/providerOptions.ts";
 import { formatQuotaWindowLabel, formatResetDuration } from "../state/quotaDisplay.ts";
 import { HudLedMeter, type HudMeterTone } from "./synaptic/SynapticMeters.tsx";
-
-const CLOCK_TICK_MS = 1_000;
-const clockListeners = new Set<() => void>();
-let clockIntervalId: ReturnType<typeof setInterval> | null = null;
-
-function subscribeClock(listener: () => void): () => void {
-  clockListeners.add(listener);
-  clockIntervalId ??= setInterval(() => {
-    for (const notify of clockListeners) notify();
-  }, CLOCK_TICK_MS);
-  return () => {
-    clockListeners.delete(listener);
-    if (clockListeners.size === 0 && clockIntervalId !== null) {
-      clearInterval(clockIntervalId);
-      clockIntervalId = null;
-    }
-  };
-}
-
-const subscribeNever = () => () => undefined;
-
-/**
- * One shared 1s interval for every live countdown; it runs only while a subscriber is enabled.
- * Re-renders happen only when the time crosses a `granularityMs` bucket.
- */
-export function useSharedClock(enabled: boolean, granularityMs = CLOCK_TICK_MS): number {
-  const readBucket = () => Math.floor(Date.now() / granularityMs) * granularityMs;
-  return useSyncExternalStore(enabled ? subscribeClock : subscribeNever, readBucket, readBucket);
-}
 
 /** Compact reset readout for a micro bar: `1h42`, `42m`, `3d4h`, or `now`. */
 function formatCompactReset(resetsInMs: number, t: Translator): string {

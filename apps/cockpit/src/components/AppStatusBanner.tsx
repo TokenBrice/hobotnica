@@ -4,10 +4,11 @@ import type {
   WireServerDrainState,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { Hourglass, RotateCw, WifiOff } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import type { CockpitRpcConnectionState } from "../wire/rpcClient.ts";
 import { useCockpitStore, type ChunkReloadState } from "../state/cockpitStore.ts";
+import { useSharedClock } from "../state/sharedClock.ts";
 
 type DrainBlockerKind = WireServerDrainState["blockers"][number]["kind"];
 
@@ -85,12 +86,7 @@ function formatCountdown(remainingMs: number): string {
 function DrainDeadline({ drain }: { readonly drain: WireServerDrainState }) {
   const t = useT("shell");
   const deadlineMs = drain.deadlineAt === null ? null : Date.parse(drain.deadlineAt);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (deadlineMs === null || drain.reason !== null) return;
-    const timer = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [deadlineMs, drain.reason]);
+  const nowMs = useSharedClock(deadlineMs !== null && drain.reason === null, 1_000);
 
   if (drain.reason === "restart") {
     return <span className="font-medium">{t("Restarting server...")}</span>;

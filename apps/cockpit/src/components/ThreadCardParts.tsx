@@ -7,8 +7,6 @@ import type {
 import { GitBranch, GitPullRequest } from "lucide-react";
 import {
   memo,
-  useEffect,
-  useState,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -22,6 +20,7 @@ import type { ClaudeVillePortraitMood } from "../state/claudevillePortraitCache.
 import { formatRelativeAge } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { ConstellationSystem } from "../state/constellationSelectors.ts";
+import { useSharedClock } from "../state/elapsedTimer.ts";
 import { getOptionValue, resolveProviderIdentityMeta } from "../state/providerOptions.ts";
 import { resolvePrimaryPullRequest, type ThreadCardStatus } from "../state/shellReducer.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
@@ -39,16 +38,7 @@ export type AgentTone = "approval" | "input" | "working";
 export type ThreadTone = "needs" | "input" | "failed" | "working" | "done";
 
 export function useNowMinute(): number {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timerId = setInterval(() => {
-      setNowMs(Date.now());
-    }, MINUTE_TICK_MS);
-    return () => clearInterval(timerId);
-  }, []);
-
-  return nowMs;
+  return useSharedClock(true, MINUTE_TICK_MS);
 }
 
 export function buildProviderDriverByInstanceId(

@@ -1,5 +1,12 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 
 import { useT, type Translator } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -130,20 +137,40 @@ export function AgentStampTag({
  * True once an active seat has been silent for SEAT_FLATLINE_AFTER_MS. One timer per row fires
  * at the crossing instead of a ticking clock, and new activity re-arms it.
  */
+function createFlatlineStore() {
+  let flatlinedAt: number | null = null;
+  return {
+    mark(at: number): boolean {
+      if (flatlinedAt === at) return false;
+      flatlinedAt = at;
+      return true;
+    },
+    matches: (at: number) => flatlinedAt === at,
+  };
+}
+
 export function useSeatFlatline(
   lastTurnActivityAtMs: number | null | undefined,
   active: boolean,
 ): boolean {
-  const [flatlinedAt, setFlatlinedAt] = useState<number | null>(null);
   const armed = active && typeof lastTurnActivityAtMs === "number" && lastTurnActivityAtMs > 0;
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- one-shot wall-clock timer marks the flatline crossing without a ticking clock
-  useEffect(() => {
-    if (!armed) return;
-    const delay = Math.max(0, lastTurnActivityAtMs + SEAT_FLATLINE_AFTER_MS - Date.now());
-    const timer = setTimeout(() => setFlatlinedAt(lastTurnActivityAtMs), delay);
-    return () => clearTimeout(timer);
-  }, [armed, lastTurnActivityAtMs]);
-  return armed && flatlinedAt === lastTurnActivityAtMs;
+  const store = useMemo(() => createFlatlineStore(), []);
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      if (!armed) return () => undefined;
+      const delay = Math.max(0, lastTurnActivityAtMs + SEAT_FLATLINE_AFTER_MS - Date.now());
+      const timer = setTimeout(() => {
+        if (store.mark(lastTurnActivityAtMs)) onStoreChange();
+      }, delay);
+      return () => clearTimeout(timer);
+    },
+    [armed, lastTurnActivityAtMs, store],
+  );
+  const getSnapshot = useCallback(
+    () => armed && store.matches(lastTurnActivityAtMs),
+    [armed, lastTurnActivityAtMs, store],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 const EMPTY_TAPE: NeuralTape = [];

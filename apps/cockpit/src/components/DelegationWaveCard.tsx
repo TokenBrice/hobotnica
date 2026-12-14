@@ -36,6 +36,7 @@ import {
   describeAgentStatus,
   formatRunLedger,
   summarizeFleet,
+  sumWaveTokens,
   type AgentStatusDescription,
   resolveAgentCwd,
   resolveWaveCompletedAtMs,
@@ -104,16 +105,6 @@ function moveWaveFocus(event: KeyboardEvent<HTMLDivElement>) {
   event.preventDefault();
   event.stopPropagation();
   next.focus();
-}
-
-function sumWaveTokens(agents: ReadonlyArray<FleetAgentEntry>): number {
-  let total = 0;
-  for (const { tokenUsage } of agents) {
-    if (tokenUsage === null) continue;
-    total +=
-      tokenUsage.totalTokens ?? (tokenUsage.inputTokens ?? 0) + (tokenUsage.outputTokens ?? 0);
-  }
-  return total;
 }
 
 function waveChildPriority(status: AgentStatusDescription): number {

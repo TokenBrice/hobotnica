@@ -1,8 +1,9 @@
 import { AlertTriangle } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useT } from "../i18n/index.ts";
+import { renderWithSlot } from "../i18n/renderSlots.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { hasKnownProjectThreads, isProjectNotEmptyError } from "../state/projectRemoval.ts";
@@ -23,17 +24,6 @@ function readErrorState(error: unknown): RemoveErrorState {
   return error instanceof Error && error.message.trim().length > 0
     ? { kind: "external", message: error.message }
     : { kind: "fallback" };
-}
-
-function renderWithSlot(template: string, slot: ReactNode) {
-  const [before, after = ""] = template.split("\0");
-  return (
-    <>
-      {before}
-      {slot}
-      {after}
-    </>
-  );
 }
 
 export interface RemoveProjectConfirmProps {

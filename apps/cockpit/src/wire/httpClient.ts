@@ -14,10 +14,13 @@ import {
   CLIENT_HISTORY_OPT_INS,
   CLIENT_WORK_OPT_INS,
 } from "@hobotnica/shared/orchestrationV2Transfer";
+import {
+  ORCHESTRATION_PROTOCOL_HEADER,
+  ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+} from "@hobotnica/shared/wireConstants";
 import { expandThreadIds, type CompactBoundedSnapshot } from "./threadIds.ts";
 
-export const ORCHESTRATION_PROTOCOL_HEADER = "x-hobotnica-orchestration-protocol";
-export const ORCHESTRATION_PROTOCOL_VERSION = "2";
+export const ORCHESTRATION_PROTOCOL_VERSION = ORCHESTRATION_PROTOCOL_VERSION_TEXT;
 
 export interface CockpitHttpClientOptions {
   readonly fetchImpl?: typeof fetch;

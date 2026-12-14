@@ -1,34 +1,8 @@
 import { GitBranch, X } from "lucide-react";
-import type { ReactNode } from "react";
 
 import { useT } from "../i18n/index.ts";
+import { renderWithTwoSlots } from "../i18n/renderSlots.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-
-function renderWithTwoSlots(template: string, first: ReactNode, second: ReactNode) {
-  const firstIndex = template.indexOf("\u0001");
-  const secondIndex = template.indexOf("\u0002");
-  if (firstIndex === -1 || secondIndex === -1) return template;
-  if (firstIndex < secondIndex) {
-    return (
-      <>
-        {template.slice(0, firstIndex)}
-        {first}
-        {template.slice(firstIndex + 1, secondIndex)}
-        {second}
-        {template.slice(secondIndex + 1)}
-      </>
-    );
-  }
-  return (
-    <>
-      {template.slice(0, secondIndex)}
-      {second}
-      {template.slice(secondIndex + 1, firstIndex)}
-      {first}
-      {template.slice(firstIndex + 1)}
-    </>
-  );
-}
 
 export interface GitHobotnicaDraftStripProps {
   readonly threadId: string;

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useT } from "../i18n/index.ts";
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { useSharedClock } from "../state/elapsedTimer.ts";
 import { formatResetCountdown } from "../state/providerOptions.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
@@ -22,11 +23,7 @@ const pill =
 
 function ResetCountdown({ resetAt }: { readonly resetAt: string }) {
   const t = useT("approvals");
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useSharedClock(true, 30_000);
   const countdown = formatResetCountdown(resetAt, now);
   return countdown === null ? null : (
     <span>{countdown === "now" ? t("Resets now") : t("Resets in {countdown}", { countdown })}</span>

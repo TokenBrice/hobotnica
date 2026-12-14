@@ -16,6 +16,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import { restoreSnapshotBodies } from "@hobotnica/shared/orchestrationV2DedupedBodies";
+import { ACTIVE_RUN_STATUSES } from "@hobotnica/shared/wireConstants";
 import { expandThreadIds, INVALID_THREAD_IDS } from "../wire/threadIds.ts";
 import {
   applyOrchestrationV2ProjectionEvent,
@@ -139,13 +140,6 @@ function selectTurnMeters(
     ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
   };
 }
-
-const ACTIVE_RUN_STATUSES = new Set<WireOrchestrationV2Run["status"]>([
-  "preparing",
-  "starting",
-  "running",
-  "waiting",
-]);
 
 const KNOWN_TURN_ITEM_TYPES = {
   notification: true,
@@ -462,7 +456,8 @@ export function applyThreadStreamItem(
         return (
           previousStatus !== status ||
           previousStatus === "queued" ||
-          (previousStatus !== undefined && ACTIVE_RUN_STATUSES.has(previousStatus)) ||
+          (previousStatus !== undefined &&
+            (ACTIVE_RUN_STATUSES as ReadonlyArray<string>).includes(previousStatus)) ||
           (visibility === "local" && status === "rolled_back")
         );
       })
@@ -772,7 +767,7 @@ export function selectActiveRun(
   if (projection === null) return null;
   let active: WireOrchestrationV2Run | null = null;
   for (const run of projection.runs) {
-    if (!ACTIVE_RUN_STATUSES.has(run.status)) continue;
+    if (!(ACTIVE_RUN_STATUSES as ReadonlyArray<string>).includes(run.status)) continue;
     if (active === null || run.ordinal >= active.ordinal) {
       active = run;
     }

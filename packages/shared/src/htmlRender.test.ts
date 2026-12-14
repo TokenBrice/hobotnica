@@ -513,6 +513,8 @@ describe("cockpit htmlRenderBridge method parity", () => {
       ]) {
         expect(bridgeSource).toContain(`= ${JSON.stringify(method)}`);
       }
-      expect(frameSource + bridgeSource).toContain(`= ${JSON.stringify(MCP_APP_DOCUMENT_MESSAGE)}`);
+      expect(MCP_APP_DOCUMENT_MESSAGE).toBe("t3-mcp-app-document");
+      expect(frameSource + bridgeSource).toContain("MCP_APP_DOCUMENT_MESSAGE");
+      expect(bridgeSource).toContain("@hobotnica/shared/wireConstants");
     }).pipe(Effect.provide(NodeServices.layer), Effect.runPromise));
 });

@@ -372,6 +372,10 @@
     "./pinOrderKey": {
       "types": "./src/pinOrderKey.ts",
       "import": "./src/pinOrderKey.ts"
+    },
+    "./wireConstants": {
+      "types": "./src/wireConstants.ts",
+      "import": "./src/wireConstants.ts"
     }
   },
   "scripts": {

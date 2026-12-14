@@ -44,6 +44,8 @@ import {
   isImeOrEditableKeyEvent,
 } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type StopWaveResult } from "../state/cockpitStore.ts";
+import { useSharedClock } from "../state/elapsedTimer.ts";
+import { clampPercent } from "../state/formatHelpers.ts";
 import {
   countFleetAttentionAgents,
   groupFleetAgentsByWave,
@@ -123,8 +125,6 @@ function resolvePlanTicks(agent: FleetAgentEntry): ReadonlyArray<PlanTickStatus>
         : "pending",
   );
 }
-
-const clampPercent = (value: number) => Math.min(100, Math.max(0, value));
 
 /** Three 2px laser bars under a seat: plan ticks, token burn against the wave, timeout fuse. */
 function SeatUnderBars({
@@ -794,12 +794,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
 
   // One coarse clock for every row: memoized rows re-render once per tick, not on every frame.
   const hasLiveSeat = allAgents.some((agent) => agent.isActive);
-  const [nowMs, setNowMs] = useState(Date.now);
-  useEffect(() => {
-    if (!hasLiveSeat) return;
-    const timer = setInterval(() => setNowMs(Date.now()), SEAT_CLOCK_TICK_MS);
-    return () => clearInterval(timer);
-  }, [hasLiveSeat]);
+  const nowMs = useSharedClock(hasLiveSeat, SEAT_CLOCK_TICK_MS);
 
   const collisionsByAgentKey = useMemo(() => detectWorkingSetCollisions(allAgents), [allAgents]);
 

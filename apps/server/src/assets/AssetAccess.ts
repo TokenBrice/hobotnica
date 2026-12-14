@@ -78,8 +78,9 @@ import { markdownMediaMimeType } from "./MarkdownMedia.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { WORKSPACE_IMAGE_PREVIEW_EXTENSIONS } from "@hobotnica/shared/mediaPreview";
+import { PROJECT_FAVICON_FALLBACK_MARKER } from "@hobotnica/shared/wireConstants";
 
-export const PROJECT_FAVICON_FALLBACK_MARKER = "project-favicon-missing";
+export { PROJECT_FAVICON_FALLBACK_MARKER };
 
 const PROJECT_FAVICON_EXTENSIONS = [...WORKSPACE_IMAGE_PREVIEW_EXTENSIONS, ".icns"] as const;
 

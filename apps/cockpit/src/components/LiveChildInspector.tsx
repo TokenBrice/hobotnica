@@ -71,6 +71,7 @@ import {
 } from "../state/cockpitHelpers.ts";
 import { activeMessageAction, deliveryReceipt, stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore, type AttentionScrollRestore } from "../state/cockpitStore.ts";
+import { useSharedClock } from "../state/elapsedTimer.ts";
 import { findFleetTask, selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import { parseWorkspaceDiffStat } from "../state/neuralTape.ts";
 import { resolveProviderIdentityKey } from "../state/providerOptions.ts";
@@ -92,8 +93,8 @@ import {
   selectStickyTodoPlan,
 } from "../state/threadSync.ts";
 import { formatSeatWaitState, resolveSeatWaitState } from "../state/triageBlastRadius.ts";
+import { useIsHalfTileViewport } from "../state/useElementSize.ts";
 import { useFollowBottom } from "../state/useFollowBottom.ts";
-import { readIsHalfTileViewport } from "../state/workspaceLayout.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { CommandRow } from "./CommandRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
@@ -479,7 +480,9 @@ function LiveChildInspectorBody({
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
   const stopSubagent = useCockpitStore((state) => state.stopSubagent);
 
-  const [isHalfTileViewport, setIsHalfTileViewport] = useState(readIsHalfTileViewport);
+  const isHalfTileViewport = useIsHalfTileViewport(
+    showNavToggle === undefined || onBack === undefined,
+  );
   const activeTab = useCockpitStore((state) => state.inspectorTab);
   const setActiveTab = useCockpitStore((state) => state.setInspectorTab);
   const scrollRestore = useCockpitStore((state) => state.attentionScrollRestores.inspector);
@@ -511,8 +514,6 @@ function LiveChildInspectorBody({
     const key = state.inspectedChild.target?.key;
     return key === undefined ? undefined : state.neuralTapeBySeatKey[key];
   });
-  const [nowMs, setNowMs] = useState(Date.now);
-
   const target = inspectedChild.target;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores focus to inspector container after j/k or sibling switch remounts body
@@ -521,17 +522,6 @@ function LiveChildInspectorBody({
     pendingSiblingFocusRef.current = false;
     inspectorRef?.current?.focus();
   }, [inspectorRef, pendingSiblingFocusRef]);
-
-  useEffect(() => {
-    if (showNavToggle !== undefined && onBack !== undefined) return;
-    const handleResize = () => {
-      setIsHalfTileViewport(readIsHalfTileViewport());
-    };
-    globalThis.window?.addEventListener("resize", handleResize);
-    return () => {
-      globalThis.window?.removeEventListener("resize", handleResize);
-    };
-  }, [onBack, showNavToggle]);
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -567,11 +557,7 @@ function LiveChildInspectorBody({
   const matchedEntry =
     currentSiblingIndex >= 0 ? (siblingEntries[currentSiblingIndex] ?? null) : null;
   const seatLive = matchedEntry?.isActive === true;
-  useEffect(() => {
-    if (!seatLive) return;
-    const timer = setInterval(() => setNowMs(Date.now()), SEAT_CLOCK_TICK_MS);
-    return () => clearInterval(timer);
-  }, [seatLive]);
+  const nowMs = useSharedClock(seatLive, SEAT_CLOCK_TICK_MS);
   const resultItemId = matchedEntry?.origin === "app_owned" ? matchedEntry.turnItemId : null;
   const resultThreadId = target?.owningThreadId;
   const resultReady = matchedEntry?.turnItemSettled === true;

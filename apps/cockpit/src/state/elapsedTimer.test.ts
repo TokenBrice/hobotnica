@@ -11,6 +11,7 @@ import {
   getActiveElapsedTimerCount,
   registerElapsedElement,
   registerWaveScale,
+  useSharedClock,
 } from "./elapsedTimer.ts";
 
 const FIXED_NOW_MS = Date.parse("2026-11-27T12:00:00.000Z");
@@ -249,5 +250,49 @@ describe("elapsedTimer", () => {
       unmount();
       expect(getActiveElapsedTimerCount()).toBe(0);
     }
+  });
+
+  it("shares the single 1s interval across useSharedClock subscribers and re-renders only on granularity boundaries", () => {
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+    let renders = 0;
+
+    function Probe({ enabled, granularityMs }: { enabled: boolean; granularityMs: number }) {
+      renders += 1;
+      const now = useSharedClock(enabled, granularityMs);
+      return createElement("output", null, String(now));
+    }
+
+    const { container, root, unmount } = view;
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            "div",
+            null,
+            createElement(Probe, { enabled: true, granularityMs: 15_000 }),
+            createElement(ElapsedTimer, { startedAtMs: FIXED_NOW_MS, completedAtMs: null }),
+          ),
+        );
+      });
+
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+      expect(container.querySelector("output")?.textContent).toBe(String(FIXED_NOW_MS));
+      const initialRenders = renders;
+
+      act(() => {
+        vi.advanceTimersByTime(14_000);
+      });
+      expect(renders).toBe(initialRenders);
+
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(renders).toBe(initialRenders + 1);
+      expect(container.querySelector("output")?.textContent).toBe(String(FIXED_NOW_MS + 15_000));
+    } finally {
+      unmount();
+    }
+    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -140,7 +140,7 @@ export const INTERACTION_MODE_OPTIONS: ReadonlyArray<{
 
 const QUOTA_LOW_REMAINING_THRESHOLD_PERCENT = 20;
 
-import { EFFORT_OPTION_IDS } from "./effortOptionIds.ts";
+import { EFFORT_OPTION_IDS } from "@hobotnica/shared/wireConstants";
 export { EFFORT_OPTION_IDS };
 
 const CANONICAL_EFFORT_LABELS: Readonly<Record<string, string>> = {

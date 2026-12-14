@@ -2,6 +2,7 @@ import type {
   WireProviderInstanceConfig,
   WireProviderStatus,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { GLM_REGISTRY_AGENT_ID } from "@hobotnica/shared/wireConstants";
 import {
   Check,
   ChevronRight,
@@ -238,7 +239,6 @@ function glmInstanceConflictDriver(
   return instance.driver;
 }
 
-const GLM_REGISTRY_AGENT_ID = "glm-acp-agent";
 const GLM_EXECUTABLE_PATTERN = /^glm(?:-acp-agent)?(?:\.exe|\.cmd)?$/iu;
 
 /**

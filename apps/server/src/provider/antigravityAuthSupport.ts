@@ -32,6 +32,7 @@ import * as AcpErrors from "effect-acp/errors";
 
 import { collectUint8StreamText } from "@hobotnica/provider-core/server/collectStreamText";
 import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
+import { AGY_CLI_IMPORT_METHOD_ID } from "@hobotnica/shared/wireConstants";
 import {
   antigravityUserSkillDirectories,
   resolveAntigravityUserHome,
@@ -42,7 +43,7 @@ export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
 export const ANTIGRAVITY_AUTH_BROWSER_MARKER = "__T3_ANTIGRAVITY_AUTH_URL__";
 export const ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE =
   "Sign in with Google or import your agy CLI sign-in in Settings → Providers to use Antigravity.";
-export const AGY_CLI_IMPORT_METHOD_ID = "agy-cli-import";
+export { AGY_CLI_IMPORT_METHOD_ID };
 
 const AGY_CLI_OAUTH_TOKEN_FILE = "antigravity-oauth-token";
 const ANTIGRAVITY_CREDENTIAL_ORIGIN_FILE = "hobotnica-credential-origin.json";

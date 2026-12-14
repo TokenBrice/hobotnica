@@ -3,7 +3,6 @@ import type {
   WireChatAttachment,
   WireSendableChatAttachment,
   WireOrchestrationV2ApprovalRequestTurnItem,
-  WireOrchestrationV2PendingRuntimeRequestSummary,
   WireOrchestrationV2RuntimeRequest,
   WireOrchestrationV2SecretRequestTurnItem,
   WireOrchestrationV2SubagentSummary,
@@ -43,6 +42,17 @@ import {
 import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
 import { useT, type Translator } from "../i18n/index.ts";
+import {
+  APPROVAL_KIND_LABEL,
+  approvalItemKey,
+  deriveRuntimeRequestTurnItemId,
+  formatTrayCardKindLabel,
+  getWarnedApprovalOptions,
+  resolveChildActionItemId,
+  toChildCardRuntimeRequest,
+  toStrikeApprovalKind,
+  type TrayCardKind,
+} from "../state/approvalResolution.ts";
 import { isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
@@ -107,8 +117,6 @@ interface ChildSubagentProvenance {
   readonly inspectTarget: InspectedChildTarget;
 }
 
-type TrayCardKind = "approval" | "question" | "secret" | "paused";
-
 interface TrayCardDescriptor {
   readonly cardId: string;
   /** `trayCardKey` identity shared with the triage queue. */
@@ -133,20 +141,6 @@ const EMPTY_SUBAGENT_SUMMARIES: ReadonlyArray<WireOrchestrationV2SubagentSummary
 const STRIKE_CARD_CLASS = "hud-strike-card hud-chamfer";
 
 type StrikeKind = WireProviderRequestKind | "secret" | "question" | "paused";
-
-const APPROVAL_KIND_LABEL: Readonly<Record<WireProviderRequestKind, string>> = {
-  command: "COMMAND",
-  "file-change": "FILE CHANGE",
-  "file-read": "FILE READ",
-  "mcp-elicitation": "MCP INPUT",
-  permission: "PERMISSION",
-};
-
-function toStrikeApprovalKind(kind: string): WireProviderRequestKind {
-  return Object.hasOwn(APPROVAL_KIND_LABEL, kind)
-    ? (kind as WireProviderRequestKind)
-    : "permission";
-}
 
 /** Where a strike card's request came from and when it started waiting. */
 interface TrayStrikeTrail {
@@ -222,7 +216,6 @@ const NEEDS_YOU_SHOW_ALL_PAGE = 10;
 // Typed decline reasons outlive their card, which unmounts when a person steps to another one.
 const APPROVAL_FEEDBACK_DRAFT_LIMIT = 256;
 const approvalFeedbackDrafts = new Map<string, string>();
-const approvalFeedbackKey = (threadId: string, requestId: string) => `${threadId}\n${requestId}`;
 function saveApprovalFeedback(key: string, value: string): void {
   approvalFeedbackDrafts.delete(key);
   if (value.length === 0) return;
@@ -234,86 +227,6 @@ function saveApprovalFeedback(key: string, value: string): void {
 }
 const CARD_FOCUS_RING_CLASS =
   "rounded-[var(--radius-card)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface-canvas)]";
-
-function deriveRuntimeRequestTurnItemId(requestId: string): string {
-  return `turn-item:runtime-request:${encodeURIComponent(requestId)}`;
-}
-
-function resolveChildActionItemId(child: ChildPendingOperatorAction): string {
-  if (child.kind === "secret") return child.id;
-  const fromChild = (child as { readonly itemId?: string | null }).itemId;
-  if (typeof fromChild === "string" && fromChild.length > 0) return fromChild;
-  const fromRequest = (child.request as { readonly itemId?: string | null } | null)?.itemId;
-  if (typeof fromRequest === "string" && fromRequest.length > 0) return fromRequest;
-  return deriveRuntimeRequestTurnItemId(child.id);
-}
-
-function toCardRuntimeRequest(
-  summary: WireOrchestrationV2PendingRuntimeRequestSummary | WireOrchestrationV2RuntimeRequest,
-  fetchedItem: WireOrchestrationV2TurnItem | null,
-): WireOrchestrationV2RuntimeRequest {
-  if ("responseCapability" in summary) {
-    return summary;
-  }
-  const responseCapability: WireOrchestrationV2RuntimeRequest["responseCapability"] =
-    fetchedItem?.type === "user_input_request" && fetchedItem.responseMode === "message"
-      ? { type: "message" }
-      : { type: "live", providerSessionId: "" };
-  return {
-    id: summary.id,
-    nodeId: fetchedItem?.nodeId ?? "",
-    providerTurnId: fetchedItem?.providerTurnId ?? null,
-    nativeRequestRef: fetchedItem?.nativeItemRef ?? null,
-    kind: summary.kind,
-    status: "pending",
-    responseCapability,
-    createdAt: summary.createdAt,
-    resolvedAt: null,
-  };
-}
-
-function toChildCardRuntimeRequest(
-  child: ChildPendingOperatorAction,
-  fetchedItem: WireOrchestrationV2TurnItem | null,
-): WireOrchestrationV2RuntimeRequest {
-  if (child.request !== null) {
-    return toCardRuntimeRequest(child.request, fetchedItem);
-  }
-  const kind: WireOrchestrationV2RuntimeRequest["kind"] =
-    child.kind === "question"
-      ? "user_input"
-      : fetchedItem?.type === "approval_request"
-        ? fetchedItem.requestKind
-        : "permission";
-  const responseCapability: WireOrchestrationV2RuntimeRequest["responseCapability"] =
-    fetchedItem?.type === "user_input_request" && fetchedItem.responseMode === "message"
-      ? { type: "message" }
-      : { type: "live", providerSessionId: "" };
-  return {
-    id: child.id,
-    nodeId: fetchedItem?.nodeId ?? "",
-    providerTurnId: fetchedItem?.providerTurnId ?? null,
-    nativeRequestRef: fetchedItem?.nativeItemRef ?? null,
-    kind,
-    status: "pending",
-    responseCapability,
-    createdAt: child.createdAt,
-    resolvedAt: null,
-  };
-}
-
-function formatKindLabel(kind: TrayCardKind): string {
-  switch (kind) {
-    case "paused":
-      return "Paused";
-    case "approval":
-      return "Approval";
-    case "question":
-      return "Question";
-    case "secret":
-      return "Secret";
-  }
-}
 
 function formatCollapsedSummary(cards: ReadonlyArray<TrayCardDescriptor>, t: Translator): string {
   let approvals = 0;
@@ -478,7 +391,7 @@ function ApprovalCard({
 }) {
   const t = useT("approvals");
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
-  const feedbackKey = approvalFeedbackKey(threadId, request.id);
+  const feedbackKey = approvalItemKey(threadId, request.id);
   const [feedback, setFeedback] = useState(() => approvalFeedbackDrafts.get(feedbackKey) ?? "");
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -521,9 +434,7 @@ function ApprovalCard({
           { decision: "acceptForSession", label: t("Approve Session") },
           { decision: "decline", label: t("Deny") },
         ]);
-  const warnedOptions = options.filter(
-    (option) => typeof option.warning === "string" && option.warning.trim().length > 0,
-  );
+  const warnedOptions = getWarnedApprovalOptions(options);
   const fullAccessBadgeLabel =
     item?.fullAccessOverride === "ask_rule"
       ? t("Ask rule triggered")
@@ -1824,7 +1735,7 @@ export function NeedsYouTray({
         kind: action.kind,
         requestId,
         sourceLabel: "Root",
-        chipLabel: `${t(formatKindLabel(action.kind))} · ${t("Root")}`,
+        chipLabel: `${t(formatTrayCardKindLabel(action.kind))} · ${t("Root")}`,
         childThreadId: null,
         childKeys: new Set<string>(),
         ownAction: action,
@@ -1847,7 +1758,7 @@ export function NeedsYouTray({
         kind: child.kind,
         requestId: child.id,
         sourceLabel: child.title,
-        chipLabel: `${t(formatKindLabel(child.kind))} · ${child.title}`,
+        chipLabel: `${t(formatTrayCardKindLabel(child.kind))} · ${child.title}`,
         childThreadId: child.threadId,
         childKeys: childAliasesByThreadId.get(child.threadId) ?? new Set<string>([child.threadId]),
         ownAction: null,

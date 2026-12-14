@@ -4,6 +4,7 @@ import type {
   WireSubagentTelemetryEntry,
   WireSubagentWorkingSetEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { normalizeWorkingPath as normalizePath } from "./valueHelpers.ts";
 
 export type NeuralTapeKind = "idle" | "read" | "tool" | "edit" | "gate" | "error";
 
@@ -195,15 +196,6 @@ function isActiveSeat(entry: WireSubagentTelemetryEntry): boolean {
     entry.workState !== "paused" &&
     !TERMINAL_PHASES.has(entry.phase)
   );
-}
-
-function normalizePath(path: string): string {
-  return path
-    .trim()
-    .replace(/\\/gu, "/")
-    .replace(/\/+/gu, "/")
-    .replace(/^(?:\.\/)+/u, "")
-    .replace(/\/+$/u, "");
 }
 
 interface SeatSignals {

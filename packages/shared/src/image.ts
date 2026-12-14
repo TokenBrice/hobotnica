@@ -1,3 +1,5 @@
+import { SUPPORTED_IMAGE_MIME_TYPES as SUPPORTED_IMAGE_MIME_LIST } from "./wireConstants.ts";
+
 // Match PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES so unsupported images remain sendable as files.
 const IMAGE_MIME_TYPE_BY_EXTENSION = new Map([
   ["gif", "image/gif"],
@@ -7,7 +9,7 @@ const IMAGE_MIME_TYPE_BY_EXTENSION = new Map([
   ["webp", "image/webp"],
 ]);
 
-const SUPPORTED_IMAGE_MIME_TYPES = new Set(IMAGE_MIME_TYPE_BY_EXTENSION.values());
+const SUPPORTED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set(SUPPORTED_IMAGE_MIME_LIST);
 
 export const GENERIC_MIME_TYPES = new Set([
   "application/octet-stream",

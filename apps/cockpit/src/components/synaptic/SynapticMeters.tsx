@@ -5,6 +5,7 @@ import type {
   NeuralTapeSample,
   WorkspaceDiffStat,
 } from "../../state/neuralTape.ts";
+import { clampPercent as clampFinitePercent } from "../../state/formatHelpers.ts";
 
 export type HudMeterTone = "default" | "warn" | "critical" | "success";
 export type HudLedSegments = 8 | 10 | 16 | 24;
@@ -19,9 +20,7 @@ const TONE_COLOR: Readonly<Record<HudMeterTone, string>> = {
 const UNLIT = "var(--ink-faint)";
 
 function clampPercent(value: number | null | undefined): number | null {
-  return typeof value === "number" && Number.isFinite(value)
-    ? Math.min(100, Math.max(0, value))
-    : null;
+  return typeof value === "number" && Number.isFinite(value) ? clampFinitePercent(value) : null;
 }
 
 /** Number of lit cells for a percentage; any non-zero usage lights at least one cell. */

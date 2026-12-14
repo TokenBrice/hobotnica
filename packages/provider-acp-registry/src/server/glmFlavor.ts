@@ -7,6 +7,7 @@ import type {
 } from "@hobotnica/contracts";
 import { createModelCapabilities } from "@hobotnica/shared/model";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { GLM_REGISTRY_AGENT_ID } from "@hobotnica/shared/wireConstants";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
@@ -18,7 +19,6 @@ import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import type { AcpRegistrySettings } from "../settings.ts";
 import { resolveEffectiveSource } from "./AcpRegistrySupport.ts";
 
-const GLM_REGISTRY_AGENT_ID = "glm-acp-agent";
 const GLM_EXECUTABLE_PATTERN = /^glm(?:-acp-agent)?(?:\.exe|\.cmd)?$/i;
 
 /**

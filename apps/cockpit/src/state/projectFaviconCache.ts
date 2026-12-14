@@ -1,4 +1,5 @@
 import type { WireOrchestrationProjectShell } from "@hobotnica/contracts/cockpitWireTypes";
+import { PROJECT_FAVICON_FALLBACK_MARKER } from "@hobotnica/shared/wireConstants";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { useCockpitStore } from "./cockpitStore.ts";
@@ -29,7 +30,6 @@ export interface ProjectFaviconState {
   readonly missing: boolean;
 }
 
-const PROJECT_FAVICON_FALLBACK_MARKER = "project-favicon-missing";
 const SESSION_STORAGE_KEY = "hobotnica.cockpit.v1.projectFavicons";
 const ASSET_URL_PATTERN =
   /^\/api\/assets\/(?!\.{1,2}\/)[\w.-]+\/(?!(?:\.|%2[eE]){1,2}$)[^/\\?#\s]+$/u;

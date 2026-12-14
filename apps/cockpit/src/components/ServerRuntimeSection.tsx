@@ -1,22 +1,12 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
 import { useT } from "../i18n/index.ts";
+import { renderWithSlot } from "../i18n/renderSlots.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { hasStagedRelease, shortSha } from "./AppStatusBanner.tsx";
 
 const BUTTON_CLASS =
   "cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-45";
-
-function renderWithSlot(template: string, slot: ReactNode) {
-  const [before, after = ""] = template.split("\0");
-  return (
-    <>
-      {before}
-      {slot}
-      {after}
-    </>
-  );
-}
 
 export function ServerRuntimeSection({
   onActionError,

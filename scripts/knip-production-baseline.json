@@ -7,7 +7,6 @@
     "apps/cockpit/src/state/projectFaviconCache.ts:getProjectFaviconEntry",
     "apps/cockpit/src/state/projectFaviconCache.ts:resetProjectFaviconCache",
     "apps/cockpit/src/state/themeSync.ts:resetThemeSyncForTest",
-    "apps/cockpit/src/wire/httpClient.ts:ORCHESTRATION_PROTOCOL_HEADER",
     "apps/server/src/mcp/McpHttpServer.ts:SERVER_MCP_TOOLKITS",
     "apps/server/src/mcp/McpHttpServer.ts:layerInProcessMcpServer",
     "packages/effect-acp/src/agent.ts:layer",

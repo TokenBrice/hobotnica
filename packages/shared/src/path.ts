@@ -1,3 +1,5 @@
+import { WINDOWS_RESERVED_NAME } from "./wireConstants.ts";
+
 export function isWindowsDrivePath(value: string): boolean {
   return /^[a-zA-Z]:([/\\]|$)/.test(value);
 }
@@ -64,9 +66,6 @@ export function normalizeProjectPathForComparison(value: string): string {
   }
   return normalized;
 }
-
-// Windows refuses these as file names, with or without an extension.
-const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/;
 
 // Latin letters NFKD leaves whole (ł, ø, ß) or splits with a spacing mark (Ŀ, ŉ).
 const LATIN_FOLDS: Record<string, string> = {

@@ -1,4 +1,5 @@
 import { usePinnedSeatKeys } from "../../state/usePinnedSeatKeys.ts";
+import { useElementSize } from "../../state/useElementSize.ts";
 import { isCouncilInspection } from "../../state/store/attentionSlice.ts";
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { rosterTargetForWave } from "../../state/teamRosters.ts";
@@ -418,23 +419,8 @@ function WaveSteerBar({ wave }: { readonly wave: FleetWaveGroup }) {
 }
 
 function useNarrowTopLayer(ref: RefObject<HTMLElement | null>, mounted: boolean): boolean {
-  const [narrow, setNarrow] = useState(false);
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mirrors the top layer's DOM width from a ResizeObserver to pick columns or tabs before paint
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!mounted || el === null) return;
-    const sync = (width: number) => {
-      if (width > 0) setNarrow(width < NARROW_TOP_WIDTH_PX);
-    };
-    sync(el.getBoundingClientRect().width);
-    if (typeof globalThis.ResizeObserver === "undefined") return;
-    const observer = new globalThis.ResizeObserver((entries) => {
-      sync(entries[0]?.contentRect.width ?? el.getBoundingClientRect().width);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [mounted, ref]);
-  return mounted && narrow;
+  const { width } = useElementSize(ref, { enabled: mounted, measurement: "rect" });
+  return mounted && width > 0 && width < NARROW_TOP_WIDTH_PX;
 }
 
 export function SynapseExecutionStage(props: SynapseExecutionStageProps) {

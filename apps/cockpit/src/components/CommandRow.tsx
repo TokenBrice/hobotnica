@@ -44,6 +44,7 @@ import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import {
   computeItemDurationMs,
+  HudTag,
   relativizePath,
   SplitFilePath,
   translateTurnItemStatus,
@@ -204,28 +205,6 @@ type SignalKind = "command" | "file_change" | "search" | "web" | "tool" | "mixed
 /** Data attributes for the 2px signal spine; the color lives in hud-workspace.css. */
 function signalAttrs(signal: SignalKind, running = false) {
   return { "data-signal": signal, "data-running": running ? "true" : undefined } as const;
-}
-
-type HudTagTone = "cyan" | "brand" | "success" | "warn" | "input" | "fail" | "muted";
-
-function HudTag({
-  tone,
-  children,
-  className,
-}: {
-  readonly tone: HudTagTone;
-  readonly children: ReactNode;
-  readonly className?: string | undefined;
-}) {
-  return (
-    <span
-      data-hud-tag={tone}
-      data-tone={tone}
-      className={className ? `hud-stamp hud-tag ${className}` : "hud-stamp hud-tag"}
-    >
-      {children}
-    </span>
-  );
 }
 
 function commandBinary(input: string): string | null {

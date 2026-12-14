@@ -4,7 +4,7 @@ import { getT } from "../i18n/index.ts";
 import { isShellRuntimeRequestOperatorTargeted, type FleetAgentEntry } from "./fleetReducer.ts";
 import { localizeOptionLabel } from "./modelDisplay.ts";
 import { getOperatorPendingActions } from "./subagentFormat.ts";
-import { nonEmptyString } from "./valueHelpers.ts";
+import { nonEmptyString, normalizeWorkingPath } from "./valueHelpers.ts";
 
 export interface WorkingSetCollision {
   readonly path: string;
@@ -72,12 +72,7 @@ export function resolveFirstOperatorPendingRequestId(
 }
 
 function normalizeWorkingSetPath(rawPath: string): string | null {
-  const normalized = rawPath
-    .trim()
-    .replace(/\\/gu, "/")
-    .replace(/\/+/gu, "/")
-    .replace(/^(?:\.\/)+/u, "")
-    .replace(/\/+$/u, "");
+  const normalized = normalizeWorkingPath(rawPath);
   return normalized.length > 0 ? normalized : null;
 }
 

@@ -1,17 +1,22 @@
-import { createContext, useContext } from "react";
+import { useContext } from "react";
 
+import {
+  beginDraftSubmission,
+  BoardFeedbackRoutingContext,
+  endDraftSubmission,
+  hasBlockingDraftUploads,
+  type BoardFeedbackRouting,
+} from "./boardFeedbackContext.ts";
 import { useCockpitStore, type InspectedChildTarget } from "./cockpitStore.ts";
 import { findFleetTask, selectThreadFleet } from "./fleetReducer.ts";
 
-export interface BoardFeedbackRouting {
-  /** Thread whose boards this routing may target; feedback for any other producer is not routed here. */
-  readonly threadId: string | null;
-  readonly insert: ((markdown: string) => void) | null;
-  readonly insertDisabledReason?: string;
-  readonly send?: (markdown: string) => Promise<void>;
-}
-
-export const BoardFeedbackRoutingContext = createContext<BoardFeedbackRouting | null>(null);
+export {
+  beginDraftSubmission,
+  BoardFeedbackRoutingContext,
+  endDraftSubmission,
+  hasBlockingDraftUploads,
+  type BoardFeedbackRouting,
+};
 
 type ChildRoutingTarget = Pick<
   InspectedChildTarget,
@@ -84,27 +89,4 @@ export function useBoardFeedbackRouting(
     origin,
     childThreadId: producingThreadId,
   });
-}
-
-const submittingDraftKeys = new Set<string>();
-
-export function hasBlockingDraftUploads(draftKey: string): boolean {
-  return (
-    useCockpitStore
-      .getState()
-      .pendingUploadsByDraftKey[draftKey]?.some(
-        (entry) => entry.status === "uploading" || entry.status === "failed",
-      ) ?? false
-  );
-}
-
-/** Shared single-flight guard so Composer and board Send never submit concurrently for one draft. */
-export function beginDraftSubmission(draftKey: string): boolean {
-  if (submittingDraftKeys.has(draftKey)) return false;
-  submittingDraftKeys.add(draftKey);
-  return true;
-}
-
-export function endDraftSubmission(draftKey: string): void {
-  submittingDraftKeys.delete(draftKey);
 }
