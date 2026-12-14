@@ -796,13 +796,20 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
 
   // Counts applied `config_option_update`s; see setConfigOption.
   const configOptionUpdates = yield* Ref.make(0);
+  // Counts applied updates that can change the mode; see setMode.
+  const modeUpdates = yield* Ref.make(0);
+  // A failed mode write may still land late, so the next one is sent even when it looks applied.
+  let modeWriteUnconfirmed = false;
   const processSessionUpdate = (notification: EffectAcpSchema.SessionNotification) =>
     (notification.update.sessionUpdate === "config_option_update"
       ? Ref.update(configOptionUpdates, (count) => count + 1).pipe(
+          Effect.andThen(Ref.update(modeUpdates, (count) => count + 1)),
           Effect.andThen(Ref.update(sessionChangeCountRef, (count) => count + 1)),
         )
       : notification.update.sessionUpdate === "current_mode_update"
-        ? Ref.update(sessionChangeCountRef, (count) => count + 1)
+        ? Ref.update(modeUpdates, (count) => count + 1).pipe(
+            Effect.andThen(Ref.update(sessionChangeCountRef, (count) => count + 1)),
+          )
         : Effect.void
     ).pipe(
       Effect.andThen(
@@ -1038,6 +1045,9 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
       modelConfigId: nextModelConfigId,
     } satisfies AcpStartedState;
     yield* Ref.set(toolCallsRef, new Map());
+    // Tool call IDs are scoped to their session; another session may reuse one.
+    shownToolCallIds.clear();
+    modeWriteUnconfirmed = false;
     yield* Ref.set(assistantSegmentRef, { nextSegmentIndex: 0 });
     yield* Ref.set(startStateRef, { _tag: "Started", result: nextState });
     return nextState;
@@ -1814,7 +1824,10 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
           return runLoggedRequest(
             "session/resume",
             requestPayload,
-            acp.agent.resumeSession(requestPayload),
+            // A pooled lease bounds its own setup and retires its slot on timeout.
+            pooled === undefined
+              ? withRequestTimeout("session/resume", acp.agent.resumeSession(requestPayload))
+              : acp.agent.resumeSession(requestPayload),
           ).pipe(
             Effect.flatMap((response) => adoptSession(sessionId, response)),
             Effect.tap(() => commitMcpTransport(mcp.transport)),
@@ -2073,30 +2086,42 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
     // instead, which ACP v2 removed.
     setMode: Effect.fn("AcpSessionRuntime.setMode")(function* (modeId) {
       const modeState = yield* Ref.get(modeStateRef);
-      if (modeState?.currentModeId === modeId) {
+      if (!modeWriteUnconfirmed && modeState?.currentModeId === modeId) {
         return {} satisfies EffectAcpSchema.SetSessionModeResponse;
       }
       const modeConfigOption = (yield* SubscriptionRef.get(configOptionsRef))?.find(
         (option) => option.category === "mode" && option.type === "select",
       );
+      // A mode update the agent pushed while the write was in flight is newer than its result,
+      // so the result then leaves the mode as that update set it.
+      const modeUpdatesBefore = yield* Ref.get(modeUpdates);
+      const markUnconfirmed = Effect.sync(() => {
+        modeWriteUnconfirmed = true;
+      });
+      const applyMode = (nextModeId: string) =>
+        Effect.sync(() => {
+          modeWriteUnconfirmed = false;
+        }).pipe(
+          Effect.andThen(Ref.get(modeUpdates)),
+          Effect.flatMap((modeUpdatesNow) =>
+            modeUpdatesNow === modeUpdatesBefore ? updateCurrentModeId(nextModeId) : Effect.void,
+          ),
+        );
       if (modeConfigOption === undefined && modeState !== undefined) {
         const started = yield* getStartedState;
         const payload = { sessionId: started.sessionId, modeId };
         yield* runLoggedSessionWrite(
           "session/set_mode",
           payload,
-          acp.agent.setSessionMode(payload),
-        );
-        yield* updateCurrentModeId(modeId);
+          withRequestTimeout("session/set_mode", acp.agent.setSessionMode(payload)),
+        ).pipe(Effect.onError(() => markUnconfirmed));
+        yield* applyMode(modeId);
         return {} satisfies EffectAcpSchema.SetSessionModeResponse;
       }
-      const response = yield* setConfigOption(modeConfigOption?.id ?? "mode", modeId);
-      const reported = parseSessionModeState(response);
-      if (reported === undefined) {
-        yield* updateCurrentModeId(modeId);
-      } else {
-        yield* updateCurrentModeId(reported.currentModeId);
-      }
+      const response = yield* setConfigOption(modeConfigOption?.id ?? "mode", modeId, {
+        resendCurrentValue: modeWriteUnconfirmed,
+      }).pipe(Effect.onError(() => markUnconfirmed));
+      yield* applyMode(parseSessionModeState(response)?.currentModeId ?? modeId);
       return {} satisfies EffectAcpSchema.SetSessionModeResponse;
     }),
     setSessionModel: (modelId, meta) =>
@@ -2110,7 +2135,7 @@ const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
           return runLoggedSessionWrite(
             "session/set_model",
             payload,
-            acp.agent.setSessionModel(payload),
+            withRequestTimeout("session/set_model", acp.agent.setSessionModel(payload)),
           );
         }),
       ),

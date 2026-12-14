@@ -83,12 +83,14 @@ const openOwnershipLock = Effect.fn("openOwnershipLock")(function* (
         // An idle service launcher probes this lock for a moment; wait out that probe.
         db.exec("PRAGMA busy_timeout = 250; BEGIN EXCLUSIVE;");
         const identity = NodeFS.statSync(guardedLockPath, { bigint: true });
-        return {
-          db,
-          lockPath: guardedLockPath,
-          identity,
-          replacedDuringAcquire: before.dev !== identity.dev || before.ino !== identity.ino,
-        };
+        // The lock we hold is on the inode opened above; a path now naming another inode
+        // lets a second server lock that one, so this acquisition owns nothing.
+        if (before.dev !== identity.dev || before.ino !== identity.ino) {
+          throw new Error(
+            `${guardedLockPath} was replaced while its lock was being acquired. Do not delete server-owner.sqlite while a server is running.`,
+          );
+        }
+        return { db, lockPath: guardedLockPath, identity };
       } catch (cause) {
         db.close();
         throw cause;
@@ -154,7 +156,7 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
   }
 
   yield* Effect.gen(function* () {
-    let lost = lock.replacedDuringAcquire;
+    let lost = false;
     let statWarningLogged = false;
     while (!lost) {
       yield* Effect.sleep("5 seconds");

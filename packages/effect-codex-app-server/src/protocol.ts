@@ -20,6 +20,9 @@ const isJsonRpcId = Schema.is(JsonRpcId);
 const isJsonRpcResponseEnvelope = Schema.is(JsonRpcResponseEnvelope);
 const isCodexAppServerError = Schema.is(CodexError.CodexAppServerError);
 const MAX_BUFFERED_RAW_MESSAGES = 32;
+// Each raw stream also keeps at most this many serialized bytes. Its newest message
+// is always kept, so one frame over the budget evicts the backlog instead of itself.
+const MAX_BUFFERED_RAW_MESSAGE_BYTES = 16 * 1024 * 1024;
 // Bound JSONL lines before joining and parsing; the LF delimiter is excluded.
 const MAX_INCOMING_MESSAGE_BYTES = 128 * 1024 * 1024;
 const EXIT_STATUS_GRACE = "250 millis";
@@ -199,6 +202,42 @@ const toProtocolMessage = (
   ...(fields.error !== undefined ? { error: fields.error } : {}),
 });
 
+/** A raw message stream bounded by message count and aggregate serialized size. */
+const makeRawMessageBuffer = <A>() =>
+  Effect.map(
+    Queue.unbounded<{ readonly message: A; readonly bytes: number }, Cause.Done<void>>(),
+    (queue) => {
+      let bufferedBytes = 0;
+      return {
+        // Offer and eviction share one sync block, so readers never see more than the limits allow.
+        offer: (message: A, bytes: number) =>
+          Effect.sync(() => {
+            if (!Queue.offerUnsafe(queue, { message, bytes })) return;
+            bufferedBytes += bytes;
+            while (
+              Queue.sizeUnsafe(queue) > MAX_BUFFERED_RAW_MESSAGES ||
+              (Queue.sizeUnsafe(queue) > 1 && bufferedBytes > MAX_BUFFERED_RAW_MESSAGE_BYTES)
+            ) {
+              const dropped = Queue.takeUnsafe(queue);
+              if (dropped === undefined || Exit.isFailure(dropped)) break;
+              bufferedBytes -= dropped.value.bytes;
+            }
+          }),
+        end: Queue.end(queue),
+        stream: Stream.fromPull(
+          Effect.succeed(
+            Queue.take(queue).pipe(
+              Effect.map(({ message, bytes }) => {
+                bufferedBytes -= bytes;
+                return [message] as const;
+              }),
+            ),
+          ),
+        ),
+      };
+    },
+  );
+
 export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPatchedProtocol")(
   function* (
     options: CodexAppServerPatchedProtocolOptions,
@@ -210,13 +249,8 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       { readonly encoded: string; readonly written?: ResponseWrite },
       Cause.Done<void>
     >();
-    const incomingNotifications = yield* Queue.sliding<
-      CodexAppServerIncomingNotification,
-      Cause.Done<void>
-    >(MAX_BUFFERED_RAW_MESSAGES);
-    const incomingRequests = yield* Queue.sliding<CodexAppServerIncomingRequest, Cause.Done<void>>(
-      MAX_BUFFERED_RAW_MESSAGES,
-    );
+    const incomingNotifications = yield* makeRawMessageBuffer<CodexAppServerIncomingNotification>();
+    const incomingRequests = yield* makeRawMessageBuffer<CodexAppServerIncomingRequest>();
     const pending = yield* Ref.make(new Map<string, CodexAppServerPendingRequest>());
     const nextRequestId = yield* Ref.make(1);
     const maxIncomingMessageBytes = options.maxIncomingMessageBytes ?? MAX_INCOMING_MESSAGE_BYTES;
@@ -263,8 +297,8 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
             const error = yield* classify();
             yield* Ref.set(terminationFailure, Option.some(error));
             yield* failAllPending(error);
-            yield* Queue.end(incomingNotifications);
-            yield* Queue.end(incomingRequests);
+            yield* incomingNotifications.end;
+            yield* incomingRequests.end;
             yield* Queue.end(outgoing);
             yield* Deferred.succeed(terminationSignal, undefined);
             yield* Scope.close(requestHandlerScope, Exit.void).pipe(
@@ -384,8 +418,8 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       );
     };
 
-    const handleRequest = (request: CodexAppServerIncomingRequest) =>
-      Queue.offer(incomingRequests, request).pipe(
+    const handleRequest = (request: CodexAppServerIncomingRequest, bytes: number) =>
+      incomingRequests.offer(request, bytes).pipe(
         Effect.flatMap(() => {
           const handler = options.onRequest;
           if (!handler) return Effect.void;
@@ -488,22 +522,25 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         ? FiberMap.remove(requestHandlers, notification.params.requestId)
         : Effect.void;
 
-    const handleNotification = (notification: CodexAppServerIncomingNotification) =>
+    const handleNotification = (notification: CodexAppServerIncomingNotification, bytes: number) =>
       releaseResolvedRequest(notification).pipe(
-        Effect.andThen(Queue.offer(incomingNotifications, notification)),
+        Effect.andThen(incomingNotifications.offer(notification, bytes)),
         Effect.andThen(options.onNotification ? options.onNotification(notification) : Effect.void),
         Effect.asVoid,
       );
 
-    const routeMessage = Effect.fnUntraced(function* (message: unknown) {
+    const routeMessage = Effect.fnUntraced(function* (message: unknown, bytes: number) {
       if (Option.isSome(yield* Ref.get(terminationFailure))) return;
-      if (isIncomingRequest(message)) return yield* handleRequest(message);
-      if (isIncomingNotification(message)) return yield* handleNotification(message);
+      if (isIncomingRequest(message)) return yield* handleRequest(message, bytes);
+      if (isIncomingNotification(message)) return yield* handleNotification(message, bytes);
       if (isIncomingResponse(message)) return yield* handleResponse(message);
       return yield* CodexError.CodexAppServerProtocolParseError.fromUnroutableMessage(message);
     });
 
-    const handleLine = (line: string): Effect.Effect<void, CodexError.CodexAppServerError> => {
+    const handleLine = (
+      line: string,
+      bytes: number,
+    ): Effect.Effect<void, CodexError.CodexAppServerError> => {
       if (line.trim().length === 0) {
         return Effect.void;
       }
@@ -536,7 +573,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
             },
           }),
         ),
-        Effect.flatMap(routeMessage),
+        Effect.flatMap((message) => routeMessage(message, bytes)),
       );
     };
 
@@ -561,9 +598,10 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
             remainder.push(fragment);
             if (newline === -1) break;
             const line = remainder.join("").replace(/\r$/, "");
+            const lineBytes = remainderBytes;
             remainder.length = 0;
             remainderBytes = 0;
-            yield* handleLine(line);
+            yield* handleLine(line, lineBytes);
             start = newline + 1;
           }
         }),
@@ -576,10 +614,12 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         onSuccess: () =>
           Effect.sync(() => {
             const line = remainder.join("");
+            const lineBytes = remainderBytes;
             remainder.length = 0;
-            return line;
+            remainderBytes = 0;
+            return [line, lineBytes] as const;
           }).pipe(
-            Effect.flatMap(handleLine),
+            Effect.flatMap(([line, lineBytes]) => handleLine(line, lineBytes)),
             Effect.matchEffect({
               onFailure: (error) => handleTermination(() => Effect.succeed(error)),
               onSuccess: () =>
@@ -682,8 +722,8 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       });
 
     return {
-      incomingNotifications: Stream.fromQueue(incomingNotifications),
-      incomingRequests: Stream.fromQueue(incomingRequests),
+      incomingNotifications: incomingNotifications.stream,
+      incomingRequests: incomingRequests.stream,
       request,
       notify,
       respond,

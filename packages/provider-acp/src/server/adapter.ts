@@ -4,6 +4,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -13,10 +14,10 @@ import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProvide
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { acpSelectionTransition } from "@hobotnica/provider-core/server/selectionTransition";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import { canSwitchModelInSession, negotiatedCapabilities } from "./acpCapabilities.ts";
+import { canSwitchModelInSession, negotiateAcpSession } from "./acpCapabilities.ts";
 import { writeAcpMcpCallLauncher, acpMcpContext } from "./acpMcpLauncher.ts";
-import { acpSupportsImagePrompts } from "./acpAdapterHelpers.ts";
 import type { AcpAdapterV2Options } from "./acpAdapter.types.ts";
+import type * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import { makeAcpSessionContext } from "./acpSession.ts";
 import { makeAcpIdentityOps, makeAcpSessionProjectionOps } from "./acpSessionProjection.ts";
 import { makeAcpTerminalStateOps, makeAcpAgentTerminalProjectionOps } from "./acpTerminalState.ts";
@@ -214,24 +215,36 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* readMcpContext(input.threadId),
         );
         yield* ctx.cell.runtime.drainEvents;
-        const steersWithPrompt = flavor.steersWithPrompt?.(started.initializeResult) === true;
-        const canLoadSession =
-          !pooled && started.initializeResult.agentCapabilities?.loadSession === true;
-        const canResumeSession =
-          started.initializeResult.agentCapabilities?.sessionCapabilities?.resume != null;
-        ctx.cell.canContinueCappedSession = canLoadSession || canResumeSession;
-        const capabilities = negotiatedCapabilities(
-          yield* readCapabilities,
-          started,
-          steersWithPrompt,
-          ctx.cell.canContinueCappedSession,
-        );
-        const supportsImagePrompts = acpSupportsImagePrompts({
-          flavorSupportsImagePrompts: flavor.supportsImagePrompts,
-          negotiatedImage:
-            started.initializeResult.agentCapabilities?.promptCapabilities?.image === true,
+        const negotiate = Effect.fnUntraced(function* (
+          setup: AcpSessionRuntime.AcpSessionRuntimeStartResult,
+        ) {
+          ctx.cell.negotiated = negotiateAcpSession({
+            base: yield* readCapabilities,
+            flavor,
+            pooled,
+            started: setup,
+          });
+          ctx.cell.canContinueCappedSession =
+            ctx.cell.negotiated.canLoadSession || ctx.cell.negotiated.canResumeSession;
         });
-        ctx.register(makeAcpSessionConfigurationOps(ctx, canLoadSession, canResumeSession));
+        yield* negotiate(started);
+        ctx.register(makeAcpSessionConfigurationOps(ctx));
+        // Model switching can also come from config options the session offers after setup.
+        const sessionCapabilities = Effect.gen(function* () {
+          const { capabilities } = ctx.cell.negotiated;
+          return {
+            ...capabilities,
+            sessions: {
+              ...capabilities.sessions,
+              supportsModelSwitchInSession:
+                capabilities.sessions.supportsModelSwitchInSession ||
+                canSwitchModelInSession(
+                  yield* ctx.cell.runtime.getConfigOptions,
+                  (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models,
+                ),
+            },
+          };
+        });
 
         yield* ctx.ops.configureSession(started, input.modelSelection, input.runtimePolicy);
         yield* Ref.set(activeSelection, input.modelSelection);
@@ -244,22 +257,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           status: "ready",
           cwd: input.runtimePolicy.cwd ?? process.cwd(),
           model: input.modelSelection.model,
-          capabilities: {
-            ...capabilities,
-            sessions: {
-              ...capabilities.sessions,
-              supportsModelSwitchInSession:
-                capabilities.sessions.supportsModelSwitchInSession ||
-                canSwitchModelInSession(
-                  yield* ctx.cell.runtime.getConfigOptions,
-                  (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models,
-                ),
-            },
-          },
+          capabilities: yield* sessionCapabilities,
           createdAt,
           updatedAt: createdAt,
           lastError: null,
         };
+        // A runtime replacement or session activation renegotiates; publish only a real change.
+        ctx.cell.renegotiateSession = Effect.fnUntraced(function* (setup) {
+          yield* negotiate(setup);
+          const capabilities = yield* sessionCapabilities;
+          if (Equal.equals(capabilities, ctx.cell.providerSession.capabilities)) return;
+          ctx.cell.providerSession = {
+            ...ctx.cell.providerSession,
+            capabilities,
+            updatedAt: yield* DateTime.now,
+          };
+          yield* ctx.ops.emitProviderEvent({
+            type: "provider_session.updated",
+            driver,
+            providerSession: ctx.cell.providerSession,
+          });
+        });
         // Config options can first offer a model after setup, e.g. when a
         // session/load response arrives after replay idle. Upgrade-only: a
         // later partial config update must not revoke the switch mid-session.
@@ -314,16 +332,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ctx.register(makeAcpDeferredFinalizeOps(ctx));
         ctx.cell.scheduleDeferredFinalize = ctx.ops.scheduleDeferredFinalize;
         ctx.register(makeAcpPromptInactivityOps(ctx));
-        ctx.register(makeAcpPromptPartsOps(ctx, supportsImagePrompts));
-        ctx.register(makeAcpTurnControlOps(ctx, steersWithPrompt));
+        ctx.register(makeAcpPromptPartsOps(ctx));
+        ctx.register(makeAcpTurnControlOps(ctx));
         yield* Effect.addFinalizer(() => closeAcpSession(ctx, started));
-        return makeAcpSessionOperations(
-          ctx,
-          canLoadSession,
-          canResumeSession,
-          capabilities,
-          steersWithPrompt,
-        );
+        return makeAcpSessionOperations(ctx);
       },
       (effect, input) =>
         effect.pipe(

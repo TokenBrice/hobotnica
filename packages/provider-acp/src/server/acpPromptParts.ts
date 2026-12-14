@@ -53,7 +53,7 @@ export function makeAcpCompactionOps(ctx: AcpSessionContext) {
   return { markSessionCompacted } satisfies Pick<AcpOps, "markSessionCompacted">;
 }
 
-export function makeAcpPromptPartsOps(ctx: AcpSessionContext, supportsImagePrompts: boolean) {
+export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
   const { host, driver, fileSystem, flavor, mcpSessions, pooled, isWindows } = ctx.adapter;
   const {
     activeSessionSetup,
@@ -102,7 +102,9 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext, supportsImagePromp
     // Without image prompts the saved path already in the message text is how the agent
     // reaches the image; a flavor's own builder checks the capabilities it is handed.
     if (!flavor.buildAttachmentPrompt) {
-      return supportsImagePrompts ? yield* imageAttachmentBlocks(attachments) : [];
+      return ctx.cell.negotiated.supportsImagePrompts
+        ? yield* imageAttachmentBlocks(attachments)
+        : [];
     }
     const setup = yield* Ref.get(activeSessionSetup);
     return yield* flavor

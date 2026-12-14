@@ -24,7 +24,8 @@ through the user unit's startup hooks.
 
 - A single running server holds an exclusive ownership lock under its state directory
   (`server-runtime.json` and `server-owner.sqlite`) so interactive CLI runs cannot silently start a
-  second server against the same SQLite database.
+  second server against the same SQLite database. The lock lives on the file's inode, so a
+  lock file replaced while a server or maintenance run acquires it fails that acquisition.
 - [`DatabaseMaintenance.ts`](../../apps/server/src/persistence/DatabaseMaintenance.ts) runs offline
   compaction (`hobotnica doctor`) while holding the server ownership lock, pruning superseded
   events, vacuuming `statev2.sqlite`, rebuilding both search index families (message search and

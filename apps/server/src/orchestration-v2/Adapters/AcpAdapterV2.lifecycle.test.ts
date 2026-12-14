@@ -2359,6 +2359,121 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("renegotiates capabilities when a replacement runtime gains or loses them", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const mockAgentPath = yield* bundledMockAgentPath;
+      // Runtime 2 is a candidate that fails to start; runtime 3 gains fork, resume and
+      // steering; runtime 4 loses them again.
+      const gains = (runtimeOrdinal: number) => runtimeOrdinal === 2 || runtimeOrdinal === 3;
+      const makeRuntime = makeMockRuntime({
+        childProcessSpawner,
+        mockAgentPath,
+        wrapRuntime: (runtime, runtimeOrdinal) => ({
+          ...runtime,
+          start: () =>
+            runtimeOrdinal === 2
+              ? Effect.fail(
+                  new EffectAcpErrors.AcpTransportError({
+                    detail: "Forced replacement candidate failure",
+                    cause: "test",
+                  }),
+                )
+              : runtime.start().pipe(
+                  Effect.map((started) => ({
+                    ...started,
+                    initializeResult: {
+                      ...started.initializeResult,
+                      _meta: { steers: gains(runtimeOrdinal) },
+                      agentCapabilities: {
+                        loadSession: false,
+                        sessionCapabilities: gains(runtimeOrdinal) ? { fork: {}, resume: {} } : {},
+                      },
+                    },
+                  })),
+                ),
+        }),
+      });
+      const instanceId = ProviderInstanceId.make("acp-test-replacement-capabilities");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          steersWithPrompt: (initialize) => initialize._meta?.steers === true,
+          makeRuntime,
+        },
+        selfInvocation,
+      });
+      const threadId = ThreadId.make("thread-acp-replacement-capabilities");
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const { runtime, providerThread, runtimePolicy, modelSelection } = yield* openAcpTestSession(
+        adapter,
+        {
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-replacement-capabilities"),
+          events,
+        },
+      );
+      const negotiated = () => {
+        const { capabilities } = runtime.providerSession;
+        return {
+          fork: capabilities.threads.canForkThread,
+          resume: capabilities.sessions.canResumeSessionAfterRestart,
+          steering: capabilities.turns.supportsActiveSteering,
+          restartable: runtime.canResumeAfterRestart,
+        };
+      };
+      const sessionUpdates = Effect.gen(function* () {
+        const updates: Array<ReturnType<typeof negotiated>> = [];
+        while (true) {
+          const event = yield* Queue.poll(events);
+          if (Option.isNone(event)) return updates;
+          if (event.value.type !== "provider_session.updated") continue;
+          const { capabilities } = event.value.providerSession;
+          updates.push({
+            fork: capabilities.threads.canForkThread,
+            resume: capabilities.sessions.canResumeSessionAfterRestart,
+            steering: capabilities.turns.supportsActiveSteering,
+            restartable: runtime.canResumeAfterRestart,
+          });
+        }
+      });
+      const lost = { fork: false, resume: false, steering: false, restartable: false };
+      const gained = { fork: true, resume: true, steering: true, restartable: true };
+      assert.deepEqual(negotiated(), lost);
+      yield* sessionUpdates;
+      const replace = runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        existingProviderThread: providerThread,
+        forceNewNativeThread: true,
+      });
+
+      const failed = yield* replace.pipe(Effect.flip);
+      assert.include(String(failed.cause), "Forced replacement candidate failure");
+      assert.deepEqual(negotiated(), lost);
+      assert.deepEqual(yield* sessionUpdates, []);
+
+      yield* replace;
+      assert.deepEqual(negotiated(), gained);
+      assert.deepEqual(yield* sessionUpdates, [gained]);
+
+      yield* replace;
+      assert.deepEqual(negotiated(), lost);
+      assert.deepEqual(yield* sessionUpdates, [lost]);
+      const fork = yield* runtime
+        .forkThread({
+          sourceProviderThread: providerThread,
+          targetThreadId: ThreadId.make("thread-acp-replacement-capabilities-fork"),
+        })
+        .pipe(Effect.flip);
+      assert.include(String(fork.cause), "did not negotiate session/fork");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("closes the ACP runtime when the agent never answers session/close", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;

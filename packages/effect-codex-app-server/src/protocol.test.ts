@@ -905,6 +905,50 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
     }),
   );
 
+  it.effect("bounds raw streams by count and size for a slow consumer", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const terminated = yield* Deferred.make<void>();
+      const handled: Array<string> = [];
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        onNotification: (notification) =>
+          Effect.sync(() => {
+            handled.push(notification.method);
+          }),
+        onTermination: () => Deferred.succeed(terminated, undefined).pipe(Effect.asVoid),
+      });
+      const frame = (method: string, megabytes: number) => ({
+        method,
+        params: { text: "x".repeat(megabytes * 1024 * 1024) },
+      });
+      for (let index = 0; index < 40; index++) {
+        yield* Queue.offer(input, encodeJsonl({ method: `count/${index}` }));
+      }
+      for (const method of ["size/a", "size/b", "size/c"]) {
+        yield* Queue.offer(input, encodeJsonl(frame(method, 6)));
+      }
+      yield* Queue.offer(input, encodeJsonl({ id: 1, method: "small/request" }));
+      yield* Queue.offer(input, encodeJsonl({ id: 2, ...frame("oversized/request", 17) }));
+      yield* Queue.end(input);
+      yield* Deferred.await(terminated);
+
+      const methods = (messages: ReadonlyArray<{ readonly method: string }>) =>
+        messages.map(({ method }) => method);
+      // 40 small frames, then 18 MiB of 6 MiB frames: count and then size evict the oldest.
+      assert.deepEqual(methods(yield* Stream.runCollect(transport.incomingNotifications)), [
+        "size/b",
+        "size/c",
+      ]);
+      // A single frame over the budget is kept alone rather than dropped.
+      assert.deepEqual(methods(yield* Stream.runCollect(transport.incomingRequests)), [
+        "oversized/request",
+      ]);
+      // Direct handlers still see every message.
+      assert.lengthOf(handled, 43);
+    }),
+  );
+
   it.effect("drains buffered raw messages and ends both streams at EOF", () =>
     Effect.gen(function* () {
       const { stdio, input } = yield* makeInMemoryStdio();

@@ -148,7 +148,7 @@ export function makeAcpPromptFailureOps(ctx: AcpSessionContext) {
   >;
 }
 
-export function makeAcpTurnControlOps(ctx: AcpSessionContext, steersWithPrompt: boolean) {
+export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
   const { input } = ctx;
   const { flavor, options, driver, host } = ctx.adapter;
   const {
@@ -313,7 +313,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext, steersWithPrompt: 
               if (
                 hiddenFailure !== undefined &&
                 resumeWith !== undefined &&
-                steersWithPrompt &&
+                ctx.cell.negotiated.steersWithPrompt &&
                 !context.outcomeResumed
               ) {
                 context.outcomeResumed = true;

@@ -148,11 +148,50 @@ describe("server ownership", () => {
 
   describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("lock file checks", () => {
     it.effect.each([
+      ["acquireServerOwnership", "existing lock"],
+      ["acquireServerOwnership", "new lock"],
+      ["holdServerOwnershipLock", "existing lock"],
+      ["holdServerOwnershipLock", "new lock"],
+    ] as const)("%s refuses a lock replaced during acquisition of an %s", ([acquire, lock]) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-replaced-" });
+        const statePath = path.join(root, "server-runtime.json");
+        const lockPath = path.join(root, "server-owner.sqlite");
+        const replacement = path.join(root, "replacement.sqlite");
+        if (lock === "existing lock") yield* fs.writeFileString(lockPath, "");
+        yield* fs.writeFileString(replacement, "");
+        const exec = NodeSqlite.DatabaseSync.prototype.exec;
+        const opened: NodeSqlite.DatabaseSync[] = [];
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            vi.spyOn(NodeSqlite.DatabaseSync.prototype, "exec").mockImplementationOnce(function (
+              this: NodeSqlite.DatabaseSync,
+              sql: string,
+            ) {
+              exec.call(this, sql);
+              opened.push(this);
+              NodeFS.renameSync(replacement, lockPath);
+            }),
+          ),
+          (spy) => Effect.sync(() => spy.mockRestore()),
+        );
+        const error = yield* Effect.scoped(ServerOwnership[acquire](statePath)).pipe(Effect.flip);
+        assert.equal(error._tag, "ServerOwnershipError");
+        assert.include(String(error.cause), "was replaced while its lock was being acquired");
+        assert.lengthOf(opened, 1);
+        assert.isFalse(opened[0]!.isOpen);
+        assert.isFalse(yield* fs.exists(statePath));
+        yield* fs.remove(`${lockPath}-journal`, { force: true });
+        yield* Effect.scoped(ServerOwnership[acquire](statePath));
+      }).pipe(Effect.provide(layerOwnership)),
+    );
+
+    it.effect.each([
       "unchanged",
       "unlink",
       "replace",
-      "during acquisition",
-      "first acquisition",
       // Root bypasses directory permissions, so chmod cannot force EACCES.
       ...(process.getuid?.() === 0 ? [] : (["stat error"] as const)),
     ] as const)("monitors ownership after %s", (operation) => {
@@ -168,23 +207,6 @@ describe("server ownership", () => {
         const statePath = path.join(root, "server-runtime.json");
         const lockPath = path.join(root, "server-owner.sqlite");
         const replacement = path.join(root, "replacement.sqlite");
-        if (operation === "during acquisition" || operation === "first acquisition") {
-          if (operation === "during acquisition") yield* fs.writeFileString(lockPath, "");
-          yield* fs.writeFileString(replacement, "");
-          const exec = NodeSqlite.DatabaseSync.prototype.exec;
-          yield* Effect.acquireRelease(
-            Effect.sync(() =>
-              vi.spyOn(NodeSqlite.DatabaseSync.prototype, "exec").mockImplementationOnce(function (
-                this: NodeSqlite.DatabaseSync,
-                sql: string,
-              ) {
-                exec.call(this, sql);
-                NodeFS.renameSync(replacement, lockPath);
-              }),
-            ),
-            (spy) => Effect.sync(() => spy.mockRestore()),
-          );
-        }
         yield* ServerOwnership.acquireServerOwnership(statePath);
         if (operation === "unlink") {
           yield* fs.remove(lockPath);

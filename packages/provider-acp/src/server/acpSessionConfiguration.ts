@@ -82,9 +82,11 @@ export function makeAcpSessionSetupOps(ctx: AcpSessionContext) {
       setup.initializeResult,
     );
     ctx.cell.rootForegroundWork = undefined;
+    ctx.cell.sessionModelWriteUnconfirmed = false;
     agentRequests.clear();
     yield* Ref.set(activeSessionSetup, setup);
     yield* resetPublishedCatalogKey;
+    yield* ctx.cell.renegotiateSession(setup);
   });
   const readModes = Effect.gen(function* () {
     const modes = new Map<string, string>();
@@ -116,11 +118,7 @@ export function makeAcpSessionSetupOps(ctx: AcpSessionContext) {
   >;
 }
 
-export function makeAcpSessionConfigurationOps(
-  ctx: AcpSessionContext,
-  canLoadSession: boolean,
-  canResumeSession: boolean,
-) {
+export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
   const { readMcpContext, driver, pooled, flavor } = ctx.adapter;
   const {
     initialSessionActivationFailure,
@@ -148,6 +146,7 @@ export function makeAcpSessionConfigurationOps(
     // attached HTTP MCP, so a stdio retry needs a fresh one.
     const respawnRuntime = (yield* Ref.get(activeSessionId)) === null;
     yield* Ref.set(loadingSessionId, sessionId);
+    const { canLoadSession, canResumeSession } = ctx.cell.negotiated;
     const activated = yield* Effect.gen(function* () {
       if (!canLoadSession && !canResumeSession) {
         return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -255,10 +254,16 @@ export function makeAcpSessionConfigurationOps(
         (isCustomModel ||
           modelState.availableModels.some((model) => model.modelId === requestedModel))
       ) {
-        if (modelState.currentModelId !== requestedModel) {
-          yield* ctx.cell.runtime
-            .setSessionModel(requestedModel)
-            .pipe(Effect.mapError(rejectedModel));
+        if (ctx.cell.sessionModelWriteUnconfirmed || modelState.currentModelId !== requestedModel) {
+          yield* ctx.cell.runtime.setSessionModel(requestedModel).pipe(
+            Effect.onError(() =>
+              Effect.sync(() => {
+                ctx.cell.sessionModelWriteUnconfirmed = true;
+              }),
+            ),
+            Effect.mapError(rejectedModel),
+          );
+          ctx.cell.sessionModelWriteUnconfirmed = false;
         }
         appliedModel = requestedModel;
       }
@@ -358,7 +363,20 @@ export function makeAcpSessionConfigurationOps(
     }
     const policyMode = flavor.sessionModeForPolicy?.(runtimePolicy);
     if (policyMode !== undefined) {
+      const policyModeHolds = Effect.map(
+        ctx.cell.runtime.getModeState,
+        (state) => state === undefined || state.currentModeId === policyMode,
+      );
+      // A mode update the agent sent during the write outranks its reply; reapply once, then
+      // refuse to prompt in a mode the policy does not own.
       yield* ctx.cell.runtime.setMode(policyMode);
+      if (!(yield* policyModeHolds)) yield* ctx.cell.runtime.setMode(policyMode);
+      if (!(yield* policyModeHolds)) {
+        return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+          driver,
+          detail: `The agent left the ${policyMode} mode its permission policy requires.`,
+        });
+      }
     }
     const modeState = yield* ctx.cell.runtime.getModeState;
     if (

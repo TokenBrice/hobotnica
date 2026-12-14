@@ -20,7 +20,6 @@ import {
   nativeThreadId,
   forkFromTurnMetaFor,
 } from "./acpAdapterHelpers.ts";
-import type { OrchestrationV2ProviderCapabilities } from "@hobotnica/contracts";
 import { emptySnapshotState, type AcpSessionContext } from "./acpSession.ts";
 
 import { acpSubagentHasPendingBackgroundWork } from "./acpSubagents.ts";
@@ -30,10 +29,6 @@ export const ACP_PROTOCOL = "acp.ndjson-jsonrpc" as const;
 const STEER_DELIVERY_BOUND = "2 seconds";
 export function makeAcpSessionOperations(
   ctx: AcpSessionContext,
-  canLoadSession: boolean,
-  canResumeSession: boolean,
-  capabilities: OrchestrationV2ProviderCapabilities,
-  steersWithPrompt: boolean,
 ): ProviderAdapter.ProviderAdapterV2SessionRuntime {
   const { input } = ctx;
   const {
@@ -105,7 +100,9 @@ export function makeAcpSessionOperations(
     get providerSession() {
       return ctx.cell.providerSession;
     },
-    canResumeAfterRestart: canLoadSession || canResumeSession,
+    get canResumeAfterRestart() {
+      return ctx.cell.negotiated.canLoadSession || ctx.cell.negotiated.canResumeSession;
+    },
     events: Stream.fromEffectRepeat(Queue.take(events)),
     ...(flavor.getModelContextWindow === undefined
       ? {}
@@ -292,7 +289,7 @@ export function makeAcpSessionOperations(
       : {}),
     steerTurn: Effect.fn("AcpAdapterV2.steerTurn")(
       function* (turnInput) {
-        if (steersWithPrompt) return yield* ctx.ops.steerWithPrompt(turnInput);
+        if (ctx.cell.negotiated.steersWithPrompt) return yield* ctx.ops.steerWithPrompt(turnInput);
         const steering = flavor.steering;
         // A text-only steer leaves attachments to the orchestrator's restart.
         if (
@@ -754,7 +751,7 @@ export function makeAcpSessionOperations(
             yield* ctx.ops.restartRuntimeAfterTeardownIfRequired(
               forkInput.sourceProviderThread.appThreadId,
             );
-            if (!capabilities.threads.canForkThread) {
+            if (!ctx.cell.negotiated.capabilities.threads.canForkThread) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                 driver,
                 detail: "ACP driver did not negotiate session/fork",

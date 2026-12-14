@@ -914,6 +914,12 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
             Effect.timeoutOption("250 millis"),
             Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
             Effect.map(Option.getOrElse(() => ended)),
+            // A defect here would leave termination marked handled but unfinished.
+            Effect.catchDefect((cause) =>
+              Effect.succeed(
+                new AcpError.AcpTransportError({ operation: "read-input-stream", cause }),
+              ),
+            ),
           );
         }),
     }),

@@ -1306,50 +1306,57 @@ describe("XAiAcpExtension", () => {
     });
   });
 
-  it.effect("settles a hung prompt from a root-session prompt_complete notification", () =>
-    Effect.gen(function* () {
-      const handlers = new Map<string, (notification: unknown) => Effect.Effect<void>>();
-      const hungPrompt = yield* Deferred.make<never>();
-      const promptStarted = yield* Deferred.make<void>();
-      const baseRuntime = {
-        start: () =>
-          Effect.succeed({
-            sessionId: "root-session",
-            initializeResult: {},
-            sessionSetupResult: {},
-            modelConfigId: undefined,
-          }),
-        prompt: () =>
-          Deferred.succeed(promptStarted, undefined).pipe(
-            Effect.andThen(Deferred.await(hungPrompt)),
-          ),
-        cancel: Effect.void,
-        handleExtNotification: (
-          method: string,
-          _schema: unknown,
-          handler: (notification: unknown) => Effect.Effect<void>,
-        ) => {
-          handlers.set(method, handler);
-          return Effect.void;
-        },
-        handleExtRequest: () => Effect.void,
-      } as unknown as AcpSessionRuntime.AcpSessionRuntime["Service"];
+  it.effect.each([
+    { reported: "end_turn", expected: "end_turn" },
+    { reported: undefined, expected: "end_turn" },
+    // An unknown explicit reason stays visible instead of reading as a clean end_turn.
+    { reported: "context_window_exceeded", expected: "context_window_exceeded" },
+  ] as const)(
+    "settles a hung prompt from a root-session prompt_complete notification ($reported)",
+    ({ reported, expected }) =>
+      Effect.gen(function* () {
+        const handlers = new Map<string, (notification: unknown) => Effect.Effect<void>>();
+        const hungPrompt = yield* Deferred.make<never>();
+        const promptStarted = yield* Deferred.make<void>();
+        const baseRuntime = {
+          start: () =>
+            Effect.succeed({
+              sessionId: "root-session",
+              initializeResult: {},
+              sessionSetupResult: {},
+              modelConfigId: undefined,
+            }),
+          prompt: () =>
+            Deferred.succeed(promptStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(hungPrompt)),
+            ),
+          cancel: Effect.void,
+          handleExtNotification: (
+            method: string,
+            _schema: unknown,
+            handler: (notification: unknown) => Effect.Effect<void>,
+          ) => {
+            handlers.set(method, handler);
+            return Effect.void;
+          },
+          handleExtRequest: () => Effect.void,
+        } as unknown as AcpSessionRuntime.AcpSessionRuntime["Service"];
 
-      const runtime = yield* makeXAiPromptCompletionRuntime(baseRuntime);
-      const promptFiber = yield* runtime
-        .prompt({ prompt: [{ type: "text", text: "hi" }] })
-        .pipe(Effect.forkChild);
-      yield* Deferred.await(promptStarted);
-      const promptCompleteHandler = handlers.get("x.ai/session/prompt_complete");
-      expect(promptCompleteHandler).toBeDefined();
-      yield* promptCompleteHandler!({
-        sessionId: "root-session",
-        stopReason: "end_turn",
-      });
-      const response = yield* Fiber.join(promptFiber);
-      expect(response.stopReason).toBe("end_turn");
-      expect(handlers.has("_x.ai/session/prompt_complete")).toBe(true);
-    }),
+        const runtime = yield* makeXAiPromptCompletionRuntime(baseRuntime);
+        const promptFiber = yield* runtime
+          .prompt({ prompt: [{ type: "text", text: "hi" }] })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(promptStarted);
+        const promptCompleteHandler = handlers.get("x.ai/session/prompt_complete");
+        expect(promptCompleteHandler).toBeDefined();
+        yield* promptCompleteHandler!({
+          sessionId: "root-session",
+          ...(reported === undefined ? {} : { stopReason: reported }),
+        });
+        const response = yield* Fiber.join(promptFiber);
+        expect(response.stopReason).toBe(expected);
+        expect(handlers.has("_x.ai/session/prompt_complete")).toBe(true);
+      }),
   );
 
   it.effect("fails a hung prompt from an xAI rate-limit completion (#8358)", () =>

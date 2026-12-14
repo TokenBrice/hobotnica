@@ -2,6 +2,8 @@ import { type OrchestrationV2ProviderCapabilities } from "@hobotnica/contracts";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import { findModelConfigOption } from "./runtimeModel.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
+import { acpSupportsImagePrompts } from "./acpAdapterHelpers.ts";
+import type { AcpAdapterV2Flavor } from "./acpAdapter.types.ts";
 
 export const AcpProviderCapabilitiesV2 = {
   sessions: {
@@ -77,5 +79,41 @@ export function negotiatedCapabilities(
       ...base.turns,
       supportsActiveSteering: base.turns.supportsActiveSteering || steersWithPrompt,
     },
+  };
+}
+
+/** Dispatch decisions negotiated by the runtime generation that set up the active session. */
+export interface AcpNegotiatedSession {
+  readonly canLoadSession: boolean;
+  readonly canResumeSession: boolean;
+  readonly steersWithPrompt: boolean;
+  readonly supportsImagePrompts: boolean;
+  readonly capabilities: OrchestrationV2ProviderCapabilities;
+}
+
+export function negotiateAcpSession(input: {
+  readonly base: OrchestrationV2ProviderCapabilities;
+  readonly flavor: Pick<AcpAdapterV2Flavor, "steersWithPrompt" | "supportsImagePrompts">;
+  readonly pooled: boolean;
+  readonly started: AcpSessionRuntime.AcpSessionRuntimeStartResult;
+}): AcpNegotiatedSession {
+  const agent = input.started.initializeResult.agentCapabilities;
+  const steersWithPrompt = input.flavor.steersWithPrompt?.(input.started.initializeResult) === true;
+  const canLoadSession = !input.pooled && agent?.loadSession === true;
+  const canResumeSession = agent?.sessionCapabilities?.resume != null;
+  return {
+    canLoadSession,
+    canResumeSession,
+    steersWithPrompt,
+    supportsImagePrompts: acpSupportsImagePrompts({
+      flavorSupportsImagePrompts: input.flavor.supportsImagePrompts,
+      negotiatedImage: agent?.promptCapabilities?.image === true,
+    }),
+    capabilities: negotiatedCapabilities(
+      input.base,
+      input.started,
+      steersWithPrompt,
+      canLoadSession || canResumeSession,
+    ),
   };
 }

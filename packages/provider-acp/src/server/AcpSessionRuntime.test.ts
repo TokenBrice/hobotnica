@@ -31,7 +31,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import { AcpProviderCapabilitiesV2, makeAcpAdapterV2 } from "./adapter.ts";
 
-const makePeer = Effect.fnUntraced(function* () {
+const makePeer = Effect.fnUntraced(function* (sessionSetup: object = {}) {
   const outgoing = yield* Queue.unbounded<{ readonly method: string; readonly id?: number }>();
   const incoming = yield* Queue.unbounded<Uint8Array>();
   const encoder = new TextEncoder();
@@ -57,7 +57,9 @@ const makePeer = Effect.fnUntraced(function* () {
           };
           if (frame.id !== undefined) {
             if (frame.method === "initialize") return reply(frame.id, { protocolVersion: 2 });
-            if (frame.method === "session/new") return reply(frame.id, { sessionId: "native" });
+            if (frame.method === "session/new") {
+              return reply(frame.id, { ...sessionSetup, sessionId: "native" });
+            }
           }
           return Queue.offer(outgoing, frame);
         }),
@@ -87,8 +89,9 @@ const makePeer = Effect.fnUntraced(function* () {
 
 const openRuntime = Effect.fnUntraced(function* (
   requestLogger?: AcpSessionRuntime.AcpSessionRuntimeOptions["requestLogger"],
+  sessionSetup?: object,
 ) {
-  const peer = yield* makePeer();
+  const peer = yield* makePeer(sessionSetup);
   const runtime = yield* peer
     .makeRuntime(requestLogger === undefined ? undefined : { requestLogger })
     .pipe(Effect.provide(NodeCrypto.layer));
@@ -135,24 +138,135 @@ it.effect("holds generic Stop until prompt admission and the agent response", ()
   }),
 );
 
-it.effect.each(["session/set_config_option", "session/fork"] as const)(
-  "bounds an unanswered %s call",
-  (method) =>
-    Effect.gen(function* () {
-      const { runtime, outgoing } = yield* openRuntime();
-      const call = yield* (
-        method === "session/set_config_option"
-          ? runtime
-              .setConfigOption("model", "selected", { allowUnlistedValue: true })
-              .pipe(Effect.asVoid)
-          : runtime.forkSession("native").pipe(Effect.asVoid)
-      ).pipe(Effect.flip, Effect.forkChild);
-      assert.equal((yield* Queue.take(outgoing)).method, method);
-      yield* TestClock.adjust("90 seconds");
-      const error = yield* Fiber.join(call);
-      assert.equal(error._tag, "AcpTransportError");
-      assert.include(error.message, `${method} timed out waiting for RPC response`);
-    }),
+const legacyModes = {
+  modes: {
+    currentModeId: "default",
+    availableModes: ["default", "plan"].map((id) => ({ id, name: id })),
+  },
+};
+
+it.effect.each([
+  { method: "session/set_config_option", late: { configOptions: [] } },
+  { method: "session/fork", late: { sessionId: "forked" } },
+  { method: "session/resume", late: {} },
+  { method: "session/set_mode", late: {} },
+  { method: "session/set_model", late: {} },
+] as const)("bounds an unanswered $method call and keeps the session usable", ({ method, late }) =>
+  Effect.gen(function* () {
+    const { runtime, outgoing, reply, killed } = yield* openRuntime(undefined, legacyModes);
+    const write = {
+      "session/set_config_option": runtime
+        .setConfigOption("model", "selected", { allowUnlistedValue: true })
+        .pipe(Effect.asVoid),
+      "session/fork": runtime.forkSession("native").pipe(Effect.asVoid),
+      "session/resume": runtime.resumeSession("other").pipe(Effect.asVoid),
+      "session/set_mode": runtime.setMode("plan").pipe(Effect.asVoid),
+      "session/set_model": runtime.setSessionModel("selected").pipe(Effect.asVoid),
+    }[method];
+    const call = yield* write.pipe(Effect.flip, Effect.forkChild);
+    const request = yield* Queue.take(outgoing);
+    assert.equal(request.method, method);
+    yield* TestClock.adjust("90 seconds");
+    const error = yield* Fiber.join(call);
+    assert.equal(error._tag, "AcpTransportError");
+    assert.include(error.message, `${method} timed out waiting for RPC response`);
+
+    // The agent answers after the deadline; the session neither adopts the reply nor fails.
+    yield* reply(request.id!, late);
+    if (method === "session/set_mode") {
+      // The timed-out write may still apply, so a mode that looks current is sent again.
+      assert.equal((yield* runtime.getModeState)?.currentModeId, "default");
+      const resend = yield* runtime.setMode("default").pipe(Effect.forkChild);
+      const resent = yield* Queue.take(outgoing);
+      assert.equal(resent.method, "session/set_mode");
+      yield* reply(resent.id!, {});
+      yield* Fiber.join(resend);
+    }
+    const prompt = yield* runtime
+      .prompt({ prompt: [{ type: "text", text: "Next turn" }] })
+      .pipe(Effect.forkChild);
+    const promptRequest = yield* Queue.take(outgoing);
+    assert.equal(promptRequest.method, "session/prompt");
+    yield* reply(promptRequest.id!, { stopReason: "end_turn" });
+    assert.equal((yield* Fiber.join(prompt)).stopReason, "end_turn");
+    assert.isFalse(yield* Deferred.isDone(killed));
+  }),
+);
+
+it.effect("keeps a mode update the agent sends while session/set_mode is in flight", () =>
+  Effect.gen(function* () {
+    const { runtime, outgoing, reply, send } = yield* openRuntime(undefined, legacyModes);
+    const write = yield* runtime.setMode("plan").pipe(Effect.forkChild);
+    const request = yield* Queue.take(outgoing);
+    assert.equal(request.method, "session/set_mode");
+    yield* send({
+      method: "session/update",
+      params: {
+        sessionId: "native",
+        update: { sessionUpdate: "current_mode_update", currentModeId: "default" },
+      },
+    });
+    yield* reply(request.id!, {});
+    yield* Fiber.join(write);
+    assert.equal((yield* runtime.getModeState)?.currentModeId, "default");
+
+    // Without a competing update the reply still sets the mode.
+    const next = yield* runtime.setMode("plan").pipe(Effect.forkChild);
+    const nextRequest = yield* Queue.take(outgoing);
+    yield* reply(nextRequest.id!, {});
+    yield* Fiber.join(next);
+    assert.equal((yield* runtime.getModeState)?.currentModeId, "plan");
+  }),
+);
+
+it.effect("starts a new assistant segment for a tool call ID another session already showed", () =>
+  Effect.gen(function* () {
+    const peer = yield* makePeer();
+    const runtime = yield* peer.makeRuntime().pipe(Effect.provide(NodeCrypto.layer));
+    yield* runtime.start();
+    const segments = yield* Queue.unbounded<string>();
+    yield* runtime.getEvents().pipe(
+      Stream.runForEach((event) =>
+        event._tag === "EventStreamBarrier"
+          ? Deferred.succeed(event.acknowledge, undefined)
+          : event._tag === "ContentDelta" && event.itemId !== undefined
+            ? Queue.offer(segments, event.itemId)
+            : Effect.void,
+      ),
+      Effect.forkScoped,
+    );
+    const update = (sessionId: string, update: object) =>
+      peer.send({ method: "session/update", params: { sessionId, update } });
+    const text = (sessionId: string, value: string) =>
+      update(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: value },
+      });
+    const tool = (sessionId: string, status: string) =>
+      update(sessionId, {
+        sessionUpdate: status === "pending" ? "tool_call" : "tool_call_update",
+        toolCallId: "tool-1",
+        title: "Read",
+        status,
+      });
+
+    yield* text("native", "before");
+    yield* Queue.take(segments);
+    yield* tool("native", "pending");
+    yield* tool("native", "completed");
+
+    const resumed = yield* runtime.resumeSession("other").pipe(Effect.forkChild);
+    const resume = yield* Queue.take(peer.outgoing);
+    assert.equal(resume.method, "session/resume");
+    yield* peer.reply(resume.id!, {});
+    yield* Fiber.join(resumed);
+
+    yield* text("other", "before");
+    const beforeTool = yield* Queue.take(segments);
+    yield* tool("other", "pending");
+    yield* text("other", "after");
+    assert.notEqual(yield* Queue.take(segments), beforeTool);
+  }),
 );
 
 it.effect("retires the child when a native cancellation never finishes", () =>

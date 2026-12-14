@@ -1335,17 +1335,9 @@ function promptIdFromResponse(response: EffectAcpSchema.PromptResponse): string 
   return typeof promptId === "string" && promptId.length > 0 ? promptId : undefined;
 }
 
+// ACP stop reasons are an open set; an unknown one stays visible in prompt diagnostics.
 function normalizeXAiStopReason(value: string | undefined): EffectAcpSchema.StopReason {
-  switch (value) {
-    case "cancelled":
-    case "end_turn":
-    case "max_tokens":
-    case "max_turn_requests":
-    case "refusal":
-      return value;
-    default:
-      return "end_turn";
-  }
+  return value === undefined || value.length === 0 ? "end_turn" : value;
 }
 
 function promptResponseFromXAi(

@@ -38,6 +38,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import type { AcpNegotiatedSession } from "./acpCapabilities.ts";
 import type * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
@@ -699,7 +700,10 @@ export interface AcpOps {
     startResult: AcpStartResult,
     modelSelection: ModelSelection,
     runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
-  ) => Effect.Effect<void, EffectAcpErrors.AcpError | AcpModelSelectionError>;
+  ) => Effect.Effect<
+    void,
+    EffectAcpErrors.AcpError | AcpModelSelectionError | ProviderAdapter.ProviderAdapterProtocolError
+  >;
   readonly scheduleDeferredFinalize: (context: ActiveAcpTurn) => Effect.Effect<void>;
   readonly schedulePostSettleHoldExpiry: (context: ActiveAcpTurn) => Effect.Effect<void>;
   readonly watchPromptInactivity: (
@@ -775,6 +779,11 @@ class AcpSessionCell {
     notification: EffectAcpSchema.SessionNotification,
   ) => Effect.Effect<boolean> = () => Effect.succeed(false);
   canContinueCappedSession = false;
+  // Negotiated once the session opens; every later committed session setup renegotiates it.
+  negotiated!: AcpNegotiatedSession;
+  renegotiateSession: (setup: AcpStartResult) => Effect.Effect<void> = () => Effect.void;
+  // A failed session/set_model may still land late; the next configuration resends it.
+  sessionModelWriteUnconfirmed = false;
   providerSession!: OrchestrationV2ProviderSession;
 }
 

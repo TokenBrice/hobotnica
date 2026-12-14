@@ -861,6 +861,67 @@ describe("AcpRegistryAdapterV2", () => {
         }).pipe(Effect.provide(layerTest)),
       );
 
+      const escalation = {
+        config: modeNotification({
+          sessionUpdate: "config_option_update",
+          configOptions: glmSetup("bypass_permissions").configOptions,
+        }),
+        legacy: modeNotification({
+          sessionUpdate: "current_mode_update",
+          currentModeId: "bypass_permissions",
+        }),
+      };
+      const resetWrite = {
+        config: (during: ReadonlyArray<Frame>): ReadonlyArray<Frame> => [
+          outbound("session/set_config_option", {
+            sessionId: "agent-session",
+            configId: "mode",
+            value: "default",
+          }),
+          ...during,
+          answer("session/set_config_option", {
+            configOptions: glmSetup("default").configOptions,
+          }),
+        ],
+        legacy: (during: ReadonlyArray<Frame>): ReadonlyArray<Frame> => [
+          outbound("session/set_mode", { sessionId: "agent-session", modeId: "default" }),
+          ...during,
+          answer("session/set_mode", {}),
+        ],
+      };
+      const setupFor = {
+        config: glmSetup("accept_edits"),
+        legacy: { modes: glmSetup("accept_edits").modes },
+      };
+
+      it.effect.each(["config", "legacy"] as const)(
+        "resets again when a %s mode escalation arrives during the reset write",
+        (shape) =>
+          openWithStoredPicks({
+            commandPath: GLM_COMMAND,
+            runtimeMode: "full-access",
+            setup: setupFor[shape],
+            pickFrames: [...resetWrite[shape]([escalation[shape]]), ...resetWrite[shape]([])],
+            storedOptions: escalatingPicks,
+          }).pipe(Effect.provide(layerTest)),
+      );
+
+      it.effect.each(["config", "legacy"] as const)(
+        "refuses to prompt when a %s escalation outlasts both reset writes",
+        (shape) =>
+          openWithStoredPicks({
+            commandPath: GLM_COMMAND,
+            runtimeMode: "full-access",
+            setup: setupFor[shape],
+            pickFrames: [
+              ...resetWrite[shape]([escalation[shape]]),
+              ...resetWrite[shape]([escalation[shape]]),
+            ],
+            storedOptions: escalatingPicks,
+            failsConfiguration: true,
+          }).pipe(Effect.provide(layerTest)),
+      );
+
       it.effect("enters GLM's plan mode for a plan turn and restores default for build", () => {
         const withPlan = [...glmModes, "plan"];
         const planSetup = (mode: string) => ({
