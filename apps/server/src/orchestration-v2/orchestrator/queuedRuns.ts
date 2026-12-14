@@ -35,7 +35,7 @@ import { continuationStartRetryDelayMs } from "../RestartBackgroundNote.ts";
 import { isBufferedProviderNotification } from "../NotificationMailbox.ts";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import { queuedRunsInDeliveryOrder } from "../QueuedRunOrder.ts";
-import { OrchestratorDispatchError, OrchestratorProjectionError } from "./errors.ts";
+import { OrchestratorProjectionError, reject } from "./errors.ts";
 import {
   FRESH_CONTEXT_DETACH_REASON,
   WORKSPACE_PREPARATION_INPUT,
@@ -606,11 +606,11 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       const attemptId = queuedRun.activeAttemptId;
       const providerThreadId = queuedRun.providerThreadId;
       if (rootNodeId === null || attemptId === null || providerThreadId === null) {
-        return yield* new OrchestratorDispatchError({
-          commandId,
-          commandType: "message.dispatch",
-          cause: `Queued run ${queuedRun.id} is missing execution identity.`,
-        });
+        return yield* reject(
+          { commandId, type: "message.dispatch" },
+          "invalid",
+          `Queued run ${queuedRun.id} is missing execution identity.`,
+        );
       }
 
       const attempt = projection.attempts.find((candidate) => candidate.id === attemptId);
@@ -635,11 +635,11 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         storedProviderThread === undefined ||
         (rootNode.checkpointScopeId !== null && storedCheckpointScope === undefined)
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId,
-          commandType: "message.dispatch",
-          cause: `Queued run ${queuedRun.id} is missing projection state.`,
-        });
+        return yield* reject(
+          { commandId, type: "message.dispatch" },
+          "invalid",
+          `Queued run ${queuedRun.id} is missing projection state.`,
+        );
       }
       // A scheduled delivery starts on the thread's current pick, so /goal must suit that provider.
       yield* ensureGoalCommandSupported(

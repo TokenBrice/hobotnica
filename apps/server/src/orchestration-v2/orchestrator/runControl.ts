@@ -58,11 +58,11 @@ import {
   endRunlessRootTurns,
 } from "@hobotnica/provider-core/server/subagentProjection";
 import {
-  OrchestratorDispatchError,
   OrchestratorProjectionError,
   OrchestratorProviderAdapterError,
   OrchestratorThreadAboveModeLimitError,
   isOrchestratorProjectionError,
+  reject,
 } from "./errors.ts";
 import {
   type DyingNativeSubagent,
@@ -265,11 +265,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     );
     const queuedRun = projection.runs.find((candidate) => candidate.id === command.runId);
     if (queuedRun === undefined || queuedRun.status !== "queued") {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Run ${command.runId} is not queued.`,
-      });
+      return yield* reject(command, "invalid", `Run ${command.runId} is not queued.`);
     }
     const queuedMessage = projection.messages.find(
       (candidate) => candidate.id === queuedRun.userMessageId,
@@ -346,11 +342,11 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       );
       const state = preparedRunState(command, projection);
       if (state === null) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Run ${command.runId} is not awaiting workspace preparation.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Run ${command.runId} is not awaiting workspace preparation.`,
+        );
       }
       const now = yield* DateTime.now;
       yield* emit(
@@ -385,11 +381,11 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       );
       const state = preparedRunState(command, projection);
       if (state === null) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Run ${command.runId} is not awaiting workspace preparation.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Run ${command.runId} is not awaiting workspace preparation.`,
+        );
       }
       const now = yield* DateTime.now;
       const resolvedRuntimePolicy = yield* runtimePolicy
@@ -472,11 +468,11 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     );
     const state = preparedRunState(command, projection);
     if (state === null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Run ${command.runId} is not awaiting workspace preparation.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Run ${command.runId} is not awaiting workspace preparation.`,
+      );
     }
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
@@ -582,18 +578,14 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       projection.thread.archivedAt !== null ||
       projection.thread.deletedAt !== null
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Run ${command.runId} has no failed workspace preparation to retry.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Run ${command.runId} has no failed workspace preparation to retry.`,
+      );
     }
     if (projection.runs.some((run) => run.id !== state.run.id && isActiveRun(run))) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "Another run is active on this thread.",
-      });
+      return yield* reject(command, "busy", "Another run is active on this thread.");
     }
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
@@ -1672,11 +1664,11 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       subagent.nativeTaskRef?.strength !== "strong" ||
       subagent.nativeTaskRef.nativeId === null
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "The requested native subagent cannot be stopped on this run.",
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        "The requested native subagent cannot be stopped on this run.",
+      );
     }
     if (!["pending", "running", "waiting"].includes(subagent.status)) return;
     const providerThread = projection.providerThreads.find(
@@ -1691,11 +1683,11 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       providerThread.driver !== subagent.driver ||
       providerThread.providerInstanceId !== subagent.providerInstanceId
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "The requested native subagent has no owning provider session.",
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        "The requested native subagent has no owning provider session.",
+      );
     }
     const providerSessionId = providerThread.providerSessionId;
     const nativeTaskId = subagent.nativeTaskRef.nativeId;
@@ -1810,11 +1802,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
           )
         : undefined);
     if (run === undefined || rootNode === undefined || providerThread === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Run ${command.runId} is not interruptible.`,
-      });
+      return yield* reject(command, "invalid", `Run ${command.runId} is not interruptible.`);
     }
     const now = yield* DateTime.now;
     const completionMessage = projection.messages.find(
@@ -1941,11 +1929,11 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     ) {
       const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
       if (attempt === undefined) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Run ${command.runId} has no active attempt to interrupt.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Run ${command.runId} has no active attempt to interrupt.`,
+        );
       }
       const cancellation = {
         effectTypes: ["provider-turn.start", "provider-turn.restart"],
@@ -2078,11 +2066,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     }
 
     if (providerTurn === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Run ${command.runId} is not interruptible.`,
-      });
+      return yield* reject(command, "invalid", `Run ${command.runId} is not interruptible.`);
     }
     const sessionOption =
       providerThread.providerSessionId === null
@@ -2113,11 +2097,11 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       return undefined;
     }
     if (providerThread.providerSessionId === null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Provider thread ${providerThread.id} has no active provider session.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Provider thread ${providerThread.id} has no active provider session.`,
+      );
     }
     const providerSessionId = providerThread.providerSessionId;
     yield* mapDispatchError(command)(

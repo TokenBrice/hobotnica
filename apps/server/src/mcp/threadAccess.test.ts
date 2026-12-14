@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import {
+  CommandId,
   EnvironmentId,
   type OrchestrationV2ThreadShell,
   ProviderInstanceId,
@@ -11,7 +12,17 @@ import * as Layer from "effect/Layer";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
-import { assertTargetWithinLimits, readThread } from "./threadAccess.ts";
+import {
+  DispatchRejectionReason,
+  OrchestratorCommandPreviouslyRejectedError,
+  OrchestratorDispatchError,
+} from "../orchestration-v2/orchestrator/errors.ts";
+import {
+  assertTargetWithinLimits,
+  dispatchFailure,
+  dispatchRejectionFailure,
+  readThread,
+} from "./threadAccess.ts";
 
 const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
 const claudeCode: McpInvocationContext.McpClientCaller = {
@@ -127,3 +138,49 @@ it.effect("identifies the target and effective caller ceiling when a thread writ
     }
   }),
 );
+
+const REASON_FAILURES = [
+  { reason: "invalid", code: "invalid_request", retryable: false },
+  { reason: "not_found", code: "invalid_request", retryable: false },
+  { reason: "conflict", code: "invalid_request", retryable: true },
+  { reason: "busy", code: "invalid_request", retryable: true },
+  { reason: undefined, code: "orchestration_error", retryable: undefined },
+] as const;
+
+it("covers every dispatch refusal reason", () => {
+  expect(REASON_FAILURES.flatMap(({ reason }) => (reason === undefined ? [] : [reason]))).toEqual(
+    DispatchRejectionReason.literals,
+  );
+});
+
+it.each(REASON_FAILURES)(
+  "maps a $reason dispatch refusal to $code, retryable $retryable",
+  (row) => {
+    const error = new OrchestratorDispatchError({
+      commandId: CommandId.make("command:refused"),
+      commandType: "thread.settle",
+      ...(row.reason === undefined ? {} : { reason: row.reason }),
+      cause: "Thread thread:a is still running. Stop it first, then settle.",
+    });
+    for (const failure of [dispatchRejectionFailure(error, "Refused."), dispatchFailure(error)]) {
+      expect(failure.code).toBe(row.code);
+      expect(failure.retryable).toBe(row.retryable);
+      expect(failure.causeTag).toBe("OrchestratorDispatchError");
+    }
+    expect(dispatchFailure(error).message).toBe(
+      "Thread thread:a is still running. Stop it first, then settle.",
+    );
+  },
+);
+
+it("maps a replayed refusal to a non-retryable invalid request", () => {
+  const failure = dispatchRejectionFailure(
+    new OrchestratorCommandPreviouslyRejectedError({
+      commandId: CommandId.make("command:refused"),
+      commandType: "delegated_task.request",
+      detail: "Wake group is closed.",
+    }),
+    "Refused earlier.",
+  );
+  expect(failure).toMatchObject({ code: "invalid_request", retryable: false });
+});

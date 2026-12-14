@@ -22,8 +22,13 @@ import {
 import { hasPendingBackgroundSubagent } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
+import {
+  type DispatchRejectionReason,
+  OrchestratorDispatchError,
+} from "../orchestration-v2/orchestrator/errors.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -97,6 +102,35 @@ export const unavailable = () =>
     message: "The operation could not be completed.",
   });
 
+const isDispatchError = Schema.is(OrchestratorDispatchError);
+
+const DISPATCH_REJECTION_FAILURES = {
+  invalid: { code: "invalid_request", retryable: false },
+  not_found: { code: "invalid_request", retryable: false },
+  conflict: { code: "invalid_request", retryable: true },
+  busy: { code: "invalid_request", retryable: true },
+} as const satisfies Record<
+  DispatchRejectionReason,
+  Pick<OrchestratorMcpFailure, "code" | "retryable">
+>;
+
+/** The one mapping from a refused orchestration command to an MCP failure. */
+export const dispatchRejectionFailure = (error: { readonly _tag: string }, message: string) => {
+  const reason = isDispatchError(error)
+    ? error.reason
+    : // A recorded refusal replays identically for the same command ID.
+      error._tag === "OrchestratorCommandPreviouslyRejectedError"
+      ? "invalid"
+      : undefined;
+  return new OrchestratorMcpFailure({
+    message,
+    causeTag: error._tag,
+    ...(reason === undefined
+      ? { code: "orchestration_error" }
+      : DISPATCH_REJECTION_FAILURES[reason]),
+  });
+};
+
 export const dispatchFailure = (
   error: OrchestratorV2Error | ThreadManagement.ThreadManagementProviderInstanceDisabledError,
 ) =>
@@ -107,10 +141,7 @@ export const dispatchFailure = (
           error._tag === "OrchestratorCommandRejectedError") &&
         typeof error.cause === "string" &&
         error.cause.length > 0
-      ? new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: Array.from(error.cause).slice(0, 1000).join(""),
-        })
+      ? dispatchRejectionFailure(error, Array.from(error.cause).slice(0, 1000).join(""))
       : unavailable();
 
 export interface CallerLimits {

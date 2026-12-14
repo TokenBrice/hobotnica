@@ -69,11 +69,12 @@ import {
   subagentThreadTitle,
 } from "@hobotnica/provider-core/server/subagentProjection";
 import {
-  OrchestratorDispatchError,
   OrchestratorProjectionError,
   OrchestratorProviderAdapterError,
   OrchestratorThreadAboveModeLimitError,
   OrchestratorV2Error,
+  type DispatchRejectionReason,
+  reject,
 } from "./errors.ts";
 import {
   decodeDelegatedTaskRow,
@@ -234,11 +235,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       },
     ) {
       if (command.completionWake === "group_barrier" && command.wakeGroup === undefined) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Group barrier requires a wake group.",
-        });
+        return yield* reject(command, "invalid", "Group barrier requires a wake group.");
       }
       if (command.wakeGroup !== undefined) {
         const group = yield* wakeGroups
@@ -248,11 +245,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           group !== undefined &&
           (group.state !== "open" || group.member_count >= MAX_WAKE_GROUP_MEMBERS)
         ) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: wakeGroupAdmissionError,
-          });
+          return yield* reject(command, "invalid", wakeGroupAdmissionError);
         }
       }
 
@@ -273,18 +266,14 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         (wave === undefined &&
           !(isActiveRun(parentRun) || (yield* backgroundSubagentOutlivesRun(parentRun))))
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Parent run ${command.parentRunId} is not active.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Parent run ${command.parentRunId} is not active.`,
+        );
       }
       if (yield* stopReachedRun(command, command.parentThreadId, parentRun.id)) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Parent run ${command.parentRunId} is stopping.`,
-        });
+        return yield* reject(command, "invalid", `Parent run ${command.parentRunId} is stopping.`);
       }
       const parentNode = parentProjection.nodes.find(
         (candidate) => candidate.id === command.parentNodeId,
@@ -294,11 +283,11 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         parentNode.runId !== parentRun.id ||
         parentRun.rootNodeId === null
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Parent node ${command.parentNodeId} is not part of active run ${parentRun.id}.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Parent node ${command.parentNodeId} is not part of active run ${parentRun.id}.`,
+        );
       }
 
       const contextForkPin =
@@ -540,11 +529,11 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       const childProjection = yield* getProjectionWithPendingEvents(childThreadId, events);
       const childRun = childProjection.runs[0];
       if (childRun === undefined) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Delegated child thread ${childThreadId} did not create a run.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Delegated child thread ${childThreadId} did not create a run.`,
+        );
       }
       const spawnTransferId = yield* mapDispatchError(command)(
         idAllocator.allocate.contextTransfer({
@@ -705,12 +694,8 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
-      const reject = (cause: string) =>
-        new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause,
-        });
+      const refuse = (reason: DispatchRejectionReason, cause: string) =>
+        reject(command, reason, cause);
       const parent = yield* projectionStore
         .getThreadRecords(command.threadId, ["subagents"], {
           subagentIds: [command.taskId],
@@ -720,11 +705,14 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       const task = row?.origin === "app_owned" ? row : undefined;
       const lifecycle = task === undefined ? undefined : decodeDelegatedTaskRow(task);
       if (parent.thread.archivedAt !== null || parent.thread.deletedAt !== null)
-        return yield* reject("This thread no longer owns the requested paused task run.");
+        return yield* refuse(
+          "invalid",
+          "This thread no longer owns the requested paused task run.",
+        );
       if (task === undefined)
-        return yield* reject("This task is not a delegated task of this thread.");
+        return yield* refuse("not_found", "This task is not a delegated task of this thread.");
       if (task.childThreadId == null || task.childThreadId === command.threadId)
-        return yield* reject("This task has no child thread here to continue.");
+        return yield* refuse("not_found", "This task has no child thread here to continue.");
       const { expectedSourceRunId } = command;
       if (lifecycle?._tag === "Settled") {
         // The durable outcome decides; a disposed delivery alone is not Stop evidence.
@@ -735,27 +723,37 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           completed: "completed",
           failed: "failed",
         }[lifecycle.outcome];
-        return yield* reject(`This task ${state} and is not paused, so it cannot be resumed.`);
+        return yield* refuse(
+          "invalid",
+          `This task ${state} and is not paused, so it cannot be resumed.`,
+        );
       }
       if (lifecycle?._tag === "Active" || lifecycle?._tag === "StoppingForTimeout") {
-        return yield* reject(
+        return yield* refuse(
+          "busy",
           lifecycle.lastPause?.sourceRunId === expectedSourceRunId
             ? "This task already continued from that pause and is running. Check it with task_status."
             : "This task is running, not paused. Check it with task_status.",
         );
       }
-      if (lifecycle?._tag === "Cancelling") return yield* reject("This task is being cancelled.");
+      if (lifecycle?._tag === "Cancelling")
+        return yield* refuse("busy", "This task is being cancelled.");
       if (lifecycle?._tag === "Paused") {
         if (lifecycle.pause.sourceRunId !== expectedSourceRunId) {
-          return yield* reject(
+          return yield* refuse(
+            "conflict",
             `This task is paused at run ${lifecycle.pause.sourceRunId}, not ${expectedSourceRunId}. Check it with task_status, then pass expectedSourceRunId ${lifecycle.pause.sourceRunId}.`,
           );
         }
-      } else return yield* reject("This thread no longer owns the requested paused task run.");
+      } else
+        return yield* refuse(
+          "invalid",
+          "This thread no longer owns the requested paused task run.",
+        );
       const { pause } = lifecycle;
 
       if (task.runId !== null && (yield* stopReachedRun(command, command.threadId, task.runId))) {
-        return yield* reject("The parent has stopped this delegation.");
+        return yield* refuse("invalid", "The parent has stopped this delegation.");
       }
 
       if (task.waveId !== undefined && eventSink.waves !== undefined) {
@@ -763,7 +761,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           .find(command.threadId, { waveId: task.waveId })
           .pipe(mapDispatchError(command));
         if (wave !== undefined && (wave.status === "stopping" || wave.status === "settled")) {
-          return yield* reject("The owning wave is stopping or has already settled.");
+          return yield* refuse("invalid", "The owning wave is stopping or has already settled.");
         }
       }
 
@@ -780,16 +778,19 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         child.thread.lineage.parentThreadId !== command.threadId ||
         child.thread.lineage.relationshipToParent !== "subagent"
       )
-        return yield* reject("This thread no longer owns the delegated child.");
+        return yield* refuse("invalid", "This thread no longer owns the delegated child.");
       if (child.thread.worktreeCleanupState !== undefined)
-        return yield* reject("The delegated child workspace is fenced for cleanup.");
+        return yield* refuse("busy", "The delegated child workspace is fenced for cleanup.");
       // Automatic recovery must not undo a Stop that reached the capped run; the parent's own
       // task_resume stays its decision.
       if (
         command.automatic === true &&
         (yield* stopReachedRun(command, task.childThreadId, pause.sourceRunId))
       )
-        return yield* reject("Stop reached the paused run, so it does not continue automatically.");
+        return yield* refuse(
+          "invalid",
+          "Stop reached the paused run, so it does not continue automatically.",
+        );
 
       const source = child.runs.find((run) => run.id === pause.sourceRunId);
       const startedModes =
@@ -819,7 +820,8 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         { childActive: child.runs.some(isActiveRun) },
       );
       if (resumed._tag !== "Next")
-        return yield* reject(
+        return yield* refuse(
+          "invalid",
           resumed._tag === "Rejected"
             ? resumed.reason
             : "This thread no longer owns the requested paused task run.",
@@ -833,7 +835,10 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         requiredNativeSessionId: pause.requiredNativeSessionId,
       });
       if (source === undefined || resumableNativeSessionId === null)
-        return yield* reject("The paused task's original native session is unavailable.");
+        return yield* refuse(
+          "invalid",
+          "The paused task's original native session is unavailable.",
+        );
 
       const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
       if (
@@ -843,7 +848,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           source.providerInstanceId,
         )
       )
-        return yield* reject("The paused task's provider is disabled for this project.");
+        return yield* refuse("invalid", "The paused task's provider is disabled for this project.");
 
       yield* dispatchMessage(
         {
@@ -872,7 +877,8 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         created?.type !== "run.created" ||
         created.payload.requiredNativeSessionId !== pause.requiredNativeSessionId
       )
-        return yield* reject(
+        return yield* refuse(
+          "invalid",
           "The delegated continuation could not schedule a run in its original session.",
         );
 
@@ -910,11 +916,11 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       !(isActiveRun(run) || (yield* backgroundSubagentOutlivesRun(run))) ||
       (yield* stopReachedRun(command, command.parentThreadId, run.id))
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "A wave requires an active parent run that is not stopping.",
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        "A wave requires an active parent run that is not stopping.",
+      );
     }
     if (
       manifest.seats.some(
@@ -923,22 +929,22 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           (parent.thread.interactionMode === "plan" && seat.interactionMode !== "plan"),
       )
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "A wave seat exceeds the parent thread's current mode.",
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        "A wave seat exceeds the parent thread's current mode.",
+      );
     }
     // `wave.created` stores every resolved brief, so one oversized roster cannot bloat the log.
     if (
       manifest.seats.length > MAX_WAVE_SEATS ||
       waveBriefBytes(manifest.seats) > MAX_WAVE_TOTAL_BRIEF_BYTES
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `A wave can hold at most ${MAX_WAVE_SEATS} seats whose briefs total at most ${MAX_WAVE_TOTAL_BRIEF_BYTES} UTF-8 bytes.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `A wave can hold at most ${MAX_WAVE_SEATS} seats whose briefs total at most ${MAX_WAVE_TOTAL_BRIEF_BYTES} UTF-8 bytes.`,
+      );
     }
     const { forkLatestStable, ...resolvedManifest } = manifest;
     const contextForkPin =
@@ -1137,12 +1143,11 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
           const localChildren = (tasks: ReadonlyArray<OrchestrationV2Subagent>) => {
             if (tasks.some((task) => task.origin === "app_owned" && task.remoteChild !== undefined))
               return Effect.fail(
-                new OrchestratorDispatchError({
-                  commandId: command.commandId,
-                  commandType: command.type,
-                  cause:
-                    "Cannot verify stop authority over a delegated task in a linked environment.",
-                }),
+                reject(
+                  command,
+                  "invalid",
+                  "Cannot verify stop authority over a delegated task in a linked environment.",
+                ),
               );
             return Effect.succeed(
               tasks.flatMap((task) =>
@@ -1325,11 +1330,11 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         candidate.remoteChild !== undefined,
     );
     if (task === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Delegated task ${command.taskId} is not a remote task of thread ${command.parentThreadId}.`,
-      });
+      return yield* reject(
+        command,
+        "not_found",
+        `Delegated task ${command.taskId} is not a remote task of thread ${command.parentThreadId}.`,
+      );
     }
     if (
       command.stoppedThere === "stopped" &&
@@ -1478,11 +1483,11 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         candidate.result !== null,
     );
     if (task?.remoteChild === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Delegated task ${command.taskId} is not a finished remote task of thread ${command.parentThreadId}.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Delegated task ${command.taskId} is not a finished remote task of thread ${command.parentThreadId}.`,
+      );
     }
     yield* emitRemoteStopOwed(events, command, task, task.remoteChild);
   });
@@ -1549,19 +1554,19 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       (candidate) => candidate.id === command.taskId && candidate.origin === "app_owned",
     );
     if (task === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Delegated task ${command.taskId} is not an app-owned task of thread ${command.parentThreadId}.`,
-      });
+      return yield* reject(
+        command,
+        "not_found",
+        `Delegated task ${command.taskId} is not an app-owned task of thread ${command.parentThreadId}.`,
+      );
     }
     if (task.completionWake === "group_barrier") return;
     if (task.completionWake === "wave_barrier") {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Delegated task ${command.taskId} uses the wave barrier.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Delegated task ${command.taskId} uses the wave barrier.`,
+      );
     }
     const lifecycle = decodeDelegatedTaskRow(task);
     const { observedPauseRunId: previousObservation, ...taskWithoutObservation } = task;
@@ -1672,26 +1677,14 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         );
       const run = projection.runs.find((candidate) => candidate.id === command.runId);
       if (run === undefined) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Run ${command.runId} was not found.`,
-        });
+        return yield* reject(command, "not_found", `Run ${command.runId} was not found.`);
       }
       const existing = projection.turnItems.find((item) => item.id === command.turnItemId);
       if (existing !== undefined && existing.type !== "secret_request") {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "The turn item is not a secret request.",
-        });
+        return yield* reject(command, "invalid", "The turn item is not a secret request.");
       }
       if (existing !== undefined && existing.runId !== command.runId) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "The secret request belongs to another run.",
-        });
+        return yield* reject(command, "invalid", "The secret request belongs to another run.");
       }
       if (existing !== undefined && existing.secretStatus !== "pending") return;
       const pending = command.secretStatus === "pending";
@@ -1701,22 +1694,22 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         run.rootNodeId !== command.nodeId ||
         (existing !== undefined && existing.nodeId !== command.nodeId)
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Node ${command.nodeId} is not the root of run ${command.runId} that owns the secret request.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Node ${command.nodeId} is not the root of run ${command.runId} that owns the secret request.`,
+        );
       } else if (
         !isActiveRun(run) ||
         projection.thread.archivedAt != null ||
         projection.thread.deletedAt != null ||
         projection.thread.settledOverride === "settled"
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "The run that asked for the secret is no longer active.",
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          "The run that asked for the secret is no longer active.",
+        );
       }
       const generation = existing?.answerGeneration;
       if (pending && command.answerGeneration === undefined && existing !== undefined) return;
@@ -1727,11 +1720,11 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         (command.secretStatus === "saved" &&
           (existing === undefined || command.answerGeneration !== generation))
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "The secret answer generation is no longer current.",
-        });
+        return yield* reject(
+          command,
+          "conflict",
+          "The secret answer generation is no longer current.",
+        );
       }
       const answerGeneration = pending ? command.answerGeneration : generation;
       const nodeId = existing?.nodeId ?? command.nodeId;

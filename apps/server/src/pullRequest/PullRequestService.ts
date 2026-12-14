@@ -26,6 +26,7 @@ import {
   type PullRequestActivity,
   type PullRequestCommentInput,
   type PullRequestDetail,
+  type PullRequestCheck,
   type PullRequestChecks,
   type PullRequestDiffInput,
   type PullRequestDiffResult,
@@ -42,8 +43,6 @@ import {
   type PullRequestRoutingIdentityInput,
   type PullRequestRoutingIdentityResult,
   type PullRequestReviewVerdict,
-  type PullRequestReviewerCandidateList,
-  type PullRequestReviewerCandidatesInput,
   type PullRequestReviewerRequestInput,
   type PullRequestLabelChangeInput,
   type PullRequestState,
@@ -306,9 +305,6 @@ export class PullRequestService extends Context.Service<
     readonly setThreadResolution: (
       input: PullRequestThreadResolutionInput,
     ) => Effect.Effect<void, PullRequestError>;
-    readonly reviewerCandidates: (
-      input: PullRequestReviewerCandidatesInput,
-    ) => Effect.Effect<PullRequestReviewerCandidateList, PullRequestError>;
     readonly requestReviewers: (
       input: PullRequestReviewerRequestInput,
     ) => Effect.Effect<void, PullRequestError>;
@@ -2454,43 +2450,6 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const reviewerCandidates: PullRequestService["Service"]["reviewerCandidates"] = (input) =>
-    requireProject(input).pipe(
-      Effect.flatMap(
-        (project): Effect.Effect<PullRequestReviewerCandidateList, PullRequestError> => {
-          if (!project.api.capabilities.reviewers.listCandidates) {
-            return Effect.fail(
-              new PullRequestOperationError({
-                operation: "reviewerCandidates",
-                detail: "This host cannot say who may review a change request.",
-              }),
-            );
-          }
-          return viewerPermissionsOf(project, input, "reviewerCandidates").pipe(
-            Effect.flatMap(
-              (viewer): Effect.Effect<PullRequestReviewerCandidateList, PullRequestError> =>
-                viewer.requestReviewers
-                  ? project.api
-                      .listReviewerCandidates({
-                        cwd: project.project.workspaceRoot,
-                        repository: project.repository,
-                        host: project.host,
-                        number: input.number,
-                        query: input.query,
-                      })
-                      .pipe(Effect.mapError(toPullRequestError("reviewerCandidates")))
-                  : Effect.fail(
-                      new PullRequestOperationError({
-                        operation: "reviewerCandidates",
-                        detail: REVIEWER_REQUEST_REFUSAL,
-                      }),
-                    ),
-            ),
-          );
-        },
-      ),
-    );
-
   const requestReviewers: PullRequestService["Service"]["requestReviewers"] = (input) =>
     requireProject(input).pipe(
       Effect.flatMap((project): Effect.Effect<void, PullRequestError> => {
@@ -3336,26 +3295,32 @@ export const make = Effect.gen(function* () {
     ).pipe(Effect.mapError(toPullRequestError(operation)));
     return checks;
   });
-  const selectChecks = Effect.fn("PullRequestService.selectChecks")(function* (
+  const checkFailed = (check: PullRequestCheck) =>
+    check.status === "failure" || check.status === "cancelled";
+  /** No name picks the failed checks; a name matches as a substring, exact matches first. */
+  const checksNamed = Effect.fn("PullRequestService.checksNamed")(function* (
     project: SupportedProject,
     input: PullRequestRef & { readonly check?: string },
     operation: string,
   ) {
-    const checks = yield* loadChecks(project, input, operation);
-    const named = input.check?.trim().toLowerCase();
-    if (named === undefined) {
-      return checks
-        .filter((check) => check.status === "failure" || check.status === "cancelled")
-        .map(({ name, url }) => ({ name, url }));
-    }
-    const matches = checks.filter((check) => check.name.toLowerCase() === named);
-    if (matches.length === 0) {
+    const all = yield* loadChecks(project, input, operation);
+    const needle = input.check?.trim().toLowerCase();
+    if (needle === undefined) return { checks: all.filter(checkFailed), exact: 0 };
+    const checks = all
+      .filter((check) => check.name.toLowerCase().includes(needle))
+      .toSorted(
+        (left, right) =>
+          Number(right.name.toLowerCase() === needle) - Number(left.name.toLowerCase() === needle),
+      );
+    if (checks.length === 0)
       return yield* new PullRequestOperationError({
         operation,
-        detail: `No check is named ${input.check}. Checks: ${checks.map((check) => check.name).join(", ") || "none"}.`,
+        detail: `No check matches ${input.check}. Checks: ${all.map(({ name }) => name).join(", ") || "none"}.`,
       });
-    }
-    return matches.map(({ name, url }) => ({ name, url }));
+    return {
+      checks,
+      exact: checks.filter((check) => check.name.toLowerCase() === needle).length,
+    };
   });
 
   const DEFAULT_CHECK_LOGS = 5;
@@ -3373,52 +3338,54 @@ export const make = Effect.gen(function* () {
         detail: "This host cannot read check logs.",
       });
     }
-    const all = yield* loadChecks(project, input, "checkLogs");
-    const needle = input.check?.trim().toLowerCase();
-    const matching = all.filter((check) =>
-      needle === undefined
-        ? check.status === "failure" || check.status === "cancelled"
-        : check.name.toLowerCase().includes(needle),
-    );
-    const checks = matching
-      .toSorted(
-        (left, right) =>
-          Number(right.name.toLowerCase() === needle) - Number(left.name.toLowerCase() === needle),
-      )
-      .map(({ name, url, checkRunId }) => ({
-        name,
-        url,
-        ...(checkRunId === undefined ? {} : { checkRunId }),
-      }));
-    if (needle !== undefined && checks.length === 0)
-      return yield* new PullRequestOperationError({
-        operation: "checkLogs",
-        detail: `No check matches ${input.check}. Checks: ${all.map(({ name }) => name).join(", ") || "none"}.`,
-      });
+    const { checks } = yield* checksNamed(project, input, "checkLogs");
     if (checks.length === 0) return [];
     // Many failing checks would flood the agent's context; the rest stay a name away.
     const shown = checks.slice(0, DEFAULT_CHECK_LOGS);
     const rest = checks.slice(DEFAULT_CHECK_LOGS);
-    const failedChecks = input.check === undefined;
-    const failedStepOnly = input.failedStepOnly ?? failedChecks;
-    const tailLines =
-      input.tailLines ?? (failedStepOnly ? DEFAULT_FAILED_STEP_TAIL_LINES : DEFAULT_TAIL_LINES);
-    const logs = yield* read({
-      cwd: project.project.workspaceRoot,
-      repository: project.repository,
-      host: project.host,
-      checks: shown,
-      tailLines,
-      ...(input.filter === undefined ? {} : { filter: input.filter }),
-      ...(failedStepOnly ? { failedStepOnly } : {}),
-    }).pipe(
-      Effect.map((result) => capLogTails(result, CHECK_LOG_TOTAL_CHARS)),
-      Effect.mapError(toPullRequestError("checkLogs")),
+    // A failed check defaults to its failed step; a passing one has none, so it reads its tail.
+    const stepOnly = (check: PullRequestCheck) => input.failedStepOnly ?? checkFailed(check);
+    const readLogs = (group: ReadonlyArray<PullRequestCheck>, failedStepOnly: boolean) =>
+      group.length === 0
+        ? Effect.succeed([])
+        : read({
+            cwd: project.project.workspaceRoot,
+            repository: project.repository,
+            host: project.host,
+            checks: group.map(({ name, url, checkRunId }) => ({
+              name,
+              url,
+              ...(checkRunId === undefined ? {} : { checkRunId }),
+            })),
+            tailLines:
+              input.tailLines ??
+              (failedStepOnly ? DEFAULT_FAILED_STEP_TAIL_LINES : DEFAULT_TAIL_LINES),
+            ...(input.filter === undefined ? {} : { filter: input.filter }),
+            ...(failedStepOnly ? { failedStepOnly } : {}),
+          });
+    const [stepLogs, fullLogs] = yield* Effect.all([
+      readLogs(shown.filter(stepOnly), true),
+      readLogs(
+        shown.filter((check) => !stepOnly(check)),
+        false,
+      ),
+    ]).pipe(Effect.mapError(toPullRequestError("checkLogs")));
+    // The host answers each group in order; put the answers back in the checks' order.
+    const stepAnswers = stepLogs.values();
+    const fullAnswers = fullLogs.values();
+    const logs = capLogTails(
+      shown.flatMap((check) => {
+        const answer = (stepOnly(check) ? stepAnswers : fullAnswers).next();
+        return answer.done === true ? [] : [answer.value];
+      }),
+      CHECK_LOG_TOTAL_CHARS,
     );
     return [
       ...logs,
-      ...rest.map((check) => ({
-        ...check,
+      ...rest.map(({ name, url, checkRunId }) => ({
+        name,
+        url,
+        ...(checkRunId === undefined ? {} : { checkRunId }),
         log: null,
         truncated: false,
         detail: "Not read, to keep the reply short. Ask for this check by name.",
@@ -3437,7 +3404,11 @@ export const make = Effect.gen(function* () {
         detail: "This host cannot re-run checks.",
       });
     }
-    const checks = yield* selectChecks(project, input, "rerunChecks");
+    const named = yield* checksNamed(project, input, "rerunChecks");
+    // A name that matches one check exactly re-runs only that one.
+    const checks = (named.exact > 0 ? named.checks.slice(0, named.exact) : named.checks).map(
+      ({ name, url }) => ({ name, url }),
+    );
     if (checks.length === 0) return [];
     const ref = yield* canonicalRef(input);
     // A failure can follow a run that already restarted, so readers refresh either way.
@@ -3568,7 +3539,6 @@ export const make = Effect.gen(function* () {
     submitReview: invalidatedByMutation(submitReview),
     replyToThread: invalidatedByMutation(replyToThread),
     setThreadResolution: invalidatedByMutation(setThreadResolution),
-    reviewerCandidates,
     requestReviewers: invalidatedByMutation(requestReviewers),
     setLabels: invalidatedByMutation(setLabels),
     invalidate,

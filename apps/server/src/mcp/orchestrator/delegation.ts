@@ -1,4 +1,3 @@
-import { wakeGroupAdmissionError } from "../../orchestration-v2/WakeGroups.ts";
 import {
   CommandId,
   type DelegateWaveMember,
@@ -44,6 +43,7 @@ import {
   stablePart,
   threadManagementFailure,
 } from "./access.ts";
+import { dispatchRejectionFailure } from "../threadAccess.ts";
 import { mergeRosterSeatTarget } from "./targets.ts";
 import { toolResultBytes } from "./resultFormat.ts";
 import type { makeAccess } from "./access.ts";
@@ -688,8 +688,8 @@ export const makeDelegation = (
         error._tag === "OrchestratorCommandPreviouslyRejectedError"
           ? error.detail
           : userFacingDispatchErrorMessage(error);
-      return failure(
-        detail === wakeGroupAdmissionError ? "invalid_request" : "orchestration_error",
+      return dispatchRejectionFailure(
+        error,
         `Unable to create delegated task: ${detail ?? errorMessage(error)}`,
       );
     };
@@ -874,11 +874,9 @@ export const makeDelegation = (
     );
     if (rows !== undefined && !rows.some((row) => row.id === input.taskId))
       return yield* failure("task_not_found", message);
-    const refused =
-      replayed ||
-      error._tag === "OrchestratorThreadAboveModeLimitError" ||
-      (error._tag === "OrchestratorDispatchError" && typeof error.cause === "string");
-    return yield* failure(refused ? "invalid_request" : "orchestration_error", message);
+    if (error._tag === "OrchestratorThreadAboveModeLimitError")
+      return yield* failure("invalid_request", message);
+    return yield* dispatchRejectionFailure(error, message);
   });
 
   const resumeTask: OrchestratorMcpServiceShape["resumeTask"] = Effect.fn(

@@ -35,8 +35,8 @@ import { restartEffectId, type PendingOrchestrationEffectV2 } from "../EffectOut
 import { DispatchModeLimit, exceededDispatchModeLimit } from "../DispatchModeLimit.ts";
 import {
   OrchestratorCommandRejectedError,
-  OrchestratorDispatchError,
   OrchestratorProviderAdapterError,
+  reject,
 } from "./errors.ts";
 import { contextSourcePointForRun, rootProviderThreadsForProvider } from "./helpers.ts";
 import type { OrchestratorServices } from "./context.ts";
@@ -90,22 +90,20 @@ export const ensureSteeringMessage = Effect.fn("Orchestrator.ensureSteeringMessa
     });
   }
   if (isNativeMaintenanceCommand(message)) {
-    return yield* new OrchestratorDispatchError({
-      commandId: command.commandId,
-      commandType: command.type,
-      cause:
-        message.text.trim().toLowerCase() === "/compact"
-          ? "Context compaction must run as a separate turn. Queue it or wait for the active turn to finish."
-          : "Signing out must run as a separate turn. Queue it or wait for the active turn to finish.",
-    });
+    return yield* reject(
+      command,
+      "busy",
+      message.text.trim().toLowerCase() === "/compact"
+        ? "Context compaction must run as a separate turn. Queue it or wait for the active turn to finish."
+        : "Signing out must run as a separate turn. Queue it or wait for the active turn to finish.",
+    );
   }
   if (parseGoalCommand(message) !== null) {
-    return yield* new OrchestratorDispatchError({
-      commandId: command.commandId,
-      commandType: command.type,
-      cause:
-        "Goal commands must run as a separate turn. Queue it or wait for the active turn to finish.",
-    });
+    return yield* reject(
+      command,
+      "busy",
+      "Goal commands must run as a separate turn. Queue it or wait for the active turn to finish.",
+    );
   }
 });
 
@@ -168,68 +166,66 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
   }) {
     const targetRun = input.projection.runs.find((candidate) => candidate.id === input.targetRunId);
     if (targetRun === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: input.command.commandId,
-        commandType: input.command.type,
-        cause: `Target run ${input.targetRunId} was not found.`,
-      });
+      return yield* reject(
+        input.command,
+        "not_found",
+        `Target run ${input.targetRunId} was not found.`,
+      );
     }
     yield* ensureSteeringMessage(input.command, input);
     // An explicit restart already gives up the turn, so only steering holds commands back.
     if (!input.forceRestart && isSlashCommand(input)) {
-      return yield* new OrchestratorDispatchError({
-        commandId: input.command.commandId,
-        commandType: input.command.type,
-        cause:
-          "Commands must run as a separate turn. Queue it or wait for the active turn to finish.",
-      });
+      return yield* reject(
+        input.command,
+        "busy",
+        "Commands must run as a separate turn. Queue it or wait for the active turn to finish.",
+      );
     }
     const targetMessage = input.projection.messages.find(
       (message) => message.id === targetRun.userMessageId,
     );
     if (targetMessage !== undefined && isNativeMaintenanceCommand(targetMessage)) {
-      return yield* new OrchestratorDispatchError({
-        commandId: input.command.commandId,
-        commandType: input.command.type,
-        cause:
-          targetMessage.text.trim().toLowerCase() === "/compact"
-            ? "Wait for context compaction to finish before steering the thread."
-            : "Wait for sign-out to finish before steering the thread.",
-      });
+      return yield* reject(
+        input.command,
+        "busy",
+        targetMessage.text.trim().toLowerCase() === "/compact"
+          ? "Wait for context compaction to finish before steering the thread."
+          : "Wait for sign-out to finish before steering the thread.",
+      );
     }
     const rootNodeId = targetRun.rootNodeId;
     if (rootNodeId === null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: input.command.commandId,
-        commandType: input.command.type,
-        cause: `Target run ${targetRun.id} has no root node.`,
-      });
+      return yield* reject(
+        input.command,
+        "invalid",
+        `Target run ${targetRun.id} has no root node.`,
+      );
     }
     if (targetRun.status !== "running") {
-      return yield* new OrchestratorDispatchError({
-        commandId: input.command.commandId,
-        commandType: input.command.type,
-        cause: `Target run ${targetRun.id} is ${targetRun.status} and cannot be steered.`,
-      });
+      return yield* reject(
+        input.command,
+        "invalid",
+        `Target run ${targetRun.id} is ${targetRun.status} and cannot be steered.`,
+      );
     }
     // The run reads as running until its provider stops, but a steer accepted
     // after Stop never reaches the agent.
     if (yield* stopReachedRun(input.command, input.command.threadId, targetRun.id)) {
-      return yield* new OrchestratorDispatchError({
-        commandId: input.command.commandId,
-        commandType: input.command.type,
-        cause: `Target run ${targetRun.id} is stopping and cannot be steered.`,
-      });
+      return yield* reject(
+        input.command,
+        "busy",
+        `Target run ${targetRun.id} is stopping and cannot be steered.`,
+      );
     }
     const providerThread = input.projection.providerThreads.find(
       (candidate) => candidate.id === targetRun.providerThreadId,
     );
     if (providerThread === undefined || providerThread.providerSessionId === null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: input.command.commandId,
-        commandType: input.command.type,
-        cause: `Provider thread ${targetRun.providerThreadId} has no active provider session for steering.`,
-      });
+      return yield* reject(
+        input.command,
+        "invalid",
+        `Provider thread ${targetRun.providerThreadId} has no active provider session for steering.`,
+      );
     }
     const providerSessionId = providerThread.providerSessionId;
     const providerTurn = input.projection.providerTurns.find(
@@ -237,21 +233,21 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
         candidate.runAttemptId === targetRun.activeAttemptId && candidate.status === "running",
     );
     if (providerTurn === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: input.command.commandId,
-        commandType: input.command.type,
-        cause: `No running provider turn found for active run ${targetRun.id}.`,
-      });
+      return yield* reject(
+        input.command,
+        "invalid",
+        `No running provider turn found for active run ${targetRun.id}.`,
+      );
     }
     const sessionOption = yield* providerSessions
       .get(providerSessionId)
       .pipe(mapDispatchError(input.command));
     if (Option.isNone(sessionOption)) {
-      return yield* new OrchestratorDispatchError({
-        commandId: input.command.commandId,
-        commandType: input.command.type,
-        cause: `Provider session ${providerThread.providerSessionId} is not active.`,
-      });
+      return yield* reject(
+        input.command,
+        "invalid",
+        `Provider session ${providerThread.providerSessionId} is not active.`,
+      );
     }
 
     const session = sessionOption.value;
@@ -281,11 +277,7 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
           )
         : null;
     if (selectionTransition?.type === "reject") {
-      return yield* new OrchestratorDispatchError({
-        commandId: input.command.commandId,
-        commandType: input.command.type,
-        cause: selectionTransition.reason,
-      });
+      return yield* reject(input.command, "invalid", selectionTransition.reason);
     }
     const appendSteeringMessage = Effect.fn("Orchestrator.appendSteeringMessage")(
       function* (messageInput: {
@@ -879,11 +871,11 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
     });
     const interruptedAttemptId = targetRun.activeAttemptId;
     if (interruptedAttemptId === null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: input.command.commandId,
-        commandType: input.command.type,
-        cause: `Active run ${targetRun.id} has no attempt to interrupt.`,
-      });
+      return yield* reject(
+        input.command,
+        "invalid",
+        `Active run ${targetRun.id} has no attempt to interrupt.`,
+      );
     }
     yield* Ref.update(input.effects, (existing) => [
       ...existing,

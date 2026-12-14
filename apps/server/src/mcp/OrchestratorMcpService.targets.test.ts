@@ -4699,7 +4699,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       const cases = [
         {
           name: "string cause",
-          error: new OrchestratorDispatchError({ ...command, cause: reason }),
+          error: new OrchestratorDispatchError({ ...command, reason: "invalid", cause: reason }),
           rows: [failed],
           code: "invalid_request",
           message: `task_resume refused: ${reason}`,
@@ -4724,14 +4724,14 @@ describe("OrchestratorMcpService provider resolution", () => {
         },
         {
           name: "missing task",
-          error: new OrchestratorDispatchError({ ...command, cause: reason }),
+          error: new OrchestratorDispatchError({ ...command, reason: "invalid", cause: reason }),
           rows: [],
           code: "task_not_found",
           message: `task_resume refused: ${reason}`,
         },
         {
           name: "failed read",
-          error: new OrchestratorDispatchError({ ...command, cause: reason }),
+          error: new OrchestratorDispatchError({ ...command, reason: "invalid", cause: reason }),
           rows: [failed],
           readFails: true,
           code: "invalid_request",

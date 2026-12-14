@@ -48,7 +48,7 @@ import type { PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
 import { applyToProjection, projectionLastErrorClass } from "../ProjectionStore.ts";
 import { resolveQuotaBucketKeys } from "../QuotaRoutingService.ts";
 import { idleCompactionWindow } from "../IdleCompaction.ts";
-import { OrchestratorDispatchError } from "./errors.ts";
+import { reject } from "./errors.ts";
 import {
   type OrchestratorDispatchCommand,
   delegatedCompletionWakeDetail,
@@ -183,11 +183,7 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         : undefined,
     );
     if (projection.thread.worktreeCleanupState !== undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "This thread's worktree is fenced for cleanup.",
-      });
+      return yield* reject(command, "busy", "This thread's worktree is fenced for cleanup.");
     }
     if (
       command.createdBy === "user" &&
@@ -261,11 +257,11 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         projection.thread.deletedAt !== null ||
         projection.runtimeRequests.some((request) => request.status === "pending")
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "This thread can no longer be resumed from that run.",
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          "This thread can no longer be resumed from that run.",
+        );
       }
     }
     if (command.usageLimitContinuationOfRunId !== undefined && quotaSwitch === undefined) {
@@ -717,11 +713,7 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         ? null
         : outputRequestProblem(command.outputSchema, command);
     if (schemaProblem !== null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: schemaProblem,
-      });
+      return yield* reject(command, "invalid", schemaProblem);
     }
     const output = outputSchema === undefined ? {} : { outputSchema };
     if (
@@ -773,11 +765,11 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
             dispatchMode.type === "start_immediately"
           )))
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "Notifications must be server- or provider-created queued messages.",
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        "Notifications must be server- or provider-created queued messages.",
+      );
     }
     let delegatedCompletion: OrchestrationV2ConversationMessage["delegatedCompletion"] | undefined;
     let waveNoticeText: string | undefined;
@@ -788,11 +780,11 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         command.creationSource !== "server" ||
         dispatchMode.type !== "queue_after_active"
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Delegated completion delivery must be a server-created queued message.",
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          "Delegated completion delivery must be a server-created queued message.",
+        );
       }
       const parentRun = projection.runs.find(
         (candidate) => candidate.id === requestedCompletion.parentRunId,
@@ -808,11 +800,11 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
           command.steerFollowUpOfRunId === undefined &&
           !isUndeliveredMailboxSteer(projection, command.messageId))
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Delegated completion delivery is no longer dispatchable.",
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          "Delegated completion delivery is no longer dispatchable.",
+        );
       }
       const waveNotice = delivery.waveNotice;
       waveNoticeText = waveNotice?.text;
@@ -954,28 +946,24 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
             .pipe(mapDispatchError(command));
     const sourcePlan = sourcePlanArtifact?.kind === "proposed_plan" ? sourcePlanArtifact : null;
     if (command.sourcePlanRef !== undefined && sourcePlan === null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Proposed plan ${command.sourcePlanRef.planId} does not exist on thread ${command.sourcePlanRef.threadId}.`,
-      });
+      return yield* reject(
+        command,
+        "not_found",
+        `Proposed plan ${command.sourcePlanRef.planId} does not exist on thread ${command.sourcePlanRef.threadId}.`,
+      );
     }
     if (
       sourcePlanProjection !== null &&
       sourcePlanProjection.thread.projectId !== projection.thread.projectId
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Proposed plan ${command.sourcePlanRef?.planId} belongs to a different project.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Proposed plan ${command.sourcePlanRef?.planId} belongs to a different project.`,
+      );
     }
     if (sourcePlan !== null && sourcePlan.status !== "active") {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Proposed plan ${sourcePlan.id} is not active.`,
-      });
+      return yield* reject(command, "invalid", `Proposed plan ${sourcePlan.id} is not active.`);
     }
     const completeSourcePlan = (occurredAt: DateTime.Utc) =>
       sourcePlan === null
@@ -1208,11 +1196,11 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
           (candidate) => candidate.id === queueBehindRun?.providerThreadId,
         );
       if (queueProviderThread === undefined && !drainHeld) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Active run ${queueBehindRun?.id} has no provider thread for queued dispatch.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Active run ${queueBehindRun?.id} has no provider thread for queued dispatch.`,
+        );
       }
       const now = yield* DateTime.now;
       const ordinal = nextRunOrdinal(projection);

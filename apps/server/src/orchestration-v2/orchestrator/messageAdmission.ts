@@ -25,9 +25,9 @@ import {
   selectQuotaFailoverCandidates,
 } from "../QuotaRoutingService.ts";
 import {
-  OrchestratorDispatchError,
   OrchestratorProjectionError,
   OrchestratorSubagentThreadReadOnlyError,
+  reject,
 } from "./errors.ts";
 import {
   type ObservedQuotaFailure,
@@ -322,37 +322,33 @@ export const makeMessageAdmission = (ctx: OrchestratorServices & OrchestratorCor
       .pipe(mapDispatchError(command));
     const run = projection.runs.find((candidate) => candidate.id === command.runId);
     if (run?.outputSchema === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Run ${command.runId} was not asked for a result.`,
-      });
+      return yield* reject(command, "invalid", `Run ${command.runId} was not asked for a result.`);
     }
     // The service picks the active run, but the run can end before this command is its turn. A
     // turn that completed without its result still owes it, and a later turn may give it.
     const owes =
       run.delegatedTaskId === undefined && run.status === "completed" && run.output === undefined;
     if (run.delegatedTaskId !== undefined && delegatedOutputTooLarge(command.value)) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `The delegated result exceeds ${MAX_DELEGATED_RESULT_BYTES} UTF-8 bytes.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `The delegated result exceeds ${MAX_DELEGATED_RESULT_BYTES} UTF-8 bytes.`,
+      );
     }
     if (!isActiveRun(run) && !owes) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Run ${command.runId} is ${run.status} and takes no result.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Run ${command.runId} is ${run.status} and takes no result.`,
+      );
     }
     // A stopped run stays active until its provider settles; what it submits then is not kept.
     if (yield* stopReachedRun(command, command.threadId, run.id)) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Run ${command.runId} was stopped and takes no result.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Run ${command.runId} was stopped and takes no result.`,
+      );
     }
     const now = yield* DateTime.now;
     yield* emit(

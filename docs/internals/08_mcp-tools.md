@@ -51,6 +51,15 @@ declaration:
   offered to outside clients ("refuses to build a thread-bound tool that outside clients would be
   offered").
 
+## Refused commands
+
+A decision that refuses a command fails with `reject(command, reason, cause)` from
+[`orchestrator/errors.ts`](../../apps/server/src/orchestration-v2/orchestrator/errors.ts), where
+`reason` is `invalid`, `not_found`, `conflict`, or `busy`. MCP tools map that reason to a failure
+`code` and `retryable` only through `dispatchRejectionFailure` in
+[`threadAccess.ts`](../../apps/server/src/mcp/threadAccess.ts), never by matching cause text
+([`threadAccess.test.ts`](../../apps/server/src/mcp/threadAccess.test.ts)).
+
 ## Asking the person mid-call
 
 [`McpClientInput.ts`](../../apps/server/src/mcp/McpClientInput.ts) lets a handler ask for approval

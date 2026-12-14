@@ -1189,6 +1189,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const asked: Array<ReadonlyArray<string>> = [];
+      const reran: Array<ReadonlyArray<string>> = [];
       let failing = 0;
       const check = (name: string, status: "success" | "failure" | "cancelled") => ({
         name,
@@ -1214,7 +1215,11 @@ it.effect(
                   ),
                 ],
               }),
-            rerunChecks: () => Effect.die("cannot rerun a partial name"),
+            rerunChecks: (input) =>
+              Effect.sync(() => {
+                reran.push(input.checks.map((entry) => entry.name));
+                return [];
+              }),
             getCheckLogs: (input) =>
               Effect.sync(() => {
                 asked.push(input.checks.map((entry) => entry.name));
@@ -1231,8 +1236,13 @@ it.effect(
       const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
       yield* service.checkLogs({ ...reference, tailLines: 50 });
       yield* service.checkLogs({ ...reference, check: "lIn", tailLines: 50 });
-      const refused = yield* Effect.flip(service.rerunChecks({ ...reference, check: "lIn" }));
-      assert.include(refused.message, "No check is named lIn");
+      // ci_rerun matches names as ci_logs does, and an exact name re-runs only that check.
+      yield* service.rerunChecks({ ...reference, check: "lIn" });
+      yield* service.rerunChecks({ ...reference, check: "t" });
+      yield* service.rerunChecks({ ...reference, check: "test" });
+      const refused = yield* Effect.flip(service.rerunChecks({ ...reference, check: "Deploy" }));
+      assert.include(refused.message, "No check matches Deploy");
+      assert.deepStrictEqual(reran, [["Lint"], ["Lint", "Test"], ["Test"]]);
       const missing = yield* Effect.flip(
         service.checkLogs({ ...reference, check: "Deploy", tailLines: 50 }),
       );
@@ -1265,13 +1275,13 @@ it.effect("defaults the ci_logs mode and caps the returned log text", () =>
   Effect.gen(function* () {
     const seen: Array<{ readonly failedStepOnly?: boolean; readonly tailLines: number }> = [];
     const returned: Array<string> = [];
-    const check = (name: string, status: "failure" | "cancelled") => ({
+    const check = (name: string, status: "success" | "failure" | "cancelled") => ({
       name,
       status,
       description: null,
       url: `https://github.com/acme/web/runs/${name.length}`,
     });
-    let checks = [check("Test", "failure"), check("E2E", "cancelled")];
+    let checks = [check("Test", "failure"), check("E2E", "cancelled"), check("Lint", "success")];
     const service = yield* makeService({
       projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
       providers: [
@@ -1298,17 +1308,30 @@ it.effect("defaults the ci_logs mode and caps the returned log text", () =>
     const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
 
     yield* service.checkLogs({ ...reference });
+    // Naming a failed check keeps the failed-step default; a passing one reads its tail.
     yield* service.checkLogs({ ...reference, check: "test" });
+    yield* service.checkLogs({ ...reference, check: "lint" });
     yield* service.checkLogs({ ...reference, failedStepOnly: false });
     yield* service.checkLogs({ ...reference, check: "test", failedStepOnly: true });
     yield* service.checkLogs({ ...reference, tailLines: 40 });
     assert.deepStrictEqual(seen, [
+      { failedStepOnly: true, tailLines: 80 },
       { failedStepOnly: true, tailLines: 80 },
       { tailLines: 200 },
       { tailLines: 200 },
       { failedStepOnly: true, tailLines: 80 },
       { failedStepOnly: true, tailLines: 40 },
     ]);
+
+    // A name matching a failed and a passing check reads each its own way, in the checks' order.
+    seen.length = 0;
+    checks = [check("Lint", "success"), check("Test", "failure")];
+    const both = yield* service.checkLogs({ ...reference, check: "t" });
+    assert.deepStrictEqual(seen, [{ failedStepOnly: true, tailLines: 80 }, { tailLines: 200 }]);
+    assert.deepStrictEqual(
+      both.map(({ name }) => name),
+      ["Lint", "Test"],
+    );
 
     seen.length = 0;
     returned.length = 0;

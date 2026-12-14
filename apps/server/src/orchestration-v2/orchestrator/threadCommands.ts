@@ -43,12 +43,13 @@ import { DispatchModeLimit } from "../DispatchModeLimit.ts";
 import { forkableSourceRunStatusError, isForkableSourceRunStatus } from "../ThreadForkService.ts";
 import {
   OrchestratorCommandRejectedError,
-  OrchestratorDispatchError,
   OrchestratorProjectionError,
   OrchestratorProviderAdapterError,
   OrchestratorProviderSelectionBusyError,
   OrchestratorSubagentThreadReadOnlyError,
   OrchestratorThreadAlreadyExistsError,
+  type DispatchRejectionReason,
+  reject,
 } from "./errors.ts";
 import {
   RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE,
@@ -247,19 +248,15 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         ),
       );
     if (thread.deletedAt !== null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} is deleted.`,
-      });
+      return yield* reject(command, "not_found", `Thread ${command.threadId} is deleted.`);
     }
     const visitedAt = DateTime.make(command.visitedAt);
     if (Option.isNone(visitedAt)) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} visit time ${command.visitedAt} is not a valid timestamp.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Thread ${command.threadId} visit time ${command.visitedAt} is not a valid timestamp.`,
+      );
     }
     const movesForward =
       thread.lastVisitedAt === null ||
@@ -347,11 +344,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         // One wake cannot drop the news of just some of its pull requests; the sender splits it.
         (entries.length > 1 && outdated.some(Boolean))
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "The pull request watch ended or its thread settled while it was read.",
-        });
+        return yield* reject(
+          command,
+          "conflict",
+          "The pull request watch ended or its thread settled while it was read.",
+        );
       }
       for (const { entry } of entries) {
         const { includesRemarks: _, ...mutation } = entry;
@@ -437,11 +434,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
       ),
     );
     if (thread.deletedAt !== null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} is deleted.`,
-      });
+      return yield* reject(command, "not_found", `Thread ${command.threadId} is deleted.`);
     }
     if (
       command.type === "thread.pull-request.watch" &&
@@ -460,11 +453,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         thread.settledAt !== null ||
         thread.archivedAt !== null)
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} is settled or archived and cannot watch pull requests.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Thread ${command.threadId} is settled or archived and cannot watch pull requests.`,
+      );
     }
     // Child tasks report to their parent, which owns PR monitoring; child watches would cause unrelated wakes.
     if (
@@ -472,11 +465,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
       command.watching &&
       thread.lineage.relationshipToParent === "subagent"
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} is a subagent; its parent thread watches pull requests.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Thread ${command.threadId} is a subagent; its parent thread watches pull requests.`,
+      );
     }
     // Agent watches use the latest executed run to catch calls racing Stop; users can still watch.
     if (
@@ -489,11 +482,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         .pipe(mapDispatchError(command));
       const latest = latestExecutedRun(runs);
       if (latest !== null && (yield* stopReachedRun(command, command.threadId, latest.id))) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} was stopped.`,
-        });
+        return yield* reject(command, "invalid", `Thread ${command.threadId} was stopped.`);
       }
     }
     if (
@@ -501,33 +490,29 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
       thread.worktreeCleanupState !== undefined &&
       (command.worktreePath !== undefined || command.branch !== undefined)
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "This thread's worktree is fenced for cleanup.",
-      });
+      return yield* reject(command, "busy", "This thread's worktree is fenced for cleanup.");
     }
     if (
       command.type === "thread.metadata.update" &&
       command.expectedWorktreePath !== undefined &&
       command.expectedWorktreePath !== thread.worktreePath
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} worktree changed before the metadata update could be applied.`,
-      });
+      return yield* reject(
+        command,
+        "conflict",
+        `Thread ${command.threadId} worktree changed before the metadata update could be applied.`,
+      );
     }
     if (
       command.type === "thread.metadata.update" &&
       command.expectedBranch !== undefined &&
       command.expectedBranch !== thread.branch
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} branch changed before the metadata update could be applied.`,
-      });
+      return yield* reject(
+        command,
+        "conflict",
+        `Thread ${command.threadId} branch changed before the metadata update could be applied.`,
+      );
     }
     if (command.type === "thread.metadata.update" && command.expectedEmpty === true) {
       const records = yield* projectionStore
@@ -537,11 +522,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         .getMessageCount(command.threadId)
         .pipe(mapDispatchError(command));
       if (messageCount > 0 || records.runs.length > 0)
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} is no longer empty.`,
-        });
+        return yield* reject(command, "invalid", `Thread ${command.threadId} is no longer empty.`);
     }
     if (
       (command.type === "thread.settle" ||
@@ -551,18 +532,14 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         command.type === "thread.pull-request.sync") &&
       thread.archivedAt !== null
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} is archived.`,
-      });
+      return yield* reject(command, "invalid", `Thread ${command.threadId} is archived.`);
     }
     if (command.type === "thread.active.reorder" && thread.settledOverride === "settled") {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} is not active and cannot be reordered.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Thread ${command.threadId} is not active and cannot be reordered.`,
+      );
     }
     if (command.type === "thread.pull-request.sync") {
       const project = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
@@ -593,11 +570,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
           command.expected.branchPullRequest,
         )
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} changed before pull request discovery.`,
-        });
+        return yield* reject(
+          command,
+          "conflict",
+          `Thread ${command.threadId} changed before pull request discovery.`,
+        );
       }
     }
     if (command.type === "thread.settle") {
@@ -616,11 +593,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
           undefined,
         )?.id !== command.expectedLatestRunId
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "The thread received another run before settlement.",
-        });
+        return yield* reject(
+          command,
+          "conflict",
+          "The thread received another run before settlement.",
+        );
       }
       const queuedMessages = yield* projectionStore
         .getMessagesById(
@@ -680,11 +657,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
               ? "is still running background agents or commands, and settling would end them. Wait for them to finish, or press Stop, then settle."
               : null;
       if (blocker !== null) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} ${blocker}`,
-        });
+        return yield* reject(command, "busy", `Thread ${command.threadId} ${blocker}`);
       }
 
       for (const request of pendingRequests) {
@@ -799,12 +772,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         .pipe(mapDispatchError(command));
       for (const session of liveSessions) {
         if (yield* sessionHasBackgroundWork(session, providerThreads)) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause:
-              "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again.",
-          });
+          return yield* reject(
+            command,
+            "busy",
+            "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again.",
+          );
         }
       }
     }
@@ -820,11 +792,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
       const failure = latestRootProviderFailure(run, projection.turnItems);
       const resetMs = Date.parse(command.limitRecovery.resetAt);
       if (thread.settledOverride === "settled") {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "The thread is settled. Un-settle it to resume at the reset.",
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          "The thread is settled. Un-settle it to resume at the reset.",
+        );
       }
       if (
         !Number.isFinite(resetMs) ||
@@ -835,11 +807,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         resetMs <= DateTime.toEpochMillis(run.completedAt ?? run.requestedAt) ||
         projection.runtimeRequests.some((request) => request.status === "pending")
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "The provider limit changed before recovery could be configured.",
-        });
+        return yield* reject(
+          command,
+          "conflict",
+          "The provider limit changed before recovery could be configured.",
+        );
       }
     }
     let restoredUnsettledAt: DateTime.Utc | null | undefined;
@@ -849,11 +821,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
           ? Option.some(null)
           : DateTime.make(command.restoreUnsettledAt);
       if (Option.isNone(parsed)) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} unsettle anchor ${command.restoreUnsettledAt} is not a valid time.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Thread ${command.threadId} unsettle anchor ${command.restoreUnsettledAt} is not a valid time.`,
+        );
       }
       restoredUnsettledAt = parsed.value;
     }
@@ -868,11 +840,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         );
       const latestRunCompletedAt = shell?.latestRunCompletedAt ?? null;
       if (latestRunCompletedAt === null) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} has no completed run to mark unread.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Thread ${command.threadId} has no completed run to mark unread.`,
+        );
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
@@ -1502,11 +1474,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         (candidate) => candidate.id === command.providerSessionId,
       );
       if (session === undefined) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Provider session ${command.providerSessionId} does not belong to thread ${command.threadId}.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Provider session ${command.providerSessionId} does not belong to thread ${command.threadId}.`,
+        );
       }
       const now = yield* DateTime.now;
       yield* emit(
@@ -1547,12 +1519,8 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
-    const reject = (cause: string) =>
-      new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} ${cause}`,
-      });
+    const refuse = (reason: DispatchRejectionReason, cause: string) =>
+      reject(command, reason, `Thread ${command.threadId} ${cause}`);
     const projection = yield* projectionStore
       .getThreadRecords(command.threadId, ["runs", "runtimeRequests"], { turnItemTypes: [] })
       .pipe(
@@ -1561,19 +1529,19 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         ),
       );
     const thread = projection.thread;
-    if (thread.deletedAt !== null) return yield* reject("is deleted.");
+    if (thread.deletedAt !== null) return yield* refuse("not_found", "is deleted.");
     if (threadHasUnfinishedWork(projection)) {
-      return yield* reject("still has work in progress. Finish or stop it first.");
+      return yield* refuse("busy", "still has work in progress. Finish or stop it first.");
     }
     const current = yield* projects.get(thread.projectId).pipe(mapDispatchError(command));
     const target = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
     if (Option.isNone(target) || target.value.deletedAt !== null) {
-      return yield* reject(`cannot move to missing project ${command.projectId}.`);
+      return yield* refuse("not_found", `cannot move to missing project ${command.projectId}.`);
     }
     // The thread always lands in the project root, so the move must not change its cwd.
     const cwd = thread.worktreePath ?? Option.getOrUndefined(current)?.workspaceRoot;
     if (cwd !== target.value.workspaceRoot) {
-      return yield* reject(`does not work in ${target.value.workspaceRoot}.`);
+      return yield* refuse("invalid", `does not work in ${target.value.workspaceRoot}.`);
     }
     const now = yield* DateTime.now;
     yield* emit(
@@ -1619,11 +1587,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
     // Read under the source's lock; validate the modes copied here, not an earlier read.
     yield* refuseAboveDispatchModeLimit(command, command.sourceThreadId, sourceProjection.thread);
     if (sourceProjection.thread.deletedAt !== null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.sourceThreadId} was deleted.`,
-      });
+      return yield* reject(command, "not_found", `Thread ${command.sourceThreadId} was deleted.`);
     }
     if ((yield* findThread(command.targetThreadId)) !== null) {
       return yield* new OrchestratorThreadAlreadyExistsError({
@@ -1633,27 +1597,19 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
     }
 
     if (sourceProjection.thread.worktreeCleanupState !== undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "The source worktree is fenced for cleanup.",
-      });
+      return yield* reject(command, "busy", "The source worktree is fenced for cleanup.");
     }
     const sourceRun = runForSourcePoint(sourceProjection, command.sourcePoint);
 
     if (sourceRun === null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `No stable source run was found for fork source ${command.sourcePoint.type}.`,
-      });
+      return yield* reject(
+        command,
+        "not_found",
+        `No stable source run was found for fork source ${command.sourcePoint.type}.`,
+      );
     }
     if (sourceRun !== null && !isForkableSourceRunStatus(sourceRun.status)) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: forkableSourceRunStatusError(sourceRun),
-      });
+      return yield* reject(command, "invalid", forkableSourceRunStatusError(sourceRun));
     }
     const sourceProviderThread =
       sourceRun === null ? undefined : providerThreadForRun(sourceProjection, sourceRun);
@@ -2000,25 +1956,21 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
       yield* validateQuestionAttachments(command, context);
       const runtimeRequest = context.request;
       if (runtimeRequest === undefined) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Runtime request ${command.requestId} was not found.`,
-        });
+        return yield* reject(
+          command,
+          "not_found",
+          `Runtime request ${command.requestId} was not found.`,
+        );
       }
       if (runtimeRequest.status !== "pending") {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Runtime request ${command.requestId} is ${runtimeRequest.status}.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Runtime request ${command.requestId} is ${runtimeRequest.status}.`,
+        );
       }
       if (runtimeRequest.responseCapability.type === "not_resumable") {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: runtimeRequest.responseCapability.reason,
-        });
+        return yield* reject(command, "invalid", runtimeRequest.responseCapability.reason);
       }
       if (
         command.feedback !== undefined &&
@@ -2028,11 +1980,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
           command.decision !== "decline" ||
           !command.feedback.trim())
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Feedback requires a live approval that supports it and a decline decision.",
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          "Feedback requires a live approval that supports it and a decline decision.",
+        );
       }
       const providerSessionId =
         runtimeRequest.responseCapability.type === "live"
@@ -2058,11 +2010,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
       }
       const providerSession = context.session;
       if (providerSessionId !== null && providerSession === undefined) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Provider session ${providerSessionId} was not found.`,
-        });
+        return yield* reject(
+          command,
+          "not_found",
+          `Provider session ${providerSessionId} was not found.`,
+        );
       }
       const attachmentsByQuestionId = Object.values(command.attachmentsByQuestionId ?? {}).some(
         (attachments) => attachments.length > 0,
@@ -2101,11 +2053,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
             !attachmentAnswerIds.has(question.id),
         )
       ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Answer each question before sending.",
-        });
+        return yield* reject(command, "invalid", "Answer each question before sending.");
       }
       const replies: string[] = [];
       if (
@@ -2113,11 +2061,11 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         resolvedNodeStatus !== "cancelled"
       ) {
         if (approvalTurnItem?.type !== "user_input_request") {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: "The question for this request was not found.",
-          });
+          return yield* reject(
+            command,
+            "not_found",
+            "The question for this request was not found.",
+          );
         }
         const thread = yield* projectionStore
           .getThread(command.threadId)
@@ -2130,11 +2078,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
             thread.providerInstanceId,
           )
         ) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: "The provider for this project is disabled.",
-          });
+          return yield* reject(command, "invalid", "The provider for this project is disabled.");
         }
         const questionIds = new Set(approvalTurnItem.questions.map((question) => question.id));
         if (
@@ -2143,11 +2087,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
               questionIds.has(questionId) || isMessageQuestionAnswer(answer),
           )
         ) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: "Answer each question before sending.",
-          });
+          return yield* reject(command, "invalid", "Answer each question before sending.");
         }
         for (const question of approvalTurnItem.questions) {
           const answer = answers?.[question.id];
@@ -2165,11 +2105,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
           // Clients send "" for a skipped optional question or an attachment-only answer.
           if (!answered && !attachmentAnswerIds.has(question.id)) {
             if (question.required === false) continue;
-            return yield* new OrchestratorDispatchError({
-              commandId: command.commandId,
-              commandType: command.type,
-              cause: "Answer each question before sending.",
-            });
+            return yield* reject(command, "invalid", "Answer each question before sending.");
           }
           if (!answered) {
             replies.push(question.question);
@@ -2179,11 +2115,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
           replies.push(`${question.question}\n${text.trim()}`);
         }
         if (replies.length === 0) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: "Enter an answer before sending.",
-          });
+          return yield* reject(command, "invalid", "Enter an answer before sending.");
         }
       }
 
@@ -2471,18 +2403,14 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
           ),
         );
       if (request === undefined || request.status !== "pending") {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "This question has already been answered.",
-        });
+        return yield* reject(command, "invalid", "This question has already been answered.");
       }
       if (request.kind !== "user_input" || request.responseCapability.type !== "message") {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "This question needs an answer. Answer it or stop the turn.",
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          "This question needs an answer. Answer it or stop the turn.",
+        );
       }
       yield* dispatchRuntimeRequestRespond(
         {

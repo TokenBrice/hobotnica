@@ -37,6 +37,7 @@ import {
   OrchestratorDispatchError,
   OrchestratorProjectionError,
   OrchestratorProviderAdapterError,
+  reject,
 } from "./errors.ts";
 import {
   FRESH_CONTEXT_DETACH_REASON,
@@ -178,11 +179,11 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
       });
     }
     if (freshContext && pendingForkTransfer !== undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "A fresh session can't start while a fork is still being applied.",
-      });
+      return yield* reject(
+        command,
+        "busy",
+        "A fresh session can't start while a fork is still being applied.",
+      );
     }
     const ordinal = nextRunOrdinal(projection);
     const runId = idAllocator.derive.run({ threadId: command.threadId, ordinal });
@@ -214,11 +215,7 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
           .pipe(mapDispatchError(command))
       : null;
     if (quotaSwitch !== undefined && providerSwitchPlan?.transition.type === "reject") {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: providerSwitchPlan.transition.reason,
-      });
+      return yield* reject(command, "invalid", providerSwitchPlan.transition.reason);
     }
     const canResumeAcrossInstances =
       !freshContext &&
@@ -239,13 +236,13 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
       if (yield* sessionHasBackgroundWork(detaching, projection.providerThreads)) {
         // A schedule has nobody to wait or press Stop; like a queued fresh start, leave it running.
         if (freshContext && command.scheduledTaskId !== undefined) continue;
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: freshContext
+        return yield* reject(
+          command,
+          "busy",
+          freshContext
             ? "The current session is still running background agents or commands, and a fresh session would end them. Wait for them to finish, or press Stop, then send the message again."
             : "The previous provider is still running background agents or commands, and switching would end them. Wait for them to finish, or press Stop, then send the message again.",
-        });
+        );
       }
       sessionsToDetach.push(detaching);
     }
@@ -564,18 +561,18 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
       sideChatFork && pendingForkTransfer.sourcePoint.runId === undefined;
     if (pendingForkTransfer !== undefined) {
       if (!sideChatWithoutSource && (sourceRun === null || sourceProviderThread === undefined)) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Pending fork transfer ${pendingForkTransfer.id} has no resolvable source provider thread.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Pending fork transfer ${pendingForkTransfer.id} has no resolvable source provider thread.`,
+        );
       }
       if (pendingForkTransfer.sourceProviderInstanceId === null) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Pending fork transfer ${pendingForkTransfer.id} has no source provider.`,
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          `Pending fork transfer ${pendingForkTransfer.id} has no source provider.`,
+        );
       }
     }
 

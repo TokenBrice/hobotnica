@@ -8,11 +8,21 @@ import {
 import * as Schema from "effect/Schema";
 import { isEventSinkStreamOverflow } from "../EventSink.ts";
 
+export const DispatchRejectionReason = Schema.Literals([
+  "invalid",
+  "not_found",
+  "conflict",
+  "busy",
+]);
+export type DispatchRejectionReason = typeof DispatchRejectionReason.Type;
+
 export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDispatchError>()(
   "OrchestratorDispatchError",
   {
     commandId: CommandId,
     commandType: Schema.String,
+    // Absent on infrastructure failures; set when a decision refused the command.
+    reason: Schema.optional(DispatchRejectionReason),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -20,6 +30,18 @@ export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDi
     return `Failed to dispatch orchestration command ${this.commandType} (${this.commandId}).`;
   }
 }
+
+export const reject = (
+  command: { readonly commandId: CommandId; readonly type: string },
+  reason: DispatchRejectionReason,
+  cause: string,
+) =>
+  new OrchestratorDispatchError({
+    commandId: command.commandId,
+    commandType: command.type,
+    reason,
+    cause,
+  });
 
 export class OrchestratorThreadAlreadyExistsError extends Schema.TaggedError<OrchestratorThreadAlreadyExistsError>()(
   "OrchestratorThreadAlreadyExistsError",

@@ -27,7 +27,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import { isUndeliveredMailboxSteer } from "../NotificationMailbox.ts";
 import * as WaveCoordinator from "../WaveCoordinator.ts";
-import { OrchestratorDispatchError } from "./errors.ts";
+import { reject } from "./errors.ts";
 import {
   delegatedCompletionWakeDetail,
   hasLiveRun,
@@ -479,11 +479,11 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
       (candidate) => candidate.id === command.taskId && candidate.origin === "app_owned",
     );
     if (task === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Delegated task ${command.taskId} is not an app-owned task of thread ${command.parentThreadId}.`,
-      });
+      return yield* reject(
+        command,
+        "not_found",
+        `Delegated task ${command.taskId} is not an app-owned task of thread ${command.parentThreadId}.`,
+      );
     }
     if (
       task.completionWake === "group_barrier" &&

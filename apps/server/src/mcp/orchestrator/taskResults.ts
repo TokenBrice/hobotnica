@@ -449,11 +449,46 @@ export const makeTaskResults = (
     return yield* prepareTaskResult(scope, task, waitTimedOut);
   });
 
+  // A child whose finish never reached its parent (a dropped reaction) settles on the next read,
+  // not at the next restart. Recovery takes the parent's lock and keeps stop and timeout precedence.
+  const settleLostCompletion = Effect.fn("OrchestratorMcpService.settleLostCompletion")(function* (
+    task: OrchestrationV2Subagent & { readonly childThreadId: ThreadId },
+  ) {
+    yield* threadManagement.recoverDelegatedTask(task.childThreadId).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to settle a delegated task on read", {
+          taskId: task.id,
+          cause,
+        }),
+      ),
+    );
+    const settled = (yield* loadTasks(task.threadId, [task.id])).find(
+      (candidate) => candidate.id === task.id,
+    );
+    return settled !== undefined && decodeDelegatedTaskRow(settled)._tag === "Settled"
+      ? settled
+      : undefined;
+  });
+
   const prepareTaskResult = Effect.fn("OrchestratorMcpService.prepareTaskResult")(function* (
     scope: McpThreadInvocationScope,
     task: OrchestrationV2Subagent,
     waitTimedOut = false,
     recordedWaveStatus?: OrchestratorMcpWaveStatusResult["status"],
+  ) {
+    const prepared = yield* readTaskResult(scope, task, waitTimedOut, recordedWaveStatus);
+    if (!prepared.lostCompletion || task.childThreadId === null) return prepared;
+    const settled = yield* settleLostCompletion({ ...task, childThreadId: task.childThreadId });
+    return settled === undefined
+      ? prepared
+      : yield* readTaskResult(scope, settled, waitTimedOut, recordedWaveStatus);
+  });
+
+  const readTaskResult = Effect.fn("OrchestratorMcpService.readTaskResult")(function* (
+    scope: McpThreadInvocationScope,
+    task: OrchestrationV2Subagent,
+    waitTimedOut: boolean,
+    recordedWaveStatus: OrchestratorMcpWaveStatusResult["status"] | undefined,
   ) {
     if (task.childThreadId === null) {
       const response = remoteTaskResult(task, waitTimedOut);
@@ -463,6 +498,7 @@ export const makeTaskResults = (
         canWake: true,
         cancellableWhileBound: false,
         acknowledge: acknowledgeTaskResult(scope, task, response.status),
+        lostCompletion: false,
       };
     }
     const durable = decodeDelegatedTaskRow(task);
@@ -745,6 +781,10 @@ export const makeTaskResults = (
       canWake: durable.delivery._tag !== "Disposed",
       cancellableWhileBound,
       acknowledge: acknowledgeTaskResult(scope, task, status),
+      lostCompletion:
+        (durable._tag === "Active" || durable._tag === "Cancelling") &&
+        taskWorkState === "result_available" &&
+        !restartPending,
     };
   });
 

@@ -2675,7 +2675,7 @@ describe("source control tools", () => {
     }),
   );
 
-  it.effect("updates labels, requests reviewers by login, and closes the PR", () =>
+  it.effect("updates labels, requests user and org/team reviewers, and closes the PR", () =>
     Effect.gen(function* () {
       const calls: Array<unknown> = [];
       const harness = yield* makeHarness({
@@ -2683,27 +2683,6 @@ describe("source control tools", () => {
         pullRequests: {
           setLabels: (input) =>
             Effect.sync(() => void calls.push(["labels", input.labels, input.applied])),
-          reviewerCandidates: (input) =>
-            Effect.succeed({
-              candidates: [
-                {
-                  id: "MDQ6VXNlcjE=",
-                  kind: "user",
-                  login: input.query === "Octo" ? "octo" : "x",
-                  name: null,
-                  avatarUrl: null,
-                  isRequested: false,
-                },
-                {
-                  id: "core",
-                  kind: "team",
-                  login: "acme/core",
-                  name: null,
-                  avatarUrl: null,
-                  isRequested: false,
-                },
-              ],
-            } as never),
           requestReviewers: (input) =>
             Effect.sync(() => void calls.push(["reviewers", input.reviewers])),
           runAction: (input) => Effect.sync(() => void calls.push(["action", input.action])),
@@ -2712,7 +2691,7 @@ describe("source control tools", () => {
       yield* harness.call("pull_request_update", {
         addLabels: ["bug"],
         removeLabels: ["wip"],
-        requestReviewers: ["Octo", "acme/core"],
+        requestReviewers: ["Octo", "acme/core", "@hubot"],
         state: "closed",
         updateBranch: true,
       });
@@ -2722,17 +2701,14 @@ describe("source control tools", () => {
         [
           "reviewers",
           [
-            { id: "MDQ6VXNlcjE=", kind: "user" },
+            { id: "Octo", kind: "user" },
             { id: "core", kind: "team" },
+            { id: "hubot", kind: "user" },
           ],
         ],
         ["action", "update-branch"],
         ["action", "close"],
       ]);
-      const unknown = yield* harness
-        .call("pull_request_update", { requestReviewers: ["nobody"] })
-        .pipe(Effect.flip);
-      expect(unknown.message).toContain("No reviewer named nobody");
     }),
   );
 });

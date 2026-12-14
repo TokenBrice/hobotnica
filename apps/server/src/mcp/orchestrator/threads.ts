@@ -517,12 +517,36 @@ export const makeThreads = (
         ...(input.untilOutput === true ? { untilOutput: true } : {}),
       })
       .pipe(Effect.mapError(threadManagementFailure));
-    const status = result.run === null ? "idle" : runOutcome(result.run);
     // A task's first run carries no task id; the child's untagged runs continue that task
     // until it has a result.
     const taskId =
       result.run?.delegatedTaskId ??
       (target.thread.forkedFrom?.type === "node" ? target.thread.forkedFrom.nodeId : undefined);
+    const owner = target.thread.lineage?.parentThreadId;
+    // A delegated child that finished without its parent hearing settles its task here.
+    if (
+      result.run !== null &&
+      !result.timedOut &&
+      taskId !== undefined &&
+      owner !== undefined &&
+      owner !== null &&
+      (yield* loadTasks(owner, [taskId])).some(
+        (task) =>
+          task.id === taskId &&
+          task.origin === "app_owned" &&
+          task.childThreadId === input.threadId &&
+          task.result === null,
+      )
+    )
+      yield* threadManagement.recoverDelegatedTask(input.threadId).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to settle a delegated task on wait", {
+            threadId: input.threadId,
+            cause,
+          }),
+        ),
+      );
+    const status = result.run === null ? "idle" : runOutcome(result.run);
     const ownedTask =
       result.timedOut &&
       status !== "waiting" &&

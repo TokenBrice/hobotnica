@@ -13,7 +13,7 @@ import { goalCommandStopsActiveRun, isNativeMaintenanceCommand } from "../Comman
 import { withoutGuestAttribution } from "../guestAttribution.ts";
 import type { PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "../QueuedRunOrder.ts";
-import { OrchestratorDispatchError } from "./errors.ts";
+import { reject } from "./errors.ts";
 import { isLiveRun, queuedRunModelSelection } from "./helpers.ts";
 import type { OrchestratorServices } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
@@ -69,19 +69,11 @@ export const makeQueuedMessageCommands = (
       { turnItemTypes: ["user_message"], messageRoles: ["user"], omitSettledLeafNodes: true },
     );
     if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} is not active.`,
-      });
+      return yield* reject(command, "invalid", `Thread ${command.threadId} is not active.`);
     }
     const queuedRun = projection.runs.find((candidate) => candidate.id === command.queuedRunId);
     if (queuedRun === undefined || queuedRun.status !== "queued") {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Queued run ${command.queuedRunId} is not queued.`,
-      });
+      return yield* reject(command, "invalid", `Queued run ${command.queuedRunId} is not queued.`);
     }
     const queuedRootNode =
       queuedRun.rootNodeId === null
@@ -99,21 +91,21 @@ export const makeQueuedMessageCommands = (
       queuedAttempt === undefined ||
       queuedMessage === undefined
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Queued run ${queuedRun.id} is missing message or execution state.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Queued run ${queuedRun.id} is missing message or execution state.`,
+      );
     }
     if (
       queuedMessage.delegatedCompletion !== undefined ||
       queuedMessage.notification !== undefined
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "Automatic completion deliveries cannot be promoted to Steer.",
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        "Automatic completion deliveries cannot be promoted to Steer.",
+      );
     }
 
     const now = yield* DateTime.now;
@@ -163,19 +155,19 @@ export const makeQueuedMessageCommands = (
     }
     // Skipping compaction starts the message as its own turn; steering would join the current one.
     if (queuedRun.freshContext === true) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "A message that starts a fresh session can't steer the current turn.",
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        "A message that starts a fresh session can't steer the current turn.",
+      );
     }
     // Steering joins a turn that was not asked for this message's result, so it would be lost.
     if (queuedRun.outputSchema !== undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "A message that asks for a result can't steer the current turn.",
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        "A message that asks for a result can't steer the current turn.",
+      );
     }
     // A steered command replaces the turn's task, so promoting one only moves it first.
     if (goalCommand !== null || isSlashCommand(queuedMessage)) {
@@ -222,11 +214,11 @@ export const makeQueuedMessageCommands = (
       !(yield* stopReachedRun(command, command.threadId, target.id))
     ) {
       if (yield* limitForbidsParkedSteer) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "The current turn is not running yet. Try again once it is.",
-        });
+        return yield* reject(
+          command,
+          "busy",
+          "The current turn is not running yet. Try again once it is.",
+        );
       }
       yield* ensureSteeringMessage(command, queuedMessage);
       const adapter = yield* providerAdapters
@@ -335,11 +327,7 @@ export const makeQueuedMessageCommands = (
     const queuedRuns = queuedRunsInDeliveryOrder(projection);
     const moving = queuedRuns.find((run) => run.id === command.runId);
     if (moving === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Run ${command.runId} is not queued.`,
-      });
+      return yield* reject(command, "invalid", `Run ${command.runId} is not queued.`);
     }
     const movingMessage = projection.messages.find(
       (candidate) => candidate.id === moving.userMessageId,
@@ -348,22 +336,22 @@ export const makeQueuedMessageCommands = (
       movingMessage?.delegatedCompletion !== undefined ||
       movingMessage?.notification !== undefined
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "Automatic completion deliveries cannot be reordered.",
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        "Automatic completion deliveries cannot be reordered.",
+      );
     }
     const automaticRuns = queuedRuns.filter((run) => isAutomaticCompletionRun(projection, run));
     if (
       command.beforeRunId !== null &&
       automaticRuns.some((run) => run.id === command.beforeRunId)
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "Queued messages cannot be reordered ahead of automatic completion delivery.",
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        "Queued messages cannot be reordered ahead of automatic completion delivery.",
+      );
     }
     const reorderableRuns = queuedRuns.filter((run) => !isAutomaticCompletionRun(projection, run));
     const withoutMoving = reorderableRuns.filter((run) => run.id !== command.runId);
@@ -372,11 +360,11 @@ export const makeQueuedMessageCommands = (
         ? withoutMoving.length
         : withoutMoving.findIndex((run) => run.id === command.beforeRunId);
     if (beforeIndex === -1) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Queue target ${command.beforeRunId} is not queued.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Queue target ${command.beforeRunId} is not queued.`,
+      );
     }
     const reordered = [
       ...automaticRuns,
@@ -417,11 +405,11 @@ export const makeQueuedMessageCommands = (
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     if (command.text.trim().length === 0) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Queued run ${command.runId} cannot be edited to an empty message.`,
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        `Queued run ${command.runId} cannot be edited to an empty message.`,
+      );
     }
     const projection = yield* loadProjectionForCommand(command, ["runs", "messages", "turnItems"], {
       turnItemTypes: ["user_message"],
@@ -429,39 +417,27 @@ export const makeQueuedMessageCommands = (
     });
     const queuedRun = projection.runs.find((candidate) => candidate.id === command.runId);
     if (queuedRun === undefined || queuedRun.status !== "queued") {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Run ${command.runId} is not queued.`,
-      });
+      return yield* reject(command, "invalid", `Run ${command.runId} is not queued.`);
     }
     const queuedMessage = projection.messages.find(
       (candidate) => candidate.id === queuedRun.userMessageId,
     );
     if (queuedMessage === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Queued run ${queuedRun.id} has no user message.`,
-      });
+      return yield* reject(command, "invalid", `Queued run ${queuedRun.id} has no user message.`);
     }
     if (
       queuedMessage.delegatedCompletion !== undefined ||
       queuedMessage.notification !== undefined
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "Automatic completion deliveries cannot be edited.",
-      });
+      return yield* reject(command, "invalid", "Automatic completion deliveries cannot be edited.");
     }
     // The agent text and the shown text of a guest message must stay the guest's words.
     if (queuedMessage.context?.guest !== undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "A guest's message cannot be edited. Cancel it instead.",
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        "A guest's message cannot be edited. Cancel it instead.",
+      );
     }
     const modelSelection = command.modelSelection ?? queuedRunModelSelection(projection, queuedRun);
     yield* ensureGoalCommandSupported(
@@ -477,11 +453,7 @@ export const makeQueuedMessageCommands = (
             attachments: command.attachments ?? queuedMessage.attachments,
           });
     if (editProblem !== null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: editProblem,
-      });
+      return yield* reject(command, "invalid", editProblem);
     }
     const queuedTurnItem = projection.turnItems.find(
       (candidate) => candidate.type === "user_message" && candidate.messageId === queuedMessage.id,

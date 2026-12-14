@@ -1631,6 +1631,7 @@ const make = Effect.gen(function* () {
             new Orchestrator.OrchestratorDispatchError({
               commandId: input.commandId,
               commandType: "wave.stop",
+              reason: "invalid",
               cause: "Cannot verify stop authority over a delegated task in a linked environment.",
             }),
           );

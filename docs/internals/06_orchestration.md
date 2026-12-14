@@ -98,6 +98,11 @@ default to one automatic continuation; 0 disables it; stored tasks and wave seat
 - **I13–I14.** Settlement with an owed wake plans delivery, including when the same event
   reserves it. Entering a timeout pause clears the timeout marker and SQL claim. Explicit
   cancellation also clears a live claim.
+- **Lost completions settle on read.** When the run reaction that tells a parent about its child
+  never lands, `task_status` and `hobotnica_thread_wait` see an unsettled task over a finished
+  child and run `recoverDelegatedTask` under the parent lock, so the task settles and plans its
+  wake before any restart
+  ([`OrchestratorMcpService.lostCompletion.test.ts`](../../apps/server/src/mcp/OrchestratorMcpService.lostCompletion.test.ts)).
 
 ## Quota routing
 

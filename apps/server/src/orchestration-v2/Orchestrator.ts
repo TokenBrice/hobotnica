@@ -6,7 +6,6 @@ import {
   transitionDelegatedTask,
 } from "./orchestrator/delegatedTaskReducer.ts";
 import * as TaskTimeouts from "./TaskTimeouts.ts";
-import { wakeGroupAdmissionError } from "./WakeGroups.ts";
 import type { ThreadFindInput, ThreadFindResult } from "./ThreadFind.ts";
 import * as Cause from "effect/Cause";
 import type {
@@ -111,6 +110,7 @@ import {
   OrchestratorDomainEventStreamError,
   OrchestratorProjectionError,
   OrchestratorV2Error,
+  reject,
 } from "./orchestrator/errors.ts";
 import {
   type DelegationReceiptCommand,
@@ -547,17 +547,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
     switch (command.type) {
       case "thread.worktree-cleanup.record": {
-        const invalid = (cause: string) =>
-          new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause,
-          });
         const owner = yield* appOwnedSubagentParentThreadId(command.threadId).pipe(
           mapDispatchError(command),
         );
         if (owner !== command.parentThreadId)
-          return yield* invalid("The target is not this caller's app-owned child.");
+          return yield* reject(
+            command,
+            "invalid",
+            "The target is not this caller's app-owned child.",
+          );
         const shell = yield* projectionStore
           .getThreadShell(command.threadId)
           .pipe(mapDispatchError(command));
@@ -568,7 +566,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           shell.linkOrigin !== undefined ||
           shell.delegatedFrom !== undefined
         )
-          return yield* invalid("The child workspace changed.");
+          return yield* reject(command, "conflict", "The child workspace changed.");
         const { worktreeCleanupState: previous } = shell;
         if (
           (previous === undefined && command.state.status !== "pending") ||
@@ -577,7 +575,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (previous.root !== command.state.root ||
               previous.deleteBranch !== command.state.deleteBranch))
         ) {
-          return yield* invalid("The cleanup state changed.");
+          return yield* reject(command, "conflict", "The cleanup state changed.");
         }
         const { subagents: parentTasks } = yield* projectionStore
           .getThreadRecords(command.parentThreadId, ["subagents"])
@@ -599,7 +597,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             );
           })
         )
-          return yield* invalid("The parent still has a paused or active task for this child.");
+          return yield* reject(
+            command,
+            "busy",
+            "The parent still has a paused or active task for this child.",
+          );
         const records = yield* projectionStore
           .getThreadRecords(command.threadId, [
             "runs",
@@ -631,7 +633,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (yield* Effect.filter(records.providerSessions, ({ id }) => providerSessions.isLive(id)))
             .length > 0
         ) {
-          return yield* invalid("The child still has active or pending work.");
+          return yield* reject(command, "busy", "The child still has active or pending work.");
         }
         yield* emit(
           events,
@@ -677,11 +679,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .latestSequence({ threadId: command.threadId })
               .pipe(mapDispatchError(command))) > command.observedSequence)
         ) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: `Thread ${command.threadId} changed before automatic settlement.`,
-          });
+          return yield* reject(
+            command,
+            "conflict",
+            `Thread ${command.threadId} changed before automatic settlement.`,
+          );
         }
         // The completion reaction starts or holds the queue just after a run ends; settling
         // first would cancel an automatic wake it was about to start.
@@ -693,11 +695,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           Math.abs(DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(endedAt)) <
             QUEUED_TURN_START_GRACE_MS
         ) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: `Thread ${command.threadId} has a queued run that may still start.`,
-          });
+          return yield* reject(
+            command,
+            "busy",
+            `Thread ${command.threadId} has a queued run that may still start.`,
+          );
         }
         yield* dispatchThreadMutation(
           {
@@ -939,11 +941,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           { turnItemTypes: ["error"], messageRoles: ["user"] },
         );
         if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: `Thread ${command.threadId} is not active.`,
-          });
+          return yield* reject(command, "invalid", `Thread ${command.threadId} is not active.`);
         }
         const selectedRunId = command.type === "queued-run.start" ? command.runId : undefined;
         const selectedRun =
@@ -961,11 +959,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             selectedMessage.notification !== undefined ||
             projection.runs.some(isActiveRun)
           ) {
-            return yield* new OrchestratorDispatchError({
-              commandId: command.commandId,
-              commandType: command.type,
-              cause: "A queued user message can only be sent now while the thread is stopped.",
-            });
+            return yield* reject(
+              command,
+              "invalid",
+              "A queued user message can only be sent now while the thread is stopped.",
+            );
           }
         }
         const nextRun = selectedRun ?? queuedRunsInDeliveryOrder(projection)[0];
@@ -977,18 +975,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : queuedRunModelSelection(projection, nextRun).instanceId,
           )
         ) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: "Continue the limited thread before resuming its queue.",
-          });
+          return yield* reject(
+            command,
+            "invalid",
+            "Continue the limited thread before resuming its queue.",
+          );
         }
         if (worktreeSetupPending(projection)) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: "Retry worktree setup or choose a workspace before resuming the queue.",
-          });
+          return yield* reject(
+            command,
+            "invalid",
+            "Retry worktree setup or choose a workspace before resuming the queue.",
+          );
         }
         const now = yield* DateTime.now;
         const queued = projection.runs.filter((run) => run.status === "queued");
@@ -1228,11 +1226,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
       if (existing !== undefined && existing.request_fingerprint !== command.fingerprint) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "clientRequestId already identifies a wave with different input.",
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          "clientRequestId already identifies a wave with different input.",
+        );
       }
       if (existing !== undefined || command.manifest === undefined) {
         return {
@@ -1271,11 +1269,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.type === "thread.pull-request-watch.sync" && command.wake !== undefined)) &&
       (yield* effectOutbox.draining.pipe(mapDispatchError(command)))
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "New work stays deferred while the server is draining.",
-      });
+      return yield* reject(
+        command,
+        "busy",
+        "New work stays deferred while the server is draining.",
+      );
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.
@@ -1314,11 +1312,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.delete") {
       const thread = yield* findThread(command.threadId);
       if (thread?.worktreeCleanupState?.status === "pending") {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Finish worktree cleanup before deleting the thread.",
-        });
+        return yield* reject(
+          command,
+          "busy",
+          "Finish worktree cleanup before deleting the thread.",
+        );
       }
     }
 
@@ -1345,12 +1343,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A secret card may have already reached a terminal status.
           command.type === "secret_request.record" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
-        (_planned) =>
-          new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: "Command produced no domain events.",
-          }),
+        (_planned) => reject(command, "invalid", "Command produced no domain events."),
       ),
       Effect.catch((cause) =>
         Effect.gen(function* () {
@@ -1376,17 +1369,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               threadId: commandThreadId(command),
               commandType: command.type,
               rejectedAt,
+              // A decided refusal keeps its reason text so a replay can explain itself.
               error:
                 cause._tag === "OrchestratorDispatchError" &&
-                cause.cause === wakeGroupAdmissionError
-                  ? wakeGroupAdmissionError
-                  : command.type === "thread.delegatedTask.resume" &&
-                      cause._tag === "OrchestratorDispatchError" &&
-                      typeof cause.cause === "string"
-                    ? cause.cause
-                    : cause instanceof Error
-                      ? cause.message
-                      : String(cause),
+                cause.reason !== undefined &&
+                typeof cause.cause === "string"
+                  ? cause.cause
+                  : cause instanceof Error
+                    ? cause.message
+                    : String(cause),
             })
             .pipe(
               Effect.mapError(

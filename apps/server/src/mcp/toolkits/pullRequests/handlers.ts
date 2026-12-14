@@ -473,25 +473,14 @@ const make = Effect.gen(function* () {
     };
   });
 
-  /** A login or org/team, matched to the host's own reviewer id. */
-  const reviewerNamed = (ref: PullRequestRef, name: string) =>
-    pullRequests.reviewerCandidates({ ...ref, query: name }).pipe(
-      Effect.mapError(forgeFailure),
-      Effect.flatMap(({ candidates }) => {
-        const wanted = name.toLowerCase();
-        const match = candidates.find(
-          (candidate) =>
-            candidate.login.toLowerCase() === wanted || candidate.id.toLowerCase() === wanted,
-        );
-        return match === undefined
-          ? Effect.fail(
-              new PullRequestForgeError({
-                detail: `No reviewer named ${name} can be requested on this PR.`,
-              }),
-            )
-          : Effect.succeed({ id: match.id, kind: match.kind });
-      }),
-    );
+  /** A login, or org/team whose slug the host takes as a team reviewer. */
+  const reviewerNamed = (name: string) => {
+    const login = name.trim().replace(/^@/, "");
+    const slash = login.lastIndexOf("/");
+    return slash === -1
+      ? { id: login, kind: "user" as const }
+      : { id: login.slice(slash + 1), kind: "team" as const };
+  };
 
   /** Line comments placed by the PR's diff, which says whether each line was added, removed, or kept. */
   const reviewComments = Effect.fn("PullRequestsToolkit.reviewComments")(function* (
@@ -1440,11 +1429,12 @@ const make = Effect.gen(function* () {
           }
         }
         if (input.requestReviewers !== undefined) {
-          const reviewers = yield* Effect.forEach(input.requestReviewers, (name) =>
-            reviewerNamed(ref, name),
-          );
           yield* pullRequests
-            .requestReviewers({ ...ref, reviewers, requested: true })
+            .requestReviewers({
+              ...ref,
+              reviewers: input.requestReviewers.map(reviewerNamed),
+              requested: true,
+            })
             .pipe(Effect.mapError(forgeFailure));
         }
         if (input.updateBranch === true) {

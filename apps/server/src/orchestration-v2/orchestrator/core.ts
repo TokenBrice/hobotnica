@@ -35,6 +35,7 @@ import {
   OrchestratorDispatchError,
   OrchestratorProjectionError,
   OrchestratorV2Error,
+  reject,
 } from "./errors.ts";
 import {
   type OrchestratorDispatchCommand,
@@ -103,20 +104,19 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       if (goalCommand === null || goalCommand.type === "set") return;
       const driver = yield* goalDriverFor(command, providerInstanceId);
       if (driver === "antigravity") {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause:
-            "Antigravity accepts /goal followed by an objective. Interrupt the running turn, then ask Antigravity to stop the current goal.",
-        });
+        return yield* reject(
+          command,
+          "invalid",
+          "Antigravity accepts /goal followed by an objective. Interrupt the running turn, then ask Antigravity to stop the current goal.",
+        );
       }
       if (goalCommand.type !== "pause" && goalCommand.type !== "resume") return;
       if (driver !== "claudeAgent") return;
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "Claude goals cannot be paused or resumed. Send /goal clear to remove the goal.",
-      });
+      return yield* reject(
+        command,
+        "invalid",
+        "Claude goals cannot be paused or resumed. Send /goal clear to remove the goal.",
+      );
     },
   );
 
