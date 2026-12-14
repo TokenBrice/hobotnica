@@ -301,9 +301,13 @@ button.hud-stamp.hud-tag:hover {
  * Input legibility: the draft is the loudest text in the card. Unlayered, so it wins over the
  * Tailwind size utility; a wider tile (or Focus) steps up to a calmer 15px measure.
  */
-.hud-composer-input {
+.hud-composer-input,
+.hud-composer-highlight {
   font-size: 14px;
   line-height: 1.5;
+}
+
+.hud-composer-input {
   caret-color: var(--syn-cyan);
 }
 

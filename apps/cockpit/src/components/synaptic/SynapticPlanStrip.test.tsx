@@ -532,4 +532,71 @@ describe("SynapticPlanStrip", () => {
     });
     expect(container.querySelector("[data-synaptic-plan-strip]")).toBeNull();
   });
+
+  it("assigns a wave starting on an exact shared step boundary to the newly started step", () => {
+    const T0 = "2026-12-01T10:00:00.000Z";
+    const TBoundary = "2026-12-01T10:00:20.000Z";
+
+    seedSingleThread(
+      makePlanProjection(
+        THREAD_A,
+        [
+          {
+            id: "s1",
+            text: "Step one",
+            status: "completed",
+            durationAnchorAt: T0,
+            durationMs: 20_000,
+          },
+          {
+            id: "s2",
+            text: "Step two",
+            status: "running",
+            durationAnchorAt: TBoundary,
+          },
+        ],
+        { runId: "run-1" },
+      ),
+    );
+
+    useCockpitStore.setState({
+      runControlBarExpandedByThreadId: { [THREAD_A]: true },
+      subagentTelemetryByKey: {
+        "child-boundary": {
+          key: "child-boundary",
+          subagentId: "sub-boundary",
+          owningThreadId: THREAD_A,
+          parentThreadId: THREAD_A,
+          childThreadId: "child-boundary",
+          origin: "app_owned",
+          waveId: "run-1:wave-boundary",
+          role: "implementer",
+          title: "Boundary Builder",
+          providerDriver: "codex",
+          providerInstanceId: "codex",
+          model: "gpt-5.4",
+          nativeSessionId: null,
+          cwd: "/repo",
+          projectName: "Repo",
+          phase: "thinking",
+          activeToolName: null,
+          currentActivityLabel: "Thinking",
+          latestSnippet: null,
+          workingSet: [],
+          planProgress: null,
+          tokenUsage: null,
+          pendingActions: [],
+          startedAtMs: Date.parse(TBoundary),
+          updatedAtMs: Date.parse(TBoundary) + 2_000,
+          completedAtMs: null,
+        },
+      },
+    });
+
+    act(() => root.render(<SynapticPlanStrip threadId={THREAD_A} />));
+    expect(container.querySelector('[data-plan-step="s1"] [data-plan-step-waves="s1"]')).toBeNull();
+    expect(
+      container.querySelector('[data-plan-step="s2"] [data-plan-step-waves="s2"]')?.textContent,
+    ).toContain("Boundary Builder");
+  });
 });

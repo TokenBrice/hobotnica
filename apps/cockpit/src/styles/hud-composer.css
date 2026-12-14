@@ -94,8 +94,6 @@
   overflow: hidden;
   color: var(--ink-primary);
   font-family: inherit;
-  font-size: 14px;
-  line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: break-word;
   word-break: break-word;
@@ -119,7 +117,6 @@
   position: relative;
   z-index: 1;
   color: transparent;
-  caret-color: var(--ink-primary);
 }
 
 .hud-composer-input[data-syntax-active="true"]::selection {

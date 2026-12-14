@@ -478,6 +478,7 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
     for (const wave of computedFleetWaves) {
       let matchedStepId: string | null = null;
       if (wave.startedAtMs > 0) {
+        let fallbackEndMatch: string | null = null;
         for (const step of plan.steps) {
           if (step.status === "pending" || step.status === "skipped") continue;
           const anchorMs = parseOptionalIsoMs(step.durationAnchorAt);
@@ -488,11 +489,16 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
               : step.durationMs !== undefined
                 ? anchorMs + step.durationMs
                 : anchorMs;
-          if (wave.startedAtMs >= anchorMs && wave.startedAtMs <= endMs) {
+          // Prefer half-open [start, end) so waves starting on a shared step boundary attach to the new step.
+          if (wave.startedAtMs >= anchorMs && wave.startedAtMs < endMs) {
             matchedStepId = step.id;
             break;
           }
+          if (fallbackEndMatch === null && wave.startedAtMs === endMs) {
+            fallbackEndMatch = step.id;
+          }
         }
+        matchedStepId ??= fallbackEndMatch;
       }
       if (
         matchedStepId === null &&

@@ -175,6 +175,33 @@ export const SynapticDock = memo(function SynapticDock({
     if (!open) openFan(false);
   };
 
+  const resolveFanTargetAt = (
+    clientX: number,
+    clientY: number,
+    originX: number,
+    originY: number,
+  ): FanItemId | null => {
+    const buttons = anchorRef.current?.querySelectorAll<HTMLButtonElement>(
+      "[data-fan-item]:not(:disabled)",
+    );
+    if (buttons) {
+      for (const btn of buttons) {
+        const rect = btn.getBoundingClientRect();
+        if (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          clientX >= rect.left &&
+          clientX <= rect.right &&
+          clientY >= rect.top &&
+          clientY <= rect.bottom
+        ) {
+          return (btn.dataset.fanItem as FanItemId | undefined) ?? null;
+        }
+      }
+    }
+    return resolveFanWedge(clientX - originX, clientY - originY);
+  };
+
   const handlePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
     const session = sessionRef.current;
     if (session === null || session.pointerId !== event.pointerId) return;
@@ -186,7 +213,7 @@ export const SynapticDock = memo(function SynapticDock({
       session.dragged = true;
     }
     if (!session.dragged) return;
-    const next = resolveFanWedge(event.clientX - session.originX, event.clientY - session.originY);
+    const next = resolveFanTargetAt(event.clientX, event.clientY, session.originX, session.originY);
     if (next !== highlighted) setHighlighted(next);
   };
 
@@ -196,9 +223,11 @@ export const SynapticDock = memo(function SynapticDock({
     endSession();
     suppressClickRef.current = true;
     if (session.dragged) {
-      const target = resolveFanWedge(
-        event.clientX - session.originX,
-        event.clientY - session.originY,
+      const target = resolveFanTargetAt(
+        event.clientX,
+        event.clientY,
+        session.originX,
+        session.originY,
       );
       if (target !== null && open) activate(target);
       else closeFan();

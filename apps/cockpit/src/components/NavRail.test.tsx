@@ -3416,8 +3416,9 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
       dispatchCommand,
     });
 
+    const searchRef = createRef<HTMLInputElement>();
     act(() => {
-      root.render(<NavRail searchInputRef={createRef()} onStartDraft={vi.fn()} />);
+      root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
     });
 
     // Grouping starts off by default so flat drag-reorder stays intact.
@@ -3477,6 +3478,9 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     );
 
     // Collapsing a sector hides its threads while keeping its header visible.
+    const selectThread = vi.fn();
+    useCockpitStore.setState({ selectThread });
+    const searchInput = searchRef.current!;
     act(() => {
       alphaHeader.dispatchEvent(makePointerEvent("pointerdown", { clientX: 20, clientY: 80 }));
       alphaHeader.click();
@@ -3484,6 +3488,71 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     expect(alphaHeader.getAttribute("aria-expanded")).toBe("false");
     expect(sectors[0]!.querySelector("[data-sector-threads]")).toBeNull();
 
+    // Pressing Enter in search skips the collapsed Alpha sector and opens the first visible thread (t-b1).
+    act(() => {
+      searchInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(selectThread).toHaveBeenCalledWith("t-b1");
+
+    // Collapsing all sectors prevents Enter from selecting any hidden active thread.
+    selectThread.mockClear();
+    act(() => {
+      betaHeader.dispatchEvent(makePointerEvent("pointerdown", { clientX: 20, clientY: 140 }));
+      betaHeader.click();
+    });
+    act(() => {
+      searchInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(selectThread).not.toHaveBeenCalled();
+
     window.localStorage.removeItem("hobotnica.cockpit.v1.navGroupByProject");
+  });
+
+  it("restores keyboard focus to the counterpart toggle when collapsing to and expanding from the 44px spine", () => {
+    useCockpitStore.setState((state) => ({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
+        threadsById: {
+          "t-1": makeNavThread("t-1", "proj-1", { title: "Focus Handshake", updatedAt: T2 }),
+        },
+      },
+      activeThreadId: "t-1",
+      workspace: { ...state.workspace, libraryPinned: true },
+    }));
+
+    function SpineToggleHarness() {
+      const collapsed = useCockpitStore((s) => Boolean(s.uiPrefs.sidebarCollapsed));
+      return <NavRail searchInputRef={createRef()} onStartDraft={vi.fn()} collapsed={collapsed} />;
+    }
+
+    act(() => {
+      root.render(<SpineToggleHarness />);
+    });
+
+    const collapseBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Collapse sidebar"]',
+    )!;
+    act(() => {
+      collapseBtn.focus();
+      collapseBtn.click();
+    });
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open navigation"]',
+    )!;
+    expect(document.activeElement).toBe(expandBtn);
+
+    act(() => {
+      expandBtn.click();
+    });
+    const reopenedCollapseBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Collapse sidebar"]',
+    )!;
+    expect(document.activeElement).toBe(reopenedCollapseBtn);
   });
 });

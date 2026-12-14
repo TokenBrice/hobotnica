@@ -205,6 +205,56 @@ describe("SynapticDock command strip and fan", () => {
     expect(fanItems()).toHaveLength(0);
   });
 
+  it("prefers rendered fan button hitboxes over angular fallback when dragging onto a visible label", async () => {
+    const setActiveLens = vi.fn();
+    useCockpitStore.setState({ setActiveLens });
+    render(<SynapticDock {...baseProps()} />);
+    stubCrestAt(100, 500);
+
+    act(() => trigger().dispatchEvent(pointer("pointerdown", 100, 500)));
+    await flushLazy();
+
+    // Stub Constellation's label rect across (145, -254) relative to origin (100, 500) -> (245, 246),
+    // which angular fallback alone would map to Council.
+    const constellationBtn = container.querySelector<HTMLButtonElement>(
+      '[data-fan-item="constellation"]',
+    )!;
+    constellationBtn.getBoundingClientRect = () =>
+      ({
+        left: 190,
+        top: 230,
+        width: 110,
+        height: 32,
+        right: 300,
+        bottom: 262,
+      }) as DOMRect;
+
+    act(() => trigger().dispatchEvent(pointer("pointermove", 245, 246)));
+    expect(constellationBtn.dataset.highlighted).toBe("true");
+    act(() => trigger().dispatchEvent(pointer("pointerup", 245, 246)));
+    expect(setActiveLens).toHaveBeenLastCalledWith("constellation");
+
+    // Likewise stub Council's label rect across (195, -202) -> (295, 298),
+    // where angular fallback alone would pick Grid.
+    act(() => trigger().dispatchEvent(pointer("pointerdown", 100, 500)));
+    await flushLazy();
+    const councilBtn = container.querySelector<HTMLButtonElement>('[data-fan-item="council"]')!;
+    councilBtn.getBoundingClientRect = () =>
+      ({
+        left: 240,
+        top: 282,
+        width: 110,
+        height: 32,
+        right: 350,
+        bottom: 314,
+      }) as DOMRect;
+
+    act(() => trigger().dispatchEvent(pointer("pointermove", 295, 298)));
+    expect(councilBtn.dataset.highlighted).toBe("true");
+    act(() => trigger().dispatchEvent(pointer("pointerup", 295, 298)));
+    expect(setActiveLens).toHaveBeenLastCalledWith("council");
+  });
+
   it("cancels a drag that returns to the center or loses its pointer", async () => {
     const setActiveLens = vi.fn();
     useCockpitStore.setState({ setActiveLens });

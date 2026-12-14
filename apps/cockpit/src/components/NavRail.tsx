@@ -1093,6 +1093,9 @@ export const NavRail = memo(function NavRail({
   >({});
 
   const navRef = useRef<HTMLElement | null>(null);
+  const spineExpandRef = useRef<HTMLButtonElement | null>(null);
+  const railCollapseRef = useRef<HTMLButtonElement | null>(null);
+  const pendingToggleFocusRef = useRef<"expand" | "collapse" | null>(null);
   const overlayDialogRef = useRef<HTMLDivElement | null>(null);
   const orderBatchTokenRef = useRef(0);
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -2014,8 +2017,13 @@ export const NavRail = memo(function NavRail({
       shell.olderSettled.counts.length === 0 ||
       flatThreads.unloadedSettledCount > 0);
 
+  const firstVisibleActiveThreadId = showProjectSectors
+    ? (projectSectors.find((sector) => collapsedSectors[sector.key] !== true)?.items[0]?.thread
+        .id ?? null)
+    : (flatThreads.active[0]?.thread.id ?? null);
+
   const firstVisibleThreadId =
-    flatThreads.active[0]?.thread.id ??
+    firstVisibleActiveThreadId ??
     remoteActiveSearchRows[0]?.threadId ??
     visibleSettledRows[0]?.thread.id ??
     remoteSettledSearchRows[0]?.threadId ??
@@ -2137,6 +2145,19 @@ export const NavRail = memo(function NavRail({
     );
   };
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restores keyboard focus to the counterpart toggle after switching between expanded rail and 44px spine
+  useLayoutEffect(() => {
+    const target = pendingToggleFocusRef.current;
+    if (target === null) return;
+    if (target === "expand" && isSpine) {
+      pendingToggleFocusRef.current = null;
+      spineExpandRef.current?.focus();
+    } else if (target === "collapse" && !isSpine) {
+      pendingToggleFocusRef.current = null;
+      railCollapseRef.current?.focus();
+    }
+  }, [isSpine]);
+
   if (isSpine) {
     return (
       <aside
@@ -2147,8 +2168,10 @@ export const NavRail = memo(function NavRail({
       >
         <div className="nav-spine-head">
           <button
+            ref={spineExpandRef}
             type="button"
             onClick={() => {
+              pendingToggleFocusRef.current = "collapse";
               setNavOverlayOpen(false);
               setSidebarCollapsed(false);
             }}
@@ -2269,8 +2292,10 @@ export const NavRail = memo(function NavRail({
             </button>
           ) : (
             <button
+              ref={railCollapseRef}
               type="button"
               onClick={() => {
+                pendingToggleFocusRef.current = "expand";
                 setNavOverlayOpen(false);
                 toggleSidebarCollapsed();
               }}
@@ -2339,8 +2364,10 @@ export const NavRail = memo(function NavRail({
                 </button>
               ) : (
                 <button
+                  ref={railCollapseRef}
                   type="button"
                   onClick={() => {
+                    pendingToggleFocusRef.current = "expand";
                     setNavOverlayOpen(false);
                     toggleSidebarCollapsed();
                   }}

@@ -14,11 +14,15 @@ const TOPBAR_LENSES = [
   { id: "grid", index: "5", labelKey: "Grid", shortcut: SHORTCUT.grid },
 ] as const;
 
+const LOOPBACK_IPV4_RE = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/u;
+
 function isLoopbackHost(host: string): boolean {
   const normalized = host.trim().toLowerCase();
-  if (normalized === "::1" || normalized.startsWith("[::1]")) return true;
+  if (normalized === "::1" || normalized === "[::1]" || /^\[::1\]:\d+$/u.test(normalized)) {
+    return true;
+  }
   const hostname = normalized.split(":")[0] ?? "";
-  return hostname === "localhost" || hostname === "127.0.0.1" || hostname.startsWith("127.");
+  return hostname === "localhost" || LOOPBACK_IPV4_RE.test(hostname);
 }
 
 export interface SynapticTopbarProps {

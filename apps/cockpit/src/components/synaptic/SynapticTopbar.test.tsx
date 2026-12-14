@@ -204,20 +204,41 @@ describe("SynapticTopbar", () => {
     });
     expect(container.querySelector('[data-slot="synaptic-lens-switcher"]')).toBeNull();
 
-    // Non-loopback host stays visible inline even when connected.
+    // Non-loopback hosts and DNS lookalikes starting with "127." stay visible inline when connected.
     const originalLocation = window.location;
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: { ...originalLocation, host: "devbox.tailnet:3873" },
-    });
     try {
-      act(() => {
-        useCockpitStore.setState({ connectionState: "connected" });
-        root.render(<SynapticTopbar compact={false} fusedStream={false} />);
-      });
-      expect(
-        container.querySelector('[data-slot="synaptic-runtime-trigger"]')?.textContent,
-      ).toContain("devbox.tailnet:3873");
+      for (const nonLoopbackHost of [
+        "devbox.tailnet:3873",
+        "127.dev.example:3873",
+        "127.0.0.1.nip.io:3873",
+      ]) {
+        Object.defineProperty(window, "location", {
+          configurable: true,
+          value: { ...originalLocation, host: nonLoopbackHost },
+        });
+        act(() => {
+          useCockpitStore.setState({ connectionState: "connected" });
+          root.render(<SynapticTopbar key={nonLoopbackHost} compact={false} fusedStream={false} />);
+        });
+        expect(
+          container.querySelector('[data-slot="synaptic-runtime-trigger"]')?.textContent,
+        ).toContain(nonLoopbackHost);
+      }
+
+      // True IPv6 and 127/8 loopback hosts stay quiet when connected.
+      for (const loopbackHost of ["127.0.0.1:3873", "[::1]:3873", "localhost:3873"]) {
+        Object.defineProperty(window, "location", {
+          configurable: true,
+          value: { ...originalLocation, host: loopbackHost },
+        });
+        act(() => {
+          useCockpitStore.setState({ connectionState: "connected" });
+          root.render(<SynapticTopbar key={loopbackHost} compact={false} fusedStream={false} />);
+        });
+        expect(
+          container.querySelector('[data-slot="synaptic-runtime-trigger"]')?.textContent?.trim(),
+        ).toBe("");
+      }
     } finally {
       Object.defineProperty(window, "location", {
         configurable: true,

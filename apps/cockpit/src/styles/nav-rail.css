@@ -409,6 +409,11 @@
   border-color: color-mix(in oklab, var(--syn-cyan) 42%, var(--hairline-strong));
 }
 
+.nav-spine-item:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--ring-focus);
+}
+
 .nav-spine-item[data-nav-pane],
 .nav-spine-item[data-pane-number="1"] {
   --pane-signal: var(--syn-cyan);
