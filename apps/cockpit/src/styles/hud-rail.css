@@ -5,6 +5,122 @@
  * color-mix and nothing here moves or blurs.
  */
 
+/* Unified FleetRail header & etched filter strip matching NavRail's circuit grammar. */
+[data-fleet-rail] {
+  --fleet-etch: color-mix(in oklab, var(--syn-cyan) 17%, var(--hairline-subtle));
+  background-image: linear-gradient(
+    193deg,
+    color-mix(in oklab, var(--accent-brand) 8%, transparent),
+    transparent 176px
+  );
+}
+
+.fleet-rail-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--topbar-height);
+  min-height: var(--topbar-height);
+  padding: 0 8px 0 13px;
+  border-bottom: 1px solid var(--fleet-etch);
+  color: var(--syn-cyan);
+  font: 600 12px/1.35 var(--font-mono);
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
+  text-transform: uppercase;
+  letter-spacing: var(--hud-tracking, 0.08em);
+}
+
+.fleet-rail-name {
+  color: var(--ink-primary);
+}
+
+.fleet-rail-count {
+  border-inline-start: 1px solid var(--fleet-etch);
+  padding-inline-start: 7px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fleet-rail-traces {
+  width: 0;
+  min-width: 0;
+  height: 24px;
+  flex: 1;
+  mask-image: linear-gradient(90deg, transparent, #000 22%, #000 90%, transparent);
+  filter: drop-shadow(
+    0 0 calc(4px * var(--hud-glow-scale, 1)) color-mix(in oklab, var(--syn-cyan) 45%, transparent)
+  );
+}
+
+.fleet-rail-filters {
+  position: relative;
+  border-bottom: 1px solid var(--fleet-etch);
+}
+
+.fleet-rail-filters::after {
+  content: "";
+  position: absolute;
+  bottom: -1px;
+  left: 12px;
+  width: 52px;
+  height: 2px;
+  background: repeating-linear-gradient(115deg, var(--syn-cyan) 0 4px, transparent 4px 6px);
+  pointer-events: none;
+}
+
+.fleet-filter-strip {
+  border: 1px solid var(--hairline-strong);
+  border-radius: 2px;
+  background-color: var(--surface-code);
+  box-shadow: inset 2px 0 var(--fleet-etch);
+}
+
+.fleet-filter-tab {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
+  letter-spacing: var(--hud-tracking, 0.06em);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.fleet-filter-tab:hover {
+  color: var(--ink-secondary);
+}
+
+.fleet-filter-tab[aria-selected="true"] {
+  background-color: var(--syn-cyan-surface);
+  box-shadow: inset 0 0 0 1px var(--syn-cyan-border);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.fleet-filter-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.fleet-filter-tab[aria-selected="true"] .fleet-filter-count {
+  color: var(--syn-cyan);
+  opacity: 1;
+}
+
+[data-hud="stealth"] [data-fleet-rail],
+[data-hud="stealth"] .fleet-rail-traces {
+  background-image: none;
+  filter: none;
+}
+
+[data-hud="stealth"] .fleet-rail-traces {
+  visibility: hidden;
+}
+
 /* Hazard Strike card: the request kind picks --strike-c; escalations switch the rail to rose. */
 .hud-strike-card {
   --strike-c: var(--status-needs-you);
@@ -72,7 +188,8 @@
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.16em;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
+  letter-spacing: var(--hud-tracking, 0.12em);
   color: var(--strike-c);
 }
 
@@ -120,7 +237,8 @@
   font-size: 10px;
   font-weight: 700;
   line-height: 16px;
-  letter-spacing: 0.16em;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
+  letter-spacing: var(--hud-tracking, 0.12em);
 }
 
 .hud-strike-band-stamp[data-stamp="push-hook"],
@@ -139,7 +257,8 @@
   color: var(--ink-muted);
   font-family: var(--font-mono);
   font-size: 10px;
-  letter-spacing: 0.06em;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
+  letter-spacing: var(--hud-tracking, 0.06em);
 }
 
 .hud-strike-prov > span + span::before {
@@ -238,7 +357,8 @@
   min-height: 22px;
   padding: 2px 12px;
   font-size: 10px;
-  letter-spacing: 0.12em;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
+  letter-spacing: var(--hud-tracking, 0.1em);
 }
 
 .hud-strike-btn[data-size="sm"]::before,
@@ -392,15 +512,18 @@
     transparent 4px 8px
   );
   font-weight: 700;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
 }
 
 .hud-stamp.hud-wait-stamp {
   --hud-stamp-c: var(--syn-cyan);
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
 }
 
 .hud-stamp.hud-cv-stamp {
   --hud-stamp-c: var(--accent-brand);
-  letter-spacing: 0.1em;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
+  letter-spacing: var(--hud-tracking, 0.08em);
   text-transform: none;
 }
 
@@ -433,7 +556,8 @@
 .hud-diff-ledger-title {
   font-family: var(--font-mono);
   font-size: 10px;
-  letter-spacing: 0.16em;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
+  letter-spacing: var(--hud-tracking, 0.12em);
   color: var(--syn-cyan);
 }
 
@@ -461,14 +585,15 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   border: 1px solid color-mix(in oklab, var(--op-c) 58%, transparent);
   background-color: color-mix(in oklab, var(--op-c) 12%, transparent);
   color: var(--op-c);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
 }
 
 .hud-op-glyph[data-op="edit"],

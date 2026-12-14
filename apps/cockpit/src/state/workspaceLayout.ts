@@ -35,6 +35,8 @@ export function resolveEffectiveFleetOpen(
 }
 
 const NAV_TRACK = "224px";
+export const NAV_SPINE_WIDTH_PX = 44;
+const NAV_SPINE_TRACK = `${NAV_SPINE_WIDTH_PX}px`;
 const STREAM_WITH_STAGE_TRACK = `minmax(${MIN_MAIN_WIDTH_PX}px, 1fr)`;
 const SYNAPSE_STAGE_TRACK = "clamp(380px, calc(25vw + 80px), 640px)";
 
@@ -54,6 +56,7 @@ export interface SpatialLayoutState {
   readonly preset: SpatialPreset;
   readonly isHalfTile: boolean;
   readonly showNavInline: boolean;
+  readonly showNavSpine: boolean;
   readonly showNavOverlay: boolean;
   readonly showStream: boolean;
   readonly showFleet: boolean;
@@ -87,9 +90,15 @@ export function canPinLibrary(width: number, workspace: ChatWorkspace) {
   return count < 2 || width >= PINNED_LIBRARY_PX + paneGridWidth(count);
 }
 
-export function splitStageWidth(width: number, workspace: ChatWorkspace, navInline: boolean) {
+export function splitStageWidth(
+  width: number,
+  workspace: ChatWorkspace,
+  navInline: boolean,
+  navSpine = false,
+) {
   const count = Math.min(workspace.count, workspace.order.length);
-  const remaining = width - (navInline ? PINNED_LIBRARY_PX : 0) - paneGridWidth(count, 560);
+  const navPx = navInline ? PINNED_LIBRARY_PX : navSpine ? NAV_SPINE_WIDTH_PX : 0;
+  const remaining = width - navPx - paneGridWidth(count, 560);
   return count > 1 && remaining >= 380 ? Math.min(remaining, 600) : 0;
 }
 
@@ -98,22 +107,27 @@ export function resolveSpatialGridPreset(input: SpatialLayoutInput): SpatialLayo
   const quiet = ws?.focus === true;
   const multi = !quiet && ws !== undefined && ws.order.length > 1;
   const sidebarCollapsed = multi ? !ws.libraryPinned : input.sidebarCollapsed === true;
-  const canShowNavInline = input.viewportWidth >= SIDEBAR_OVERLAY_BREAKPOINT_PX;
-  const showNavInline =
-    canShowNavInline &&
-    !sidebarCollapsed &&
-    (!ws || canPinLibrary(input.viewportWidth, ws)) &&
-    !input.navOverlayOpen;
-  const showNavOverlay = !showNavInline && input.navOverlayOpen;
   const isHalfTile = input.viewportWidth <= HALF_TILE_BREAKPOINT_PX;
+  const canShowNavInline = input.viewportWidth >= SIDEBAR_OVERLAY_BREAKPOINT_PX;
+  const canPin = !ws || canPinLibrary(input.viewportWidth, ws);
+  const showNavInline = canShowNavInline && !sidebarCollapsed && canPin && !input.navOverlayOpen;
+  const showNavSpine =
+    !showNavInline && !isHalfTile && !quiet && sidebarCollapsed && canPin && !input.navOverlayOpen;
+  const showNavOverlay = !showNavInline && input.navOverlayOpen;
   const pinnedWidth =
-    multi && ws.stagePinned ? splitStageWidth(input.viewportWidth, ws, showNavInline) : 0;
+    multi && ws.stagePinned
+      ? splitStageWidth(input.viewportWidth, ws, showNavInline, showNavSpine)
+      : 0;
   const rightPanelAsOverlay = multi
     ? pinnedWidth === 0
     : isHalfTile || (showNavInline && input.viewportWidth < SYNAPSE_STAGE_WITH_NAV_MIN_PX);
   const withNav = (tracks: string) =>
-    showNavInline ? `${multi ? `${PINNED_LIBRARY_PX}px` : NAV_TRACK} ${tracks}` : tracks;
-  const base = { isHalfTile, showNavInline, showNavOverlay } as const;
+    showNavInline
+      ? `${multi ? `${PINNED_LIBRARY_PX}px` : NAV_TRACK} ${tracks}`
+      : showNavSpine
+        ? `${NAV_SPINE_TRACK} ${tracks}`
+        : tracks;
+  const base = { isHalfTile, showNavInline, showNavSpine, showNavOverlay } as const;
 
   if (input.compareOpen && input.hasActiveThread) {
     return {

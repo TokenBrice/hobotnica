@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   HALF_TILE_BREAKPOINT_PX,
   MIN_MAIN_WIDTH_PX,
+  NAV_SPINE_WIDTH_PX,
   RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
   canPinLibrary,
   SYNAPSE_STAGE_WITH_NAV_MIN_PX,
@@ -21,7 +22,7 @@ import {
 function countInlineZones(layout: SpatialLayoutState): number {
   const inlineRightZones = layout.rightPanelAsOverlay ? 0 : Number(layout.showRightColumn);
   return (
-    Number(layout.showNavInline) +
+    Number(layout.showNavInline || layout.showNavSpine) +
     Number(layout.showStream) +
     Number(layout.showCompare) +
     inlineRightZones
@@ -145,7 +146,9 @@ function resolveTrackWidthsPx(layout: SpatialLayoutState, viewportWidth: number)
 }
 
 function resolveMainStreamWidthPx(layout: SpatialLayoutState, viewportWidth: number): number {
-  return resolveTrackWidthsPx(layout, viewportWidth)[layout.showNavInline ? 1 : 0]!;
+  return resolveTrackWidthsPx(layout, viewportWidth)[
+    layout.showNavInline || layout.showNavSpine ? 1 : 0
+  ]!;
 }
 
 function resolveTotalGridWidthPx(layout: SpatialLayoutState, viewportWidth: number): number {
@@ -220,6 +223,7 @@ describe("workspaceLayout", () => {
       preset: "solo",
       isHalfTile: true,
       showNavInline: false,
+      showNavSpine: false,
       showNavOverlay: false,
       showStream: true,
       showFleet: false,
@@ -307,11 +311,13 @@ describe("workspaceLayout", () => {
       hasInspectedChild: true,
       sidebarCollapsed: true,
     });
+    expect(collapsed.showNavInline).toBe(false);
+    expect(collapsed.showNavSpine).toBe(true);
     expect(collapsed.rightPanelAsOverlay).toBe(false);
     expect(collapsed.showFleet).toBe(true);
     expect(collapsed.showInspector).toBe(true);
     expect(collapsed.gridTemplateColumns).toBe(
-      "minmax(480px, 1fr) clamp(380px, calc(25vw + 80px), 640px)",
+      `${NAV_SPINE_WIDTH_PX}px minmax(480px, 1fr) clamp(380px, calc(25vw + 80px), 640px)`,
     );
     expect(resolveSynapseRightPanels(collapsed, true).inlineStage).toBe(true);
     // Other lenses never claim the Synapse Stage.
@@ -324,7 +330,56 @@ describe("workspaceLayout", () => {
     });
     expect(compareWide.preset).toBe("compare");
     expect(compareWide.showNavInline).toBe(true);
+    expect(compareWide.showNavSpine).toBe(false);
     expect(compareWide.gridTemplateColumns).toBe("224px minmax(0, 1fr)");
+  });
+
+  it("collapses desktop nav into a 44px cybernetic spine while hiding it completely in focus and half-tile modes", () => {
+    const desktopCollapsed = resolveSpatialGridPreset({
+      ...base,
+      viewportWidth: 1440,
+      workspace: soloWorkspace("a"),
+      sidebarCollapsed: true,
+    });
+    expect(desktopCollapsed.showNavInline).toBe(false);
+    expect(desktopCollapsed.showNavSpine).toBe(true);
+    expect(desktopCollapsed.showNavOverlay).toBe(false);
+    expect(desktopCollapsed.gridTemplateColumns).toBe("44px minmax(0, 1fr)");
+    expect(resolveTrackWidthsPx(desktopCollapsed, 1440)).toEqual([44, 1396]);
+
+    // Focus mode drops the spine completely so the active conversation owns every pixel.
+    const focusCollapsed = resolveSpatialGridPreset({
+      ...base,
+      viewportWidth: 1440,
+      workspace: { ...soloWorkspace("a"), focus: true },
+      sidebarCollapsed: true,
+    });
+    expect(focusCollapsed.showNavInline).toBe(false);
+    expect(focusCollapsed.showNavSpine).toBe(false);
+    expect(focusCollapsed.gridTemplateColumns).toBe("minmax(0, 1fr)");
+
+    // Half-tile viewports never reserve a 44px spine track; nav remains an overlay drawer.
+    const halfTileCollapsed = resolveSpatialGridPreset({
+      ...base,
+      viewportWidth: HALF_TILE_BREAKPOINT_PX,
+      workspace: soloWorkspace("a"),
+      sidebarCollapsed: true,
+    });
+    expect(halfTileCollapsed.showNavInline).toBe(false);
+    expect(halfTileCollapsed.showNavSpine).toBe(false);
+    expect(halfTileCollapsed.gridTemplateColumns).toBe("minmax(0, 1fr)");
+
+    // Opening the overlay drawer while collapsed yields to the overlay instead of keeping the spine track.
+    const overlayOverCollapsed = resolveSpatialGridPreset({
+      ...base,
+      viewportWidth: 1440,
+      workspace: soloWorkspace("a"),
+      sidebarCollapsed: true,
+      navOverlayOpen: true,
+    });
+    expect(overlayOverCollapsed.showNavSpine).toBe(false);
+    expect(overlayOverCollapsed.showNavOverlay).toBe(true);
+    expect(overlayOverCollapsed.gridTemplateColumns).toBe("minmax(0, 1fr)");
   });
 
   it("shows the compact live monitor below 1200px only while the Stage is neither inline nor open as a drawer", () => {
@@ -420,6 +475,7 @@ describe("workspaceLayout", () => {
                     );
                     if (viewportWidth <= HALF_TILE_BREAKPOINT_PX) {
                       expect(state.showNavInline).toBe(false);
+                      expect(state.showNavSpine).toBe(false);
                     }
                     if (!hasActiveThread) {
                       expect(state.showFleet).toBe(false);

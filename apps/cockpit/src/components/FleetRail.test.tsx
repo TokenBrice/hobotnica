@@ -1510,7 +1510,7 @@ describe("FleetRail laser bars and seat signals", () => {
     expect(row("seat-flat")?.querySelector('[data-slot="diff-tape"]')).toBeNull();
   });
 
-  it("draws each seat's neural tape and diff tape once and tints the laser by wait state", () => {
+  it("draws each seat's neural tape and diff tape once, suppresses duplicate plan lasers under SeatUnderBars, and aligns plan progress to pl-8", () => {
     renderFleet();
     const fresh = row("seat-fresh");
     // The rail's signal strip owns seat telemetry; the shared row chrome must not repeat it.
@@ -1518,13 +1518,49 @@ describe("FleetRail laser bars and seat signals", () => {
     expect(fresh?.querySelectorAll('[data-slot="diff-tape"]')).toHaveLength(1);
     expect(fresh?.querySelectorAll('svg[aria-label^="Seat seat-fresh activity"]')).toHaveLength(1);
 
+    // Unified header & etched filter strip grammar match NavRail.
+    expect(container.querySelector("[data-fleet-rail] .fleet-rail-head")).not.toBeNull();
+    expect(container.querySelector("[data-fleet-rail] .fleet-rail-filters")).not.toBeNull();
+
+    // Plan progress text aligns with the text column under the portrait (pl-8, not pl-1).
+    const planProgressEl = row("seat-flat")?.querySelector<HTMLElement>(
+      "[data-agent-plan-progress]",
+    );
+    expect(planProgressEl?.className).toContain("pl-8");
+    expect(planProgressEl?.className).not.toContain("pl-1");
+
     const laser = (key: string) => row(key)?.querySelector("[data-agent-laser]");
-    expect(laser("seat-flat")?.getAttribute("data-laser-wait")).toBe("flatline");
-    expect(laser("seat-flat")?.getAttribute("data-tone")).toBe("fail");
-    expect(laser("seat-bg")?.getAttribute("data-laser-wait")).toBe("background");
-    expect(laser("seat-bg")?.getAttribute("data-tone")).toBe("default");
+    // Seats with SeatUnderBars suppress AgentRow's duplicate bottom laser so plan bars never stack.
+    expect(row("seat-flat")?.querySelector('[data-seat-bars] [data-bar="plan"]')).not.toBeNull();
+    expect(laser("seat-flat")).toBeNull();
+    expect(row("seat-bg")?.querySelector('[data-seat-bars] [data-bar="plan"]')).not.toBeNull();
+    expect(laser("seat-bg")).toBeNull();
+
+    // Seats without SeatUnderBars keep the bottom elapsed laser tinted by wait state.
+    expect(laser("seat-wait")?.getAttribute("data-agent-laser")).toBe("elapsed");
     expect(laser("seat-wait")?.getAttribute("data-laser-wait")).toBe("thread_wait");
     expect(laser("seat-wait")?.getAttribute("data-tone")).toBe("default");
+    expect(laser("seat-fresh")?.getAttribute("data-agent-laser")).toBe("elapsed");
     expect(laser("seat-fresh")?.hasAttribute("data-laser-wait")).toBe(false);
+  });
+
+  it("tints the elapsed laser to fail tone for a flatlined seat without SeatUnderBars", () => {
+    renderFleet();
+    useCockpitStore.setState((state) => ({
+      subagentTelemetryByKey: {
+        ...state.subagentTelemetryByKey,
+        "seat-flat-bare": seat("seat-flat-bare", {
+          lastTurnActivityAtMs: NOW - 5 * 60_000,
+          startedAtMs: NOW - 8 * 60_000,
+        }),
+      },
+    }));
+    act(() => {
+      root.render(<FleetRail threadId={OWNER} />);
+    });
+    const bareLaser = row("seat-flat-bare")?.querySelector("[data-agent-laser]");
+    expect(bareLaser?.getAttribute("data-agent-laser")).toBe("elapsed");
+    expect(bareLaser?.getAttribute("data-laser-wait")).toBe("flatline");
+    expect(bareLaser?.getAttribute("data-tone")).toBe("fail");
   });
 });

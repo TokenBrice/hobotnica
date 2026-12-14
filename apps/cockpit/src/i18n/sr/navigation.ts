@@ -148,6 +148,13 @@ export default {
   "Choose pane {current} of {total}": "Изаберите окно {current} од {total}",
   "Close navigation": "Затвори навигацију",
   "Collapse sidebar": "Скупи бочну траку",
+  "Expand sidebar ({keys})": "Прошири бочну траку ({keys})",
+  "Group by project": "Групиши по пројекту",
+  "{count} more active threads": {
+    one: "Још {count} активна нит",
+    few: "Још {count} активне нити",
+    other: "Још {count} активних нити",
+  },
   cockpit: "кокпит",
   "Search threads": "Претражи нити",
   "Clear search": "Обриши претрагу",

@@ -1235,7 +1235,9 @@ function CockpitWorkspace() {
             threadId={activeThreadId}
             pinned={workspace.stagePinned === true}
             onTogglePin={
-              split && splitStageWidth(viewportWidth, workspace, layout.showNavInline) > 0
+              split &&
+              splitStageWidth(viewportWidth, workspace, layout.showNavInline, layout.showNavSpine) >
+                0
                 ? () => {
                     useCockpitStore.setState((s) => ({
                       workspace: {
@@ -1377,10 +1379,11 @@ function CockpitWorkspace() {
               style={{ gridTemplateColumns: layout.gridTemplateColumns }}
               className="relative grid min-h-0 flex-1 overflow-hidden bg-[var(--surface-canvas)]"
             >
-              {layout.showNavInline ? (
+              {layout.showNavInline || layout.showNavSpine ? (
                 <PanelErrorBoundary panelName={t("Navigation")} placement="left-rail">
                   <Suspense fallback={NAV_RAIL_FALLBACK}>
                     <NavRail
+                      collapsed={layout.showNavSpine}
                       onOpenBeside={openBeside}
                       searchInputRef={navSearchRef}
                       onStartDraft={handleStartDraft}
@@ -1402,7 +1405,7 @@ function CockpitWorkspace() {
                       <CouncilCompare
                         threadId={activeThreadId}
                         defaultViewMode="matrix"
-                        showNavToggle={!layout.showNavInline}
+                        showNavToggle={!layout.showNavInline && !layout.showNavSpine}
                         isSidebarCollapsed={isDesktopSidebarCollapsed}
                         onOpenNav={handleOpenNav}
                         onInsertIntoComposer={handleInsertCompareDigest}
@@ -1465,7 +1468,7 @@ function CockpitWorkspace() {
                                     composerTextareaRef={
                                       active ? composerTextareaRef : backgroundDraftRef
                                     }
-                                    showNavToggle={!layout.showNavInline}
+                                    showNavToggle={!layout.showNavInline && !layout.showNavSpine}
                                     isSidebarCollapsed={isDesktopSidebarCollapsed}
                                     onOpenNav={handleOpenNav}
                                     modelPickerOpenNonce={active ? modelPickerOpenNonce : 0}
@@ -1476,7 +1479,7 @@ function CockpitWorkspace() {
                               !split &&
                               (!thread || unavailable || reconnectingThread) ? (
                               <>
-                                {!layout.showNavInline ? (
+                                {!layout.showNavInline && !layout.showNavSpine ? (
                                   <header className="flex h-[var(--topbar-height)] shrink-0 items-center px-3.5">
                                     <button
                                       type="button"
@@ -1552,7 +1555,8 @@ function CockpitWorkspace() {
                                       isHalfTile: layout.isHalfTile,
                                       inspectorVisible: active && layout.showInspector,
                                       synapseStageInline: active && showInlineSynapseStage,
-                                      showNavToggle: !layout.showNavInline && !split,
+                                      showNavToggle:
+                                        !layout.showNavInline && !layout.showNavSpine && !split,
                                       isSidebarCollapsed: isDesktopSidebarCollapsed,
                                       onOpenNav: handleOpenNav,
                                       topbarSlot:
