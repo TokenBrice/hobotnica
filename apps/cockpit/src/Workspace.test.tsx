@@ -716,7 +716,7 @@ describe("independent conversation workspace", () => {
     expect(name().value).toBe("Ship review");
     expect(store.getState().activeThreadId).toBe("alpha");
   });
-  it("keeps Constellation selection and filters when tracing a provider to Grid and back", async () => {
+  it("keeps Constellation selection and scope when tracing a provider to Grid and back", async () => {
     seed();
     await import("./components/synaptic/ConstellationView.tsx");
     await import("./components/synaptic/NeuralGridView.tsx");
@@ -725,26 +725,23 @@ describe("independent conversation workspace", () => {
     const scope = () => container.querySelector<HTMLElement>('[data-slot="constellation-scope"]')!;
     const inspector = () =>
       container.querySelector<HTMLElement>('[data-slot="constellation-inspector"]')!;
-    const projectChip = (id: string) =>
-      container.querySelector<HTMLButtonElement>(`[data-project-chip="${id}"]`)!;
-    act(() => container.querySelector<HTMLButtonElement>('[data-orbit-id="thread:beta"]')!.click());
+    expect(container.querySelector('[data-slot="constellation-project-filter"]')).toBeNull();
+    expect(container.querySelector('[data-slot="constellation-hud"]')).toBeNull();
+    expect(container.querySelector('[data-slot="constellation-inspector"]')).toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('[data-star-id="thread:beta"]')!.click());
     act(() =>
       Array.from(scope().querySelectorAll("button"))
         .find((b) => b.textContent?.trim() === "All")!
         .click(),
     );
     expect(inspector().dataset.selection).toBe("thread:beta");
-    expect(projectChip("beta").getAttribute("aria-pressed")).toBe("true");
     await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-slot="constellation-provider-ring"]')!
-        .click();
+      inspector().querySelector<HTMLButtonElement>("[data-provider]")!.click();
       await vi.dynamicImportSettled();
     });
     expect(store.getState().activeLens).toBe("grid");
     act(() => store.getState().setActiveLens("constellation"));
     expect(store.getState().selectedProjectFilterId).toBe("beta");
-    expect(projectChip("beta").getAttribute("aria-pressed")).toBe("true");
     expect(scope().querySelector('[aria-pressed="true"]')?.textContent).toBe("All");
     expect(inspector().dataset.selection).toBe("thread:beta");
     expect(store.getState().activeThreadId).toBe("alpha");

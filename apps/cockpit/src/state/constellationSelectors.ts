@@ -1,8 +1,6 @@
 import type {
   WireOrchestrationProjectShell,
   WireOrchestrationV2ThreadShell,
-  WireProviderStatus,
-  WireServerProviderState,
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
@@ -17,15 +15,10 @@ import {
   type FleetRootTone,
   type FleetScope,
   type FleetSharedEditPath,
+  type FleetTask,
 } from "./fleetIndex.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
-import { displayQuotaWindows } from "./quotaDisplay.ts";
 import { resolveLegacyPullRequestLink } from "./legacyPullRequestLink.ts";
-import {
-  resolveProviderIdentityMeta,
-  type CanonicalProviderKey,
-  type QuotaMicroBarWindow,
-} from "./providerOptions.ts";
 import type { ThreadCardStatus } from "./shellReducer.ts";
 import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
 import { parseIsoMs } from "./valueHelpers.ts";
@@ -86,57 +79,20 @@ export interface ConstellationPullRequestBadge {
   readonly count: number;
 }
 
-export interface ConstellationCluster {
+/** One orchestrating root thread and its orbiting subagents, without a wrapping project hub node. */
+export interface ConstellationSystem {
+  readonly thread: ConstellationThreadNode;
   readonly projectId: string;
   readonly project: WireOrchestrationProjectShell | null;
-  readonly title: string;
-  readonly threads: ReadonlyArray<ConstellationThreadNode>;
-  readonly featured: ConstellationThreadNode;
+  readonly projectTitle: string;
   readonly agents: ReadonlyArray<ConstellationAgentNode>;
+  readonly collisions: ReadonlyArray<ConstellationCollision>;
   readonly pullRequest: ConstellationPullRequestBadge | null;
   readonly worktreeBranch: string | null;
   readonly worktreePath: string | null;
-  readonly collisions: ReadonlyArray<ConstellationCollision>;
   readonly needsYouCount: number;
+  readonly unreportedTaskCount: number;
   readonly tokenTotal: number;
-}
-
-export type ConstellationProviderHealth = "healthy" | "strained" | "down";
-
-export interface ConstellationProviderPool {
-  readonly balance?: WireProviderStatus["dashboardBalance"];
-  readonly instanceId: string;
-  readonly label: string;
-  readonly identityKey: CanonicalProviderKey | "custom";
-  readonly colorVar: string;
-  readonly status: WireServerProviderState;
-  readonly health: ConstellationProviderHealth;
-  readonly windows: ReadonlyArray<QuotaMicroBarWindow>;
-  /** Tightest remaining percent across the shown quota windows; null when the provider reports none. */
-  readonly remainingPercent: number | null;
-  /** Active child seats attributed to this instance (exact or inferred); root runs excluded. */
-  readonly activeSeatCount: number;
-  /** Scoped roots with a current run on this instance. */
-  readonly rootRunCount: number;
-  /** Of `activeSeatCount`, seats attributed from a driver-only report. */
-  readonly inferredSeatCount: number;
-}
-
-export interface ConstellationFleetPulse {
-  /** Unique active child seats in scope; root runs are separate. */
-  readonly activeSeatCount: number;
-  readonly pausedSeatCount: number;
-  readonly unreportedSeatCount: number;
-  readonly unownedSeatCount: number;
-  readonly activeRootThreadCount: number;
-  /** Roots with a current run. */
-  readonly runningRootThreadCount: number;
-  readonly needsYouRootThreadCount: number;
-  readonly activeWorktreeCount: number;
-  readonly activeTokenTotal: number;
-  readonly providerPools: ReadonlyArray<ConstellationProviderPool>;
-  /** Active seats outside every enabled pool (unknown, unconfigured or disabled instance). */
-  readonly unattributedSeatCount: number;
 }
 
 const TONE_RANK: Readonly<Record<ConstellationThreadTone, number>> = {
@@ -202,9 +158,51 @@ function toCollision(shared: FleetSharedEditPath): ConstellationCollision {
   };
 }
 
+function isTaskFailed(task: FleetTask): boolean {
+  return task.agent.isFailed || task.agent.phase === "failed";
+}
+
+function isProjectActive(
+  projectsById: ConstellationSourceState["shell"]["projectsById"],
+  projectId: string | null,
+): boolean {
+  return projectId === null || projectsById[projectId]?.archivedAt == null;
+}
+
+/**
+ * Collects live tasks plus failed tasks from the root's active or latest wave so terminal
+ * failures remain visible on the star map without inflating live token or collision totals.
+ */
 function buildAgentNodes(root: FleetRootSlice): ReadonlyArray<ConstellationAgentNode> {
   const colliding = new Set(root.sharedEditPaths.flatMap((shared) => shared.taskIds));
-  return root.liveTasks.map((task) => ({
+  const included = new Map<string, FleetTask>();
+  for (const task of root.liveTasks) included.set(task.taskId, task);
+
+  // Determine the current wave IDs: any wave with live tasks, else the root's latest wave.
+  const activeWaveIds = new Set<string>();
+  for (const task of root.liveTasks) {
+    if (task.agent.waveId !== null) activeWaveIds.add(task.agent.waveId);
+  }
+  let latestWaveId: string | null = null;
+  if (activeWaveIds.size === 0) {
+    let latestStarted = -1;
+    for (const task of root.tasks) {
+      if (task.agent.waveId !== null && task.agent.startedAtMs >= latestStarted) {
+        latestStarted = task.agent.startedAtMs;
+        latestWaveId = task.agent.waveId;
+      }
+    }
+  }
+  for (const task of root.tasks) {
+    if (included.has(task.taskId) || !isTaskFailed(task)) continue;
+    const waveMatches =
+      activeWaveIds.size > 0
+        ? task.agent.waveId === null || activeWaveIds.has(task.agent.waveId)
+        : latestWaveId === null || task.agent.waveId === latestWaveId;
+    if (waveMatches) included.set(task.taskId, task);
+  }
+
+  return [...included.values()].map((task) => ({
     agent: task.agent,
     owningThreadId: root.thread.id,
     taskId: task.taskId,
@@ -224,134 +222,107 @@ function selectConstellationScope(
   return selectFleetScope(selectFleetIndex(state), filter);
 }
 
-export function selectConstellationClusters(
+function computeRootNeedsYouCount(root: FleetRootSlice): number {
+  const waiting = root.liveTasks.reduce(
+    (count, { agent }) =>
+      count +
+      Math.max(
+        agent.operatorPendingActionCount,
+        Number(agent.isPaused || agent.phase === "awaiting_approval"),
+      ),
+    0,
+  );
+  return Math.max(root.status.attentionCount, root.ownRequestCount + waiting);
+}
+
+function resolveTaskProjectId(
+  threadsById: ConstellationSourceState["shell"]["threadsById"],
+  task: FleetTask,
+): string | null {
+  if (task.projectId !== null) return task.projectId;
+  if (task.agent.childThreadId !== null) {
+    return threadsById[task.agent.childThreadId]?.projectId ?? null;
+  }
+  return null;
+}
+
+/** Unowned live tasks belonging to non-archived projects (or with unknown project). */
+export function selectVisibleUnownedTasks(
   state: ConstellationSourceState,
-  filter: ConstellationFilter = {},
-): ReadonlyArray<ConstellationCluster> {
-  const rootsByProject = new Map<string, FleetRootSlice[]>();
-  for (const root of selectConstellationScope(state, filter).roots) {
-    const list = rootsByProject.get(root.thread.projectId);
-    if (list === undefined) rootsByProject.set(root.thread.projectId, [root]);
-    else list.push(root);
-  }
-
-  const clusters: ConstellationCluster[] = [];
-  for (const [projectId, roots] of rootsByProject) {
-    const threads = roots.map(buildThreadNode).toSorted(compareThreadNodes);
-    const featured = threads[0];
-    if (featured === undefined) continue;
-    const agents = roots.flatMap(buildAgentNodes);
-    const project = state.shell.projectsById[projectId] ?? null;
-    const prThread = threads.find((node) => resolvePullRequestBadge(node.thread) !== null);
-    clusters.push({
-      projectId,
-      project,
-      title: project?.title ?? featured.thread.title,
-      threads,
-      featured,
-      agents,
-      pullRequest: prThread === undefined ? null : resolvePullRequestBadge(prThread.thread),
-      worktreeBranch: featured.thread.branch,
-      worktreePath: normalizePath(featured.thread.worktreePath),
-      collisions: roots.flatMap((root) => root.sharedEditPaths.map(toCollision)),
-      // The root shell already includes its children's pending requests. Telemetry can arrive first.
-      needsYouCount: roots.reduce((total, root) => {
-        const waiting = root.liveTasks.reduce(
-          (count, { agent }) =>
-            count +
-            Math.max(
-              agent.operatorPendingActionCount,
-              Number(agent.isPaused || agent.phase === "awaiting_approval"),
-            ),
-          0,
-        );
-        return total + Math.max(root.status.attentionCount, root.ownRequestCount + waiting);
-      }, 0),
-      tokenTotal: agents.reduce((total, node) => total + (node.totalTokens ?? 0), 0),
-    });
-  }
-
-  return clusters.toSorted(
-    (left, right) =>
-      Number(right.collisions.length > 0) - Number(left.collisions.length > 0) ||
-      compareThreadNodes(left.featured, right.featured) ||
-      left.title.localeCompare(right.title),
+  filter: Pick<ConstellationFilter, "includeSettled" | "settledOnly"> = {},
+): ReadonlyArray<FleetTask> {
+  const scope = selectConstellationScope(state, {
+    includeSettled: filter.includeSettled,
+    settledOnly: filter.settledOnly,
+  });
+  return scope.unowned.filter((task) =>
+    isProjectActive(state.shell.projectsById, resolveTaskProjectId(state.shell.threadsById, task)),
   );
 }
 
-function resolveProviderHealth(
-  provider: WireProviderStatus,
-  windows: ReadonlyArray<QuotaMicroBarWindow>,
-): ConstellationProviderHealth {
-  if (provider.status === "error" || provider.status === "disabled") return "down";
-  if (provider.availability === "unavailable") return "down";
-  if (provider.status === "warning" || windows.some((win) => win.isWarning)) return "strained";
-  return "healthy";
+/** Packed topbar readout (`orchestrators:activeAgents`) in one pass, skipping archived repos and paused seats. */
+export function selectConstellationTopbarSummary(state: ConstellationSourceState): string {
+  const index = selectFleetIndex(state);
+  const { projectsById, threadsById } = state.shell;
+  let orchestrators = 0;
+  let activeAgents = 0;
+  for (const root of index.roots) {
+    if (root.settled || !isProjectActive(projectsById, root.thread.projectId)) continue;
+    orchestrators += 1;
+    for (const task of root.liveTasks) {
+      if (task.agent.isActive) activeAgents += 1;
+    }
+  }
+  for (const task of index.unowned) {
+    if (
+      task.agent.isActive &&
+      isProjectActive(projectsById, resolveTaskProjectId(threadsById, task))
+    ) {
+      activeAgents += 1;
+    }
+  }
+  return `${orchestrators}:${activeAgents}`;
 }
 
-function selectConstellationProviderPools(
-  providers: ReadonlyArray<WireProviderStatus>,
-  scope: FleetScope,
-): ReadonlyArray<ConstellationProviderPool> {
-  return providers
-    .filter((provider) => provider.enabled)
-    .map((provider) => {
-      const identity = resolveProviderIdentityMeta(provider.driver, provider.instanceId);
-      const { dialWindows: windows } = displayQuotaWindows(provider);
-      const load = scope.providerLoad.get(provider.instanceId);
-      return {
-        instanceId: provider.instanceId,
-        label: provider.displayName ?? identity.label,
-        identityKey: identity.key,
-        balance: provider.dashboardBalance,
-        colorVar: identity.colorVar,
-        status: provider.status,
-        health: resolveProviderHealth(provider, windows),
-        windows,
-        remainingPercent:
-          windows.length === 0 ? null : Math.min(...windows.map((win) => win.remainingPercent)),
-        activeSeatCount: load?.liveSeatCount ?? 0,
-        rootRunCount: load?.rootRunCount ?? 0,
-        inferredSeatCount: load?.inferredSeatCount ?? 0,
-      };
-    });
-}
-
-/** Live fleet totals over unsettled root threads (scoped to `projectId` when given). */
-export function selectConstellationFleetPulse(
+/** Flat orchestrator-first star systems across all projects (no project hub grouping). */
+export function selectConstellationSystems(
   state: ConstellationSourceState,
-  filter: Pick<ConstellationFilter, "projectId"> = {},
-): ConstellationFleetPulse {
-  const scope = selectConstellationScope(state, { projectId: filter.projectId ?? null });
-  const worktrees = new Set<string>();
-  for (const root of scope.roots) {
-    const path = normalizePath(root.thread.worktreePath);
-    if (path !== null) worktrees.add(path);
-  }
-  let tokens = 0;
-  for (const task of scope.liveTasks) {
-    const path = normalizePath(task.cwd);
-    if (path !== null) worktrees.add(path);
-    tokens += task.totalTokens ?? 0;
-  }
-  const providerPools = selectConstellationProviderPools(state.providers, scope);
-  const pooledSeats = providerPools.reduce((total, pool) => total + pool.activeSeatCount, 0);
-  return {
-    activeSeatCount: scope.counts.liveSeatCount,
-    pausedSeatCount: scope.counts.pausedSeatCount,
-    unreportedSeatCount: scope.counts.unreportedSeatCount,
-    unownedSeatCount: scope.counts.unownedSeatCount,
-    activeRootThreadCount: scope.counts.rootCount,
-    runningRootThreadCount: scope.counts.runningRootCount,
-    needsYouRootThreadCount: scope.counts.needsYouRootCount,
-    activeWorktreeCount: worktrees.size,
-    activeTokenTotal: tokens,
-    providerPools,
-    unattributedSeatCount: scope.counts.liveSeatCount - pooledSeats,
-  };
+  filter: Pick<ConstellationFilter, "includeSettled" | "settledOnly"> = {},
+): ReadonlyArray<ConstellationSystem> {
+  const scope = selectConstellationScope(state, {
+    includeSettled: filter.includeSettled,
+    settledOnly: filter.settledOnly,
+  });
+  return scope.roots
+    .filter((root) => isProjectActive(state.shell.projectsById, root.thread.projectId))
+    .map((root): ConstellationSystem => {
+      const thread = buildThreadNode(root);
+      const agents = buildAgentNodes(root);
+      const project = state.shell.projectsById[root.thread.projectId] ?? null;
+      return {
+        thread,
+        projectId: root.thread.projectId,
+        project,
+        projectTitle: project?.title ?? root.thread.projectId,
+        agents,
+        collisions: root.sharedEditPaths.map(toCollision),
+        pullRequest: resolvePullRequestBadge(root.thread),
+        worktreeBranch: root.thread.branch,
+        worktreePath: normalizePath(root.thread.worktreePath),
+        needsYouCount: computeRootNeedsYouCount(root),
+        unreportedTaskCount: root.unreportedTaskCount,
+        tokenTotal: root.liveTasks.reduce((total, task) => total + (task.totalTokens ?? 0), 0),
+      };
+    })
+    .toSorted(
+      (left, right) =>
+        Number(left.thread.settled) - Number(right.thread.settled) ||
+        Number(right.collisions.length > 0) - Number(left.collisions.length > 0) ||
+        compareThreadNodes(left.thread, right.thread),
+    );
 }
 
-/** Unarchived projects for the filter chips, by title. */
+/** Unarchived projects for selectors, by title. */
 export function selectConstellationProjects(
   state: Pick<ConstellationSourceState, "shell">,
 ): ReadonlyArray<WireOrchestrationProjectShell> {

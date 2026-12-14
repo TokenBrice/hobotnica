@@ -19,10 +19,7 @@ import {
   makeTelemetryEntry,
   makeThreadShell,
 } from "../testUtils/cockpitFixtures.ts";
-import {
-  selectConstellationClusters,
-  selectConstellationFleetPulse,
-} from "./constellationSelectors.ts";
+import { selectConstellationSystems } from "./constellationSelectors.ts";
 import {
   attributeProvider,
   selectFleetIndex,
@@ -120,14 +117,14 @@ describe("fleet index accounting", () => {
     expect(betaScope.counts.pendingSeatCount).toBe(1);
     expect(new Set(global.liveTasks.map((task) => task.taskId)).size).toBe(44);
 
-    const clusters = selectConstellationClusters(source);
-    expect(clusters.map((cluster) => [cluster.projectId, cluster.agents.length])).toEqual([
+    const systems = selectConstellationSystems(source);
+    expect(systems.map((system) => [system.projectId, system.agents.length])).toEqual([
       ["proj-a", 40],
       ["proj-b", 4],
     ]);
     expect(
-      clusters.flatMap((cluster) =>
-        cluster.agents.filter((node) => node.owningThreadId !== cluster.featured.thread.id),
+      systems.flatMap((system) =>
+        system.agents.filter((node) => node.owningThreadId !== system.thread.thread.id),
       ),
     ).toEqual([]);
   });
@@ -176,18 +173,6 @@ describe("fleet index accounting", () => {
       0,
     );
     expect(allocated).toBe(scope.counts.liveSeatCount);
-
-    const pulse = selectConstellationFleetPulse(source);
-    expect(pulse.activeSeatCount).toBe(15);
-    expect(pulse.providerPools.map((pool) => [pool.instanceId, pool.activeSeatCount])).toEqual([
-      ["codex", 13],
-      ["codex-work", 0],
-      ["claudeAgent", 1],
-    ]);
-    expect(
-      pulse.providerPools.reduce((total, pool) => total + pool.activeSeatCount, 0) +
-        pulse.unattributedSeatCount,
-    ).toBe(15);
   });
 
   it("distinguishes exact, inferred, reported and unknown provider attribution", () => {
@@ -345,9 +330,9 @@ describe("fleet index nested ownership", () => {
       ["dual", 0, "root"],
       ["nested", 1, "child"],
     ]);
-    const [cluster] = selectConstellationClusters(source, { projectId: "proj-a" });
-    expect(cluster!.agents.every((node) => node.owningThreadId === "root")).toBe(true);
-    expect(cluster!.featured.activeAgentCount).toBe(4);
+    const [system] = selectConstellationSystems(source);
+    expect(system!.agents.every((node) => node.owningThreadId === "root")).toBe(true);
+    expect(system!.thread.activeAgentCount).toBe(4);
   });
 
   it("keeps broken chains as unowned instead of attaching them to a convenient root", () => {

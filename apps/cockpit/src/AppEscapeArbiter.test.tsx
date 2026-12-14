@@ -1021,6 +1021,72 @@ describe("App topmost-layer Escape arbiter", () => {
     expect(beginDraftSubmission("thread-1")).toBe(true);
     endDraftSubmission("thread-1");
   });
+
+  it("dismisses Constellation floating inspector on first Escape before leaving the lens on second Escape", async () => {
+    await import("./components/synaptic/ConstellationView.tsx");
+    useCockpitStore.setState({ activeLens: "constellation" });
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+
+    const star = container.querySelector<HTMLButtonElement>('[data-star-id="thread:thread-1"]')!;
+    expect(star).not.toBeNull();
+    expect(container.querySelector('[data-slot="constellation-inspector"]')).toBeNull();
+
+    act(() => star.click());
+    expect(container.querySelector('[data-slot="constellation-inspector"]')).not.toBeNull();
+    expect(useCockpitStore.getState().activeLens).toBe("constellation");
+
+    // Focus inside the inspector card so Escape verifies focus returns to the star trigger.
+    const closeBtn = container.querySelector<HTMLButtonElement>(
+      '[data-slot="constellation-inspector-close"]',
+    )!;
+    act(() => closeBtn.focus());
+    expect(document.activeElement).toBe(closeBtn);
+
+    // First Escape closes only the floating inspector card, keeps Constellation open, and restores focus.
+    pressEscape();
+    expect(container.querySelector('[data-slot="constellation-inspector"]')).toBeNull();
+    expect(useCockpitStore.getState().activeLens).toBe("constellation");
+    expect(document.activeElement).toBe(star);
+
+    // Second Escape exits Constellation back to Synapse.
+    pressEscape();
+    expect(useCockpitStore.getState().activeLens).toBe("synapse");
+  });
+
+  it("switches from Constellation with an open inspector to Synapse composer in one Ctrl+Space press", async () => {
+    await Promise.all([
+      import("./components/ChatPane.tsx"),
+      import("./components/synaptic/ConstellationView.tsx"),
+    ]);
+    useCockpitStore.setState({ activeLens: "constellation" });
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-star-id="thread:thread-1"]')!.click();
+    });
+    expect(container.querySelector('[data-slot="constellation-inspector"]')).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: " ",
+          code: "Space",
+          ctrlKey: true,
+          cancelable: true,
+        }),
+      );
+      await vi.dynamicImportSettled();
+    });
+
+    expect(useCockpitStore.getState().activeLens).toBe("synapse");
+    expect(document.activeElement).toBe(composerTextarea());
+  });
 });
 
 describe("buildMessageDispatch", () => {

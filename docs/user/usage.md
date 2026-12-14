@@ -19,7 +19,7 @@ In **Roster preview**, follow a capacity warning to **Diagnostics** to check the
 
 ## Local dashboard readings
 
-If a provider has no applicable quota report, Neural Grid and Constellation can use your Caelestia dashboard's existing local cache at `~/.cache/ai-usage-widget/usage-state.json`. The Grid inspector identifies these readings as **Caelestia**. All percentages in the Grid are **remaining**, so 0% used on the dashboard means 100% left.
+If a provider has no applicable quota report, Neural Grid can use your Caelestia dashboard's existing local cache at `~/.cache/ai-usage-widget/usage-state.json`. The Grid inspector identifies these readings as **Caelestia**. All percentages in the Grid are **remaining**, so 0% used on the dashboard means 100% left.
 
 - Antigravity has separate five-hour and weekly allowances for Gemini and for Claude/GPT. The inspector shows both families. The overview shows the Google allowance for Gemini and Gemma. Roster checks use the requested model family.
 - Grok reports its weekly allowance. GLM uses the Z.AI five-hour and weekly allowances.

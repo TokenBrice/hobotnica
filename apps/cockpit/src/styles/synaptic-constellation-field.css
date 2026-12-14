@@ -1,0 +1,798 @@
+/* Full-screen 2D Astronomical Star-Chart Constellation stage, SVG fallback, tooltip, and floating HUD inspector. */
+
+.syn-star-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+  background-color: var(--surface-canvas);
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+
+.syn-star-stage[data-dragging="true"] {
+  cursor: grabbing;
+}
+
+.syn-star-stage[data-hovered-kind] {
+  cursor: pointer;
+}
+
+.syn-star-canvas,
+.syn-star-svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.syn-star-canvas {
+  pointer-events: none;
+}
+
+/* SVG fallback tier for Stealth HUD, forced-colors, and unavailable Canvas 2D contexts. */
+.syn-star-svg-repo-link {
+  stroke: var(--syn-cyan);
+  stroke-width: 1;
+  stroke-dasharray: 3 6;
+  opacity: 0.34;
+}
+
+.syn-star-svg-system[data-dimmed="true"] {
+  opacity: 0.34;
+}
+
+.syn-star-svg-orbit {
+  fill: none;
+  stroke: var(--hairline-strong);
+  stroke-width: 1.1;
+}
+
+.syn-star-svg-corona {
+  fill: none;
+  stroke: var(--hairline-strong);
+  stroke-width: 1;
+  stroke-dasharray: 2.5 4.5;
+}
+
+.syn-star-svg-core {
+  fill: var(--surface-canvas);
+  stroke: var(--syn-cyan);
+  stroke-width: 1.5;
+}
+
+.syn-star-svg-system[data-severity="attention"] .syn-star-svg-core {
+  stroke: var(--status-needs-you);
+}
+
+.syn-star-svg-system[data-severity="failed"] .syn-star-svg-core {
+  stroke: var(--status-failed);
+}
+
+.syn-star-svg-system[data-severity="quiet"] .syn-star-svg-core {
+  stroke: var(--ink-muted);
+}
+
+.syn-star-svg-emblem {
+  fill: var(--syn-cyan);
+  stroke: var(--ink-primary);
+  stroke-width: 0.9;
+}
+
+.syn-star-svg-system[data-severity="attention"] .syn-star-svg-emblem {
+  fill: var(--status-needs-you);
+}
+
+.syn-star-svg-system[data-severity="failed"] .syn-star-svg-emblem {
+  fill: var(--status-failed);
+}
+
+.syn-star-svg-system[data-severity="quiet"] .syn-star-svg-emblem {
+  fill: var(--ink-muted);
+}
+
+.syn-star-svg-title {
+  fill: var(--ink-primary);
+  font: 600 12px/1.2 var(--font-sans);
+}
+
+.syn-star-svg-repo {
+  fill: var(--ink-muted);
+  font: 500 10px/1.2 var(--font-mono);
+}
+
+.syn-star-svg-collision {
+  fill: none;
+  stroke: var(--status-needs-you);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 4;
+}
+
+.syn-star-svg-collision-pill {
+  fill: var(--surface-panel);
+  stroke: var(--status-needs-you);
+  stroke-width: 1;
+}
+
+.syn-star-svg-collision-label {
+  fill: var(--status-needs-you);
+  font: 600 9.5px/1 var(--font-mono);
+}
+
+.syn-star-svg-beacon {
+  fill: var(--status-needs-you);
+  stroke: var(--ink-primary);
+  stroke-width: 1;
+}
+
+.syn-star-svg-failed-ring {
+  fill: none;
+  stroke: var(--status-failed);
+  stroke-width: 1.3;
+}
+
+.syn-star-svg-failed-dot {
+  fill: var(--surface-panel);
+  stroke: var(--status-failed);
+  stroke-width: 1.2;
+}
+
+.syn-star-svg-failed-x {
+  fill: none;
+  stroke: var(--status-failed);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+.syn-star-svg-overflow-pill {
+  fill: var(--surface-panel);
+  stroke: var(--syn-cyan);
+  stroke-width: 1;
+}
+
+.syn-star-svg-overflow-text {
+  fill: var(--syn-cyan);
+  font: 600 10px/1 var(--font-mono);
+}
+
+.syn-star-svg-bracket {
+  fill: none;
+  stroke: var(--syn-cyan);
+  stroke-width: 1.6;
+  stroke-linecap: square;
+}
+
+/* Keyboard & assistive hit layer. */
+.syn-star-a11y-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.syn-star-hit {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.syn-star-a11y-layer[data-pointer-mode="dom"] .syn-star-hit {
+  pointer-events: auto;
+}
+
+.syn-star-hit:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 2px;
+  border-color: var(--syn-cyan-border);
+}
+
+/* Canvas tier paints live orbital focus brackets directly at the moving satellite position. */
+.syn-star-a11y-layer[data-pointer-mode="canvas"] .syn-star-hit:focus-visible {
+  outline: none;
+  border-color: transparent;
+}
+
+/* Lightweight opaque hover telemetry tooltip. */
+.syn-star-tooltip {
+  position: absolute;
+  z-index: var(--z-popover);
+  width: 224px;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline-strong);
+  border-left: 2px solid var(--syn-cyan);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-panel);
+  box-shadow: var(--shadow-popover);
+  pointer-events: none;
+}
+
+.syn-star-tooltip[data-tone="attention"] {
+  border-left-color: var(--status-needs-you);
+}
+
+.syn-star-tooltip[data-tone="failed"] {
+  border-left-color: var(--status-failed);
+}
+
+.syn-star-tooltip[data-tone="quiet"] {
+  border-left-color: var(--ink-muted);
+}
+
+.syn-star-tooltip-kicker {
+  font: 600 10px/1.2 var(--font-mono);
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+}
+
+.syn-star-tooltip-title {
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 12px/1.3 var(--font-sans);
+  color: var(--ink-primary);
+}
+
+.syn-star-tooltip-meta {
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 10.5px/1.3 var(--font-mono);
+  color: var(--ink-secondary);
+}
+
+/* Bottom-left quiet legend & unowned notice pill. */
+.syn-star-bottom-left {
+  position: absolute;
+  bottom: 14px;
+  left: 16px;
+  z-index: var(--z-sticky);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.syn-star-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 11px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-rail);
+  color: var(--ink-muted);
+  font: 500 10.5px/1.2 var(--font-mono);
+}
+
+.syn-star-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.syn-star-legend-glyph[data-kind="star"] {
+  color: var(--syn-cyan);
+}
+
+.syn-star-legend-glyph[data-kind="orbit"] {
+  color: var(--accent-brand);
+}
+
+.syn-star-legend-glyph[data-kind="attention"] {
+  color: var(--status-needs-you);
+}
+
+.syn-star-legend-glyph[data-kind="repo"] {
+  color: var(--syn-cyan);
+  letter-spacing: 1px;
+}
+
+.syn-star-unowned-pill,
+.syn-star-reset-view {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-chip);
+  background-color: var(--surface-panel);
+  color: var(--ink-secondary);
+  font: 500 11px/1 var(--font-mono);
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.syn-star-unowned-pill {
+  border-color: color-mix(in oklab, var(--status-needs-you) 52%, transparent);
+  color: var(--status-needs-you);
+}
+
+.syn-star-unowned-pill:hover,
+.syn-star-reset-view:hover {
+  border-color: var(--syn-cyan-border);
+  color: var(--ink-primary);
+  background-color: var(--surface-elevated);
+}
+
+.syn-star-reset-view {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  z-index: var(--z-sticky);
+}
+
+/* Floating chamfered HUD inspector card (replaces permanent right sidebar). */
+.syn-star-inspector-host {
+  position: absolute;
+  top: 56px;
+  right: 18px;
+  z-index: var(--z-drawer);
+  width: clamp(304px, 24vw, 368px);
+  max-height: calc(100% - 76px);
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+}
+
+.syn-star-inspector-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  max-height: 100%;
+  padding: 14px 15px;
+  overflow-y: auto;
+  border: 1px solid color-mix(in oklab, var(--syn-cyan) 42%, var(--accent-brand));
+  border-radius: var(--radius-card);
+  background-color: var(--surface-panel);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 22%, transparent),
+    0 18px 44px -16px rgba(0, 0, 0, 0.92);
+}
+
+.syn-star-inspector-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.syn-star-inspector-head-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.syn-star-inspector-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-chip);
+  background-color: var(--surface-rail);
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.syn-star-inspector-close:hover {
+  border-color: var(--syn-cyan-border);
+  color: var(--ink-primary);
+  background-color: var(--surface-elevated);
+}
+
+.syn-star-inspector-port {
+  position: absolute;
+  top: 26px;
+  left: -1px;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 999px;
+  background-color: var(--syn-cyan);
+  pointer-events: none;
+}
+
+.syn-orbit-kicker {
+  font: 600 10px/1.2 var(--font-mono);
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+}
+
+.syn-orbit-inspector-title {
+  margin: 2px 0 0;
+  font: 600 14px/1.3 var(--font-sans);
+  color: var(--ink-primary);
+  word-break: break-word;
+}
+
+.syn-orbit-status {
+  margin: 0;
+  font: 500 11.5px/1.35 var(--font-mono);
+  color: var(--syn-cyan);
+}
+
+.syn-orbit-status[data-severity="attention"],
+.syn-orbit-status[data-state="needs_you"],
+.syn-orbit-status[data-state="paused"],
+.syn-orbit-status[data-relation="same"] {
+  color: var(--status-needs-you);
+}
+
+.syn-orbit-status[data-severity="failed"],
+.syn-orbit-status[data-state="failed"] {
+  color: var(--status-failed);
+}
+
+.syn-orbit-status[data-severity="quiet"],
+.syn-orbit-status[data-state="idle"],
+.syn-orbit-status[data-state="done"],
+.syn-orbit-status[data-state="stopped"] {
+  color: var(--ink-secondary);
+}
+
+.syn-orbit-muted {
+  margin: 0;
+  font: 400 11.5px/1.4 var(--font-sans);
+  color: var(--ink-muted);
+}
+
+.syn-orbit-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px 12px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-rail);
+  font-size: 11.5px;
+}
+
+.syn-orbit-facts dt {
+  color: var(--ink-muted);
+  font: 500 10.5px/1.4 var(--font-mono);
+}
+
+.syn-orbit-facts dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--ink-primary);
+  font: 500 11.5px/1.4 var(--font-mono);
+  word-break: break-word;
+}
+
+.syn-orbit-path {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.syn-orbit-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.syn-orbit-provider:hover {
+  color: var(--syn-cyan);
+}
+
+.syn-orbit-provider-mark {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background-color: var(--orbit-provider, var(--syn-cyan));
+  flex-shrink: 0;
+}
+
+.syn-orbit-tape {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-rail);
+  color: var(--ink-muted);
+  font: 500 10px/1.2 var(--font-mono);
+}
+
+.syn-orbit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.syn-orbit-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-rail);
+  color: var(--ink-primary);
+  font: 600 11px/1 var(--font-mono);
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.syn-orbit-action:hover:not(:disabled) {
+  border-color: var(--syn-cyan-border);
+  background-color: var(--surface-elevated);
+}
+
+.syn-orbit-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.syn-orbit-action[data-tone="primary"] {
+  border-color: var(--syn-cyan);
+  background-color: var(--syn-cyan);
+  color: var(--accent-primary-foreground);
+}
+
+.syn-orbit-action[data-tone="primary"]:hover:not(:disabled) {
+  background-color: var(--accent-primary-hover);
+  border-color: var(--accent-primary-hover);
+}
+
+.syn-orbit-action[data-tone="attention"] {
+  border-color: color-mix(in oklab, var(--status-needs-you) 68%, transparent);
+  background-color: var(--status-needs-you-surface);
+  color: var(--status-needs-you);
+}
+
+.syn-orbit-seat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.syn-orbit-seat-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-rail);
+  color: var(--ink-primary);
+  text-align: left;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.syn-orbit-seat-row:hover {
+  border-color: var(--syn-cyan-border);
+  background-color: var(--surface-elevated);
+}
+
+.syn-orbit-seat-row[data-state="needs_you"],
+.syn-orbit-seat-row[data-state="paused"] {
+  border-color: color-mix(in oklab, var(--status-needs-you) 48%, transparent);
+  background-color: var(--status-needs-you-surface);
+}
+
+.syn-orbit-seat-row[data-state="failed"] {
+  border-color: color-mix(in oklab, var(--status-failed) 48%, transparent);
+  background-color: var(--status-failed-surface);
+}
+
+.syn-orbit-seat-row > small {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+  font: 500 10px/1 var(--font-mono);
+}
+
+.syn-orbit-seat-row > span:nth-child(2) {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syn-orbit-seat-state {
+  flex-shrink: 0;
+  font: 500 10px/1 var(--font-mono);
+  color: var(--ink-secondary);
+}
+
+.syn-orbit-seat-row[data-state="needs_you"] .syn-orbit-seat-state,
+.syn-orbit-seat-row[data-state="paused"] .syn-orbit-seat-state {
+  color: var(--status-needs-you);
+}
+
+.syn-orbit-seat-row[data-state="failed"] .syn-orbit-seat-state {
+  color: var(--status-failed);
+}
+
+.syn-orbit-more {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px dashed var(--hairline-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-secondary);
+  font: 500 11px/1.2 var(--font-mono);
+  cursor: pointer;
+}
+
+.syn-orbit-more:hover {
+  border-color: var(--syn-cyan-border);
+  color: var(--ink-primary);
+}
+
+.syn-const-owner-trace {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  border: 1px solid var(--hairline-subtle);
+  border-left: 2px solid var(--syn-cyan);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-rail);
+}
+
+.syn-const-owner-trace[data-unresolved="true"] {
+  border-left-color: var(--status-needs-you);
+}
+
+.syn-const-owner-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.syn-const-owner-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  text-align: left;
+  font: 600 12px/1.3 var(--font-sans);
+  cursor: pointer;
+}
+
+.syn-const-owner-link:hover {
+  color: var(--syn-cyan);
+}
+
+.syn-const-owner-direct,
+.syn-const-owner-seat,
+.syn-const-owner-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font: 500 10.5px/1.3 var(--font-mono);
+  color: var(--ink-muted);
+}
+
+.syn-const-detour-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-rail);
+}
+
+.syn-const-overflow-head {
+  margin-bottom: 5px;
+  font: 600 10.5px/1.2 var(--font-mono);
+  color: var(--ink-secondary);
+  text-transform: uppercase;
+}
+
+@media (max-width: 720px) {
+  .syn-star-legend {
+    display: none;
+  }
+
+  .syn-star-inspector-host {
+    top: auto;
+    right: 12px;
+    bottom: 12px;
+    left: 12px;
+    width: auto;
+    max-height: 58%;
+  }
+}
+
+@media (forced-colors: active) {
+  .syn-star-svg-repo-link,
+  .syn-star-svg-orbit,
+  .syn-star-svg-corona {
+    stroke: CanvasText;
+  }
+
+  .syn-star-svg-core,
+  .syn-star-svg-overflow-pill,
+  .syn-star-svg-collision-pill,
+  .syn-star-svg-failed-dot {
+    fill: Canvas;
+    stroke: CanvasText;
+  }
+
+  .syn-star-svg-emblem,
+  .syn-star-svg-title,
+  .syn-star-svg-repo,
+  .syn-star-svg-overflow-text,
+  .syn-star-svg-collision-label {
+    fill: CanvasText;
+  }
+
+  .syn-star-svg-beacon {
+    fill: Mark;
+    stroke: CanvasText;
+  }
+
+  .syn-star-svg-failed-ring,
+  .syn-star-svg-failed-x,
+  .syn-star-svg-collision {
+    stroke: Highlight;
+  }
+
+  .syn-star-svg-bracket {
+    stroke: Highlight;
+  }
+
+  .syn-star-inspector-card,
+  .syn-star-tooltip,
+  .syn-star-legend,
+  .syn-star-unowned-pill,
+  .syn-star-reset-view {
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+}

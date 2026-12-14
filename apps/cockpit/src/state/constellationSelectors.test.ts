@@ -9,10 +9,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   T0,
   T0_MS,
-  makeClaudeProvider,
   makeNavThread,
   makeProject,
-  makeProvider,
   makeTelemetryEntry,
   makeThreadShell,
 } from "../testUtils/cockpitFixtures.ts";
@@ -24,8 +22,9 @@ import {
   fiberStrokeWidth,
   openMissionDraft,
   resolveFiberPhase,
-  selectConstellationClusters,
-  selectConstellationFleetPulse,
+  selectConstellationSystems,
+  selectConstellationTopbarSummary,
+  selectVisibleUnownedTasks,
   type ConstellationSourceState,
   type FiberCurve,
 } from "./constellationSelectors.ts";
@@ -160,40 +159,29 @@ const betaSeat = makeTelemetryEntry({
 const ALL_THREADS = [alphaRunning, alphaIdle, betaNeedsYou, betaSettled, childShell];
 const ALL_SEATS = [seatClaude, seatCodex, seatDone, betaSeat];
 
-describe("selectConstellationClusters", () => {
-  it("groups live root threads into per-project clusters with a featured mission", () => {
-    const clusters = selectConstellationClusters(buildSource(ALL_THREADS, ALL_SEATS));
+describe("selectConstellationSystems", () => {
+  it("flattens orchestrator threads across projects with repo metadata, seats, PRs, and collisions", () => {
+    const systems = selectConstellationSystems(buildSource(ALL_THREADS, ALL_SEATS));
 
-    expect(clusters.map((cluster) => cluster.projectId)).toEqual(["proj-a", "proj-b"]);
-    const [alpha, beta] = clusters;
-    expect(alpha!.title).toBe("Alpha");
-    expect(alpha!.threads.map((node) => node.thread.id)).toEqual(["alpha-run", "alpha-idle"]);
-    expect(alpha!.featured.thread.id).toBe("alpha-run");
-    expect(alpha!.featured.tone).toBe("running");
-    expect(alpha!.worktreeBranch).toBe("feat/alpha");
-    expect(alpha!.worktreePath).toBe("/wt/alpha-run");
-    expect(alpha!.pullRequest).toMatchObject({ number: 42, state: "open", count: 2 });
-
-    expect(beta!.threads.map((node) => node.thread.id)).toEqual(["beta-ask"]);
-    expect(beta!.featured.tone).toBe("needs_you");
-    expect(beta!.needsYouCount).toBe(1);
-    expect(beta!.pullRequest).toBeNull();
-  });
-
-  it("lists only active child agents with tokens and resolved worktrees", () => {
-    const [alpha] = selectConstellationClusters(buildSource(ALL_THREADS, ALL_SEATS));
-
-    expect(alpha!.agents.map((node) => node.agent.key)).toEqual(["seat-claude", "seat-codex"]);
-    expect(alpha!.agents.map((node) => node.owningThreadId)).toEqual(["alpha-run", "alpha-run"]);
-    expect(alpha!.agents.map((node) => node.totalTokens)).toEqual([1_200, 800]);
-    expect(alpha!.agents.map((node) => node.cwd)).toEqual(["/wt/alpha-run", "/wt/seat-codex"]);
-    expect(alpha!.tokenTotal).toBe(2_000);
-  });
-
-  it("reports exact colliding seat keys and paths among active seats of one mission", () => {
-    const [alpha, beta] = selectConstellationClusters(buildSource(ALL_THREADS, ALL_SEATS));
-
-    expect(alpha!.collisions).toEqual([
+    expect(systems.map((system) => system.thread.thread.id)).toEqual([
+      "alpha-run",
+      "beta-ask",
+      "alpha-idle",
+    ]);
+    const [alphaRun, betaAsk, alphaIdle] = systems;
+    expect(alphaRun).toMatchObject({
+      projectId: "proj-a",
+      projectTitle: "Alpha",
+      tokenTotal: 2_000,
+      needsYouCount: 0,
+      worktreeBranch: "feat/alpha",
+      worktreePath: "/wt/alpha-run",
+      pullRequest: { number: 42, state: "open", count: 2 },
+    });
+    expect(alphaRun!.agents.map((node) => node.agent.key)).toEqual(["seat-claude", "seat-codex"]);
+    expect(alphaRun!.agents.map((node) => node.totalTokens)).toEqual([1_200, 800]);
+    expect(alphaRun!.agents.map((node) => node.cwd)).toEqual(["/wt/alpha-run", "/wt/seat-codex"]);
+    expect(alphaRun!.collisions).toEqual([
       {
         threadId: "alpha-run",
         path: "src/app.ts",
@@ -204,49 +192,26 @@ describe("selectConstellationClusters", () => {
         directoryRelation: "different",
       },
     ]);
-    expect(alpha!.agents.every((node) => node.colliding)).toBe(true);
-    // A settled seat editing the same path and a seat in another mission never collide.
-    expect(beta!.collisions).toEqual([]);
+    expect(alphaRun!.agents.every((node) => node.colliding)).toBe(true);
+    expect(betaAsk!.projectTitle).toBe("Beta");
+    expect(betaAsk!.agents.map((node) => node.agent.subagentId)).toEqual(["seat-beta"]);
+    expect(betaAsk!.needsYouCount).toBe(1);
+    expect(betaAsk!.collisions).toEqual([]);
+    expect(betaAsk!.pullRequest).toBeNull();
+    expect(alphaIdle!.projectTitle).toBe("Alpha");
+    expect(alphaIdle!.agents).toEqual([]);
   });
 
   it("drops collisions once a colliding seat settles", () => {
     const settledCodex = { ...seatCodex, phase: "completed" as const, completedAtMs: T0_MS };
-    const [alpha] = selectConstellationClusters(
+    const [alpha] = selectConstellationSystems(
       buildSource(ALL_THREADS, [seatClaude, settledCodex, seatDone]),
     );
-
     expect(alpha!.collisions).toEqual([]);
     expect(alpha!.agents.map((node) => node.agent.key)).toEqual(["seat-claude"]);
   });
 
-  it("filters by project and settled scope", () => {
-    const source = buildSource(ALL_THREADS, ALL_SEATS);
-
-    expect(
-      selectConstellationClusters(source, { projectId: "proj-b" }).map((c) => c.projectId),
-    ).toEqual(["proj-b"]);
-    expect(
-      selectConstellationClusters(source, { projectId: "proj-b" })[0]!.threads.map(
-        (node) => node.thread.id,
-      ),
-    ).toEqual(["beta-ask"]);
-
-    const withSettled = selectConstellationClusters(source, {
-      projectId: "proj-b",
-      includeSettled: true,
-    });
-    expect(withSettled[0]!.threads.map((node) => node.thread.id)).toEqual([
-      "beta-ask",
-      "beta-done",
-    ]);
-    expect(withSettled[0]!.threads[1]!.settled).toBe(true);
-
-    const settledOnly = selectConstellationClusters(source, { settledOnly: true });
-    expect(settledOnly.map((cluster) => cluster.projectId)).toEqual(["proj-b"]);
-    expect(settledOnly[0]!.featured.thread.id).toBe("beta-done");
-  });
-
-  it("counts a subagent's pending approval toward its parent cluster", () => {
+  it("counts a subagent pending approval toward its parent orchestrator system", () => {
     const askingChild = makeThreadShell("seat-asking", {
       projectId: "proj-a",
       status: "running",
@@ -260,126 +225,147 @@ describe("selectConstellationClusters", () => {
         { kind: "approval", id: "child-req", summary: "Approve migration", createdAt: T0 },
       ],
     });
-    const source = buildSource([...ALL_THREADS, askingChild], ALL_SEATS);
-    const [alpha] = selectConstellationClusters(source);
-
-    expect(alpha!.projectId).toBe("proj-a");
-    expect(alpha!.featured.thread.id).toBe("alpha-run");
-    expect(alpha!.featured.tone).toBe("needs_you");
-    expect(alpha!.featured.status).toMatchObject({ kind: "approval", attentionCount: 1 });
-    expect(alpha!.needsYouCount).toBe(1);
-    expect(selectConstellationFleetPulse(source).needsYouRootThreadCount).toBe(2);
-
-    const [baseline] = selectConstellationClusters(buildSource(ALL_THREADS, ALL_SEATS));
-    expect(baseline!.needsYouCount).toBe(0);
-  });
-
-  it("returns no clusters when every root thread is settled or archived", () => {
-    const archived = { ...alphaRunning, archivedAt: LATER };
-    expect(selectConstellationClusters(buildSource([archived, betaSettled], []))).toEqual([]);
-  });
-});
-
-describe("selectConstellationFleetPulse", () => {
-  const claude = makeClaudeProvider({
-    usageLimits: {
-      checkedAt: T0,
-      windows: [
-        { kind: "session", id: "5h", label: "5 hour", usedPercent: 40 },
-        { kind: "weekly", id: "7d", label: "Weekly", usedPercent: 92 },
-      ],
-    },
-  });
-  const codex = makeProvider({ status: "error" });
-  const disabled = makeProvider({ instanceId: "codex-2", enabled: false });
-
-  it("totals active seats, missions, worktrees, and tokens", () => {
-    const pulse = selectConstellationFleetPulse(
-      buildSource(ALL_THREADS, ALL_SEATS, [claude, codex, disabled]),
+    const [alpha] = selectConstellationSystems(
+      buildSource([...ALL_THREADS, askingChild], ALL_SEATS),
     );
-
-    expect(pulse.activeSeatCount).toBe(3);
-    expect(pulse.activeRootThreadCount).toBe(3);
-    expect(pulse.runningRootThreadCount).toBe(1);
-    expect(pulse.needsYouRootThreadCount).toBe(1);
-    // alpha-run's worktree is shared by two seats; seat-codex runs in its own.
-    expect(pulse.activeWorktreeCount).toBe(2);
-    expect(pulse.activeTokenTotal).toBe(2_100);
+    expect(alpha!.thread.thread.id).toBe("alpha-run");
+    expect(alpha!.thread.tone).toBe("needs_you");
+    expect(alpha!.thread.status).toMatchObject({ kind: "approval", attentionCount: 1 });
+    expect(alpha!.needsYouCount).toBe(1);
   });
 
-  it("scopes pulse totals to one project", () => {
-    const pulse = selectConstellationFleetPulse(buildSource(ALL_THREADS, ALL_SEATS), {
-      projectId: "proj-b",
+  it("supports includeSettled and settledOnly scopes and skips archived projects or settled-only fleets", () => {
+    const source = buildSource(ALL_THREADS, ALL_SEATS);
+    expect(
+      selectConstellationSystems(source, { includeSettled: true }).map((s) => s.thread.thread.id),
+    ).toEqual(["alpha-run", "beta-ask", "alpha-idle", "beta-done"]);
+    expect(
+      selectConstellationSystems(source, { settledOnly: true }).map((s) => s.thread.thread.id),
+    ).toEqual(["beta-done"]);
+
+    const archived = { ...alphaRunning, archivedAt: LATER };
+    expect(selectConstellationSystems(buildSource([archived, betaSettled], []))).toEqual([]);
+
+    const withArchivedProject: ConstellationSourceState = {
+      ...source,
+      shell: {
+        ...source.shell,
+        projectsById: {
+          ...source.shell.projectsById,
+          "proj-b": makeProject({ id: "proj-b", title: "Beta", archivedAt: LATER }),
+        },
+      },
+    };
+    expect(selectConstellationSystems(withArchivedProject).map((s) => s.projectId)).toEqual([
+      "proj-a",
+      "proj-a",
+    ]);
+  });
+
+  it("keeps failed seats from the current or latest wave visible without inflating live tokens or collisions", () => {
+    const workingA = { ...seatClaude, waveId: "wave-1" };
+    const failedB = {
+      ...seatCodex,
+      waveId: "wave-1",
+      phase: "failed" as const,
+      completedAtMs: T0_MS + 10_000,
+    };
+    const [alpha] = selectConstellationSystems(buildSource(ALL_THREADS, [workingA, failedB]));
+    expect(alpha!.agents.map((node) => node.agent.key)).toEqual(["seat-claude", "seat-codex"]);
+    expect(alpha!.agents.find((node) => node.agent.key === "seat-codex")?.agent.isFailed).toBe(
+      true,
+    );
+    // Token totals and edit collisions remain strictly live-scoped.
+    expect(alpha!.tokenTotal).toBe(1_200);
+    expect(alpha!.collisions).toEqual([]);
+
+    // Once a newer wave is active, failed seats from an older wave drop out of the live display set.
+    const nextWaveSeat = makeTelemetryEntry({
+      key: "seat-wave-2",
+      subagentId: "seat-wave-2",
+      owningThreadId: "alpha-run",
+      waveId: "wave-2",
+      title: "Fresh worker",
+      phase: "tool_running",
+      startedAtMs: T0_MS + 20_000,
     });
-
-    expect(pulse.activeSeatCount).toBe(1);
-    expect(pulse.activeRootThreadCount).toBe(1);
-    expect(pulse.activeTokenTotal).toBe(100);
+    const [alphaNext] = selectConstellationSystems(
+      buildSource(ALL_THREADS, [failedB, nextWaveSeat]),
+    );
+    expect(alphaNext!.agents.map((node) => node.agent.key)).toEqual(["seat-wave-2"]);
   });
 
-  it("matches the Grid's Gemini allowance without mixing third-party quota into the dial", () => {
-    const provider = makeProvider({
-      driver: "antigravity",
-      instanceId: "antigravity",
-      dashboardUsageLimits: {
-        checkedAt: T0,
-        windows: [
-          { kind: "session", id: "gemini-5h", label: "Gemini 5h", usedPercent: 3 },
-          { kind: "weekly", id: "gemini-weekly", label: "Gemini weekly", usedPercent: 10 },
-          { kind: "weekly", id: "third-party-weekly", label: "Claude/GPT weekly", usedPercent: 95 },
-        ],
+  it("filters unowned tasks by archived project and summarizes topbar orchestrators and active agents", () => {
+    const orphanActive = makeTelemetryEntry({
+      key: "orphan-active",
+      subagentId: "orphan-active",
+      owningThreadId: "missing-root",
+      phase: "tool_running",
+    });
+    const orphanPaused = makeTelemetryEntry({
+      key: "orphan-paused",
+      subagentId: "orphan-paused",
+      owningThreadId: "missing-root",
+      phase: "thinking",
+      workState: "paused",
+      pause: {
+        reason: "turn_limit",
+        sourceRunId: "run-orphan-paused",
+        requiredNativeSessionId: null,
+        canContinueInSession: true,
+        partialSummary: null,
+        remainingContinuations: 1,
       },
     });
-    const [pool] = selectConstellationFleetPulse(buildSource([], [], [provider])).providerPools;
-    expect(pool?.remainingPercent).toBe(90);
-    expect(pool?.windows.map((w) => w.id)).toEqual(["gemini-5h", "gemini-weekly"]);
-    expect(provider.usageLimits).toBeUndefined();
-  });
-
-  it("reports provider pool health from quota windows and provider status", () => {
-    const pools = selectConstellationFleetPulse(
-      buildSource(ALL_THREADS, ALL_SEATS, [claude, codex, disabled]),
-    ).providerPools;
-
-    expect(pools.map((pool) => pool.instanceId)).toEqual(["claudeAgent", "codex"]);
-    expect(pools[0]).toMatchObject({
-      label: "Claude",
-      identityKey: "claude",
-      colorVar: "var(--provider-claude)",
-      status: "ready",
-      health: "strained",
-      remainingPercent: 8,
-      // seat-claude only; alpha-run's own active run is reported apart from child seats.
-      activeSeatCount: 1,
-      rootRunCount: 1,
+    const orphanArchivedChild = makeThreadShell("archived-orphan-child", {
+      projectId: "proj-b",
+      status: "running",
     });
-    expect(pools[1]).toMatchObject({
-      identityKey: "codex",
-      health: "down",
-      remainingPercent: null,
-      activeSeatCount: 2,
-      rootRunCount: 0,
+    const orphanArchived = makeTelemetryEntry({
+      key: "orphan-archived",
+      subagentId: "orphan-archived",
+      owningThreadId: "missing-archived-root",
+      childThreadId: "archived-orphan-child",
+      phase: "tool_running",
     });
-  });
-
-  it("marks a ready provider with room as healthy", () => {
-    const pulse = selectConstellationFleetPulse({
-      shell: createInitialShellState(),
-      subagentTelemetryByKey: {},
-      threadSubagentsByThreadId: {},
-      activeThread: createInitialActiveThreadState(),
-      providers: [
-        makeProvider({
-          usageLimits: {
-            checkedAt: T0,
-            windows: [{ kind: "session", id: "5h", label: "5 hour", usedPercent: 10 }],
-          },
-        }),
-      ],
+    const pausedSeat = makeTelemetryEntry({
+      key: "seat-paused",
+      subagentId: "seat-paused",
+      owningThreadId: "alpha-run",
+      phase: "thinking",
+      workState: "paused",
+      pause: {
+        reason: "turn_limit",
+        sourceRunId: "run-seat-paused",
+        requiredNativeSessionId: null,
+        canContinueInSession: true,
+        partialSummary: null,
+        remainingContinuations: 1,
+      },
     });
-    const [pool] = pulse.providerPools;
+    const base = buildSource(
+      [...ALL_THREADS, orphanArchivedChild],
+      [seatClaude, pausedSeat, orphanActive, orphanPaused, orphanArchived],
+    );
+    const archivedBeta: ConstellationSourceState = {
+      ...base,
+      shell: {
+        ...base.shell,
+        projectsById: {
+          ...base.shell.projectsById,
+          "proj-b": makeProject({ id: "proj-b", title: "Beta", archivedAt: LATER }),
+        },
+      },
+    };
 
-    expect(pool).toMatchObject({ health: "healthy", remainingPercent: 90, activeSeatCount: 0 });
+    const visibleUnowned = selectVisibleUnownedTasks(archivedBeta);
+    expect(visibleUnowned.map((task) => task.agent.key)).toEqual([
+      "orphan-active",
+      "orphan-paused",
+    ]);
+
+    // 2 unarchived unsettled roots (alpha-run, alpha-idle); active agents = seatClaude + orphanActive (paused & archived excluded).
+    expect(selectConstellationTopbarSummary(archivedBeta)).toBe("2:2");
   });
 });
 

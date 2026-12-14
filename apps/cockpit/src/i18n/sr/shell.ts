@@ -22,8 +22,8 @@ export default {
   "{name}: {percent}% remaining": "{name}: преостало {percent}%",
   "{name}: {percent}% remaining, resets in {time}":
     "{name}: преостало {percent}%, обнавља се за {time}",
-  "CONSTELLATION // PROJECTS {projects} · ACTIVE SEATS {seats}":
-    "САЗВЕЖЂЕ // ПРОЈЕКТИ {projects} · АКТИВНА МЕСТА {seats}",
+  "CONSTELLATION // ORCHESTRATORS {orchestrators} · ACTIVE AGENTS {seats}":
+    "САЗВЕЖЂЕ // ОРКЕСТРАТОРИ {orchestrators} · АКТИВНИ АГЕНТИ {seats}",
   SYNAPSE: "СИНАПСА",
   "Untitled thread": "Нит без наслова",
   "SYNAPSE // NEW MISSION": "СИНАПСА // НОВИ ЗАДАТАК",

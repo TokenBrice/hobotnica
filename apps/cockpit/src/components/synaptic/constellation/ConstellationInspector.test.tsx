@@ -1,0 +1,205 @@
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { useCockpitStore } from "../../../state/cockpitStore.ts";
+import {
+  selectConstellationSystems,
+  type ConstellationSourceState,
+} from "../../../state/constellationSelectors.ts";
+import { createInitialShellState } from "../../../state/shellReducer.ts";
+import { createInitialActiveThreadState } from "../../../state/threadSync.ts";
+import {
+  T0,
+  T0_MS,
+  makeClaudeProvider,
+  makeProject,
+  makeProvider,
+  makeTelemetryEntry,
+  makeThreadShell,
+  useCockpitTestRoot,
+} from "../../../testUtils/cockpitFixtures.ts";
+import {
+  ConstellationInspector,
+  type ConstellationInspectorProps,
+} from "./ConstellationInspector.tsx";
+
+function buildFixtureSystems() {
+  const t1 = makeThreadShell("t1", {
+    projectId: "proj-a",
+    title: "Refactor auth middleware",
+    status: "running",
+    branch: "feat/auth-v2",
+    worktreePath: "/wt/auth-v2",
+    createdAt: T0,
+  });
+  const source: ConstellationSourceState = {
+    shell: {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-a": makeProject({ id: "proj-a", title: "fire-sharker" }) },
+      threadsById: { t1 },
+    },
+    activeThread: createInitialActiveThreadState(),
+    subagentTelemetryByKey: {
+      s1: makeTelemetryEntry({
+        key: "s1",
+        owningThreadId: "t1",
+        subagentId: "s1",
+        childThreadId: null,
+        title: "auth-impl",
+        role: "implementer",
+        phase: "tool_running",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        cwd: "/wt/auth-v2",
+        currentActivityLabel: "Editing src/auth.ts",
+        workingSet: [{ path: "src/auth.ts", op: "edit", at: T0_MS, source: "push" }],
+        tokenUsage: { totalTokens: 4_200 },
+      }),
+      s2: makeTelemetryEntry({
+        key: "s2",
+        owningThreadId: "t1",
+        subagentId: "s2",
+        childThreadId: null,
+        title: "test-suite",
+        role: "tester",
+        phase: "thinking",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+        cwd: "/wt/auth-v2",
+        workingSet: [{ path: "src/auth.ts", op: "edit", at: T0_MS, source: "push" }],
+      }),
+    },
+    threadSubagentsByThreadId: {},
+    providers: [makeClaudeProvider(), makeProvider()],
+  };
+  return selectConstellationSystems(source);
+}
+
+describe("ConstellationInspector", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
+
+  function renderInspector(overrides: Partial<ConstellationInspectorProps> = {}) {
+    const props: ConstellationInspectorProps = {
+      systems: buildFixtureSystems(),
+      selection: null,
+      onSelect: vi.fn(),
+      attentionRows: [],
+      onLocateWave: vi.fn(),
+      canLocateWave: () => true,
+      onOpenProvider: vi.fn(),
+      onOpenBeside: vi.fn(),
+      ...overrides,
+    };
+    act(() => {
+      root.render(<ConstellationInspector {...props} />);
+    });
+    return props;
+  }
+
+  it("renders nothing when no star, seat, collision, or unowned item is selected", () => {
+    renderInspector({ selection: null });
+    expect(container.querySelector('[data-slot="constellation-inspector"]')).toBeNull();
+  });
+
+  it("renders orchestrator detail with actions, provider navigation, seat drill-down, and close button", () => {
+    const onSelect = vi.fn();
+    const onOpenProvider = vi.fn();
+    const onOpenBeside = vi.fn();
+    const onLocateWave = vi.fn();
+
+    renderInspector({
+      selection: { kind: "thread", threadId: "t1" },
+      onSelect,
+      onOpenProvider,
+      onOpenBeside,
+      onLocateWave,
+    });
+
+    const card = container.querySelector<HTMLElement>('[data-slot="constellation-inspector"]')!;
+    expect(card).not.toBeNull();
+    expect(card.textContent).toContain("fire-sharker");
+    expect(card.textContent).toContain("Refactor auth middleware");
+    expect(card.textContent).toContain("feat/auth-v2");
+    expect(card.querySelector('[data-slot="constellation-inspector-port"]')).not.toBeNull();
+
+    // Clicking provider routes to Neural Grid.
+    act(() => {
+      card.querySelector<HTMLButtonElement>('[data-provider="claudeAgent"]')!.click();
+    });
+    expect(onOpenProvider).toHaveBeenCalledWith("claudeAgent");
+
+    // Clicking Open beside invokes callback.
+    act(() => {
+      card.querySelector<HTMLButtonElement>('[data-slot="constellation-open-beside"]')!.click();
+    });
+    expect(onOpenBeside).toHaveBeenCalledWith("t1");
+
+    // Clicking a seat row drills into seat selection.
+    act(() => {
+      card.querySelector<HTMLButtonElement>('[data-seat-row="t1/s1"]')!.click();
+    });
+    expect(onSelect).toHaveBeenCalledWith({ kind: "seat", threadId: "t1", taskId: "t1/s1" });
+
+    // Close button dismisses back to full-screen.
+    act(() => {
+      card.querySelector<HTMLButtonElement>('[data-slot="constellation-inspector-close"]')!.click();
+    });
+    expect(onSelect).toHaveBeenCalledWith(null);
+  });
+
+  it("renders seat detail, shared-edit collision detail, and missing-selection recovery", () => {
+    const selectThread = vi.fn();
+    const inspectSubagent = vi.fn();
+    const setFleetRailOpen = vi.fn();
+    useCockpitStore.setState({ selectThread, inspectSubagent, setFleetRailOpen });
+
+    renderInspector({ selection: { kind: "seat", threadId: "t1", taskId: "t1/s1" } });
+    const card = container.querySelector<HTMLElement>('[data-slot="constellation-inspector"]')!;
+    expect(card.textContent).toContain("implementer · auth-impl");
+    expect(card.textContent).toContain("Editing src/auth.ts");
+    expect(card.textContent).toContain("4.2k tok");
+
+    const inspectBtn = Array.from(card.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Inspect",
+    )!;
+    act(() => inspectBtn.click());
+    expect(selectThread).toHaveBeenCalledWith("t1");
+    expect(inspectSubagent).toHaveBeenCalledTimes(1);
+
+    // Shared-edit path detail.
+    renderInspector({ selection: { kind: "path", threadId: "t1", path: "src/auth.ts" } });
+    expect(container.textContent).toContain("Shared edit path");
+    expect(container.textContent).toContain("Same working directory");
+
+    // Completed-seat detour recovery.
+    const onRevealMissingOwner = vi.fn();
+    renderInspector({
+      selection: { kind: "seat", threadId: "t1", taskId: "t1/gone" },
+      missingContext: {
+        kind: "seat_completed",
+        state: "done",
+        seatTitle: "Finished seat",
+        ownerThreadId: "t1",
+        rootThreadId: "t1",
+        ownerTitle: "Refactor auth middleware",
+        rootTitle: "Refactor auth middleware",
+        nested: false,
+        waveId: "run-1:wave-0",
+        waveLabel: "Wave 1",
+        canRevealOwner: true,
+        canRevealWave: true,
+      },
+      onRevealMissingOwner,
+    });
+    expect(container.textContent).toContain("Seat completed");
+    const revealBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Reveal owner",
+    )!;
+    act(() => revealBtn.click());
+    expect(onRevealMissingOwner).toHaveBeenCalledWith("t1");
+  });
+});

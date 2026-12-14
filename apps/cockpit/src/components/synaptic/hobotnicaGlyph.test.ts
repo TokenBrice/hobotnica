@@ -3,16 +3,10 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  CREST_DISC,
-  GLYPH_ARMS,
-  HOBOTNICA_GLYPH,
-  glyphCellBox,
-  type GlyphCellKind,
-} from "./hobotnicaGlyph.ts";
+import { HOBOTNICA_GLYPH, type GlyphCellKind } from "./hobotnicaGlyph.ts";
 
 const FAVICON = NodeFS.readFileSync(
-  NodePath.join(import.meta.dirname, "../../../../public/favicon.svg"),
+  NodePath.join(import.meta.dirname, "../../../public/favicon.svg"),
   "utf8",
 );
 
@@ -58,30 +52,5 @@ describe("HOBOTNICA_GLYPH", () => {
       [7, 4],
       [8, 4],
     ]);
-  });
-
-  it("hangs every arm from the mantle as one connected chain of segments", () => {
-    expect(GLYPH_ARMS).toHaveLength(5);
-    for (const arm of GLYPH_ARMS) {
-      expect(arm[0]!.row).toBe(5);
-      for (let index = 1; index < arm.length; index += 1) {
-        expect(arm[index]!.row - arm[index - 1]!.row).toBe(1);
-        expect(Math.abs(arm[index]!.col - arm[index - 1]!.col)).toBeLessThanOrEqual(1);
-      }
-    }
-  });
-
-  it("keeps every cell inside the crest disc, clear of its segmented rim", () => {
-    for (const cell of HOBOTNICA_GLYPH) {
-      const { x, y, size } = glyphCellBox(cell);
-      for (const [cx, cy] of [
-        [x, y],
-        [x + size, y],
-        [x, y + size],
-        [x + size, y + size],
-      ] as const) {
-        expect(Math.hypot(cx - CREST_DISC.cx, cy - CREST_DISC.cy)).toBeLessThan(CREST_DISC.r - 6);
-      }
-    }
   });
 });

@@ -1,0 +1,600 @@
+import type {
+  WireOrchestrationV2ThreadShell,
+  WireSubagentTelemetryEntry,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  selectConstellationSystems,
+  type ConstellationSourceState,
+} from "../../../state/constellationSelectors.ts";
+import { createInitialShellState } from "../../../state/shellReducer.ts";
+import { createInitialActiveThreadState } from "../../../state/threadSync.ts";
+import {
+  T0,
+  T0_MS,
+  makeClaudeProvider,
+  makeProject,
+  makeProvider,
+  makeTelemetryEntry,
+  makeThreadShell,
+} from "../../../testUtils/cockpitFixtures.ts";
+import {
+  advanceOrbitalOffsets,
+  buildConstellationScene,
+  computeFitCamera,
+  evaluateOrbitalFrame,
+  hitTestConstellation,
+  hoveredEnvelopeThreadId,
+  resolveMarkAnchor,
+} from "./constellationScene.ts";
+import { worldToScreen } from "./constellationPainter.ts";
+
+function buildSystems(
+  threads: ReadonlyArray<WireOrchestrationV2ThreadShell>,
+  seats: ReadonlyArray<WireSubagentTelemetryEntry> = [],
+) {
+  const source: ConstellationSourceState = {
+    shell: {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: {
+        "proj-a": makeProject({ id: "proj-a", title: "fire-sharker" }),
+        "proj-b": makeProject({ id: "proj-b", title: "hobotnica" }),
+        "proj-c": makeProject({ id: "proj-c", title: "pharosville" }),
+      },
+      threadsById: Object.fromEntries(threads.map((thread) => [thread.id, thread])),
+    },
+    activeThread: createInitialActiveThreadState(),
+    subagentTelemetryByKey: Object.fromEntries(seats.map((seat) => [seat.key, seat])),
+    threadSubagentsByThreadId: {},
+    providers: [makeClaudeProvider(), makeProvider()],
+  };
+  return selectConstellationSystems(source);
+}
+
+function seat(
+  owningThreadId: string,
+  subagentId: string,
+  overrides: Partial<Omit<WireSubagentTelemetryEntry, "supersedes">> = {},
+): WireSubagentTelemetryEntry {
+  return makeTelemetryEntry({
+    key: `${owningThreadId}:${subagentId}`,
+    owningThreadId,
+    subagentId,
+    childThreadId: null,
+    ...overrides,
+  });
+}
+
+describe("constellationScene", () => {
+  it("builds orchestrator star-systems with same-repo MST sightlines and no project hub nodes", () => {
+    const t1 = makeThreadShell("t1", {
+      projectId: "proj-a",
+      title: "Refactor auth",
+      status: "running",
+      createdAt: "2026-11-27T10:00:00.000Z",
+    });
+    const t2 = makeThreadShell("t2", {
+      projectId: "proj-b",
+      title: "Constellation redesign",
+      status: "running",
+      createdAt: "2026-11-27T10:01:00.000Z",
+    });
+    const t3 = makeThreadShell("t3", {
+      projectId: "proj-b",
+      title: "Fix SQLite WAL lock",
+      status: "running",
+      createdAt: "2026-11-27T10:02:00.000Z",
+    });
+    const t4 = makeThreadShell("t4", {
+      projectId: "proj-c",
+      title: "Audit benchmarks",
+      status: "running",
+      createdAt: "2026-11-27T10:03:00.000Z",
+    });
+
+    const systems = buildSystems(
+      [t1, t2, t3, t4],
+      [
+        seat("t1", "sub-1", {
+          title: "auth-impl",
+          phase: "tool_running",
+          workingSet: [{ path: "src/auth.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+        seat("t1", "sub-2", {
+          title: "test-suite",
+          phase: "thinking",
+          providerDriver: "codex",
+          providerInstanceId: "codex",
+          workingSet: [{ path: "src/auth.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+        seat("t2", "sub-3", {
+          title: "security-audit",
+          phase: "awaiting_approval",
+          pendingActions: [
+            {
+              kind: "approval",
+              requestId: "req-1",
+              targetThreadId: "t2",
+              summary: "Approve migration",
+              audience: "operator",
+              awaitingSinceMs: T0_MS,
+            },
+          ],
+        }),
+      ],
+    );
+
+    const scene = buildConstellationScene(systems, { width: 1440, height: 820 });
+    expect(scene.systems).toHaveLength(4);
+    expect(scene.hasMovingSatellites).toBe(true);
+    expect(scene.severity).toBe("attention");
+
+    // Only proj-b (hobotnica) has 2 threads, so there is exactly 1 same-repo MST sightline.
+    expect(scene.repoLinks).toHaveLength(1);
+    expect(scene.repoLinks[0]!.projectTitle).toBe("hobotnica");
+
+    // Solo system t4 has 0 orbital shells but keeps an intentional corona.
+    const solo = scene.systems.find((mark) => mark.threadId === "t4")!;
+    expect(solo.shellRadii).toEqual([]);
+    expect(solo.coronaRadius).toBeGreaterThan(solo.coreRadius);
+
+    // System t1 has 2 orbiting satellites and 1 shared-edit collision chord.
+    const authSystem = scene.systems.find((mark) => mark.threadId === "t1")!;
+    expect(authSystem.satellites).toHaveLength(2);
+    expect(authSystem.satellites.every((item) => item.angularSpeedRadPerSec > 0)).toBe(true);
+    expect(authSystem.collisions).toHaveLength(1);
+
+    // System t2's awaiting_approval seat is halted (speed = 0, wake = 0).
+    const redesign = scene.systems.find((mark) => mark.threadId === "t2")!;
+    expect(redesign.satellites[0]!.state).toBe("needs_you");
+    expect(redesign.satellites[0]!.angularSpeedRadPerSec).toBe(0);
+    expect(redesign.satellites[0]!.wakeSpanRad).toBe(0);
+  });
+
+  it("keeps star centers stable across status transitions and eliminates overlaps for dense fleets", () => {
+    const threads = Array.from({ length: 9 }, (_, i) =>
+      makeThreadShell(`t-${i}`, {
+        projectId: i % 3 === 0 ? "proj-a" : i % 3 === 1 ? "proj-b" : "proj-c",
+        title: `Orchestrator ${i}`,
+        status: "running",
+        createdAt: `2026-11-27T10:0${i}:00.000Z`,
+      }),
+    );
+
+    const first = buildConstellationScene(buildSystems(threads), { width: 1280, height: 720 });
+    // Flip t-4 to failed and t-2 to needs-you; layout positions must not jump.
+    const mutated = threads.map((thread) =>
+      thread.id === "t-4"
+        ? { ...thread, status: "failed" as const }
+        : thread.id === "t-2"
+          ? { ...thread, pendingOperatorActionCount: 1 }
+          : thread,
+    );
+    const second = buildConstellationScene(buildSystems(mutated), { width: 1280, height: 720 });
+
+    const pos = (scene: typeof first) =>
+      new Map(scene.systems.map((mark) => [mark.threadId, mark.center]));
+    expect(pos(second)).toEqual(pos(first));
+
+    // Check pairwise non-overlap across all 9 stars.
+    for (let i = 0; i < first.systems.length; i += 1) {
+      for (let j = i + 1; j < first.systems.length; j += 1) {
+        const a = first.systems[i]!;
+        const b = first.systems[j]!;
+        const dist = Math.hypot(a.center.x - b.center.x, a.center.y - b.center.y);
+        expect(dist).toBeGreaterThanOrEqual(a.envelopeRadius + b.envelopeRadius - 2);
+      }
+    }
+
+    // 3 projects × 3 threads each → 2 MST links per project = 6 links total.
+    expect(first.repoLinks).toHaveLength(6);
+  });
+
+  it("splits 6+ seats across concentric shells, emits +N overflow, and attaches nested sub-moons", () => {
+    const root = makeThreadShell("root", { projectId: "proj-a", status: "running" });
+    const delegateChild = makeThreadShell("child-delegate", {
+      projectId: "proj-a",
+      status: "running",
+      lineage: {
+        parentThreadId: "root",
+        relationshipToParent: "subagent",
+        rootThreadId: "root",
+      },
+    });
+    const seats = [
+      seat("root", "lead", {
+        title: "Lead",
+        phase: "tool_running",
+        childThreadId: "child-delegate",
+      }),
+      ...Array.from({ length: 7 }, (_, i) =>
+        seat("root", `w-${i}`, {
+          title: `Worker ${i}`,
+          phase: i === 6 ? "awaiting_approval" : "tool_running",
+          pendingActions:
+            i === 6
+              ? [
+                  {
+                    kind: "approval",
+                    requestId: "req-w6",
+                    targetThreadId: "root",
+                    summary: "Approve write",
+                    audience: "operator",
+                    awaitingSinceMs: T0_MS,
+                  },
+                ]
+              : [],
+        }),
+      ),
+      seat("child-delegate", "nested-1", {
+        title: "Sub-researcher",
+        phase: "tool_running",
+        parentThreadId: "child-delegate",
+      }),
+    ];
+
+    const systems = buildSystems([root, delegateChild], seats);
+    // Budget 7 keeps lead + nested moon + attention + 4 workers, overflowing the remaining 2.
+    const scene = buildConstellationScene(systems, {
+      width: 1440,
+      height: 820,
+      seatBudgetPerSystem: 7,
+    });
+    const mark = scene.systems[0]!;
+    // 5 moving workers fill the inner moving shell + 1 separate halted lane for the approval beacon.
+    expect(mark.shellRadii).toHaveLength(2);
+    expect(mark.overflow).not.toBeNull();
+    expect(mark.overflow!.count).toBe(2);
+    const moon = mark.satellites.find((item) => item.node.agent.subagentId === "nested-1");
+    expect(moon?.parentSeatId).toBe("seat:root/lead");
+    expect(moon?.shellIndex).toBe(-1);
+
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    const parentPos = frame.satelliteById.get("seat:root/lead")!.point;
+    const moonPos = frame.satelliteById.get(moon!.id)!.point;
+    expect(Math.hypot(moonPos.x - parentPos.x, moonPos.y - parentPos.y)).toBeCloseTo(
+      moon!.orbitRadius,
+      1,
+    );
+  });
+
+  it("advances active orbits continuously, respects per-system hover braking, and hit-tests cleanly", () => {
+    const t1 = makeThreadShell("t1", { projectId: "proj-a", status: "running", createdAt: T0 });
+    const t2 = makeThreadShell("t2", {
+      projectId: "proj-b",
+      status: "running",
+      createdAt: "2026-11-27T10:01:00.000Z",
+    });
+    const systems = buildSystems(
+      [t1, t2],
+      [seat("t1", "a", { phase: "tool_running" }), seat("t2", "b", { phase: "tool_running" })],
+    );
+    const scene = buildConstellationScene(systems, { width: 1200, height: 760 });
+    const satA = scene.systems.find((s) => s.threadId === "t1")!.satellites[0]!;
+    const satB = scene.systems.find((s) => s.threadId === "t2")!.satellites[0]!;
+
+    // Step 1: neither braked → both advance counterclockwise (negative delta).
+    const offsets1 = advanceOrbitalOffsets(scene, new Map(), new Map(), 0.1);
+    expect(offsets1.get(satA.id)!).toBeLessThan(0);
+    expect(offsets1.get(satB.id)!).toBeLessThan(0);
+
+    // Step 2: fully brake t1 → satA holds its exact angle without snapping back, satB keeps moving.
+    const offsets2 = advanceOrbitalOffsets(scene, offsets1, new Map([["t1", 1]]), 0.1);
+    expect(offsets2.get(satA.id)).toBe(offsets1.get(satA.id));
+    expect(offsets2.get(satB.id)!).toBeLessThan(offsets1.get(satB.id)!);
+
+    // Hit-test live satellite, star core, and hover envelope.
+    const frame = evaluateOrbitalFrame(scene, offsets2);
+    const liveA = frame.satelliteById.get(satA.id)!;
+    expect(hitTestConstellation(scene, frame, liveA.point)?.kind).toBe("seat");
+    const sys1 = scene.systems.find((s) => s.threadId === "t1")!;
+    expect(hitTestConstellation(scene, frame, sys1.center)?.kind).toBe("thread");
+    expect(hoveredEnvelopeThreadId(scene, liveA.point)).toBe("t1");
+    expect(resolveMarkAnchor(scene, frame, satA.id, 1)?.point).toEqual(liveA.point);
+  });
+
+  it("fits 30 same-project solo roots and 16 multi-seat systems on-screen without overlap and guarantees every core hits itself", () => {
+    const soloThreads = Array.from({ length: 30 }, (_, i) =>
+      makeThreadShell(`solo-${String(i).padStart(2, "0")}`, {
+        projectId: "proj-a",
+        title: `Solo ${i}`,
+        status: "running",
+        createdAt: `2026-11-27T10:${String(i).padStart(2, "0")}:00.000Z`,
+      }),
+    );
+    const soloScene = buildConstellationScene(buildSystems(soloThreads), {
+      width: 1280,
+      height: 720,
+    });
+    expect(soloScene.systems).toHaveLength(30);
+    // Single-project MST for 30 systems has exactly 29 edges and connects all 30 nodes.
+    expect(soloScene.repoLinks).toHaveLength(29);
+    const adj = new Map<string, string[]>();
+    for (const link of soloScene.repoLinks) {
+      adj.set(link.fromThreadId, [...(adj.get(link.fromThreadId) ?? []), link.toThreadId]);
+      adj.set(link.toThreadId, [...(adj.get(link.toThreadId) ?? []), link.fromThreadId]);
+    }
+    const visited = new Set<string>();
+    const stack = [soloScene.systems[0]!.threadId];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      for (const next of adj.get(cur) ?? []) stack.push(next);
+    }
+    expect(visited.size).toBe(30);
+    // Selection-only rebuild reuses memoized placement & repo links verbatim.
+    const selectedAgain = buildConstellationScene(buildSystems(soloThreads), {
+      width: 1280,
+      height: 720,
+      selection: { kind: "thread", threadId: "solo-00" },
+    });
+    expect(selectedAgain.repoLinks).toBe(soloScene.repoLinks);
+    const soloFit = computeFitCamera(soloScene, 1280, 720);
+    const soloFrame = evaluateOrbitalFrame(soloScene, new Map());
+    for (let i = 0; i < soloScene.systems.length; i += 1) {
+      const a = soloScene.systems[i]!;
+      const screenPos = worldToScreen(a.center, soloFit);
+      expect(screenPos.x).toBeGreaterThanOrEqual(0);
+      expect(screenPos.x).toBeLessThanOrEqual(1280);
+      expect(screenPos.y).toBeGreaterThanOrEqual(0);
+      expect(screenPos.y).toBeLessThanOrEqual(720);
+      for (const zoom of [0.55, 1, 2.2]) {
+        const hit = hitTestConstellation(soloScene, soloFrame, a.center, zoom);
+        expect(hit).toMatchObject({ kind: "thread", mark: { threadId: a.threadId } });
+      }
+      for (let j = i + 1; j < soloScene.systems.length; j += 1) {
+        const b = soloScene.systems[j]!;
+        expect(Math.hypot(a.center.x - b.center.x, a.center.y - b.center.y)).toBeGreaterThanOrEqual(
+          a.envelopeRadius + b.envelopeRadius - 1,
+        );
+      }
+    }
+
+    const denseThreads = Array.from({ length: 16 }, (_, i) =>
+      makeThreadShell(`dense-${String(i).padStart(2, "0")}`, {
+        projectId: i % 2 === 0 ? "proj-a" : "proj-b",
+        title: `System ${i}`,
+        status: "running",
+        createdAt: `2026-11-27T11:${String(i).padStart(2, "0")}:00.000Z`,
+      }),
+    );
+    const denseSeats = denseThreads.flatMap((thread) =>
+      Array.from({ length: 6 }, (_, s) =>
+        seat(thread.id, `w-${s}`, { title: `Worker ${s}`, phase: "tool_running" }),
+      ),
+    );
+    const denseScene = buildConstellationScene(buildSystems(denseThreads, denseSeats), {
+      width: 1280,
+      height: 720,
+    });
+    const denseFit = computeFitCamera(denseScene, 1280, 720);
+    const denseFrame = evaluateOrbitalFrame(denseScene, new Map());
+    for (let i = 0; i < denseScene.systems.length; i += 1) {
+      const a = denseScene.systems[i]!;
+      const screenPos = worldToScreen(a.center, denseFit);
+      expect(screenPos.x).toBeGreaterThanOrEqual(0);
+      expect(screenPos.x).toBeLessThanOrEqual(1280);
+      expect(screenPos.y).toBeGreaterThanOrEqual(0);
+      expect(screenPos.y).toBeLessThanOrEqual(720);
+      const hit = hitTestConstellation(denseScene, denseFrame, a.center, denseFit.zoom);
+      expect(hit).toMatchObject({ kind: "thread", mark: { threadId: a.threadId } });
+      for (let j = i + 1; j < denseScene.systems.length; j += 1) {
+        const b = denseScene.systems[j]!;
+        expect(Math.hypot(a.center.x - b.center.x, a.center.y - b.center.y)).toBeGreaterThanOrEqual(
+          a.envelopeRadius + b.envelopeRadius - 1,
+        );
+      }
+    }
+  });
+
+  it("chains depth-2 nested sub-moons in parent-first order even with reversed IDs and overflow", () => {
+    const root = makeThreadShell("root", { projectId: "proj-a", status: "running" });
+    const level1 = makeThreadShell("child-l1", {
+      projectId: "proj-a",
+      status: "running",
+      lineage: { parentThreadId: "root", relationshipToParent: "subagent", rootThreadId: "root" },
+    });
+    const level2 = makeThreadShell("child-l2", {
+      projectId: "proj-a",
+      status: "running",
+      lineage: {
+        parentThreadId: "child-l1",
+        relationshipToParent: "subagent",
+        rootThreadId: "root",
+      },
+    });
+    // Deliberately reverse lexicographic order so leaf sorts before mid and root lead.
+    const seats = [
+      seat("child-l2", "a-leaf", {
+        title: "Leaf researcher",
+        phase: "tool_running",
+        parentThreadId: "child-l2",
+      }),
+      seat("child-l1", "m-mid", {
+        title: "Mid coordinator",
+        phase: "tool_running",
+        childThreadId: "child-l2",
+        parentThreadId: "child-l1",
+      }),
+      seat("root", "z-lead", {
+        title: "Top delegate",
+        phase: "tool_running",
+        childThreadId: "child-l1",
+      }),
+      ...Array.from({ length: 8 }, (_, i) =>
+        seat("root", `b-worker-${i}`, { title: `Worker ${i}`, phase: "tool_running" }),
+      ),
+    ];
+
+    const systems = buildSystems([root, level1, level2], seats);
+    // Selecting the depth-2 leaf under tight budget promotes its parent (m-mid) and grandparent (z-lead).
+    const scene = buildConstellationScene(systems, {
+      width: 1280,
+      height: 720,
+      seatBudgetPerSystem: 6,
+      selection: { kind: "seat", threadId: "root", taskId: "root/a-leaf" },
+    });
+    const sys = scene.systems[0]!;
+    const lead = sys.satellites.find((s) => s.node.agent.subagentId === "z-lead")!;
+    const mid = sys.satellites.find((s) => s.node.agent.subagentId === "m-mid")!;
+    const leaf = sys.satellites.find((s) => s.node.agent.subagentId === "a-leaf")!;
+    expect(lead).toBeDefined();
+    expect(mid.parentSeatId).toBe(lead.id);
+    expect(leaf.parentSeatId).toBe(mid.id);
+
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    const midPt = frame.satelliteById.get(mid.id)!.point;
+    const leafPt = frame.satelliteById.get(leaf.id)!.point;
+    expect(Math.hypot(leafPt.x - midPt.x, leafPt.y - midPt.y)).toBeCloseTo(leaf.orbitRadius, 1);
+
+    // Even WITHOUT selection, an urgent depth-2 leaf pulls its ancestor chain into budget cleanly.
+    const urgentSeats = seats.map((entry) =>
+      entry.subagentId === "a-leaf"
+        ? {
+            ...entry,
+            phase: "awaiting_approval" as const,
+            pendingActions: [
+              {
+                kind: "approval" as const,
+                requestId: "req-leaf",
+                targetThreadId: "root",
+                summary: "Approve",
+                audience: "operator" as const,
+                awaitingSinceMs: T0_MS,
+              },
+            ],
+          }
+        : entry,
+    );
+    const urgentScene = buildConstellationScene(buildSystems([root, level1, level2], urgentSeats), {
+      width: 1280,
+      height: 720,
+      seatBudgetPerSystem: 6,
+    });
+    const urgentSys = urgentScene.systems[0]!;
+    expect(urgentSys.satellites.some((s) => s.node.agent.subagentId === "z-lead")).toBe(true);
+    expect(urgentSys.satellites.some((s) => s.node.agent.subagentId === "m-mid")).toBe(true);
+    expect(urgentSys.satellites.some((s) => s.node.agent.subagentId === "a-leaf")).toBe(true);
+  });
+
+  it("routes diametrically opposite shared-edit collisions clear of the star core and chains 3 editors", () => {
+    const t1 = makeThreadShell("t1", { projectId: "proj-a", title: "Core", status: "running" });
+    const oppositeSystems = buildSystems(
+      [t1],
+      [
+        seat("t1", "e1", {
+          title: "Editor 1",
+          phase: "tool_running",
+          workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+        seat("t1", "e2", {
+          title: "Editor 2",
+          phase: "tool_running",
+          workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+      ],
+    );
+    const oppScene = buildConstellationScene(oppositeSystems, { width: 1280, height: 720 });
+    const oppFrame = evaluateOrbitalFrame(oppScene, new Map());
+    const oppSys = oppScene.systems[0]!;
+    const oppChord = oppFrame.systems[0]!.collisions[0]!;
+    expect(oppChord.segments).toHaveLength(1);
+    expect(
+      Math.hypot(oppChord.mid.x - oppSys.center.x, oppChord.mid.y - oppSys.center.y),
+    ).toBeGreaterThan(oppSys.coreRadius + 14);
+    for (const zoom of [0.55, 1, 2.2]) {
+      expect(hitTestConstellation(oppScene, oppFrame, oppSys.center, zoom)?.kind).toBe("thread");
+      expect(hitTestConstellation(oppScene, oppFrame, oppChord.mid, zoom)?.kind).toBe("path");
+    }
+
+    const trioSystems = buildSystems(
+      [t1],
+      [
+        seat("t1", "e1", {
+          title: "Editor 1",
+          phase: "tool_running",
+          workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+        seat("t1", "e2", {
+          title: "Editor 2",
+          phase: "tool_running",
+          workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+        seat("t1", "e3", {
+          title: "Editor 3",
+          phase: "tool_running",
+          workingSet: [{ path: "src/shared.ts", op: "edit", at: T0_MS, source: "push" }],
+        }),
+      ],
+    );
+    const trioScene = buildConstellationScene(trioSystems, { width: 1280, height: 720 });
+    const trioFrame = evaluateOrbitalFrame(trioScene, new Map());
+    expect(trioFrame.systems[0]!.collisions[0]!.segments).toHaveLength(2);
+  });
+
+  it("separates moving and halted lanes across a full orbit, keeps +N off-track with top hit priority, and formats screen-reader labels", () => {
+    const t1 = makeThreadShell("t1", {
+      projectId: "proj-a",
+      title: "Refactor auth",
+      status: "running",
+    });
+    const seats = [
+      ...Array.from({ length: 12 }, (_, i) =>
+        seat("t1", `w-${i}`, { title: `Worker ${i}`, phase: "tool_running" }),
+      ),
+      seat("t1", "gate", {
+        title: "Approval gate",
+        phase: "awaiting_approval",
+        pendingActions: [
+          {
+            kind: "approval",
+            requestId: "req-1",
+            targetThreadId: "t1",
+            summary: "Approve",
+            audience: "operator",
+            awaitingSinceMs: T0_MS,
+          },
+        ],
+      }),
+    ];
+    const scene = buildConstellationScene(buildSystems([t1], seats), { width: 1280, height: 720 });
+    const sys = scene.systems[0]!;
+    expect(sys.overflow).not.toBeNull();
+    const outerShell = Math.max(...sys.shellRadii);
+    expect(
+      Math.hypot(sys.overflow!.point.x - sys.center.x, sys.overflow!.point.y - sys.center.y),
+    ).toBeGreaterThan(outerShell + 12);
+
+    let offsets: ReadonlyMap<string, number> = new Map();
+    let minGap = Number.POSITIVE_INFINITY;
+    for (let step = 0; step < 150; step += 1) {
+      offsets = advanceOrbitalOffsets(scene, offsets, new Map(), 0.1);
+      const frame = evaluateOrbitalFrame(scene, offsets);
+      const liveSys = frame.systems[0]!;
+      const beacon = liveSys.satellites.find((s) => s.mark.state === "needs_you")!;
+      for (const sat of liveSys.satellites) {
+        if (sat.mark.id === beacon.mark.id) continue;
+        minGap = Math.min(
+          minGap,
+          Math.hypot(sat.point.x - beacon.point.x, sat.point.y - beacon.point.y),
+        );
+      }
+      // Clicking the +N overflow chip center must always resolve to "seats", never a worker.
+      expect(hitTestConstellation(scene, frame, sys.overflow!.point, 1)?.kind).toBe("seats");
+    }
+    expect(minGap).toBeGreaterThanOrEqual(18);
+
+    // Rich accessible focusOrder labels carry state, subagent count, and overflow wording.
+    const threadFocus = scene.focusOrder.find((item) => item.kind === "thread")!;
+    expect(threadFocus.label).toContain("Refactor auth");
+    expect(threadFocus.label).toContain("13 subagents");
+    expect(threadFocus.label).toContain("fire-sharker");
+    const beaconFocus = scene.focusOrder.find((item) => item.id === "seat:t1/gate")!;
+    expect(beaconFocus.label).toBe("reviewer · Approval gate, Needs you, in Refactor auth");
+    const overflowFocus = scene.focusOrder.find((item) => item.kind === "seats")!;
+    expect(overflowFocus.label).toBe(`+${sys.overflow!.count} more subagents`);
+  });
+});

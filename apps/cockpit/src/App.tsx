@@ -331,6 +331,7 @@ function CockpitWorkspace() {
     [setActiveLens],
   );
   const [locateWave, setLocateWave] = useState<{ threadId: string; waveId: string } | null>(null);
+  const dismissConstellationInspectorRef = useRef<(() => boolean) | null>(null);
 
   if (locateWave !== null && activeLens !== "constellation") setLocateWave(null);
   const storedWorkspace = useCockpitStore((s) => s.workspace);
@@ -892,6 +893,12 @@ function CockpitWorkspace() {
         currentState.setCompareOpen(false);
         return true;
       }
+      if (
+        currentState.activeLens === "constellation" &&
+        dismissConstellationInspectorRef.current?.() === true
+      ) {
+        return true;
+      }
       if (currentState.activeLens !== "synapse") {
         if (currentState.activeThreadId !== null) {
           currentState.setActiveLens("synapse");
@@ -1306,11 +1313,11 @@ function CockpitWorkspace() {
                   }
                 >
                   <ConstellationView
-                    compactFilter={viewportWidth < 1260}
                     onStartDraft={handleStartDraft}
                     onOpenBeside={openBeside}
                     onOpenProvider={openProvider}
                     locateWave={locateWave}
+                    dismissInspectorRef={dismissConstellationInspectorRef}
                   />
                 </Suspense>
               </PanelErrorBoundary>

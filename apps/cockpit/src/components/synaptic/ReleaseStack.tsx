@@ -1,7 +1,7 @@
 import { memo, useId } from "react";
 
 import { useT } from "../../i18n/index.ts";
-import { HOBOTNICA_GLYPH } from "./orbit/hobotnicaGlyph.ts";
+import { HOBOTNICA_GLYPH } from "./hobotnicaGlyph.ts";
 
 const TILE = "M-72 -52 -52 -72H52L72 -52V52L52 72H-52L-72 52Z";
 const TRACE =

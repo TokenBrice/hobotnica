@@ -10,6 +10,7 @@ import {
   makeClaudeProvider,
   makeProject,
   makeProvider,
+  makeTelemetryEntry,
   makeThreadShell,
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
@@ -142,10 +143,10 @@ describe("SynapticTopbar", () => {
     });
 
     const lens = container.querySelector('[data-slot="synaptic-topbar-lens"]')!;
-    expect(lens.textContent).toBe("CONSTELLATION // PROJECTS 1 · ACTIVE SEATS 0");
+    expect(lens.textContent).toBe("CONSTELLATION // ORCHESTRATORS 1 · ACTIVE AGENTS 0");
     expect(lens.querySelector(".syn-topbar-lens-name")?.textContent).toBe("CONSTELLATION");
     expect(lens.querySelector(".syn-topbar-lens-detail")?.textContent).toBe(
-      "PROJECTS 1 · ACTIVE SEATS 0",
+      "ORCHESTRATORS 1 · ACTIVE AGENTS 0",
     );
 
     const needsYou = container.querySelector<HTMLButtonElement>(
@@ -199,5 +200,99 @@ describe("SynapticTopbar", () => {
       useCockpitStore.setState({ globalNeedsYouCount: 0 });
     });
     expect(container.querySelector('button[aria-label^="Open Attention Triage"]')).toBeNull();
+  });
+
+  it("excludes paused seats and archived projects from Constellation counts while including active unowned seats", () => {
+    seedTopbarState();
+    useCockpitStore.setState((state) => ({
+      selectedProjectFilterId: "proj-1",
+      shell: {
+        ...state.shell,
+        projectsById: {
+          ...state.shell.projectsById,
+          "proj-archived": makeProject({
+            id: "proj-archived",
+            title: "Archived repo",
+            archivedAt: T0,
+          }),
+        },
+        threadsById: {
+          ...state.shell.threadsById,
+          "thread-archived": makeThreadShell("thread-archived", {
+            projectId: "proj-archived",
+            title: "Old archived thread",
+            status: "running",
+          }),
+        },
+      },
+      subagentTelemetryByKey: {
+        "seat-active": makeTelemetryEntry({
+          key: "seat-active",
+          owningThreadId: "thread-1",
+          subagentId: "seat-active",
+          phase: "tool_running",
+        }),
+        "seat-paused": makeTelemetryEntry({
+          key: "seat-paused",
+          owningThreadId: "thread-1",
+          subagentId: "seat-paused",
+          phase: "thinking",
+          workState: "paused",
+          pause: {
+            reason: "turn_limit",
+            sourceRunId: "run-paused-1",
+            requiredNativeSessionId: null,
+            canContinueInSession: true,
+            partialSummary: null,
+            remainingContinuations: 1,
+          },
+        }),
+        "seat-archived": makeTelemetryEntry({
+          key: "seat-archived",
+          owningThreadId: "thread-archived",
+          subagentId: "seat-archived",
+          phase: "tool_running",
+        }),
+        "seat-orphan-active": makeTelemetryEntry({
+          key: "seat-orphan-active",
+          owningThreadId: "unloaded-owner",
+          subagentId: "seat-orphan-active",
+          phase: "tool_running",
+        }),
+        "seat-orphan-paused": makeTelemetryEntry({
+          key: "seat-orphan-paused",
+          owningThreadId: "unloaded-owner-2",
+          subagentId: "seat-orphan-paused",
+          phase: "thinking",
+          workState: "paused",
+          pause: {
+            reason: "turn_limit",
+            sourceRunId: "run-paused-2",
+            requiredNativeSessionId: null,
+            canContinueInSession: true,
+            partialSummary: null,
+            remainingContinuations: 1,
+          },
+        }),
+      },
+    }));
+
+    act(() => {
+      root.render(<SynapticTopbar compact={false} />);
+    });
+
+    const lens = container.querySelector('[data-slot="synaptic-topbar-lens"]')!;
+    // 1 active orchestrator (archived excluded); 2 active agents (seat-active + seat-orphan-active; paused & archived excluded).
+    expect(lens.querySelector(".syn-topbar-lens-detail")?.textContent).toBe(
+      "ORCHESTRATORS 1 · ACTIVE AGENTS 2",
+    );
+
+    // Changing selectedProjectFilterId does not alter the fleet-wide Constellation header counts.
+    act(() => {
+      useCockpitStore.setState({ selectedProjectFilterId: "proj-archived" });
+    });
+    expect(lens.querySelector(".syn-topbar-lens-detail")?.textContent).toBe(
+      "ORCHESTRATORS 1 · ACTIVE AGENTS 2",
+    );
   });
 });

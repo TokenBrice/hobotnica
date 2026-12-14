@@ -4,7 +4,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
 import "../../styles/synaptic.css";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
-import { selectFleetIndex, selectFleetScope } from "../../state/fleetIndex.ts";
+import { selectConstellationTopbarSummary } from "../../state/constellationSelectors.ts";
 
 export interface SynapticTopbarProps {
   /** Synapse hands the bar's middle to the live stream header, which portals into the slot. */
@@ -59,23 +59,15 @@ export const SynapticTopbar = memo(function SynapticTopbar({
     if (active === null || active === globalThis.document?.body) runtimeTriggerRef.current?.focus();
   }, [runtimeOpen]);
 
-  const activeSeats = useCockpitStore((state) =>
+  const constellationSummary = useCockpitStore((state) =>
     !fusedStream && state.activeLens === "constellation"
-      ? selectFleetScope(selectFleetIndex(state), { projectId: state.selectedProjectFilterId })
-          .counts.liveSeatCount
-      : 0,
+      ? selectConstellationTopbarSummary(state)
+      : "0:0",
   );
-  const repoCount = useCockpitStore((state) => {
-    if (fusedStream || state.activeLens !== "constellation") return 0;
-    const projectFilter = state.selectedProjectFilterId;
-    let count = 0;
-    for (const project of Object.values(state.shell.projectsById)) {
-      if (project.archivedAt == null && (projectFilter === null || project.id === projectFilter)) {
-        count += 1;
-      }
-    }
-    return count;
-  });
+  const [orchestratorCount, activeSeats] = useMemo(() => {
+    const [roots, seats] = constellationSummary.split(":");
+    return [Number(roots) || 0, Number(seats) || 0] as const;
+  }, [constellationSummary]);
   const hasActiveThread = useCockpitStore((state) =>
     !fusedStream && (state.activeLens === "synapse" || state.activeLens === "council")
       ? Boolean(state.activeThreadId && state.shell.threadsById[state.activeThreadId])
@@ -97,8 +89,8 @@ export const SynapticTopbar = memo(function SynapticTopbar({
     if (fusedStream) return "";
     switch (activeLens) {
       case "constellation":
-        return t("CONSTELLATION // PROJECTS {projects} · ACTIVE SEATS {seats}", {
-          projects: repoCount,
+        return t("CONSTELLATION // ORCHESTRATORS {orchestrators} · ACTIVE AGENTS {seats}", {
+          orchestrators: orchestratorCount,
           seats: activeSeats,
         });
       case "synapse":
@@ -123,7 +115,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
     activeThreadTitle,
     hasActiveThread,
     activeSeats,
-    repoCount,
+    orchestratorCount,
     globalNeedsYouCount,
     t,
   ]);
