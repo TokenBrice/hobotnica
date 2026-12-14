@@ -57,6 +57,12 @@ export interface BackdropPaintOptions {
   readonly rich: boolean;
 }
 
+export interface StarCoreLogo {
+  readonly source: CanvasImageSource;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface LivePaintOptions {
   readonly palette: StarPalette;
   readonly rich: boolean;
@@ -68,6 +74,7 @@ export interface LivePaintOptions {
   readonly hoveredThreadId: string | null;
   readonly inspectorPort: StarPoint | null;
   readonly labels: StarPaintLabels;
+  readonly projectLogos?: ReadonlyMap<string, StarCoreLogo>;
 }
 
 export interface StarPlatePlacement {
@@ -91,6 +98,8 @@ const TAU = Math.PI * 2;
 const MAX_BACKING_PIXELS = 4_500_000;
 const MONO_FONT = '"Hobotnica Mono", "JetBrains Mono", ui-monospace, monospace';
 export const STAR_PLATE_WIDTH = 240;
+export const STAR_LOGO_CLIP_INSET = 1.5;
+export const STAR_LOGO_BOX_RATIO = 1.58;
 const STAR_PLATE_ESTIMATED_HEIGHT = 88;
 const STAR_PLATE_MIN_SCALE = 0.72;
 const STAR_PLATE_SCALE_THRESHOLD_ZOOM = 0.85;
@@ -297,6 +306,36 @@ function drawDiamond(ctx: CanvasRenderingContext2D, cx: number, cy: number, radi
   ctx.lineTo(cx, cy + radius);
   ctx.lineTo(cx - radius, cy);
   ctx.closePath();
+}
+
+function paintStarCoreLogo(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  coreRadius: number,
+  logo: StarCoreLogo,
+): boolean {
+  if (!(logo.width > 0 && logo.height > 0)) return false;
+  const clipR = Math.max(4, coreRadius - STAR_LOGO_CLIP_INSET);
+  const maxBox = clipR * STAR_LOGO_BOX_RATIO;
+  const scale = maxBox / Math.max(logo.width, logo.height);
+  const drawW = logo.width * scale;
+  const drawH = logo.height * scale;
+
+  ctx.save();
+  try {
+    ctx.beginPath();
+    ctx.arc(cx, cy, clipR, 0, TAU);
+    ctx.clip();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(logo.source, cx - drawW / 2, cy - drawH / 2, drawW, drawH);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    ctx.restore();
+  }
 }
 
 /** Layer 1: obsidian space, subtle nebula wisps, tactical astronomical grid, and pinpoint stars. */
@@ -643,6 +682,7 @@ export function paintConstellationLive(
     hoveredThreadId,
     inspectorPort,
     labels,
+    projectLogos,
   } = options;
   const { tokens, rgba } = palette;
 
@@ -793,27 +833,36 @@ export function paintConstellationLive(
     ctx.arc(sys.center.x, sys.center.y, sys.coreRadius, 0, TAU);
     ctx.fillStyle = rgba(tokens.canvas, 0.94);
     ctx.fill();
+
+    const logo = projectLogos?.get(sys.projectId);
+    const drewLogo =
+      logo !== undefined &&
+      paintStarCoreLogo(ctx, sys.center.x, sys.center.y, sys.coreRadius, logo);
+    if (!drewLogo) {
+      drawFourPointStar(
+        ctx,
+        sys.center.x,
+        sys.center.y,
+        sys.coreRadius * 0.62,
+        sys.coreRadius * 0.21,
+      );
+      ctx.fillStyle = rgba(sevColor, sys.severity === "quiet" ? 0.45 : 0.9);
+      ctx.fill();
+      ctx.strokeStyle = rgba(tokens.inkPrimary, 0.92);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(sys.center.x, sys.center.y, sys.coreRadius * 0.14, 0, TAU);
+      ctx.fillStyle = rgba(tokens.inkPrimary, 0.95);
+      ctx.fill();
+    }
+
+    ctx.beginPath();
+    ctx.arc(sys.center.x, sys.center.y, sys.coreRadius, 0, TAU);
     ctx.strokeStyle = rgba(sevColor, isCoreSelected || isCoreHovered ? 1 : 0.85);
     ctx.lineWidth = isCoreSelected ? 2 : 1.5;
     ctx.stroke();
-
-    drawFourPointStar(
-      ctx,
-      sys.center.x,
-      sys.center.y,
-      sys.coreRadius * 0.62,
-      sys.coreRadius * 0.21,
-    );
-    ctx.fillStyle = rgba(sevColor, sys.severity === "quiet" ? 0.45 : 0.9);
-    ctx.fill();
-    ctx.strokeStyle = rgba(tokens.inkPrimary, 0.92);
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(sys.center.x, sys.center.y, sys.coreRadius * 0.14, 0, TAU);
-    ctx.fillStyle = rgba(tokens.inkPrimary, 0.95);
-    ctx.fill();
 
     // Multi-segment shared-edit amber arcs + clickable pill.
     for (const chord of liveSystem.collisions) {

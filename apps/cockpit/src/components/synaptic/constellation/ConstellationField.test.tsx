@@ -1,8 +1,10 @@
 import { Activity, act } from "react";
 import type { Root } from "react-dom/client";
+import { PROJECT_FAVICON_FALLBACK_MARKER } from "@hobotnica/shared/wireConstants";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
+import { resetProjectFaviconCache } from "../../../state/projectFaviconCache.ts";
 import {
   selectConstellationSystems,
   type ConstellationSourceState,
@@ -68,6 +70,7 @@ describe("ConstellationField", () => {
   useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
 
   afterEach(() => {
+    resetProjectFaviconCache();
     vi.unstubAllGlobals();
   });
 
@@ -321,6 +324,8 @@ describe("ConstellationField", () => {
       arc: vi.fn(),
       fill: vi.fn(),
       stroke: vi.fn(),
+      clip: vi.fn(),
+      drawImage: vi.fn(),
       translate: vi.fn(),
       scale: vi.fn(),
       setTransform: vi.fn(),
@@ -556,5 +561,185 @@ describe("ConstellationField", () => {
       plate2.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     });
     expect(onOpenThread).toHaveBeenCalledWith("t2");
+  });
+
+  it("renders a project logo in SVG and Canvas star cores when available and keeps the generic star otherwise", async () => {
+    const logoUrl = "/api/assets/tok-logo/hobotnica-favicon.svg";
+    const missingUrl = `/api/assets/tok-miss/${PROJECT_FAVICON_FALLBACK_MARKER}`;
+    const createdImages: Array<{
+      src: string;
+      decoding: string;
+      complete: boolean;
+      naturalWidth: number;
+      naturalHeight: number;
+      width: number;
+      height: number;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+    }> = [];
+
+    class FakeImage {
+      src = "";
+      decoding = "";
+      complete = false;
+      naturalWidth = 64;
+      naturalHeight = 64;
+      width = 64;
+      height = 64;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        createdImages.push(this);
+      }
+    }
+    vi.stubGlobal("Image", FakeImage);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(720);
+
+    const mintAssetUrl = vi.fn().mockImplementation(({ resource }: { resource: { cwd: string } }) =>
+      Promise.resolve({
+        relativeUrl: resource.cwd === "/workspace/hobotnica" ? logoUrl : missingUrl,
+        expiresAt: Date.now() + 60 * 60_000,
+      }),
+    );
+    useCockpitStore.setState({
+      connectionState: "connected",
+      mintAssetUrl,
+    });
+
+    const tWithLogo = makeThreadShell("t-logo", {
+      projectId: "proj-logo",
+      title: "Hobotnica run",
+      status: "running",
+      createdAt: T0,
+    });
+    const tNoLogo = makeThreadShell("t-nologo", {
+      projectId: "proj-nologo",
+      title: "Plain run",
+      status: "idle",
+      createdAt: "2026-11-27T10:02:00.000Z",
+    });
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: {
+          "proj-logo": makeProject({
+            id: "proj-logo",
+            title: "hobotnica",
+            workspaceRoot: "/workspace/hobotnica",
+          }),
+          "proj-nologo": makeProject({
+            id: "proj-nologo",
+            title: "plain",
+            workspaceRoot: "/workspace/plain",
+          }),
+        },
+        threadsById: { "t-logo": tWithLogo, "t-nologo": tNoLogo },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {},
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    };
+    const systems = selectConstellationSystems(source);
+
+    // 1. SVG tier: initially falls back to generic star until Image onload fires, then swaps only proj-logo.
+    await act(async () => {
+      root.render(
+        <ConstellationField
+          systems={systems}
+          selection={null}
+          onSelect={vi.fn()}
+          onDismiss={vi.fn()}
+          onOpenThread={vi.fn()}
+          onInspectSeat={vi.fn()}
+          paneSlots={{}}
+          inspectorPort={null}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelectorAll('[data-slot="constellation-svg-logo"]')).toHaveLength(0);
+    expect(container.querySelectorAll(".syn-star-svg-emblem")).toHaveLength(2);
+    const loadedImg = createdImages.find((img) => img.src === logoUrl);
+    expect(loadedImg).toBeDefined();
+
+    await act(async () => {
+      loadedImg!.complete = true;
+      loadedImg!.onload?.();
+      await Promise.resolve();
+    });
+
+    const svgLogos = container.querySelectorAll('[data-slot="constellation-svg-logo"]');
+    expect(svgLogos).toHaveLength(1);
+    expect(svgLogos[0]?.getAttribute("href")).toBe(logoUrl);
+    expect(svgLogos[0]?.getAttribute("clip-path")).toMatch(/^url\(#.+-star-logo-\d+\)$/u);
+    expect(container.querySelectorAll(".syn-star-svg-emblem")).toHaveLength(1);
+
+    // 2. Canvas tier: draws the ready logo via ctx.drawImage on the live canvas.
+    const drawImage = vi.fn();
+    const mockCtx = {
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineCap: "butt",
+      globalAlpha: 1,
+      font: "",
+      textBaseline: "alphabetic",
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: "low",
+      save: vi.fn(),
+      restore: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      clip: vi.fn(),
+      drawImage,
+      translate: vi.fn(),
+      scale: vi.fn(),
+      setTransform: vi.fn(),
+      setLineDash: vi.fn(),
+      fillText: vi.fn(),
+      measureText: vi.fn(() => ({ width: 40 })),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+    };
+    vi.stubGlobal("CanvasRenderingContext2D", function () {});
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      mockCtx as unknown as CanvasRenderingContext2D,
+    );
+
+    await act(async () => {
+      root.render(
+        <ConstellationField
+          systems={[...systems]}
+          selection={null}
+          onSelect={vi.fn()}
+          onDismiss={vi.fn()}
+          onOpenThread={vi.fn()}
+          onInspectSeat={vi.fn()}
+          paneSlots={{}}
+          inspectorPort={null}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    expect(drawImage).toHaveBeenCalledWith(
+      loadedImg,
+      expect.any(Number),
+      expect.any(Number),
+      expect.any(Number),
+      expect.any(Number),
+    );
   });
 });

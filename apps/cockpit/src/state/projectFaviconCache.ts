@@ -77,9 +77,48 @@ let activeCount = 0;
 let hydratedFromSession = false;
 let cacheEpoch = 0;
 let nextRevision = 0;
+const EMPTY_FAVICON_URL_MAP: ReadonlyMap<string, string> = new Map();
+const multiUrlSnapshotByKeys = new Map<string, ReadonlyMap<string, string>>();
+
+function emitChange(): void {
+  multiUrlSnapshotByKeys.clear();
+  notifyListeners();
+}
+
+function getReadyFaviconUrlsSnapshot(keysJson: string): ReadonlyMap<string, string> {
+  if (keysJson === "[]") return EMPTY_FAVICON_URL_MAP;
+  hydrateFromSessionStorage();
+  const cached = multiUrlSnapshotByKeys.get(keysJson);
+  if (cached !== undefined) return cached;
+  const keys = JSON.parse(keysJson) as ReadonlyArray<string>;
+  const urls = new Map<string, string>();
+  for (const key of keys) {
+    const state = getReadyFaviconStateSnapshot(key);
+    if (!state.missing && state.url !== null) {
+      urls.set(key, state.url);
+    }
+  }
+  const result = urls.size > 0 ? urls : EMPTY_FAVICON_URL_MAP;
+  if (multiUrlSnapshotByKeys.size >= 32) {
+    multiUrlSnapshotByKeys.clear();
+  }
+  multiUrlSnapshotByKeys.set(keysJson, result);
+  return result;
+}
 
 export function getProjectFaviconKey(cwd: string, faviconPath?: string | null): string {
   return `${cwd}\0${faviconPath ?? ""}`;
+}
+
+export function resolveProjectFaviconKey(
+  project: ProjectFaviconTarget | null | undefined,
+): string | null {
+  if (project == null || project.workspaceRoot.length === 0 || project.projectIcon != null) {
+    return null;
+  }
+  const normalizedPath =
+    project.faviconPath && project.faviconPath.length > 0 ? project.faviconPath : null;
+  return getProjectFaviconKey(project.workspaceRoot, normalizedPath);
 }
 
 function isMissingFaviconUrl(url: string): boolean {
@@ -302,7 +341,7 @@ function pumpQueue(): void {
         expiresAtMs: 0,
       });
       readyStateByKey.delete(job.key);
-      notifyListeners();
+      emitChange();
     }
 
     const jobEpoch = cacheEpoch;
@@ -353,7 +392,7 @@ function pumpQueue(): void {
           });
           persistToSessionStorage();
         }
-        notifyListeners();
+        emitChange();
       })
       .catch(() => {
         if (jobEpoch !== cacheEpoch) return;
@@ -374,7 +413,7 @@ function pumpQueue(): void {
           expiresAtMs: Date.now() + ERROR_RETRY_COOLDOWN_MS,
         });
         scheduleRenewalForKey(job.key, ERROR_RETRY_COOLDOWN_MS);
-        notifyListeners();
+        emitChange();
       })
       .finally(() => {
         if (jobEpoch !== cacheEpoch) return;
@@ -432,7 +471,7 @@ export function refreshProjectFavicon(cwd: string, faviconPath?: string | null):
   entries.delete(key);
   readyStateByKey.delete(key);
   persistToSessionStorage();
-  notifyListeners();
+  emitChange();
   if (useCockpitStore.getState().connectionState === "connected") {
     enqueueJob(cwd, normalizedPath);
   }
@@ -490,6 +529,62 @@ export function useProjectFaviconState(
   return state;
 }
 
+export function useProjectFaviconUrls(
+  projects: ReadonlyArray<ProjectFaviconTarget | null | undefined>,
+): ReadonlyMap<string, string> {
+  const connectionState = useCockpitStore((state) => state.connectionState);
+  const uniqueKeys: string[] = [];
+  const seen = new Set<string>();
+  for (const project of projects) {
+    const key = resolveProjectFaviconKey(project);
+    if (key !== null && !seen.has(key)) {
+      seen.add(key);
+      uniqueKeys.push(key);
+    }
+  }
+  uniqueKeys.sort();
+  const keysJson = JSON.stringify(uniqueKeys);
+  const urls = useSyncExternalStore(
+    subscribe,
+    () => getReadyFaviconUrlsSnapshot(keysJson),
+    () => EMPTY_FAVICON_URL_MAP,
+  );
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks mounted subscribers, triggers favicon URL minting, and schedules proactive renewal
+  useEffect(() => {
+    const keys = JSON.parse(keysJson) as ReadonlyArray<string>;
+    if (keys.length === 0) return;
+    const registrationEpoch = cacheEpoch;
+    for (const key of keys) {
+      const sep = key.indexOf("\0");
+      const cwd = sep >= 0 ? key.slice(0, sep) : key;
+      const rawPath = sep >= 0 ? key.slice(sep + 1) : "";
+      const faviconPath = rawPath.length > 0 ? rawPath : null;
+      refCountByKey.set(key, (refCountByKey.get(key) ?? 0) + 1);
+      targetByKey.set(key, { cwd, faviconPath });
+      if (connectionState === "connected") {
+        ensureProjectFavicon(cwd, faviconPath);
+        scheduleRenewalForKey(key);
+      }
+    }
+    return () => {
+      if (registrationEpoch !== cacheEpoch) return;
+      for (const key of keys) {
+        const nextCount = (refCountByKey.get(key) ?? 1) - 1;
+        if (nextCount <= 0) {
+          refCountByKey.delete(key);
+          targetByKey.delete(key);
+          clearRenewalTimer(key);
+        } else {
+          refCountByKey.set(key, nextCount);
+        }
+      }
+    };
+  }, [connectionState, keysJson]);
+
+  return urls;
+}
+
 export function resetProjectFaviconCache(): void {
   cacheEpoch += 1;
   for (const timer of renewalTimersByKey.values()) {
@@ -514,5 +609,5 @@ export function resetProjectFaviconCache(): void {
       // Ignore storage access errors in test or private contexts.
     }
   }
-  notifyListeners();
+  emitChange();
 }

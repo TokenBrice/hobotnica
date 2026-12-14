@@ -43,8 +43,12 @@ function makeMockCanvasContext() {
     textBaseline: "alphabetic",
     save: vi.fn(() => calls.push("save")),
     restore: vi.fn(() => calls.push("restore")),
+    clip: vi.fn(() => calls.push("clip")),
+    drawImage: vi.fn(() => calls.push("drawImage")),
     clearRect: vi.fn(() => calls.push("clearRect")),
     fillRect: vi.fn(() => calls.push("fillRect")),
+    imageSmoothingEnabled: true,
+    imageSmoothingQuality: "low" as ImageSmoothingQuality,
     beginPath: vi.fn(() => calls.push("beginPath")),
     closePath: vi.fn(() => calls.push("closePath")),
     moveTo: vi.fn(() => calls.push("moveTo")),
@@ -284,6 +288,130 @@ describe("constellationPainter", () => {
     expect(flipped.above).toBe(true);
     expect(flipped.anchorY).toBeLessThan(
       worldToScreen(sys.center, lowCamera).y - sys.shellRadii[0]!,
+    );
+  });
+
+  it("paints clipped aspect-preserving project logos in star cores and falls back to the generic star otherwise", () => {
+    const tLogo = makeThreadShell("t-logo", {
+      projectId: "proj-logo",
+      title: "With logo",
+      status: "running",
+      createdAt: T0,
+    });
+    const tPlain = makeThreadShell("t-plain", {
+      projectId: "proj-plain",
+      title: "No logo",
+      status: "idle",
+      createdAt: "2026-11-27T10:02:00.000Z",
+    });
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: {
+          "proj-logo": makeProject({ id: "proj-logo", title: "hobotnica" }),
+          "proj-plain": makeProject({ id: "proj-plain", title: "plain-repo" }),
+        },
+        threadsById: { "t-logo": tLogo, "t-plain": tPlain },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {},
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    };
+    const systems = selectConstellationSystems(source);
+    const scene = buildConstellationScene(systems, { width: 1280, height: 720 });
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    const palette = createStarPalette();
+    const logoSys = scene.systems.find((sys) => sys.projectId === "proj-logo")!;
+    const mockImage = {} as CanvasImageSource;
+
+    // 1. Wide 2:1 logo draws clipped and centered with preserved aspect ratio; plain project keeps the star.
+    const liveWithLogo = makeMockCanvasContext();
+    paintConstellationLive(liveWithLogo.ctx, 1280, 720, scene, frame, {
+      palette,
+      rich: false,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels: {
+        sharedEdit: "shared edit",
+        needsYou: "NEEDS YOU",
+        paused: "PAUSED",
+        failed: "FAILED",
+      },
+      projectLogos: new Map([["proj-logo", { source: mockImage, width: 120, height: 60 }]]),
+    });
+
+    const drawImageCalls = (liveWithLogo.ctx.drawImage as ReturnType<typeof vi.fn>).mock
+      .calls as Array<[CanvasImageSource, number, number, number, number]>;
+    expect(drawImageCalls).toHaveLength(1);
+    const [drawnSource, dx, dy, dw, dh] = drawImageCalls[0]!;
+    expect(drawnSource).toBe(mockImage);
+    expect(dw / dh).toBeCloseTo(2, 4);
+    expect(dx + dw / 2).toBeCloseTo(logoSys.center.x, 4);
+    expect(dy + dh / 2).toBeCloseTo(logoSys.center.y, 4);
+    expect(liveWithLogo.calls).toContain("clip");
+    // Only the plain system draws the 4-point star (1 star fill vs 2 when both lack logos).
+    const liveNoLogo = makeMockCanvasContext();
+    paintConstellationLive(liveNoLogo.ctx, 1280, 720, scene, frame, {
+      palette,
+      rich: false,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels: {
+        sharedEdit: "shared edit",
+        needsYou: "NEEDS YOU",
+        paused: "PAUSED",
+        failed: "FAILED",
+      },
+    });
+    expect(liveNoLogo.calls.filter((call) => call === "drawImage")).toHaveLength(0);
+    // Skipping 1 generic star removes 2 fills (star polygon + center dot).
+    expect(liveNoLogo.calls.filter((call) => call === "fill").length).toBe(
+      liveWithLogo.calls.filter((call) => call === "fill").length + 2,
+    );
+
+    // 2. Zero-dimension or throwing drawImage gracefully falls back to the generic star and restores state.
+    const liveThrowing = makeMockCanvasContext();
+    (liveThrowing.ctx.drawImage as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      throw new Error("broken bitmap");
+    });
+    paintConstellationLive(liveThrowing.ctx, 1280, 720, scene, frame, {
+      palette,
+      rich: false,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels: {
+        sharedEdit: "shared edit",
+        needsYou: "NEEDS YOU",
+        paused: "PAUSED",
+        failed: "FAILED",
+      },
+      projectLogos: new Map([
+        ["proj-logo", { source: mockImage, width: 64, height: 64 }],
+        ["proj-plain", { source: mockImage, width: 0, height: 64 }],
+      ]),
+    });
+    expect(liveThrowing.calls.filter((call) => call === "save").length).toBe(
+      liveThrowing.calls.filter((call) => call === "restore").length,
+    );
+    expect(liveThrowing.calls.filter((call) => call === "fill").length).toBe(
+      liveNoLogo.calls.filter((call) => call === "fill").length,
     );
   });
 });

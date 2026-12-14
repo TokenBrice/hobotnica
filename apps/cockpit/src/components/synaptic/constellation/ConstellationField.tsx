@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,6 +17,11 @@ import "../../../styles/synaptic-constellation-field.css";
 import { useT } from "../../../i18n/index.ts";
 import { formatCompactTokens } from "../../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
+import {
+  refreshProjectFavicon,
+  resolveProjectFaviconKey,
+  useProjectFaviconUrls,
+} from "../../../state/projectFaviconCache.ts";
 import { useElementSizeWithRef } from "../../../state/useElementSize.ts";
 import type {
   ConstellationAgentNode,
@@ -28,6 +34,8 @@ import {
 } from "../../ThreadCardParts.tsx";
 import {
   DEFAULT_STAR_TOKENS,
+  STAR_LOGO_BOX_RATIO,
+  STAR_LOGO_CLIP_INSET,
   STAR_PLATE_WIDTH,
   computeStarPlatePlacement,
   createStarPalette,
@@ -38,6 +46,7 @@ import {
   screenToWorld,
   worldToScreen,
   type StarCamera,
+  type StarCoreLogo,
   type StarPaintLabels,
   type StarPalette,
   type StarPaletteTokens,
@@ -259,6 +268,18 @@ interface DragState {
   moved: boolean;
 }
 
+interface PendingStarLogo {
+  readonly url: string;
+  readonly controller: AbortController;
+}
+
+interface ReadyStarLogo {
+  readonly url: string;
+  readonly logo: StarCoreLogo;
+}
+
+const EMPTY_PROJECT_LOGOS: ReadonlyMap<string, StarCoreLogo> = new Map();
+
 export interface ConstellationFieldProps {
   readonly systems: ReadonlyArray<ConstellationSystem>;
   readonly selection: ConstellationSelection | null;
@@ -286,6 +307,7 @@ export function ConstellationField({
   onSelectUnowned,
 }: ConstellationFieldProps) {
   const t = useT("constellation");
+  const svgClipPrefix = useId().replace(/[^a-zA-Z0-9_-]/gu, "");
   const stageRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLCanvasElement | null>(null);
   const liveRef = useRef<HTMLCanvasElement | null>(null);
@@ -316,6 +338,114 @@ export function ConstellationField({
   const [focusId, setFocusId] = useState<string | null>(null);
   const [focusedMarkId, setFocusedMarkId] = useState<string | null>(null);
   const [tooltip, setTooltip] = useState<HoverTooltipData | null>(null);
+  const [readyLogosByKey, setReadyLogosByKey] = useState<ReadonlyMap<string, ReadyStarLogo>>(
+    () => new Map(),
+  );
+
+  const systemProjects = useMemo(() => systems.map((sys) => sys.project), [systems]);
+  const faviconUrlsByKey = useProjectFaviconUrls(systemProjects);
+  const pendingLogosRef = useRef<Map<string, PendingStarLogo>>(new Map());
+  const activeFaviconUrlsRef = useRef<ReadonlyMap<string, string>>(faviconUrlsByKey);
+  const retriedLogoKeysRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks mount lifetime and cancels pending favicon Image decoders on unmount
+  useEffect(() => {
+    mountedRef.current = true;
+    const pending = pendingLogosRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const entry of pending.values()) {
+        entry.controller.abort();
+      }
+      pending.clear();
+    };
+  }, []);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- decodes project favicon images asynchronously for Canvas and SVG star cores
+  useEffect(() => {
+    activeFaviconUrlsRef.current = faviconUrlsByKey;
+    const pending = pendingLogosRef.current;
+    for (const [key, entry] of pending) {
+      if (faviconUrlsByKey.get(key) !== entry.url) {
+        entry.controller.abort();
+        pending.delete(key);
+      }
+    }
+    if (typeof Image === "undefined") return;
+
+    const commitReady = (key: string, url: string, img: HTMLImageElement) => {
+      if (!mountedRef.current || activeFaviconUrlsRef.current.get(key) !== url) return;
+      const width = img.naturalWidth > 0 ? img.naturalWidth : img.width;
+      const height = img.naturalHeight > 0 ? img.naturalHeight : img.height;
+      if (!(width > 0 && height > 0)) return;
+      retriedLogoKeysRef.current.delete(key);
+      setReadyLogosByKey((prev) => {
+        const existingReady = prev.get(key);
+        if (
+          existingReady !== undefined &&
+          existingReady.url === url &&
+          existingReady.logo.source === img
+        ) {
+          return prev;
+        }
+        const next = new Map<string, ReadyStarLogo>();
+        for (const [existingKey, existingValue] of prev) {
+          if (activeFaviconUrlsRef.current.get(existingKey) === existingValue.url) {
+            next.set(existingKey, existingValue);
+          }
+        }
+        next.set(key, { url, logo: { source: img, width, height } });
+        return next;
+      });
+    };
+
+    const commitError = (key: string, url: string) => {
+      if (!mountedRef.current || activeFaviconUrlsRef.current.get(key) !== url) return;
+      setReadyLogosByKey((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Map(prev);
+        next.delete(key);
+        return next;
+      });
+      if (!retriedLogoKeysRef.current.has(key)) {
+        retriedLogoKeysRef.current.add(key);
+        const sep = key.indexOf("\0");
+        const cwd = sep >= 0 ? key.slice(0, sep) : key;
+        const rawPath = sep >= 0 ? key.slice(sep + 1) : "";
+        refreshProjectFavicon(cwd, rawPath.length > 0 ? rawPath : null);
+      }
+    };
+
+    for (const [key, url] of faviconUrlsByKey) {
+      const existing = pending.get(key);
+      if (existing !== undefined && existing.url === url) continue;
+      const controller = new AbortController();
+      const img = new Image();
+      img.decoding = "async";
+      const entry: PendingStarLogo = { url, controller };
+      pending.set(key, entry);
+      const onLoad = () => {
+        if (controller.signal.aborted || pending.get(key) !== entry) return;
+        commitReady(key, url, img);
+      };
+      const onError = () => {
+        if (controller.signal.aborted || pending.get(key) !== entry) return;
+        commitError(key, url);
+      };
+      if (typeof img.addEventListener === "function") {
+        img.addEventListener("load", onLoad, { signal: controller.signal });
+        img.addEventListener("error", onError, { signal: controller.signal });
+      } else {
+        img.onload = onLoad;
+        img.onerror = onError;
+      }
+      img.src = url;
+      if (img.complete && (img.naturalWidth > 0 || img.width > 0)) {
+        queueMicrotask(onLoad);
+      }
+    }
+  }, [faviconUrlsByKey]);
 
   const measured = stage.width > 0 && stage.height > 0;
   const stageWidth = measured ? stage.width : 1200;
@@ -367,6 +497,26 @@ export function ConstellationField({
   const dragRef = useRef<DragState | null>(null);
   const lastClickRef = useRef<{ readonly id: string; readonly atMs: number } | null>(null);
 
+  const { projectLogosById, projectLogoUrlsById } = useMemo(() => {
+    const logos = new Map<string, StarCoreLogo>();
+    const urls = new Map<string, string>();
+    for (const sys of scene.systems) {
+      if (logos.has(sys.projectId)) continue;
+      const key = resolveProjectFaviconKey(sys.system.project);
+      if (key === null) continue;
+      const url = faviconUrlsByKey.get(key);
+      const ready = readyLogosByKey.get(key);
+      if (url !== undefined && ready !== undefined && ready.url === url) {
+        logos.set(sys.projectId, ready.logo);
+        urls.set(sys.projectId, url);
+      }
+    }
+    return {
+      projectLogosById: logos.size > 0 ? logos : EMPTY_PROJECT_LOGOS,
+      projectLogoUrlsById: urls,
+    };
+  }, [faviconUrlsByKey, readyLogosByKey, scene.systems]);
+
   const latestPropsRef = useRef({
     scene,
     camera,
@@ -378,6 +528,7 @@ export function ConstellationField({
     hoveredThreadId,
     inspectorPort,
     paintLabels,
+    projectLogosById,
     stageWidth,
     stageHeight,
     themeKey,
@@ -451,6 +602,7 @@ export function ConstellationField({
         hoveredThreadId: props.hoveredThreadId,
         inspectorPort: props.inspectorPort,
         labels: props.paintLabels,
+        projectLogos: props.projectLogosById,
       });
       return true;
     },
@@ -571,6 +723,7 @@ export function ConstellationField({
       hoveredThreadId,
       inspectorPort,
       paintLabels,
+      projectLogosById,
       stageWidth,
       stageHeight,
       themeKey,
@@ -624,6 +777,7 @@ export function ConstellationField({
     paintBackdropNow,
     paintLabels,
     paintLiveNow,
+    projectLogosById,
     rich,
     scene,
     selectedId,
@@ -960,10 +1114,14 @@ export function ConstellationField({
                 className="syn-star-svg-repo-link"
               />
             ))}
-            {frameForSvg.systems.map((liveSys) => {
+            {frameForSvg.systems.map((liveSys, sysIndex) => {
               const sys = liveSys.mark;
               const isSelected = selectedThread === sys.threadId;
               const dimmed = selectedThread !== null && !isSelected;
+              const logoUrl = projectLogoUrlsById.get(sys.projectId);
+              const clipR = Math.max(4, sys.coreRadius - STAR_LOGO_CLIP_INSET);
+              const logoBox = clipR * STAR_LOGO_BOX_RATIO;
+              const logoClipId = `${svgClipPrefix}-star-logo-${sysIndex}`;
               return (
                 <g
                   key={sys.id}
@@ -995,15 +1153,33 @@ export function ConstellationField({
                     r={sys.coreRadius}
                     className="syn-star-svg-core"
                   />
-                  <polygon
-                    points={starPolygonPoints(
-                      sys.center.x,
-                      sys.center.y,
-                      sys.coreRadius * 0.62,
-                      sys.coreRadius * 0.21,
-                    )}
-                    className="syn-star-svg-emblem"
-                  />
+                  {logoUrl !== undefined ? (
+                    <>
+                      <clipPath id={logoClipId}>
+                        <circle cx={sys.center.x} cy={sys.center.y} r={clipR} />
+                      </clipPath>
+                      <image
+                        href={logoUrl}
+                        x={sys.center.x - logoBox / 2}
+                        y={sys.center.y - logoBox / 2}
+                        width={logoBox}
+                        height={logoBox}
+                        preserveAspectRatio="xMidYMid meet"
+                        clipPath={`url(#${logoClipId})`}
+                        data-slot="constellation-svg-logo"
+                      />
+                    </>
+                  ) : (
+                    <polygon
+                      points={starPolygonPoints(
+                        sys.center.x,
+                        sys.center.y,
+                        sys.coreRadius * 0.62,
+                        sys.coreRadius * 0.21,
+                      )}
+                      className="syn-star-svg-emblem"
+                    />
+                  )}
                   {liveSys.collisions.map((chord) => (
                     <g key={chord.mark.id} className="syn-star-svg-collision-group">
                       {chord.segments.map((seg) => (

@@ -1,6 +1,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type { WireAssetCreateUrlResult } from "@hobotnica/contracts/cockpitWireTypes";
+import { PROJECT_FAVICON_FALLBACK_MARKER } from "@hobotnica/shared/wireConstants";
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -12,7 +13,9 @@ import {
   getProjectFaviconKey,
   refreshProjectFavicon,
   resetProjectFaviconCache,
+  resolveProjectFaviconKey,
   useProjectFaviconState,
+  useProjectFaviconUrls,
 } from "./projectFaviconCache.ts";
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
@@ -771,5 +774,62 @@ describe("projectFaviconCache and ProjectFavicon", () => {
     expect(container.querySelector<HTMLImageElement>("img")?.getAttribute("src")).toBe(
       recoveredUrl,
     );
+  });
+
+  it("useProjectFaviconUrls deduplicates projects, returns ready URLs, and skips missing or explicit projectIcon entries", async () => {
+    const logoUrl = "/api/assets/tok-multi/logo.svg";
+    const mintAssetUrl = vi.fn().mockImplementation(({ resource }: { resource: { cwd: string } }) =>
+      Promise.resolve({
+        relativeUrl:
+          resource.cwd === "/workspace/with-logo"
+            ? logoUrl
+            : `/api/assets/tok-none/${PROJECT_FAVICON_FALLBACK_MARKER}`,
+        expiresAt: FIXED_NOW_MS + 60 * 60_000,
+      }),
+    );
+    useCockpitStore.setState({
+      connectionState: "connected",
+      mintAssetUrl,
+    });
+
+    const withLogo = makeProject("/workspace/with-logo", { title: "Logo Repo" });
+    const missingLogo = makeProject("/workspace/missing-logo", { title: "Plain Repo" });
+    const emojiProject = makeProject("/workspace/emoji-repo", {
+      title: "Emoji Repo",
+      projectIcon: { kind: "emoji", emoji: "🐙" },
+    });
+
+    function MultiProbe({
+      projects,
+    }: {
+      readonly projects: ReadonlyArray<ReturnType<typeof makeProject> | null>;
+    }) {
+      const urls = useProjectFaviconUrls(projects);
+      return createElement("div", {
+        "data-urls": JSON.stringify(Array.from(urls.entries())),
+      });
+    }
+
+    await act(async () => {
+      root.render(
+        createElement(MultiProbe, {
+          projects: [withLogo, withLogo, missingLogo, emojiProject, null],
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Only the two non-projectIcon unique projects are minted (emojiProject and duplicates skipped).
+    expect(mintAssetUrl).toHaveBeenCalledTimes(2);
+    expect(resolveProjectFaviconKey(emojiProject)).toBeNull();
+    const logoKey = getProjectFaviconKey("/workspace/with-logo", null);
+    const parsedUrls = new Map(
+      JSON.parse(
+        container.querySelector("[data-urls]")?.getAttribute("data-urls") ?? "[]",
+      ) as Array<readonly [string, string]>,
+    );
+    expect(parsedUrls.size).toBe(1);
+    expect(parsedUrls.get(logoKey)).toBe(logoUrl);
   });
 });

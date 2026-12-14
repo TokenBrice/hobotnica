@@ -15,7 +15,7 @@ Hobotnica 0.4.2 focuses on runtime hardening, agent orchestration ergonomics, se
 ### Added
 
 - **Agent orchestration and MCP ergonomics:** unified direct-load tools across providers (keeping `delegate_wave` direct and adding `hobotnica_background_wait`), added fair per-parent wave admission across shared provider instances, single-seat reads via `task_status({ waveId, seatIndex })`, act-then-observe snapshots in `preview_act`, optional persistent PNG saving in `html_preview({ save: true })` for write-enabled callers, and batched replies in `pull_request_respond`.
-- **Constellation thread cards:** the Constellation map now reuses the sidebar thread card for orchestrator inspection and locks session nameplates below active orbits.
+- **Constellation star emblems and thread cards:** orchestrator stars now display the project logo inside the core when available (falling back to the four-point star otherwise), reuse the sidebar thread card for inspection, and lock session nameplates below active orbits.
 - **Documentation and agent tooling:** added dedicated user guides for Constellation/Neural Grid and multi-agent orchestration, internal owner docs for Cockpit views and preview automation, new repository skills (`mcp-tool-change`, `cockpit-ui-change`), `check:changed --server-suite`, Knip baseline pruning (`knip:check:production --prune`), a local Cockpit bundle budget gate (`check:cockpit-budgets`), and a deterministic cross-driver structured-output parity suite across all six built-in drivers plus GLM.
 
 ### Changed
